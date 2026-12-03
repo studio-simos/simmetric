@@ -27,6 +27,18 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+## [v0.36.1] — 2026-12-03
+
+### Fixed
+- **La snapshot pubblica torna costruibile su Docker: i `link:` ai repo privati non finiscono più nel tree pubblicato.** Il build della snapshot falliva con `ENOENT` su `packages/server/node_modules/@simmetric-chat/saas`: i manifest pubblicati conservavano i `link:` verso i sibling privati (`@simmetric-chat/enterprise` alla root, `@simmetric-chat/saas` nel server), che nel container non esistono. `prepare-public-release.cjs` ora rimuove entrambi da `dependencies` (root e server), dagli override di `pnpm-workspace.yaml` e dal `pnpm-lock.yaml`, con un gate di uscita che fallisce se un `link:` privato sopravvive; il peer optional `@simmetric-chat/enterprise` resta dichiarato (seam del plugin). Self-test dedicato in `scripts/prepare-public-release.test.cjs`.
+- **Il gate `repo-boundary` copre anche il self-test della sanitizzazione.** Il file cita per costruzione i pacchetti privati che rimuove; l'allowlist lo nomina con la motivazione.
+
+### Changed
+- **`sync-public-release.cjs` è fail-closed.** Gli argomenti sconosciuti — incluso `--help`, che in precedenza veniva ignorato ed eseguiva l'intera pubblicazione — ora escono con codice 2; `--help` stampa l'uso; il push richiede `--confirm-publish` esplicito. Senza il flag lo script si ferma dopo l'assemblaggio e i gate.
+
+### Security
+- **`glob` 14.0.6** (GHSA-qxr8-q827-836c, Dependabot alert 22) per le tre copie forzate dagli override (`glob@10.5.0`, `glob@13.0.6`, `glob@11.1.0`); `THIRD_PARTY_NOTICES.md` e `docs/LICENSE_AUDIT.md` rigenerati (969 pacchetti). Il diff del lockfile tocca solo `glob`.
+
 ## [v0.36.0] — 2026-12-02
 
 ### Added
