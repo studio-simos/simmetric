@@ -875,7 +875,10 @@ describe("licenseService — graceful degradation on expiry", () => {
   it("degrades to Community when license expires during runtime", () => {
     const licenseKey = signTestLicense(
       { tier: "enterprise", sub: "Expiring Corp" },
-      { expiresIn: 1 },
+      // The expiry is simulated below by rewriting the cached expiresAt, so the
+      // token itself must stay valid long enough for the first assert not to
+      // race the clock on a loaded CI runner (expiresIn: 1 used to flake).
+      { expiresIn: 300 },
     );
 
     (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
@@ -1149,7 +1152,9 @@ describe("licenseService — commercial-posture registry (HARDEN-01, D-09)", () 
   it("the runtime-expiry arm clears the registry back to false", () => {
     const licenseKey = signTestLicense(
       { tier: "enterprise", sub: "Expiring Registry Corp" },
-      { expiresIn: 1 },
+      // See the graceful-degradation case above: expiry is simulated by
+      // rewriting expiresAt, so a 1-second token only adds a clock race.
+      { expiresIn: 300 },
     );
     (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
     initLicense();
