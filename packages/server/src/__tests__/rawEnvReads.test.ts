@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -21,8 +21,9 @@
  *   2. ENCRYPTION_KEY         — encryptionService.getDecryptKeyChain()[0]
  *                               starts from the RAW env value  (Phase 162)
  *   3. LEGACY_PREVIOUS_ENCRYPTION_KEYS — parsed into the decrypt chain tail
- *   4. E2E_RUN                — rateLimit.ts module-scope `=== "1"` gate
- *                               (Phase 169 429-cascade unblock)
+ *   4. E2E_RUN                — rateLimit.ts module-scope `=== "1" && isDev`
+ *                               gate (Phase 169 429-cascade unblock; the
+ *                               isDev half keeps production immune)
  *   5. GSD_TEST_MOCK_PLUGIN   — REMOVED from production code (Phase 180
  *                               PUB-02); probes pin its no-op status
  *   6. LOG_LEVEL              — utils/logger.ts MODULE-LOAD read (structural
@@ -122,10 +123,10 @@ function freshApiKeyService() {
  * minus the express-rate-limit mock: HERE the real limiter must run so the
  * closed-gate probes observe a real 429.
  */
-function freshRateLimiter() {
+function freshRateLimiter(nodeEnv: "test" | "production" = "test") {
   jest.resetModules();
   jest.doMock("../config/env", () => ({
-    getEnv: jest.fn(() => ({ NODE_ENV: "test", REDIS_URL: undefined })),
+    getEnv: jest.fn(() => ({ NODE_ENV: nodeEnv, REDIS_URL: undefined })),
   }));
   jest.doMock("../services/redisService", () => ({
     getRedis: jest.fn(() => null),
@@ -280,7 +281,8 @@ describe("LEGACY_PREVIOUS_ENCRYPTION_KEYS raw channel (decrypt chain tail)", () 
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 4. E2E_RUN — module-scope "=== '1'" gate over the REAL express-rate-limit
+// 4. E2E_RUN — module-scope `"=== '1'" && isDev` gate over the REAL
+//    express-rate-limit (production immunity is asserted separately below)
 // ═════════════════════════════════════════════════════════════════════════════
 describe("E2E_RUN raw gate (middleware/rateLimit authRateLimiter)", () => {
   it('E2E_RUN="1" → authRateLimiter NEVER 429s POSTs (skip active, next called every time)', async () => {
@@ -334,6 +336,43 @@ describe("E2E_RUN raw gate (middleware/rateLimit authRateLimiter)", () => {
     for (let i = 0; i < 150; i++) {
       const res = mockRes();
       await (authRateLimiter as any)(mockReq("POST"), res, jest.fn());
+      if (res.statusCode === 429) {
+        saw429 = true;
+        break;
+      }
+    }
+    expect(saw429).toBe(true);
+  });
+});
+
+// ── Production immunity (defense in depth) ──────────────────────────────────
+// The index.ts boot guard refuses NODE_ENV=production + E2E_RUN=1 outright.
+// This probe bypasses that guard (it imports the limiter module directly) and
+// pins the SECOND layer: even a process that reaches the limiter with the
+// leaked harness variable still serves the production budget.
+describe("E2E_RUN production immunity (limiter module, boot guard bypassed)", () => {
+  it('E2E_RUN="1" + NODE_ENV=production → auth limiter still 429s POSTs (10/min budget)', async () => {
+    process.env.E2E_RUN = "1";
+    const { authRateLimiter } = freshRateLimiter("production");
+    let saw429 = false;
+    for (let i = 0; i < 20; i++) {
+      const res = mockRes();
+      await (authRateLimiter as any)(mockReq("POST"), res, jest.fn());
+      if (res.statusCode === 429) {
+        saw429 = true;
+        break;
+      }
+    }
+    expect(saw429).toBe(true);
+  });
+
+  it('E2E_RUN="1" + NODE_ENV=production → api limiter still 429s POSTs (200/min budget)', async () => {
+    process.env.E2E_RUN = "1";
+    const { apiRateLimiter } = freshRateLimiter("production");
+    let saw429 = false;
+    for (let i = 0; i < 250; i++) {
+      const res = mockRes();
+      await (apiRateLimiter as any)(mockReq("POST"), res, jest.fn());
       if (res.statusCode === 429) {
         saw429 = true;
         break;

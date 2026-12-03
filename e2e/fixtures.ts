@@ -1,4 +1,5 @@
 import { test as base, expect, type Page, type APIRequestContext } from "@playwright/test";
+import { FRONTEND_ORIGIN, SERVER_ORIGIN, WIDGET_HOST, WIDGET_ORIGIN } from "./lib/endpoints";
 
 /**
  * Extended Playwright fixtures for the E2E regression suite (Phase 66).
@@ -22,7 +23,6 @@ import { test as base, expect, type Page, type APIRequestContext } from "@playwr
  */
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (admin-owned, dev DB)
-const SERVER_BASE = "http://localhost:3000";
 
 // ============================================================
 // Phase 182 (SAAS-01b) — org-b fixture constants (E2E-HARNESS-ONLY)
@@ -53,7 +53,7 @@ export const ORG_B_USER_EMAIL = "orgbuser@example.com";
  *  actually present before the isVisible check. */
 async function loginAsAdmin(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    localStorage.setItem("language", "en");
+    localStorage.setItem("simmetric-language", "en");
     localStorage.setItem("lastWorkspaceId", "9a334821-b880-411b-affc-805664e7fd66");
     try {
       const style = document.createElement("style");
@@ -63,13 +63,16 @@ async function loginAsAdmin(page: Page): Promise<void> {
   });
   await page.goto("/");
   // Wait for the login form to mount (cold vite preview can take >3s). Mirrors
-  // the adminPage fixture (lines 162-163) — robust against the boot race that
-  // previously caused chatWithRagPage to navigate unauthenticated.
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  // the adminPage fixture — robust against the boot race that previously
+  // caused chatWithRagPage to navigate unauthenticated.
+  // The shipped Input renders NO `type` attribute for a text field (243), so
+  // the legacy `input[type="text"]` probe never matched: the stable handle is
+  // the label's `htmlFor` id (`login-form.tsx`), which is locale-independent.
+  await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
+  const usernameInput = page.locator("input#username");
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill("admin");
-    await page.locator('input[type="password"]').first().fill("admin123");
+    await page.locator("input#password").fill("admin123");
     await page.locator('button[type="submit"]').click();
     // Deterministic wait for auth settlement: either the authenticated app
     // shell (TopBar renders <header>) or the force-change-password screen
@@ -101,7 +104,7 @@ async function loginAsAdmin(page: Page): Promise<void> {
  *  The route persists the Chat row (chat.ts:79) before invoking the agent, so
  *  the chat exists even if the LLM errors. Pattern reused from chat-flow.spec.ts. */
 async function createChatId(request: APIRequestContext): Promise<string> {
-  const auth = await request.post(`${SERVER_BASE}/api/auth/login`, {
+  const auth = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -110,12 +113,12 @@ async function createChatId(request: APIRequestContext): Promise<string> {
   const headers = { Authorization: `Bearer ${token}` };
   // POST /chat (singular) with a message — no dedicated POST /chats create
   // endpoint exists; the Chat row is persisted before the agent runs.
-  await request.post(`${SERVER_BASE}/api/workspaces/${WORKSPACE_ID}/chat`, {
+  await request.post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
     headers,
     data: { message: "e2e rag chat setup" },
     timeout: 8000,
   }).catch(() => { /* LLM may error — Chat row exists either way */ });
-  const res = await request.get(`${SERVER_BASE}/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
+  const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
   if (!res.ok()) throw new Error(`createChatId: list failed (${res.status()})`);
   const chats = await res.json();
   const list = Array.isArray(chats) ? chats : chats.chats;
@@ -179,7 +182,7 @@ export const test = base.extend({
   /** Auto-logged-in admin page (existing behavior, preserved). */
   adminPage: async ({ page }, use) => {
     await page.addInitScript(() => {
-      localStorage.setItem("language", "en");
+      localStorage.setItem("simmetric-language", "en");
       localStorage.setItem("lastWorkspaceId", "9a334821-b880-411b-affc-805664e7fd66");
       try {
         const style = document.createElement("style");
@@ -189,10 +192,12 @@ export const test = base.extend({
     });
 
     await page.goto("/");
-    await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
+    // The shipped Input has no `type="text"` attribute (243): address the
+    // username field by the label's htmlFor id instead.
+    await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
 
-    const usernameInput = page.locator('input[type="text"]').first();
-    const passwordInput = page.locator('input[type="password"]').first();
+    const usernameInput = page.locator("input#username");
+    const passwordInput = page.locator("input#password");
 
     if (await usernameInput.isVisible()) {
       await usernameInput.fill("admin");
@@ -201,6 +206,10 @@ export const test = base.extend({
       // Deterministic wait for auth settlement: either the authenticated app
       // shell (TopBar renders <header>) or the force-change-password screen
       // ("Set a new password") appears. Replaces a fixed 2000ms sleep.
+      // The personal-workspace onboarding wizard is not ported in v0.32
+      // (243-RESEARCH.md §3.2) and workspace selection auto-resolves to the
+      // first seeded workspace, so its `[data-testid="onboarding-wizard"]`
+      // arm was dead and is removed (243-05).
       await page
         .locator("header")
         .or(page.getByText("Set a new password"))
@@ -251,12 +260,14 @@ export const test = base.extend({
    *  TST-01 (Phase 122, D-05/D-06): the host page is served from a REAL origin
    *  — packages/frontend/public/e2e-widget-host.html on :5173 via `vite preview`
    *  (never page.route synthesis, never page.setContent — Chromium PNA blocks
-   *  the localhost:3211 subresource from a route-fulfilled page, and
+   *  the widget-service subresource from a route-fulfilled page, and
    *  about:blank's opaque origin throws SecurityError on sessionStorage).
    *  The fixture seeds BOTH audited keys (sc-widget-<id>-session +
-   *  sc-widget-<id>-messages) in the PARENT sessionStorage via addInitScript
+   *  sc-widget-<id>-messages) in the PARENT localStorage (primary — the
+   *  loader's readPersisted store) and mirrors them into sessionStorage (the
+   *  fallback) via addInitScript
    *  BEFORE the loader executes, using a REAL session token from
-   *  POST http://localhost:3211/api/sessions (a WidgetSession DB row — a
+   *  POST ${WIDGET_ORIGIN}/api/sessions (a WidgetSession DB row — a
    *  hand-rolled fake would 401 on the first chat request) and WidgetMessage-
    *  shaped messages whose content is DISTINCT from the mock SSE tokens.
    *
@@ -280,7 +291,14 @@ export const test = base.extend({
 
     // Real session token via the widget service API (creates a WidgetSession
     // DB row server-side — validateSession requires it, RESEARCH Pitfall 4).
-    const sessionRes = await request.post("http://localhost:3211/api/sessions", {
+    // 261117-fqz: the service forwards the BROWSER-set embedder origin as
+    // X-Widget-Origin, and the server checks it against the widget's
+    // allowlist. A bare APIRequestContext carries no Referer, so the origin is
+    // undecidable and the server refuses the session (403, surfaced as 500
+    // before the widget service learned to map it). Send the Referer a real
+    // embed at the allowlisted parent would send.
+    const sessionRes = await request.post(`${WIDGET_ORIGIN}/api/sessions`, {
+      headers: { Referer: `${FRONTEND_ORIGIN}/e2e-widget-host.html` },
       data: { widgetId },
       timeout: 10000,
     });
@@ -300,20 +318,25 @@ export const test = base.extend({
       { id: "m2", role: "assistant", content: "Seeded answer" },
     ];
 
-    // Seed BOTH audited keys in the PARENT sessionStorage before the loader
-    // script executes (addInitScript runs before page scripts on navigation).
-    // Seeding via the parent sessionStorage API directly — NEVER by posting
+    // Seed BOTH audited keys in the PARENT storage before the loader script
+    // executes (addInitScript runs before page scripts on navigation).
+    // Quick 261027-jsr moved the loader's backing store to localStorage
+    // (readPersisted reads localStorage FIRST and only falls back to
+    // sessionStorage when localStorage throws), so seeding sessionStorage
+    // alone is invisible to the handshake. Seed localStorage as the primary
+    // store and sessionStorage as the fallback mirror the loader would use.
+    // Seeding via the parent storage API directly — NEVER by posting
     // simmetric:storage-set (WR-01 source check silently ignores it, audit §3.3).
     await page.addInitScript(
       ({ widgetId, sessionToken, messages }) => {
-        sessionStorage.setItem(
-          "sc-widget-" + widgetId + "-session",
-          JSON.stringify({ token: sessionToken })
-        );
-        sessionStorage.setItem(
-          "sc-widget-" + widgetId + "-messages",
-          JSON.stringify(messages)
-        );
+        const sessionKey = "sc-widget-" + widgetId + "-session";
+        const messagesKey = "sc-widget-" + widgetId + "-messages";
+        const sessionValue = JSON.stringify({ token: sessionToken });
+        const messagesValue = JSON.stringify(messages);
+        localStorage.setItem(sessionKey, sessionValue);
+        localStorage.setItem(messagesKey, messagesValue);
+        sessionStorage.setItem(sessionKey, sessionValue);
+        sessionStorage.setItem(messagesKey, messagesValue);
       },
       { widgetId, sessionToken, messages }
     );
@@ -338,7 +361,7 @@ export const test = base.extend({
 
     // Real navigation to the real :5173 server (D-06 fix — never setContent).
     await page.goto("/e2e-widget-host.html?widgetId=" + encodeURIComponent(widgetId));
-    await page.waitForSelector('iframe[src*="localhost:3211"]', { timeout: 10000 });
+    await page.waitForSelector(`iframe[src*="${WIDGET_HOST}"]`, { timeout: 10000 });
     await use(page);
   },
 });

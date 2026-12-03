@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -9,7 +9,6 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceAccess } from "../middleware/rbac";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
-import { parseMetadata } from "../utils/parseMetadata";
 
 const router = Router();
 router.use(authMiddleware);
@@ -62,7 +61,13 @@ router.use(tenantContextMiddleware);
  *                       total: { type: integer }
  *       404: { description: Chat not found }
  */
-// GET /api/workspaces/:workspaceId/chats/:chatId/tokens — per-conversation token aggregation
+// GET /api/workspaces/:workspaceId/chats/:chatId/tokens — per-conversation token aggregation.
+// Phase 232 (COST-01): the source is the LEDGER (WorkspaceTokenUsage by chatId — 261015-p1d)
+// — 1 usage row per 1 run = 1 assistant message; the response shape is INVARIANT (the
+// frontend's perMessage/id/role contract preserved: role 'assistant' — message rows have
+// no tokens by construction). NO metadata fallback (203 honesty: a message without a
+// ledger row is absence, never invented); the per-chat totals can read LESS than the
+// full history for unattributed rows (documented in REQUIREMENTS COST-01).
 router.get("/:workspaceId/chats/:chatId/tokens", requireWorkspaceAccess, async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   const chatId = req.params.chatId as string;
@@ -77,9 +82,9 @@ router.get("/:workspaceId/chats/:chatId/tokens", requireWorkspaceAccess, async (
       return;
     }
 
-    const messages = await prisma.chatMessage.findMany({
-      where: { chatId },
-      select: { id: true, role: true, metadata: true },
+    const rows = await prisma.workspaceTokenUsage.findMany({
+      where: { workspaceId, chatId },
+      select: { id: true, promptTokens: true, completionTokens: true, totalTokens: true },
       orderBy: { createdAt: "asc" },
     });
 
@@ -87,24 +92,14 @@ router.get("/:workspaceId/chats/:chatId/tokens", requireWorkspaceAccess, async (
     let totalOutput = 0;
     const perMessage: Array<{ id: string; role: string; input: number; output: number; total: number }> = [];
 
-    for (const msg of messages) {
-      if (!msg.metadata) continue;
-      // CSW-04: parseMetadata returns {} on bad JSON — the missing-tokenUsage
-      // access below becomes undefined and the existing `if (!usage) continue`
-      // handles it, so the inline try/catch is no longer needed.
-      const meta = parseMetadata(msg.metadata);
-      const usage = meta.tokenUsage as
-        | { promptTokens?: number; completionTokens?: number; totalTokens?: number }
-        | null
-        | undefined;
-      if (!usage) continue;
-      const input = Number(usage.promptTokens ?? 0) || 0;
-      const output = Number(usage.completionTokens ?? 0) || 0;
-      const total = Number(usage.totalTokens ?? input + output) || 0;
+    for (const row of rows) {
+      const input = row.promptTokens || 0;
+      const output = row.completionTokens || 0;
+      const total = row.totalTokens || input + output;
       totalInput += input;
       totalOutput += output;
       if (input > 0 || output > 0) {
-        perMessage.push({ id: msg.id, role: msg.role, input, output, total });
+        perMessage.push({ id: row.id, role: "assistant", input, output, total });
       }
     }
 
@@ -127,9 +122,11 @@ router.get("/:workspaceId/chats/:chatId/tokens", requireWorkspaceAccess, async (
  *     tags: [Chat]
  *     summary: Aggregate token usage for the current day (session)
  *     description: |
- *       Sums WorkspaceTokenUsage rows created since the start of the current
- *       calendar day (server local time) for the authenticated user within the
- *       given workspace. Used by the per-session token counter.
+ *       Phase 232 (COST-01, D-03): TUTTO il consumo del workspace creato da
+ *       inizio giorno (server local time) — chat + widget + connector + OCR/
+ *       ingest (ogni riga del workspace è il consumo: l'addebitato odierno).
+ *       Il filtro per-user è RIMOSSO (l'owner decision 2026-10-15: 'Oggi' =
+ *       il consumo del workspace). Used by the per-session token counter.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -150,10 +147,12 @@ router.get("/:workspaceId/chats/:chatId/tokens", requireWorkspaceAccess, async (
  *                 total: { type: integer }
  *                 since: { type: string, format: date-time }
  */
-// GET /api/workspaces/:workspaceId/tokens/today — per-session (today) token aggregation
+// GET /api/workspaces/:workspaceId/tokens/today — the workspace's consumption since start-of-day.
+// Phase 232 (COST-01, D-03): the workspace's ENTIRE day consumption (chat+widget+
+// connector+OCR/ingest — every ledger row counts) — the req.userId filter REMOVED
+// (the per-session counter now reads the workspace's day, owner-confirmed D-03).
 router.get("/:workspaceId/tokens/today", requireWorkspaceAccess, async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
-  const userId = req.userId!;
 
   try {
     // Start of today in server local time, expressed as a Date for Prisma.
@@ -162,7 +161,7 @@ router.get("/:workspaceId/tokens/today", requireWorkspaceAccess, async (req: Req
 
     const rows = await prisma.workspaceTokenUsage.aggregate({
       _sum: { promptTokens: true, completionTokens: true, totalTokens: true },
-      where: { workspaceId, userId, createdAt: { gte: startOfDay } },
+      where: { workspaceId, createdAt: { gte: startOfDay } },
     });
 
     const totalInput = rows._sum.promptTokens ?? 0;

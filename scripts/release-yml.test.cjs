@@ -398,6 +398,149 @@ tests.push([
 ])
 
 // ---------------------------------------------------------------------------
+// Coolify frontend variant (Phase 999.10-03 / AC-6, D-07)
+//
+// The release matrix publishes the frontend twice: the standalone image and
+// the `simmetric-chat-frontend-coolify` variant built from
+// docker/Dockerfile.frontend with NGINX_CONF_FILE=nginx.coolify.conf. Behind a
+// TLS-terminating proxy that variant forwards the edge-declared
+// X-Forwarded-Proto, so the Express session cookie stays Secure. These
+// scenarios pin the new row, its build-arg wiring, and the pre-existing
+// release invariants it must not disturb.
+// ---------------------------------------------------------------------------
+
+// Pull the `docker-images` matrix `include:` entries, in file order.
+function extractMatrixEntries(yml) {
+  const block = yml.match(/\n {6}matrix:\n {8}include:\n([\s\S]*?)\n {4}steps:/)
+  if (!block) {
+    throw new Error('Could not locate the docker-images matrix include block in release.yml')
+  }
+  return block[1]
+    .split(/\n {10}- /)
+    .filter((entry) => entry.trim() !== '')
+    .map((entry) => {
+      const image = entry.match(/image:\s*(\S+)/)
+      const dockerfile = entry.match(/dockerfile:\s*(\S+)/)
+      const buildArgs = entry.match(/build_args:\s*\|[^\n]*\n\s+(\S+)/)
+      return {
+        image: image ? image[1] : null,
+        dockerfile: dockerfile ? dockerfile[1] : null,
+        buildArgs: buildArgs ? buildArgs[1] : null,
+      }
+    })
+}
+
+// The `Build and push image` step body (from its `- name:` to the next step).
+function extractBuildStep(yml) {
+  const start = yml.indexOf('- name: Build and push image')
+  if (start === -1) {
+    throw new Error('Could not locate the "Build and push image" step in release.yml')
+  }
+  const rest = yml.slice(start)
+  const next = rest.search(/\n {6}- (name|uses):/)
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
+tests.push([
+  '999.10-03 structural: exactly one frontend-coolify matrix entry from docker/Dockerfile.frontend',
+  () => {
+    const entries = extractMatrixEntries(readReleaseYml())
+    const coolify = entries.filter((entry) => entry.image === 'simmetric-chat-frontend-coolify')
+    assert.strictEqual(
+      coolify.length,
+      1,
+      'release.yml must declare exactly one `image: simmetric-chat-frontend-coolify` matrix entry'
+    )
+    assert.strictEqual(
+      coolify[0].dockerfile,
+      'docker/Dockerfile.frontend',
+      'the frontend-coolify entry must build docker/Dockerfile.frontend'
+    )
+  },
+])
+
+tests.push([
+  '999.10-03 structural: frontend-coolify entry passes NGINX_CONF_FILE=nginx.coolify.conf',
+  () => {
+    const entries = extractMatrixEntries(readReleaseYml())
+    const coolify = entries.filter((entry) => entry.image === 'simmetric-chat-frontend-coolify')
+    assert.ok(
+      coolify[0].buildArgs && coolify[0].buildArgs.includes('NGINX_CONF_FILE=nginx.coolify.conf'),
+      'the frontend-coolify matrix entry must pass NGINX_CONF_FILE=nginx.coolify.conf via build_args'
+    )
+    const withBuildArgs = entries.filter((entry) => entry.buildArgs !== null)
+    assert.strictEqual(
+      withBuildArgs.length,
+      1,
+      'only the frontend-coolify matrix entry should declare build_args (the action accepts an empty build-args for the rest)'
+    )
+  },
+])
+
+tests.push([
+  '999.10-03 structural: build step wires build-args from matrix.build_args',
+  () => {
+    const step = extractBuildStep(readReleaseYml())
+    assert.ok(
+      step.includes('build-args: ${{ matrix.build_args }}'),
+      'release.yml "Build and push image" must pass `build-args: ${{ matrix.build_args }}`'
+    )
+  },
+])
+
+tests.push([
+  '999.10-03 structural: the standalone frontend entry survives next to the Coolify variant',
+  () => {
+    const entries = extractMatrixEntries(readReleaseYml())
+    const frontend = entries.filter((entry) => entry.image === 'simmetric-chat-frontend')
+    assert.strictEqual(
+      frontend.length,
+      1,
+      'the default `image: simmetric-chat-frontend` matrix entry must survive (it serves standalone deployments)'
+    )
+    assert.strictEqual(
+      frontend[0].dockerfile,
+      'docker/Dockerfile.frontend',
+      'the standalone frontend entry must keep building docker/Dockerfile.frontend'
+    )
+  },
+])
+
+tests.push([
+  '999.10-03 structural: amd64 platform and AGPL OCI label survive the matrix change',
+  () => {
+    const yml = readReleaseYml()
+    assert.ok(
+      yml.includes('platforms: linux/amd64'),
+      'release.yml must keep `platforms: linux/amd64` (arm64 builds are deferred to a native runner)'
+    )
+    assert.ok(
+      yml.includes('org.opencontainers.image.licenses=AGPL-3.0-or-later'),
+      'release.yml must keep the AGPL OCI license label on every image'
+    )
+  },
+])
+
+tests.push([
+  '999.10-03 structural: six matrix entries = five service images + one all-in-one',
+  () => {
+    const images = extractMatrixEntries(readReleaseYml()).map((entry) => entry.image)
+    assert.deepStrictEqual(
+      images,
+      [
+        'simmetric-chat-server',
+        'simmetric-chat-frontend',
+        'simmetric-chat-frontend-coolify',
+        'simmetric-chat-collector',
+        'simmetric-chat-widget',
+        'simmetric-chat-all-in-one',
+      ],
+      'the docker-images matrix must hold the five service images plus the all-in-one image'
+    )
+  },
+])
+
+// ---------------------------------------------------------------------------
 // Runners
 // ---------------------------------------------------------------------------
 
@@ -430,5 +573,3 @@ if (require.main === module) {
     process.exit(failed === 0 ? 0 : 1)
   })()
 }
-
-module.exports = { tests, extractAwkProgram, runAwk, majorMinor, verifyStepAccepts }

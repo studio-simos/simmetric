@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -25,7 +25,7 @@ import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { hybridSearchWithRerank, type HybridSearchResult } from "../services/hybridSearchService";
 import type { HybridSearchFilters } from "@simmetric-chat/shared";
-import { RagMetadataFilterSchema } from "@simmetric-chat/shared";
+import { RagMetadataFilterSchema, SLUG_MESSAGE, SLUG_PATTERN } from "@simmetric-chat/shared";
 import { getSetting, upsertSystemConfigRow } from "../services/systemConfigService";
 import { collectorDispatchAgent } from "../utils/collectorDispatchAgent";
 import { getPage, getPages } from "../services/archivePageService";
@@ -978,6 +978,14 @@ registerSkill({
     }
     if (!slug) {
       return { success: false, error: "slug is required in metadata" };
+    }
+    // Phase 249 (LOCK-03, T-249-36): the LLM-supplied slug is validated at the
+    // TOOL BOUNDARY with the same shared charset the archive routes use. This
+    // runs before the RBAC lookup and before generatePreview creates a
+    // WikiEditRun, so a hostile slug (`../etc/passwd`, `foo/bar`, uppercase)
+    // never reaches the sink and costs no database work.
+    if (!SLUG_PATTERN.test(slug)) {
+      return { success: false, error: SLUG_MESSAGE };
     }
     if (!content) {
       return { success: false, error: "content parameter is required" };

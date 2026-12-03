@@ -18,7 +18,7 @@ Per-currency totals — no conversion in v1. Supported: USD, EUR, GBP, JPY, CNY,
 
 ## N/A vs $0.00
 
-- **N/A** = pricing not configured (unset cloud models). The UI shows "N/A" — the admin should configure the rate.
+- **N/A** = no pricing row at all, or a legacy pre-default-zero row with both rates null. Since migration `20261116120000_provider_model_price_default_zero`, every unconfigured provider model carries an explicit 0 / 0 / USD (discovery, PUT and RESET apply the same default), so N/A is only the legacy/defensive path. When no priced total or currency is available, the UI renders no cost badge rather than a fabricated zero.
 - **$0.00** = explicit free (local/Ollama models are backfilled to 0 at migration time). The admin can override.
 
 ## v1 limitations
@@ -26,3 +26,7 @@ Per-currency totals — no conversion in v1. Supported: USD, EUR, GBP, JPY, CNY,
 - Per-currency totals, no conversion
 - Main-iteration cost only (tool/MCP/synthesis sub-pipeline costs excluded)
 - Cost available at the `done` event (not mid-stream)
+
+## Cost quota integration (Phase 216)
+
+Since Phase 216 the cost data feeds the hold-and-settle **cost-quota engine** (`packages/server/src/services/costQuotaService.ts`): a hold is reserved BEFORE the LLM call and settled at this same usage seam. Pricing precedence per row: the frozen snapshot described above → the SC-4 fallback rates (`QUOTA_COST_FALLBACK_INPUT/OUTPUT_CENTS_PER_1M` — a model WITHOUT pricing NEVER bypasses the quota; non-zero built-in floor + warn-once). Full engine reference: [docs/QUOTAS.md](QUOTAS.md).

@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -35,6 +35,7 @@ describe("env.schema (Phase 176 CF-01)", () => {
       "qdrant",
       "pgvector",
       "chroma",
+      "milvus",
     ]);
   });
 
@@ -56,6 +57,7 @@ describe("env.schema (Phase 176 CF-01)", () => {
       "qdrant",
       "pgvector",
       "chroma",
+      "milvus",
     ]);
   });
 

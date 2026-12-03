@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -31,6 +31,13 @@ jest.mock("../utils/prisma", () => ({
   __esModule: true,
   default: {
     archive: { findUnique: jest.fn() },
+    // Phase 215 (VIS-06): the widened assertArchiveAccess resolves
+    // getVisibilityScope on every non-admin call — without this delegate
+    // the sponsorship query hands back undefined and the isolated pins
+    // TypeError to 500 (missing-delegate class, server AGENTS.md).
+    // [] ⇒ visibleSet [self] — the D-01 regression floor (behaviorally
+    // byte-identical to the pre-215 literal owner comparison).
+    userSponsorship: { findMany: jest.fn().mockResolvedValue([]) },
   },
   withSoftDelete: (where: unknown) => where,
 }));
@@ -165,7 +172,7 @@ describe("assertArchiveAccess (D-06, global Archive — no workspaceId)", () => 
     expect(result).toEqual({ ok: true, reason: "ok" });
   });
 
-  it("archive not owned by caller, caller is NOT admin → { ok:false, reason:'denied' } (403)", async () => {
+  it("archive not owned by caller, caller is NOT admin → { ok:false, reason:'denied' } (caller maps 404 'Archive not found' — Phase 215 D-04b/D-05)", async () => {
     (prisma.archive.findUnique as jest.Mock).mockResolvedValue({
       id: ARCHIVE_ID,
       createdBy: OTHER_USER,

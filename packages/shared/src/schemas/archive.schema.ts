@@ -1,11 +1,31 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { z } from "zod";
 
 // ===== Archive Schemas =====
+
+// Phase 249 (LOCK-03): the ONE page-slug charset contract. `createPageSchema`,
+// `updatePageSchema` and `wikiWritePreviewSchema` all enforce this pattern, so
+// the three surfaces can never drift apart. The charset rejects path
+// traversal (`..`), separators (`/`, `\`) and uppercase/underscore by
+// construction — a free-form slug must never reach `establishBacklinks`.
+export const SLUG_PATTERN = /^[a-z0-9-]+$/;
+export const SLUG_MESSAGE = "Slug must be lowercase alphanumeric with hyphens only";
+
+/**
+ * Phase 252 (S-251-14): moved verbatim from `routes/archives.ts` so the
+ * template-create body has one shared definition. The custom enum message and
+ * the 1-200 name bound are unchanged.
+ */
+export const createFromTemplateSchema = z.object({
+  templateName: z.enum(["research", "project", "personal"], {
+    message: "Template name must be one of: research, project, personal",
+  }),
+  name: z.string().min(1, "Archive name is required").max(200, "Archive name must be at most 200 characters"),
+});
 
 export const createArchiveSchema = z.object({
   name: z.string().min(1, "Archive name is required").max(200, "Archive name must be at most 200 characters"),
@@ -63,8 +83,8 @@ export const createPageSchema = z.object({
     .string()
     .max(200, "Slug must be at most 200 characters")
     .optional()
-    .refine((v) => !v || /^[a-z0-9-]+$/.test(v), {
-      message: "Slug must be lowercase alphanumeric with hyphens only",
+    .refine((v) => !v || SLUG_PATTERN.test(v), {
+      message: SLUG_MESSAGE,
     }),
 });
 
@@ -81,7 +101,7 @@ export const updatePageSchema = z.object({
   category: z.enum(PAGE_CATEGORIES, {
     message: "Category must be one of: entities, concepts, decisions, graph-wiki",
   }).optional(),
-  slug: z.string().min(1, "Slug must not be empty").max(200, "Slug must be at most 200 characters").optional(),
+  slug: z.string().min(1, "Slug must not be empty").max(200, "Slug must be at most 200 characters").regex(SLUG_PATTERN, SLUG_MESSAGE).optional(),
 }).refine(
   (d) => d.title !== undefined || d.content !== undefined || d.body !== undefined || d.category !== undefined || d.slug !== undefined,
   { message: "At least one field must be provided to update" },

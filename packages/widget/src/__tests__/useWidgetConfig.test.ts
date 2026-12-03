@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -11,7 +11,7 @@ import "./helpers/setupEnv";
 // environment without rendering the Preact hook (threat model T-65-SC forbids
 // new test deps; jest.config.js is testEnvironment node, no jsdom — same
 // pattern as useWidgetChat.dedup.test.ts).
-import { parseWidgetConfigBlock, DEFAULT_CONFIG, shouldShowCredits, shouldShowLinks, shouldShowContactOptions } from "../widget/hooks/useWidgetConfig";
+import { parseWidgetConfigBlock, DEFAULT_CONFIG, shouldShowLinks, shouldShowContactOptions } from "../widget/hooks/useWidgetConfig";
 
 describe("parseWidgetConfigBlock (D-01 JSON block reader)", () => {
   it("maps a valid block JSON into WidgetConfig — position mapping, locale, resolved texts", () => {
@@ -162,32 +162,35 @@ describe("parseWidgetConfigBlock (D-01 JSON block reader)", () => {
   });
 });
 
-// 130-01 (D-03, RESEARCH Pitfall 5): the single visibility predicate for the
-// credits footer line. Hiding requires BOTH the license-derived whiteLabel
-// flag AND the admin's credits.enabled === false. Community (whiteLabel false)
-// ALWAYS shows — even with enabled:false the credits stay visible. Exported
-// from the hook file (NOT the component) so jest node env can import it
-// without the Preact/DOM tree — same rationale as shouldRenderFab.
-describe("shouldShowCredits — 4-combination visibility matrix (130-01, CRD-02)", () => {
-  it("(false, null) → true — no blob, no white-label: credits visible by default (CRD-01)", () => {
-    expect(shouldShowCredits(false, null)).toBe(true);
+// Phase 212 (WIDGET-02, D-02): creditsVisible is the SERVER-DECIDED footer
+// predicate (the pre-212 shouldShowCredits client recomputation was removed
+// when the flag landed — the truth table now lives server-side in the config
+// payload). These pins assert the flag's MAPPING contract: explicit false ->
+// hidden; absent (stale/legacy block) -> true (pre-212 community behavior);
+// DEFAULT_CONFIG pre-fetch -> true (the footer renders while loading as it
+// always did). The server-side truth-table pins live in the server suites.
+describe("creditsVisible mapping — Phase 212 (WIDGET-02, D-02)", () => {
+  it("explicit creditsVisible: false maps to false (server said hidden)", () => {
+    const config = parseWidgetConfigBlock(JSON.stringify({ widgetId: "w", name: "n", creditsVisible: false }));
+    expect(config!.creditsVisible).toBe(false);
   });
 
-  it("(false, { enabled: false }) → true — Community + enabled:false still SHOWS (Pitfall 5)", () => {
-    expect(shouldShowCredits(false, { enabled: false, label: "X", url: "https://x.example" })).toBe(true);
+  it("explicit creditsVisible: true maps to true", () => {
+    const config = parseWidgetConfigBlock(JSON.stringify({ widgetId: "w", name: "n", creditsVisible: true }));
+    expect(config!.creditsVisible).toBe(true);
   });
 
-  it("(true, { enabled: true }) → true — white-label license, credits enabled: visible", () => {
-    expect(shouldShowCredits(true, { enabled: true, label: "X", url: "https://x.example" })).toBe(true);
+  it("ABSENT field (stale/legacy block) maps to true — pre-212 community always-visible behavior preserved", () => {
+    const config = parseWidgetConfigBlock(JSON.stringify({ widgetId: "w", name: "n" }));
+    expect(config!.creditsVisible).toBe(true);
   });
 
-  it("(true, { enabled: false }) → false — white-label license + admin disabled: hidden", () => {
-    expect(shouldShowCredits(true, { enabled: false, label: "X", url: "https://x.example" })).toBe(false);
+  it("DEFAULT_CONFIG pre-fetch value is true (footer renders while loading, as pre-212)", () => {
+    expect(DEFAULT_CONFIG.creditsVisible).toBe(true);
   });
 });
-
 // 188-03 (WGTA-03, D-12): the attribution-links predicate mirrors the
-// shouldShowCredits byte-idiom but is single-flag — NO per-widget opt-out, NO
+// creditsVisible byte-idiom but is single-flag — NO per-widget opt-out, NO
 // new Widget field (Phase 130 white_label precedent). Community (whiteLabel
 // false) shows the two product attribution links; enterprise white-label
 // removes them. Exported from the hook file for the same node-env
@@ -298,6 +301,24 @@ describe("shouldShowContactOptions", () => {
   it("customLabel alone counts as a configured option", () => {
     expect(shouldShowContactOptions(true, { customLabel: "Talk to us" }, false, false)).toBe(true);
   });
+
+  it("warning alone counts as a configured option (WIDGET-03 D-03 — schema accepts a warning-only blob)", () => {
+    // The operator may publish just the warning (e.g. "telefono non
+    // disponibile 22-7") — the card must mount so the warning is visible.
+    expect(shouldShowContactOptions(true, { warning: "Telefono non disponibile 22-7" }, false, false)).toBe(true);
+    // Empty warning does NOT configure the card. Whitespace-only DOES — the
+    // literal mirror of the schema's hasAny check (`warning !== ""`); the
+    // admin form trims before persisting, so it is unreachable in practice,
+    // and the widget stays a pure mirror of the schema contract.
+    expect(shouldShowContactOptions(true, { warning: "" }, false, false)).toBe(false);
+    expect(shouldShowContactOptions(true, { warning: "   " }, false, false)).toBe(true);
+  });
+
+  it("warning counts even when every other contact field is empty", () => {
+    expect(
+      shouldShowContactOptions(true, { formUrl: "", email: "", warning: "Telefono non disponibile 22-7" }, false, false),
+    ).toBe(true);
+  });
 });
 
 // ─── 260917-qoh: privacyUrl mapping ─────────────────────────────────────
@@ -329,5 +350,71 @@ describe("parseWidgetConfigBlock — privacyUrl (260917-qoh)", () => {
 
   it("DEFAULT_CONFIG carries the neutral field (null)", () => {
     expect(DEFAULT_CONFIG.privacyUrl).toBeNull();
+  });
+});
+
+// ─── Quick 261020-v7b (BOOKING-TIMING) ─────────────────────────────────────
+describe("parseWidgetConfigBlock — bookingShowMode (261020-v7b)", () => {
+  it("maps 'end' and 'question' verbatim", () => {
+    expect(parseWidgetConfigBlock(JSON.stringify({ bookingShowMode: "end" }))?.bookingShowMode).toBe("end");
+    expect(parseWidgetConfigBlock(JSON.stringify({ bookingShowMode: "question" }))?.bookingShowMode).toBe("question");
+  });
+
+  it("maps absent/null/invalid to the 'inline' default (pre-v7b byte-parity)", () => {
+    expect(parseWidgetConfigBlock(JSON.stringify({}))?.bookingShowMode).toBe("inline");
+    expect(parseWidgetConfigBlock(JSON.stringify({ bookingShowMode: null }))?.bookingShowMode).toBe("inline");
+    expect(parseWidgetConfigBlock(JSON.stringify({ bookingShowMode: "always-on-top" } as never))?.bookingShowMode).toBe("inline");
+  });
+});
+
+// ─── Quick 261116-prz (CHAT-MEMORY) ────────────────────────────────────────
+describe("parseWidgetConfigBlock — chat-memory pair (261116-prz)", () => {
+  it("maps a configured hours/days pair verbatim and resolves a missing count to 1", () => {
+    const hours = parseWidgetConfigBlock(
+      JSON.stringify({ chatMemoryMode: "hours", chatMemoryValue: 12 }),
+    );
+    expect(hours?.chatMemoryMode).toBe("hours");
+    expect(hours?.chatMemoryValue).toBe(12);
+
+    const daysNoCount = parseWidgetConfigBlock(JSON.stringify({ chatMemoryMode: "days" }));
+    expect(daysNoCount?.chatMemoryMode).toBe("days");
+    expect(daysNoCount?.chatMemoryValue).toBe(1);
+  });
+
+  it("maps a block with neither field to days/1 and degrades an unknown mode to days", () => {
+    const absent = parseWidgetConfigBlock(JSON.stringify({}));
+    expect(absent?.chatMemoryMode).toBe("days");
+    expect(absent?.chatMemoryValue).toBe(1);
+
+    const unknown = parseWidgetConfigBlock(
+      JSON.stringify({ chatMemoryMode: "forever", chatMemoryValue: 9 } as never),
+    );
+    expect(unknown?.chatMemoryMode).toBe("days");
+    // The count is a valid integer, so it survives as days/9 — a corrupt mode
+    // can only tighten the window, never widen it to "forever".
+    expect(unknown?.chatMemoryValue).toBe(9);
+
+    // never/session force a null count, so the client always holds a coherent pair.
+    const session = parseWidgetConfigBlock(
+      JSON.stringify({ chatMemoryMode: "session", chatMemoryValue: 5 }),
+    );
+    expect(session?.chatMemoryMode).toBe("session");
+    expect(session?.chatMemoryValue).toBeNull();
+  });
+});
+
+// ─── Quick 261117-fqz (EMBED-ORIGIN) ───────────────────────────────────────
+describe("parseWidgetConfigBlock — embedOrigin (261117-fqz)", () => {
+  it("maps a block carrying the server-injected origin verbatim", () => {
+    const config = parseWidgetConfigBlock(
+      JSON.stringify({ widgetId: "w1", embedOrigin: "https://customer.example" }),
+    );
+    expect(config!.embedOrigin).toBe("https://customer.example");
+  });
+
+  it("maps an absent field to null (stale-loader compatibility)", () => {
+    const config = parseWidgetConfigBlock(JSON.stringify({ widgetId: "w1" }));
+    expect(config!.embedOrigin).toBeNull();
+    expect(DEFAULT_CONFIG.embedOrigin).toBeNull();
   });
 });

@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 /**
  * Phase 199 (199-03) — Discord Gateway manager + protocol client tests.
@@ -10,6 +13,13 @@
  * real sockets (WS EGRESS BLOCKED discipline). The pipeline hand-off
  * (handleIncomingMessage) is mocked at the D-01 boundary; the pipeline's
  * own behavior is pinned in messageRouter.test.ts.
+ *
+ * Phase 247 (D-03/D-05/D-15): restored from v0.25.0 with the EE reconciler
+ * delta — initDiscordGateway() became the declarative
+ * reconcileDiscordGateway() (one client per enabled row, churn-free second
+ * pass, eviction of disabled/tombstoned rows, reconnect only on a token
+ * change). No enterprise runtime fixture: prisma/logger/messageRouter are
+ * jest.mocked core modules.
  */
 // @ts-nocheck
 import "./helpers/setupEnv";
@@ -59,12 +69,17 @@ jest.mock("../services/connectors/connectorChatService", () => ({
   runConnectorChatTurn: jest.fn(async () => ({ replyText: "reply-199" })),
 }));
 
+// Default null = single-instance: the gateway owner election is a no-op and the
+// whole suite keeps exercising the pre-election lifecycle. The lease describe
+// installs a fake client.
+jest.mock("../services/redisService", () => ({ getRedis: jest.fn(() => null) }));
+
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { encrypt } from "../services/encryptionService";
 import {
   GatewayClient,
-  initDiscordGateway,
+  reconcileDiscordGateway,
   syncDiscordConnector,
   closeDiscordGateway,
   injectDiscordConnectorMessage,
@@ -77,6 +92,7 @@ import {
   type GatewaySocketLike,
 } from "../services/connectors/discordGateway";
 import { handleIncomingMessage } from "../services/connectors/messageRouter";
+import type { ConnectorPipelineRow, IncomingMessage } from "@simmetric-chat/shared";
 
 const CONNECTOR_ID = "550e8400-e29b-41d4-a716-446655440001";
 const WORKSPACE_ID = "550e8400-e29b-41d4-a716-446655440002";
@@ -143,8 +159,15 @@ function lastFrame(op: number): SentFrame | undefined {
   return lastSocket?.sentFrames().find((f) => f.op === op);
 }
 
+const { getRedis: mockGatewayLeaseGetRedis } = jest.requireMock("../services/redisService") as {
+  getRedis: jest.Mock;
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks keeps implementations: re-arm the no-Redis default so a lease
+  // test cannot leak its fake client into the rest of the suite.
+  mockGatewayLeaseGetRedis.mockReturnValue(null);
   resetGatewayState();
   lastSocket = null;
   allSockets.length = 0;
@@ -160,10 +183,20 @@ beforeEach(() => {
   (prisma.chatConnector.update as jest.Mock).mockResolvedValue({});
   (prisma.chatConnector.updateMany as jest.Mock).mockResolvedValue({});
   (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([]);
+  // Dispatch-time re-read: an enabled discord row by default. Tests that
+  // exercise the drop path override this per case.
+  (prisma.chatConnector.findUnique as jest.Mock).mockResolvedValue(gatewayRow());
   (prisma.connectorMessage.create as jest.Mock).mockResolvedValue({ id: "cm-1" });
 });
 
 afterEach(() => {
+  // Drain every socket the suite opened with the operator close code (1000):
+  // a client constructed directly in a test is NOT in the manager Map, so
+  // resetGatewayState() cannot reach it — a real-timer heartbeat armed by
+  // its HELLO would otherwise keep the jest worker alive (open handle).
+  // handleClose clears the heartbeat/reconnect timers; code 1000 never
+  // reconnects (OQ-3).
+  for (const sock of allSockets) sock.driverClose(1000);
   jest.useRealTimers();
   resetGatewayState();
 });
@@ -205,13 +238,13 @@ function handshake(interval = 41250): void {
   lastSocket!.driverText({ op: 10, d: { heartbeat_interval: interval } });
 }
 
-// ─── D-05 manager lifecycle ──────────────────────────────────────────
+// ─── D-05 manager lifecycle (declarative reconciler) ─────────────────
 
-describe("initDiscordGateway (D-05 manager lifecycle)", () => {
+describe("reconcileDiscordGateway (D-05 manager lifecycle)", () => {
   it("one enabled discord connector → exactly ONE client keyed by connectorId", async () => {
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
 
-    await initDiscordGateway();
+    await reconcileDiscordGateway();
 
     expect(prisma.chatConnector.findMany).toHaveBeenCalledWith({
       where: { platform: "discord", isEnabled: true, deletedAt: null },
@@ -222,17 +255,80 @@ describe("initDiscordGateway (D-05 manager lifecycle)", () => {
     expect(createdUrls[0]).toContain(`${GATEWAY_OVERRIDE}/?v=10&encoding=json`);
   });
 
-  it("a second init is a logged no-op (no stacking clients)", async () => {
+  it("a second reconcile is a churn-free no-op (same DB state → no second socket)", async () => {
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
-    await initDiscordGateway();
+    await reconcileDiscordGateway();
     expect(gatewayClientCount()).toBe(1);
 
-    await initDiscordGateway();
+    await reconcileDiscordGateway();
     expect(gatewayClientCount()).toBe(1);
-    expect(createdUrls).toHaveLength(1); // no second socket
-    expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining("already initialized")
-    );
+    expect(createdUrls).toHaveLength(1); // no second socket — churn-free
+    // The token-diff guard: a live client with the SAME token is left
+    // running — no close/reconnect churn per tick.
+    expect(allSockets[0].closedCodes).toHaveLength(0);
+  });
+
+  it("a disabled row is evicted: its live client is closed and the map emptied", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+    await reconcileDiscordGateway();
+    expect(gatewayClientCount()).toBe(1);
+    const live = allSockets[0];
+
+    // The next tick's enabled-only query no longer returns the row (the row
+    // was disabled) — the tracked client IS the stale state.
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([]);
+    await reconcileDiscordGateway();
+
+    expect(gatewayClientCount()).toBe(0);
+    expect(hasGatewayClient(CONNECTOR_ID)).toBe(false);
+    expect(live.closedCodes).toContain(1000); // operator close — never reconnects
+  });
+
+  it("a tombstoned row is evicted the same way (deletedAt is part of the enabled-only where clause)", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+    await reconcileDiscordGateway();
+    const live = allSockets[0];
+
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([]);
+    await reconcileDiscordGateway();
+
+    expect(prisma.chatConnector.findMany).toHaveBeenCalledWith({
+      where: { platform: "discord", isEnabled: true, deletedAt: null },
+    });
+    expect(gatewayClientCount()).toBe(0);
+    expect(live.closedCodes).toContain(1000);
+  });
+
+  it("connects exactly one client for each enabled row (batch)", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([
+      gatewayRow({ id: "row-a" }),
+      gatewayRow({ id: "row-b" }),
+    ]);
+
+    await reconcileDiscordGateway();
+
+    expect(gatewayClientCount()).toBe(2);
+    expect(hasGatewayClient("row-a")).toBe(true);
+    expect(hasGatewayClient("row-b")).toBe(true);
+    expect(createdUrls).toHaveLength(2);
+  });
+
+  it("a token rotation closes the stale client and reconnects with the fresh token", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([
+      gatewayRow({ botTokenEncrypted: encrypt("token-one") }),
+    ]);
+    await reconcileDiscordGateway();
+    expect(allSockets).toHaveLength(1);
+    const stale = allSockets[0];
+
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([
+      gatewayRow({ botTokenEncrypted: encrypt("token-two") }),
+    ]);
+    await reconcileDiscordGateway();
+
+    expect(gatewayClientCount()).toBe(1);
+    expect(stale.closedCodes).toContain(1000);
+    expect(allSockets).toHaveLength(2); // fresh socket for the new token
   });
 
   it("a single failing row (missing token) does not abort the batch", async () => {
@@ -241,11 +337,46 @@ describe("initDiscordGateway (D-05 manager lifecycle)", () => {
       gatewayRow({ id: CONNECTOR_ID }),
     ]);
 
-    await initDiscordGateway();
+    await reconcileDiscordGateway();
 
     expect(gatewayClientCount()).toBe(1);
     expect(hasGatewayClient(CONNECTOR_ID)).toBe(true);
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  it("evicts an existing client whose token was cleared, without aborting the reconcile", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+    await reconcileDiscordGateway();
+    expect(gatewayClientCount()).toBe(1);
+
+    // Token rotated away: the row is still enabled, but botTokenEncrypted is
+    // gone. Comparing against an underivable token used to throw outside the
+    // per-row try/catch, aborting the sweep and leaving the stale client
+    // running with the old token (revocation bypass).
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([
+      gatewayRow({ botTokenEncrypted: null }),
+    ]);
+    await expect(reconcileDiscordGateway()).resolves.toBeUndefined();
+
+    expect(gatewayClientCount()).toBe(0);
+    expect(hasGatewayClient(CONNECTOR_ID)).toBe(false);
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it("evicts an existing client whose token cannot be decrypted, without aborting the reconcile (WR-03)", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+    await reconcileDiscordGateway();
+    expect(gatewayClientCount()).toBe(1);
+
+    // A non-empty but undecryptable ciphertext: `tokenOf` throws from inside
+    // `decrypt`, not from the null check. The throw must be contained.
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([
+      gatewayRow({ botTokenEncrypted: "not-valid-ciphertext" }),
+    ]);
+    await expect(reconcileDiscordGateway()).resolves.toBeUndefined();
+
+    expect(gatewayClientCount()).toBe(0);
+    expect(hasGatewayClient(CONNECTOR_ID)).toBe(false);
   });
 });
 
@@ -410,6 +541,24 @@ describe("GatewayClient close-code routing (Pitfall 1 / D-06 / OQ-3)", () => {
 
     expect(onAuthFailed).not.toHaveBeenCalled();
     expect(client.hasReconnectTimer()).toBe(false);
+  });
+
+  it("a synchronous connect() failure during reconnect never escapes the timer and re-arms (WR-04 / T-247-13)", () => {
+    jest.useFakeTimers();
+    const client = clientWith({});
+    // The next socket construction throws — a malformed gateway URL or a
+    // factory failure. In a timer callback an escaped throw is an UNCAUGHT
+    // exception, i.e. process termination: the whole server dies for one row.
+    setGatewaySocketFactory(() => {
+      throw new Error("invalid gateway url");
+    });
+
+    lastSocket!.driverClose(1006); // transient → the ladder arms
+    expect(client.hasReconnectTimer()).toBe(true);
+
+    expect(() => jest.advanceTimersByTime(2000)).not.toThrow();
+    // The row is not abandoned: the timer is re-armed for the next attempt.
+    expect(client.hasReconnectTimer()).toBe(true);
   });
 
   it("operator close (1000) never reconnects (OQ-3)", () => {
@@ -908,8 +1057,8 @@ describe("resetGatewayState (module-state reset helper)", () => {
     // manager-built client (prisma-backed onAuthFailed + pipeline dispatch)
     // feeds handleIncomingMessage; the welcome itself is pinned in
     // messageRouter.test.ts (the router's arm) — here we pin the SEAM:
-    // a first DM through the real init→socket→dispatch chain reaches the
-    // router with the normalized message.
+    // a first DM through the real reconcile→socket→dispatch chain reaches
+    // the router with the normalized message.
     const firstContactSession = {
       id: "session-199",
       connectorId: CONNECTOR_ID,
@@ -921,14 +1070,14 @@ describe("resetGatewayState (module-state reset helper)", () => {
       expiresAt: new Date(Date.now() + 3600_000),
     };
     (prisma.chatConnector.findMany as jest.Mock)
-      .mockResolvedValueOnce([gatewayRow()]) // init
+      .mockResolvedValueOnce([gatewayRow()]) // reconcile
       .mockResolvedValue([gatewayRow()]); // inject re-query
     (prisma.connectorSession.findUnique as jest.Mock).mockResolvedValue(firstContactSession);
     (prisma.connectorSession.update as jest.Mock).mockResolvedValue(firstContactSession);
     (prisma.connectorMessage.create as jest.Mock).mockResolvedValue({ id: "cm-1" });
     (prisma.connectorMessage.count as jest.Mock).mockResolvedValue(0);
 
-    await initDiscordGateway();
+    await reconcileDiscordGateway();
     expect(gatewayClientCount()).toBe(1);
 
     // HELLO → IDENTIFY observed on the manager-built socket.
@@ -960,5 +1109,112 @@ describe("resetGatewayState (module-state reset helper)", () => {
       text: "first contact",
       chatType: "private",
     });
+  });
+
+  it("drops a dispatch when the row was disabled after the client was built", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+    await reconcileDiscordGateway();
+    expect(gatewayClientCount()).toBe(1);
+    handshake();
+
+    // The client is long-lived: the row it was built with says enabled, but
+    // the dispatch-time re-read must win (199-03 design (g)).
+    (prisma.chatConnector.findUnique as jest.Mock).mockResolvedValue(
+      gatewayRow({ isEnabled: false })
+    );
+
+    lastSocket!.driverText({
+      op: 0,
+      s: 21,
+      t: "MESSAGE_CREATE",
+      d: {
+        id: "dm-disabled",
+        channel_id: "chan-1",
+        channel_type: 1,
+        content: "after disable",
+        author: { id: "u1", username: "newcomer", bot: false },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(handleIncomingMessage).not.toHaveBeenCalled();
+
+    // A tombstoned row is dropped the same way.
+    (prisma.chatConnector.findUnique as jest.Mock).mockResolvedValue(
+      gatewayRow({ deletedAt: new Date() })
+    );
+    lastSocket!.driverText({
+      op: 0,
+      s: 22,
+      t: "MESSAGE_CREATE",
+      d: {
+        id: "dm-deleted",
+        channel_id: "chan-1",
+        channel_type: 1,
+        content: "after delete",
+        author: { id: "u1", username: "newcomer", bot: false },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(handleIncomingMessage).not.toHaveBeenCalled();
+  });
+});
+
+// ─── scaling step 4: single-owner gateway sessions ─────────────────────
+
+describe("reconcileDiscordGateway — owner election", () => {
+  function leaseRedis(grants: number) {
+    return { eval: jest.fn(async () => grants), get: jest.fn(async () => null) };
+  }
+
+  it("does not connect (or hold a socket) for a connector a peer owns", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+    mockGatewayLeaseGetRedis.mockReturnValue(leaseRedis(0));
+
+    await reconcileDiscordGateway();
+
+    expect(gatewayClientCount()).toBe(0);
+    expect(createdUrls).toHaveLength(0);
+  });
+
+  it("closes its own client the moment the lease is gone", async () => {
+    const redis = leaseRedis(1);
+    mockGatewayLeaseGetRedis.mockReturnValue(redis);
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+
+    await reconcileDiscordGateway();
+    expect(gatewayClientCount()).toBe(1);
+    const live = allSockets[0];
+
+    // A peer took over: this replica no longer owns the connector.
+    redis.eval.mockResolvedValue(0);
+    await reconcileDiscordGateway();
+
+    expect(gatewayClientCount()).toBe(0);
+    expect(hasGatewayClient(CONNECTOR_ID)).toBe(false);
+    expect(live.closedCodes).toContain(1000); // operator close — never reconnects
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("another replica owns it"),
+      expect.objectContaining({ connectorId: CONNECTOR_ID }),
+    );
+  });
+
+  it("keeps the gateway when Redis errors (availability over exclusivity)", async () => {
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([gatewayRow()]);
+    mockGatewayLeaseGetRedis.mockReturnValue({
+      eval: jest.fn(async () => {
+        throw new Error("redis down");
+      }),
+      get: jest.fn(),
+    });
+
+    await reconcileDiscordGateway();
+
+    expect(gatewayClientCount()).toBe(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("connector lease unavailable"),
+      expect.objectContaining({ connectorId: CONNECTOR_ID, scope: "gateway" }),
+    );
   });
 });

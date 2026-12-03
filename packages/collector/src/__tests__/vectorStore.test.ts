@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -590,5 +590,378 @@ describe("QdrantProvider addDocuments on concurrent create", () => {
     // The create-collection PUT must be attempted exactly once (no retries on
     // an idempotent 409), and the points upsert must follow → 2 PUTs total.
     expect(mockAxiosPut).toHaveBeenCalledTimes(2);
+  });
+});
+describe("LanceDBProvider embedding-dimension guard (wiki-search incident 2026-10-30)", () => {
+  // Root cause of the 2026-10-30 wiki-search incident: the shared `wiki_pages`
+  // table was created while the deployment embedded at 768 dims and was never
+  // rebuilt after the switch to a 384-dim model. LanceDB then answered every
+  // query with the raw "No vector column found to match with the query vector
+  // dimension: 384" error, and (probe-verified) silently ZERO-PADS mismatched
+  // writes instead of rejecting them.
+  //
+  // The guard must (a) translate the read failure into an actionable
+  // "reindex required after embedding-model change" error carrying the
+  // expected/observed dimensions, and (b) refuse a mismatched write BEFORE it
+  // is silently padded.
+
+  const DIM_MISMATCH_MESSAGE =
+    "Failed to execute query stream: GenericFailure, Invalid input, No vector column found to match with the query vector dimension: 384";
+
+  let mockOpenTable: jest.Mock;
+  let mockSchema: jest.Mock;
+  let mockAdd: jest.Mock;
+  let mockToArray: jest.Mock;
+
+  const arrowSchema = (listSize: number) => ({
+    fields: [{ name: "vector", type: { listSize } }],
+  });
+
+  beforeEach(() => {
+    jest.resetModules();
+
+    mockAdd = jest.fn().mockResolvedValue(undefined);
+    mockSchema = jest.fn().mockResolvedValue(arrowSchema(768));
+    mockToArray = jest.fn().mockResolvedValue([]);
+    const tbl = {
+      add: mockAdd,
+      schema: mockSchema,
+      search: jest.fn(() => ({
+        limit: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        toArray: mockToArray,
+      })),
+      query: jest.fn(() => ({ where: jest.fn().mockReturnThis(), toArray: mockToArray })),
+      delete: jest.fn().mockResolvedValue(undefined),
+    };
+    mockOpenTable = jest.fn().mockResolvedValue(tbl);
+
+    jest.doMock("@lancedb/lancedb", () => ({
+      connect: jest.fn().mockResolvedValue({
+        openTable: mockOpenTable,
+        createTable: jest.fn(),
+      }),
+    }));
+
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() => ({
+        COLLECTOR_PORT: 3210,
+        COLLECTOR_URL: "http://localhost:3210",
+        SERVER_URL: "http://localhost:3000",
+        VECTOR_DB_PROVIDER: "lancedb",
+        VECTOR_DB_URL: "",
+        VECTOR_DB_API_KEY: "",
+        EMBEDDING_PROVIDER: "local",
+        EMBEDDING_MODEL: "Xenova/all-MiniLM-L6-v2",
+        OLLAMA_BASE_URL: "http://localhost:11434",
+        STORAGE_PATH: "./storage",
+        COLLECTOR_SECRET: "test-secret-for-unit-tests",
+      })),
+      clearEnvCache: jest.fn(),
+    }));
+
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockRejectedValue(new Error("test: no server available")),
+      post: jest.fn(),
+      put: jest.fn(),
+    }));
+  });
+
+  const importStore = async () => {
+    const { getVectorStore } = await import("../services/vectorStore");
+    return getVectorStore();
+  };
+
+  const sampleDocs = (dim: number) => [
+    {
+      id: "00000000-0000-0000-0000-000000000001",
+      values: Array.from({ length: dim }, () => 0.1),
+      metadata: {
+        documentId: "page-1",
+        workspaceId: "archive:abc",
+        documentName: "page.md",
+        chunkIndex: 0,
+        chunkText: "hello",
+      },
+    },
+  ];
+
+  it("search: raw LanceDB dimension error becomes an actionable error with expected/observed dims", async () => {
+    mockToArray.mockRejectedValue(new Error(DIM_MISMATCH_MESSAGE));
+
+    const store = await importStore();
+    const query = await store.search("wiki_pages", Array.from({ length: 384 }, () => 0.1), 5, {
+      workspaceId: "archive:abc",
+    }).catch((err: Error) => err);
+
+    expect(query).toBeInstanceOf(Error);
+    expect((query as Error).message).toContain("different embedding dimension");
+    expect((query as Error).message).toContain("reindex required after embedding-model change");
+    expect((query as Error).message).toContain("expected 768, observed 384");
+    // The raw LanceDB phrasing must not be the whole story anymore.
+    expect((query as Error).message).not.toContain("Failed to execute query stream");
+  });
+
+  it("search: unrelated errors still propagate unchanged (no false translation)", async () => {
+    mockToArray.mockRejectedValue(new Error("GenericFailure: dataset is corrupt"));
+
+    const store = await importStore();
+    await expect(
+      store.search("wiki_pages", Array.from({ length: 384 }, () => 0.1), 5, { workspaceId: "archive:abc" }),
+    ).rejects.toThrow(/dataset is corrupt/);
+  });
+
+  it("search: schema unavailable → actionable error still raised, without an invented expected dim", async () => {
+    mockSchema.mockRejectedValue(new Error("schema unavailable"));
+    mockToArray.mockRejectedValue(new Error(DIM_MISMATCH_MESSAGE));
+
+    const store = await importStore();
+    const err = await store
+      .search("wiki_pages", Array.from({ length: 384 }, () => 0.1), 5, { workspaceId: "archive:abc" })
+      .catch((e: Error) => e);
+
+    expect((err as Error).message).toContain("different embedding dimension");
+    expect((err as Error).message).toContain("observed 384");
+    expect((err as Error).message).not.toContain("expected");
+  });
+
+  it("addDocuments: a mismatched write is REFUSED before LanceDB pads it silently", async () => {
+    // LanceDB accepts (and zero-pads) this write — the guard must stop it.
+    const store = await importStore();
+    await expect(store.addDocuments("wiki_pages", sampleDocs(384))).rejects.toThrow(
+      /different embedding dimension.*reindex required after embedding-model change.*expected 768, observed 384/,
+    );
+    expect(mockAdd).not.toHaveBeenCalled();
+  });
+
+  it("addDocuments: matching dimensions write normally", async () => {
+    const store = await importStore();
+    await expect(store.addDocuments("wiki_pages", sampleDocs(768))).resolves.toBeUndefined();
+    expect(mockAdd).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("LanceDBProvider missing-table log volume (one-shot warn)", () => {
+  // A table that has never been written is an ORDINARY state (it is created on
+  // the first add). Repeating the same warn on every search produced the
+  // 2026-10-30 warn storm; the first miss must still be visible, but once per
+  // table — and genuine open failures must keep warning every time.
+
+  let mockOpenTable: jest.Mock;
+
+  beforeEach(() => {
+    jest.resetModules();
+    mockOpenTable = jest.fn();
+
+    jest.doMock("@lancedb/lancedb", () => ({
+      connect: jest.fn().mockResolvedValue({
+        openTable: mockOpenTable,
+        createTable: jest.fn(),
+      }),
+    }));
+
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() => ({
+        COLLECTOR_PORT: 3210,
+        COLLECTOR_URL: "http://localhost:3210",
+        SERVER_URL: "http://localhost:3000",
+        VECTOR_DB_PROVIDER: "lancedb",
+        VECTOR_DB_URL: "",
+        VECTOR_DB_API_KEY: "",
+        EMBEDDING_PROVIDER: "local",
+        EMBEDDING_MODEL: "Xenova/all-MiniLM-L6-v2",
+        OLLAMA_BASE_URL: "http://localhost:11434",
+        STORAGE_PATH: "./storage",
+        COLLECTOR_SECRET: "test-secret-for-unit-tests",
+      })),
+      clearEnvCache: jest.fn(),
+    }));
+
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockRejectedValue(new Error("test: no server available")),
+      post: jest.fn(),
+      put: jest.fn(),
+    }));
+  });
+
+  const missingTableError = () =>
+    Object.assign(new Error("Table 'wiki_pages' was not found  Caused by: Dataset at path ... was not found"), {
+      code: "GenericFailure",
+    });
+
+  it("warns once per table, then degrades to debug (repeated searches)", async () => {
+    const { logger } = await import("../utils/logger");
+    const warnSpy = jest.spyOn(logger, "warn").mockImplementation((() => logger) as never);
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+    warnSpy.mockClear();
+    debugSpy.mockClear();
+
+    mockOpenTable.mockRejectedValue(missingTableError());
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    const store = await getVectorStore();
+
+    await store.search("wiki_pages", [0.1, 0.2], 5, { workspaceId: "archive:abc" });
+    await store.search("wiki_pages", [0.1, 0.2], 5, { workspaceId: "archive:abc" });
+    await store.search("wiki_pages", [0.1, 0.2], 5, { workspaceId: "archive:abc" });
+
+    const missingWarns = warnSpy.mock.calls.filter((c: any[]) =>
+      String(c[0]).includes('Table "wiki_pages" not found during search'),
+    );
+    expect(missingWarns).toHaveLength(1);
+    // The first warn keeps the operator hint (it is expected, created on write).
+    expect(String(missingWarns[0]![0])).toContain("created on the first add");
+
+    const stillMissingDebugs = debugSpy.mock.calls.filter((c: any[]) =>
+      String(c[0]).includes('Table "wiki_pages" still missing'),
+    );
+    expect(stillMissingDebugs).toHaveLength(2);
+
+    warnSpy.mockRestore();
+    debugSpy.mockRestore();
+  });
+
+  it("a genuine open failure keeps warning on EVERY call (the one-shot must not hide it)", async () => {
+    const { logger } = await import("../utils/logger");
+    const warnSpy = jest.spyOn(logger, "warn").mockImplementation((() => logger) as never);
+    warnSpy.mockClear();
+
+    mockOpenTable.mockRejectedValue(new Error("Permission denied: cannot read table"));
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    const store = await getVectorStore();
+
+    await store.search("wiki_pages", [0.1, 0.2], 5, { workspaceId: "archive:abc" });
+    await store.search("wiki_pages", [0.1, 0.2], 5, { workspaceId: "archive:abc" });
+
+    const genuineWarns = warnSpy.mock.calls.filter((c: any[]) =>
+      String(c[0]).includes('Table "wiki_pages" could not be opened during search'),
+    );
+    expect(genuineWarns).toHaveLength(2);
+
+    warnSpy.mockRestore();
+  });
+});
+
+describe("getVectorStore milvus switch arm (Phase 223)", () => {
+  const milvusEnv = (overrides: Record<string, string>) => ({
+    COLLECTOR_PORT: 3210,
+    COLLECTOR_URL: "http://localhost:3210",
+    SERVER_URL: "http://localhost:3000",
+    EMBEDDING_PROVIDER: "local",
+    EMBEDDING_MODEL: "Xenova/all-MiniLM-L6-v2",
+    OLLAMA_BASE_URL: "http://localhost:11434",
+    STORAGE_PATH: "./storage",
+    COLLECTOR_SECRET: "test-secret-for-unit-tests",
+    ...overrides,
+  });
+
+  const mockMilvusClientInstance = {
+    connectPromise: Promise.resolve(),
+    checkHealth: jest.fn().mockResolvedValue({ isHealthy: true, reasons: [] }),
+    hasCollection: jest.fn(),
+    createCollection: jest.fn(),
+    loadCollectionSync: jest.fn(),
+    getLoadState: jest.fn(),
+    upsert: jest.fn(),
+    delete: jest.fn(),
+    search: jest.fn(),
+    query: jest.fn(),
+    closeConnection: jest.fn(),
+    releaseCollection: jest.fn(),
+    dropCollection: jest.fn(),
+  };
+  let lastMilvusConfig: Record<string, unknown> | undefined;
+
+  beforeEach(() => {
+    jest.resetModules();
+    lastMilvusConfig = undefined;
+    jest.doMock("@zilliz/milvus2-sdk-node", () => ({
+      MilvusClient: jest.fn().mockImplementation((config: Record<string, unknown>) => {
+        lastMilvusConfig = config;
+        return mockMilvusClientInstance;
+      }),
+      ErrorCode: { SUCCESS: "Success" },
+      LoadState: { LoadStateLoaded: "LoadStateLoaded" },
+    }));
+  });
+
+  it("throws a CLEAR error naming the keys when no URL is configured anywhere (mai fail-silent)", async () => {
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockRejectedValue(new Error("test: no server available")),
+      post: jest.fn(),
+      put: jest.fn(),
+    }));
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() =>
+        milvusEnv({ VECTOR_DB_PROVIDER: "milvus", VECTOR_DB_URL: "", VECTOR_DB_API_KEY: "", MILVUS_URL: "" }),
+      ),
+      clearEnvCache: jest.fn(),
+    }));
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    await expect(getVectorStore()).rejects.toThrow(
+      /Milvus provider requires VECTOR_DB_URL.*MILVUS_URL/,
+    );
+    expect(lastMilvusConfig).toBeUndefined(); // no client ever constructed
+  });
+
+  it("falls back to the MILVUS_URL env alias when VECTOR_DB_URL is unset (D-02 chain)", async () => {
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockRejectedValue(new Error("test: no server available")),
+      post: jest.fn(),
+      put: jest.fn(),
+    }));
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() =>
+        milvusEnv({ VECTOR_DB_PROVIDER: "milvus", VECTOR_DB_URL: "", VECTOR_DB_API_KEY: "", MILVUS_URL: "http://alias:19530" }),
+      ),
+      clearEnvCache: jest.fn(),
+    }));
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    const store = await getVectorStore();
+    expect(lastMilvusConfig!.address).toBe("http://alias:19530"); // initialized fail-loud + passed
+    expect(store).toBeDefined();
+  });
+
+  it("runtime-config wins over the env alias (DB > ENV precedence, fetchVectorDbConfig)", async () => {
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockResolvedValue({
+        data: { provider: "milvus", url: "http://runtime-config:19530", apiKey: "tok" },
+      }),
+      post: jest.fn(),
+      put: jest.fn(),
+    }));
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() =>
+        milvusEnv({ VECTOR_DB_PROVIDER: "milvus", VECTOR_DB_URL: "http://env:19530", VECTOR_DB_API_KEY: "", MILVUS_URL: "http://alias:19530" }),
+      ),
+      clearEnvCache: jest.fn(),
+    }));
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    await getVectorStore();
+    expect(lastMilvusConfig!.address).toBe("http://runtime-config:19530");
+    expect(lastMilvusConfig!.token).toBe("tok");
+  });
+
+  it("caches the singleton — the second call returns the SAME instance (no re-initialize)", async () => {
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockRejectedValue(new Error("test: no server available")),
+      post: jest.fn(),
+      put: jest.fn(),
+    }));
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() =>
+        milvusEnv({ VECTOR_DB_PROVIDER: "milvus", VECTOR_DB_URL: "", VECTOR_DB_API_KEY: "", MILVUS_URL: "http://alias:19530" }),
+      ),
+      clearEnvCache: jest.fn(),
+    }));
+
+    const { getVectorStore } = await import("../services/vectorStore");
+    const a = await getVectorStore();
+    const b = await getVectorStore();
+    expect(a).toBe(b);
   });
 });

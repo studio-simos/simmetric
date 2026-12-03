@@ -102,7 +102,7 @@ function stubFromMap(map) {
 
 const ALL_SIX = {
   'package.json': 'AGPL-3.0-or-later',
-  'packages/shared/package.json': 'AGPL-3.0-or-later',
+  'packages/shared/package.json': 'AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial',
   'packages/server/package.json': 'AGPL-3.0-or-later',
   'packages/frontend/package.json': 'AGPL-3.0-or-later',
   'packages/collector/package.json': 'AGPL-3.0-or-later',
@@ -122,9 +122,10 @@ function scenario(name, map, expectedExit) {
 }
 
 const tests = [
-  ['happy path — all 6 carry AGPL-3.0-or-later → exit 0', scenario('happy', ALL_SIX, 0)],
+  ['happy path — community AGPL + shared dual → exit 0', scenario('happy', ALL_SIX, 0)],
   ['one missing file → exit 1', scenario('missing', { ...ALL_SIX, 'packages/widget/package.json': null }, 1)],
   ['one wrong value (Apache-2.0) → exit 1', scenario('wrong', { ...ALL_SIX, 'package.json': 'Apache-2.0' }, 1)],
+  ['shared without the commercial branch → exit 1', scenario('shared-agpl-only', { ...ALL_SIX, 'packages/shared/package.json': 'AGPL-3.0-or-later' }, 1)],
   ['one undefined license → exit 1', scenario('undefined', { ...ALL_SIX, 'packages/server/package.json': undefined }, 1)],
 ]
 

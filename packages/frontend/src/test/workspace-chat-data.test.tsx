@@ -1,0 +1,234 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import "@/i18n";
+import { WorkspaceChatDataTab } from "@/components/knowledge/workspace-tabs/chat-data-tab";
+import { clearToken, getToken, setToken } from "@/lib/auth-token";
+
+const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: toastSuccess } }));
+
+const fetchMock = vi.fn();
+const createObjectURL = vi.fn(() => "blob:mock");
+const revokeObjectURL = vi.fn();
+const downloadedNames: string[] = [];
+
+function json(body: unknown, status = 200): Response {
+  return { ok: status < 400, status, statusText: "OK", json: async () => body } as Response;
+}
+
+function fileResponse(blob: Blob, contentDisposition: string | null): Response {
+  return {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    blob: async () => blob,
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === "content-disposition" ? contentDisposition : null,
+    },
+  } as unknown as Response;
+}
+
+function renderTab(canImport = true) {
+  return render(<WorkspaceChatDataTab workspaceId="w1" canImport={canImport} />);
+}
+
+function callTo(suffix: string) {
+  return fetchMock.mock.calls.find(([url]) => String(url).endsWith(suffix));
+}
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockReset();
+  toastSuccess.mockReset();
+  downloadedNames.length = 0;
+  setToken("jwt");
+
+  Object.defineProperty(URL, "createObjectURL", {
+    value: createObjectURL,
+    configurable: true,
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    value: revokeObjectURL,
+    configurable: true,
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloadedNames.push(this.download);
+  });
+});
+
+afterEach(() => {
+  clearToken();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("WorkspaceChatDataTab — export", () => {
+  it("scarica il file con l'intestazione del server e il token", async () => {
+    const blob = new Blob(['{"chats":[]}'], { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      fileResponse(blob, 'attachment; filename="Ops_2026-11-16.json"'),
+    );
+
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledWith(blob));
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/workspaces/w1/chats/export");
+    expect(init.method).toBe("GET");
+    expect(init.headers).toEqual({ Authorization: "Bearer jwt" });
+    expect(downloadedNames).toEqual(["Ops_2026-11-16.json"]);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock");
+  });
+
+  it("un errore del server si legge e non scarica nulla", async () => {
+    fetchMock.mockResolvedValue(json({ error: "Workspace non trovato" }, 404));
+
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workspace non trovato");
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(downloadedNames).toEqual([]);
+  });
+
+  it("un 401 invalida la sessione e non scarica nulla", async () => {
+    fetchMock.mockResolvedValue(
+      json({ error: { code: "UNAUTHORIZED", message: "scaduto" } }, 401),
+    );
+
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("scaduto");
+    expect(getToken()).toBeNull();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkspaceChatDataTab — import", () => {
+  function chooseFile(file: File) {
+    const input = screen.getByLabelText("Importa chat") as HTMLInputElement;
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    fireEvent.change(input);
+    return input;
+  }
+
+  it("mostra l'anteprima e conferma lo stesso file con il formato rilevato", async () => {
+    const file = new File(["{}"], "chats.json", { type: "application/json" });
+    fetchMock.mockImplementation((url: string) => {
+      const target = String(url);
+      if (target.endsWith("/chats/import/preview")) {
+        return Promise.resolve(
+          json({
+            format: "chatgpt",
+            chats: [{ title: "a", messageCount: 2 }],
+            warnings: [{ type: "attachments_skipped", count: 1 }],
+          }),
+        );
+      }
+      if (target.endsWith("/chats/import/confirm")) {
+        return Promise.resolve(json({ imported: 1, skipped: 0 }));
+      }
+      return Promise.resolve(json({}));
+    });
+
+    renderTab();
+    chooseFile(file);
+
+    expect(await screen.findByText("Formato rilevato: chatgpt")).toBeInTheDocument();
+    expect(screen.getByText(/1 chat trovate con 2 messaggi in totale/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 allegati saranno saltati/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Importa 1 chat" }));
+
+    await waitFor(() => expect(callTo("/chats/import/confirm")).toBeDefined());
+    const [, init] = callTo("/chats/import/confirm") as [string, RequestInit];
+    const body = init.body as FormData;
+    expect(body.get("file")).toBe(file);
+    expect(body.get("format")).toBe("chatgpt");
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith("Importate 1 chat. Saltate: 0."),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Anteprima di importazione")).not.toBeInTheDocument(),
+    );
+
+    const [, previewInit] = callTo("/chats/import/preview") as [string, RequestInit];
+    expect((previewInit.body as FormData).get("format")).toBeNull();
+  });
+
+  it("annullare chiude la finestra e non conferma nulla", async () => {
+    const file = new File(["{}"], "chats.json", { type: "application/json" });
+    fetchMock.mockImplementation((url: string) =>
+      String(url).endsWith("/chats/import/preview")
+        ? Promise.resolve(json({ format: "generic", chats: [{ messageCount: 1 }], warnings: [] }))
+        : Promise.resolve(json({})),
+    );
+
+    renderTab();
+    chooseFile(file);
+    await screen.findByText("Formato rilevato: generic");
+
+    fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Anteprima di importazione")).not.toBeInTheDocument(),
+    );
+    expect(callTo("/chats/import/confirm")).toBeUndefined();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("un formato non riconosciuto è un errore, non un'anteprima", async () => {
+    const file = new File(["{}"], "chats.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(json({ error: "Formato non riconosciuto" }, 400));
+
+    renderTab();
+    chooseFile(file);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Formato non riconosciuto");
+    expect(screen.queryByText("Anteprima di importazione")).not.toBeInTheDocument();
+  });
+
+  it("una conferma illeggibile non è un'importazione riuscita", async () => {
+    const file = new File(["{}"], "chats.json", { type: "application/json" });
+    fetchMock.mockImplementation((url: string) => {
+      const target = String(url);
+      if (target.endsWith("/chats/import/preview")) {
+        return Promise.resolve(json({ format: "chatgpt", chats: [{ messageCount: 1 }], warnings: [] }));
+      }
+      return Promise.resolve(json({}));
+    });
+
+    renderTab();
+    chooseFile(file);
+    await screen.findByText("Formato rilevato: chatgpt");
+
+    fireEvent.click(screen.getByRole("button", { name: "Importa 1 chat" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/non so leggere/i);
+    expect(screen.getByText("Anteprima di importazione")).toBeInTheDocument();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("senza workspace:write mostra solo l'esportazione e nessun controllo di import", () => {
+    renderTab(false);
+
+    expect(screen.getByRole("button", { name: "Esporta chat" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Importa chat" })).toBeNull();
+    expect(screen.queryByLabelText("Importa chat")).toBeNull();
+    expect(
+      screen.getByText(/Per importare chat serve l'accesso in scrittura/i),
+    ).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

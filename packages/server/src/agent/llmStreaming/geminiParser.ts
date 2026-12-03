@@ -1,18 +1,21 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 // Gemini (Google Generative Language API) streaming.
 // Extracted from the original llmStreaming.ts god-file (Phase 158 / CSW-13).
-// buildGeminiRequestBody/extractGeminiText stay in providerService (D-08/D-14).
+// buildGeminiRequestBody/extractGeminiText live in the dependency-light
+// services/geminiRequest module (providerService re-exports them, D-08/D-14).
 
 import axios, { type AxiosRequestConfig } from "axios";
 import type { ProviderConfig } from "@simmetric-chat/shared";
 import { getEnv } from "../../config/env";
-import { buildGeminiRequestBody, extractGeminiText } from "../../services/providerService";
+import { buildGeminiRequestBody, extractGeminiText } from "../../services/geminiRequest";
 import type { ChatMessageEntry, OnTokenCallback, StreamingLLMResult } from "./types";
 import { parseToolCall } from "./toolCallParser";
+// Phase 258 (PROV-05, D-04): one URL-building rule for every outbound call.
+import { buildProviderUrl } from "../../services/providerUrl";
 
 /**
  * Gemini (Google Generative Language API) streaming —
@@ -38,7 +41,13 @@ export async function streamGemini(
   if (!apiKey) throw new Error("Gemini API key not configured");
 
   const body = buildGeminiRequestBody(context, providerConfig);
-  const url = `${providerConfig.baseUrl}/v1beta/models/${providerConfig.model}:streamGenerateContent?alt=sse`;
+  // Phase 258 (PROV-05, D-04): a base ending in /v1beta stays
+  // /v1beta/models/{model}:streamGenerateContent.
+  const url = buildProviderUrl(
+    providerConfig.baseUrl,
+    "gemini",
+    `/models/${providerConfig.model}:streamGenerateContent?alt=sse`,
+  );
 
   const response = await axios.post(url, body, {
     headers: {

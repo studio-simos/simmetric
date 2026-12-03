@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -16,7 +16,7 @@
 // no default adapter, no fallback platform. registerAdapter overwrites
 // idempotently (a platform has at most one adapter per process).
 
-import type { PlatformAdapter } from "./base";
+import type { PlatformAdapter } from "@simmetric-chat/shared";
 
 /**
  * The adapter Map (mcpClient.ts Map precedent): keyed by platform name

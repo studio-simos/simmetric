@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,11 +12,12 @@ import {
   ocrPreviewRequestSchema,
   ocrPreferencesSchema,
   ocrPageRetryRequestSchema,
+  deriveDocumentName,
 } from "@simmetric-chat/shared";
-import { authMiddleware } from "../middleware/auth";
+import { authMiddleware, sendAccountDisabled, sendPasswordRotationRequired } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requirePermission } from "../middleware/rbac";
-import { verifyToken, getUserWithRoles } from "../services/authService";
+import { verifyToken, getUserWithRoles, isTokenBeforeCredentialEpoch } from "../services/authService";
 import { isTokenRevoked } from "../services/tokenRevocation";
 import {
   cancelOcrJob,
@@ -27,6 +28,7 @@ import {
 } from "../services/ocrJobService";
 import { logger } from "../utils/logger";
 import prisma from "../utils/prisma";
+import { isLockCoordinationError } from "../services/distributedLock";
 import { isAdmin } from "../utils/auth";
 import { logEvent } from "../services/eventLogService";
 import { getSetting, upsertSystemConfigRow } from "../services/systemConfigService";
@@ -150,6 +152,26 @@ async function queryTokenAuth(req: Request, res: Response, next: NextFunction) {
       res.status(401).json({ error: "User not found" });
       return;
     }
+    // Fail-closed disabled gate: this tier authenticates outside
+    // authMiddleware, so it must refuse a disabled account itself.
+    if (user.disabledAt) {
+      sendAccountDisabled(res);
+      return;
+    }
+    // quick 261117-jwt-epoch: the ?token= tier authenticates a user JWT
+    // outside authMiddleware, so it must enforce the credential epoch too —
+    // otherwise a token minted under a rotated password still serves OCR
+    // images (data exposure).
+    if (isTokenBeforeCredentialEpoch(user, payload.iat)) {
+      res.status(401).json({ error: "Token issued before credential rotation" });
+      return;
+    }
+    // Forced rotation applies here too: a temporary-password account must not
+    // fetch OCR images. Same refusal as authMiddleware.
+    if (user.mustChangePassword) {
+      sendPasswordRotationRequired(res);
+      return;
+    }
     req.userId = payload.userId;
     req.user = user;
     next();
@@ -165,13 +187,21 @@ ocrCatalogRouter.use(authMiddleware);
 // (same auth → tenant order as the main router above).
 ocrCatalogRouter.use(tenantContextMiddleware);
 
-let catalogCache: { data: OcrModelConfig[]; timestamp: number } | null = null;
+// Keyed by organization: ProviderModel is tenant-scoped by the scoped-Prisma
+// extension, so a single process-wide slot would hand the first caller's
+// catalog to every other tenant for the whole TTL window (security review,
+// 2026-11-16).
+const catalogCache = new Map<string, { data: OcrModelConfig[]; timestamp: number }>();
 const CATALOG_CACHE_TTL_MS = 60_000;
 
-async function getCachedCatalog(): Promise<OcrModelConfig[]> {
+async function getCachedCatalog(organizationId: string): Promise<OcrModelConfig[]> {
   const now = Date.now();
-  if (catalogCache && now - catalogCache.timestamp < CATALOG_CACHE_TTL_MS) {
-    return catalogCache.data;
+  const cached = catalogCache.get(organizationId);
+  if (cached && now - cached.timestamp < CATALOG_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  for (const [key, entry] of catalogCache) {
+    if (now - entry.timestamp >= CATALOG_CACHE_TTL_MS) catalogCache.delete(key);
   }
   const models = await prisma.providerModel.findMany({ where: { isOcr: true } });
   const data: OcrModelConfig[] = models.map((model) => {
@@ -182,7 +212,7 @@ async function getCachedCatalog(): Promise<OcrModelConfig[]> {
       namePattern: model.name,
     };
   });
-  catalogCache = { data, timestamp: now };
+  catalogCache.set(organizationId, { data, timestamp: now });
   return data;
 }
 
@@ -198,9 +228,9 @@ async function getCachedCatalog(): Promise<OcrModelConfig[]> {
  *       401: { description: Authentication required }
  *       403: { description: Insufficient permissions }
  */
-ocrCatalogRouter.get("/models", requirePermission("archive:read"), async (_req: Request, res: Response) => {
+ocrCatalogRouter.get("/models", requirePermission("archive:read"), async (req: Request, res: Response) => {
   try {
-    res.json(await getCachedCatalog());
+    res.json(await getCachedCatalog(req.organizationId!));
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[ocr] Catalog route error", { error: message });
@@ -465,12 +495,23 @@ router.post(
       const pageResults = parsedResult.pageResults || [];
       if (pageResults.length > 0) {
         const { createPage, rebuildIndex } = await import("../services/archivePageService");
-        const title = parsedResult.extractedTitle
-          || parsedResult.originalFileName?.replace(/\.[^.]+$/, "")
-          || "OCR import";
         const content = pageResults
           .map((pr) => `## Page ${pr.pageNumber}\n\n${pr.markdown}`)
           .join("\n\n---\n\n");
+        // Phase 211 (DOCS-02, D-05): the OCR title chain routes through the
+        // locked seam — with non-empty content the OCR-import terminal is
+        // unreachable (extractedTitle arm 1; H1/sentence arms take over);
+        // quick 261006-s8v: the empty-content arm yields the fileName
+        // fallback (originalFileName), never the kind+timestamp literal.
+        // createPage's D-12 rejection stays as defense-in-depth (D-07).
+        const title = deriveDocumentName(
+          {
+            fileName: parsedResult.originalFileName,
+            extractedTitle: parsedResult.extractedTitle,
+            content: content.slice(0, 2000),
+          },
+          "ocr",
+        );
         await createPage(
           archiveId,
           { title, content, category: "entities" },
@@ -519,6 +560,11 @@ router.post(
   const message = err instanceof Error ? err.message : String(err);
   const err_stack = err instanceof Error ? err.stack : undefined;
   const errCode = (err as { code?: string }).code;
+      // Phase 249 (LOCK-03): `createPage` above takes the per-page lock, so a
+      // proven contention or an unusable lock service must reach the
+      // centralized 409/503 + Retry-After map instead of being flattened into a
+      // generic 500 by this route's own catch.
+      if (isLockCoordinationError(err)) throw err;
       logger.error("[ocr] Approve route error", {
         error: message,
         stack: err_stack,

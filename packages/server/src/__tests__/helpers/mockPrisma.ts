@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -14,8 +14,12 @@ export function createMockPrisma() {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       findMany: jest.fn(),
+      // quick 261001-wgv: register()'s license seat arm reads count
+      // (checkUserSeatLimit); 0 = under the Community default of 5.
+      count: jest.fn(async () => 0),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
       delete: jest.fn(),
     },
     project: {
@@ -24,6 +28,8 @@ export function createMockPrisma() {
       findMany: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+
     },
     workspace: {
       findFirst: jest.fn(),
@@ -40,6 +46,10 @@ export function createMockPrisma() {
       findMany: jest.fn(),
       create: jest.fn(),
       deleteMany: jest.fn(),
+      // Phase 215 gap closure (CR-03): the projects grant route upserts
+      // ProjectAccess — the factory needs the delegate so the access suites
+      // mock it.
+      upsert: jest.fn(),
     },
     workspaceAccess: {
       findFirst: jest.fn(),
@@ -74,6 +84,15 @@ export function createMockPrisma() {
       create: jest.fn(),
       update: jest.fn(),
       upsert: jest.fn(),
+      delete: jest.fn(),
+    },
+    roleSectionVisibility: {
+      // Phase 219 (SETP-01): the modify-flag upsert — resolver/visibility-PUT
+      // route tests drive it through the factory.
+      upsert: jest.fn(),
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      deleteMany: jest.fn(),
       delete: jest.fn(),
     },
     permission: {
@@ -137,6 +156,22 @@ export function createMockPrisma() {
       deleteMany: jest.fn(),
       count: jest.fn(),
     },
+    // Phase 215 (VIS-06): the widened gates (rbac.ts requireProjectAccess /
+    // requireWorkspaceAccess / resolveWorkspaceRole arm (c), projects list,
+    // mcpPins, archiveImportService) resolve getVisibilityScope on EVERY
+    // non-admin request — every createMockPrisma-based pin suite
+    // (workspaceAccess.routes, documents*, uploads-adjacent, archive*,
+    // skills.routes, resolveWorkspaceRole) reaches the userSponsorship
+    // delegate; without it the deep mock hands back undefined and the
+    // sponsorship query TypeErrors (missing-delegate class, server AGENTS.md).
+    // Default [] ⇒ visibleSet [self] — byte-identical to the pre-215 literal
+    // arms for plain users (D-01 regression floor). Suites needing sponsor
+    // rollup (contentVisibilityMatrix) override per-test; NO default ROW —
+    // [] is the correct no-sponsorships default.
+    userSponsorship: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn(),
+    },
     widget: {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
@@ -145,6 +180,8 @@ export function createMockPrisma() {
       update: jest.fn(),
       delete: jest.fn(),
       count: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+
     },
     widgetWorkspace: {
       findMany: jest.fn(),
@@ -156,6 +193,7 @@ export function createMockPrisma() {
     widgetSession: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
+      findMany: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
     },
@@ -167,6 +205,14 @@ export function createMockPrisma() {
       findMany: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+    },
+    // Phase 221 (PRIVLOG): the ledger delegate — create default-resolves so
+    // fire-and-forget record arms never reject in unmocked suites.
+    privacyLedger: {
+      create: jest.fn().mockResolvedValue({ id: "pl-1", kind: "local", pipeline: "other" }),
+      findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     mCPConnection: {
       findMany: jest.fn(),
@@ -216,6 +262,9 @@ export function createMockPrisma() {
       findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      // Phase 218 (218-01-01): refreshModels upserts discovered models —
+      // the mock must expose the upsert arm (idempotent discovery pins).
+      upsert: jest.fn(),
       delete: jest.fn(),
     },
     ocrJob: {
@@ -256,6 +305,11 @@ export function createMockPrisma() {
       findFirst: jest.fn(),
       create: jest.fn(),
       delete: jest.fn(),
+      // quick 20261007-mcp-pin-fk: connection hard-deletes (generic route +
+      // marketplace uninstall) delete the connection's pins BEFORE the row —
+      // the ChatMCPPin.connection FK is onDelete: NoAction, so leaving them
+      // trips P2003 (the quick-mcp-delete-500 blind 500).
+      deleteMany: jest.fn(() => Promise.resolve({ count: 0 })),
     },
     chatMessage: {
       findFirst: jest.fn(),
@@ -269,11 +323,46 @@ export function createMockPrisma() {
       create: jest.fn(),
       findMany: jest.fn(),
     },
+    // Phase 232 (COST-02): the CONNECTOR sessions (the cost-per-connector
+    // driver drives findMany on them) — the suites stub per need.
+    connectorSession: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      upsert: jest.fn(),
+      count: jest.fn(),
+    },
+    // quick 261015-gou: the SaaS markup singleton — suites stub
+    // findUnique/upsert per the settle-arm contract above.
+    saasMarkupConfig: {
+      findUnique: jest.fn(),
+      upsert: jest.fn(),
+    },
+    // Phase 216 (D-03): cost-quota state tables — the hold-and-settle gate
+    // arms (find/create/update/aggregate/deleteMany); suites stub what they
+    // assert. quotaBalance default (create-if-missing) + holds pending Σ 0.
+    quotaBalance: {
+      findUnique: jest.fn(async () => null),
+      create: jest.fn(async () => ({ id: "bal-mock", userId: "u", kind: "cost", limitCents: 0, spentCents: 0 })),
+      update: jest.fn(async () => ({ id: "bal-upd" })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      deleteMany: jest.fn(async () => ({ count: 0 })),
+    },
+    quotaHold: {
+      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      findFirst: jest.fn(async () => null),
+      create: jest.fn(async () => ({ id: "hold-mock" })),
+      update: jest.fn(async () => ({ id: "hold-upd" })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+      aggregate: jest.fn(async () => ({ _sum: { estimateCents: 0 } })),
+    },
     // Phase 207 (D-02): quota reset ledger delegate — suites stub the arms
     // they need; jest.fn() default keeps non-quota suites unchanged.
     quotaReset: {
-      findFirst: jest.fn(),
-      create: jest.fn(),
+      findFirst: jest.fn(async () => null),
+      create: jest.fn(async () => ({})),
     },
     archive: {
       findFirst: jest.fn(),
@@ -282,6 +371,8 @@ export function createMockPrisma() {
       create: jest.fn(),
       update: jest.fn(),
       count: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+
     },
     archivePage: {
       findFirst: jest.fn(),
@@ -292,6 +383,20 @@ export function createMockPrisma() {
       updateMany: jest.fn(),
       deleteMany: jest.fn(),
       count: jest.fn(),
+    },
+    // Phase 215 plan 05 (VIS-06, D-04): the wiki run arms widen on
+    // wikiEditRun (wikiChat approve/reject/undo findFirst, history findMany,
+    // reject update) — the contentVisibilityMatrix wiki describes stub these
+    // arms where-respecting; the factory delegate keeps every other suite's
+    // bare-jest.fn() behavior (undefined) unchanged.
+    wikiEditRun: {
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      count: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+
     },
     archiveConfig: {
       findUnique: jest.fn(),
@@ -337,6 +442,19 @@ export function createMockPrisma() {
       create: jest.fn(),
       update: jest.fn(),
       count: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+
+    },
+    // users.ts DELETE ownership-transfer arms (chatConnector/htmlSnippet/
+    // synthesisRun) — updateMany-only delegates (the route never reads them).
+    chatConnector: {
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
+    htmlSnippet: {
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
+    synthesisRun: {
+      updateMany: jest.fn(async () => ({ count: 0 })),
     },
     backupJob: {
       findFirst: jest.fn(),
@@ -366,6 +484,22 @@ export function createMockPrisma() {
       update: jest.fn(),
       delete: jest.fn(),
       deleteMany: jest.fn(),
+    },
+    uploadDraft: {
+      // Phase 211 (DOCS-01, D-02): draft-arm pins — dispatchRagLeg persists
+      // the soft FK via uploadDraft.update; stage/rename suites mock deeper.
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      // SAFE default: computeStorageUsage maps findMany rows (draft-chain
+      // attribution) — an empty default keeps the upload suites 201/200
+      // without per-suite stubs (the byte accounting sums NOTHING).
+      findMany: jest.fn(async () => []),
+      aggregate: jest.fn(() => Promise.resolve({ _sum: { fileSize: null } })),
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+      // users-delete ownership-transfer arm (2026-10-06)
+      updateMany: jest.fn(async () => ({ count: 0 })),
     },
     ssoConfig: {
       findFirst: jest.fn(),
@@ -414,6 +548,14 @@ export function createMockPrisma() {
       deleteMany: jest.fn(),
       count: jest.fn(),
     },
+    // Phase 248 plan 04 (UNMASK-03): the three unmask arms call the
+    // recordUnmaskEvent seam, whose fail-open try/catch would swallow a
+    // missing-delegate TypeError as a "failed audit write" — leaving every
+    // row assertion silently green-for-the-wrong-reason. The delegate must
+    // exist so the create spy is real.
+    dlpUnmaskEvent: {
+      create: jest.fn(),
+    },
     // Phase 190 (SKIL-01, Pitfall 7): the AgentSkill delegate — Plan 02
     // (skillService/skills.routes/registry suites) and Plan 03
     // (chatStreamSkillDlp) drive prisma.agentSkill.* through this factory;
@@ -447,7 +589,16 @@ export function createMockPrisma() {
     },
     $connect: jest.fn(),
     $disconnect: jest.fn(),
-    $transaction: jest.fn(),
+    // DEFAULT: EXECUTE the interactive/arrays form against the mock itself —
+    // the documents/upload GAP-1 create-pair (checkStorageQuota + document +
+    // attribution draft) rides a transaction; a passthrough keeps every
+    // suite green without per-suite stubs (suites with SPECIFIC $transaction
+    // pins override this impl AFTER — their impl wins).
+    $transaction: jest.fn(async (fn: unknown) => {
+      if (Array.isArray(fn)) return Promise.all(fn.map((op) => (op as () => Promise<unknown>)()));
+      if (typeof fn === "function") return (fn as (tx: unknown) => Promise<unknown>)(prisma);
+      return undefined;
+    }),
     $queryRaw: jest.fn(),
     $queryRawUnsafe: jest.fn().mockResolvedValue([{ "?column?": 1 }]),
     $executeRaw: jest.fn(),

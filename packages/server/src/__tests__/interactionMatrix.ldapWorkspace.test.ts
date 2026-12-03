@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -159,7 +159,13 @@ describe("Phase 194 interaction matrix — LDAP × workspace (community JIT → 
     // enterprise JIT arm calls it (fresh user, wizard name, org). No
     // enterprise import — the delegate IS the boundary.
     const app = createApp();
-    const registries: PluginRegistries = { schedulers: new Map(), shutdownCallbacks: [] };
+    const registries: PluginRegistries = {
+      schedulers: new Map(),
+      shutdownCallbacks: [],
+      upgradeRoutes: [],
+      frontendModules: new Map(),
+      assetMounts: new Map(),
+    };
     const ctx = buildPluginContext(app as unknown as Express, registries);
     const provisioned = (await ctx.provisionPersonalWorkspace(JIT_USER, WS_NAME, ORG_ID)) as {
       id: string;

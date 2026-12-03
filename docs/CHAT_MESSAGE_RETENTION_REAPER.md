@@ -15,7 +15,7 @@ The chat-message retention reaper is a pg-boss cron job (NOT Bree) that runs onc
 
 ## Configuration
 
-The reaper reads `chat_message_retention_days` from `SystemConfig` **every tick** . The dedicated write route (`routes/chatRetention.ts`) does a direct upsert and does **not** invalidate the Redis config cache, but the cache TTL is 300s (`systemConfigService.ts:56`), so the next 03:00 read is always fresh — admin changes take effect on the next 03:00 run without a server restart.
+The reaper reads `chat_message_retention_days` from `SystemConfig` **every tick** . The dedicated write route (`routes/chatRetention.ts`) does a direct upsert and does **not** invalidate the Redis config cache, but the cache TTL is 300s (`systemConfigService.ts:116`), so the next 03:00 read is always fresh — admin changes take effect on the next 03:00 run without a server restart.
 
 ### Enable retention
 
@@ -49,6 +49,10 @@ curl -X PUT http://localhost:3000/api/system/chat-retention \
 | `"0"` / negative | no-op | `null` |
 | `"30"` | soft-deletes messages older than 30 days in active chats | `30` |
 
+### Settings UI
+
+Admins can set the value from the **Settings → `dati-chat`** section: `ChatRetentionPanel` (`packages/frontend/src/components/settings/chat-retention-panel.tsx`, registered in `settings-section-body.tsx`) reads `chat_message_retention_days` and writes through `/system/chat-retention` via `queries/use-chat-retention.ts`, always sending `confirmDataLoss: true` (`null` clears the value to OFF). The panel is admin-only (`admin:settings`).
+
 ## `GRACE_PERIOD_DAYS = 7` (hardcoded — D-01)
 
 The 7-day grace window is a **hardcoded module constant** in `packages/server/src/services/chatMessageReaperJob.ts`. It is **NOT operator-tunable**. Rationale: preventing misconfiguration from shrinking grace below the soft-delete lead time, which would let Pass 2 hard-purge a row in the same tick it was soft-deleted — violating the data-safety invariant.
@@ -65,7 +69,7 @@ The value is surfaced in every audit event as `graceDays: 7` for observability.
 
 ## Audit events
 
-Every tick emits exactly one `reaper.run` `EventLog` row (entityType `"chat"`); when Pass 2 cascades Memory rows, an additional `memory.reaper.purge` row is emitted:
+**Enterprise builds only.** In a build with the Enterprise plugin loaded, every tick emits exactly one `reaper.run` `EventLog` row (entityType `"chat"`); when Pass 2 cascades Memory rows, an additional row is emitted with action `"reaper.purge"` and entityType `"memory"`. In **Community builds** `logEvent()` is a no-op for the database write: `eventLogService.ts` forwards only to `auditLogDelegate`, which stays `null` unless the loaded plugin registers an audit writer at boot — so no `event_logs` rows are produced (the call still emits a `logger.info` line, but no webhook is dispatched — `reaper.run`, `reaper.purge` and `retention.updated` are not in `ACTION_TO_WEBHOOK_EVENT`, which maps only `message`/`create`/`upload`/`delete`). The field table below describes the Enterprise row shape:
 
 | Field | Value |
 |-------|-------|
@@ -75,7 +79,7 @@ Every tick emits exactly one `reaper.run` `EventLog` row (entityType `"chat"`); 
 | `userId` | `null` (system job) |
 | `metadata` (JSON) | `{ softDeleted, hardPurged, memoryPurged, retentionDays, graceDays: 7 }` |
 
-Config writes via `PUT /api/system/chat-retention` emit a separate audit event: `action = "retention.updated"` with `{ retentionDays, previousRetentionDays }`.
+Config writes via `PUT /api/system/chat-retention` emit a separate audit event **in Enterprise builds**: `action = "retention.updated"` with `{ retentionDays, previousRetentionDays }` (`routes/chatRetention.ts` calls `logEvent(...)`). In **Community builds** the same `logEvent()` call is a no-op for the database (no audit writer registered), so no `event_logs` row is written.
 
 Query the audit trail:
 
@@ -107,7 +111,6 @@ The following are explicitly deferred to v0.15+ and documented here for operator
 
 - **Per-workspace retention override** — currently global only.
 - **Trashed-chat cascade cleanup** — trashed chats' non-deleted messages are not auto-purged; operators must hard-delete trashed chats explicitly if full PII removal is required.
-- **Settings UI field** — the config is writable only via the API route today; a UI toggle in Settings is deferred.
 - **`msUntilNext3AM()` extraction** — the function was removed entirely in (Q-02/Q-03); the pg-boss cron expression handles alignment natively, so no shared util is needed.
 
 ## Troubleshooting

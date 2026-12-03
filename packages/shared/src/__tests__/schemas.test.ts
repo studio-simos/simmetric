@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -1094,10 +1094,18 @@ describe("Schema edge cases", () => {
       name: "Legal Workspace",
       systemPrompt: "You are a legal assistant.",
       skills: ["rag_search", "workspace_memory"],
-      constraints: { localLLMOnly: true, citationRequired: true },
+      constraints: { localLLMOnly: true, citationRequired: true, allowGeneralKnowledge: true },
       parsingConfig: { ocrRequired: true },
     });
     expect(result.success).toBe(true);
+    // quick 261116-q9e: z.object strips unknown keys, so the field must be
+    // declared on BOTH schemas for the flag to survive validation.
+    expect(result.success && result.data.constraints?.allowGeneralKnowledge).toBe(true);
+
+    const update = updateWorkspaceSchema.safeParse({
+      constraints: { allowGeneralKnowledge: true },
+    });
+    expect(update.success && update.data.constraints?.allowGeneralKnowledge).toBe(true);
   });
 
   it("sendMessageSchema accepts exactly 50000 chars", () => {

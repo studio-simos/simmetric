@@ -1,0 +1,28 @@
+# Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# This file is part of the Simmetric Chat community build.
+# See LICENSE and NOTICE at the repository root for full terms.
+
+[package]
+name = "simmetric-wasm-core-node"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Native napi binding for the Simmetric Chat Rust RRF core (server-side parity gate)"
+
+[lib]
+# Node loads this as a .node shared library; build.mjs renames the cargo
+# artifact to native/rrf.node.
+crate-type = ["cdylib"]
+
+[dependencies]
+# napi / napi-derive / napi-build are MIT-licensed (allowlisted by
+# scripts/cargo-license-check.cjs; this crate is skipped as project code).
+napi = { version = "2", features = ["napi8"] }
+napi-derive = "2"
+simmetric-wasm-core = { path = "../wasm-core" }
+
+[build-dependencies]
+# Sets the platform linker flags (notably `-undefined dynamic_lookup` on
+# macOS) required for a Node native addon. MIT-licensed, same family as napi.
+napi-build = "2"

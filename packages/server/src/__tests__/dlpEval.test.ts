@@ -1,3 +1,8 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
 // @ts-nocheck
 /**
  * dlpEval.test.ts — DLP-05 eval-gate suite.
@@ -48,12 +53,13 @@ jest.mock("../services/dlpPatternService", () => ({
   __esModule: true,
   getActiveCompiledPatterns: (...args: unknown[]) => mockGetActiveCompiledPatterns(...args),
 }));
-import { mkdtempSync, writeFileSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
   runEval,
   readEvalResult,
+  DEFAULT_EVAL_CORPUS_DIR,
   DLP_EVAL_LAST_RUN_KEY,
 } from "../services/dlpEvalService";
 import { dlpEvalResultSchema, DLP_ENTITY_CLASSES } from "@simmetric-chat/shared";
@@ -94,6 +100,28 @@ describe("dlpEvalService.runEval (DLP-05 gate)", () => {
     expect(result.passed).toBe(true);
     const order = result.perClass.map((r) => r.entityClass);
     expect(order).toEqual([...DLP_ENTITY_CLASSES]);
+  });
+
+  it("the default eval corpus ships intact (the build copies this dir into dist)", () => {
+    // The committed corpus under src/__tests__/fixtures/dlp-eval is the single
+    // source of truth: the build copies it to dist for the runtime path this
+    // constant resolves. Losing a ground-truth-listed fixture silently guts
+    // the gate, so pin the source tree itself (a fresh checkout has no dist).
+    const truthPath = join(DEFAULT_EVAL_CORPUS_DIR, "ground-truth.json");
+    expect(existsSync(truthPath)).toBe(true);
+    const truth = JSON.parse(readFileSync(truthPath, "utf8")) as {
+      files: { file: string }[];
+    };
+    for (const entry of truth.files) {
+      expect(existsSync(join(DEFAULT_EVAL_CORPUS_DIR, entry.file))).toBe(true);
+    }
+    // The corpus is designed to be extensible (docs/DLP_EVAL.md): compare the
+    // ground-truth file list against the directory contents as sets, never a
+    // hardcoded fixture count.
+    const txt = new Set(readdirSync(DEFAULT_EVAL_CORPUS_DIR).filter((n) => n.endsWith(".txt")));
+    for (const entry of truth.files) {
+      expect(txt.has(entry.file)).toBe(true);
+    }
   });
 
   it("single-file corpus yields a valid per-class report (probe edge: one-element)", async () => {

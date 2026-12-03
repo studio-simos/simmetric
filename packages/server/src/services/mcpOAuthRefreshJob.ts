@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -37,6 +37,12 @@ import { getBoss, createQueue, schedule } from "./jobQueue";
 import { connectMCPServer, withConnectionLock } from "../agent/mcpClient";
 import { resolveProvider, hasClientConfigured, resolveScopes } from "./oauthProviderRegistry";
 import { decryptTokenBlob, encryptTokenBlob, refreshAccessToken } from "./oauthTokenLifecycle";
+import {
+  isAccessTokenFresh,
+  isRefreshBusy,
+  readStoredCredentials,
+  withMcpRefreshLock,
+} from "./mcpRefreshCoordination";
 import { getEnv } from "../config/env";
 
 // Phase 195 (D-12): queue name (hyphen legal per the jobQueue charset regex
@@ -49,44 +55,102 @@ const CRON_EXPRESSION = "*/5 * * * *";
 const REFRESH_WINDOW_MS = 5 * 60_000;
 
 /**
+ * What one refresh attempt achieved. `already-fresh` is the cross-replica race
+ * the caller cannot see: a peer replica refreshed this connection while we
+ * waited, so there is nothing to do and nothing to report as a failure.
+ */
+type RefreshOutcome = "refreshed" | "handled-elsewhere" | "failed";
+
+/**
  * Refresh ONE connection's token (the withConnectionLock body). Per the
  * reaper's per-connection contract, this NEVER throws — every failure path
- * either returns silently (row flipped to error) or logs. Returns true when
- * the token was refreshed.
+ * either returns silently (row flipped to error) or logs.
+ *
+ * Scaling step 5: the in-process mutex the caller holds does not span replicas,
+ * and a rotating refresh token makes a duplicate refresh destructive — one
+ * replica's freshly stored blob is invalidated by the other's write. The lease
+ * serializes the refresh across replicas and the blob is re-read inside it.
  */
 async function refreshConnection(row: {
   id: string;
   oauthProvider: string | null;
   oauthScopes: string | null;
   credentialsEncrypted: string | null;
-}): Promise<boolean> {
+}): Promise<RefreshOutcome> {
+  try {
+    return await withMcpRefreshLock(row.id, () => refreshConnectionLocked(row));
+  } catch (err: unknown) {
+    if (isRefreshBusy(err)) {
+      // Fail CLOSED on contention: a peer is refreshing this connection, and a
+      // second refresh would burn the rotating credential rather than merely
+      // duplicate work.
+      logger.info("[mcp-oauth-refresh] refresh already in flight on another replica — skipping", {
+        connectionId: row.id,
+      });
+      return "handled-elsewhere";
+    }
+    throw err;
+  }
+}
+
+async function refreshConnectionLocked(row: {
+  id: string;
+  oauthProvider: string | null;
+  oauthScopes: string | null;
+  credentialsEncrypted: string | null;
+}): Promise<RefreshOutcome> {
+  // The row as it stands NOW; the one handed to this cycle was read before the
+  // lease was taken.
+  const stored = await readStoredCredentials(row.id);
+
+  // A provider change since the cycle read the row means it was re-authorized
+  // elsewhere: refreshing the stored blob with THIS provider's client would
+  // post one provider's refresh token to another provider's token endpoint.
+  if (stored !== null && stored.oauthProvider !== row.oauthProvider) {
+    logger.warn("[mcp-oauth-refresh] connection provider changed — skipping refresh", {
+      connectionId: row.id,
+    });
+    return "handled-elsewhere";
+  }
+
+  const storedBlob = stored?.credentialsEncrypted ?? null;
+  if (storedBlob !== null && storedBlob !== row.credentialsEncrypted) {
+    const peer = decryptTokenBlob(storedBlob);
+    if (peer.ok && peer.blob.accessToken && isAccessTokenFresh(stored?.tokenExpiresAt ?? null)) {
+      logger.info("[mcp-oauth-refresh] token already refreshed by another replica — skipping", {
+        connectionId: row.id,
+      });
+      return "handled-elsewhere";
+    }
+  }
+  const credentialsEncrypted = storedBlob ?? row.credentialsEncrypted;
   const providerId = row.oauthProvider ?? "";
+
+  // Every status write below is a compare-and-set on the blob this attempt
+  // read: a peer that stored a fresher blob meanwhile must not be marked
+  // errored, or overwritten, by a stale racer.
+  const markError = (oauthError: string) =>
+    prisma.mCPConnection.updateMany({
+      where: { id: row.id, credentialsEncrypted },
+      data: { oauthStatus: "error", oauthError },
+    });
 
   // Provider def + client must exist (D-06 gate).
   const def = providerId ? resolveProvider(providerId) : null;
   if (!def || !hasClientConfigured(providerId)) {
-    await prisma.mCPConnection.update({
-      where: { id: row.id },
-      data: { oauthStatus: "error", oauthError: "provider client not configured" },
-    });
-    return false;
+    await markError("provider client not configured");
+    return "failed";
   }
 
   // Decrypt the existing blob — refresh needs the refreshToken.
-  if (!row.credentialsEncrypted) {
-    await prisma.mCPConnection.update({
-      where: { id: row.id },
-      data: { oauthStatus: "error", oauthError: "no stored OAuth credentials — re-authorize required" },
-    });
-    return false;
+  if (!credentialsEncrypted) {
+    await markError("no stored OAuth credentials — re-authorize required");
+    return "failed";
   }
-  const decoded = decryptTokenBlob(row.credentialsEncrypted);
+  const decoded = decryptTokenBlob(credentialsEncrypted);
   if (!decoded.ok || !decoded.blob.refreshToken) {
-    await prisma.mCPConnection.update({
-      where: { id: row.id },
-      data: { oauthStatus: "error", oauthError: "no refresh token available — re-authorize the connection" },
-    });
-    return false;
+    await markError("no refresh token available — re-authorize the connection");
+    return "failed";
   }
 
   const env = getEnv();
@@ -105,19 +169,16 @@ async function refreshConnection(row: {
     // D-13: immediate surfacing — oauthStatus=error + oauthError. NO strike
     // counter; the stale token keeps the tool path alive until it 401s.
     // Log provider + status only (T-195-05 — never token material).
-    await prisma.mCPConnection.update({
-      where: { id: row.id },
-      data: { oauthStatus: "error", oauthError: result.errorDescription },
-    });
+    await markError(result.errorDescription);
     logger.error("[mcp-oauth-refresh] refresh failed", { connectionId: row.id, provider: providerId });
-    return false;
+    return "failed";
   }
 
   // Re-encrypt the CURRENT-key blob (rotation chain rides decrypt — spec
   // §9-5); tokenExpiresAt advanced from expires_in (~1h for both providers).
   const tokenExpiresAt = new Date(Date.parse(result.blob.obtainedAt) + 3600 * 1000);
-  await prisma.mCPConnection.update({
-    where: { id: row.id },
+  const written = await prisma.mCPConnection.updateMany({
+    where: { id: row.id, credentialsEncrypted },
     data: {
       credentialsEncrypted: encryptTokenBlob(result.blob),
       tokenExpiresAt,
@@ -125,6 +186,15 @@ async function refreshConnection(row: {
       oauthError: null,
     },
   });
+
+  if (written.count === 0) {
+    // Only reachable when the lease could not be taken (Redis unreachable) and
+    // a peer wrote first. Do not kick a reconnect for a token we did not store.
+    logger.warn("[mcp-oauth-refresh] a peer stored a newer credential blob — not overwriting", {
+      connectionId: row.id,
+    });
+    return "handled-elsewhere";
+  }
 
   // Fire-and-forget reconnect kick (reaper precedent :160-178 — the fresh
   // token reaches the transport without blocking the cycle; a failing
@@ -136,7 +206,7 @@ async function refreshConnection(row: {
     });
   });
 
-  return true;
+  return "refreshed";
 }
 
 /**
@@ -168,9 +238,12 @@ export async function runOAuthRefreshCycle(): Promise<{ candidates: number; refr
       // D-12: withConnectionLock serializes concurrent refreshes of the same
       // connection (the reactive 401 arm and this cron contend on the same
       // mutex — no double-refresh race).
-      const ok = await withConnectionLock(row.id, () => refreshConnection(row));
-      if (ok) refreshed += 1;
-      else failed += 1;
+      const outcome = await withConnectionLock(row.id, () => refreshConnection(row));
+      if (outcome === "refreshed") refreshed += 1;
+      else if (outcome === "failed") failed += 1;
+      // "handled-elsewhere": a peer replica already refreshed, is refreshing
+      // right now, or changed the row under us — neither a refresh of ours nor
+      // a failure.
     } catch (err: unknown) {
       // Per-connection isolation: one bad row never aborts the cycle.
       failed += 1;

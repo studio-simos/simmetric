@@ -3,9 +3,45 @@ node_modules
 .pnpm-store
 
 # Build outputs
-dist
-build
-*.tsbuildinfo
+# quick 261007-fsa: `dist` (no path prefix) matches ONLY the context root —
+# host `packages/*/dist` was entering the context and CHANGING on every host
+# build → the COPY layers invalidated continuously and the per-pack build
+# cache never held. The builder stage re-emits dist in-container anyway.
+**/dist
+**/dist-widget
+# Phase 238 (WS-07): the TanStack Start / Nitro working directories are build
+# output, never source — keeping them out of the context keeps the COPY layers
+# stable and the image small.
+**/.output
+**/.tanstack
+**/.wrangler
+**/build
+**/*.tsbuildinfo
+# Rust build output / host-native artifact (WASM RRF plan Task 4): cargo target
+# dirs are huge, the wasm-pack output (pkg/) is a host/frontend build artifact
+# the native addon never reads, and the host's glibc rrf.node must never enter
+# the context — Dockerfile.server builds the musl addon in-image and copies it
+# from the builder stage into the runtime.
+**/wasm-core/target
+**/wasm-core/pkg
+**/wasm-core-node/target
+**/wasm-core-node/native
+**/.turbo
+**/test-results
+**/.jest-cache
+# quick 261007-fsa (cache stability): the packages' RUNTIME-STATE dirs — written
+# continuously by the host dev/jest runs (262MB in packages/server/storage:
+# avatars/drafts/logs) — NEVER belong to a build context (deployments mount it
+# as a volume; the runtime stages mkdir their own). Their writes invalidated
+# COPY packages/<p>/ on every build, defeating the per-pack layer cache.
+# NOTE: TOP-LEVEL ONLY — `**/storage` would also exclude the SOURCE subtree
+# src/services/storage/ (build breakage — discovered by the probe build #22).
+packages/server/storage
+packages/collector/storage
+packages/widget/storage
+packages/frontend/storage
+storage
+**/.turbo/**
 
 # Environment & secrets
 .env

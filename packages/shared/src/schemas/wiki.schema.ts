@@ -1,9 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { z } from "zod";
+import { SLUG_PATTERN, SLUG_MESSAGE } from "./archive.schema";
 
 // ===== Wiki Schemas =====
 
@@ -21,7 +22,10 @@ type WikiQueryParams = z.infer<typeof wikiQueryParamsSchema>;
 
 export const wikiWritePreviewSchema = z.object({
   archiveId: z.string().uuid(),
-  slug: z.string().min(1).max(200),
+  // Phase 249 (LOCK-03): the preview slug shares the create/update charset
+  // (SLUG_PATTERN) — a free-form slug here reaches `establishBacklinks` and is
+  // interpolated into other pages' bodyText.
+  slug: z.string().min(1).max(200).regex(SLUG_PATTERN, SLUG_MESSAGE),
   title: z.string().min(1).max(500),
   content: z.string().min(1),
   action: z.enum(["create", "update"]),
@@ -38,7 +42,10 @@ type WikiWriteApproveRejectInput = z.infer<
 
 export const wikilinkResolveSchema = z.object({
   slugs: z.array(z.string().min(1)).min(1).max(50),
-  archiveId: z.string().uuid().optional(),
+  // Phase 215 gap closure (CR-01): REQUIRED — a body-less resolve was a
+  // cross-org metadata oracle (ArchivePage carries no org column and is not in
+  // TENANT_READ_MODELS, so the archiveId-absent arm probed every org).
+  archiveId: z.string().uuid(),
 });
 type WikilinkResolveInput = z.infer<typeof wikilinkResolveSchema>;
 
@@ -61,7 +68,7 @@ export const mergePagesSchema = z
       .string()
       .min(1)
       .max(200)
-      .regex(/^[a-z0-9-]+$/, "Slug must be lowercase, alphanumeric, hyphens only")
+      .regex(SLUG_PATTERN, SLUG_MESSAGE)
       .optional(),
   })
   .refine((d) => d.pageA !== d.pageB, {

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -40,6 +40,7 @@ jest.mock("../config/env", () => ({
     NODE_ENV: "test",
     SERVER_PORT: 3000,
     COLLECTOR_URL: "http://localhost:3210",
+    COLLECTOR_SECRET: "test-collector-secret-for-unit-tests",
   })),
 }));
 
@@ -172,6 +173,9 @@ describe("rerankCandidates (Phase 93-02 Task 1)", () => {
     });
     // 30s timeout per the plan action.
     expect(opts).toMatchObject({ timeout: 30000 });
+    // quick 261027-kfn: the collector gates /ingest/rerank, so the header rides
+    // the same config object as the timeout.
+    expect(opts.headers["X-Collector-Secret"]).toBe("test-collector-secret-for-unit-tests");
     // Returns the reranked order (D-05 sigmoid scores).
     expect(result).toEqual(RERANKED);
     expect(result.map((r) => r.chunkId)).toEqual(["doc-c-2", "doc-a-0", "doc-b-1"]);
@@ -204,6 +208,26 @@ describe("rerankCandidates (Phase 93-02 Task 1)", () => {
     const result = await rerankCandidates("alpha query", RRF_CANDIDATES);
 
     expect(result).toEqual(RRF_CANDIDATES);
+    expect(mockLogger.warn).toHaveBeenCalled();
+  });
+
+  // quick 261027-kfn / D-04: an unset COLLECTOR_SECRET cannot reach this path
+  // — both Zod schemas (server + collector) reject boot — so the live failure
+  // mode after gating the rerank route is a MISMATCH (secret rotated on one
+  // side only) → 401. Axios throws for the default validateStatus, and the
+  // soft layer must degrade exactly as it does on an outage.
+  it("D-07: on collector 401 (rotated secret), returns original RRF candidates + logger.warn, NOT a throw", async () => {
+    mockGetSetting.mockResolvedValue({ value: "true" });
+    const authErr = Object.assign(new Error("Request failed with status code 401"), {
+      response: { status: 401, data: { error: "Invalid collector secret" } },
+    });
+    mockAxiosPost.mockRejectedValueOnce(authErr);
+
+    const result = await rerankCandidates("alpha query", RRF_CANDIDATES);
+
+    // Same order, same scores — the RRF-ordered input, untouched.
+    expect(result).toEqual(RRF_CANDIDATES);
+    expect(result.map((r) => r.chunkId)).toEqual(["doc-a-0", "doc-b-1", "doc-c-2"]);
     expect(mockLogger.warn).toHaveBeenCalled();
   });
 

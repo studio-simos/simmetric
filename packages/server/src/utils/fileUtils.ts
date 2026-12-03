@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -69,6 +69,15 @@ export function isDraftStorageKey(key: string | null | undefined): boolean {
   // (anti sibling-prefix "drafts-evil", same semantics as A5: reaper:95,
   // isDraftsPath:29).
   if (/^[0-9a-fA-F-]{36}\/uploads\/drafts\//.test(key)) {
+    return true;
+  }
+  // Phase 210 (FILEORG-01, D-04): user-scoped layout arm.
+  // {orgId}/users/{folder}/uploads/drafts/ — same trailing-sep discipline as
+  // the 184 arm above. `[^/]+` matches the folder segment exactly once —
+  // usernames cannot contain `/` after sanitizeUsernameSlug (the `[\\/]→"."`
+  // rewrite in fileName.ts), so a single-segment folder match cannot
+  // swallow a sibling purpose (drafts-evil etc.).
+  if (/^[0-9a-fA-F-]{36}\/users\/[^/]+\/uploads\/drafts\//.test(key)) {
     return true;
   }
   // Legacy arm: backfilled rows carry filePath — delegate to the existing

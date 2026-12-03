@@ -2,12 +2,40 @@
 # Server — Multi-stage Dockerfile
 # ============================================================
 
+# Stage 0: Native RRF addon (musl)
+# ─────────────────────────────────────────────────────────────
+# The server imports packages/wasm-core-node/native/rrf.node at load time and
+# has NO TypeScript fallback (Q6=b), so the addon must be built for the target
+# image's libc. This stage is pinned BY DIGEST, not by a floating tag: the
+# digest is what makes the toolchain reproducible, and it replaces the previous
+# `curl https://sh.rustup.rs | sh` step — no remote script executes at build
+# time (supply-chain finding). rust:1.99-alpine is multi-arch and its host
+# triple is <arch>-unknown-linux-musl, so BuildKit builds the matching arch
+# natively; no TARGETARCH→triple mapping or `rustup target add` is needed.
+# The toolchain is only used at BUILD time; the runtime image stays air-gapped.
+FROM rust:1.99-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS rrf-builder
+
+# build.mjs is plain Node; the Rust image ships no Node runtime.
+# hadolint ignore=DL3018
+RUN apk add --no-cache nodejs
+
+WORKDIR /app
+# Only the two Rust crates are needed (wasm-core-node depends on wasm-core by
+# path). `.dockerignore` excludes host target/ and native/ output, so a
+# developer's glibc .node can never leak into this stage.
+COPY packages/wasm-core/ packages/wasm-core/
+COPY packages/wasm-core-node/ packages/wasm-core-node/
+# build.mjs detects the musl host via `rustc -vV` and adds
+# `-C target-feature=-crt-static`: musl's default static CRT is incompatible
+# with the crate's cdylib type, and cargo would otherwise refuse to build it.
+RUN cd packages/wasm-core-node && node build.mjs && test -s native/rrf.node
+
 # Stage 1: Build shared + server
-FROM node:24-alpine AS builder
+FROM node:26-alpine AS builder
 
 # (unpinned build deps — project policy: rely on Alpine point-release rebuilds)
 # hadolint ignore=DL3018
-RUN corepack enable && apk add --no-cache python3 make g++ cairo-dev pango-dev libjpeg-turbo-dev giflib-dev librsvg-dev
+RUN npm install -g corepack@0.36.0 && corepack enable && apk add --no-cache python3 make g++ cairo-dev pango-dev libjpeg-turbo-dev giflib-dev librsvg-dev
 
 WORKDIR /app
 
@@ -24,22 +52,60 @@ COPY packages/widget/package.json packages/widget/
 RUN --mount=type=cache,id=pnpm-store-server,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
 
-# Copy source code
+# ─── Layer: shared ──────────────────────────────────────────────
+# quick 261007-fsa (build caching): EVERY pack builds in its OWN layer —
+# Docker's layer cache skips the pack-build step unless ITS source changed.
+# Copy shared source and build it in one isolated layer.
 COPY packages/shared/ packages/shared/
-COPY packages/server/ packages/server/
+RUN pnpm --filter shared build
 
-# Generate Prisma client (into pnpm store)
+# ─── Layer: native RRF addon (musl) ─────────────────────────────
+# Built in the pinned rrf-builder stage; only the artifact enters this stage
+# (it is gitignored, so it is never in the build context). The loader resolves
+# it by absolute path at runtime (packages/server/src/services/rrfNative.ts →
+# <repo-root>/packages/wasm-core-node/native/rrf.node); no JS package files are
+# needed, hence just the directory and the .node.
+RUN mkdir -p packages/wasm-core-node/native
+COPY --from=rrf-builder /app/packages/wasm-core-node/native/rrf.node packages/wasm-core-node/native/rrf.node
+
+# ─── Layer: server — prisma codegen PRIMA del codice app ────────
+# The codegen only needs the schema/config (NOT app sources): a server-source
+# edit leaves this layer CACHED; only the app-code layer below re-runs.
+COPY packages/server/prisma/ packages/server/prisma/
+COPY packages/server/prisma.config.ts packages/server/prisma.config.ts
+# db:generate = `prisma generate && node scripts/fix-prisma-pnpm.cjs` — the
+# fix script belongs to THIS layer too (scripts dir: cache-friendly, rarely touched).
+COPY packages/server/scripts/ packages/server/scripts/
 RUN pnpm --filter server db:generate
 
-# Build shared first, then server
-RUN pnpm --filter shared build && pnpm --filter server build
+# ─── Layer: server app code ─────────────────────────────────────
+# ─── Layer: server app ────
+# NOTE (quick 261007-fsa): cache-stabilità garantita da `.dockerignore` += `**/storage`
+# — il runtime-state dell'host (262MB di avatars/drafts/logs in packages/server/storage)
+# non entra più nel context: la COPY resta content-stable e il layer si invalida SOLO
+# su un vero cambiamento di sorgente.
+COPY packages/server/ packages/server/
+RUN pnpm --filter server build
 
 # Stage 2: Runtime
-FROM node:24-alpine AS runtime
+FROM node:26-alpine AS runtime
 
 # (unpinned runtime deps — project policy: rely on Alpine point-release rebuilds)
+# postgresql-client provides `pg_dump`, which the enterprise backup pipeline
+# spawns (backupService.ts). Without it every backup fails with
+# "spawn pg_dump ENOENT" on the Docker deployment.
 # hadolint ignore=DL3018
-RUN corepack enable && apk add --no-cache git poppler-utils chromium nss freetype harfbuzz ca-certificates ttf-freefont docker-cli
+RUN npm install -g corepack@0.36.0 && corepack enable && apk add --no-cache git poppler-utils chromium nss freetype harfbuzz ca-certificates ttf-freefont docker-cli postgresql-client
+
+# Boot tools as GLOBALS (deploy-incident 2026-10-07, Coolify): the entrypoint
+# runs `npx prisma generate / migrate deploy / db seed` on EVERY boot — with
+# the --prod filtered install the `prisma` CLI and `tsx` (devDependencies)
+# are ABSENT from node_modules, so npx downloaded them from the network at
+# runtime on every container start (multi-minute boot on small hosts → the
+# compose dependency-wait declared the server unhealthy). Global installs
+# (npm i -g → /usr/local/bin, in PATH) bake the CLIs + engines into the
+# image; boot-time generate/seed become local-only and fast.
+RUN npm i -g prisma@7.10.0 tsx@4.23.13
 
 WORKDIR /app
 
@@ -51,13 +117,22 @@ COPY packages/collector/package.json packages/collector/
 COPY packages/frontend/package.json packages/frontend/
 COPY packages/widget/package.json packages/widget/
 
-# Install production dependencies only (prisma is now a prod dep)
+# Install production dependencies ONLY for this service (quick 261007-fsa):
+# filtered install — server + its workspace prod deps (shared); the collector/widget/frontend
+# prod sets (onnxruntime, sharp, parse stacks) do NOT enter this image.
+# Layout preserved (entrypoint-server.sh: cd /app/packages/server; exec node packages/server/dist/index.js).
 RUN --mount=type=cache,id=pnpm-store-server,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile --prod
+    pnpm install --frozen-lockfile --prod --filter "server..."
 
 # Copy built artifacts
 COPY --from=builder /app/packages/shared/dist/ packages/shared/dist/
 COPY --from=builder /app/packages/server/dist/ packages/server/dist/
+# Native RRF addon, built in the pinned rrf-builder stage for this image's
+# architecture (rust:1.99-alpine is multi-arch and always musl). It is
+# gitignored in the repo, so it is never in the build context: copy it from the
+# builder explicitly. The loader resolves it at
+# <repo-root>/packages/wasm-core-node/native/rrf.node (repo root = /app here).
+COPY --from=builder /app/packages/wasm-core-node/native/rrf.node packages/wasm-core-node/native/rrf.node
 
 # Copy Prisma schema, config, and scripts from builder
 COPY --from=builder /app/packages/server/prisma/ packages/server/prisma/

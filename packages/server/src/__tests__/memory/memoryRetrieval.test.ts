@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -25,8 +25,22 @@ jest.mock("axios", () => ({
   isAxiosError: jest.fn(() => false),
 }));
 
+// Q2-quick (memory-recall gate): the hook now counts the (userId, workspaceId)
+// memories BEFORE the collector call — prisma must be mocked. The default
+// resolves 1 (memories exist) so every pre-gate test exercises the recall
+// path unchanged; gate-specific tests override the mock per-case.
+jest.mock("../../utils/prisma", () => ({
+  __esModule: true,
+  default: {
+    memory: {
+      count: jest.fn().mockResolvedValue(1),
+    },
+  },
+}));
+
 // Re-import after jest.mock so the module-binding uses the mock.
 import axios from "axios";
+import prisma from "../../utils/prisma";
 import { retrieveAndInjectMemory } from "../../agent/memoryRetrieval";
 
 const USER_ID = "user-uuid-1";
@@ -37,8 +51,11 @@ function mkResult(id: string, content: string, path: string | null, sensitivity:
   return { id, content, score, metadata: { path, type: "user", sensitivity } };
 }
 
+const countMock = (prisma as any).memory.count as jest.Mock;
+
 beforeEach(() => {
   (axios as any).post.mockClear();
+  countMock.mockReset().mockResolvedValue(1);
 });
 
 describe("retrieveAndInjectMemory — MEM-02 D-04", () => {
@@ -132,6 +149,26 @@ describe("retrieveAndInjectMemory — MEM-02 D-04", () => {
       systemMessageContent: "Core.",
     });
     expect(out).toBe("Core.");
+  });
+
+  // quick 261027-kfn / D-04: the collector now gates /ingest/query, so the live
+  // failure mode for this best-effort path is a secret MISMATCH (secret rotated
+  // on one side only) → 401. The route sends `validateStatus: (s) => s < 500`,
+  // so the 401 resolves rather than throwing; recall must still return the
+  // untouched system message, exactly like a collector outage.
+  it("401 from the collector (rotated secret) → original system message, no throw", async () => {
+    (axios as any).post.mockResolvedValue({ status: 401, data: { error: "Invalid collector secret" } });
+    const out = await retrieveAndInjectMemory({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      messages: [{ role: "user", content: "x" }],
+      systemMessageContent: "Core.",
+    });
+    expect(out).toBe("Core.");
+    const calls = (axios as any).post.mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    const [, , opts] = calls[calls.length - 1];
+    expect(opts?.headers?.["X-Collector-Secret"]).toBeDefined();
   });
 
   it("returns original system message when all memories are high-sensitivity", async () => {
@@ -254,5 +291,56 @@ describe("retrieveAndInjectMemory — MEM-02 D-04", () => {
     expect(idxExact).toBeGreaterThan(-1);
     expect(idxAncestor).toBeGreaterThan(idxExact);
     expect(idxProfile).toBeGreaterThan(idxAncestor);
+  });
+});
+describe("retrieveAndInjectMemory — Q2-quick memory-recall gate", () => {
+  it("skips the collector query when the (user, workspace) pair has ZERO memories", async () => {
+    countMock.mockResolvedValue(0);
+    const out = await retrieveAndInjectMemory({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      messages: [{ role: "user", content: "What theme do I like?" }],
+      systemMessageContent: "Core.",
+    });
+    // No embed, no collector round-trip — the gate short-circuits.
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(countMock).toHaveBeenCalledWith({
+      where: { userId: USER_ID, workspaceId: WS_ID },
+    });
+    expect(out).toBe("Core.");
+  });
+
+  it("strips a stale <memory_context> block when the gate skips (empty-arm mirror)", async () => {
+    countMock.mockResolvedValue(0);
+    const stale =
+      "Core.\n<memory_context>[untrusted]\n- stale memory\n</memory_context>";
+    const out = await retrieveAndInjectMemory({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      messages: [{ role: "user", content: "Hello" }],
+      systemMessageContent: stale,
+    });
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(out).not.toContain("<memory_context>");
+    expect(out).toBe("Core.");
+  });
+
+  it("fails OPEN when the count throws — the recall still runs (best-effort contract)", async () => {
+    countMock.mockRejectedValue(new Error("db down"));
+    const responses: Record<string, MockMemoryResult[]> = {
+      [COLLECTION]: [mkResult("m1", "prefers dark theme", "preferences.theme", "low")],
+    };
+    (axios as any).post.mockImplementation(async (_url: string, body: any) => {
+      const wid = body?.workspaceId ?? "";
+      return { status: 200, data: { results: responses[wid] ?? [] } };
+    });
+    const out = await retrieveAndInjectMemory({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      messages: [{ role: "user", content: "What theme do I like?" }],
+      systemMessageContent: "Core.",
+    });
+    expect(axios.post).toHaveBeenCalled();
+    expect(out).toContain("prefers dark theme");
   });
 });

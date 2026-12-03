@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -205,6 +205,11 @@ interface OcrResult {
   }>;
   totalPages: number;
   totalTokens: number;
+  // quick FT-2 (20261006-ocr-pricing): the usage-ledger split (the prompt =
+  // image+prompt side; the completion = the generated markdown) — the usage
+  // row + the token-wall exact true-up read it from the finalize stage.
+  promptTokens: number;
+  completionTokens: number;
   totalDurationMs: number;
   hasUnverified: boolean;
   /** Pages whose markdown carries a [FAILED: marker (260829-lkq truthfulness) */
@@ -709,6 +714,39 @@ async function runOcrSetupStage(jobId: string): Promise<SetupResult | null> {
  * PDF flow returns an `OcrResult` (pageResults + totals) for the Finalize
  * stage to consume.
  */
+/**
+ * S-251-16 (Phase 252): hard ceiling on the pages a single OCR job may render.
+ *
+ * A PDF declares its page count in `pdfDoc.numPages`. Without a ceiling,
+ * a hostile or simply mis-generated document makes the pipeline render and
+ * send every page to the vision model — minutes of CPU, gigabytes of images and
+ * a metered model bill. 2000 pages is far above a real archival document.
+ *
+ * Deliberately a constant, not a setting: the same value must hold for every
+ * deployment, and a per-deployment knob would need `.env.example` parity.
+ */
+export const OCR_MAX_PAGES = 2000;
+
+/**
+ * Throw when a job declares more pages than {@link OCR_MAX_PAGES}. Called
+ * immediately after `pdfDoc.numPages` and before `startOcrJob` / the first
+ * render, so no excess page is rendered or sent to the model. The plain Error
+ * is handled by the pipeline's outer catch as a job FAILURE (never as a user
+ * cancellation). Logs the measured count and the cap only — never content.
+ */
+export function assertOcrPageCountWithinCap(totalPages: number, jobId: string): void {
+  if (totalPages > OCR_MAX_PAGES) {
+    logger.error("[ocr] Page cap exceeded", {
+      jobId,
+      totalPages,
+      maxPages: OCR_MAX_PAGES,
+    });
+    throw new Error(
+      `OCR page limit exceeded: ${totalPages} pages > ${OCR_MAX_PAGES} cap (OCR_MAX_PAGES)`,
+    );
+  }
+}
+
 async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
   const { job, pdfBuffer, pdfPath, contentHash, isImage, modelConfig, effectiveModelName, userId, ocrPrompt } = setup;
   const jobId = job.id;
@@ -790,10 +828,15 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
       imageOcrResult.tokensUsed,
     );
 
-    // Write concatenated file (same as PDF flow)
-    const rawDir = path.resolve(ARCHIVES_BASE, job.archiveId, "raw_sources");
-    await fs.mkdir(rawDir, { recursive: true });
-    const concatRelPath = "raw_sources/concatenated.md";
+    // Write concatenated file (same as PDF flow). JOB-SCOPED raw layout: the
+    // legacy flat raw_sources/ shared page-NNNN.* names across the WHOLE
+    // archive — a later job overwrote an earlier job's page files, so the
+    // preview's side-by-side showed ANOTHER document's page image beside
+    // this job's correct extracted text (image|text correspondence break).
+    // New writes go under raw_sources/<jobId>/; legacy paths stay readable.
+    const jobRawDir = path.resolve(ARCHIVES_BASE, job.archiveId, "raw_sources", jobId);
+    await fs.mkdir(jobRawDir, { recursive: true });
+    const concatRelPath = `raw_sources/${jobId}/concatenated.md`;
     validateArchivePath(
       path.resolve(ARCHIVES_BASE, job.archiveId),
       concatRelPath,
@@ -811,6 +854,10 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
         totalPages: 1,
         qualityScore: imageQualityScore.overall,
         totalTokens: imageOcrResult.tokensUsed,
+        // quick FT-2: the split + the model for the usage-ledger arm
+        promptTokens: imageOcrResult.promptTokens ?? 0,
+        completionTokens: imageOcrResult.tokensUsed,
+        model: effectiveModelName,
         totalDurationMs: imageOcrResult.durationMs,
         hasUnverified: guardResult.hasUnverified,
       },
@@ -857,6 +904,9 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
     .promise;
 
   const totalPages = pdfDoc.numPages;
+  // S-251-16: refuse an oversized job BEFORE the job is started or a single
+  // page is rendered. The outer catch marks the job FAILED.
+  assertOcrPageCountWithinCap(totalPages, jobId);
   await startOcrJob(jobId, totalPages);
 
   // ---- Step 5: Sequential page loop (D-07) ----
@@ -869,6 +919,10 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
   }> = [];
 
   let totalTokens = 0;
+  // quick FT-2 (20261006-ocr-pricing): the usage-ledger split (the prompt =
+  // image+prompt side; the completion = the generated markdown)
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
   let totalDurationMs = 0;
   let hasUnverified = false;
   // 260829-lkq: pages that end with a [FAILED: marker — surfaced in the job
@@ -1223,11 +1277,16 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
       );
 
       // ---- 5e. Write Markdown to raw/ (file-first ordering) ----
-      const rawDir = path.resolve(ARCHIVES_BASE, job.archiveId, "raw_sources");
-      await fs.mkdir(rawDir, { recursive: true });
+      const jobRawDir = path.resolve(ARCHIVES_BASE, job.archiveId, "raw_sources", jobId);
+      await fs.mkdir(jobRawDir, { recursive: true });
 
+      // JOB-SCOPED raw layout: page files live under raw_sources/<jobId>/ —
+      // the legacy flat raw_sources/page-NNNN.* names were shared across the
+      // WHOLE archive, so a later job overwrote an earlier job's pages and
+      // the preview's side-by-side (image | extracted text) showed another
+      // document's image beside this job's correct text.
       const paddedPage = String(currentPage).padStart(4, "0");
-      const markdownRelPath = `raw_sources/page-${paddedPage}.md`;
+      const markdownRelPath = `raw_sources/${jobId}/page-${paddedPage}.md`;
       validateArchivePath(
         path.resolve(ARCHIVES_BASE, job.archiveId),
         markdownRelPath,
@@ -1240,7 +1299,7 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
       await fs.writeFile(markdownPath, pageMarkdown, "utf-8");
 
       // ---- 5f. Write source PNG alongside ----
-      const imageRelPath = `raw_sources/page-${paddedPage}.png`;
+      const imageRelPath = `raw_sources/${jobId}/page-${paddedPage}.png`;
       validateArchivePath(
         path.resolve(ARCHIVES_BASE, job.archiveId),
         imageRelPath,
@@ -1261,6 +1320,10 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
         durationMs: ocrResult.durationMs,
       });
       totalTokens += ocrResult.tokensUsed;
+      // quick FT-2 (20261006-ocr-pricing): the usage-ledger split per page
+      // (prompt_eval_count = the image+prompt side; eval_count = the output)
+      totalPromptTokens += ocrResult.promptTokens ?? 0;
+      totalCompletionTokens += ocrResult.tokensUsed;
       totalDurationMs += ocrResult.durationMs;
 
       // ---- 5h. Update progress ----
@@ -1300,6 +1363,9 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
     pageResults,
     totalPages,
     totalTokens,
+    // quick FT-2: the usage-ledger split for the finalize's settle
+    promptTokens: totalPromptTokens,
+    completionTokens: totalCompletionTokens,
     totalDurationMs,
     hasUnverified,
     failedPages,
@@ -1321,7 +1387,7 @@ async function runOcrStage(setup: SetupResult): Promise<OcrResult | null> {
  * the OCR stage).
  */
 async function runOcrFinalizeStage(ocr: OcrResult): Promise<void> {
-  const { job, pageResults, totalPages, totalTokens, totalDurationMs, hasUnverified, failedPages, contentHash, effectiveModelName, userId } = ocr;
+  const { job, pageResults, totalPages, totalTokens, promptTokens, completionTokens, totalDurationMs, hasUnverified, failedPages, contentHash, effectiveModelName, userId } = ocr;
   const jobId = job.id;
 
   // ---- Step 6: Concatenate page results ----
@@ -1342,9 +1408,12 @@ async function runOcrFinalizeStage(ocr: OcrResult): Promise<void> {
   );
 
   // ---- Step 8: Write concatenated file ----
-  const rawDir = path.resolve(ARCHIVES_BASE, job.archiveId, "raw_sources");
-  await fs.mkdir(rawDir, { recursive: true });
-  const concatRelPath = "raw_sources/concatenated.md";
+  // JOB-SCOPED raw layout (see the OCR stage's page-file comment): the
+  // concatenated summary writes under the job's own dir — the flat shared
+  // raw_sources/concatenated.md was cross-job overwritten too.
+  const jobRawDir = path.resolve(ARCHIVES_BASE, job.archiveId, "raw_sources", jobId);
+  await fs.mkdir(jobRawDir, { recursive: true });
+  const concatRelPath = `raw_sources/${jobId}/concatenated.md`;
   validateArchivePath(
     path.resolve(ARCHIVES_BASE, job.archiveId),
     concatRelPath,
@@ -1400,6 +1469,11 @@ async function runOcrFinalizeStage(ocr: OcrResult): Promise<void> {
       totalPages,
       qualityScore: qualityScore.overall,
       totalTokens,
+      // quick FT-2: the usage-ledger split rides the result (the settle reads
+      // it for the WorkspaceTokenUsage row + the token-wall exact true-up)
+      promptTokens,
+      completionTokens,
+      model: effectiveModelName,
       totalDurationMs,
       hasUnverified,
       failedPages,

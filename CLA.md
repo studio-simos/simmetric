@@ -17,8 +17,8 @@ Simmetric Chat project, you agree to the terms below.
 - **"Contribution"** — any source code, documentation, configuration, or
   other work of authorship intentionally submitted to the Simmetric Chat
   project by you.
-- **"Maintainer"** — Simone Foschi (s.foschi@protonmail.com), the copyright
-  holder of the Simmetric Chat project.
+- **"Maintainer"** — Simone Foschi (Simmetric Chat), s.foschi@protonmail.com —
+  the copyright holder of the project.
 - **"Project"** — the Simmetric Chat open-source community repository and
   its derivative works, including the enterprise plugin.
 
@@ -69,7 +69,7 @@ irrevocable.
 
 ---
 
-To sign this CLA, include the following line in your first pull request
+To sign this CLA, include the following line in each pull request
 description:
 
 ```

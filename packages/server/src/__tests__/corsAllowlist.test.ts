@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -27,6 +27,7 @@ jest.mock("../utils/prisma", () => {
 import { createApp } from "../index";
 import { clearEnvCache } from "../config/env";
 import prisma from "../utils/prisma";
+import { invalidateWidgetOriginCache } from "../services/widgetOriginAllowlistService";
 import request from "supertest";
 
 const app = createApp();
@@ -44,6 +45,9 @@ afterAll(async () => {
 beforeEach(() => {
   process.env.ALLOWED_ORIGINS = TEST_ALLOWLIST;
   clearEnvCache();
+  // Module-level cache survives between tests — reset it so each test starts
+  // from a cold allowlist (the widget path tests below assert read counts).
+  invalidateWidgetOriginCache();
   // widgetCors DB lookup returns no widgets → origin not allowed → 403, no ACAO.
   (prisma.widget.findMany as jest.Mock).mockResolvedValue([]);
 });
@@ -51,6 +55,7 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.ALLOWED_ORIGINS;
   clearEnvCache();
+  invalidateWidgetOriginCache();
   (prisma.widget.findMany as jest.Mock).mockReset();
 });
 
@@ -89,6 +94,32 @@ describe("SEC-01 CORS allowlist preflight", () => {
     // widgetCors found no DB widget match → 403 + no ACAO.
     expect(res.status).toBe(403);
     expect(res.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+
+  it("widget path answer is cached across requests (one DB read per TTL)", async () => {
+    (prisma.widget.findMany as jest.Mock).mockResolvedValue([
+      { allowedOrigins: '["https://widget.example"]' },
+    ]);
+
+    const first = await request(app)
+      .options("/api/internal/widget/anything")
+      .set("Origin", "https://widget.example")
+      .set("Access-Control-Request-Method", "POST");
+    expect(first.status).toBe(204);
+    expect(first.headers["access-control-allow-origin"]).toBe(
+      "https://widget.example",
+    );
+
+    const second = await request(app)
+      .options("/api/internal/widget/anything")
+      .set("Origin", "https://widget.example")
+      .set("Access-Control-Request-Method", "POST");
+    expect(second.status).toBe(204);
+    expect(second.headers["access-control-allow-origin"]).toBe(
+      "https://widget.example",
+    );
+
+    expect(prisma.widget.findMany).toHaveBeenCalledTimes(1);
   });
 
   it("unset ALLOWED_ORIGINS falls back to default (contains localhost:5173)", async () => {

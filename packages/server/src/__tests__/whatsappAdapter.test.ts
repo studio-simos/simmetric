@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -22,6 +22,7 @@ jest.mock("../utils/logger", () => ({
 }));
 
 import { encrypt } from "../services/encryptionService";
+import { logger } from "../utils/logger";
 import {
   WhatsappAdapter,
   WhatsappApiError,
@@ -30,8 +31,13 @@ import {
   getWhatsappApiBaseOverride,
 } from "../services/connectors/whatsapp";
 import { splitMessage } from "../services/connectors/telegram";
-import { getAdapter, isPlatformImplemented } from "../services/connectors/registry";
-import type { ConnectorPipelineRow } from "../services/connectors/base";
+import {
+  clearAdapters,
+  getAdapter,
+  isPlatformImplemented,
+  registerAdapter,
+} from "../services/connectors/registry";
+import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
 
 const ACCESS_TOKEN = "eaag-unit-test-token-not-a-real-token";
 const PHONE_ID = "109876543210987";
@@ -135,10 +141,18 @@ function whatsappWebhook(overrides: Record<string, unknown> = {}, messageOverrid
   };
 }
 
-// ─── D-06: module-load registration ────────────────────────────────────
+// ─── Explicit registration (D-04: no module-load side effect) ──────────
 
-describe("registration (module load)", () => {
-  it("registerAdapter('whatsapp') ran at module load — isPlatformImplemented flips true", () => {
+describe("explicit adapter registration", () => {
+  it("is NOT registered by importing the module — the init must register it (D-04)", () => {
+    clearAdapters();
+    expect(isPlatformImplemented("whatsapp")).toBe(false);
+    expect(getAdapter("whatsapp")).toBeUndefined();
+  });
+
+  it("registers after an explicit registerAdapter — isPlatformImplemented flips true", () => {
+    clearAdapters();
+    registerAdapter("whatsapp", new WhatsappAdapter());
     expect(isPlatformImplemented("whatsapp")).toBe(true);
     expect(getAdapter("whatsapp")).toBeInstanceOf(WhatsappAdapter);
   });
@@ -165,6 +179,117 @@ describe("parseIncomingWebhook (D-06/P10)", () => {
     expect(msg!.platformUserId).toBe("491234567890");
     expect(msg!.platformUserId.startsWith("+")).toBe(false);
     expect(msg!.platformUserId).toMatch(/^\d+$/);
+  });
+
+  it("maps EVERY message in a batched delivery (CR-01: no silent drop after the 200 ACK)", () => {
+    const body = whatsappWebhook({}, [
+      { from: "491234567890", id: "wamid.SECOND", type: "text", text: { body: "Second" } },
+      { from: "491234567890", id: "wamid.THIRD", type: "text", text: { body: "Third" } },
+    ]);
+    const msgs = adapter.parseIncomingWebhookBatch(body);
+    expect(msgs.map((m) => m.platformMessageId)).toEqual([
+      "wamid.HBgNNDkxMjM0NTY3ODkwFQIAERGG",
+      "wamid.SECOND",
+      "wamid.THIRD",
+    ]);
+    expect(msgs.map((m) => m.text)).toEqual(["Hello", "Second", "Third"]);
+  });
+
+  it("maps messages across MULTIPLE entries and changes (CR-01)", () => {
+    const body = {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                metadata: { phone_number_id: PHONE_ID },
+                messages: [{ from: "1", id: "wamid.A", type: "text", text: { body: "a" } }],
+              },
+            },
+            {
+              value: {
+                metadata: { phone_number_id: PHONE_ID },
+                messages: [{ from: "2", id: "wamid.B", type: "text", text: { body: "b" } }],
+              },
+            },
+          ],
+        },
+        {
+          changes: [
+            {
+              value: {
+                metadata: { phone_number_id: PHONE_ID },
+                messages: [{ from: "3", id: "wamid.C", type: "text", text: { body: "c" } }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    expect(adapter.parseIncomingWebhookBatch(body).map((m) => m.platformMessageId)).toEqual([
+      "wamid.A",
+      "wamid.B",
+      "wamid.C",
+    ]);
+  });
+
+  // Tenant binding (WR-01): one Meta app can fan several phone numbers onto a
+  // single callback URL; a value addressed to another number is not this
+  // connector's traffic.
+  it("drops a value whose phone_number_id does not match the connector (WR-01)", () => {
+    const connector = { configEncrypted: encrypt(JSON.stringify({ phoneNumberId: "OTHER-PHONE" })) };
+    expect(adapter.parseIncomingWebhookBatch(whatsappWebhook(), connector)).toHaveLength(0);
+    expect(adapter.parseIncomingWebhook(whatsappWebhook(), connector)).toBeNull();
+  });
+
+  it("keeps a value whose phone_number_id matches the connector (WR-01)", () => {
+    const connector = { configEncrypted: encrypt(JSON.stringify({ phoneNumberId: PHONE_ID })) };
+    expect(adapter.parseIncomingWebhookBatch(whatsappWebhook(), connector)).toHaveLength(1);
+  });
+
+  it("skips the binding when the connector carries no phoneNumberId (WR-01)", () => {
+    const connector = { configEncrypted: encrypt(JSON.stringify({})) };
+    expect(adapter.parseIncomingWebhookBatch(whatsappWebhook(), connector)).toHaveLength(1);
+  });
+
+  it("fails closed for a configured WhatsApp connector with no phoneNumberId (unbound tenant)", () => {
+    // It carries the appSecret (so it is a live WhatsApp connector) but no
+    // phone number: the tenant cannot be bound, so the delivery is dropped
+    // rather than attributed to an arbitrary tenant.
+    const connector = { configEncrypted: encrypt(JSON.stringify({ appSecret: "s3cret" })) };
+    expect(adapter.parseIncomingWebhookBatch(whatsappWebhook(), connector)).toHaveLength(0);
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it("resolves the display name PER SENDER in a batched value (no identity misattribution)", () => {
+    const body = {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                metadata: { phone_number_id: PHONE_ID },
+                contacts: [
+                  { profile: { name: "Alice" }, wa_id: "111" },
+                  { profile: { name: "Bob" }, wa_id: "222" },
+                ],
+                messages: [
+                  { from: "111", id: "wamid.A", type: "text", text: { body: "a" } },
+                  { from: "222", id: "wamid.B", type: "text", text: { body: "b" } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const msgs = adapter.parseIncomingWebhookBatch(body);
+    expect(msgs.map((m) => [m.platformUserId, m.platformUserName])).toEqual([
+      ["111", "Alice"],
+      ["222", "Bob"],
+    ]);
   });
 
   it("statuses-only delivery (no messages array) → null (D-06 silent drop)", () => {
@@ -553,7 +678,6 @@ describe("secret discipline (T-200-10)", () => {
 
 describe("adapter source hygiene (INFO-2)", () => {
   it("whatsapp.ts contains NO prisma reference (router-side failHealth is the sole persistence site)", () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const fs = require("fs") as typeof import("fs");
     const path = require("path") as typeof import("path");
     const source = fs.readFileSync(

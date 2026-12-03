@@ -24,6 +24,9 @@
 # Qdrant (opt-in, only if VECTOR_DB_PROVIDER=qdrant):
 #   docker compose --profile qdrant -f docker/docker-compose.infra.yml up -d
 #
+# Milvus (opt-in, only if VECTOR_DB_PROVIDER=milvus — Phase 223):
+#   docker compose --profile milvus -f docker/docker-compose.infra.yml up -d
+#
 # NOTE: This file is distinct from docker-compose.dev.yml, which is a
 # "service override" meant to extend the production docker-compose.yml for
 # pure-docker dev (no dev container). Pick ONE workflow:
@@ -77,6 +80,76 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # ─── Milvus standalone (Vector DB — Phase 223) ─────
+  # Optional: only needed if VECTOR_DB_PROVIDER=milvus in .env.
+  # Standalone = 3 containers (milvus + milvus-etcd + milvus-minio DEDICATED
+  # — never shared with the app's minio). Pinned tags, healthchecks from the
+  # official Milvus 2.6 reference (curl healthz — the image ships curl).
+  # gRPC 19530 published on loopback for the dev-container collector;
+  # 9091 (health/metrics/WebUI) published for debugging.
+  # Start on demand: `docker compose --profile milvus -f docker/docker-compose.infra.yml up -d`
+  milvus-etcd:
+    image: quay.io/coreos/etcd:v3.5.25
+    container_name: simmetric-chat-dev-milvus-etcd
+    profiles: ["milvus"]
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - milvus-etcd-data-dev:/etcd
+    command: etcd -advertise-client-urls=http://milvus-etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: unless-stopped
+
+  milvus-minio:
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
+    container_name: simmetric-chat-dev-milvus-minio
+    profiles: ["milvus"]
+    environment:
+      MINIO_ROOT_USER: ${MILVUS_MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MILVUS_MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - milvus-minio-data-dev:/minio_data
+    command: minio server /minio_data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: unless-stopped
+
+  milvus:
+    image: milvusdb/milvus:v2.6.22
+    container_name: simmetric-chat-dev-milvus
+    profiles: ["milvus"]
+    command: ["milvus", "run", "standalone"]
+    ports:
+      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
+      - "127.0.0.1:${MILVUS_HEALTH_PORT:-9091}:9091"
+    environment:
+      ETCD_ENDPOINTS: milvus-etcd:2379
+      MINIO_ADDRESS: milvus-minio:9000
+    volumes:
+      - milvus-data-dev:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 90s
+    depends_on:
+      milvus-etcd:
+        condition: service_healthy
+      milvus-minio:
+        condition: service_healthy
+    restart: unless-stopped
+
   # ─── Ollama (Local LLM) ─────────────────────────────
   # DEACTIVATED BY DEFAULT: this project uses host-native Ollama
   # (systemd service on 127.0.0.1:11434) so models stay persistent.
@@ -113,6 +186,11 @@ services:
 
 volumes:
   pgdata-dev:
-  ollama-data-dev:
+#  ollama-data-dev:
   qdrant-data-dev:
+  # Phase 223: Milvus standalone internals (milvus + etcd + dedicated
+  # milvus-minio) — opt-in via --profile milvus.
+  milvus-data-dev:
+  milvus-etcd-data-dev:
+  milvus-minio-data-dev:
 

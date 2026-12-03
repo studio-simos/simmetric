@@ -1,0 +1,645 @@
+[
+  {
+    "function": "rrfFuse",
+    "entries": [
+      {
+        "input": [
+          [],
+          [],
+          60
+        ],
+        "note": "empty legs -> empty array"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-a-0",
+              "score": 0.9,
+              "text": "va",
+              "metadata": {
+                "documentId": "doc-a",
+                "documentName": "Doc A"
+              }
+            },
+            {
+              "id": "doc-b-0",
+              "score": 0.8,
+              "text": "vb",
+              "metadata": {
+                "documentId": "doc-b",
+                "documentName": "Doc B"
+              }
+            },
+            {
+              "id": "doc-c-0",
+              "score": 0.7,
+              "text": "vc",
+              "metadata": {
+                "documentId": "doc-c",
+                "documentName": "Doc C"
+              }
+            }
+          ],
+          [],
+          60
+        ],
+        "note": "vector-only: array index is the rank, fields preserved"
+      },
+      {
+        "input": [
+          [],
+          [
+            {
+              "chunkId": "doc-a-0",
+              "documentId": "doc-a",
+              "documentName": "Doc A",
+              "chunkText": "fa",
+              "rank": 99
+            },
+            {
+              "chunkId": "doc-b-0",
+              "documentId": "doc-b",
+              "documentName": "Doc B",
+              "chunkText": "fb",
+              "rank": 42
+            }
+          ],
+          60
+        ],
+        "note": "fts-only: array index wins, the rank field is ignored"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-a-0",
+              "score": 0.9,
+              "text": "vector text",
+              "metadata": {
+                "documentId": "doc-a",
+                "documentName": "Doc A"
+              }
+            }
+          ],
+          [
+            {
+              "chunkId": "doc-a-0",
+              "documentId": "doc-a",
+              "documentName": "Doc A",
+              "chunkText": "fts text"
+            }
+          ],
+          60
+        ],
+        "note": "same chunk in both legs: scores sum, source both, vector fields win"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-x-0",
+              "text": "x",
+              "metadata": {
+                "documentId": "doc-x",
+                "documentName": "Doc X"
+              }
+            },
+            {
+              "id": "doc-y-0",
+              "text": "y",
+              "metadata": {
+                "documentId": "doc-y",
+                "documentName": "Doc Y"
+              }
+            }
+          ],
+          [
+            {
+              "chunkId": "doc-y-0",
+              "documentId": "doc-y",
+              "documentName": "Doc Y",
+              "chunkText": "y"
+            },
+            {
+              "chunkId": "doc-x-0",
+              "documentId": "doc-x",
+              "documentName": "Doc X",
+              "chunkText": "x"
+            }
+          ],
+          60
+        ],
+        "note": "cross-leg duplicates accumulate at their own ranks; equal scores tiebreak documentId ASC"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-a-0",
+              "metadata": {
+                "documentId": "doc-a",
+                "documentName": ""
+              }
+            }
+          ],
+          [
+            {
+              "chunkId": "doc-a-0",
+              "documentId": "doc-a",
+              "documentName": "Resolved From FTS",
+              "chunkText": "fts text"
+            }
+          ],
+          60
+        ],
+        "note": "missing name (empty string normalizes to undefined) and empty text filled from FTS"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-a-0",
+              "text": "v",
+              "metadata": {
+                "documentId": "doc-a",
+                "documentName": "Vector Name"
+              }
+            }
+          ],
+          [
+            {
+              "chunkId": "doc-a-0",
+              "documentId": "doc-a",
+              "documentName": "Fts Name",
+              "chunkText": "f"
+            }
+          ],
+          60
+        ],
+        "note": "first non-empty documentName wins (vector)"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-a-0",
+              "metadata": {
+                "chunkText": "from metadata"
+              }
+            }
+          ],
+          [],
+          60
+        ],
+        "note": "missing metadata.documentId -> empty string; chunkText falls back to metadata"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-a-2",
+              "text": "two",
+              "metadata": {
+                "documentId": "doc-a",
+                "documentName": "Doc A"
+              }
+            }
+          ],
+          [
+            {
+              "chunkId": "doc-a-1",
+              "documentId": "doc-a",
+              "documentName": "Doc A",
+              "chunkText": "one"
+            }
+          ],
+          60
+        ],
+        "note": "equal score and documentId -> chunkIndex ASC"
+      },
+      {
+        "input": [
+          [],
+          [
+            {
+              "chunkId": "doc-a-0",
+              "documentId": "doc-a",
+              "documentName": "",
+              "chunkText": "t"
+            }
+          ],
+          60
+        ],
+        "note": "fts-only empty documentName survives as a present empty string"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "doc-a-0",
+              "text": "",
+              "metadata": {
+                "documentId": "doc-a",
+                "documentName": "N",
+                "chunkText": "meta text"
+              }
+            }
+          ],
+          [],
+          60
+        ],
+        "note": "empty vector text falls back to metadata.chunkText"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "chunk-emoji",
+              "text": "e",
+              "metadata": {
+                "documentId": "😀",
+                "documentName": "Emoji"
+              }
+            }
+          ],
+          [
+            {
+              "chunkId": "chunk-bmp",
+              "documentId": "�",
+              "documentName": "Bmp",
+              "chunkText": "b"
+            }
+          ],
+          60
+        ],
+        "note": "tiebreak documentId uses UTF-16 code-unit order: emoji before U+FFFD"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "z-0",
+              "text": "v",
+              "metadata": {
+                "documentId": "doc",
+                "documentName": "D"
+              }
+            }
+          ],
+          [
+            {
+              "chunkId": "a-0",
+              "documentId": "doc",
+              "documentName": "D",
+              "chunkText": "f"
+            }
+          ],
+          60
+        ],
+        "note": "full tie keeps stable insertion order (vector leg first)"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "550e8400-e29b-41d4-a716-446655440000-12",
+              "text": "t",
+              "metadata": {
+                "documentId": "550e8400-e29b-41d4-a716-446655440000"
+              }
+            }
+          ],
+          [],
+          60
+        ],
+        "note": "chunkIndex derived from the last dash"
+      }
+    ]
+  },
+  {
+    "function": "rrfFuseWorkspaces",
+    "entries": [
+      {
+        "input": [
+          [],
+          [],
+          [],
+          60
+        ],
+        "note": "empty inputs -> empty array"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "documentName": "Doc A",
+                "chunkText": "v",
+                "source": "vector"
+              }
+            ],
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "documentName": "Doc A",
+                "chunkText": "f",
+                "source": "fts"
+              }
+            ]
+          ],
+          [
+            "ws-1",
+            "ws-2"
+          ],
+          [
+            [
+              "ws-1",
+              10
+            ],
+            [
+              "ws-2",
+              4
+            ]
+          ],
+          60
+        ],
+        "note": "corpus-size normalization, source both, first workspace wins"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "chunkText": "a",
+                "source": "vector"
+              }
+            ],
+            [
+              {
+                "chunkId": "doc-b-0",
+                "documentId": "doc-b",
+                "chunkText": "b",
+                "source": "fts"
+              }
+            ],
+            [
+              {
+                "chunkId": "doc-c-0",
+                "documentId": "doc-c",
+                "chunkText": "c",
+                "source": "vector"
+              }
+            ]
+          ],
+          [
+            "ws-missing",
+            "ws-zero",
+            "ws-nan"
+          ],
+          [
+            [
+              "ws-zero",
+              0
+            ],
+            [
+              "ws-nan",
+              null
+            ]
+          ],
+          60
+        ],
+        "note": "missing, zero and NaN corpus sizes use the || 1 divisor"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "chunkText": "b",
+                "source": "vector"
+              }
+            ],
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "chunkText": "a",
+                "source": "fts"
+              },
+              {
+                "chunkId": "doc-b-0",
+                "documentId": "doc-b",
+                "chunkText": "a",
+                "source": "fts"
+              }
+            ]
+          ],
+          [
+            "ws-b",
+            "ws-a"
+          ],
+          [
+            [
+              "ws-b",
+              2
+            ],
+            [
+              "ws-a",
+              1
+            ]
+          ],
+          60
+        ],
+        "note": "per-workspace array rank and first sourceWorkspaceId"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "chunkText": "t",
+                "source": "archive"
+              }
+            ]
+          ],
+          [
+            "ws-1"
+          ],
+          [],
+          60
+        ],
+        "note": "archive-only falls back to fts"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "chunkText": "t",
+                "source": "both"
+              }
+            ]
+          ],
+          [
+            "ws-1"
+          ],
+          [],
+          60
+        ],
+        "note": "both-only also maps to fts (the TS mapper only tests vector/fts flags)"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-b-0",
+                "documentId": "doc-b",
+                "chunkText": "b",
+                "source": "vector"
+              },
+              {
+                "chunkId": "doc-a-2",
+                "documentId": "doc-a",
+                "chunkText": "a2",
+                "source": "vector"
+              }
+            ],
+            [
+              {
+                "chunkId": "doc-a-1",
+                "documentId": "doc-a",
+                "chunkText": "a1",
+                "source": "fts"
+              }
+            ]
+          ],
+          [
+            "ws-1",
+            "ws-2"
+          ],
+          [],
+          60
+        ],
+        "note": "tiebreaker across workspaces: score DESC, documentId ASC"
+      },
+      {
+        "input": [
+          [
+            [],
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "chunkText": "t",
+                "source": "vector"
+              }
+            ]
+          ],
+          [
+            "ws-1",
+            "ws-2"
+          ],
+          [
+            [
+              "ws-1",
+              5
+            ],
+            [
+              "ws-2",
+              5
+            ]
+          ],
+          60
+        ],
+        "note": "empty workspace array contributes nothing"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "documentName": "",
+                "chunkText": "first",
+                "source": "vector"
+              }
+            ],
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "documentName": "Later Name",
+                "chunkText": "second",
+                "source": "fts"
+              }
+            ]
+          ],
+          [
+            "ws-1",
+            "ws-2"
+          ],
+          [
+            [
+              "ws-1",
+              3
+            ],
+            [
+              "ws-2",
+              3
+            ]
+          ],
+          60
+        ],
+        "note": "create-once fields keep the first workspace values, including an empty name"
+      },
+      {
+        "input": [
+          [
+            [
+              {
+                "chunkId": "doc-a-0",
+                "documentId": "doc-a",
+                "chunkText": "t",
+                "source": "fts"
+              }
+            ],
+            [
+              {
+                "chunkId": "doc-b-0",
+                "documentId": "doc-b",
+                "chunkText": "u",
+                "source": "vector"
+              }
+            ]
+          ],
+          [
+            "ws-1",
+            "ws-2"
+          ],
+          [
+            [
+              "ws-1",
+              1
+            ]
+          ],
+          60
+        ],
+        "note": "out-of-range corpus size for the second workspace uses divisor 1"
+      }
+    ]
+  }
+]

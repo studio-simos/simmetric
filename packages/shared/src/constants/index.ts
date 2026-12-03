@@ -1,16 +1,56 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-export { PERMISSION_NAMES, DEFAULT_ROLES, CONFIG_DEFAULTS, MENU_SECTIONS, menuSectionSchema, permissionNameSchema, DEFAULT_ROLE_MENU_SECTIONS, SETTINGS_TAB_PERMISSIONS, DELEGATION_DENYLIST, isDelegatable } from "./permissions";
+export { PERMISSION_NAMES, DEFAULT_ROLES, CONFIG_DEFAULTS, MENU_SECTIONS, menuSectionSchema, permissionNameSchema, DEFAULT_ROLE_MENU_SECTIONS, SETTINGS_TAB_PERMISSIONS, SETTINGS_SECTION_MODIFY_PERMISSIONS, NON_ADMIN_SETTINGS_READ_KEYS, DELEGATION_DENYLIST, isDelegatable, SETTINGS_SUBSECTION_PERMISSIONS, SETTINGS_SUBSECTION_PARENT, SETTINGS_SUBSECTION_KEYS, SETTINGS_SUBSECTION_MODIFY_DOMAIN } from "./permissions";
 export type { PermissionName } from "./permissions";
 
 export { COMMUNITY_FEATURE_DEFAULTS, ENTERPRISE_FEATURE_DEFAULTS } from "./license";
 export type { FeatureFlag } from "./license";
 
-export { PROVIDER_PRESETS } from "./providerPresets";
-export type { ProviderPresetCategory } from "./providerPresets";
+// Phase 248 (CORE-02, D-18/D-20) — DLP unmask retention default/floor/ceiling
+// and the single canonical parser shared by the server resolver, the settings
+// write seam and the core settings panel.
+export {
+  DLP_UNMASK_RETENTION_DEFAULT_DAYS,
+  DLP_UNMASK_RETENTION_MAX_DAYS,
+  DLP_UNMASK_RETENTION_MIN_DAYS,
+  parseCanonicalRetentionDays,
+  parseUnmaskRetentionDays,
+} from "./dlp";
+
+// Phase 255 (LANG-01/LANG-03, D-04/D-13) — instance UI-language vocabulary:
+// the canonical 8-code ordered tuple and the single fail-open resolver shared
+// by the server policy seam and the core settings panel.
+export {
+  UI_LANGUAGE_CODES,
+  resolveUiLanguagePolicy,
+  normalizeUiLanguagePolicy,
+  formatUiLanguageCsv,
+} from "./uiLanguages";
+export type { UiLanguageCode, ResolvedUiLanguagePolicy } from "./uiLanguages";
+
+// Phase 259 (PROF-01) — profile-image cap default/floor/ceiling and the single
+// canonical parse/clamp/resolve/bytes vocabulary shared by the server resolver
+// (DB > ENV > 512 KB), the upload wall and the settings panel.
+export {
+  DEFAULT_AVATAR_MAX_SIZE_KB,
+  AVATAR_MAX_SIZE_FLOOR_KB,
+  AVATAR_MAX_SIZE_CEILING_KB,
+  parseAvatarMaxSizeKb,
+  clampAvatarMaxSizeKb,
+  resolveAvatarMaxSizeKb,
+  avatarMaxBytesFromKb,
+} from "./avatar";
+
+export { PROVIDER_PRESETS, PROVIDER_VERIFICATION_MAX_AGE_DAYS } from "./providerPresets";
+export type { ProviderPresetCategory, ProviderPresetVerification } from "./providerPresets";
+
+// Phase 252 (SEC-06, S-251-09) — the single source of the scaffolding secrets
+// the compose files and .env.example ship. Server and collector reject them at
+// boot in production; neither package re-declares the set.
+export { PLACEHOLDER_SECRETS, isPlaceholderSecret, allowsPlaceholderSecrets } from "./secrets";
 
 // DEFAULT_ORG_SLUG / ROLE_IN_ORG_VALUES are NOT re-exported here: knip
 // (quick-260921-o5z) proved neither has a consumer through this barrel —

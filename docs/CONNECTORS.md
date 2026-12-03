@@ -12,6 +12,17 @@ This guide covers the first-party connector surfaces:
 Connector setup is an **admin** task; the tools then ride the workspace
 agent-config skill palette like any other builtin.
 
+> **Community build.** Both surfaces ship in the AGPL-3.0-or-later community
+> tree. The four platform adapters (Telegram, Discord, Slack, WhatsApp Cloud
+> API) and the Discord Gateway WS transport live in
+> `packages/server/src/services/connectors/` and are registered into the
+> fail-closed registry by an explicit `initConnectors()` at boot — no
+> enterprise plugin and no licence flag is required. This page is the operator
+> guide; the admin **UI** for connectors is not part of this version (see
+> [Configuring connectors](#configuring-connectors)), and the optional UI chunk
+> shipped by the enterprise plugin, when installed, drives these same community
+> routes.
+
 ---
 
 ## Contents
@@ -26,6 +37,7 @@ agent-config skill palette like any other builtin.
 8. [Gmail Tools (Phase 197)](#gmail-tools-phase-197)
 9. [Chat Connectors (Telegram, Discord, Slack, WhatsApp)](#chat-connectors-telegram-discord-slack-whatsapp)
    - [Chat Connector Overview](#chat-connector-overview)
+   - [Configuring connectors](#configuring-connectors)
    - [Webhook vs Polling](#webhook-vs-polling)
    - [Telegram Setup](#telegram-setup)
    - [Discord Setup](#discord-setup)
@@ -167,7 +179,11 @@ the 100-user testing cap.
 
 Every key this feature reads. All are **optional** — unset keys mean the
 provider is simply not configurable (the OAuth start route answers a clear
-`400 { error }`), and the server boots without them.
+`400 { error }`), and the server boots without them — **except
+`COLLECTOR_SECRET`, which is required**: the Zod schema in
+`packages/server/src/config/env.ts` declares it `z.string().min(1,
+"COLLECTOR_SECRET is required")`, so the server fails to start when it is
+missing.
 
 | Key | Applies to | Purpose |
 |-----|------------|---------|
@@ -181,7 +197,7 @@ provider is simply not configurable (the OAuth start route answers a clear
 | `GMAIL_API_BASE_URL` | server | Gmail API base-URL override (default `https://gmail.googleapis.com`). The air-gap lever for the `gmail_*` connector tools (Phase 197). |
 | `COLLECTOR_INGEST_TIMEOUT_MS` | server | Optional operator cap (ms) on the ingest-dispatch wait — the ingest tool waits unbounded when unset (local-CPU embeds can exceed fixed windows). Raise it above ~300s for large PDFs. |
 | `SERVER_URL` | infra | The public server base URL — composes the OAuth redirect URI. ENV-only (never DB-resolved). |
-| `COLLECTOR_URL` / `COLLECTOR_SECRET` | infra | The collector's ingest endpoint and shared secret — the ingest bridge reuses the established multipart contract verbatim (`X-Collector-Secret` header). |
+| `COLLECTOR_URL` / `COLLECTOR_SECRET` | infra | The collector's ingest endpoint and shared secret — the ingest bridge reuses the established multipart contract verbatim (`X-Collector-Secret` header). `COLLECTOR_URL` is optional (defaults to `http://localhost:3210`); **`COLLECTOR_SECRET` is required** — the server does not boot without it. |
 
 Values are documented by NAME only here — never paste real credentials into
 version control. The single exhaustive env documentation lives in the root
@@ -192,30 +208,46 @@ version control. The single exhaustive env documentation lives in the root
 
 ## Connecting in the UI
 
-1. Open **Settings → Advanced → MCP Connections** (admin role).
+1. Open **Tools → Platform → MCP connections** (admin role), or navigate
+   directly to `/mcp-connections`. (The old Settings entry now redirects
+   `connessioni-mcp` to this page.)
 2. **Create connection**: set a name, the MCP server URL, transport type, and
-   (optionally) the workspace scope. Set **Authentication** to **OAuth** and
-   pick the provider (google \| microsoft). Optionally enter a reduced
-   `oauthScopes` space-separated list — the registry may only REDUCE the
+   the destination (a project or a workspace). The form's **Authentication**
+   radio group (rendered only on non-OAuth rows) offers **none** and
+   **static**: choosing static reveals the credential, header-name and
+   value-prefix fields, and the selection travels as `authType` in the
+   `POST`/`PUT` payload. The form does not expose an OAuth provider or a
+   reduced `oauthScopes` list: creating an **OAuth** connection (and
+   optionally a reduced `oauthScopes` list) is done through
+   `POST /api/mcp-connections`, whose schema accepts `authType`,
+   `oauthProvider` and `oauthScopes` — the registry may only REDUCE the
    provider defaults (scope-reduce-only invariant).
-3. Click **Connect** on the oauth row → the app full-page-redirects to the
-   provider consent screen (no popup — the callback returns to
-   `/settings?tab=mcpConnections&oauth=<status>`).
-4. After consent the badge flips to **OAuth ✓**; a pending flow shows the
-   animated **pending** badge, and an expiry within 10 minutes flips the badge
-   to the amber **expiring** variant. Authorization failures surface the
-   ✗ badge with a sanitized error summary tooltip (raw provider errors and
-   secrets stay server-side).
-5. **Reauthorize** (same flow, fresh state) re-runs the consent without
-   reconfiguring the connection; **Revoke** (destructive confirm) wipes the
-   local credential columns and — for Google — revokes the token
-   provider-side.
-6. The **granted scopes** panel (expand the status cell on an authorized row)
-   shows the decoded granted scope chips with the restricted-scope warning
-   when a granted scope belongs to a restricted-scope provider.
+3. There is no **Connect** action in this UI version. Start the flow with
+   `POST /api/mcp-connections/:connectionId/oauth/start` (permission
+   `mcp:oauth:manage`); it returns `{ authorizeUrl }` — open that URL in the
+   browser for the provider consent screen. The public callback redirects to
+   `/settings?tab=mcpConnections&oauth=<status>`.
+4. The list page renders only the connection's runtime `liveStatus` badge
+   (connected/disconnected). OAuth state is available from the API — the
+   `/statuses` and list routes return `oauthStatus`, `tokenExpiresAt`,
+   `oauthScopes` and `oauthErrorSummary` (raw provider errors and secrets
+   stay server-side) — but no OAuth, pending, expiring or error badge is
+   rendered in this UI version.
+5. **Reauthorize** and **Revoke** are not exposed in this UI version; both are
+   API operations. Re-running `POST
+   /api/mcp-connections/:connectionId/oauth/start` re-runs the consent without
+   reconfiguring the connection. `DELETE
+   /api/mcp-connections/:connectionId/oauth` wipes the local credential
+   columns and — for Google — revokes the token provider-side (Microsoft
+   revocation is skipped).
+6. There is no **granted scopes** panel and no expandable status cell in this
+   UI version. The stored granted `oauthScopes` list is returned by the
+   connection status/detail API but is not rendered here.
 
-Lifecycle actions require the `mcp:oauth:manage` permission; they are hidden
-entirely without it (badges and the scope panel stay visible).
+The OAuth lifecycle API routes require the `mcp:oauth:manage` permission; this
+UI version renders no OAuth lifecycle controls and no scope panel. Access to
+the page itself is gated on the `admin:settings` permission (non-admins see an
+admin-only notice).
 
 ---
 
@@ -276,10 +308,9 @@ All three tools fail closed on the
 granted scope set lacks it returns a structured "missing required scope"
 error naming the scope. `gmail.readonly` is already part of the shipped
 Google provider default scopes — no extra configuration is needed — and it is
-a **restricted scope**: the Phase 196 scope panel renders the amber
-restricted-scope warning for Gmail connections (the connection's granted
-scopes panel shows the warning when a granted scope belongs to a
-restricted-scope provider).
+a **restricted scope**. This UI version renders no scope panel and no
+restricted-scope warning; the connection's granted `oauthScopes` list is
+exposed by the status/detail API only.
 
 Admins may reduce (never amplify) the requested scope list per connection —
 but reducing a Gmail connection below `gmail.readonly` (e.g. to the narrower
@@ -314,8 +345,9 @@ the consent screen's audience and the user-count ceiling.
 
 On OAuth connection rows the MCP-transport `mcpClient` reconnect attempts
 log a benign `Failed to connect` line after a successful Connect (OAuth
-connections have no MCP-transport URL to dial; the OAuth state badges show
-the true state). This is a known first-party-tools quirk, not an error.
+connections have no MCP-transport URL to dial; OAuth state is available from
+the status API, not from a badge in this UI version). This is a known
+first-party-tools quirk, not an error.
 
 ---
 
@@ -326,10 +358,31 @@ the true state). This is a known first-party-tools quirk, not an error.
 Chat Connectors are the inbound chat channel surface — the counterpart to the
 MCP connections documented above. An **MCPConnection** is a tool surface the
 agent *calls*; a **ChatConnector** is an inbound chat channel (a messaging
-platform conversation) that feeds the SAME agent pipeline. Connectors are
-created in **Settings → Advanced → Connectors** (admin, `connector:manage`) by
-picking a platform, pasting the platform credentials, and binding the
-connector to a workspace (its knowledge base).
+platform conversation) that feeds the SAME agent pipeline.
+
+### Configuring connectors
+
+In this version connectors are managed through the **admin REST API** — the
+admin **UI** arrives in a later release. Every route below requires an admin
+JWT; mutations require `connector:manage` and reads require `connector:view`,
+with two exceptions: `GET /api/connectors/:id/sessions` and
+`GET /api/connectors/oauth/providers` require `connector:manage`:
+
+| Action | Route |
+|--------|-------|
+| Create | `POST /api/connectors` (platform + credentials) |
+| List / detail | `GET /api/connectors`, `GET /api/connectors/:id` |
+| Update / delete | `PUT /api/connectors/:id`, `DELETE /api/connectors/:id` |
+| Validate credentials | `POST /api/connectors/:platform/validate` |
+| Register / remove the platform webhook | `POST /api/connectors/:id/webhook-setup`, `POST /api/connectors/:id/webhook-remove` |
+| Send a test message | `POST /api/connectors/:id/test` (recipient from `GET /api/connectors/:id/sessions`) |
+| Spend summary | `GET /api/connectors/:id/cost?days=N` |
+
+Create a connector by picking a platform, pasting the platform credentials,
+and binding the connector to a workspace (its knowledge base). The full
+request/response reference is [API.md § Connectors](API.md#connectors); the
+Settings → Connectors section in the web UI deliberately shows a static
+community notice in this version.
 
 Every connector runs the same pipeline: an inbound platform message →
 signature gate (webhook) or poll (polling) → dedup → persistent session/Chat
@@ -342,7 +395,7 @@ booleans only.
 
 | Platform | Ingress | Semantics |
 |----------|---------|-----------|
-| Telegram | webhook **or** polling (per-connector `pollMode`) | Webhook needs a public URL; polling long-polls `getUpdates` from the Bot API — works behind NAT/firewalls with no inbound exposure. The webhook URL is composed from `SERVER_URL` (`${SERVER_URL}/api/connectors/telegram/<connectorId>/webhook`) and registered with Telegram via the webhook-setup route; never body-supplied. |
+| Telegram | webhook **or** polling (per-connector `pollMode`) | Webhook needs a public URL; polling long-polls `getUpdates` from the Bot API — works behind NAT/firewalls with no inbound exposure. The webhook-setup route registers an admin-supplied, schema-validated `url` body field with Telegram; the pollMode-switch path (`PUT /api/connectors/:id`) composes the canonical `${SERVER_URL}/api/connectors/telegram/<connectorId>/webhook` itself. |
 | Discord | WebSocket Gateway | No webhook at all — the connector holds a live Gateway connection (zero-webhook note). |
 | Slack | webhook (Events API) | Slack POSTs signed events to your server; a public URL is required. |
 | WhatsApp | webhook (Cloud API) | Meta POSTs webhook notifications; a public URL is required (verified with the verify-token GET handshake). |
@@ -351,7 +404,8 @@ booleans only.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) → `/newbot`; copy
    the bot token.
-2. In the admin UI create a **telegram** connector with the bot token.
+2. Through the admin API create a **telegram** connector with the bot token
+   (`POST /api/connectors`).
 3. Choose the mode per connector: **webhook** (run the webhook-setup route
    after exposing the server publicly) or **polling** (no public URL needed —
    the poller advances the update cursor).
@@ -361,11 +415,11 @@ booleans only.
 1. In the [Discord Developer Portal](https://discord.com/developers/applications)
    create an application, add a **Bot**, and copy the bot token.
 2. Invite the bot to your server (OAuth2 → URL Generator with the `bot` scope).
-3. Create a **discord** connector in the admin UI with the token.
+3. Create a **discord** connector through the admin API with the token.
 4. **Zero-webhook note:** Discord needs NO webhook registration and NO public
    URL — the connector connects OUT to the Discord Gateway over WebSocket and
-   receives DMs there. This makes Discord the only fully air-gappable inbound
-   channel.
+   receives DMs there. Together with Telegram polling, this makes Discord one
+   of the two fully air-gappable inbound channels.
 
 ### Slack Setup
 
@@ -399,14 +453,14 @@ booleans only.
    Slack validates redirect_uri consistency between the two calls.
 5. **Install paths** — both create a usable connector:
    - **OAuth Connect**: set `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` in the
-     root `.env`; the "Connect with Slack" outline button renders in the
-     create dialog and runs the "Add to Slack" consent flow (comma-joined
-     `chat:write,im:history` scopes; no expiry on the installed token).
-     The signing secret is still required at create time — the OAuth response
-     carries none, and the callback preserves the create-time value.
-   - **Static token**: create a bot token (`xoxb-`) and paste it plus the
-     App's **Signing Secret** (from *Basic Information → App Credentials*) in
-     the create dialog. No OAuth env needed.
+     root `.env`; `POST /api/connectors/:id/oauth/start` redirects to the
+     "Add to Slack" consent flow (comma-joined `chat:write,im:history` scopes;
+     no expiry on the installed token), and the public callback persists the
+     token. The signing secret is still required at create time — the OAuth
+     response carries none, and the callback preserves the create-time value.<!-- VERIFY: code currently makes signingSecret optional in createConnectorSchema and creation succeeds without it, failing closed with 403 only at webhook time (suspect code defect, docs fact-check 2026-11-20) -->
+   - **Static token**: create a bot token (`xoxb-`) and pass it plus the
+     App's **Signing Secret** (from *Basic Information → App Credentials*) to
+     `POST /api/connectors`. No OAuth env needed.
 
 ### WhatsApp Setup
 
@@ -414,7 +468,7 @@ booleans only.
    create an app and add the **WhatsApp** product (WhatsApp Business Platform /
    Cloud API).
 2. Note the **Phone Number ID** of the sending phone (WhatsApp → API Setup).
-3. Create a **whatsapp** connector in the admin UI with:
+3. Create a **whatsapp** connector through the admin API with:
    - the **access token** (from the Meta app's WhatsApp Business platform),
    - **Phone Number ID** (the sending phone's ID — the send target),
    - **App Secret** (Meta App credentials — verifies webhook payloads via
@@ -429,8 +483,9 @@ booleans only.
    ${SERVER_URL}/api/connectors/whatsapp/<connectorId>/webhook
    ```
 
-   The verify-token GET handshake (timing-safe compare → parseInt challenge
-   echo) is answered automatically by the same route.
+   The verify-token GET handshake (timing-safe compare → `hub.challenge`
+   echoed verbatim as `text/plain`, bounded to 256 characters; never parsed as
+   a number) is answered automatically by the same route.
 
 ### Air-Gap Matrix
 
@@ -466,7 +521,7 @@ the platform defaults.
 | Key | Purpose |
 |-----|---------|
 | `TELEGRAM_API_URL` | Telegram Bot API base (default `https://api.telegram.org`) |
-| `DISCORD_API_URL` | Discord REST base (default `https://discord.com/api`) |
+| `DISCORD_API_URL` | Discord REST base (default `https://discord.com/api/v10`) |
 | `DISCORD_GATEWAY_URL` | Discord Gateway WS base (default wss gateway host) |
 | `SLACK_API_URL` | Slack Web API base (default `https://slack.com/api`) |
 | `WHATSAPP_API_URL` | WhatsApp Cloud API base (default `https://graph.facebook.com/v18.0`) |
@@ -488,6 +543,20 @@ enforced by construction: a reply send that still fails with 131047
 (possible after long agent runs) is a **terminal** error — `lastError` is
 persisted with the Graph code, health flips to `error` (the connector stays
 enabled), and there is NO retry and NO template fallback.
+
+### Testing connectors (E2E fake-kit)
+
+The four connector Playwright specs drive in-process fakes for the platform
+APIs: `telegram-fake`, `discord-fake` (REST + Gateway), `slack-fake` and
+`whatsapp-fake` under `/api/__tests__`, implemented in
+`packages/server/src/routes/e2eHelpers.ts` with the fake servers themselves in
+`packages/server/src/services/connectors/*ApiEndpoint.ts` and
+`discordGatewayEndpoint.ts`. Every fake binds `127.0.0.1` only, so the suites
+produce zero real network egress — no bot token, phone number or public URL is
+needed. The `/api/__tests__` router is mounted **only outside production**
+(`E2E_RUN=1` or `NODE_ENV=test`), and the specs no longer self-skip on a
+licence: connectors are a community feature. See
+[TESTING.md](TESTING.md) for the suite profile rules.
 
 ---
 

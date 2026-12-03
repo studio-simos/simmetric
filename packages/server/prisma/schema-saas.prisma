@@ -1,0 +1,545 @@
+// =============================================================================
+// SaaS billing Prisma schema fragment
+// Phase 1 Parte II / Milestone v0.1 (FOUND-01 — D-01, D-02)
+// =============================================================================
+//
+// This file holds the SaaS plugin's Prisma models: the four billing models
+// (Subscription, BillingEvent, OverageRow, UsageSnapshot) plus Invitation
+// (ONB-03) and TenantSelection (Phase 11 D-01) of the private
+// @simmetric-chat/saas plugin
+// (simmetric-saas repo). It lives in the COMMUNITY `prisma/` directory —
+// NOT the private package — on purpose: the IP boundary keeps all business
+// logic in the private fork, but physical tables are core-repo assets, and
+// Prisma's directory-mode fragment merge (`schema: "prisma"` in
+// `prisma.config.ts`, GA — no preview-feature flag required) merges every
+// `.prisma` file in this directory at `prisma generate` time, exactly like
+// the proven `schema-enterprise.prisma` precedent (Phase 141 verdict).
+//
+// Consequences:
+//   - The generated client ALWAYS has the `prisma.subscription`,
+//     `prisma.billingEvent`, `prisma.overageRow`, and `prisma.usageSnapshot`
+//     delegates — even in a pure community build with no SaaS plugin loaded.
+//     The empty-table path (e.g. `prisma.subscription.findFirst()` → null)
+//     is the actual community code path; only the SaaS plugin writes these
+//     rows.
+//   - The `Subscription.organization` relation crosses the fragment boundary
+//     (it references `Organization` in `schema.prisma`). The merge resolves
+//     cross-file relations at generate time — same geometry as
+//     `BackupDestination.organization`. The back-relation
+//     `Organization.subscriptions Subscription[]` lives in `schema.prisma`
+//     and also resolves across the fragment (BOTH files edited before any
+//     generate/migrate — the enterprise Pitfall 6 both-files rule).
+//   - BillingEvent / OverageRow / UsageSnapshot deliberately carry plain
+//     `organizationId` columns WITHOUT relations (the EventLog plain-column
+//     posture) — no back-relation lines in schema.prisma for them.
+//   - The four `@@map` table names (subscriptions, billing_events,
+//     overage_rows, usage_snapshots) are NEW physical tables — no collision
+//     with any existing @@map in schema.prisma or schema-enterprise.prisma
+//     (the only near-name, push_subscriptions, is distinct).
+//
+// Do NOT add `previewFeatures = ["prismaSchemaFolder"]` to the generator
+// block in `schema.prisma` — the multi-file merge is GA and the flag is
+// deprecated (emits a warning). The merge works with no flag.
+//
+// Do NOT copy the enterprise fragment's zero-UUID `@default` on
+// organizationId here: these tables are NEW — every row is written by SaaS
+// code that always knows its org. A zero-UUID default would silently
+// attribute billing rows to the air-gap default org (wrong in a hosted
+// SaaS — A7). Plain non-null `organizationId String`, no default.
+//
+// Phase 11 (D-01, 2026-11-18) — TenantSelection provenance: this is a
+// plugin-owned table (only the private @simmetric-chat/saas plugin writes
+// it) merged through the same directory-mode fragment. ONE row per user —
+// the user's chosen active organization, written by the plugin's `upsert`
+// and read by the CORE tenant middleware through the additive
+// `registerTenantResolver` seam (`resolveOrgFor`). The plugin's resolver
+// MUST re-validate a live OrganizationMember before returning an
+// organization (the 11-02 resolver contract); the core trusts a non-null
+// answer and falls through to the first-live-membership default on null
+// or error — it does NOT re-query the membership (D-03). The community
+// build never reads it (empty-table path). The user explicitly approved
+// this community schema addition (beyond the seam-only boundary) on
+// 2026-11-18.
+// =============================================================================
+
+// ============================================================
+// Phase 1 Parte II (FOUND-01 — D-02): the per-org billing state.
+// Exactly FOUR models — the per-org license revocation epoch (PLAN-05)
+// is a COLUMN on the Subscription row (webhook-bumpable, upsert keyed by
+// externalSubscriptionId); the "license row" in BILL-10's T2 transaction
+// is this same row. No fifth TenantLicense model in v0.1.
+// ============================================================
+model Subscription {
+  id                     String    @id @default(uuid())
+  // Non-null, NO zero-UUID default — new table, always org-bound (A7).
+  organizationId         String
+  // BILL-04: "upsert keyed by LS subscription id" — the upsert key:
+  externalSubscriptionId String    @unique
+  // BILL-01 provider seam — strategy pattern permits a Stripe swap later.
+  provider               String    @default("lemonsqueezy")
+  externalCustomerId     String? // LS customer id (milestone research table)
+  // BILL-07 variant↔plan mapping (env-side map, stored mirror).
+  variantId              String?
+  // BILL-06 status mirror; LS statuses (docs.lemonsqueezy.com):
+  //   on_trial | active | paused | past_due | unpaid | cancelled | expired
+  status                 String
+  // PLAN-04: "license expiresAt tracks subscription renews_at/ends_at" —
+  // both needed:
+  renewsAt               DateTime?
+  // Also BILL-06: "cancelled keeps access until ends_at".
+  endsAt                 DateTime?
+  // BILL-06 on_trial arm.
+  trialEndsAt            DateTime?
+  // D-02 + PLAN-05: per-org revocation epoch on the Subscription row,
+  // webhook-bumpable (Phase 3 consumes it in the per-tenant license JWT).
+  revocationEpoch        Int       @default(0)
+  // BILL-05 monotonicity guard ("ignore events older than stored
+  // updated_at") — stores LS's OWN updated_at; the local @updatedAt bumps
+  // on every write and would defeat the guard.
+  externalUpdatedAt      DateTime?
+  // BILL-07 test-mode rejection support (mirror of LS test_mode).
+  testMode               Boolean   @default(false)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  // Cross-fragment relation (BackupDestination geometry, Phase 141
+  // verdict; onDelete: Restrict — an org with billing rows is never
+  // cascade-deleted out from under the billing ledger).
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+  @@map("subscriptions")
+}
+
+// ============================================================
+// Phase 1 Parte II (BILL-05 dedup + BILL-09 dead-letters): raw
+// webhook envelope ledger. externalEventId is THE idempotency key —
+// unique insert, P2002 → 200 no-op at consumption time (Phase 4).
+// organizationId is nullable: events missing custom_data.organizationId
+// are dead-lettered here with a logged reason (BILL-09). Phase 4
+// (BILL-02/09) owns envelope handling — v0.1 only lands the column.
+// ============================================================
+model BillingEvent {
+  id               String    @id @default(uuid())
+  provider         String    @default("lemonsqueezy")
+  // BILL-05: "unique externalEventId insert (P2002 → 200 no-op)" — THE dedup key:
+  externalEventId  String    @unique
+  // X-Event-Name (BILL-03 lifecycle set) — enum-as-string (A4 idiom).
+  type             String
+  // Raw webhook envelope (may contain buyer PII — T-01-01-02 accepted,
+  // Phase 4 owns envelope handling and dead-lettering).
+  payload          Json
+  // Nullable — BILL-09 dead-letters events missing custom_data.organizationId
+  // (the deliberate single nullable org column among the four models).
+  organizationId   String?
+  // BILL-09 "dead-lettered with logged reason".
+  deadLetterReason String?
+  // Crash-between-insert-and-process sweeper marker (research table).
+  processedAt      DateTime?
+  // Phase 19 (HARDEN-06, D-05): consecutive failed sweeper re-drives.
+  // NULL = never attempted (the code writes the computed value, never
+  // `increment` — SQL `NULL + 1 = NULL`).
+  redriveAttempts  Int?
+  lastRedriveAt    DateTime?
+  createdAt        DateTime  @default(now())
+
+  // Plain-column posture (EventLog-style): NO relation to Organization.
+  @@index([organizationId])
+  @@map("billing_events")
+}
+
+// ============================================================
+// Phase 1 Parte II (QUOTA-05 replacement-not-accumulation): per-org
+// overage ledger, upsert keyed by (org, dimension, periodStart) — a
+// re-run REPLACES the row, never accumulates.
+// ============================================================
+model OverageRow {
+  id                String    @id @default(uuid())
+  organizationId    String
+  // "storage" | "seat" — enum-as-string (A4 idiom, comment-pinned value set).
+  dimension         String
+  // Byte-granular per A2 — units are a Phase 4 metering decision.
+  amount            Decimal   @db.Decimal(18, 2)
+  periodStart       DateTime
+  periodEnd         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  // Phase 208 v0.2 — the at-most-once invoicing marker (the plugin's
+  // saas:overage-invoicing consumer; NULL = un-invoiced; the CONDITIONAL
+  // claim sets it BEFORE the LS post — crash-conservative under-invoicing,
+  // never double-billing).
+  invoicedAt        DateTime?
+  // Phase 19 (HARDEN-05, D-02..D-04): the claim's own identity, written by
+  // the SAME conditional updateMany as invoicedAt.
+  claimBatchId      String?
+  claimFailureClass String? // "pre_send" | "ambiguous" | "pre_send_exhausted"
+  claimAttempts     Int?
+  claimReleasedAt   DateTime?
+  claimReleasedBy   String?
+
+  // QUOTA-05 "replacement-not-accumulation": upsert key.
+  @@unique([organizationId, dimension, periodStart])
+  // Plain-column posture (EventLog-style): NO relation to Organization.
+  @@index([organizationId])
+  @@map("overage_rows")
+}
+
+// ============================================================
+// Phase 1 Parte II (QUOTA-05 rollup): latest per-(org, dimension)
+// usage measurement — the rollup upsert target ("unique per (org,
+// dimension)", milestone research). v0.1 dimension: storage (DB-size-
+// sum), byte-granular (A2).
+// ============================================================
+model UsageSnapshot {
+  id             String    @id @default(uuid())
+  organizationId String
+  dimension      String
+  // Byte-granular per A2 (DB-size-sum for v0.1 — QUOTA-05).
+  value          BigInt
+  measuredAt     DateTime  @default(now())
+
+  // Rollup upsert target: unique per (org, dimension).
+  @@unique([organizationId, dimension])
+  // Plain-column posture (EventLog-style): NO relation to Organization.
+  @@index([organizationId])
+  @@map("usage_snapshots")
+}
+// ============================================================
+// Phase 6 Parte II (ONB-03): the tenant self-serve invitation
+// ledger. ONE row per (organizationId, email) — the @@unique pair
+// is the re-invite key (a re-invite REPLACES the pending token
+// in place: new tokenHash + reset expiresAt + consumedAt reset —
+// never a second row). tokenHash is the ONLY accept-time lookup
+// key (@@unique — the sha256 of the magic-link token; the raw
+// token is shown exactly once, in the email body, and lives ONLY
+// there — the L-04/secret discipline of the plugin repo).
+// consumedAt IS the pending/accepted carrier: NULL = pending (a
+// conditional update on consumedAt: null closes the single-use
+// race inside the accept transaction), set = accepted. An
+// expired row (expiresAt < now) is DEAD but re-inviteable — the
+// same row revives with a fresh pending token.
+// Plain `organizationId` (EventLog posture) — NO relation to
+// Organization, NO back-relation in schema.prisma: the
+// both-files rule is deliberately NOT triggered (the invitation
+// ledger is SaaS-plugin data; only the SaaS plugin writes it).
+// No zero-UUID default (A7): every row is written by SaaS code
+// that always knows its org. `@@map("invitations")` is a NEW
+// physical table — no collision with any existing @@map
+// (checked against schema.prisma + schema-enterprise.prisma).
+// ============================================================
+model Invitation {
+  id              String    @id @default(uuid())
+  // Plain-column posture (EventLog-style): NO relation to Organization.
+  organizationId  String
+  // The delivery target — normalized lowercase at the service boundary
+  // (plugin-side). The magic-link identity flows FROM this row at accept,
+  // never from a request body.
+  email           String
+  // The membership role stamped at accept ("member" default). An
+  // owner-role row is refused at CREATE time by the plugin service.
+  roleInOrg       String    @default("member")
+  // Audit: who invited (plain column, no relation).
+  invitedByUserId String
+  // sha256 hex of the raw magic-link token — the accept-path lookup key.
+  // UNIQUE: exactly one live token hash per invitation row lifetime.
+  tokenHash       String    @unique
+  // Lazy expiry: every use-path checks expiresAt BEFORE consumption
+  // (default 24h from the plugin service; no scheduler — expired rows
+  // are revived by re-invite).
+  expiresAt       DateTime
+  // The single-use race carrier: NULL = pending, set = consumed.
+  // The accept tx consumes via updateMany({ where: {...consumedAt: null } })
+  // — the count==0 loser lands on the typed already-used arm.
+  consumedAt      DateTime?
+  // Delivery PROVENANCE (2026-11-19 security review): set only after the
+  // mailer's send resolves for THIS row's current token. The accept path marks
+  // a newly created account verified ONLY when it is non-null — possession of
+  // a copy-paste token proves custody of the link, not mailbox control.
+  // Re-invite resets it to NULL before the new send.
+  deliveredAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // ONE row per (org, email): re-invite REPLACES the pending token.
+  @@unique([organizationId, email])
+  @@index([organizationId])
+  @@map("invitations")
+}
+
+// ============================================================
+// Phase 11 (D-01, 2026-11-18) — the user's active-organization
+// selection. ONE row per user (`userId @unique`): a switch
+// REPLACES the row via `upsert({ where: { userId }, ... })`,
+// never accumulating history. Written only after the plugin's
+// switch re-reads a live OrganizationMember (11-02); read by the
+// core tenant middleware through the additive seam, which trusts
+// a non-null answer and falls through to the first-live-membership
+// default on null or error (D-03). The core does not re-query.
+//
+// Plain `userId` / `organizationId` columns (EventLog posture)
+// — NO relation to Organization or User, NO back-relation in
+// schema.prisma: this is SaaS-plugin data, written only by the
+// plugin, and the both-files rule is deliberately NOT triggered.
+// No zero-UUID default (A7): every row is written by SaaS code
+// that always knows the org. `@@map("tenant_selections")` is a
+// NEW physical table — no collision with any existing @@map
+// (checked against schema.prisma + schema-enterprise.prisma).
+// ============================================================
+model TenantSelection {
+  id             String   @id @default(uuid())
+  // ONE row per user — the upsert key; never client-supplied.
+  userId         String   @unique
+  // Plain-column posture (EventLog-style): NO relation to Organization.
+  organizationId String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organizationId])
+  @@map("tenant_selections")
+}
+
+// ============================================================
+// Phase 12 (D-05/D-07/D-11, 2026-11-19 — user-approved): the
+// plugin-owned auth-lifecycle tables. Five additive NEW physical
+// tables written ONLY by the private @simmetric-chat/saas plugin,
+// in the same plain-column posture as Invitation/TenantSelection:
+// no relations to User or Organization, no zero-UUID defaults, no
+// back-relation in schema.prisma (the both-files rule is
+// deliberately NOT triggered), and NO column added to the core
+// User model (D-05). `@@map` names were checked against
+// schema.prisma + schema-enterprise.prisma — no collision.
+// ============================================================
+
+// ------------------------------------------------------------
+// Phase 12 (D-05/D-07) — email-verification state, ONE row per
+// user (`userId @unique`, the upsert key). From the Phase 12
+// migration onward the invariant is fail-closed: NO ROW = NOT
+// VERIFIED. A verified row has `verifiedAt` set and NO pending
+// token; a pending row has `tokenHash` + `expiresAt` and a NULL
+// `verifiedAt`. `tokenHash` is the sha256 hex of the single-use
+// 24h link token (the raw token lives only in the email, never
+// here, never in logs). The backfill in the additive migration
+// wrote exactly one verified row per pre-existing account (D-07)
+// — that migration is the ONLY place an account becomes verified
+// without a click. Plain `userId` (EventLog posture), no relation.
+// ------------------------------------------------------------
+model EmailVerification {
+  id        String    @id @default(uuid())
+  // ONE row per user — the upsert key; never client-supplied.
+  userId    String    @unique
+  // sha256 hex of the pending link token. NULL once verified.
+  tokenHash String?   @unique
+  // Lazy 24h expiry checked by the consume path. NULL once verified.
+  expiresAt DateTime?
+  // The verification marker. NULL = unverified (or pending token).
+  verifiedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@map("email_verifications")
+}
+
+// ------------------------------------------------------------
+// Phase 12 (AUTH-05/07, D-02) — TOTP credential, ONE row per
+// user (`userId @unique`). `secretEncrypted` is ALWAYS the
+// `ctx.encrypt` output (AES-256-GCM) — never a plaintext Base32
+// secret, never logged — and is deliberately NULLABLE: a
+// credential is not active until confirm, and the first-enrollment
+// create arm stores ONLY `pendingSecretEncrypted` + `setupExpiresAt`,
+// so a NOT NULL column would make that row unpersistable.
+// `enabledAt` is THE activation marker (a row may exist with both
+// secret columns NULL — an abandoned enrollment — so service code
+// tests `enabledAt !== null`, never secret presence).
+// `pendingSecretEncrypted` holds the first-enrollment or
+// re-enrollment candidate until confirm, so a cancelled replace
+// never strands the active credential.
+// `lastTotpCounter` is the nullable last accepted TOTP counter
+// (replay rejection within the validity window).
+// Lockout state is per account: `failedAttempts`, `windowStartedAt`,
+// `lockoutUntil` (5 attempts / 15-minute window by default, D-09).
+// Plain `userId` (EventLog posture), no relation.
+// ------------------------------------------------------------
+model MfaCredential {
+  id                      String    @id @default(uuid())
+  // ONE row per user — the upsert key; never client-supplied.
+  userId                  String    @unique
+  // ctx.encrypt output for the ACTIVE secret. NULL until confirm.
+  secretEncrypted         String?
+  // ctx.encrypt output for a first-enrollment / re-enrollment
+  // candidate until confirm. NULL when none is pending.
+  pendingSecretEncrypted  String?
+  // Expiry of the pending enrollment (safe setup window).
+  setupExpiresAt          DateTime?
+  // THE activation marker: non-null = MFA is on for this user.
+  enabledAt               DateTime?
+  // Last accepted TOTP counter — replay rejection inside the window.
+  lastTotpCounter         Int?
+  // Per-account lockout window (D-03/D-09).
+  failedAttempts          Int       @default(0)
+  windowStartedAt         DateTime?
+  lockoutUntil            DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  @@map("mfa_credentials")
+}
+
+// ------------------------------------------------------------
+// Phase 12 (AUTH-05/07) — single-use recovery codes, N rows per
+// user (indexed by `userId`). `codeHash` is the sha256 hex of the
+// normalized code (uppercase, non-alphanumerics stripped) and is
+// the ONLY lookup key (@unique). `usedAt` IS the single-use
+// carrier: NULL = unused, set = consumed by a conditional update
+// (the same race-closing idiom as Invitation.consumedAt). The raw
+// codes are shown exactly once and never stored or logged.
+// Plain `userId` (EventLog posture), no relation.
+// ------------------------------------------------------------
+model MfaRecoveryCode {
+  id        String    @id @default(uuid())
+  userId    String
+  // sha256 hex of the normalized recovery code — the lookup key.
+  codeHash  String    @unique
+  // NULL = unused; set = consumed (single-use).
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@map("mfa_recovery_codes")
+}
+
+// ------------------------------------------------------------
+// Phase 12 (D-02) — the opaque MFA challenge, single-use and
+// persisted. `idHash` is the sha256 hex of the opaque challenge id
+// (the id itself is 32 random bytes, returned to the client once);
+// `expiresAt` is the short TTL (5 minutes by default); `attempts`
+// counts failed second-factor submissions for the per-account
+// lockout; `consumedAt` is the single-use carrier (NULL = live,
+// set = consumed by a conditional update). Plain `userId`
+// (EventLog posture), no relation.
+// ------------------------------------------------------------
+model MfaChallenge {
+  id         String    @id @default(uuid())
+  userId     String
+  // sha256 hex of the opaque challenge id — the lookup key.
+  idHash     String    @unique
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+  @@map("mfa_challenges")
+}
+
+// ------------------------------------------------------------
+// Phase 12 (AUTH-08, D-11) — the plugin-owned audit trail. Read by
+// the operator surface `/api/saas/admin` and the dashboard; written
+// by the plugin's never-throw recorder. DELIBERATELY carries NO
+// secret, token, challenge id or email column (T-12-07): an audit
+// row must be safe to read for an operator. `actorId` is the
+// OPERATOR user id recorded for an out-of-band `break_glass` unlock
+// (D-09) and is NULL for every self-service event. `userId` and
+// `organizationId` are nullable because login-time events may have
+// no resolvable tenant. Plain columns (EventLog posture), no
+// relation to User or Organization.
+// ------------------------------------------------------------
+model AuthEvent {
+  id             String   @id @default(uuid())
+  // Event kind, enum-as-string: exactly one of "mfa_enroll",
+  // "mfa_disable", "mfa_challenge", "mfa_lockout", "recovery_used",
+  // "break_glass" (the plugin's AUTH_EVENT_CODES).
+  event          String
+  // Outcome, enum-as-string: exactly one of "ok", "denied", "error"
+  // (the plugin's AUTH_EVENT_OUTCOMES).
+  outcome        String
+  userId         String?
+  organizationId String?
+  // The operator who performed an out-of-band action; NULL for
+  // every self-service event.
+  actorId        String?
+  createdAt      DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([organizationId])
+  @@index([actorId])
+  @@map("auth_events")
+}
+
+// ============================================================
+// Phase 13 (GDPR-02, D-04/D-07/D-09, 2026-11-19) — the tenant
+// privacy ledger: the DURABLE state of every privacy operation
+// (one `export` row per download, one `erase` request row that
+// carries its own lifecycle). Plain-column EventLog posture like
+// every other Phase 12/13 table: no relation to User or
+// Organization, no zero-UUID default, no back-relation in
+// schema.prisma (the both-files rule is deliberately NOT
+// triggered). `@@map("tenant_privacy_ledger")` is a NEW physical
+// table.
+//
+// THE NAME IS DELIBERATELY NOT `PrivacyLedger`. The core already
+// owns `model PrivacyLedger` / `@@map("privacy_ledger")`
+// (schema.prisma:2418-2439) for a DIFFERENT ledger — LLM-call
+// telemetry (`kind`/`pipeline`/`providerId`/`model`/`payload`)
+// with no `organizationId`, pruned hourly — and the directory-mode
+// fragment merge requires model names AND `@@map` names to be
+// unique across the merge. Reusing either name fails generation or
+// tries to CREATE TABLE an existing table.
+//
+// `kind` is "export" | "erase" — nothing else is ever written.
+//
+// `status` — ONE pinned vocabulary, the plugin's LEDGER_STATUS in
+// src/privacy/ledger.ts (the model comment and every consumer must
+// agree; no synonym is ever written):
+//   pending | cancelled | confirmed | running | completed | failed |
+//   complete | incomplete
+// Per-kind transitions, and nothing else:
+//   export: pending -> completed (the stream reached its end line)
+//           pending -> failed    (the stream aborted: headers already
+//                                sent, so the failure lives only here)
+//   erase:  pending -> cancelled (owner cancelled inside the cool-off)
+//           pending -> confirmed (owner confirmed after coolOffEndsAt)
+//           running -> complete  (EVERY step reported ok)
+//           running -> incomplete (at least one step failed/skipped)
+//
+// `counts` holds per-table exported row counts (export) or per-step
+// counts (erase). `steps` holds the per-step fold. `manifest` is the
+// pre-delete purge manifest — document ids, workspace ids/names,
+// storage keys, archive page ids, avatar paths — captured BEFORE the
+// first delete so a crashed erase can resume; it is reduced to counts
+// when an erase completes and it is NEVER part of an export (the
+// export projects an explicit non-secret column list that excludes it).
+// ============================================================
+model TenantPrivacyLedger {
+  id             String    @id @default(uuid())
+  // Plain-column posture (EventLog-style): NO relation to Organization.
+  organizationId String
+  // "export" | "erase".
+  kind           String
+  // The pinned vocabulary above — never a synonym.
+  status         String
+  // Who asked. Plain column, no relation.
+  actorUserId    String?
+  // Per-table exported counts (export) / per-step counts (erase).
+  counts         Json?
+  // The idempotent step fold (erase): step id -> { status, counts?, errorCode? }.
+  steps          Json?
+  // The pre-delete purge manifest (erase only) — ids, workspace
+  // ids/names, storage keys, avatar paths. NEVER exported.
+  manifest       Json?
+  // The 7-day cool-off deadline stamped at request time (erase).
+  coolOffEndsAt  DateTime?
+  // Set when the owner confirms after the cool-off (erase).
+  confirmedAt    DateTime?
+  // Set when a run claims the confirmed request (erase).
+  startedAt      DateTime?
+  // Set on completed / failed / complete / incomplete.
+  completedAt    DateTime?
+  // A FIXED code, never an upstream message or a value.
+  errorCode      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([organizationId, status])
+  @@index([organizationId, kind, createdAt])
+  @@map("tenant_privacy_ledger")
+}

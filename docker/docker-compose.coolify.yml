@@ -1,28 +1,39 @@
 # ============================================================
-# Coolify 4.x deployment — Simmetric Chat + Enterprise plugin
+# Coolify 4.x deployment — Simmetric Chat + Enterprise + SaaS plugins
 #
 # WHAT THIS FILE AUTOMATES (vs the plain docker-compose.yml):
-#   - builds all 4 app images from the repo (build.context: . works:
-#     Coolify runs compose with --project-directory set to the CLONE ROOT,
-#     so relative paths resolve from the repo root, not from docker/
+#   - builds all 4 app images from the repo (build.context: .. — Coolify
+#     passes --project-directory set to the COMPOSE FILE'S directory
+#     (…/<uuid>/docker), so `.` would resolve to docker/ and make every
+#     `dockerfile: docker/Dockerfile.*` a doubled docker/docker path; `..`
+#     is the clone root, which is what the Dockerfiles COPY from)
 #   - enterprise plugin mounted at /simmetric-enterprise:ro via an
-#     ABSOLUTE host path (ENTERPRISE_PLUGIN_PATH) — Coolify's clone has
-#     no sibling repo, so the relative ../../simmetric-enterprise mount
-#     is impossible there
-#   - NODE_PATH pair kept from the stock compose so the plugin resolves
-#     express/shared from the server's node_modules and its own deps
-#     (passport, openid-client, node-saml, ...) from the mounted tree
+#     ABSOLUTE host path — Coolify's clone has no sibling repo, so the
+#     relative ../../simmetric-enterprise mount is impossible there
+#   - SaaS billing plugin mounted the SAME WAY at /simmetric-saas:ro
+#     (quick-docs 261007-fsa: NODE_PATH triplo + mount /opt/simmetric-saas
+#     hardcoded; assente = "[saas] ... no SaaS package found" no-op)
+#   - NODE_PATH QUADRUPLE: the stock triple plus /simmetric-web-studio, the
+#     Web Studio plugin tree (self-link node_modules/@simmetric-chat/web-studio
+#     -> ../.. makes it resolvable exactly like the enterprise package). The
+#     mounts exist so express/shared resolve from the server's node_modules
+#     and each plugin's own deps from its mounted tree
+#   - Web Studio project jail root on a NAMED volume (webstudio-data), never a
+#     bind mount: the plugin resolves it with realpath on every file operation
+#     and refuses to register when it does not exist or is not writable. The
+#     plugin itself is optional — absent mount = byte-identical community boot
 #   - required secrets enforced with :? (Coolify pre-fills these in the
 #     UI and refuses to deploy when missing — no more change-me defaults)
 #   - LICENSE_KEY interpolated from the Coolify env (absent = Community
-#     tier; set = Enterprise)
+#     tier; set = Enterprise); ALTERNATIVA senza env: paste della licenza
+#     Enterprise dalla UI (Admin → License — INSTLIC, re-armed at boot)
 #   - ENCRYPTION_KEY / API_KEY_HMAC_SECRET deliberately NOT interpolated:
 #     the entrypoint auto-provisions them into the server-storage volume
 #     (interpolating an unset var to "" would override provisioning —
 #     the documented trap in docker-compose.yml:67-75)
 #   - no container_name, no host ports for app services: Coolify owns
 #     naming and its Traefik proxy owns ingress (assign the domain in
-#     the UI to the `frontend` service, port 80)
+#     the UI to the `frontend` service, port 8080)
 #   - docker.sock NOT mounted by default (root-equivalent; only needed
 #     for the Ollama Cloud login flow — uncomment in the server block)
 #
@@ -32,9 +43,19 @@
 #      on the Coolify server (hardcoded in the server volumes — edit the file
 #      to change; ENTERPRISE_PLUGIN_PATH env is NOT used here anymore because
 #      Coolify rejects ${...} in volume sources)
-#   2. fill the :? secrets in the Coolify env UI (openssl rand -base64 32)
+#   2. rsync the built simmetric-saas/ tree to /opt/simmetric-saas (stessa
+#      meccanica; opzionale — assente = SaaS free-tier boot valido)
+#   2-bis. rsync the built simmetric-web-studio/ (Web Studio) tree to
+#      /opt/simmetric-web-studio AND set WEBSTUDIO_PREVIEW_TOKEN_SECRET —
+#      the plugin is optional, but once mounted an empty secret makes
+#      register() throw naming the key and the fail-loud loader stops the
+#      boot. Ship dist/ + node_modules/ (the tarball is not used in v1).
+#   3. fill the :? secrets in the Coolify env UI — POSTGRES_PASSWORD MUST be
+#      URL-SAFE: openssl rand -hex 32 (base64 = /+= chars = P1013 invalid
+#      DSN); JWT_SECRET/COLLECTOR_SECRET/WIDGET_API_KEY may stay base64
+#      (they are never interpolated into a URL)
 #   3. paste LICENSE_KEY (RS256 JWT) — Enterprise vs Community
-#   4. assign the public domain to `frontend` port 80 in the UI
+#   4. assign the public domain to `frontend` port 8080 in the UI
 #   5. optional: ollama model pre-pull (docker exec ... ollama pull)
 # ============================================================
 
@@ -42,14 +63,30 @@ services:
   # ─── Frontend (Nginx, HTTP only — Coolify proxy terminates TLS) ───
   frontend:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile.frontend
-    # http-only nginx.conf: Coolify's Traefik terminates TLS in front, so the
-    # stock 80→443 redirect would bounce users into a dead port.
-    volumes:
-      - ./docker/nginx.coolify.conf:/etc/nginx/conf.d/default.conf:ro
+      args:
+        # Bake the http-only variant IN-IMAGE (deploy incident 2026-10-08/09):
+        # NO bind-mount of ../docker/nginx.coolify.conf — Coolify's file-copy
+        # for the mount-sources is not reliable across failed deploys (auto-dir
+        # corruption, ENOTDIR loop). Traefik still terminates TLS in front:
+        # the baked conf is http-only by design (no 80→443 redirect).
+        - NGINX_CONF_FILE=nginx.coolify.conf
+    # (no volumes — the nginx conf rides the image, see the build.args above)
+    environment:
+      # Upload wall (nginx client_max_body_size): derives from the SAME
+      # MAX_UPLOAD_SIZE_MB resource variable the server/collector read, so ONE
+      # variable re-sizes every gate. Image-level default is 100m
+      # (Dockerfile.frontend ENV) when MAX_UPLOAD_SIZE_MB is unset in the
+      # Coolify Environment tab; keep nginx ≥ the server value.
+      - NGINX_MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE_MB:-100}m
+      # SSR language policy origin (Phase 256, LANG-04): the Nitro SSR process
+      # reads `GET /api/auth/auth-config` here to paint the effective language
+      # on the first response. INTERNAL URL, not a secret. Absent/unreachable
+      # is fail-open: all 8 languages with `it`.
+      - SSR_API_ORIGIN=${SSR_API_ORIGIN:-http://server:3000}
     expose:
-      - "80"
+      - "8080"
     depends_on:
       server:
         condition: service_healthy
@@ -58,19 +95,82 @@ services:
   # ─── Server (Express API) ──────────────────────────
   server:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile.server
     expose:
       - "3000"
+      # Web Studio preview listener. EXPOSE is documentary — Docker does not
+      # gate inter-container traffic on it — but it states that 41400 is an
+      # intended ingress, reached by Traefik over the shared network (see the
+      # labels below). It is still NEVER published to the host.
+      - "41400"
+    # ─── Traefik routing for the Web Studio previews ───────────────────────
+    # ONE host per project: preview-<projectId>.<baseHost>. The labels sit on
+    # THIS service because Traefik's Docker provider resolves a router's
+    # service to the CONTAINER THAT CARRIES THE LABEL — so the port below
+    # points at this container without naming an IP or a Coolify-generated
+    # container name.
+    #
+    # Coolify note: a docker-compose resource has NO "Label management"
+    # editor (that control is Application-only). Compose labels live in the
+    # file, and Coolify's generated router for the main domain is untouched:
+    # this is an ADDITIONAL router, not a replacement.
+    #
+    # Changing the public domain? The regex below hardcodes it on purpose —
+    # a variable would interpolate literal dots, which in a regex match ANY
+    # character (`simmetric.chat` would also match `simmetricXchat`).
+    labels:
+      # REQUIRED, and the first thing that silently breaks this block. Traefik
+      # runs with `--providers.docker.exposedbydefault=false`, so a container is
+      # INVISIBLE to the Docker provider unless it opts in. Coolify emits this
+      # label only for a service it assigns a domain to; `server` has none (the
+      # domain lives on `frontend`), so without this line every routing label
+      # below is inert and the wildcard placeholder keeps answering `503
+      # no available server` — indistinguishable, from the browser, from a bad
+      # regex.
+      - 'traefik.enable=true'
+      # `[.]` instead of `\.`: in a single-quoted YAML scalar a backslash is
+      # literal, and `[.]` is a one-character class meaning "a dot" — there
+      # is no escape to get wrong.
+      - 'traefik.http.routers.webstudio-preview-https.rule=HostRegexp(`preview-[^.]+[.]simmetric[.]chat`)'
+      - 'traefik.http.routers.webstudio-preview-https.entrypoints=https'
+      # `tls=true` only — deliberately NO `tls.certresolver`. With a
+      # HostRegexp rule Traefik cannot derive a domain name, so a resolver
+      # here would request a PER-PROJECT certificate the first time each host
+      # is seen and burn Let's Encrypt quota (50 certs per registered domain
+      # per week). The wildcard router in Traefik's dynamic config requests
+      # the certificate once; this router CONSUMES it from the store.
+      - 'traefik.http.routers.webstudio-preview-https.tls=true'
+      # Must outrank the wildcard placeholder router (priority 1), whose own
+      # HostRegexp also matches these hosts.
+      - 'traefik.http.routers.webstudio-preview-https.priority=100'
+      - 'traefik.http.routers.webstudio-preview-https.service=webstudio-preview'
+      - 'traefik.http.services.webstudio-preview.loadbalancer.server.port=41400'
     volumes:
       - server-storage:/app/storage
       # Coolify forbids ${...} in volume sources (anti-injection validation),
-      # so these two host paths are HARDCODED — edit this file to change them:
+      # so these three host paths are HARDCODED — edit this file to change them:
       #   /var/backups                  → local backup destination
       #   /opt/simmetric-enterprise     → enterprise plugin tree (rsync target;
       #     absent/empty dir = Community mode, server logs it at info level)
+      #   /opt/simmetric-saas           → SaaS billing plugin tree (quick-docs:
+      #     absent dir = "[saas] Community build — no SaaS package found" no-op;
+      #     vedi docs/COOLIFY.md § SaaS)
       - /var/backups:/var/backups:rw
       - /opt/simmetric-enterprise:/simmetric-enterprise:ro
+      - /opt/simmetric-saas:/simmetric-saas:ro
+      # Web Studio plugin tree — rsync target, same hardcoded-path rule as the
+      # two above (Coolify rejects ${...} in volume sources). Absent or empty
+      # dir = the v3 facade finds no package, logs it at info level and the
+      # community boot is byte-identical.
+      - /opt/simmetric-web-studio:/simmetric-web-studio:ro
+      # Project jail root (WEBSTUDIO_ROOT_DIR). A NAMED volume on purpose:
+      # Docker creates it root-owned and writable by the container user, which
+      # is what the jail's realpath/writability probe at register() time
+      # expects. A host bind mount would ship with the host's ownership and
+      # could fail that probe — or worse, pass it while unreadable to a
+      # non-root deployment.
+      - webstudio-data:/app/webstudio
       # ─── OPTIONAL: Ollama Cloud login flow (root-equivalent!) ───
       # Uncomment ONLY if you need `ollama login` cloud auth via the host
       # daemon, and align OLLAMA_CONTAINER_NAME with the real container name
@@ -86,7 +186,18 @@ services:
       - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
       - DISABLE_TELEMETRY=${DISABLE_TELEMETRY:-true}
       - LOG_LEVEL=${LOG_LEVEL:-info}
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-simmetricchat}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (openssl rand -base64 32)}@postgres:5432/${POSTGRES_DB:-simmetricchat}
+      # QUOTED on purpose: an unquoted plain scalar containing ": " anywhere in
+      # this line makes YAML parse the entry as a MAP ("services.server.environment.[9]:
+      # unexpected type map[string]interface {}" — CI compose-config gate, 2026-10-24).
+      # The message inside ${VAR:?…} must ALSO stay free of ":" — compose reads a
+      # second colon as a broken interpolation ("invalid interpolation format"),
+      # which is why the URL-SAFE warning lives in the comment below, not inline.
+      # DATABASE_URL passthrough: if the Coolify env defines DATABASE_URL it is
+      # used VERBATIM. Default: composed from POSTGRES_USER/POSTGRES_PASSWORD/
+      # POSTGRES_DB — the password MUST be URL-SAFE (hex; NEVER `openssl rand
+      # -base64`, whose `/` `+` `=` characters break this interpolated DSN and
+      # surface as Prisma P1013 invalid-url).
+      - "DATABASE_URL=${DATABASE_URL:-postgresql://${POSTGRES_USER:-simmetricchat}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD to a URL-SAFE hex value}@postgres:5432/${POSTGRES_DB:-simmetricchat}}"
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET (openssl rand -base64 32)}
       # LICENSE_KEY: RS256 JWT from the license tool. Absent/empty → the
       # license service falls back to Community tier (licenseService.ts:109).
@@ -99,11 +210,15 @@ services:
       - OLLAMA_MODEL=${LLM_MODEL:-gemma4:latest}
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
       - OLLAMA_CONTAINER_NAME=${OLLAMA_CONTAINER_NAME:-simmetric-chat-ollama}
-      # NODE_PATH pair (from the stock compose): the enterprise bind mount
-      # follows the image symlink /simmetric-enterprise (outside node_modules),
-      # so Node resolves express/shared from the server's node_modules and the
-      # plugin-only deps from the mounted /simmetric-enterprise/node_modules.
-      - NODE_PATH=/app/packages/server/node_modules:/simmetric-enterprise/node_modules
+      # NODE_PATH quadruple (stock triple + Web Studio): the enterprise, saas
+      # and web-studio bind mounts follow the image symlinks
+      # (/simmetric-enterprise, /simmetric-saas, /simmetric-web-studio — outside
+      # node_modules), so Node resolves express/shared from the server's
+      # node_modules and each plugin's own deps from its mounted node_modules.
+      # Each mounted tree carries its own self-link
+      # (node_modules/@simmetric-chat/<name> -> ../..), which is what makes the
+      # package name resolvable through the NODE_PATH entry.
+      - NODE_PATH=/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules:/simmetric-web-studio/node_modules
       - COLLECTOR_SECRET=${COLLECTOR_SECRET:?Set COLLECTOR_SECRET (openssl rand -base64 32)}
       # WIDGET_API_KEY: symmetric shared secret server↔widget — MUST equal the
       # widget service value below (same Coolify variable = same value).
@@ -112,9 +227,57 @@ services:
       - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-local}
       - VECTOR_DB_PROVIDER=${VECTOR_DB_PROVIDER:-lancedb}
       - SEED_BOOTSTRAP_ADMIN=${SEED_BOOTSTRAP_ADMIN:-true}
+      # Upload size cap (MB) — server gates (multer + express.json + the
+      # shared Zod cap + CONNECTOR_INGEST_MAX_BYTES). Same variable the
+      # frontend service derives NGINX_MAX_UPLOAD_SIZE from — ONE key, all
+      # walls. Default 100 when unset in the Coolify Environment tab.
+      - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}
       # CORS allowlist for the SPA origin (SEC-01) — defaults cover dev only,
       # so the Coolify origin must be explicit.
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?Set ALLOWED_ORIGINS to the app origin, e.g. https://chat.example.com}
+      # ─── Web Studio (v3 plugin — OPTIONAL) ────────────────────────────────
+      # These are inert unless /opt/simmetric-web-studio contains a built
+      # package. They are deliberately NOT :? on purpose: making them required
+      # would refuse to deploy every community install that does not use the
+      # plugin, which is the exact boundary D-02 draws (keys optional in the
+      # core schema, enforcement inside the plugin's register()).
+      #
+      # Once the plugin IS mounted, TWO of them are mandatory in practice:
+      #   WEBSTUDIO_ROOT_DIR              absolute path (WR-08: relative is rejected)
+      #   WEBSTUDIO_PREVIEW_TOKEN_SECRET  >= 32 chars, never derived (D-03)
+      # With either empty, register() throws naming the key and the fail-loud
+      # loader stops the boot. Generate: openssl rand -base64 32
+      - "WEBSTUDIO_ROOT_DIR=${WEBSTUDIO_ROOT_DIR:-/app/webstudio}"
+      - "WEBSTUDIO_PREVIEW_TOKEN_SECRET=${WEBSTUDIO_PREVIEW_TOKEN_SECRET:-}"
+      # Tuning keys — in-code defaults, listed so one variable re-tunes the
+      # whole surface from the Coolify Environment tab.
+      # Port range for preview dev servers (inside the container: they bind
+      # 127.0.0.1 only; the proxy reaches them in-process, never over the net).
+      - "WEBSTUDIO_PREVIEW_PORT_RANGE=${WEBSTUDIO_PREVIEW_PORT_RANGE:-41000-41999}"
+      - "WEBSTUDIO_MAX_CONCURRENT_PREVIEWS=${WEBSTUDIO_MAX_CONCURRENT_PREVIEWS:-4}"
+      - "WEBSTUDIO_PREVIEW_IDLE_TTL_MS=${WEBSTUDIO_PREVIEW_IDLE_TTL_MS:-1800000}"
+      # The PUBLIC preview listener binds 127.0.0.1 by default
+      # (src/preview/env.ts PREVIEW_ENV_DEFAULTS), which a Traefik running in
+      # ANOTHER container cannot reach: from Traefik, 127.0.0.1 is Traefik's
+      # own loopback, never this container's.
+      #
+      # 0.0.0.0 makes it reachable on the shared Docker network ONLY — the
+      # port is never published to the host. The listener still refuses any
+      # request without a valid ?wsPreview= token (403 + a Host check), so
+      # this is not an unauthenticated surface.
+      #
+      # The CHILD dev servers are NOT affected: they keep binding loopback
+      # inside WEBSTUDIO_PREVIEW_PORT_RANGE and the listener reaches them
+      # in-process (see the note above that key).
+      - "WEBSTUDIO_PREVIEW_BIND=${WEBSTUDIO_PREVIEW_BIND:-0.0.0.0}"
+      # IDE UI language (it | en) — the shell is localised IT+EN only.
+      - "WEBSTUDIO_CHAT_LOCALE=${WEBSTUDIO_CHAT_LOCALE:-it}"
+      # Plugin-side licence (licenseMode: "self"). Empty = the 2-project
+      # community quota, counted per organisation with deletedAt: null.
+      - "WEBSTUDIO_LICENSE_KEY=${WEBSTUDIO_LICENSE_KEY:-}"
+      # SINGLE-INSTANCE: preview state, the per-project write locks and the SSE
+      # fan-out all live in process memory (declared in the health payload).
+      # Do NOT scale the `server` service to more than one replica.
     depends_on:
       postgres:
         condition: service_healthy
@@ -124,12 +287,12 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
+      start_period: 120s
 
   # ─── Collector (Document Ingestion) ────────────────
   collector:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile.collector
     expose:
       - "3210"
@@ -149,6 +312,9 @@ services:
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-Xenova/all-MiniLM-L6-v2}
       - VECTOR_DB_PROVIDER=${VECTOR_DB_PROVIDER:-lancedb}
       - COLLECTOR_SECRET=${COLLECTOR_SECRET:?Set COLLECTOR_SECRET (openssl rand -base64 32)}
+      # Upload size cap (MB) — collector multer wall. MUST equal the server's
+      # MAX_UPLOAD_SIZE_MB (same variable → same value by construction).
+      - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - XENOVA_CACHE_DIR=/app/.cache/xenova
       - HF_ALLOW_REMOTE_MODELS=${HF_ALLOW_REMOTE_MODELS:-true}
@@ -158,12 +324,12 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 30s
 
   # ─── Widget Service (Embeddable Chat) ──────────────
   widget:
     build:
-      context: .
+      context: ..
       dockerfile: docker/Dockerfile.widget
     expose:
       - "3211"
@@ -186,7 +352,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 30s
 
   # ─── PostgreSQL (Default Database) ───────────────
   postgres:
@@ -195,7 +361,7 @@ services:
       - "5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-simmetricchat}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (openssl rand -base64 32)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (openssl rand -hex 32 — URL-safe; base64 chars break the DATABASE_URL)}
       POSTGRES_DB: ${POSTGRES_DB:-simmetricchat}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -264,6 +430,11 @@ services:
 
 volumes:
   server-storage:
+  # Web Studio project jail root — survives redeploys, never touched by the
+  # image build. Removing this volume deletes every project directory: the
+  # documented backup is the per-project ZIP export plus a cold copy of this
+  # volume (docs/BACKUP.md in the plugin repo).
+  webstudio-data:
   collector-storage:
   xenova-cache:
   widget-storage:

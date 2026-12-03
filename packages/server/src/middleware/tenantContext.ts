@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -14,7 +14,9 @@
  *  3. req.tenantOrgCandidate present (API-key path, seeded by Plan 02) → use
  *     it WITHOUT a membership query (D-08: the key's own org column IS the
  *     resolution).
- *  4. JWT path → FIRST live membership (orderBy joinedAt asc — deterministic
+ *  4. JWT path → the registered tenant resolver (Phase 11 seam) is consulted
+ *     first: a non-null answer wins; a null return or a throw falls through.
+ *     Then the FIRST live membership (orderBy joinedAt asc — deterministic
  *     D-01 tie-break), server-side only. NEVER from headers/body/query/claims.
  *
  * Fail-closed (D-02): unresolvable membership → 404 { error: "Not found" }
@@ -37,6 +39,7 @@ import {
   type TenantStore,
 } from "../utils/tenantContext";
 import { isAdmin } from "../utils/auth";
+import { getTenantResolver } from "../services/tenantResolverRegistry";
 
 declare global {
   namespace Express {
@@ -64,8 +67,26 @@ export async function resolveOrgFor(req: Request): Promise<string | null> {
     return candidate;
   }
 
-  // D-01 JWT arm: first LIVE membership, deterministic orderBy joinedAt asc.
+  // D-01 JWT arm: a registered active-organization resolver (Phase 11 seam)
+  // is consulted BEFORE the default. A null answer falls through; a throw is
+  // contained here (D-03 defense in depth) — one warn, then the default arm —
+  // so a plugin bug can never 404 every authenticated request.
   if (req.userId) {
+    const resolver = getTenantResolver();
+    if (resolver) {
+      try {
+        const resolved = await resolver({ userId: req.userId });
+        if (resolved) {
+          return resolved;
+        }
+      } catch (err: unknown) {
+        logger.warn("[tenantContext] tenant resolver failed — falling through", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // D-01 JWT arm: first LIVE membership, deterministic orderBy joinedAt asc.
     const membership = await prisma.organizationMember.findFirst({
       where: { userId: req.userId, deletedAt: null },
       orderBy: { joinedAt: "asc" },
@@ -93,7 +114,16 @@ export async function tenantContextMiddleware(
   next: NextFunction,
 ): Promise<void> {
   // (1) Defensive re-entry: already inside a tenant run → pass through.
+  // The outer run already resolved the org (and the ALS store carries it):
+  // mirror it onto the request, or every handler reached through the
+  // re-entrant chain stamps Prisma's DEFAULT_ORG_ID into new rows
+  // (todo 2026-11-29 — 258 UAT test 5). Never overwrite an existing value,
+  // and never copy the BYPASS sentinel: that is not a tenant.
   if (getTenantContext()) {
+    const store = getTenantContext()!;
+    if (!req.organizationId && store.bypass === false) {
+      req.organizationId = store.organizationId;
+    }
     next();
     return;
   }

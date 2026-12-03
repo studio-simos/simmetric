@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -19,6 +19,7 @@ import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { withRetry } from "../utils/retry";
 import { PgVectorProvider } from "./pgVectorProvider";
+import { MilvusProvider } from "./milvusProvider";
 
 /**
  * Fixed project namespace for deterministic UUIDv5 derivation of Qdrant point
@@ -150,6 +151,18 @@ class LanceDBProvider implements VectorStoreProvider {
   private db: any = null;
   private dbPath: string;
   private initializing: Promise<any> | null = null;
+  /**
+   * Tables already reported as missing (one warn per table, debug afterwards).
+   *
+   * A table does not exist until its first `addDocuments` creates it, so a
+   * search/delete against a workspace that has never been ingested is an
+   * ORDINARY condition, not a fault. Before this set existed, every such call
+   * re-emitted the same warn — an archive wiki queried 3x/minute produced a
+   * warn storm (2026-10-30 wiki-search incident) that buried real failures.
+   * The flag is cleared whenever the table is observed to exist (createTable,
+   * or a successful openTable), so a table dropped later warns again.
+   */
+  private missingTableWarned = new Set<string>();
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
@@ -224,6 +237,10 @@ class LanceDBProvider implements VectorStoreProvider {
   private async ensureTable(table: string, records: Record<string, any>[]): Promise<void> {
     try {
       const tbl = await this.db.openTable(table);
+      this.markTablePresent(table);
+      // Pre-write width check: LanceDB zero-pads a mismatched vector instead of
+      // rejecting it, so a stale table would accept (and corrupt) this write.
+      await this.assertVectorDimension(tbl, table, records);
       await tbl.add(records);
       return;
     } catch (err: any) {
@@ -235,12 +252,16 @@ class LanceDBProvider implements VectorStoreProvider {
     // openTable + add so this caller's records are NOT dropped.
     try {
       await this.db.createTable(table, records);
+      this.markTablePresent(table);
       return;
     } catch (createErr: any) {
       if (!this.isAlreadyExists(createErr)) throw createErr;
     }
 
     const tbl = await this.db.openTable(table);
+    // The table was created by the race winner — its vector width is whatever
+    // THAT caller embedded, so this caller's records must match it too.
+    await this.assertVectorDimension(tbl, table, records);
     await tbl.add(records);
   }
 
@@ -256,6 +277,106 @@ class LanceDBProvider implements VectorStoreProvider {
     return msg.includes("already exists");
   }
 
+  /**
+   * Report a table-open failure with the right amount of log noise.
+   *
+   * A MISSING table is expected before its first write (ensureTable creates it
+   * on the first addDocuments), so the first miss per table is logged at warn —
+   * including the operator hint that this is expected and that the table is
+   * created on first write — and every further miss for that same table at
+   * debug. Any OTHER open failure (permissions, corrupt dataset, ...) is a
+   * genuine failure and keeps the full warn on EVERY call: the one-shot
+   * de-duplication must never hide a real problem.
+   */
+  private reportTableMissing(table: string, err: any, operation: string): void {
+    const detail = err?.message ?? String(err);
+    if (!this.isTableMissing(err)) {
+      logger.warn(`[vector-store] Table "${table}" could not be opened during ${operation}: ${detail}`);
+      return;
+    }
+    if (this.missingTableWarned.has(table)) {
+      logger.debug(`[vector-store] Table "${table}" still missing during ${operation}`);
+      return;
+    }
+    this.missingTableWarned.add(table);
+    logger.warn(
+      `[vector-store] Table "${table}" not found during ${operation}: ${detail} ` +
+        "(expected before the first write — the table is created on the first add; further misses for this table are logged at debug)",
+    );
+  }
+
+  /** A table was observed to exist — re-arm the one-shot missing-table warn. */
+  private markTablePresent(table: string): void {
+    this.missingTableWarned.delete(table);
+  }
+
+  /**
+   * Detect the LanceDB "query vector width does not match the stored vector
+   * column width" failure. @lancedb/lancedb@0.31.0 reports it as:
+   *   "Failed to execute query stream: GenericFailure, Invalid input,
+   *    No vector column found to match with the query vector dimension: 384"
+   * (captured by the probe in vectorStore.test.ts). The second clause is a
+   * looser fallback for other wordings of the same condition.
+   */
+  private isVectorDimensionMismatch(err: any): boolean {
+    const msg: string = String(err?.message ?? err).toLowerCase();
+    return (
+      msg.includes("no vector column found to match with the query vector dimension") ||
+      (msg.includes("vector dimension") && (msg.includes("mismatch") || msg.includes("does not match")))
+    );
+  }
+
+  /**
+   * Read the stored vector width (the FixedSizeList length of the `vector`
+   * column) from a table schema. Returns undefined when the schema cannot be
+   * read or the column is not a fixed-size list — callers then keep the
+   * original error untouched rather than inventing a dimension.
+   */
+  private async getTableVectorDimension(tbl: any): Promise<number | undefined> {
+    try {
+      const schema = await tbl.schema();
+      const field = schema?.fields?.find((f: any) => f.name === "vector");
+      const size = field?.type?.listSize;
+      return typeof size === "number" ? size : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Actionable error for a vector table whose stored vectors were built with a
+   * different embedding model (and therefore a different dimension). The raw
+   * LanceDB message ("No vector column found to match with the query vector
+   * dimension: 384") names neither the cause nor the remedy; this one does.
+   */
+  private dimensionMismatchError(table: string, expected: number | undefined, observed: number): Error {
+    const dims = expected === undefined ? `observed ${observed}` : `expected ${expected}, observed ${observed}`;
+    return new Error(
+      `[vector-store] Table "${table}": vector index was built with a different embedding dimension; ` +
+        `reindex required after embedding-model change (${dims})`,
+    );
+  }
+
+  /**
+   * Fail loudly when writing vectors of a width the table's vector column
+   * cannot hold.
+   *
+   * LanceDB does NOT reject a mismatched write: with @lancedb/lancedb@0.31.0 a
+   * 384-dim record added to a FixedSizeList[768] table RESOLVES and stores a
+   * zero-padded 768-dim vector (probe-captured: the padded row's L2 distance to
+   * a 768-dim query is exactly 384 * 0.01). Those vectors can never match a
+   * real query, so an embedding-model change would silently poison the index
+   * while every write reported success. This pre-write check turns that into a
+   * loud, actionable failure instead.
+   */
+  private async assertVectorDimension(tbl: any, table: string, records: Record<string, any>[]): Promise<void> {
+    const observed = records.find((r) => Array.isArray(r.vector))?.vector.length;
+    if (typeof observed !== "number") return;
+    const expected = await this.getTableVectorDimension(tbl);
+    if (expected === undefined || expected === observed) return;
+    throw this.dimensionMismatchError(table, expected, observed);
+  }
+
   async search(
     table: string,
     queryVector: number[],
@@ -267,8 +388,9 @@ class LanceDBProvider implements VectorStoreProvider {
     let tbl;
     try {
       tbl = await this.db.openTable(table);
+      this.markTablePresent(table);
     } catch (err: any) {
-      logger.warn(`[vector-store] Table "${table}" not found: ${err?.message ?? err}`);
+      this.reportTableMissing(table, err, "search");
       return [];
     }
 
@@ -292,7 +414,17 @@ class LanceDBProvider implements VectorStoreProvider {
       query = query.where(`documentId = '${escapeSqlLiteral(filter.documentId)}'`);
     }
 
-    const results = await query.toArray();
+    const results = await query.toArray().catch(async (err: any) => {
+      // A dimension mismatch means the table's vectors were built with another
+      // embedding model (the shared `wiki_pages` table is written by every
+      // archive). The raw LanceDB message names neither cause nor remedy, so
+      // translate it into an actionable error — this is a genuine failure the
+      // caller must see (the route surfaces it as a 500 instead of silently
+      // returning zero results).
+      if (!this.isVectorDimensionMismatch(err)) throw err;
+      const expected = await this.getTableVectorDimension(tbl);
+      throw this.dimensionMismatchError(table, expected, queryVector.length);
+    });
 
     return results.map((r: any) => ({
       id: r.id,
@@ -316,30 +448,51 @@ class LanceDBProvider implements VectorStoreProvider {
 
   async deleteByDocumentId(table: string, documentId: string): Promise<void> {
     await this.initialize();
+    let tbl;
     try {
-      const tbl = await this.db.openTable(table);
+      tbl = await this.db.openTable(table);
+      this.markTablePresent(table);
+    } catch (err: any) {
+      this.reportTableMissing(table, err, "delete");
+      return;
+    }
+    try {
       await tbl.delete(`documentId = '${escapeSqlLiteral(documentId)}'`);
       logger.info(`[vector-store] Deleted vectors for document ${documentId}`);
     } catch (err: any) {
-      logger.warn(`[vector-store] Table "${table}" not found for deletion: ${err?.message ?? err}`);
+      logger.warn(`[vector-store] Delete failed on table "${table}" for document ${documentId}: ${err?.message ?? err}`);
     }
   }
 
   async deleteByWorkspaceId(table: string, workspaceId: string): Promise<void> {
     await this.initialize();
+    let tbl;
     try {
-      const tbl = await this.db.openTable(table);
+      tbl = await this.db.openTable(table);
+      this.markTablePresent(table);
+    } catch (err: any) {
+      this.reportTableMissing(table, err, "delete");
+      return;
+    }
+    try {
       await tbl.delete(`workspaceId = '${escapeSqlLiteral(workspaceId)}'`);
       logger.info(`[vector-store] Deleted vectors for workspace ${workspaceId}`);
     } catch (err: any) {
-      logger.warn(`[vector-store] Table "${table}" not found for deletion: ${err?.message ?? err}`);
+      logger.warn(`[vector-store] Delete failed on table "${table}" for workspace ${workspaceId}: ${err?.message ?? err}`);
     }
   }
 
   async getByDocumentId(table: string, documentId: string, _workspaceId: string): Promise<VectorSearchResult[]> {
     await this.initialize();
+    let tbl;
     try {
-      const tbl = await this.db.openTable(table);
+      tbl = await this.db.openTable(table);
+      this.markTablePresent(table);
+    } catch (err: any) {
+      this.reportTableMissing(table, err, "getByDocumentId");
+      return [];
+    }
+    try {
       // LanceDB query with documentId filter — no vector needed
       const results = await tbl.query().where(`documentId = '${escapeSqlLiteral(documentId)}'`).toArray();
       return results.map((r: any) => ({
@@ -361,7 +514,7 @@ class LanceDBProvider implements VectorStoreProvider {
         },
       }));
     } catch (err: any) {
-      logger.warn(`[vector-store] Table "${table}" not found for getByDocumentId: ${err?.message ?? err}`);
+      logger.warn(`[vector-store] getByDocumentId failed on table "${table}" for document ${documentId}: ${err?.message ?? err}`);
       return [];
     }
   }
@@ -882,7 +1035,12 @@ let storeInstance: VectorStoreProvider | null = null;
 async function fetchVectorDbConfig(): Promise<{ provider: string; url?: string; apiKey?: string } | null> {
   try {
     const env = getEnv();
-    const response = await axios.get(`${env.SERVER_URL}/api/system/settings/vector-db-config`, { timeout: 5000 });
+    const response = await axios.get(`${env.SERVER_URL}/api/system/settings/vector-db-config`, {
+      timeout: 5000,
+      // Code review CR-02: the endpoint returns DATABASE_URL / vector-DB keys,
+      // gated by the shared collector secret.
+      headers: { "X-Collector-Secret": env.COLLECTOR_SECRET },
+    });
     return response.data as { provider: string; url?: string; apiKey?: string };
   } catch (err: any) {
     logger.warn(`[vector-store] Failed to fetch vector DB config from server: ${err.message}`);
@@ -936,6 +1094,25 @@ export async function getVectorStore(): Promise<VectorStoreProvider> {
       await pgInstance.initialize();
       storeInstance = pgInstance;
       logger.info(`[vector-store] Using pgvector provider at ${url}`);
+      break;
+    }
+    case "milvus": {
+      // Phase 223: URL resolution order — runtime-config VECTOR_DB_URL
+      // (Settings, DB > ENV), then env VECTOR_DB_URL, then the env/compose
+      // alias MILVUS_URL (pgvector-D-02 special-case style in the setting
+      // GET /api/system/settings/vector-db-config).
+      const milvusUrl = url || env.MILVUS_URL;
+      if (!milvusUrl) {
+        throw new Error(
+          "Milvus provider requires VECTOR_DB_URL (settings or env) or MILVUS_URL",
+        );
+      }
+      const milvusInstance = new MilvusProvider(milvusUrl, apiKey);
+      // Fail-loud at the first caller (initialize = connectPromise +
+      // checkHealth) — pgvector idiom; never fail-silent.
+      await milvusInstance.initialize();
+      storeInstance = milvusInstance;
+      logger.info(`[vector-store] Using Milvus provider at ${milvusUrl}`);
       break;
     }
     case "lancedb":

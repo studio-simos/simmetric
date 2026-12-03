@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -48,7 +48,7 @@ const mockedGetSetting = jest.mocked(getSetting);
 function mockUsageParts({ draftBytes = 0, documentBytes = 0 }: { draftBytes?: number; documentBytes?: number }) {
   mockedPrisma.uploadDraft.aggregate.mockResolvedValue({ _sum: { fileSize: draftBytes } } as never);
   mockedPrisma.uploadDraft.findMany.mockResolvedValue(
-    documentBytes > 0 ? [{ ragJobId: "doc-1" }] : [],
+    (documentBytes > 0 ? [{ ragJobId: "doc-1" }] : []) as never,
   );
   mockedPrisma.document.aggregate.mockResolvedValue({ _sum: { fileSize: documentBytes } } as never);
 }

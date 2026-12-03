@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -36,6 +36,18 @@ export function setQuotaEnforcer(fn: QuotaEnforcerFn | null): void {
   quotaEnforcer = fn;
 }
 
+/**
+ * Phase 208 v0.2 (POL-01 — the SaaS plugin's requireStorageQuota consult):
+ * the read accessor for the SAME single-slot registry (read-only — the
+ * register/clear contract above is unchanged). Exported beside the setter
+ * so the storage gate consults the registered enforcer WITHOUT a second
+ * registry (the ONE-source rule). Returns null on plugin-absent builds —
+ * the gate's graceful pass-through arm.
+ */
+export function getQuotaEnforcer(): QuotaEnforcerFn | null {
+  return quotaEnforcer;
+}
+
 /** Middleware that blocks the request if the feature flag is disabled */
 export function requireFeature(flag: FeatureFlag) {
   return (_req: Request, res: Response, next: NextFunction) => {
@@ -58,8 +70,18 @@ export function requireFeatureLimit(
 ) {
   return async (req: Request, res: Response, next: NextFunction) => {
     const limit = getFeatureLimit(flag);
-    // Infinity means no limit (Enterprise)
-    if (limit === Infinity) {
+    // Infinity means no limit (Enterprise) — UNLESS a SaaS quota enforcer is
+    // registered. The SaaS plugin raises every numeric plan flag to Infinity
+    // at boot (applyOperatorOverrides), so with an enforcer present the
+    // org-scoped count and the enforcer consult below MUST still run — that
+    // is the per-tenant gate. With NO enforcer registered the behaviour is
+    // byte-identical to before: next() returns before the org guard and
+    // before any count query (`setQuotaEnforcer(null)` restores it).
+    // This is an additive behavioural widening inside the middleware only:
+    // the 402 body keys {error, feature, limit, current, tier} and the tier
+    // string are unchanged, and there is no contract change (no shared edit,
+    // no apiVersion bump).
+    if (limit === Infinity && !quotaEnforcer) {
       next();
       return;
     }
@@ -139,10 +161,15 @@ export function requireFeatureLimit(
       return;
     }
 
-    // Core 402 arm — FIRST and unskippable (Pitfall 4): the enforcer is
-    // consulted only when the core count passes, so a plugin enforcer can
-    // never widen a core deny (T-186-04).
-    if (count >= limit) {
+    // Core 402 arm — FIRST and unskippable for a FINITE limit (Pitfall 4):
+    // the enforcer is consulted only when the core count passes, so a plugin
+    // enforcer can never widen a core deny (T-186-04). The SaaS plugin raises
+    // every numeric plan flag to Infinity, so the core's own deny applies
+    // only when the limit is finite (`limit !== Infinity`); with an Infinity
+    // limit the enforcer verdict below is the deny. The 402 body keys
+    // {error, feature, limit, current, tier} and the tier string are
+    // unchanged by this condition — no contract change, no apiVersion bump.
+    if (limit !== Infinity && count >= limit) {
       res.status(402).json({
         error: `${model} limit reached. Your plan allows up to ${limit} ${model}s.`,
         feature: flag,

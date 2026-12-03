@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -60,7 +60,7 @@ export function runInTenant<T>(store: TenantStore, fn: () => T): T {
  * D-05 escape hatch: run `fn` with the bypass sentinel set. The Prisma
  * tenantScope extension skips ALL scoping for the duration. Every call site
  * must be citeable in the org-b suite test (admin/platform paths only:
- * MCP SSE admin-only, seed, migration-adjacent scripts, audit sweep).
+ * MCP Streamable HTTP admin-only, seed, migration-adjacent scripts, audit sweep).
  */
 export function bypassTenantScope<T>(fn: () => T): T {
   return tenantStorage.run({ organizationId: "BYPASS", bypass: true }, fn);

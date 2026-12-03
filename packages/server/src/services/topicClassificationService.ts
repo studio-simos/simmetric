@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -7,6 +7,7 @@ import axios from "axios";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { getOllamaClient } from "./ollamaClient";
+import { buildProviderUrl } from "./providerUrl";
 
 /**
  * Predefined topic categories for widget conversation classification (per D-07).
@@ -70,7 +71,7 @@ async function classifyWithOllama(query: string, env: ReturnType<typeof getEnv>)
   const baseUrl = env.OLLAMA_BASE_URL || "http://ollama:11434";
   const model = env.OLLAMA_MODEL || env.LLM_MODEL;
 
-  const response = await getOllamaClient(baseUrl, { timeoutMs: CLASSIFICATION_TIMEOUT_MS }).generate({
+  const response = await getOllamaClient(baseUrl, { timeoutMs: CLASSIFICATION_TIMEOUT_MS }, { pipeline: "topic" }).generate({
     model,
     prompt: `${CLASSIFICATION_PROMPT}\n${query}`,
     stream: false,
@@ -87,7 +88,10 @@ async function classifyWithOpenAI(query: string, env: ReturnType<typeof getEnv>)
   const baseUrl = env.LLM_API_BASE_URL || "https://api.openai.com";
 
   const response = await axios.post(
-    `${baseUrl}/chat/completions`,
+    // Phase 258 (PROV-05, D-04): one URL rule — the default env base has no
+    // version, so the helper adds /v1; a base already ending in /v1 is not
+    // doubled.
+    buildProviderUrl(baseUrl, "openai", "/chat/completions"),
     {
       model,
       messages: [

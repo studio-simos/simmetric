@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -18,9 +18,8 @@
  *   Each request is self-contained (MCP `2026-07-28` stateless core) — no
  *   initialize handshake, no Mcp-Session-Id, any instance can serve any
  *   request. `enableJsonResponse` keeps responses JSON-only so no SSE stream
- *   is held open behind load balancers.
- * - Legacy SSE (deprecated in v2, kept for old clients during the one-year
- *   grace period): GET /api/mcp/sse + POST /api/mcp/message.
+ *   is held open behind load balancers. Streamable HTTP is the ONLY inbound
+ *   MCP transport (the legacy SSE surface is gone).
  *
  * Uses the low-level Server class with proper schema imports from
  * `@modelcontextprotocol/core` (the v2 split-package home for schemas).
@@ -28,38 +27,19 @@
 
 import { Server } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
-import { SSEServerTransport } from "@modelcontextprotocol/server-legacy";
 import type { CallToolRequest, ListToolsResult } from "@modelcontextprotocol/server";
 import type { Express, Request, Response } from "express";
 import prisma from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import axios from "axios";
-
-// MCP-01 (D-01 / Phase 150): per-session SSE state, keyed by the SDK-generated
-// sessionId. Only used by the LEGACY SSE surface below. The Streamable HTTP
-// endpoint is stateless (v2 `2026-07-28`): a fresh transport per request, no
-// session Map, no reaper.
-//
-// The MCP SDK's low-level `Server` (the class used here, NOT the high-level
-// `McpServer`) does NOT support multiple concurrent transports on a single
-// instance — `server.connect(transport)` throws "Already connected to a
-// transport" if called twice. The SDK's own error message recommends "use a
-// separate Protocol instance per connection", which is exactly what this Map
-// does: each GET /sse gets its own `Server` + `SSEServerTransport` pair,
-// stored together under the sessionId. POST /message looks up the entry by
-// sessionId and routes to that entry's transport.
-interface McpSession {
-  server: Server;
-  transport: SSEServerTransport;
-}
-const sseSessions = new Map<string, McpSession>();
+import crypto from "crypto";
 
 // MCP v2 (SEP-2549): cache hints for the cacheable `2026-07-28` results,
 // keyed by operation. The SDK stamps `ttlMs` / `cacheScope` into the result
 // `_meta` when the handler does not provide its own values. The tool list is
 // static per deployment (workspace filtering happens at tools/call), so a
-// 5-minute user-scope cache lets clients skip repeated tools/list round-trips
+// 5-minute PUBLIC cache lets clients skip repeated tools/list round-trips
 // without holding a stream open to observe changes.
 const TOOLS_LIST_CACHE_HINT = { ttlMs: 300_000, cacheScope: "public" as const };
 
@@ -79,18 +59,43 @@ function mcpAuthCheck(req: Request): { ok: true } | { ok: false; status: number;
   const apiKey = getEnv().MCP_API_KEY;
   if (apiKey && apiKey.length > 0) {
     const expected = `Bearer ${apiKey}`;
-    if (req.headers.authorization === expected) return { ok: true };
+    // Phase 250 review WR-03: the shared secret is compared in constant time,
+    // matching the `secretEquals` idiom the other bypass sites already use.
+    // Length-mismatch short-circuits (timingSafeEqual throws on unequal buffers).
+    const actual = Buffer.from(req.headers.authorization ?? "");
+    const wanted = Buffer.from(expected);
+    if (actual.length === wanted.length && crypto.timingSafeEqual(actual, wanted)) {
+      return { ok: true };
+    }
     return { ok: false, status: 401, message: "Missing or invalid MCP_API_KEY" };
   }
   // MCP_API_KEY unset → loopback-only fallback (D-06).
-  // `req.ip` is populated by Express (respects trust proxy). Fall back to
-  // `req.socket.remoteAddress` for direct connections.
-  const ip = req.ip ?? req.socket?.remoteAddress ?? "";
-  const isLoopback =
-    ip === "127.0.0.1" ||
-    ip === "::1" ||
-    ip === "::ffff:127.0.0.1";
-  if (isLoopback) return { ok: true };
+  // The decision is made on the SOCKET PEER only — never on `req.ip`, which is
+  // proxy-derived and therefore forgeable: with `trust proxy` enabled and the
+  // server port reachable, a caller-supplied `X-Forwarded-For: 127.0.0.1` makes
+  // `req.ip` look loopback and would bypass this gate (automated security
+  // review, 2026-11-23). A TCP peer address cannot be set by the caller, so a
+  // request arriving through nginx is never loopback: it gets the 401 below.
+  const rawPeer = req.socket?.remoteAddress ?? "";
+  const peer = rawPeer.startsWith("::ffff:") ? rawPeer.slice(7) : rawPeer;
+  const isLoopback = peer === "127.0.0.1" || peer === "::1";
+  if (isLoopback) {
+    // Browser / DNS-rebinding defence (MCP spec: a local server must validate
+    // the Origin). No Origin header = a non-browser client (Cursor, CLI, curl)
+    // and stays allowed; an allowlisted frontend origin stays allowed; any
+    // other Origin is rejected outright. The global CORS preflight already
+    // blocks such a request, so this is defence in depth: the route's own
+    // contract no longer depends on the browser enforcing CORS.
+    const origin = req.headers.origin;
+    if (origin && !getEnv().ALLOWED_ORIGINS.includes(origin)) {
+      return {
+        ok: false,
+        status: 403,
+        message: "Origin not allowed for the unauthenticated MCP fallback",
+      };
+    }
+    return { ok: true };
+  }
   return {
     ok: false,
     status: 401,
@@ -168,26 +173,27 @@ function createMCPServer(): Server {
   server.setRequestHandler("tools/call", async (request: CallToolRequest) => {
     const { name, arguments: args } = request.params;
     // D-08: `arguments` is optional in CallToolRequestParams (`Record<string,
-    // unknown> | undefined`). The previous `any` annotation destructured
-    // `args` directly; when `args` was `undefined` that destructuring threw a
-    // `TypeError` which the surrounding `catch` turned into a "Search failed"
-    // response. To keep this phase type-only (no behavior change), the
-    // non-null assertion `args!` preserves that runtime contract: TS accepts
-    // the assignment, but at runtime an absent `arguments` still yields
-    // `undefined` and the downstream destructure still throws into the catch.
+    // unknown> | undefined`). The non-null assertion below is a TYPE-only
+    // bridge: at runtime an absent `arguments` stays `undefined`. Each tool
+    // destructures it INSIDE its own `try`, so that case becomes that tool's
+    // own error result ("Search failed: …" / "Failed to list workspaces: …")
+    // rather than a TypeError escaping the handler and surfacing to the client
+    // as a JSON-RPC InternalError (review 250 WR-01).
     const toolArgs: Record<string, unknown> = args!;
 
     switch (name) {
       case "rag_query": {
-        const { workspaceId, query, limit = 5 } = toolArgs as { workspaceId?: string; query?: string; limit?: number };
         const env = getEnv();
 
         try {
+          const { workspaceId, query, limit = 5 } = toolArgs as { workspaceId?: string; query?: string; limit?: number };
           const response = await axios.post(`${env.COLLECTOR_URL}/api/ingest/query`, {
             query,
             workspaceId,
             limit,
-          }, { timeout: 30000 });
+            // quick 261027-kfn: the collector gates /ingest/query. A 401 lands
+            // in the existing catch as a `Search failed: …` tool result.
+          }, { timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } });
 
           const results = response.data.results || [];
           const text = results.map((r: Record<string, unknown>) => {
@@ -218,9 +224,21 @@ function createMCPServer(): Server {
         // signed-in user's workspaces.
         const apiKey = getEnv().MCP_API_KEY;
         const authenticated = !!(apiKey && apiKey.length > 0);
-        const { userId } = toolArgs as { userId?: string };
 
         try {
+          const { userId } = toolArgs as { userId?: string };
+          // Fail closed in loopback mode. Prisma DROPS `undefined` filter
+          // fields, so `OR: [{ project: { createdBy: undefined } },
+          // { accessGrants: { some: { userId: undefined } } }]` degenerates to
+          // an unscoped match (fail-open). The loopback arm honors the client
+          // principal by design, so it requires one; the authenticated arm is
+          // the admin platform principal and never consults it.
+          if (!authenticated && (typeof userId !== "string" || userId.length === 0)) {
+            return {
+              content: [{ type: "text", text: "Failed to list workspaces: userId is required in loopback mode" }],
+              isError: true,
+            };
+          }
           // Authenticated → admin principal: list ALL non-deleted workspaces.
           // Loopback → honor client userId (dev/testing only).
           const where: Record<string, unknown> = authenticated
@@ -267,8 +285,6 @@ function createMCPServer(): Server {
  * Mount the MCP server onto the Express app.
  * Provides:
  * - POST /api/mcp/mcp — Streamable HTTP (stateless, MCP v2 primary)
- * - GET /api/mcp/sse — legacy SSE connection for MCP v1 clients
- * - POST /api/mcp/message — legacy message endpoint for MCP v1 clients
  */
 export function mountMCPServer(app: Express): void {
   // MCP-03 (D-06): emit ONE warn log at mount time when MCP_API_KEY is unset
@@ -291,8 +307,8 @@ export function mountMCPServer(app: Express): void {
       return;
     }
 
-    // Phase 185: platform principal — same bypass surface as the legacy
-    // endpoints below, set only after the auth gate passes.
+    // Phase 185: platform principal — the single bypass site for the MCP
+    // surface, set only after the auth gate passes.
     req.tenantBypass = true;
 
     const server = createMCPServer();
@@ -318,71 +334,5 @@ export function mountMCPServer(app: Express): void {
     }
   });
 
-  // ── Legacy SSE (v1 clients, one-year grace period) ─────────────────────
-  // MCP-01 (D-01): per-session SSE. Each GET creates a fresh Server +
-  // SSEServerTransport pair, stores it in the Map keyed by the SDK-generated
-  // sessionId, and removes itself on `res.close`.
-  app.get("/api/mcp/sse", (req: Request, res: Response) => {
-    // MCP-03 (D-05/D-06): auth gate on the SSE endpoint.
-    const auth = mcpAuthCheck(req);
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.message });
-      return;
-    }
-
-    // Phase 185 (D-05/D-08, T-185-08 — BYPASS SURFACE, citeable in the
-    // org-b suite): the MCP principal is platform-level (MCP_API_KEY bearer
-    // or loopback-only — mcpAuthCheck above), never a tenant member. The
-    // sentinel is set ONLY after the auth gate passes (never on open
-    // routes); downstream handlers run with the bypass arm of
-    // tenantContextMiddleware if a slot is ever added, and the absent-store
-    // extension-skip keeps SSE tool queries unscoped today.
-    req.tenantBypass = true;
-
-    const server = createMCPServer();
-    const transport = new SSEServerTransport("/api/mcp/message", res);
-    sseSessions.set(transport.sessionId, { server, transport });
-    logger.info(`[mcp-server] New SSE connection established (sessionId=${transport.sessionId})`);
-    server.connect(transport);
-
-    res.on("close", () => {
-      logger.info(`[mcp-server] SSE connection closed (sessionId=${transport.sessionId})`);
-      const entry = sseSessions.get(transport.sessionId);
-      if (entry) {
-        // Best-effort close on the per-session server; ignore errors.
-        entry.server.close().catch(() => {});
-        sseSessions.delete(transport.sessionId);
-      }
-    });
-  });
-
-  // MCP-01 (D-02): route POST messages to the correct session by sessionId.
-  // The SDK's SSEServerTransport sends `sessionId` as a query param in the
-  // `endpoint` event (see SDK sse.js:74); we also accept the
-  // `Mcp-Session-Id` header for forward-compat with streamable HTTP.
-  app.post("/api/mcp/message", (req: Request, res: Response) => {
-    // MCP-03 (D-05/D-06): auth gate on the message endpoint.
-    const auth = mcpAuthCheck(req);
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.message });
-      return;
-    }
-
-    // Phase 185: same D-05 bypass surface as GET /api/mcp/sse above —
-    // platform principal, set only after the auth gate passes.
-    req.tenantBypass = true;
-
-    const sessionId =
-      (req.query.sessionId as string) ||
-      (req.headers["mcp-session-id"] as string);
-
-    const session = sessionId ? sseSessions.get(sessionId) : undefined;
-    if (!session) {
-      res.status(400).json({ error: "Unknown or expired MCP session" });
-      return;
-    }
-    session.transport.handlePostMessage(req, res);
-  });
-
-  logger.info("[mcp-server] MCP server mounted at /api/mcp/mcp (stateless Streamable HTTP, v2) + /api/mcp/sse (legacy SSE)");
+  logger.info("[mcp-server] MCP server mounted at /api/mcp/mcp (stateless Streamable HTTP, v2)");
 }

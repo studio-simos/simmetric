@@ -46,6 +46,152 @@ function findEmptyValues(obj, prefix = "") {
   return empty;
 }
 
+/**
+ * Remove `//` line comments and `/* ... *\/` block comments, but only when they
+ * are OUTSIDE a string literal, so a URL (`https://…`, `http://www.w3.org/…`)
+ * does not swallow the rest of the line — including a `t("key")` that follows.
+ *
+ * A small state machine, not a full JS lexer: single-quoted, double-quoted and
+ * template strings are tracked with backslash escapes, and removed characters
+ * become spaces (newlines are preserved) so the scan stays positionally
+ * faithful. Deliberate bias: a regex literal containing `//` is still a known
+ * gap — it degrades to over-counting, which is acceptable. Under-counting a
+ * rendered key is the harmful direction (it advises deleting a live string).
+ */
+function stripComments(source) {
+  let out = "";
+  let i = 0;
+  let quote = null;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === "\\") {
+        if (i + 1 < source.length) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "  ";
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        out += source[i] === "\n" ? "\n" : " ";
+        i += 1;
+      }
+      if (i < source.length) {
+        out += "  ";
+        i += 2;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Collect every key a `t(...)` call uses, plus the template-literal prefixes
+ * (`t(`ns.${x}`)`) that mark a whole namespace dynamic. Shared by the walk and
+ * the `--self-test`.
+ */
+function collectUsedKeys(code) {
+  const used = new Set();
+  const prefixes = new Set();
+  let m;
+  const dre = /\bt\(\s*`([^`$]*)\$\{/g;
+  while ((m = dre.exec(code)) !== null) {
+    if (m[1]) prefixes.add(m[1]);
+  }
+  // Collect EVERY quoted key inside a `t(...)` call, not only the one that
+  // starts the argument list. A `t(\s*["\']` regex cannot see the keys of a
+  // ternary — `t(isOpen ? "chat.closeLabel" : "chat.openLabel")` counted as
+  // unused and the report advised deleting a live string.
+  //
+  // The scan deliberately errs toward COUNTING: a dotted literal that is a
+  // value rather than a key inside the call (e.g. a `{ name }` option) is a
+  // false "used", which costs a missed cleanup. The opposite error — a false
+  // "unused" — tells someone to delete a key the UI renders.
+  const tre = /\bt\(/g;
+  while ((m = tre.exec(code)) !== null) {
+    const start = m.index + m[0].length;
+    let depth = 1;
+    let i = start;
+    while (i < code.length && depth > 0) {
+      const ch = code[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      i++;
+    }
+    const args = code.slice(start, Math.max(start, i - 1));
+    const kre = /["'`]([^"'`$]+)["'`]/g;
+    let km;
+    while ((km = kre.exec(args)) !== null) {
+      if (km[1].includes(".")) used.add(km[1]);
+    }
+  }
+  return { used, prefixes };
+}
+
+/**
+ * In-memory self-test of the scanner. A detector that cannot fail is a false
+ * green: these arms prove a URL no longer hides a following key while real
+ * comments are still stripped.
+ */
+function runSelfTest() {
+  const arms = [];
+  const check = (name, ok) => arms.push({ name, ok: !!ok });
+
+  const urlLine = '<a href="https://example.com" aria-label={t("chat.link")}>x</a>';
+  check("a URL before t() does not hide the key", collectUsedKeys(stripComments(urlLine)).used.has("chat.link"));
+
+  const svgLine = '<svg xmlns="http://www.w3.org/2000/svg" aria-label={t("widget.close")} />';
+  check("an xmlns URL before t() does not hide the key", collectUsedKeys(stripComments(svgLine)).used.has("widget.close"));
+
+  const lineComment = '// t("chat.hidden")\nconst x = t("chat.visible");';
+  const lineFound = collectUsedKeys(stripComments(lineComment)).used;
+  check("a real line comment key is not counted", !lineFound.has("chat.hidden") && lineFound.has("chat.visible"));
+
+  const blockComment = '/* t("chat.blocked") */\nconst y = t("chat.shown");';
+  const blockFound = collectUsedKeys(stripComments(blockComment)).used;
+  check("a real block comment key is not counted", !blockFound.has("chat.blocked") && blockFound.has("chat.shown"));
+
+  const ternary = 't(isOpen ? "chat.closeLabel" : "chat.openLabel")';
+  const ternaryFound = collectUsedKeys(stripComments(ternary)).used;
+  check("both ternary keys are counted", ternaryFound.has("chat.closeLabel") && ternaryFound.has("chat.openLabel"));
+
+  for (const arm of arms) console.log(`  ${arm.ok ? "ok  " : "FAIL"} ${arm.name}`);
+  const passed = arms.filter((arm) => arm.ok).length;
+  if (passed !== arms.length) {
+    console.error(`WIDGET_I18N_SELFTEST_FAILED (${passed}/${arms.length} arms)`);
+    return 1;
+  }
+  console.log(`WIDGET_I18N_SELFTEST_OK (${passed}/${arms.length} arms)`);
+  return 0;
+}
+
 function main() {
   const sourcePath = path.join(BASE_DIR, "en.json");
   const sourceJson = JSON.parse(fs.readFileSync(sourcePath, "utf-8"));
@@ -115,19 +261,10 @@ function main() {
         if (entry.name === "node_modules" || entry.name === "__tests__") continue;
         walk(full);
       } else if (entry.isFile() && /\.[jt]sx?$/.test(entry.name)) {
-        const code = fs
-          .readFileSync(full, "utf-8")
-          .replace(/\/\*[\s\S]*?\*\//g, "")
-          .replace(/\/\/[^\n]*/g, "");
-        let m;
-        const dre = /\bt\(\s*`([^`$]*)\$\{/g;
-        while ((m = dre.exec(code)) !== null) {
-          if (m[1]) prefixes.add(m[1]);
-        }
-        const ure = /\bt\(\s*["']([^"']+)["']/g;
-        while ((m = ure.exec(code)) !== null) {
-          if (m[1].includes(".")) used.add(m[1]);
-        }
+        const code = stripComments(fs.readFileSync(full, "utf-8"));
+        const found = collectUsedKeys(code);
+        for (const prefix of found.prefixes) prefixes.add(prefix);
+        for (const key of found.used) used.add(key);
       }
     }
   })(SRC);
@@ -145,4 +282,7 @@ function main() {
   process.exit(0);
 }
 
+if (process.argv.includes("--self-test")) {
+  process.exit(runSelfTest());
+}
 main();

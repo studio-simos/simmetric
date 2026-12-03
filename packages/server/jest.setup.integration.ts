@@ -20,8 +20,6 @@ const BASE_DB_URL =
   "postgresql://simmetricchat:simmetricchat@host.docker.internal:5432/simmetricchat";
 const TEMPLATE_DB_NAME = "simmetricchat_test_template";
 
-let currentWorkerDb: string | null = null;
-
 function getAdminUrl() {
   const url = new URL(BASE_DB_URL);
   url.pathname = "/postgres";
@@ -38,6 +36,24 @@ function getDbNameForFile(testPath: string): string {
   const hash = createHash("sha256").update(testPath).digest("hex").slice(0, 16);
   return `simmetricchat_test_${hash}`;
 }
+
+// setupFilesAfterEnv is evaluated BEFORE the test file itself, and Jest has
+// already published the current file's path on the expect state here. Pin
+// DATABASE_URL to THIS file's worker DB at module-evaluation time, not only in
+// the beforeAll hook below. A suite whose module scope transitively imports
+// env.ts/prisma.ts (e.g. the file-scope `jest.requireActual(
+// "../agent/orchestrator")` in crossTenant.integration.test.ts) constructs the
+// Prisma singleton — and its pg Pool — during evaluation. Assigning the URL
+// only in beforeAll came too late: the registry kept the already-built client
+// pinned to the empty base DB, so crossTenant failed with `The table
+// public.organizations does not exist in the current database`.
+const TEST_PATH =
+  (expect as unknown as { getState?: () => { testPath?: string } }).getState?.()
+    ?.testPath ?? "unknown";
+const INITIAL_WORKER_DB = getDbNameForFile(TEST_PATH);
+process.env.DATABASE_URL = getWorkerUrl(INITIAL_WORKER_DB);
+
+let currentWorkerDb: string | null = null;
 
 /**
  * Helper to get a fresh app + prisma instance pointing at the worker DB.
@@ -129,8 +145,7 @@ export async function clearTestData() {
 }
 
 beforeAll(async () => {
-  const testPath = (expect as any).getState?.()?.testPath ?? "unknown";
-  const workerDbName = getDbNameForFile(testPath);
+  const workerDbName = getDbNameForFile(TEST_PATH);
 
   // If this file already has a cloned DB, just ensure DATABASE_URL is set
   if (currentWorkerDb === workerDbName) {
@@ -157,5 +172,5 @@ beforeAll(async () => {
   // Override DATABASE_URL for this process
   process.env.DATABASE_URL = getWorkerUrl(workerDbName);
 
-  console.log(`[jest-setup] Worker DB ${workerDbName} ready for ${testPath}`);
+  console.log(`[jest-setup] Worker DB ${workerDbName} ready for ${TEST_PATH}`);
 });

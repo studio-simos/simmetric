@@ -10,11 +10,15 @@
  * D-10: Acceptance gate `below_active = legacy count`. Exit 0 iff
  *       `below_active === 0 && total.undecryptable === 0`; exit 1 otherwise.
  *
- * Pitfall 2: the static encrypted-column registry is EXACTLY 2 columns
- *   (providers.apiKey, backup_destinations.config). `system_config` and
- *   `mcp_connections.headers` are OUT (plaintext — RESEARCH §Encrypted-Column
- *   Enumeration). DO NOT runtime-grep `encrypt(` — a static registry is the
- *   source of truth.
+ * Registry: the COMPLETE static list of encrypted-at-rest columns lives in
+ *   ./encrypted-columns and is shared verbatim with rotate-encryption-key.ts so
+ *   the verification pass and the rotation sweep cannot drift. It is a static
+ *   list — this script never runtime-greps `encrypt(`.
+ *   `mcp_connections.headers` remains plaintext JSON and is deliberately absent.
+ *   `system_config.value` is the single KEY-SCOPED entry (SMTP_PASS +
+ *   INSTANCE_LICENSE); the pass reports `scoped`, the count of rows `excluded`
+ *   by that filter and the scope note, instead of silently passing over the
+ *   rest of the table. Counting rows is a read — no write API is introduced.
  * Pitfall 4: the `backupDestination` entry has `includeDeleted: true`; the
  *   `verifyColumn` helper does NOT add a `deletedAt: null` filter, so
  *   tombstoned rows are visited (SC-3).
@@ -36,31 +40,14 @@ import {
   getDecryptKeyChain,
   resetEncryptionKeyCache,
 } from "../src/services/encryptionService";
+import { ENCRYPTED_COLUMNS, type EncryptedColumnSpec } from "./encrypted-columns";
 
 // ---------------------------------------------------------------------------
-// Static encrypted-column registry (RESEARCH §Encrypted-Column Enumeration).
-// EXACTLY 2 columns. system_config + mcp_connections.headers are OUT (plaintext).
-// DO NOT runtime-grep `encrypt(` — a static registry is the source of truth.
-// Re-declared here (NOT imported from rotate-encryption-key) so the verify
-// pass stays a standalone operator tool — a bug in the rotate script cannot
-// brick verification by sharing state.
+// Encrypted-column registry — shared DATA ONLY module (no Prisma, no crypto,
+// no state that a bug in rotate-encryption-key could poison), so the verify
+// pass stays a standalone operator tool and still cannot drift from the sweep.
 // ---------------------------------------------------------------------------
-export const ENCRYPTED_COLUMNS = [
-  {
-    table: "provider",
-    column: "apiKey",
-    model: "provider" as const,
-    includeDeleted: false,
-  },
-  {
-    table: "backupDestination",
-    column: "config",
-    model: "backupDestination" as const,
-    includeDeleted: true, // bypass withSoftDelete (Pitfall 4) — tombstoned rows still brick
-  },
-] as const;
-
-export type EncryptedColumnSpec = (typeof ENCRYPTED_COLUMNS)[number];
+export { ENCRYPTED_COLUMNS };
 
 // ---------------------------------------------------------------------------
 // Classification (RESEARCH §2) — same shape as the rotate script's classify,
@@ -116,12 +103,17 @@ export function classify(encoded: string, chain: Buffer[]): RowClass {
 // ---------------------------------------------------------------------------
 const BATCH_SIZE = 500;
 
-export interface ColumnCounts {
+interface ColumnCounts {
   visited: number;
   skipped: number;
   active: number;
   legacy: number;
   undecryptable: number;
+  /** True when the entry scans a key-filtered subset of its table. */
+  scoped: boolean;
+  /** Rows the entry's filter left out of the scan (0 when unscoped). */
+  excluded: number;
+  scopeNote?: string;
 }
 
 async function verifyColumn(spec: EncryptedColumnSpec): Promise<ColumnCounts> {
@@ -132,7 +124,10 @@ async function verifyColumn(spec: EncryptedColumnSpec): Promise<ColumnCounts> {
     active: 0,
     legacy: 0,
     undecryptable: 0,
+    scoped: spec.where !== undefined,
+    excluded: 0,
   };
+  if (spec.scopeNote) counts.scopeNote = spec.scopeNote;
   let cursor: string | undefined = undefined;
 
   // eslint-disable-next-line no-constant-condition
@@ -145,6 +140,8 @@ async function verifyColumn(spec: EncryptedColumnSpec): Promise<ColumnCounts> {
       take: BATCH_SIZE,
       orderBy: { id: "asc" },
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      // Key-scoped entry: only the ciphertext keys enter classification.
+      ...(spec.where ? { where: spec.where } : {}),
       // includeDeleted: true → do NOT add deletedAt: null filter (Pitfall 4).
       // The verify pass bypasses withSoftDelete so tombstoned rows are visited.
     });
@@ -164,6 +161,16 @@ async function verifyColumn(spec: EncryptedColumnSpec): Promise<ColumnCounts> {
       else counts.undecryptable++;
     }
     if (rows.length < BATCH_SIZE) break;
+  }
+
+  // Disclose the scope instead of passing silently over the rest of the table.
+  // `count` is a read; the verify pass still issues no write API.
+  if (spec.where) {
+    const countApi = (prisma as unknown as Record<
+      string,
+      { count: (a: unknown) => Promise<number> }
+    >)[spec.model]!;
+    counts.excluded = await countApi.count({ where: { NOT: spec.where } });
   }
   return counts;
 }
@@ -198,11 +205,15 @@ export async function runVerification(opts: VerifyOpts): Promise<VerificationSum
     active: 0,
     legacy: 0,
     undecryptable: 0,
+    scoped: false,
+    excluded: 0,
   };
 
   for (const spec of ENCRYPTED_COLUMNS) {
     const counts = await verifyColumn(spec);
-    perColumn[spec.table] = counts;
+    // Keyed by the registry entry id — stable and unique when one model
+    // carries two encrypted columns (ChatConnector, SsoConfig).
+    perColumn[spec.id] = counts;
     total.visited += counts.visited;
     total.skipped += counts.skipped;
     total.active += counts.active;
@@ -244,6 +255,9 @@ export async function runVerification(opts: VerifyOpts): Promise<VerificationSum
             active: v.active,
             legacy: v.legacy,
             undecryptable: v.undecryptable,
+            scoped: v.scoped,
+            excluded: v.excluded,
+            ...(v.scopeNote ? { scope_note: v.scopeNote } : {}),
           }]),
         ),
       }),
@@ -253,12 +267,18 @@ export async function runVerification(opts: VerifyOpts): Promise<VerificationSum
     const lines: string[] = [];
     lines.push("[verify-encryption-key] Per-column counts:");
     for (const spec of ENCRYPTED_COLUMNS) {
-      const c = perColumn[spec.table]!;
+      const c = perColumn[spec.id]!;
       lines.push(
-        `  ${spec.table}.${spec.column}: ` +
+        `  ${spec.id}: ` +
           `visited=${c.visited} skipped=${c.skipped} ` +
           `active=${c.active} legacy=${c.legacy} undecryptable=${c.undecryptable}`,
       );
+      if (c.scoped) {
+        lines.push(
+          `    scoped: ${c.scopeNote ?? "(key-filtered)"}; ` +
+            `excluded=${c.excluded} row(s) outside the key filter`,
+        );
+      }
     }
     lines.push(
       `[verify-encryption-key] Total: ` +

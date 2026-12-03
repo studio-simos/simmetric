@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -20,19 +20,26 @@ interface RateLimitNoticeProps {
 export default function RateLimitNotice({ rateLimit, sessionLimitReached }: RateLimitNoticeProps) {
   const [visible, setVisible] = useState(true);
 
-  // Auto-clear after 60 seconds — EXCEPT for the daily blocking state (a hard
-  // per-visitor limit must stay visible until the server window resets).
-  useEffect(() => {
-    if (sessionLimitReached) return;
-    const timer = setTimeout(() => setVisible(false), 60000);
-    return () => clearTimeout(timer);
-  }, [sessionLimitReached]);
-
-  if (!visible) return null;
-
   const isDaily = sessionLimitReached
     || (rateLimit.dailyRemaining !== undefined && rateLimit.dailyRemaining <= 0);
   const isHourly = rateLimit.hourlyRemaining !== undefined && rateLimit.hourlyRemaining <= 0;
+
+  // 20261014-limit-ux (user pin): the notice must REMAIN until the limit
+  // actually resets. The 60s timer was hiding the box while the visitor was
+  // still blocked: the budget clears only when the server window / the 24h
+  // rolls over — or when a LATER send attempt changes the state (the hook
+  // clears the rateLimit on each send, so a success clears the box and a new
+  // 429 re-mounts it persistently). The auto-clear now survives ONLY for the
+  // informational arm (remaining counts above zero — the visitor CAN send).
+  const isBlocking = isDaily || isHourly || rateLimit.retryAfter !== undefined;
+
+  useEffect(() => {
+    if (isBlocking) return;
+    const timer = setTimeout(() => setVisible(false), 60000);
+    return () => clearTimeout(timer);
+  }, [isBlocking]);
+
+  if (!visible) return null;
 
   const heading = t("rateLimit.heading");
   let body = t("rateLimit.bodyDefault");
@@ -56,53 +63,45 @@ export default function RateLimitNotice({ rateLimit, sessionLimitReached }: Rate
     body += ` ${t("rateLimit.retryIn", { minutes: Math.ceil(rateLimit.retryAfter / 60) })}`;
   }
 
-  // 151-02 (G-151-1b): the daily case is a full-panel blocking state —
-  // larger heading, no clock icon, persistent (no auto-clear above).
-  if (isDaily) {
-    return (
-      <div className="flex flex-col items-center justify-center px-6 py-10 text-center bg-[#fef2f2] rounded-lg border border-[#fecaca] mx-4 my-4">
+  // Phase 212 (WIDGET-04, D-04): ONE compact single-line banner — the old
+  // two-branch rendering (big centered daily panel vs hourly block) collapses
+  // into a quiet banner so the contact choices below stay visible (the notice
+  // mounts first in ChatPanel and funnels down via the contactHint line).
+  // The daily case keeps its red tint and its persistent semantics; only the
+  // SHAPE changed — the 151-02 suppression branch above is byte-identical.
+  return (
+    <div
+      data-testid="rate-limit-notice"
+      data-compact="true"
+      role="status"
+      className={`mx-3 mb-2 rounded-lg border px-4 py-3 text-center ${
+        isDaily ? "border-[var(--widget-destructive-soft)] bg-[var(--widget-destructive-soft)]" : "border-[var(--widget-border)] bg-muted"
+      }`}
+    >
+      <p className="text-sm font-semibold text-foreground m-0 inline-flex items-center gap-1.5">
         <svg
-          width="40"
-          height="40"
+          width="14"
+          height="14"
           viewBox="0 0 24 24"
           fill="none"
-          stroke="#dc2626"
+          style={{ stroke: isDaily ? "var(--widget-destructive)" : "var(--widget-cursor)" }}
           strokeWidth="2"
           xmlns="http://www.w3.org/2000/svg"
           aria-hidden="true"
+          className="shrink-0"
         >
           <circle cx="12" cy="12" r="10" />
-          <line x1="12" y1="8" x2="12" y2="12" />
-          <line x1="12" y1="16" x2="12.01" y2="16" />
+          <polyline points="12 6 12 12 16 14" />
         </svg>
-        <p className="text-lg font-bold text-[#991b1b] mt-3">{heading}</p>
-        <p className="text-sm text-[#b91c1c] mt-2">{body}</p>
-        {rateLimit.retryAfter && (
-          <p className="text-xs text-[#b91c1c] mt-2">
-            {t("rateLimit.resetsTomorrow")}
-          </p>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col items-center justify-center p-6 text-center">
-      <svg
-        width="32"
-        height="32"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="#6b7280"
-        strokeWidth="2"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-      >
-        <circle cx="12" cy="12" r="10" />
-        <polyline points="12 6 12 12 16 14" />
-      </svg>
-      <p className="text-base font-semibold text-[#111827] mt-2">{heading}</p>
-      <p className="text-sm text-[#6b7280] mt-1">{body}</p>
+        {heading}
+      </p>
+      <p className="text-xs text-muted-foreground m-0 mt-1">{body}</p>
+      {isDaily && rateLimit.retryAfter && (
+        <p className="text-xs text-[var(--widget-destructive)] m-0 mt-1">{t("rateLimit.resetsTomorrow")}</p>
+      )}
+      {/* D-04: the hint that points the visitor to the contact choices the
+          card below carries (widget i18n chrome — ×8 locale parity). */}
+      <p className="text-xs text-muted-foreground m-0 mt-1">{t("rateLimit.contactHint")}</p>
     </div>
   );
 }

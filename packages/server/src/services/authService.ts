@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -10,11 +10,94 @@ import { getEnv } from "../config/env";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getRedis } from "./redisService";
-import { loginSchema, registerSchema } from "@simmetric-chat/shared";
-import type { LoginInput, RegisterInput } from "@simmetric-chat/shared";
+import { loginSchema, quotaBreach, registerSchema } from "@simmetric-chat/shared";
+import type { LoginInput, LoginGuardVerdict, RegisterInput } from "@simmetric-chat/shared";
 import { ensureDefaultOrgMembership } from "./organizationService";
+import { parseBody } from "../utils/requestValidation";
+// Phase 12 (AUTH-04, D-01) — the optional login-guard seam.
+import { getLoginGuard } from "./loginGuardRegistry";
+// Phase 208 (AUTH-01/02, D-05..D-09) — reset lifecycle seams
+import { consumeToken, performDummyTimingWork, requestReset } from "./resetTokenService";
+import { deliverResetLink, sendMail } from "./mailService";
+import { logEvent } from "./eventLogService";
+// Phase 208 (CLOUD-05, D-11/D-14) — registration policy + ceiling.
+// Imported from its own module, NOT from agencyUserService: that module imports
+// this one, and the cycle stranded this file's const exports in the TDZ under
+// jest.requireActual (five suites failed with "Cannot access
+// 'MFA_SSO_DEFERRED_CODE' before initialization").
+import { AgencyError } from "./agencyError";
+import { checkUserSeatLimit } from "./licenseService";
+import { getOrgUserCeiling } from "./systemConfigService";
+import { DEFAULT_ORG_ID } from "@simmetric-chat/shared";
 
 const SALT_ROUNDS = 12;
+
+// ===== Phase 12 (AUTH-04/AUTH-06 — D-01..D-04) — typed login-guard transport =====
+//
+// The guard verdict cannot ride a plain return value: `login()` keeps its
+// throw-based control flow and BOTH in-tree callers (routes/auth.ts and
+// routes/authLdapComposite.ts) would otherwise collapse every outcome into a
+// 401. These classes are the typed transport each route maps before its
+// generic catch, so an MFA-enrolled user never sees a silent "Invalid
+// credentials" (RESEARCH Pattern 2 / Pitfall 1).
+
+/** D-02 / AUTH-06: a second factor is owed — no token was minted. */
+export class MfaChallengeRequiredError extends Error {
+  readonly challengeId: string;
+  readonly expiresAt: string;
+  readonly uiUrl: string;
+  constructor(challengeId: string, expiresAt: string, uiUrl: string) {
+    super("Two-factor authentication required");
+    this.name = "MfaChallengeRequiredError";
+    this.challengeId = challengeId;
+    this.expiresAt = expiresAt;
+    this.uiUrl = uiUrl;
+  }
+}
+
+/** D-03: suspended by an operator or locked out — no challenge is created. */
+export class MfaLockedError extends Error {
+  readonly retryAfterSeconds: number;
+  readonly uiUrl: string;
+  constructor(retryAfterSeconds: number, uiUrl: string) {
+    super("Sign-in is temporarily locked");
+    this.name = "MfaLockedError";
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.uiUrl = uiUrl;
+  }
+}
+
+/**
+ * D-04: the guard threw (or the DB did not answer). Deliberately carries no
+ * payload — the route answers a fixed `mfa_unavailable` wire code, and the
+ * absence of a verdict must never be interpreted as `allow` (fail-closed).
+ */
+export class MfaUnavailableError extends Error {
+  constructor() {
+    super("Sign-in security check unavailable");
+    this.name = "MfaUnavailableError";
+  }
+}
+
+/** A-04: the LDAP/SSO path's typed "MFA cannot be completed here" wire code. */
+export const MFA_SSO_DEFERRED_CODE = "mfa_sso_deferred";
+
+/**
+ * Fixed UI location for the `mfa_unavailable` refusal. The guard contract
+ * carries `uiUrl` only on the challenge/deny verdicts; a throw has no plugin
+ * URL, so the core answers its own login page instead of inventing a plugin
+ * namespace (A-04: fixed literals, never an interpolated server error).
+ */
+export const MFA_UNAVAILABLE_UI_URL = "/login";
+
+
+// Phase 208 (AUTH-01, D-08) — reset-submit timing equalization. The valid arm
+// pays one bcrypt hash (~200–300ms); an invalid arm without equivalent work
+// would let an attacker enumerate live tokens via timing. The miss arm runs
+// one bcrypt.compare against the cached throwaway hash (same cost class).
+async function equalizeResetSubmitTiming(): Promise<void> {
+  await bcrypt.compare("reset-submit-timing-throwaway", getDummyPasswordHash());
+}
 
 // T-DRD-04 (G-5): login timing hardening. A user-not-found path that returns
 // without a bcrypt.compare is measurably faster than the user-found path,
@@ -35,8 +118,15 @@ function getDummyPasswordHash(): string {
   return dummyPasswordHash;
 }
 
-export async function register(input: RegisterInput) {
-  const validated = registerSchema.parse(input);
+export async function register(input: RegisterInput, opts?: { selfRegistration?: boolean }) {
+  // Phase 252 (S-251-15): explicit validation — a bad body becomes a typed
+  // RequestValidationError the route maps to 400, never a 500 with a stack.
+  const validated = parseBody(registerSchema, input);
+  // Phase 208 (CLOUD-05, D-11/D-12): the self-register path lands in the
+  // least-privilege "Utente Cloud" role with mustChangePassword=false (the
+  // user set their own password); admin-created users keep the byte-identical
+  // legacy contract (default role + rotate-on-first-login, 206 D-06).
+  const selfRegistration = opts?.selfRegistration ?? false;
 
   const existingUser = await prisma.user.findFirst({
     where: {
@@ -55,19 +145,56 @@ export async function register(input: RegisterInput) {
   // grant + membership commit in ONE transaction — a membership failure can
   // no longer leave an orphaned user that 409s on retry.
   const user = await prisma.$transaction(async (tx) => {
+    // quick 261001-wgv: LICENSE seat limit (max_users) — instance-wide and
+    // arm-independent: BOTH self-registration and admin creation respect the
+    // license (raising seats = re-mint with a higher --max-users in the
+    // license tool). TOCTOU-safe inside the tx (checkUserSeatLimit doc).
+    const seat = await checkUserSeatLimit(tx);
+    if (!seat.allowed) {
+      throw new AgencyError(402, seat.body);
+    }
+
+    // Phase 208 (CLOUD-05, D-14): org user ceiling at registration — checked
+    // INSIDE the transaction (TOCTOU idiom, agencyUserService :99-110);
+    // unset ("") = unlimited (fail-open — documented deviation from 206's
+    // sponsorship fail-closed-0, which gates a capability an admin enables).
+    const ceiling = await getOrgUserCeiling();
+    if (selfRegistration && ceiling !== null) {
+      // 206 D-12: admin-side creation bypasses the ceiling (admin is terminal
+      // — the cap gates the OPEN self-serve flow, not trusted creation arms).
+      const memberCount = await tx.organizationMember.count({
+        where: { organizationId: DEFAULT_ORG_ID, deletedAt: null },
+      });
+      if (memberCount >= ceiling) {
+        // 206 D-12 family — the frontend keys on the `quota` field.
+        throw new AgencyError(409, quotaBreach("users", "User limit reached for this organization"));
+      }
+    }
+
     const created = await tx.user.create({
       data: {
         username: validated.username,
         email: validated.email,
         passwordHash,
         salt,
-        // Admin-created users must rotate their initial password on first login (D-01).
-        mustChangePassword: true,
+        // Self-registered users set their own password at registration
+        // (D-12); admin-created users rotate the initial one on first login.
+        mustChangePassword: !selfRegistration,
       },
     });
 
-    // Assign default "user" role
-    const defaultRole = await tx.role.findFirst({ where: { isDefault: true, name: "user" } });
+    // Phase 208 (CLOUD-05, D-11): self-registration lands in "Utente Cloud"
+    // (206 D-18); fail-soft to the legacy default role when the cloud row is
+    // absent — register NEVER 500s on a missing role (seeding order).
+    const landingRole = selfRegistration
+      ? await tx.role.findFirst({ where: { name: "Utente Cloud" } })
+      : null;
+    const defaultRole = landingRole ?? (await tx.role.findFirst({ where: { isDefault: true, name: "user" } }));
+    if (landingRole) {
+      logger.info("[register] self-registration landing role: Utente Cloud");
+    } else if (selfRegistration) {
+      logger.warn("[auth] Utente Cloud role row absent — falling back to the legacy default role (CLOUD-05, D-11 fail-soft)");
+    }
     if (defaultRole) {
       await tx.userRole.create({
         data: { userId: created.id, roleId: defaultRole.id },
@@ -80,6 +207,17 @@ export async function register(input: RegisterInput) {
     await ensureDefaultOrgMembership(tx, created.id, "member");
 
     return created;
+  }).catch((err: unknown) => {
+    // Phase 19 (HARDEN-04): the database is the case-insensitive uniqueness
+    // guarantee (`users_email_lower_key` on lower(email)). The pre-check above
+    // is case-sensitive, so a case-variant duplicate reaches this insert and
+    // raises Prisma P2002. Map it to the SAME generic message as the
+    // pre-check: the raw Prisma text names the index and must never reach a
+    // client (the route's catch-all would echo it).
+    if ((err as { code?: string } | null)?.code === "P2002") {
+      throw new Error("Username or email already exists");
+    }
+    throw err;
   });
 
   const token = generateToken(user.id);
@@ -131,20 +269,59 @@ export async function login(input: LoginInput) {
     throw new Error("Invalid credentials");
   }
 
-  // Phase 206 (D-05): disabled accounts cannot log in — distinct,
-  // i18n-able message (NOT folded into "Invalid credentials" so the
-  // agency can tell the user why); checked AFTER the password verify arm
-  // keeps credential-timing parity.
-  if (user.disabledAt) {
-    await bcrypt.compare(validated.password, user.passwordHash);
-    throw new Error("Account is disabled");
-  }
-
+  // Phase 206 (D-05), revisited 2026-11-08 (WR-05): the credential check runs
+  // FIRST. An invalid password answers "Invalid credentials" whether or not
+  // the account exists or is disabled, so an unauthenticated caller cannot
+  // enumerate the disabled subset through the 401 body. The disabled state is
+  // revealed only to someone who already proved the password (still a
+  // distinct, i18n-able message so the agency can tell the user why).
+  // Every user-found login pays exactly one bcrypt.compare — the same cost as
+  // the missing-user dummy-hash path above (T-DRD-04 timing parity).
   const passwordValid = await bcrypt.compare(validated.password, user.passwordHash);
   if (!passwordValid) {
     throw new Error("Invalid credentials");
   }
 
+  if (user.disabledAt) {
+    throw new Error("Account is disabled");
+  }
+
+  // Phase 12 (AUTH-04 — D-01): the ONE consult point. AFTER the password check
+  // and the disabled gate, BEFORE any token is minted — so a challenged or
+  // denied caller never receives one. Covers POST /api/auth/login and the
+  // LDAP composite (both call this service).
+  const guard = getLoginGuard();
+  if (guard !== null) {
+    let verdict: LoginGuardVerdict;
+    try {
+      verdict = await guard({ userId: user.id });
+    } catch {
+      // D-04 fail-closed: a throwing guard is a broken security control, not
+      // an "allow". Never convert this into a token-bearing response.
+      throw new MfaUnavailableError();
+    }
+    if (verdict.verdict === "challenge") {
+      throw new MfaChallengeRequiredError(verdict.challengeId, verdict.expiresAt, verdict.uiUrl);
+    }
+    if (verdict.verdict === "deny") {
+      throw new MfaLockedError(verdict.retryAfterSeconds, verdict.uiUrl);
+    }
+    // verdict.verdict === "allow" → proceed unchanged.
+  }
+
+  return composeSession(user);
+}
+
+/** The full user row `login` resolves (Prisma's own return shape — no drift). */
+type SessionUserRow = NonNullable<Awaited<ReturnType<typeof prisma.user.findFirst>>>;
+
+/**
+ * Phase 12 (Q-01 / AUTH-06): the ONE session composition — token + roles +
+ * permissions + the public user payload. `login` and `getSessionUser` both
+ * delegate here, so the plugin's challenge-verify route returns exactly the
+ * payload a plain login returns without duplicating `getUserWithRoles`.
+ */
+export async function composeSession(user: SessionUserRow) {
   const token = generateToken(user.id);
 
   // Fetch roles and permissions for the logged-in user
@@ -178,6 +355,18 @@ export async function login(input: LoginInput) {
   };
 }
 
+/**
+ * Phase 12 (Q-01): the exact `user` payload `login` returns for `userId`, or
+ * `null` when the user does not exist. Additive context member used by the
+ * plugin's challenge-verify route (AUTH-06).
+ */
+export async function getSessionUser(userId: string): Promise<unknown | null> {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) return null;
+  const session = await composeSession(user);
+  return session.user;
+}
+
 export function generateToken(userId: string): string {
   const env = getEnv();
   return jwt.sign({ userId, jti: crypto.randomUUID() }, env.JWT_SECRET, {
@@ -185,9 +374,55 @@ export function generateToken(userId: string): string {
   });
 }
 
-export function verifyToken(token: string): { userId: string; jti?: string } {
+// I61: `exp` widened additively — the logout route needs the caller's own
+// remaining lifetime to size the revocation TTL (jwt.verify already yields it).
+// `iat` is returned too: authMiddleware compares it against
+// User.tokensValidAfter to revoke tokens minted under a rotated credential.
+export function verifyToken(token: string): { userId: string; jti?: string; exp?: number; iat?: number } {
   const env = getEnv();
-  return jwt.verify(token, env.JWT_SECRET) as { userId: string; jti?: string };
+  return jwt.verify(token, env.JWT_SECRET) as { userId: string; jti?: string; exp?: number; iat?: number };
+}
+
+/**
+ * Credential-epoch predicate — the ONE decision behind `User.tokensValidAfter`.
+ *
+ * Every password write stamps `tokensValidAfter` in the same update as the new
+ * passwordHash, so a token whose `iat` predates it was minted under the rotated
+ * credential. Returns TRUE when the token must be rejected.
+ *
+ * Semantics (pinned by tokensValidAfter.test.ts and the route-level suites):
+ *  - `tokensValidAfter` null/undefined → FALSE: pre-existing accounts and
+ *    pre-deploy cached rows have no epoch and the gate does not apply.
+ *  - otherwise TRUE iff `iat` is missing, non-numeric, non-finite, the epoch is
+ *    unparseable, or `iat` is STRICTLY before `floor(epochMs / 1000)`. A login
+ *    in the same second as the rotation stays valid.
+ *  - The epoch may be a `Date` (cache miss) or an ISO string (the Redis auth
+ *    cache JSON-round-trips Dates); both shapes are parsed.
+ *  - FAIL CLOSED on a missing/anomalous `iat`: every token this server mints
+ *    carries a numeric one (jsonwebtoken adds it automatically), so anything
+ *    else is an epoch-bypass vector (contrast the deliberate D-04 pre-jti pass
+ *    in the blacklist guard).
+ *
+ * ENFORCEMENT: `authMiddleware` plus every direct `verifyToken` caller that
+ * authenticates a user JWT (the auth routes and the OCR `?token=` route) must
+ * call this — extracting it into one predicate is what keeps the semantics
+ * identical across sites.
+ */
+export function isTokenBeforeCredentialEpoch(
+  user: { tokensValidAfter?: Date | string | null },
+  iat: unknown,
+): boolean {
+  if (!user.tokensValidAfter) return false;
+  const epochMs =
+    user.tokensValidAfter instanceof Date
+      ? user.tokensValidAfter.getTime()
+      : new Date(user.tokensValidAfter).getTime();
+  return (
+    typeof iat !== "number" ||
+    !Number.isFinite(iat) ||
+    Number.isNaN(epochMs) ||
+    iat < Math.floor(epochMs / 1000)
+  );
 }
 
 export async function getUserWithRoles(userId: string) {
@@ -250,7 +485,13 @@ export async function getCachedUserWithRoles(userId: string) {
 
   if (redis && user) {
     try {
-      const ttl = Math.floor(getEnv().SESSION_EXPIRY / 1000);
+      // Security-state bound: the cached row carries disabledAt, roles,
+      // tokensValidAfter and mustChangePassword, and invalidation is
+      // fire-and-forget. A failed DEL would otherwise keep a stale
+      // authorization decision for up to SESSION_EXPIRY (24h). Five minutes
+      // caps that fail-open window at one roles/permissions re-read per active
+      // user per 5 minutes.
+      const ttl = Math.min(Math.floor(getEnv().SESSION_EXPIRY / 1000), 300);
       await redis.setex(cacheKey, ttl, JSON.stringify(user));
     } catch (err: unknown) {
       logger.warn("[redis] auth cache write failed (non-blocking)", {
@@ -276,4 +517,77 @@ export async function invalidateAuthCache(userId: string): Promise<void> {
       error: err instanceof Error ? err.message : String(err),
     });
   }
+}
+// ===== Phase 208 (AUTH-01/02, D-05..D-09) — password reset lifecycle =====
+
+export interface ResetFlowResult {
+  ok: boolean;
+  userId?: string;
+}
+
+/**
+ * D-05..D-08: forgot-password seam. Resolves the identifier (username OR
+ * email — same semantics as register()'s uniqueness check); the hit arm
+ * mints a single-use token, builds the Host-header-proof link and hands it
+ * to mailService (SMTP email or operator WARN-log carrier). The miss arm
+ * performs equivalent work (dummy sha256 + compare) and answers NOTHING —
+ * the response arm is owned by the route (uniform non-enumerating 200).
+ */
+export async function requestPasswordReset(rawIdentifier: string): Promise<void> {
+  const identifier = rawIdentifier.trim();
+  const user = await prisma.user.findFirst({
+    where: { OR: [{ username: identifier }, { email: identifier }] },
+    select: { id: true },
+  });
+
+  if (user) {
+    const { token } = await requestReset(user.id);
+    const baseUrl = (getEnv().SERVER_URL || "").replace(/\/+$/, "");
+    const link = `${baseUrl}/reset-password?token=${token}`;
+    await deliverResetLink(user.id, link);
+    // D-16: audited — reset requests are security-relevant events.
+    await logEvent("user", user.id, "password_reset_requested", user.id, undefined);
+    return;
+  }
+
+  // D-08 miss arm: no email, no row — but equivalent timing work.
+  performDummyTimingWork();
+}
+
+/**
+ * D-06/D-09: consume the token atomically and set the new password. NO
+ * auto-login; mustChangePassword stays false (the user chose the password).
+ * The informational password-changed notice is fire-and-forget (fail-soft).
+ * Invalid arms return ok:false — the route renders ONE uniform invalid-link
+ * response and pays the equalization compare so live tokens cannot be
+ * enumerated via submit timing.
+ */
+export async function confirmPasswordReset(token: string, password: string): Promise<ResetFlowResult> {
+  const consumed = await consumeToken(token);
+  if (!consumed.valid) {
+    await equalizeResetSubmitTiming();
+    return { ok: false };
+  }
+  const userId = consumed.userId as string;
+  const salt = await bcrypt.genSalt(SALT_ROUNDS);
+  const passwordHash = await bcrypt.hash(password, salt);
+  // Credential epoch stamped with the hash (authMiddleware revokes every
+  // token minted before this instant). This path had NO cache invalidation;
+  // without it a stale cached row would hide the new epoch for up to
+  // SESSION_EXPIRY, leaving old sessions alive.
+  const updated = await prisma.user.update({
+    where: { id: userId },
+    data: { passwordHash, salt, tokensValidAfter: new Date() },
+  });
+  await invalidateAuthCache(userId).catch(() => {});
+  await logEvent("user", userId, "password_reset_completed", userId, undefined);
+  // D-09: informational notice to the ACCOUNT ADDRESS, fire-and-forget — send
+  // failure never fails the reset (repo fire-and-forget doctrine). No
+  // password in any email (OWASP).
+  void sendMail({
+    to: updated.email,
+    subject: "Your password was changed",
+    text: "Your Simmetric Chat password was just changed. If this was not you, contact your administrator immediately.",
+  }).catch(() => undefined);
+  return { ok: true, userId };
 }

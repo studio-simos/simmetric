@@ -1,6 +1,9 @@
-const { PrismaClient } = require('@prisma/client');
+// Prisma 7 requires a driver adapter — the bare `new PrismaClient()` this script
+// used to build throws at construction. Same factory as generate-widget-apikey.js
+// (quick 261027-k1a); the existing `finally` below already disconnects the pool.
+const { createScriptPrismaClient } = require('./lib/prismaClient');
 
-const prisma = new PrismaClient();
+const prisma = createScriptPrismaClient();
 
 async function main() {
   const provider = await prisma.provider.update({

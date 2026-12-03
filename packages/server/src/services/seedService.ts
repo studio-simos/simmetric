@@ -1,11 +1,11 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import crypto from "node:crypto";
 import prisma from "../utils/prisma";
-import { PERMISSION_NAMES, DEFAULT_ROLES, DEFAULT_ROLE_MENU_SECTIONS, DEFAULT_ORG_ID } from "@simmetric-chat/shared";
+import { PERMISSION_NAMES, DEFAULT_ROLES, DEFAULT_ROLE_MENU_SECTIONS, DEFAULT_ORG_ID, PROVIDER_PRESETS } from "@simmetric-chat/shared";
 import { logger } from "../utils/logger";
 import { getEnv } from "../config/env";
 import bcrypt from "bcryptjs";
@@ -13,6 +13,8 @@ import { getSetting } from "./systemConfigService";
 import { hmacSha256 } from "./apiKeyService";
 import { ensureDefaultOrgMembership } from "./organizationService";
 import { getAllBuiltinSkills } from "../agent/skills";
+// Phase 257 (PROV-02, D-02) — staleness of the dated preset verifications.
+import { stalePresetIds } from "./providerPresetVerification";
 // Side-effect import: registers the 7 builtin skills into the in-memory
 // registry so getAllBuiltinSkills() returns them (routes/skills.ts idiom).
 import "../agent/builtinSkills";
@@ -51,6 +53,16 @@ const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   "memory:write": "Create and modify own memories",
   // Phase 195 (MCPO-01 D-15): MCP OAuth management (37th permission).
   "mcp:oauth:manage": "Authorize and revoke MCP OAuth connections",
+  // Phase 213 (VIS-01/03, D-01): event-log read access (43rd permission).
+  "eventlog:read": "View the event log (own + sponsored sub-users' generated events)",
+  // Phase 214 (VIS-04, D-01): analytics read access (44th permission).
+  "analytics:read": "View usage analytics (own + sponsored sub-users' usage)",
+  // Phase 221 (PRIVLOG-03/04): privacy ledger read — 46th permission.
+  "privacy:ledger:read": "View the privacy ledger (what left the system online vs local)",
+  // Phase 2 (CORE-04): Web Studio RBAC surface — 47th and 48th permissions.
+  // Mirrored verbatim in prisma/seed.ts and prisma/seed_rbac()'s twin list.
+  "webstudio:read": "View Web Studio projects and the IDE shell",
+  "webstudio:write": "Create and modify Web Studio projects",
 };
 
 /** Seed permissions into the database (idempotent; internal step of seedAll) */
@@ -131,201 +143,6 @@ async function seedMenuSections(): Promise<void> {
 
     logger.info(`[seed] Seeded ${sections.length} menu sections for role "${roleName}"`);
   }
-}
-
-/** Seed MCP catalog entries (idempotent) */
-export async function seedCatalogEntries(): Promise<void> {
-  const entries = [
-    {
-      id: "b1e3f4a2-0001-4000-8000-000000000001",
-      name: "GitHub MCP Server",
-      url: "https://mcp.github.com/sse",
-      transportType: "sse",
-      description: "Official GitHub MCP server providing repository, issue, and PR tools for AI-assisted development workflows.",
-      category: "Developer Tools",
-      version: "1.2.0",
-      author: "GitHub",
-      verificationTier: "official",
-      lastCommitDate: new Date("2026-04-15T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0002-4000-8000-000000000002",
-      name: "Postman API Tools",
-      url: "https://mcp.postman.com/sse",
-      transportType: "sse",
-      description: "Community-maintained MCP server for Postman API collections and testing. Widely used and well-maintained.",
-      category: "API Tools",
-      version: "2.0.1",
-      author: "Postman Community",
-      verificationTier: "verified_community",
-      lastCommitDate: new Date("2026-03-20T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0003-4000-8000-000000000003",
-      name: "Filesystem Navigator",
-      url: "https://mcp.filesystem.dev/sse",
-      transportType: "sse",
-      description: "Community-verified MCP server for filesystem operations with safety sandboxing.",
-      category: "System Tools",
-      version: "0.9.5",
-      author: "FSDev Collective",
-      verificationTier: "verified_community",
-      lastCommitDate: new Date("2025-09-10T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0004-4000-8000-000000000004",
-      name: "Weather Data Provider",
-      url: "https://mcp.weather.example.com/sse",
-      transportType: "sse",
-      description: "Unverified community weather data MCP server. Provides current conditions and forecasts via Open-Meteo API.",
-      category: "Data Providers",
-      version: "1.0.0",
-      author: "WeatherFan",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2026-05-01T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0005-4000-8000-000000000005",
-      name: "SQL Database Explorer",
-      url: "https://mcp.sql-explorer.io/sse",
-      transportType: "sse",
-      description: "Community MCP server for exploring SQL databases with read-only queries. Supports PostgreSQL, MySQL, and SQLite.",
-      category: "Database",
-      version: "1.1.0",
-      author: "DBTools",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2026-02-28T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0006-4000-8000-000000000006",
-      name: "Docker Container Manager",
-      url: "https://mcp.docker-tools.dev/sse",
-      transportType: "sse",
-      description: "Manage Docker containers, images, and compose stacks via MCP. Requires Docker socket access.",
-      category: "DevOps",
-      version: "0.8.0",
-      author: "ContainerGuru",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-12-15T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0007-4000-8000-000000000007",
-      name: "Email Assistant",
-      url: "https://mcp.email-tools.com/sse",
-      transportType: "sse",
-      description: "Read, search, and compose emails via IMAP/SMTP. Supports Gmail, Outlook, and custom mail servers.",
-      category: "Productivity",
-      version: "1.3.0",
-      author: "MailBot",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-07-01T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0008-4000-8000-000000000008",
-      name: "Jira Integration",
-      url: "https://mcp.jira-connect.io/sse",
-      transportType: "sse",
-      description: "Create, update, and search Jira issues. Supports custom fields and sprint management.",
-      category: "Project Management",
-      version: "2.1.0",
-      author: "AgileTools",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-11-20T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0009-4000-8000-000000000009",
-      name: "Slack Notifier",
-      url: "https://mcp.slack-bridge.dev/sse",
-      transportType: "sse",
-      description: "Send messages and notifications to Slack channels. Read channel history with proper scoping.",
-      category: "Communication",
-      version: "1.0.1",
-      author: "ChatBridge",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-10-05T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0010-4000-8000-000000000010",
-      name: "Web Scraper",
-      url: "https://mcp.scraper-tools.org/sse",
-      transportType: "sse",
-      description: "Extract structured data from web pages with CSS selectors and XPath. Respects robots.txt.",
-      category: "Data Tools",
-      version: "0.7.2",
-      author: "DataMiner",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2026-01-10T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0011-4000-8000-000000000011",
-      name: "Obsidian Notes Sync",
-      url: "https://mcp.obsidian-bridge.com/sse",
-      transportType: "sse",
-      description: "Read and create Obsidian notes. Search vault contents with full-text and tag filtering.",
-      category: "Knowledge Management",
-      version: "1.0.0",
-      author: "NoteSync",
-      verificationTier: "unverified",
-      lastCommitDate: null,
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0012-4000-8000-000000000012",
-      name: "Calendar Scheduler",
-      url: "https://mcp.calendar-tools.dev/sse",
-      transportType: "sse",
-      description: "Create and manage calendar events across Google Calendar, Outlook, and CalDAV providers.",
-      category: "Productivity",
-      version: "0.5.0",
-      author: "TimeWizard",
-      verificationTier: "unverified",
-      lastCommitDate: null,
-      headers: "{}",
-    },
-  ];
-
-  for (const entry of entries) {
-    await prisma.mcpCatalogEntry.upsert({
-      where: { id: entry.id },
-      update: {
-        name: entry.name,
-        url: entry.url,
-        transportType: entry.transportType,
-        description: entry.description,
-        category: entry.category,
-        version: entry.version,
-        author: entry.author,
-        verificationTier: entry.verificationTier,
-        lastCommitDate: entry.lastCommitDate,
-        headers: entry.headers,
-      },
-      create: {
-        id: entry.id,
-        name: entry.name,
-        url: entry.url,
-        transportType: entry.transportType,
-        description: entry.description,
-        category: entry.category,
-        version: entry.version,
-        author: entry.author,
-        verificationTier: entry.verificationTier,
-        lastCommitDate: entry.lastCommitDate,
-        headers: entry.headers,
-      },
-    });
-  }
-
-  logger.info(`[seed] Seeded ${entries.length} MCP catalog entries`);
 }
 
 /** Seed widget service account (idempotent) */
@@ -616,6 +433,18 @@ export async function seedBootstrapAdmin(): Promise<void> {
     return;
   }
 
+  // Production hardening: never create the published bootstrap literal. A
+  // production install must get its admin from the setup wizard or from an
+  // explicitly configured SEED_ADMIN_PASSWORD; refusing here (and saying so)
+  // is safer than creating admin/admin123, whose rotation flag is advisory.
+  if (env.NODE_ENV === "production" && password === "admin123") {
+    logger.error(
+      "[seed] Refusing to create the bootstrap admin with the published default password in production. " +
+        'Set SEED_ADMIN_PASSWORD to a non-default value, or let the setup wizard create the admin.',
+    );
+    return;
+  }
+
   const SALT_ROUNDS = 12;
   const salt = await bcrypt.genSalt(SALT_ROUNDS);
   const passwordHash = await bcrypt.hash(password, salt);
@@ -688,7 +517,78 @@ export async function seedDatabase(): Promise<void> {
   // name) — idempotent, never touches admin customs (isBuiltIn forced true
   // and existing non-builtin rows with the same name are left alone).
   await seedBuiltinDlpPatterns();
+  // Provider preset catalog (quick 260930-l4p): seed at RUNTIME boot — this
+  // was previously Docker-only. `docker/entrypoint-server.sh` runs
+  // `npx prisma db seed` on every container boot, so the "Add from catalog"
+  // list was populated there, but host-run dev (`pnpm dev`) only executes
+  // prisma/db seed via an explicit `pnpm db:seed` — a fresh dev DB boots with
+  // providerPreset = 0 rows and an empty catalog picker. Mirrors the
+  // prisma/seed.ts upsert (slug-keyed, full-field update arm — preset
+  // constants are author-controlled and re-seeding refreshes them).
+  await seedProviderPresets();
   logger.info("[seed] Auto-seed completed");
+}
+
+/**
+ * Provider preset catalog — idempotent upsert by slug from the shared
+ * PROVIDER_PRESETS constant (quick task 260723-ps2; runtime twin of
+ * prisma/seed.ts seedProviderPresets — the CLI seed runs only when explicitly
+ * invoked, the runtime boot MUST guarantee the catalog is present so the
+ * Settings → Providers → “Add from catalog” picker works in every
+ * environment, not just Docker). Same field set / update arm as the CLI seed
+ * so the two seeds stay behavior-identical (and `authMethod` is kept on the
+ * update arm — preset constants are author-controlled).
+ *
+ * Phase 257 (PROV-02, D-02): after the loop the boot emits one warning naming
+ * the presets whose dated verification has aged past the shared 90-day
+ * threshold. Slugs only — never a preset object, an apiKey or a header
+ * (D-03/T-257-11).
+ *
+ * @public — runtime seed twin, pinned by seedProviderPresets.test.ts; the tag
+ * keeps knip from flagging the test-only consumer.
+ */
+export async function seedProviderPresets(
+  prismaClient?: { providerPreset: { upsert: (args: unknown) => Promise<unknown> } },
+): Promise<void> {
+  const client = prismaClient ?? prisma;
+  for (const preset of PROVIDER_PRESETS) {
+    await client.providerPreset.upsert({
+      where: { slug: preset.id },
+      update: {
+        name: preset.name,
+        type: preset.type,
+        baseUrl: preset.baseUrl,
+        defaultModel: preset.defaultModel,
+        authMethod: preset.authMethod,
+        docsUrl: preset.docsUrl,
+        requiresOAuth: preset.requiresOAuth,
+        category: preset.category,
+        description: preset.description,
+      },
+      create: {
+        slug: preset.id,
+        name: preset.name,
+        type: preset.type,
+        baseUrl: preset.baseUrl,
+        defaultModel: preset.defaultModel,
+        authMethod: preset.authMethod,
+        docsUrl: preset.docsUrl,
+        requiresOAuth: preset.requiresOAuth,
+        category: preset.category,
+        description: preset.description,
+      },
+    });
+  }
+  // Phase 257 (PROV-02, D-02/D-03): the verification dates that aged out are
+  // only visible to an operator if the boot says so. The line names slugs and
+  // nothing else — no preset serialization, no credentials.
+  const stale = stalePresetIds(PROVIDER_PRESETS);
+  if (stale.length > 0) {
+    logger.warn(
+      `[seed] ${stale.length} provider preset(s) need re-verification: ${stale.join(", ")}`,
+    );
+  }
+  logger.info(`[seed] Seeded ${PROVIDER_PRESETS.length} provider presets`);
 }
 
 /**

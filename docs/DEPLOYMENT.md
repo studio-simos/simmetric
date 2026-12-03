@@ -1,56 +1,105 @@
 <!-- generated-by: gsd-doc-writer -->
 # Deployment
 
-Simmetric Chat deploys as a Docker Compose stack (recommended for production), a single all-in-one container for air-gapped environments, a Coolify-managed stack, or a Tauri desktop bundle. All deployment artifacts live in the `docker/` directory; the desktop shell lives in `src-tauri/`.
+Simmetric Chat deploys as a Docker Compose stack (recommended for production), a single all-in-one container for air-gapped environments, or a Coolify-managed stack. All deployment artifacts live in the `docker/` directory. The Tauri desktop shell in `src-tauri/` is **frozen in v0.32** and is not a supported target (see `src-tauri/FROZEN.md`).
+
+## AGPL §13 — source offer for network users
+
+The community build is licensed under `AGPL-3.0-or-later`. If you run it as a
+network service, §13 requires you to offer every user the **Corresponding
+Source** of the exact version you run, including your modifications.
+
+The app renders a source offer in two places: the textual link in the login
+card footer (visible to every unauthenticated user) and the icon link in the
+sidebar footer (authenticated users). By default both point at
+`https://github.com/studio-simos/simmetric` and display the build version.
+
+**If you deploy a modified build, set `VITE_SOURCE_CODE_URL` at build time**
+to the URL of your Corresponding Source (your fork and the deployed tag or
+commit), then rebuild the frontend. A deployment that omits the source offer
+is not AGPL-compliant.
 
 ## Deployment targets
 
 | Mode | Use case | File(s) |
 |------|----------|---------|
-| **Multi-container Compose** | Production with per-service isolation and healthchecks | `docker/docker-compose.yml` + `docker/Dockerfile.{server,collector,widget,frontend}` |
-| **Single-container all-in-one** | Air-gapped / offline / demo — one container runs everything | `docker/Dockerfile` + `docker/supervisord.conf` + `docker/entrypoint.sh` |
-| **Coolify** | Self-hosted PaaS deployment with Traefik TLS termination | `docker/docker-compose.coolify.yml` + `docker/nginx.coolify.conf` (runbook: [docs/COOLIFY.md](COOLIFY.md)) |
-| **Dev overrides (pure Docker)** | Hot-reload with source mounts on top of the production compose | `docker/docker-compose.dev.yml` |
-| **Dev infra only** | Dev-container workflow: only Postgres/Qdrant in Docker, app runs on the host (Ollama intentionally host-native) | `docker/docker-compose.infra.yml` |
-| **Tauri desktop** | Standalone desktop application (deb/dmg/msi/appimage) | `src-tauri/` |
+| **Multi-container Compose** | Production with per-service isolation and healthchecks | `docker/docker-compose.yml` + `docker/Dockerfile.{server,collector,widget,frontend}` + `docker/nginx.main.conf` + `docker/templates/nginx.conf.template` |
+| **Single-container all-in-one** | Air-gapped / offline / demo — one container runs the API, collector, widget, and PostgreSQL | `docker/Dockerfile` + `docker/supervisord.conf` + `docker/entrypoint.sh` |
+| **Coolify** | Self-hosted PaaS deployment with Traefik TLS termination | `docker/docker-compose.coolify.yml` + `docker/nginx.coolify.conf` + `docker/templates/nginx.coolify.conf.template` (runbook: [docs/COOLIFY.md](COOLIFY.md)) |
+| **Dev overrides (pure Docker)** | Hot-reload with source mounts for `server` and `collector` on top of the production compose. Both are declared in the `full` + `default` profiles and `frontend` moves behind `frontend-prod`, so the override requires an active profile (`--profile default` or `--profile full`); without one, compose rejects the project because `widget` depends on the profiled `server` | `docker/docker-compose.dev.yml` |
+| **Dev infra only** | Dev-container workflow: Postgres always, Qdrant (`--profile qdrant`) and Milvus (`--profile milvus`) opt-in, app runs on the host (Ollama intentionally host-native) | `docker/docker-compose.infra.yml` |
+| **Tauri desktop** | Standalone desktop application (deb/dmg/msi/appimage) — **frozen in v0.32**, not supported | `src-tauri/` |
 
 ### Services in the production compose
 
-`docker/docker-compose.yml` defines ten active services (`minio-init` is a one-shot bucket initializer):
+`docker/docker-compose.yml` defines nine always-on services plus `minio-init` (one-shot bucket initializer). It contains **no active profile**: the `llmster` (`--profile lmstudio`) and **Milvus trio** (`--profile milvus` — dedicated `milvus` + `milvus-etcd` + `milvus-minio` services with pinned tags, official healthchecks and dedicated volumes; never the app MinIO) service blocks are shipped **commented out** (the trio's named volumes stay declared). For a working Milvus profile use `docker/docker-compose.infra.yml` (see [SCALING.md](SCALING.md) §8):
 
 | Service | Image / Dockerfile | Ports | Purpose |
 |---------|--------------------|-------|---------|
-| `frontend` | `docker/Dockerfile.frontend` (node:24-alpine builder + nginx:alpine runtime) | `${FRONTEND_PORT:-80}:80` and `443:443` | Nginx: TLS with self-signed certs generated at image build, SPA serving, `/api` + `/widget` proxying |
-| `server` | `docker/Dockerfile.server` (node:24-alpine) | `${SERVER_PORT:-3000}:3000` | Express API — auth, RBAC, chat orchestration |
+| `frontend` | `docker/Dockerfile.frontend` (`node:26-alpine` builder + `node:26-alpine` runtime with distro nginx and supervisor) | `${FRONTEND_PORT:-80}:8080` and `443:8443` | Nginx: reverse proxy for the Nitro SSR server on `127.0.0.1:3000`, plus `/api`, `/widget`, `/webstudio`, `/avatars`, `/branding` and the Web Studio preview vhost — no static serving. TLS uses a self-signed cert generated at image build — the stock compose has **no** certificate volume (only the gitignored `docker/docker-compose.override.yml` bind-mounts a host certificate directory over `/etc/nginx/certs` — see the local-development caveat below). The effective config is rendered at boot into `/etc/nginx/http.d/default.conf` from `/etc/nginx/templates/default.conf.template`. |
+| `server` | `docker/Dockerfile.server` (node:26-alpine) | `${SERVER_PORT:-3000}:3000` | Express API — auth, RBAC, chat orchestration; also the Web Studio plugin host and preview listener (`41400`, **container-internal only**, reached by nginx as `server:41400` over the compose network) |
 | `collector` | `docker/Dockerfile.collector` (node:24-**slim**, glibc needed by LanceDB/Xenova/canvas) | `3210` (expose only) | Document parse/chunk/embed pipeline |
-| `widget` | `docker/Dockerfile.widget` (node:24-alpine) | `3211` (expose only) | Embeddable widget service |
+| `widget` | `docker/Dockerfile.widget` (node:26-alpine) | `3211` (expose only) | Embeddable widget service |
 | `postgres` | `pgvector/pgvector:pg16` | `${POSTGRES_PORT:-5432}:5432` | Relational DB with the pgvector extension bundled |
-| `minio` | `minio/minio:RELEASE.2025-09-07T16-13-09Z` (pinned tag) | `${MINIO_PORT:-9000}:9000`, `${MINIO_CONSOLE_PORT:-9001}:9001` | S3-compatible storage for the `STORAGE_PROVIDER=s3` arm of the StorageProvider strategy (Phase 184; CI runs its S3 conformance tests against it). Default storage stays `localfs`. |
+| `minio` | `milvusdb/minio:RELEASE.2024-12-18T13-15-44Z` (pinned tag) | `${MINIO_PORT:-9000}:9000`, `${MINIO_CONSOLE_PORT:-9001}:9001` | S3-compatible storage for the `STORAGE_PROVIDER=s3` arm of the StorageProvider strategy. CI runs its S3 conformance tests against it; the default storage provider stays `localfs`. The compose pins the same-registry copy also used by the Milvus trio because the upstream `minio/minio` community image is no longer pullable (S3 API is identical for conformance usage). <!-- VERIFY: MinIO purged its community images from Docker Hub in 2025; confirm the registry availability of milvusdb/minio:RELEASE.2024-12-18T13-15-44Z in your environment. --> |
 | `minio-init` | same pinned MinIO image | — | One-shot: creates the `${S3_BUCKET:-simmetricchat}` bucket so dev/CI conformance runs find it ready |
 | `ollama` | `ollama/ollama:latest` | `11434` (expose only) | Local LLM — **active since 2026-09-08**: the provider fetch and the Ollama Cloud `docker exec` login both require a real Ollama container on the compose network (the host daemon binds 127.0.0.1, unreachable from containers) |
+| `llmster` | `lmstudio/llmster-preview:cpu` (pinned tag) | `1234` (expose only, **profile `lmstudio`**) — **the service block ships commented out** in the stock compose; uncomment it to make `--profile lmstudio` usable | Headless LM Studio daemon ("llmster") — OpenAI-compatible API at `http://llmster:1234/v1` (see the LM Studio / llmster section below) |
 | `redis` | `redis:7-alpine` | `6379` (expose only) | Optional scaling cache (`--appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru`); every consumer degrades gracefully in-memory |
+| `milvus` + `milvus-etcd` + `milvus-minio` | `milvusdb/milvus:v2.6.22` + `quay.io/coreos/etcd:v3.5.25` + `milvusdb/minio:RELEASE.2024-12-18T13-15-44Z` (pinned tags) | milvus `19530` (expose only; the dev-infra file publishes `127.0.0.1:19530/9091`) | **Opt-in `--profile milvus`** — **the three service blocks are commented out** in the stock compose (their named volumes remain declared); the active profile is in `docker/docker-compose.infra.yml` — the Milvus vector-DB standalone trio (gRPC 19530 + healthz 9091; etcd metadata; a DEDICATED MinIO for Milvus internals — never the app MinIO). Healthchecks are the official ones (`curl healthz` / `etcdctl endpoint health` / `mc ready local`); 9091 also serves the Milvus WebUI. Nothing starts on the default path. |
 | `searxng` | `searxng/searxng:2026.9.8-3fdc6d753` (pinned tag) | `8080` (expose only) | Optional self-hosted metasearch for the web-search backend — pure optional infrastructure: nothing depends on it and it depends on nothing |
+
+**Optional Web Studio plugin (stock compose).** The `server` service mounts the sibling `../../simmetric-web-studio` tree read-only at `/simmetric-web-studio` (whole tree — dist **and** node_modules — resolvable through the `NODE_PATH` entry `/simmetric-web-studio/node_modules`), and keeps the project jail on the `webstudio-data` named volume at `/app/webstudio`. The compose pins `WEBSTUDIO_ROOT_DIR=/app/webstudio`, `WEBSTUDIO_PREVIEW_BIND=0.0.0.0` and `WEBSTUDIO_PREVIEW_PROXY_PORT=41400` as literal values (a `${VAR:-}` passthrough would resolve to `""` and override `env_file` — the same trap as `LICENSE_KEY` below), and deliberately omits `WEBSTUDIO_PREVIEW_HTTP_PORT` because nginx fronts the preview vhost on 443. The plugin is gated by the `web_studio_enabled` tier flag (Community `false`, Enterprise `true`), so a Community boot logs a tier-skip and never resolves the module; an absent mount is a clean community no-op. Port `41400` is **not published** on `server` — it is a container-internal listener that nginx proxies to as `http://server:41400` over the compose network. The stock compose supplies `WEBSTUDIO_PREVIEW_TOKEN_SECRET=${WEBSTUDIO_PREVIEW_TOKEN_SECRET:-dev-webstudio-preview-secret-change-me}` as a boot-friendly development default; override it in the root `.env` for any shared deployment (an empty value makes the plugin's `register()` throw and the fail-loud loader stops the boot).
+
+Three parts of the stock compose are **local-development shaped** and must be changed before exposing a host to the internet:
+
+- The local override `docker/docker-compose.override.yml` (gitignored, and only loaded for the default compose invocation in `docker/` — `-f docker/docker-compose.yml` does **not** merge it) bind-mounts a host certificate directory over `/etc/nginx/certs` at the absolute path `/home/simos/dev-certs/simmetric` (a mkcert wildcard for `*.app.localhost`). Without it, the image's build-time self-signed certificate is used (which browsers reject); point it at real certificates for production — the Dockerfile comment states the intent: production fronts this container with a real reverse proxy and real certificates. The same file also injects a dev-only `WEBSTUDIO_AGENT_CLAIM_SECRET` for the Web Studio MCP tool channel — never reuse that value outside the machine.
+- The stock `frontend` publishes host `80` → container `8080` (plain HTTP) and host `443` → container `8443` (TLS with the image's build-time self-signed certificate). The container does **not** redirect `80` → `443` and emits no HSTS, so a standalone deployment would serve login, JWTs and chat in cleartext on port 80. Front it with a TLS-terminating proxy (or use real certificates on `8443`) and do not publish `8080` to untrusted networks.
+- The mounted template `docker/templates/nginx.conf.template` (and its static `docker/nginx.conf` twin) defines the Web Studio preview vhost only for `server_name ~^preview-[^.]+\.app\.localhost$`. Preview hosts under any other domain need that `server_name` changed before the vhost matches.
 
 **Qdrant and Chroma remain commented out** in the production compose (their service blocks sit at the bottom of the file). To use them:
 
 - Uncomment the `qdrant` block only if you run `VECTOR_DB_PROVIDER=qdrant`; the default provider is `lancedb` (file-based, stored under `/app/storage`).
-- The Coolify compose (`docker-compose.coolify.yml`) keeps `ollama` **and** `qdrant` active — there the Qdrant container runs idle unless `VECTOR_DB_PROVIDER=qdrant`.
+- The Coolify compose (`docker-compose.coolify.yml`) keeps `ollama` **and** `qdrant` active — there the Qdrant container runs idle unless `VECTOR_DB_PROVIDER=qdrant`. It does NOT carry the `milvus` profile — enable the trio on the stock compose.
+- **Milvus**: the stock compose's service blocks are commented out, so `--profile milvus` there starts nothing. Start the trio from the infra file — `docker compose -f docker/docker-compose.infra.yml --profile milvus up -d` — or uncomment the three blocks in the stock compose first. Then select it in Impostazioni → Vector DB — the Settings connection-test accepts the local/LAN endpoints (see [docs/SCALING.md](SCALING.md) §8). `compose down -v` destroys the trio's DATA volumes (milvus-data / milvus-etcd-data / milvus-minio-data).
 
-Ollama notes: the container has its own model volume (`ollama-data`) — host-downloaded models do NOT appear in it; pull models via the app UI or `docker exec simmetric-chat-ollama ollama pull <model>`.
+Ollama notes: the container has its own model volume (`ollama-data`) — host-downloaded models do NOT appear in it; pull models via the app UI or `docker exec simmetric-chat-ollama ollama pull <model>`. `docker compose down` without `-v` keeps the volume; `down -v` deletes it along with every pulled model (same caveat as the milvus trio's data volumes).
+
+### LM Studio / llmster (optional compose profile)
+
+The `llmster` service block adds a headless **LM Studio** daemon ("llmster") to the compose as an **optional profile**, but it **ships commented out** in `docker/docker-compose.yml` (no `lmstudio` profile exists until you uncomment it). Once uncommented: `docker compose --env-file .env -f docker/docker-compose.yml --profile lmstudio up`.
+
+1. **Quick start & models.** Start the profile, then download models with the `lms` CLI (the official model manager — it ships preinstalled in the image):
+
+       # after uncommenting the llmster block in docker/docker-compose.yml:
+       docker compose --env-file .env -f docker/docker-compose.yml --profile lmstudio up -d
+       docker exec simmetric-chat-llmster lms get google/gemma-3-1b     # from the host: lms --host --port 1234 get <model>
+
+   Downloaded models appear immediately in the OpenAI-compat listing (`/v1/models`) via **JIT loading**: every downloaded model is listed, inference loads it into memory on demand and unloads it after an idle TTL (see [LM Studio headless docs](https://lmstudio.ai/docs/developer/core/headless)). In Simmetric, install the **LM Studio** preset from Settings → Providers (baseUrl `http://llmster:1234/v1` — works keyless out of the box), then Refresh to JIT-discover the downloaded models. Note: `docker compose down -v` destroys the `llmster-data` volume — with it, every downloaded model.
+
+2. **Limits — CPU-only preview; GPU via host-native llmster.** The `lmstudio/llmster-preview:cpu` image is a **CPU-only x86-64 technical preview**: it runs on commodity hardware, but inference is markedly slower than a GPU-accelerated server. The image has **NO GPU support** — for GPU-accelerated local inference, install llmster **host-native** (`curl -fsSL https://lmstudio.ai/install.sh | bash`, then `lms daemon up`, optionally a systemd unit per the [LM Studio Linux startup guide](https://lmstudio.ai/docs/developer/core/headless_llmster)) and point the LM Studio provider record's baseUrl at the host daemon (`http://localhost:1234/v1`, or `http://host.docker.internal:1234/v1` when the server itself runs in a container).
+
+3. **Security — Bearer is optional, recommended for any network exposure.** The daemon accepts keyless traffic by default (that is why the preset installs with no API key). Inside the compose network the port stays internal (`expose`, never published to the host). If you expose the server beyond the compose network (host-native llmster on a shared host, remote access), enable API-token auth in LM Studio (see [LM Studio Authentication](https://lmstudio.ai/docs/developer/core/authentication)) and set the key on the provider record in Simmetric — record-bearing requests then transmit `Authorization: Bearer <key>`.
+
+4. **Model management stays in `lms`.** Simmetric only consumes the OpenAI-compatible endpoint — it never manages, downloads or loads llmster models from its own UI. Use `lms get` / `lms load` / `lms ls` (or `docker exec simmetric-chat-llmster lms …`).
+
+5. **Cost metering.** LM Studio is local-first hardware: models served by llmster are NOT cloud-billed. Preview daemons report zero token usage on `/v1/embeddings` (local consumption settles at $0 real). Under the default-0 policy, every provider model without a configured price defaults to an explicit **$0.00** in USD — at discovery, on reset and via migration — so local and cloud models alike meter at zero until real rates are set. Set explicit per-token rates for paid cloud models in the provider's models editor; the cost-quota fallback rate now applies only to models with no pricing row at all and to foreign-currency rows.
 
 searXNG notes: the image entrypoint auto-provisions `/etc/searxng/settings.yml` (random secret key) on first boot when absent; the JSON API (`/search?format=json`) returns 403 until the operator places their own `settings.yml` with `formats: [html, json]` in the `searxng-config` volume (the entrypoint never overwrites an existing file).
 
-All healthchecks: server `GET /api/health`, collector `GET /api/health` on 3210, widget `GET /health` on 3211 (all `wget --spider`), Postgres `pg_isready`, Redis `redis-cli ping`, MinIO `mc ready local`, Ollama `ollama ls` (the ollama image ships no curl/wget — `ollama ls` talks to the daemon its own binary serves), searXNG `wget --spider http://localhost:8080/healthz`. The frontend and the widget both wait for the server healthcheck before starting.
+All healthchecks: frontend `GET /healthz` on 8080 (`wget --spider http://127.0.0.1:8080/healthz`, 30s interval, 30s start period), server `GET /api/health` (30s interval, 120s start period), collector `GET /api/health` on 3210, widget `GET /health` on 3211 (all `wget --spider`), Postgres `pg_isready`, Redis `redis-cli ping`, MinIO `mc ready local`, Ollama `ollama ls` (the ollama image ships no curl/wget — `ollama ls` talks to the daemon its own binary serves), searXNG `wget --spider http://localhost:8080/healthz`, and — only once the `llmster` block is uncommented and the `lmstudio` profile started — llmster `curl -f http://localhost:1234/v1/models` (the llmster image ships curl — daemon REST probe; `LMS_SERVER_HOST=0.0.0.0` keeps it reachable from sibling containers, same lesson as Ollama's host binding). The frontend and the widget both wait for the server healthcheck before starting.
 
 ### Single-container all-in-one
 
-`docker/Dockerfile` builds one image supervised by `supervisord` running PostgreSQL 16 (pgvector 0.8.1 compiled from source at image build against postgresql16-dev, installed offline for air-gap), the server, the collector, and the widget. It exposes `3000 3210 3211`, uses `DATABASE_URL=postgresql://...@localhost:5432/...`, and healthchecks `http://localhost:3000/api/health`. Environment defaults are scaffolding placeholders (`JWT_SECRET=change-me-in-production`, etc.) — operators must override via `.env` or `-e`.
+`docker/Dockerfile` builds one image supervised by `supervisord` running PostgreSQL 16 (pgvector 0.8.1 compiled from source at image build against postgresql16-dev, so runtime needs no network), the server, the collector, and the widget. The build also compiles the native RRF addon in the same digest-pinned `rust:1.99-alpine` stage used by the server image and copies `packages/wasm-core-node/native/rrf.node` into the runtime tree — without it the server throws at import, since there is no fallback. The container runs as the unprivileged `node` user (uid 1000; PostgreSQL's `initdb` refuses root, so the entrypoint requires it). It exposes `3000 3210 3211`, uses `DATABASE_URL=postgresql://...@localhost:5432/...`, and healthchecks `http://localhost:3000/api/health`. Environment defaults are scaffolding placeholders (`JWT_SECRET=change-me-in-production`, etc.) — operators must override via `.env` or `-e`. With `NODE_ENV=production` the server and the collector refuse a placeholder secret at boot (the error names the key, never the value); `ALLOW_PLACEHOLDER_SECRETS=1` is honoured only when `NODE_ENV` is explicitly `development` or `test`.
 
-Its `docker/entrypoint.sh` mirrors the split image's boot: in production it sources the same `provision-encryption-key.sh` helper (fail-loud when `ENCRYPTION_KEY`/`API_KEY_HMAC_SECRET` cannot be provisioned), initializes the Postgres data directory and password, runs `prisma generate` + `prisma migrate deploy`, then hands all four processes to `supervisord`.
+The image carries no frontend artifact: this mode serves the API, collector, widget, and PostgreSQL only. Put the UI behind the multi-container `frontend` image or a reverse proxy if you need it.
+
+Its `docker/entrypoint.sh` mirrors the split image's boot: in production it sources the same `provision-encryption-key.sh` helper (fail-loud when `ENCRYPTION_KEY`/`API_KEY_HMAC_SECRET` cannot be provisioned), initializes the Postgres data directory and password, runs `prisma generate` + `prisma migrate deploy` (when `DATABASE_URL` is set), then hands all four processes to `supervisord`.
 
 ### Enterprise plugin is never in images
 
-No published image contains the enterprise plugin (IP isolation + air-gap contract). It is delivered as a tarball or bind-mounted at runtime — see [Air-gap enterprise install](#air-gap-enterprise-install). The optional SaaS plugin (`@simmetric-chat/saas`, Phase 186) follows the same contract: never in images, sibling-repo bind mount, community no-op when absent.
+No published image contains the enterprise plugin (IP isolation + air-gap contract). It is delivered as a tarball or bind-mounted at runtime — see [Air-gap enterprise install](#air-gap-enterprise-install). The optional SaaS plugin (`@simmetric-chat/saas`) follows the same contract: never in images, sibling-repo bind mount, community no-op when absent. The optional Web Studio plugin (`@simmetric-chat/web-studio`, the `simmetric-web-studio` sibling tree) follows it too, with an extra tier gate (`web_studio_enabled`).
 
 ## Build pipeline
 
@@ -58,13 +107,15 @@ No published image contains the enterprise plugin (IP isolation + air-gap contra
 
 Four service Dockerfiles plus the all-in-one image, all multi-stage:
 
-| Dockerfile | Builder base | Runtime base | BuildKit cache mount |
-|------------|--------------|--------------|----------------------|
-| `docker/Dockerfile.server` | `node:24-alpine` | `node:24-alpine` (adds chromium, poppler-utils, docker-cli) | `id=pnpm-store-server` |
-| `docker/Dockerfile.collector` | `node:24-slim` | `node:24-slim` (adds wget for the healthcheck) | `id=pnpm-store-collector` |
-| `docker/Dockerfile.widget` | `node:24-alpine` | `node:24-alpine` | `id=pnpm-store-widget` |
-| `docker/Dockerfile.frontend` | `node:24-alpine` | `nginx:alpine` | `id=pnpm-store-frontend` |
-| `docker/Dockerfile` (all-in-one) | `node:24-alpine` | `node:24-alpine` + PostgreSQL 16 + supervisord | none |
+| Dockerfile | Native toolchain stage | Builder base | Runtime base | BuildKit cache mount |
+|------------|------------------------|--------------|--------------|----------------------|
+| `docker/Dockerfile.server` | `rrf-builder` — `rust:1.99-alpine` (digest-pinned) → `packages/wasm-core-node/native/rrf.node` | `node:26-alpine` | `node:26-alpine` (adds chromium, poppler-utils, docker-cli, git, and `postgresql-client` for the enterprise backup pipeline's `pg_dump`) | `id=pnpm-store-server` |
+| `docker/Dockerfile.collector` | — | `node:24-slim` | `node:24-slim` (adds wget for the healthcheck) | `id=pnpm-store-collector` |
+| `docker/Dockerfile.widget` | — | `node:26-alpine` | `node:26-alpine` | `id=pnpm-store-widget` |
+| `docker/Dockerfile.frontend` | `wasm` — `rust:1.99-alpine` (digest-pinned, wasm-pack 0.15.1 + wasm-bindgen-cli 0.2.130 + `wasm32-unknown-unknown`) → `packages/wasm-core/pkg` | `node:26-alpine` | `node:26-alpine` (adds distro nginx, supervisor, gettext-envsubst and openssl via `apk`) | `id=pnpm-store-frontend` |
+| `docker/Dockerfile` (all-in-one) | `rrf-builder` — the same digest-pinned `rust:1.99-alpine` stage as the server | `node:26-alpine` | `node:26-alpine` + PostgreSQL 16 + supervisord | `id=pnpm-store-allinone` (install + production-install layers) |
+
+**Rust toolchain stages (server + frontend).** The server image needs the native napi RRF addon and the frontend image needs the WebAssembly core, so both start with a dedicated `rust:1.99-alpine@sha256:…` stage. The base is **pinned by digest**, not a floating tag: no remote install script (`curl https://sh.rustup.rs | sh`) executes at build time, and the multi-arch musl image lets BuildKit compile the target architecture natively — no `TARGETARCH` triple mapping. The artifacts are gitignored and `.dockerignore` drops `**/wasm-core/target`, `**/wasm-core/pkg`, `**/wasm-core-node/target` and `**/wasm-core-node/native`, so a developer's glibc build can never leak into the build context or an image. The frontend build hard-fails when `packages/wasm-core/pkg` holds no `.wasm` (`packages/frontend/scripts/copy-wasm.mjs`), and the server has **no TypeScript fallback** for the addon (`packages/server/src/services/rrfNative.ts` throws at import and names the build command). See [docs/WASM.md](WASM.md) and the toolchain section of [CONFIGURATION.md](CONFIGURATION.md).
 
 The service Dockerfiles persist the pnpm store across builds with a BuildKit cache mount:
 
@@ -73,26 +124,35 @@ RUN --mount=type=cache,id=pnpm-store-server,target=/root/.local/share/pnpm/store
     pnpm install --frozen-lockfile
 ```
 
-This avoids re-downloading the whole lockfile on every build and caps peak disk usage. Each image uses a distinct cache id so concurrent builds do not thrash each other's store. Each builder compiles `@simmetric-chat/shared` first, then its own package; the server builder also runs `pnpm --filter server db:generate` (Prisma client). The server image copies `prisma/`, `prisma.config.ts`, `scripts/`, and `src/templates/` into `dist/templates/` (the template seeder resolves them `__dirname`-relative — a stale image silently seeds no templates; rebuild with `--no-cache` to fix).
+This avoids re-downloading the whole lockfile on every build and caps peak disk usage. Each image uses a distinct cache id so concurrent builds do not thrash each other's store. Each builder compiles `@simmetric-chat/shared` first, then its own package; the server builder also runs `pnpm --filter server db:generate` (Prisma client). The server builder copies the addon from `rrf-builder` before the Prisma layer and again into the runtime stage; the all-in-one builder applies the same `rrf-builder` stage and copies only `native/rrf.node` into its runtime tree. The server image copies `prisma/`, `prisma.config.ts`, `scripts/`, and `src/templates/` into `dist/templates/` (the template seeder resolves them `__dirname`-relative — a stale image silently seeds no templates; rebuild with `--no-cache` to fix).
+
+**Nginx config selection (frontend).** `docker/Dockerfile.frontend` takes an `NGINX_CONF_FILE` build arg (default `nginx.conf`) that picks both the baked fragment (`docker/<name>`) and its template (`docker/templates/<name>.template`, copied to `/etc/nginx/templates/default.conf.template`). The distro nginx runs as uid 1000 (`USER node`) and there is no official-image entrypoint, so a boot step (`docker/nginx-boot.sh`) renders the template explicitly with `envsubst '$NGINX_MAX_UPLOAD_SIZE'` into `/etc/nginx/http.d/default.conf`. The script derives `NGINX_MAX_UPLOAD_SIZE` from `MAX_UPLOAD_SIZE_MB` (the image `ENV` is the 100m fallback), so one root-`.env` key sizes every gate without an image rebuild. Only that single key is exposed to the frontend — never the whole root `.env`, because this container is the published edge (nginx + Nitro) and must not see `JWT_SECRET`, `DATABASE_URL` or the other server secrets. Compose interpolation reads the root `.env` only when invoked with `--env-file .env`; the documented `docker compose` invocations do that (without it the frontend falls back to 100m while server/collector read the root `.env` through their own `env_file`). Only that variable is substituted; a bare `envsubst` would erase `$host`, `$request_uri` and `$scheme`. Fragments install to `/etc/nginx/http.d/` (the include directory inside the `http` block), not `conf.d`. The Coolify compose passes `NGINX_CONF_FILE=nginx.coolify.conf` (HTTP-only, baked in-image); both variants bake the fragment and its template into the image, so an nginx tweak needs an image rebuild. The static `docker/nginx.conf` baked into the image is the template minus the upload-size token and comments — the same locations, including `/webstudio` and the preview vhost.
+
+The image also runs `nginx -t` at build time as an acceptance gate. Because `nginx -t` executed as root re-chowns nginx's registered temp directories to the compiled-in `nginx` user, the Dockerfile restores `node:node` ownership afterwards and asserts it; `docker/nginx-boot.sh` re-checks and repairs the same invariant at container start. A stale image would otherwise truncate every response that spools to disk (the WASM asset, uploads above the body buffer) with `EACCES`.
+
+**Per-pack caching:** the AIO fork-DAG builder re-emits `dist` in-container and the root `.dockerignore` excludes the host `**/dist` plus the runtime-state dirs (`packages/*/storage`) that previously invalidated layers on every build — zero-change builds run in roughly 11s, touching one pack rebuilds ONLY that pack's stages, and the codegen layers are schema-first, so a Prisma schema edit invalidates the full codegen rather than the whole cache.
+
+**Boot tools baked in (deploy incident 2026-10-07):** the server runtime stage globally installs `prisma@7.10.0` + `tsx@4.23.13` (`npm i -g` → `/usr/local/bin` in PATH) — with the `--prod` filtered install those devDependencies are otherwise ABSENT and `npx` would download them from the network on EVERY container boot (multi-minute boots on small hosts → compose dependency-wait marks the server `unhealthy`). Boot-time `prisma generate` runs local-only (~0.6s). If the server image's npm blocks prisma's install scripts (npm 12 `allow-scripts` policy), the entrypoint's generate falls back to an engine download at boot — keep the image build on node:26-alpine (same policy every deploy host).
 
 The collector image bakes an air-gap reranker cache: run `pnpm --filter collector seed:reranker` on a networked host **before** `docker build` to populate `packages/collector/.cache/huggingface/` (~544MB `bge-reranker-v2-m3` int8 ONNX); the image sets `HF_ALLOW_REMOTE_MODELS=false`, so a cache miss throws fail-loud at load time (the compose service overrides it with `HF_ALLOW_REMOTE_MODELS=${HF_ALLOW_REMOTE_MODELS:-true}` for networked setups).
 
 ### CI/CD release pipeline
 
-`.github/workflows/release.yml` triggers on a `v*` tag push:
+`.github/workflows/release.yml` triggers on a `v*` tag push. **The workflow owns the release: push an annotated tag and stop.** A manual `gh release create` for the same tag races the `github-release` job and fails it with `422 tag_name already exists` (incident 2026-10-25) — and a lightweight tag is not pushed by `git push --follow-tags`.
 
-1. **`github-release` job** — verifies `package.json` version matches the tag (major.minor comparison), extracts release notes from `CHANGELOG.md`, creates the GitHub Release.
-2. **`docker-images` job** — matrix of 5 images (`simmetric-chat-server`, `-frontend`, `-collector`, `-widget`, `-all-in-one`), built with Buildx and pushed to GHCR tagged `latest` + version. All images are **amd64-only** (`platforms: linux/amd64`) — QEMU-emulated arm64 builds hung and exhausted runner disk; arm64 users self-build locally on native hardware (the Dockerfiles are cross-build-safe). Two builds run concurrently (`max-parallel: 2`). `cache-from`/`cache-to` use the GitHub Actions cache. The job frees ~30 GB of runner disk before building.
+1. **`audit-prod` job** — network-only production advisory gate (`node scripts/deps-check.cjs --audit`, the same command behind `pnpm deps:check:audit`), with the registry pinned to `registry.npmjs.org`. A tag push does not run CI, so this is the release's own audit. It runs **first**: a high or critical advisory stops both the GitHub Release and the images from being published.
+2. **`github-release` job** — verifies `package.json` version matches the tag (major.minor comparison), extracts release notes from `CHANGELOG.md`, creates the GitHub Release. It `needs` the audit, so no release page or source archive exists for a tree the audit rejected.
+3. **`docker-images` job** — matrix of six entries: five service images (`simmetric-chat-server`, `-frontend`, `-frontend-coolify`, `-collector`, `-widget`) plus `-all-in-one`, built with Buildx and pushed to GHCR tagged `latest` + version. The `-frontend-coolify` variant is the proxy-aware frontend built with `NGINX_CONF_FILE=nginx.coolify.conf` for the Coolify Service template; the standalone `-frontend` keeps `nginx.conf`. All images are **amd64-only** (`platforms: linux/amd64`) — QEMU-emulated arm64 builds hung and exhausted runner disk; arm64 users self-build locally on native hardware (the Dockerfiles are cross-build-safe). Two builds run concurrently (`max-parallel: 2`). `cache-from`/`cache-to` use the GitHub Actions cache. The job frees ~30 GB of runner disk before building.
 
-<!-- VERIFY: GHCR image paths are ghcr.io/<repository-owner>/simmetric-chat-*, with the owner lowercased from github.repository_owner of the repo the tag is pushed to (code-verified in release.yml). This repo has two remotes (public: studio-simos/simmetric, dev: simooooone/simoschat-improved) — confirm which one hosts the release before pulling. -->
+<!-- VERIFY: GHCR image paths are ghcr.io/<repository-owner>/simmetric-chat-*, with the owner lowercased from github.repository_owner of the repo the tag is pushed to (code-verified in release.yml). This repo has two remotes (public: studio-simos/simmetric, dev: simooooone/simmetric-chat) — confirm which one hosts the release before pulling. -->
 
-3. **`verify-release` job** — pulls the server image at the released version and confirms the Release is live.
+4. **`verify-release` job** — pulls the server image at the released version and confirms the Release is live.
 
 Local build (any host, including arm64):
 
 ```bash
 docker build -f docker/Dockerfile.server -t simmetric-chat-server .
-docker compose -f docker/docker-compose.yml up -d   # uses locally built or pulled images
+docker compose --env-file .env -f docker/docker-compose.yml up -d   # uses locally built or pulled images
 ```
 
 ### Server container entrypoint
@@ -109,7 +169,7 @@ Dev mode (`docker-compose.dev.yml` sets `NODE_ENV=development`) skips provisioni
 
 ## Environment setup
 
-Containers receive configuration **via compose `env_file`** — there are no per-package `.env` files; the repo-root `.env` is the single runtime config (template: `.env.example`). The `server`, `collector`, and `widget` services all mount it:
+Containers receive configuration **via compose `env_file`** — there are no per-package runtime `.env` files (the tracked `packages/server/.env.test` is test-only); the repo-root `.env` is the single runtime config (template: `.env.example`). The `server`, `collector`, and `widget` services all mount it:
 
 ```yaml
 env_file:
@@ -119,7 +179,7 @@ env_file:
 
 `required: false` means the stack boots with only the compose-level `environment` defaults (fine for a first smoke test, not for production). Resolution inside the container: compose `environment` > root `.env` (via `env_file`) > image `ENV` defaults.
 
-Required strict secrets (the server exits without them): `JWT_SECRET` and `COLLECTOR_SECRET`. `DATABASE_URL` has a code default; `LICENSE_KEY` is optional (missing falls back to Community tier).
+The server's env schema requires `JWT_SECRET` and `COLLECTOR_SECRET` and fails startup when either resolves empty. The stock compose supplies `change-me-in-production` defaults for both (plus `sk-default-widget-key` for `WIDGET_API_KEY`), so a production deployment must override them through the root `.env`: with `NODE_ENV=production` the service refuses the placeholder at boot, naming the key and never the value. `ALLOW_PLACEHOLDER_SECRETS=1` is a development-only override (honoured only when `NODE_ENV` is explicitly `development` or `test`) and is inert in production. `DATABASE_URL` has a code default; `LICENSE_KEY` is optional (missing falls back to Community tier).
 
 ### The `env_file` vs. `${VAR:-}` interpolation trap
 
@@ -151,23 +211,31 @@ Leave both to `env_file` (production compose) or explicit interpolation (Coolify
 
 - `WIDGET_API_KEY` must be identical for `server` and `widget` — the server auto-seeds the `api_keys` row the widget service needs and pushes cache-busts to it.
 - `OLLAMA_CONTAINER_NAME` (default `simmetric-chat-ollama`) is used by the server's Ollama Cloud login flow, which runs `docker exec` against the host daemon — that is why `/var/run/docker.sock` is mounted into the server container. This is root-equivalent access on the host; the compose comment cites a restricted Docker socket proxy as the hardening alternative. The Coolify variant does **not** mount the socket by default (uncomment only for the Ollama Cloud login flow).
-- The stock compose also bind-mounts the sibling `simmetric-saas` repo (`../../simmetric-saas:/simmetric-saas:ro`) for the optional SaaS plugin — same whole-tree + `NODE_PATH` pattern as enterprise (the Coolify compose does not include it).
+- `MAX_UPLOAD_SIZE_MB` (default `100`) is a single wall for every upload gate: server multer and `express.json` limits, the collector ingest multer limit, and nginx `client_max_body_size` through `NGINX_MAX_UPLOAD_SIZE`. Keep the nginx value at or above the server/collector value.
+- `LOCAL_BACKUP_PATH` (compose interpolation only, default `/var/backups`, not in `.env.example`) is bind-mounted read-write into the server at the **same** path so local backup destinations inside the container survive restarts.
+- The stock compose also bind-mounts the sibling `simmetric-saas` repo (`../../simmetric-saas:/simmetric-saas:ro`) for the optional SaaS plugin — same whole-tree + `NODE_PATH` pattern as enterprise (the Coolify compose mounts it from a hardcoded host path instead). Web Studio uses the same whole-tree rule but a different mount point: the `simmetric-web-studio` tree mounts at `/simmetric-web-studio` and resolves through the fourth `NODE_PATH` entry, `/simmetric-web-studio/node_modules`.
 - The full variable list lives in `.env.example` (per-package sections with applicability markers) — see [CONFIGURATION.md](CONFIGURATION.md).
 - Scaling caveat: secret auto-provisioning must complete once before scaling the server beyond one replica (concurrent first-boot replicas could generate divergent keys). Single-instance is the documented default — see [SCALING.md](SCALING.md).
 
 ## Coolify deployment
 
-`docker/docker-compose.coolify.yml` automates the image builds (`build.context: .` works because Coolify runs compose with `--project-directory` set to the clone root), internal networking, volumes, healthchecks, the enterprise plugin mount (host path hardcoded to `/opt/simmetric-enterprise` — the `ENTERPRISE_PLUGIN_PATH` variable was removed because Coolify rejects `${...}` in volume sources; edit the file to change it), and enforces required secrets with `:?` syntax — Coolify refuses to deploy when they are missing: `JWT_SECRET`, `COLLECTOR_SECRET`, `WIDGET_API_KEY`, `POSTGRES_PASSWORD`, `APP_URL`, `ALLOWED_ORIGINS`. Differences from the stock compose:
+`docker/docker-compose.coolify.yml` automates the image builds (all four app services declare `build.context: ..`; Coolify runs compose with `--project-directory` set to the compose file's directory, `docker/`, so `..` resolves to the clone root), internal networking, volumes, healthchecks, the enterprise, SaaS and Web Studio plugin mounts (host paths hardcoded to `/opt/simmetric-enterprise`, `/opt/simmetric-saas` and `/opt/simmetric-web-studio` — `ENTERPRISE_PLUGIN_PATH` was removed because Coolify rejects `${...}` in volume sources; edit the file to change them), and enforces required secrets with `:?` syntax — Coolify refuses to deploy when they are missing: `JWT_SECRET`, `COLLECTOR_SECRET`, `WIDGET_API_KEY`, `POSTGRES_PASSWORD`, `APP_URL`, `ALLOWED_ORIGINS`. **URL-safety rule (deploy incident 2026-10-07): `POSTGRES_PASSWORD` must be a HEX string (`openssl rand -hex 32`)** — the compose interpolates it into the `DATABASE_URL` DSN and base64's `/ + =` characters break Prisma's URL parser (`P1013: invalid port number` crash-loop); alternatively pass a complete URL-encoded `DATABASE_URL` (used verbatim when set). The other secrets (JWT/COLLECTOR/WIDGET) are never interpolated into a URL — base64 is fine there. `MAX_UPLOAD_SIZE_MB` is wired exactly as in the stock compose (server, collector and `NGINX_MAX_UPLOAD_SIZE`).
 
-- No `container_name`, no host ports on app services — Coolify owns naming and its Traefik proxy owns ingress (assign your domain to the `frontend` service, port 80).
-- `nginx.coolify.conf` replaces `nginx.conf`: HTTP-only, because Traefik terminates TLS and the stock 80-to-443 redirect would bounce users to a dead port.
+**Web Studio in Coolify.** The compose mounts `/opt/simmetric-web-studio` read-only at `/simmetric-web-studio` (dist + node_modules) and appends its `node_modules` to `NODE_PATH`, making it a quadruple path. `WEBSTUDIO_ROOT_DIR` defaults to `/app/webstudio` on the `webstudio-data` named volume. `WEBSTUDIO_PREVIEW_TOKEN_SECRET` is deliberately **not** `:?` — community installs must deploy without it — but once the tree is mounted an empty secret makes the plugin's `register()` throw and the fail-loud loader stops the boot, so set it (at least 32 chars, `openssl rand -base64 32`). The remaining tuning keys (`WEBSTUDIO_PREVIEW_PORT_RANGE`, `WEBSTUDIO_MAX_CONCURRENT_PREVIEWS`, `WEBSTUDIO_PREVIEW_IDLE_TTL_MS`, `WEBSTUDIO_CHAT_LOCALE`, `WEBSTUDIO_LICENSE_KEY`) carry in-compose defaults. Preview state, per-project write locks and SSE fan-out live in process memory: do not scale the `server` service beyond one replica. All four fragments carry the `/webstudio` location (the parity gate includes it in the shared location set). The Coolify nginx fragments do **not** carry the stock template's `preview-*` server block; previews are routed instead by a Traefik router attached to the `server` service (`traefik.enable=true` plus a `HostRegexp` for `preview-<id>.<domain>` forwarding to container port `41400`). That regex hardcodes `simmetric.chat` on purpose — a variable would interpolate literal dots, which match any character. If your public domain differs, edit the label (or remove the router) or preview hosts will not resolve.
+
+Differences from the stock compose:
+
+- No `container_name`, no host ports on app services — Coolify owns naming and its Traefik proxy owns ingress (assign your domain to the `frontend` service, port 8080).
+- `nginx.coolify.conf` replaces `nginx.conf`: HTTP-only, because Traefik terminates TLS and expects a plain upstream on port 8080. The stock variant serves the same application on both `8080` (plain) and `8443` (TLS with the image's build-time self-signed certificate). It is baked into the image via the `NGINX_CONF_FILE=nginx.coolify.conf` build arg (no bind mount — avoids Coolify's unreliable file-copy mounts across failed deploys).
 - `docker.sock` is **not** mounted by default (root-equivalent); uncomment only for the Ollama Cloud login flow.
 - `ENCRYPTION_KEY`/`API_KEY_HMAC_SECRET` are deliberately **not** interpolated — the entrypoint auto-provisions them into the `server-storage` volume.
-- No MinIO, searXNG, or SaaS-plugin mount — the Coolify compose carries only frontend, server, collector, widget, postgres, ollama, redis, and qdrant.
+- No MinIO or searXNG, and no Milvus profile. The SaaS plugin is mounted from `/opt/simmetric-saas` (same hardcoded-path pattern as enterprise) and Web Studio from `/opt/simmetric-web-studio`, with the jail on the `webstudio-data` named volume. The compose carries frontend, server, collector, widget, postgres, ollama, redis, and qdrant.
 
-Manual steps (rsync the enterprise tree to `/opt/simmetric-enterprise`, fill secrets, paste `LICENSE_KEY`, assign the domain, optional `ollama pull`) are in the step-by-step runbook: [docs/COOLIFY.md](COOLIFY.md).
+Manual steps (rsync the enterprise tree to `/opt/simmetric-enterprise`, the SaaS tree to `/opt/simmetric-saas` and the built Web Studio tree to `/opt/simmetric-web-studio`, fill secrets, paste `LICENSE_KEY`, assign the domain, optional `ollama pull`) are in the step-by-step runbook: [docs/COOLIFY.md](COOLIFY.md). The runbook currently covers enterprise and SaaS only; the Web Studio tree must additionally carry dist **and** node_modules, and setting `WEBSTUDIO_PREVIEW_TOKEN_SECRET` is mandatory once the tree is mounted (see above).
 
 ## Tauri desktop shell
+
+> **Desktop (Tauri) — frozen in v0.32.** This deployment target is not supported. The frontend build now writes `packages/frontend/.output/` (Nitro `node-server`) and no longer produces the `dist/` tree `frontendDist` points at, so both Tauri hooks run the fail-closed guard (`node scripts/tauri-frozen.cjs`) first and `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` exit non-zero before any compile. The record, the reason and the reactivation conditions live in `src-tauri/FROZEN.md`. The mechanics below describe the frozen shell for whoever reactivates it.
 
 `src-tauri/` wraps the web app in a Tauri v2 desktop bundle (`com.simmetric-chat.desktop`, targets `deb`, `dmg`, `msi`, `appimage`).
 
@@ -197,19 +265,19 @@ mkdir -p packages/server/node_modules/@simmetric-chat/enterprise/
 tar xzf enterprise.tgz -C packages/server/node_modules/@simmetric-chat/enterprise/
 ```
 
-The loader's `require.resolve("@simmetric-chat/enterprise")` walks `node_modules` and resolves the package's `main`/`exports` — no npm install needed. (In a dev checkout of this repo, `packages/server/node_modules/@simmetric-chat/enterprise` is a pnpm symlink to the sibling repo — created by the `link:../simmetric-enterprise` override in `pnpm-workspace.yaml` — so local builds resolve directly.)
+The loader's `require.resolve("@simmetric-chat/enterprise")` walks `node_modules` and resolves the package's `main`/`exports` — no npm install needed. (In a dev checkout of this repo the link comes from the `link:../simmetric-enterprise` override in `pnpm-workspace.yaml`: pnpm materializes `node_modules/@simmetric-chat/enterprise` at the workspace root as a symlink to the sibling repo, and local builds resolve through it — the `packages/server/node_modules/@simmetric-chat/enterprise` path is an empty directory, not a symlink.)
 
-5. Set `LICENSE_KEY` in the root `.env` (the RS256 JWT — shape documented in [docs/ENTERPRISE_PLUGIN.md](ENTERPRISE_PLUGIN.md)).
-6. Restart the server. Boot order: `prisma.$connect()` -> `initLicense()` (validates the JWT) -> `loadEnterprisePlugin(app)` (mounts routes, registers schedulers) -> `loadSaaSPlugin(app)` (if installed) -> routes live.
+5. Set `LICENSE_KEY` in the root `.env` (the RS256 JWT — shape documented in [docs/ENTERPRISE_PLUGIN.md](ENTERPRISE_PLUGIN.md)) — OR, without touching any `.env`, start the server in Community mode and paste the license JWT in the admin UI (`PUT /api/license/instance`); it persists in the encrypted `INSTANCE_LICENSE` SystemConfig key and re-applies at every boot.
+6. Restart the server. Boot order: `prisma.$connect()` -> `initLicense()` (validates the JWT) -> `loadEnterprisePlugin(app)` (mounts routes, registers schedulers) -> `loadSaaSPlugin(app)` (if installed) -> `loadWebStudioPlugin(app)` (if installed and tier-enabled) -> routes live.
 7. Verify:
 
 ```bash
 curl -H "Authorization: Bearer <admin-jwt>" http://localhost:3000/api/enterprise/modules
 ```
 
-Expected: `200` with the module manifest (SSO, audit log, branding, backup). `404` = plugin did not load (check the extracted path); `401` = bad/missing admin token (the route mounts via `mountProtected`, which applies only `authMiddleware` — 402 appears only on license-gated feature routes via `middleware/license.ts`, not on this check).
+Expected: `200` with the module manifest (SSO, audit log, branding, backup). `404` = plugin did not load (check the extracted path); `401` = bad/missing admin token (the route mounts via `mountProtected`, which applies only `authMiddleware` — 402 appears only on license-gated feature routes via `middleware/license.ts`, not on this check). <!-- VERIFY: /api/enterprise/modules is provided by the private enterprise package; confirm the route and its mount semantics against the plugin version you install. -->
 
-Loader failure policy: plugin absent (`MODULE_NOT_FOUND`) is graceful — the server logs "Community build — no enterprise package found" at info level and continues. A broken install (the package resolves but `register(ctx)` throws) is fail-loud — `process.exit(1)`, never a silent downgrade for a paying customer. The SaaS loader (Phase 186) copies these semantics byte-for-byte, with its own apiVersion acceptance (`[2]`).
+Loader failure policy: plugin absent (`MODULE_NOT_FOUND`) is graceful — the server logs "Community build — no enterprise package found" at info level and continues. A broken install (the package resolves but `register(ctx)` throws) is fail-loud — `process.exit(1)`, never a silent downgrade for a paying customer. The SaaS loader copies these semantics with its own apiVersion acceptance (`[2]`); the Web Studio loader uses apiVersion `[3]` and is additionally gated by the `web_studio_enabled` tier flag, so a Community boot logs a tier-skip before any module resolution.
 
 ### Docker deployments (bind mount)
 
@@ -223,19 +291,19 @@ The production compose already mounts the **whole sibling repos** read-only into
 The paths are relative to the `docker/` directory, hence `../../` — the sibling repos sit next to `simmetric-chat`, not inside it. Mount the whole tree (not just `dist/`): the plugin's own dependencies (`passport`, `openid-client`, `node-saml`, ...) are not installed in the server image and resolve from `/simmetric-enterprise/node_modules`, while `express`/`shared` resolve from the server's `node_modules` via:
 
 ```yaml
-- NODE_PATH=/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules
+- NODE_PATH=/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules:/simmetric-web-studio/node_modules
 ```
 
-The image also carries a symlink: the root `package.json` declares `@simmetric-chat/enterprise` as a `link:` dependency, so pnpm creates `node_modules/@simmetric-chat/enterprise -> ../../../simmetric-enterprise`, which resolves to `/simmetric-enterprise` inside the container — exactly where the bind mount lands. Restart the server container after updating the mounted tree.
+The image also carries a symlink: the root `package.json` declares `@simmetric-chat/enterprise` as a `link:` dependency, so pnpm creates `node_modules/@simmetric-chat/enterprise -> ../../../simmetric-enterprise`, which resolves to `/simmetric-enterprise` inside the container — exactly where the bind mount lands. Restart the server container after updating the mounted tree. The Web Studio tree uses the same whole-tree rule but a different mount point — it mounts read-only at `/simmetric-web-studio`, and `require.resolve` finds it through the `/simmetric-web-studio/node_modules` entry in `NODE_PATH` (no image symlink is involved).
 
-For Coolify the same enterprise mount uses a hardcoded absolute host path (`/opt/simmetric-enterprise`) because the Coolify clone has no sibling repo — rsync the full tree there (see [docs/COOLIFY.md](COOLIFY.md), step A). The `ENTERPRISE_PLUGIN_PATH` env var was removed from the compose (Coolify rejects `${...}` in volume sources).
+For Coolify the same pattern uses hardcoded absolute host paths (`/opt/simmetric-enterprise` and `/opt/simmetric-saas`, plus `/opt/simmetric-web-studio` for Web Studio) because the Coolify clone has no sibling repo — rsync the full trees there (see [docs/COOLIFY.md](COOLIFY.md), step A). The `ENTERPRISE_PLUGIN_PATH` env var was removed from the compose (Coolify rejects `${...}` in volume sources).
 
 ## Rollback procedure
 
 No automated rollback exists in CI — roll back by redeploying a known-good artifact:
 
 1. Compose/GHCR deployments: pin the previous image tag in your compose override or pull it explicitly, e.g. `docker pull ghcr.io/<owner>/simmetric-chat-server:<previous-version>`, then `docker compose up -d`.
-2. Self-built deployments: rebuild from the previous git tag (`git checkout v0.21 && docker compose -f docker/docker-compose.yml build && docker compose up -d`).
+2. Self-built deployments: rebuild from the previous git tag (`git checkout vX.Y.Z && docker compose --env-file .env -f docker/docker-compose.yml build && docker compose --env-file .env up -d`).
 3. Coolify: redeploy the previous successful deployment from the Coolify UI (it keeps deployment history per resource).
 4. Database migrations are additive-only by policy (see [docs/MIGRATION_SAFETY.md](MIGRATION_SAFETY.md)); a rollback that reverts code does not revert applied migrations — verify schema compatibility of the older image before redeploying.
 
@@ -243,11 +311,11 @@ No automated rollback exists in CI — roll back by redeploying a known-good art
 
 ## Monitoring
 
-No external monitoring/telemetry service is integrated (`DISABLE_TELEMETRY=true` is the default in `.env.example`; there is no Sentry/Datadog dependency). Health signals available out of the box:
+No external monitoring/telemetry service is integrated (`DISABLE_TELEMETRY=true` is the default in `.env.example`; there is no Sentry/Datadog/OpenTelemetry dependency). Health signals available out of the box:
 
-- **Container healthchecks** (wget probes): server `http://localhost:3000/api/health` (30s interval, 40s start period), collector `:3210/api/health`, widget `:3211/health`, Postgres `pg_isready`, Redis `redis-cli ping`, MinIO `mc ready local`, Ollama `ollama ls`, searXNG `wget --spider :8080/healthz`. Compose `depends_on: condition: service_healthy` gates startup order.
-- **`/api/health` endpoint** returns `{"status":"ok"|"degraded","checks":{"database":true,"collector":true,"disk":{...}}}` — DB (`SELECT 1`), collector reachability, and disk free space — suitable for external uptime probes and load-balancer checks (`/api/health/rag` exists as a backward-compatible RAG-only variant).
-- **Structured logs**: the server logs via winston in a text format (`2026-01-01 12:00:00 [info]: message {"meta":"json"}` — only the metadata object is JSON) with `LOG_LEVEL` env; all services log to stdout for `docker compose logs -f <service>`.
-- **Teardown signals**: graceful shutdown on SIGTERM/SIGINT drains pg-boss in-flight jobs, closes MCP connections, runs plugin teardown (SaaS before enterprise) and `onShutdown` callbacks before `prisma.$disconnect()`, raced against a 5s hard timeout.
+- **Container healthchecks**: server `http://localhost:3000/api/health` (30s interval, 120s start period), collector `:3210/api/health`, widget `:3211/health`, Postgres `pg_isready`, Redis `redis-cli ping`, MinIO `mc ready local`, Ollama `ollama ls`, searXNG `wget --spider :8080/healthz`, and llmster `curl -f :1234/v1/models` when the `lmstudio` profile is enabled. Compose `depends_on: condition: service_healthy` gates startup order.
+- **`/api/health` endpoint** returns `{"status":"ok"|"degraded","timestamp":"…","checks":{"database":true,"collector":true,"disk":{"ok":true,"total":…,"free":…,"percentFree":…},"queue":{"ok":true,"state":"…"}}}` (a top-level `details` array is added when any check fails) — DB (`SELECT 1`), collector reachability, disk free space, and the pg-boss job-queue state (a boot failure leaves scheduled jobs offline until restart) — suitable for external uptime probes and load-balancer checks (`/api/health/rag` exists as a backward-compatible RAG-only variant).
+- **Structured logs**: the server logs via winston in a text format (`2026-01-01 12:00:00 [info]: message {"meta":"json"}` — only the metadata object is JSON) with `LOG_LEVEL` env; every service logs to stdout for `docker compose logs -f <service>`, and the server additionally writes rotating `storage/logs/error.log` and `storage/logs/combined.log` inside the `server-storage` volume.
+- **Teardown signals**: graceful shutdown on SIGTERM/SIGINT drains pg-boss in-flight jobs, closes MCP connections, runs plugin teardown in the reverse of the load order (managed plugins, then Web Studio, then SaaS, then enterprise) and `onShutdown` callbacks before `prisma.$disconnect()`, raced against a 5s hard timeout.
 
 No built-in metrics endpoint (Prometheus/OpenTelemetry) exists — if you front the stack with an external uptime checker, target the `/api/health` endpoint through your reverse proxy.

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -25,6 +25,9 @@
  *     in production/dev — the security invariant the fix must not weaken)
  *  4. E2E_RUN unset → skip returns true for GET in dev (existing behavior
  *     preserved — the E2E addition must not break the GET-in-dev skip)
+ *  5. E2E_RUN=1 + NODE_ENV=production → skip returns FALSE on auth/api/reset
+ *     (the harness variable must never relax limits in production; index.ts
+ *     also refuses to boot in that combination — see bootOrder.test.ts)
  *
  * Pattern: mirrors chatRateLimit.test.ts describe "(c) apiRateLimiter skip
  * returns true for X-Widget-Id" — jest.resetModules() + jest.doMock env/redis/
@@ -41,6 +44,9 @@ describe("authRateLimiter E2E_RUN skip predicate (Phase 169)", () => {
   beforeEach(() => {
     capturedOptions = [];
     mockEnv.REDIS_URL = undefined;
+    // Every test starts non-production; the production probes opt in below.
+    // Without this reset a prior production test would leak into the next.
+    mockEnv.NODE_ENV = "test";
   });
 
   afterEach(() => {
@@ -79,7 +85,7 @@ describe("authRateLimiter E2E_RUN skip predicate (Phase 169)", () => {
     process.env.E2E_RUN = "1";
     freshRateLimit();
 
-    expect(capturedOptions).toHaveLength(4);
+    expect(capturedOptions).toHaveLength(5);
     const [authOpts] = capturedOptions as [Record<string, unknown>];
     const skip = authOpts.skip as (req: { method: string; headers: Record<string, string> }) => boolean;
     // POST is the cascade source method — this is the actual fix behavior.
@@ -128,5 +134,54 @@ describe("authRateLimiter E2E_RUN skip predicate (Phase 169)", () => {
     // In production, neither the GET-in-dev skip nor E2E_RUN applies.
     expect(skip({ method: "GET", headers: {} })).toBe(false);
     expect(skip({ method: "POST", headers: {} })).toBe(false);
+  });
+
+  // ── Production + E2E_RUN=1: the leaked-harness-variable case ───────────────
+  // The harness variable must be meaningless in production. Before the fix
+  // `isE2ERun` was NODE_ENV-blind, so all three limiters opened silently.
+  it("E2E_RUN=1 + production → auth skip returns false for POST AND GET (brute-force defense stays on)", () => {
+    process.env.E2E_RUN = "1";
+    mockEnv.NODE_ENV = "production";
+    freshRateLimit();
+
+    const [authOpts] = capturedOptions as [Record<string, unknown>];
+    const skip = authOpts.skip as (req: { method: string; headers: Record<string, string> }) => boolean;
+    expect(skip({ method: "POST", headers: {} })).toBe(false);
+    expect(skip({ method: "GET", headers: {} })).toBe(false);
+  });
+
+  it("E2E_RUN=1 + production → api skip returns false without X-Widget-Id (global bucket stays on)", () => {
+    process.env.E2E_RUN = "1";
+    mockEnv.NODE_ENV = "production";
+    freshRateLimit();
+
+    const [, apiOpts] = capturedOptions as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    const skip = apiOpts.skip as (req: { method: string; headers: Record<string, string> }) => boolean;
+    expect(skip({ method: "POST", headers: {} })).toBe(false);
+    // The independent SEC-02 D-08 widget skip is unchanged by this fix.
+    expect(skip({ method: "POST", headers: { "x-widget-id": "widget-1" } })).toBe(true);
+  });
+
+  it("E2E_RUN=1 + production → reset limiter skip returns false (forgot-password stays throttled)", () => {
+    process.env.E2E_RUN = "1";
+    mockEnv.NODE_ENV = "production";
+    freshRateLimit();
+
+    const resetOpts = capturedOptions[4] as Record<string, unknown>;
+    const skip = resetOpts.skip as (req: { method: string; headers: Record<string, string> }) => boolean;
+    expect(skip({ method: "POST", headers: {} })).toBe(false);
+  });
+
+  it("E2E_RUN=1 + development → auth skip still true for POST (the real harness stays unblocked)", () => {
+    process.env.E2E_RUN = "1";
+    mockEnv.NODE_ENV = "development";
+    freshRateLimit();
+
+    const [authOpts] = capturedOptions as [Record<string, unknown>];
+    const skip = authOpts.skip as (req: { method: string; headers: Record<string, string> }) => boolean;
+    expect(skip({ method: "POST", headers: {} })).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -9,7 +9,8 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceAccess } from "../middleware/rbac";
 import prisma from "../utils/prisma";
 import { parseMetadata } from "../utils/parseMetadata";
-import { chatListQuerySchema } from "@simmetric-chat/shared";
+import { logger } from "../utils/logger";
+import { chatListQuerySchema, messagesQuerySchema } from "@simmetric-chat/shared";
 import {
   sendError,
   sendInternalServerError,
@@ -18,9 +19,20 @@ import {
   keysetWhere,
 } from "../utils/httpError";
 
+/**
+ * Safety net for the legacy (non-envelope) listing and the unpaginated message
+ * read. These are NOT pagination: the response shape is unchanged and the caps
+ * are high enough not to affect real usage. They exist so a single request
+ * cannot ask the DB for an unbounded result set. When a cap is hit the route
+ * logs a warning (the client cannot be told without a shape change).
+ */
+const LEGACY_CHAT_LIST_MAX = 1000;
+const CHAT_MESSAGES_MAX = 5000;
+/** Page size when `limit` is present but its value is not the client's concern. */
+const MESSAGES_DEFAULT_LIMIT = 50;
+
 const router = Router();
-router.use(authMiddleware);
-// Phase 185 (D-09): chain order auth → tenant → permission. The tenant
+router.use(authMiddleware);// Phase 185 (D-09): chain order auth → tenant → permission. The tenant
 // middleware resolves req.organizationId (D-01 membership lookup) and opens
 // the ALS tenant run before any rbac/license gate.
 router.use(tenantContextMiddleware);
@@ -82,7 +94,7 @@ router.get("/:workspaceId/chats", requireWorkspaceAccess, async (req: Request, r
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursor-mode AND-composition over the typed base where
       where: cursorWhere ? ({ AND: [cursorWhere, where] } as any) : (where as any),
       orderBy: [{ updatedAt: "desc" }, { id: "desc" }] as const,
-      take: envelopeMode ? limit : undefined,
+      take: envelopeMode ? limit : LEGACY_CHAT_LIST_MAX,
       include: {
         _count: { select: { messages: true } },
         pins: { where: { userId: req.userId! } },
@@ -114,6 +126,11 @@ router.get("/:workspaceId/chats", requireWorkspaceAccess, async (req: Request, r
       }),
     );
     if (!envelopeMode) {
+      if (chats.length === LEGACY_CHAT_LIST_MAX) {
+        logger.warn(
+          `[chats] Legacy listing hit the ${LEGACY_CHAT_LIST_MAX}-chat safety cap (workspace=${workspaceId}) — older chats are not returned; the client should switch to cursor mode`,
+        );
+      }
       res.json(rows);
       return;
     }
@@ -127,13 +144,68 @@ router.get("/:workspaceId/chats", requireWorkspaceAccess, async (req: Request, r
 
 // GET /api/workspaces/:workspaceId/chats/:chatId/messages — get chat messages
 router.get("/:workspaceId/chats/:chatId/messages", requireWorkspaceAccess, async (req: Request, res: Response) => {
+  const workspaceId = req.params.workspaceId as string;
   const chatId = req.params.chatId as string;
 
   try {
-    const messages = await prisma.chatMessage.findMany({
-      where: { chatId },
-      orderBy: { createdAt: "asc" } as const,
+    // Opt-in keyset pagination (the chat-list duality, replayed on createdAt).
+    // No query params → legacy bare array capped at CHAT_MESSAGES_MAX;
+    // `before` or `limit` → {items, nextCursor}, where items is the NEWEST
+    // page at or before the cursor and is still returned ASCENDING (the
+    // client's chronological contract). The id tiebreaker makes the order
+    // total, so a page boundary cannot drop or repeat a same-timestamp row.
+    const messagesQuery = messagesQuerySchema.safeParse(req.query);
+    if (!messagesQuery.success) {
+      sendError(
+        res,
+        400,
+        "invalid_query",
+        "Invalid query parameters",
+        messagesQuery.error.flatten().fieldErrors,
+      );
+      return;
+    }
+    const { before, limit: rawLimit } = messagesQuery.data;
+    const envelopeMode = before !== undefined || rawLimit !== undefined;
+    const limit = rawLimit ?? MESSAGES_DEFAULT_LIMIT;
+
+    let cursorWhere: Record<string, unknown> | null = null;
+    if (before) {
+      const decoded = decodeCursor(before);
+      if (!decoded) {
+        sendError(res, 400, "invalid_cursor", "Invalid cursor");
+        return;
+      }
+      cursorWhere = keysetWhere("createdAt", decoded);
+    }
+
+    // Safety cap only in legacy mode. Envelope mode asks for one extra row to
+    // learn whether an older page exists without a second count query.
+    const messagesDesc = await prisma.chatMessage.findMany({
+      // Bind the chat to the URL's workspace. requireWorkspaceAccess proves
+      // access to :workspaceId, NOT that :chatId belongs to it — without this
+      // relation filter a caller could read another workspace's chat (same org)
+      // by passing its id. Applies to both legacy and envelope modes.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursor-mode AND-composition over the typed base where
+      where: cursorWhere
+        ? ({ chatId, chat: { workspaceId, deletedAt: null }, AND: [cursorWhere] } as any)
+        : { chatId, chat: { workspaceId, deletedAt: null } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }] as const,
+      take: envelopeMode ? limit + 1 : CHAT_MESSAGES_MAX,
     });
+
+    const hasOlderPage = envelopeMode && messagesDesc.length > limit;
+    // Drop the look-ahead row before reversing; the last row of this DESC
+    // slice is the OLDEST message the caller is receiving.
+    const pageDesc = hasOlderPage ? messagesDesc.slice(0, limit) : messagesDesc;
+    const messages = pageDesc.slice().reverse();
+    if (!envelopeMode && messagesDesc.length === CHAT_MESSAGES_MAX) {
+      logger.warn(
+        `[chats] Chat ${chatId} hit the ${CHAT_MESSAGES_MAX}-message safety cap — older messages are not returned`,
+      );
+    }
+    const oldest = pageDesc[pageDesc.length - 1];
+    const nextCursor = hasOlderPage && oldest ? encodeCursor(oldest.createdAt, oldest.id) : null;
 
     // Resolve attached document names
     const docIds = messages.map((m: { attachedDocumentId: string | null }) => m.attachedDocumentId).filter((id): id is string => id !== null);
@@ -155,9 +227,13 @@ router.get("/:workspaceId/chats/:chatId/messages", requireWorkspaceAccess, async
       attachedDocumentName: m.attachedDocumentId ? docMap.get(m.attachedDocumentId) || null : null,
     }));
 
-    res.json(parsed);
+    if (!envelopeMode) {
+      res.json(parsed);
+      return;
+    }
+    res.json({ items: parsed, nextCursor });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 

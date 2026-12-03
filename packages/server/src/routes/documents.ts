@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -19,6 +19,11 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 // KEEP their inline access checks as the gate in BOTH modes (Plan 02's
 // read-half deviation).
 import { requirePermission, requireWorkspaceWriteAccess } from "../middleware/rbac";
+// Phase 221 (D-05/PRIVLOG-01): the collector receipt persist (fire-and-forget).
+import { recordPrivacyLedgerEntry } from "../services/privacyLedgerService";
+// Phase 208 v0.2 (POL-01 — the plugin's storage blocking consult; no-op
+// without the SaaS plugin / flag-off — 08-CONTEXT D-07/D-08).
+import { requireStorageQuota } from "../middleware/uploadGate";
 import { assertNonAdminUploadAllowed } from "../middleware/uploadGate";
 import prisma, { withSoftDelete } from "../utils/prisma";
 import { getEnv } from "../config/env";
@@ -38,15 +43,44 @@ import { getUniqueFilePath, isDraftsPath, isDraftStorageKey } from "../utils/fil
 import { getPdfStandardFontDataUrl } from "../utils/pdfjsFonts";
 import { describeFetchFailureCause } from "../utils/fetchDiagnostics";
 import { collectorDispatchAgent } from "../utils/collectorDispatchAgent";
-// Phase 207 (CLOUD-03, D-03 site 4): pre-collector ingest gate + 409 family.
-import { checkTokenQuota, QuotaError } from "../services/quotaService";
+// Phase 207 → 216 (COST-01/03, D-03/D-09): pre-collector ingest gate = the
+// HOLD-AND-SETTLE cost reservation (checkTokenQuota RETIRED — decisione
+// owner); the collector's terminal callback settles the hold (D-02 metering
+// loop). 409 family: { error, quota: "cost", ... } (206 D-12 idiom).
+import { QuotaError } from "../services/quotaService";
+import {
+  // GAP-1 (2026-10-06): the per-user storage gate + the durable attribution
+  // horizon for the direct-upload seam (see the /upload arm).
+  checkStorageQuota,
+  attributionHorizonExpiry,
+} from "../services/quotaService";
+import {
+  reserveIngestHold,
+  attachHoldToDocument,
+  findPendingHoldByDocumentId,
+  settleIngestHold,
+  settleCostHold,
+} from "../services/costQuotaService";
 import { getStorageProvider } from "../services/storageProvider";
-import { IngestStatusCallbackSchema, sanitizeFileName, bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema } from "@simmetric-chat/shared";
+// Phase 210 (FILEORG-01, D-05): central user-scoped key builder — the single
+// chokepoint for layout-v2 keys; direct-upload and replace mint via it.
+import { buildUserStorageKey } from "../services/storage/userStorageKeys";
+import { IngestStatusCallbackSchema, sanitizeFileName, bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
 // Phase 192 (D-10): preview unmask query contract + entity-map re-composition.
 import { dlpUnmaskQuerySchema } from "@simmetric-chat/shared";
-import { buildRecompositionMap, buildPlaceholderRegex, deleteEntityMap } from "../services/dlpEntityService";
+import { buildRecompositionMap, entityClassesOf, hasResidualPlaceholder, deleteEntityMap } from "../services/dlpEntityService";
+// Phase 248 plan 04 (UNMASK-03): the preview arm reports what it substituted
+// and records one audit event per successful unmask (D-02/D-03/D-15/D-16).
+import { substituteWithReport } from "../services/dlpRecomposeService";
+import { recordUnmaskEvent } from "../services/dlpUnmaskEventService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
+// Phase 215 (VIS-06, D-01/D-02): the visibility-lattice helpers. The list
+// OR-arm widens via creatorArm (the admin null-fallback keeps the WR-04
+// literal arm byte-invariant — NO admin if/else fork) and the seven inline
+// tri-checks widen via isCreatorInScope (ONE scope resolve per handler,
+// never per row in the bulk-delete loop).
+import { getVisibilityScope, creatorArm, isCreatorInScope } from "../services/visibilityScopeService";
 import { z } from "zod";
 import { isAdmin } from "../utils/auth";
 import { Prisma } from "@prisma/client";
@@ -109,7 +143,13 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB
+  // MAX_UPLOAD_SIZE_MB (default 100, D-04 lineage): runtime-configurable via
+  // root .env — must stay ≥ the shared createUploadDraftSchema cap (synced via
+  // config/env.ts setUploadSizeLimit) and ≤ nginx client_max_body_size. The
+  // ?? fallback follows the config/env.ts consumption convention (unreachable
+  // in prod via the Zod default; tolerates partial env mocks — multer 2.4
+  // validates limits at construction).
+  limits: { fileSize: (getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const allowedMimes = [
       "application/pdf",
@@ -141,7 +181,7 @@ function uploadSingle(field: string) {
   return (req: Request, res: Response, next: NextFunction) => {
     upload.single(field)(req, res, (err: unknown) => {
       if (err instanceof MulterError && err.code === "LIMIT_FILE_SIZE") {
-        return sendError(res, 413, "file_too_large", "File too large", { limit: "100MB" });
+        return sendError(res, 413, "file_too_large", "File too large", { limit: `${getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB}MB` });
       }
       if (err) {
         return sendError(res, 400, "upload_rejected", "Upload rejected", { cause: err instanceof Error ? err.message : String(err) });
@@ -239,6 +279,76 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
       where: { id: req.params.documentId as string },
       data: updateData,
     });
+
+    // Phase 216 (D-02/COST-01/03): TERMINAL settle — the collector's
+    // callback carries the cloud-embedding usage (optional; set by the
+    // openai arm in the collector's embed loop). Arms:
+    //   completed + usage  → settleIngestHold (ONE WorkspaceTokenUsage row
+    //                        priced via 203/209 resolution + hold refund)
+    //   completed, no usage → settle 0 (local embedding: $0 real — never a
+    //   fallback row)
+    //   failed              → settle 0 (nothing durable embedded; the
+    //   estimate refund leaves spent reflecting reality; the reaper is the
+    //   backstop for missed callbacks)
+    if (!isProgressNotify && (status === "completed" || status === "failed")) {
+      // Phase 221 (D-05/PRIVLOG-01): the collector's privacy receipt — ONE
+      // origin="collector" row per REMOTE collector arm. ABSENT receipt →
+      // NESSUNA riga (never invented rows). Metadata only (fire-and-forget); a
+      // cancelled-terminal path suppresses below (no row for a cancelled
+      // document's post-cancel callback — the pre-cancel arms already ran).
+      if (parsed.data.privacy) {
+        void recordPrivacyLedgerEntry({
+          kind: parsed.data.privacy.online ? "online" : "local",
+          origin: "collector",
+          pipeline: "embed",
+          providerId: parsed.data.privacy.provider,
+          model: parsed.data.privacy.model,
+          documentId: document.id,
+          bytes: parsed.data.privacy.bytes,
+          payload: null,
+        });
+      }
+      const hold = await findPendingHoldByDocumentId(document.id);
+      if (hold) {
+        if (status === "completed") {
+          try {
+            await settleIngestHold(hold.id, {
+              embeddingTokens: parsed.data.usage?.promptTokens ?? 0,
+              model: parsed.data.usage?.model ?? "",
+              providerId: parsed.data.usage?.providerId ?? "",
+              documentId: document.id,
+              userId: hold.userId,
+              workspaceId: document.workspaceId,
+              organizationId: document.organizationId ?? undefined,
+            });
+          } catch (err: unknown) {
+            // settleIngestHold logs-and-degrades internally — this catch is
+            // the route's own last-resort belt (the caller must get 200).
+            logger.warn(`[documents] cost settle failed for ${document.id}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          // quick QT-4: the token-wall hold settles with the SAME usage (the
+          // raw prompt+completion sum EXACTs the token true-up; a local
+          // embedding reports 0 tokens → the hold settles 0 — net-zero).
+          if (hold.tokenHoldId) {
+            try {
+              await settleCostHold(hold.tokenHoldId, null, {
+                tokensFallback: {
+                  promptTokens: parsed.data.usage?.promptTokens ?? 0,
+                  completionTokens: 0,
+                  model: parsed.data.usage?.model ?? "unknown",
+                },
+              });
+            } catch (err: unknown) {
+              logger.warn(`[documents] token settle failed for ${document.id}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
+        } else {
+          await settleCostHold(hold.id, 0);
+          // quick QT-4: the ingest failed — refund the token wall too
+          if (hold.tokenHoldId) await settleCostHold(hold.tokenHoldId, 0);
+        }
+      }
+    }
 
     // Terminal-status source-file cleanup. TWO contracts in one block
     // (quick 260829-jv7 / D-01):
@@ -373,7 +483,7 @@ router.use(tenantContextMiddleware);
  *         schema: { type: string }
  *         description: "Opaque keyset cursor from a previous page (base64url v1|createdAt|id)"
  *     responses:
- *       200: { description: Legacy bare array (no cursor/limit) OR {items, nextCursor} envelope (cursor mode) }
+ *       200: { description: "Legacy bare array (no cursor/limit) OR {items, nextCursor} envelope (cursor mode)" }
  *       400: { description: Invalid query parameters }
  *       500: { description: Internal error }
  */
@@ -404,8 +514,17 @@ router.get("/", async (req: Request, res: Response) => {
     // workspace boundary, which is inconsistent with the per-document 403 they
     // get on GET /:id and leaks document existence/metadata for workspaces the
     // admin has no access to.
+    // Phase 215 (VIS-06, D-01/D-06): the arm set STILL applies to ALL users
+    // (no admin if/else fork). creatorArm's admin null-fallback keeps the
+    // first arm's arg a LITERAL string for admins (WR-04 byte-shape, SC-4 —
+    // never skipped, never un-filtered) while non-admins get
+    // `createdBy: { in: visibleUserIds }` (self ∪ sub-users). The two grant
+    // arms stay literal `req.userId` for everyone (D-01: grants stay
+    // caller-scoped — no rollup); the workspaceId filter, keyset composition
+    // and response shapes are untouched.
+    const scope = await getVisibilityScope(req.userId!, req.user);
     where.OR = [
-      { workspace: { project: { createdBy: req.userId! } } },
+      { workspace: { project: { createdBy: creatorArm(scope, req.userId!) } } },
       { workspace: { accessGrants: { some: { userId: req.userId! } } } },
       { workspace: { project: { accessGrants: { some: { userId: req.userId! } } } } },
     ];
@@ -431,6 +550,7 @@ router.get("/", async (req: Request, res: Response) => {
     // legitimately report 0 (the chip renders nothing — dlpChip keys on
     // dlpScanState first). The Prisma _count wrapper is stripped before
     // res.json; the response stays additive (an extra field per row).
+    // visibleSet: creator in scope (Phase 215 D-01 — grep-gate site)
     const documents = await prisma.document.findMany({
       where: cursorWhere ? { AND: [cursorWhere, where] } : where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -484,7 +604,7 @@ router.get("/", async (req: Request, res: Response) => {
  *       403: { description: Missing document:write permission }
  */
 // POST /api/documents/upload — upload a document and forward to collector
-router.post("/upload", uploadSingle("file"), requirePermission("document:write"), requireWorkspaceWriteAccess({ bypassAdmin: false }), async (req: Request, res: Response) => {
+router.post("/upload", uploadSingle("file"), requirePermission("document:write"), requireStorageQuota, requireWorkspaceWriteAccess({ bypassAdmin: false }), async (req: Request, res: Response) => {
   try {
     if (!req.file) {
       sendError(res, 400, "no_file", "No file uploaded");
@@ -527,6 +647,7 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     const admin = isAdmin(req.user);
 
     // Workspace existence check applies to everyone (prevents FK violation on bad workspaceId)
+    // visibleSet: upload tri-check widened via isCreatorInScope below (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: { id: workspaceId, deletedAt: null },
       include: { project: true },
@@ -541,7 +662,11 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
 
     // D-04: workspace access check applies to ALL users (admin included).
     // Admin does NOT bypass workspace access for document uploads.
-    const isProjectOwner = workspace.project?.createdBy === req.userId;
+    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
+    // — the agency passes on its sub-users' workspaces (SC-3); the admin
+    // null-fallback keeps the literal comparison byte-invariant (D-06).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isProjectOwner = isCreatorInScope(scope, req.userId!, workspace.project?.createdBy);
     const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
       where: { userId: req.userId!, workspaceId },
     });
@@ -551,7 +676,11 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
       // WR-01: clean up the multer upload before rejecting.
       unlinkUploadIfPresent(req);
-      sendError(res, 403, "access_denied", "Access denied to this workspace");
+      // Phase 215 (D-05) — the FIRST flip in this file: no-access on a known
+      // workspace id is 404, indistinguishable from the missing-workspace arm
+      // above; the RBAC router-level 403s are untouched. The WR-01 cleanup
+      // stays BEFORE the rejection.
+      sendError(res, 404, "workspace_not_found", "Workspace not found");
       return;
     }
 
@@ -575,14 +704,38 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // through getUniqueFilePath -> sanitizeFileName.
     const safeName = sanitizeFileName(req.file.originalname);
 
-    // Phase 207 (CLOUD-03, D-03 site 4 / D-06): INGEST gate — pre-collector
-    // token check on the requesting user BEFORE the document row is created
-    // (no zombie pending rows when breached). Ingestion counts against the
-    // actor's token quota exactly like generation (SC-1: "ferma la generazione
-    // E l'ingestione"). Pre-turn semantics — nothing in flight is killed
-    // (D-06); the NEXT dispatch is blocked.
+    // GAP-1 (storage-quota direct arm, 2026-10-06): the per-user GB cap NOW
+    // also gates THIS seam (chat-attach + legacy direct upload) — it used to
+    // consult only the SaaS enforcer, so a quota-limited user bypassed the
+    // cap by attaching in chat. Fail-early: BEFORE the cost hold (a breach
+    // never opens a hold) and before the provider put. Mirror of the staging
+    // route's pre-check (uploads.ts) — the IN-TX re-check rides the create
+    // transaction below (T-207-07 race guard parity).
     try {
-      await checkTokenQuota(req.userId!);
+      await checkStorageQuota(prisma, req.userId!, req.file.size);
+    } catch (err: unknown) {
+      if (err instanceof QuotaError) {
+        unlinkUploadIfPresent(req);
+        res.status(err.status).json(err.payload);
+        return;
+      }
+      throw err;
+    }
+
+    // Phase 216 (COST-03, D-03 site 3 / D-02): INGEST gate = the HOLD-AND-
+    // SETTLE cost reservation (the token checkTokenQuota is RETIRED —
+    // decisione owner; COST-01: consumo = € per-modello reale). Reservation
+    // opens BEFORE the document row (breach → no zombie rows, same 409
+    // family + upload cleanup); the hold attaches to the row after creation
+    // and the collector's terminal callback settles it (D-02 metering loop).
+    // quick QT-4: the TOKEN wall's hold rides the same reserve (the callback
+    // settles both holds — the attach below keys them both by documentId).
+    let costHoldId = "";
+    let tokenHoldId = "";
+    try {
+      const hold = await reserveIngestHold(req.userId!, req.file.size);
+      costHoldId = hold.costHoldId;
+      tokenHoldId = hold.tokenHoldId;
     } catch (err: unknown) {
       if (err instanceof QuotaError) {
         unlinkUploadIfPresent(req);
@@ -604,28 +757,95 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     };
     const docType = typeMap[ext] || "txt";
 
-    // Create document record with pending status
+    // Phase 211 (DOCS-01, D-01): the DISPLAY name is the EXACT source file
+    // name (spaces/accents preserved) — derived through the locked seam, not
+    // sanitized. sanitizeFileName stays on the path-safety surfaces below
+    // (docType detection, storageKey); the display name travels to the
+    // collector via the documentName field so citations match the row (D-09).
+    const documentDisplayName = deriveDocumentName({ fileName: req.file.originalname }, "upload");
+
+    // Create document record with pending status + the durable attribution
+    // row (GAP-1, 2026-10-06): the create pair rides ONE transaction with the
+    // IN-TX storage re-check (T-207-07 parity — parallel direct uploads cannot
+    // both consume the same remaining bytes). The attribution draft marks the
+    // D-13 chain: without it the direct arm's bytes fell to the org bucket
+    // (uncounted per-user) FOREVER; with it the document fileSize stays
+    // attributed to the uploader (horizon expiry — done/reaper-invisible; the
+    // staging arm's equivalent renewal rides the done-persist branch in
+    // uploadDraftService).
     const cacheKey = `${req.file.filename}-${Date.now()}`;
-    // Phase 184 (SAAS-03, D-05): provider key — prefix derived ONLY from the
-    // row's workspace.organizationId (row's-org rule, T-184-01: never client
-    // input; TenantContext does not exist until Phase 185). filePath stays
-    // (additive policy); new-layout key lands in the same create (no @default
-    // on the column — write sites set it explicitly).
-    const storageKey = `${workspace.organizationId}/uploads/${crypto.randomUUID()}-${safeName}`;
-    const document = await prisma.document.create({
-      data: {
-        workspaceId,
-        name: safeName,
-        type: docType,
-        filePath: req.file.path,
-        storageKey,
-        cacheKey,
-        chunkCount: 0,
-        embeddingModel,
-        status: "pending",
-        fileSize: req.file.size,
-      },
+    // Phase 210 (FILEORG-01, D-01/D-03/D-05): user-scoped layout v2 — the
+    // direct-upload key rides the central builder (no inline template):
+    // {org}/users/{username}-{code6}/uploads/{uuid}-{safeName}. The leaf has
+    // NO drafts/ prefix — a direct-upload Document is terminal, so
+    // isDraftStorageKey's v2 arm correctly returns false and the
+    // terminal-status suppression does not fire on these rows (same as the
+    // 184-arm behavior for non-draft keys). The org prefix still comes ONLY
+    // from the workspace row (row's-org rule, T-184-01: never client input).
+    const storageKey = await buildUserStorageKey({
+      organizationId: workspace.organizationId,
+      userId: req.userId!,
+      purpose: "uploads",
+      filename: `${crypto.randomUUID()}-${safeName}`,
     });
+    // The multer file consts captured BEFORE the tx closure (TS narrowing does
+    // not cross the async lambda — req.file stays possibly-undefined for the
+    // checker inside).
+    const fileSize = req.file.size;
+    const tmpPath = req.file.path;
+    const fileMime = req.file.mimetype;
+    const originalRaw = req.file.originalname;
+    const document = await prisma.$transaction(async (tx) => {
+      await checkStorageQuota(tx, req.userId!, fileSize);
+      const doc = await tx.document.create({
+        data: {
+          workspaceId,
+          name: documentDisplayName,
+          type: docType,
+          filePath: tmpPath,
+          storageKey,
+          cacheKey,
+          chunkCount: 0,
+          embeddingModel,
+          status: "pending",
+          fileSize,
+        },
+      });
+      // GAP-1 attribution anchor: parseStatus "done" + ragJobId(document) +
+      // horizon expiresAt — reaper never selects it (done + far expiry), the
+      // pending list never shows it (done), accounting counts document.fileSize
+      // through it (uploadedBy) for the document's whole lifetime.
+      await tx.uploadDraft.create({
+        data: {
+          organizationId: workspace.organizationId,
+          uploadedBy: req.userId!,
+          workspaceId,
+          // the draft's own storage pointer points at the TERMINAL document
+          // key (never a drafts/ path — the A5 reaper guard would never fire:
+          // this row is never selected); filePath mirrors the provider key
+          // (the multer tmp is already unlinked by the provider arm).
+          filePath: storageKey,
+          storageKey,
+          originalName: safeName,
+          originalNameRaw: originalRaw,
+          fileSize,
+          mimeType: fileMime,
+          ragJobId: doc.id,
+          ragEnabled: true,
+          kbEnabled: false,
+          parseStatus: "done",
+          expiresAt: attributionHorizonExpiry(),
+        },
+      });
+      return doc;
+    });
+
+    // Phase 216 (D-03): attach the dispatch hold to its row — the collector's
+    // terminal callback (PUT /:documentId/status) resolves the hold by
+    // documentId and settles it (D-02 metering loop). No-op unlimited.
+    await attachHoldToDocument(costHoldId, document.id);
+    // quick QT-4: the token-wall hold keys the SAME callback settle
+    await attachHoldToDocument(tokenHoldId, document.id);
 
     // Phase 184 (SAAS-03, T-184-06): put AFTER the row lands — an interrupted
     // put leaves a recoverable pending/failed row (never corrupt), and a
@@ -634,9 +854,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // storage: it is unlinked best-effort once the bytes are in the provider
     // (WR-01/WR-02 keep guarding the pre-row rejection paths — D-08).
     const provider = await getStorageProvider(workspace.organizationId);
-    await provider.put(req.file.path, storageKey);
+    await provider.put(tmpPath, storageKey);
     try {
-      fs.unlinkSync(req.file.path);
+      fs.unlinkSync(tmpPath);
     } catch {
       // Best-effort ingress cleanup — the tmp is a buffer, never storage.
     }
@@ -655,6 +875,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     void forwardToCollector(document.id, req.file.path, safeName, workspaceId, workspace.name, embeddingModel, docType, ocrModel, {
       storageKey,
       organizationId: workspace.organizationId,
+      // Phase 211 (DOCS-01, D-09): the row's exact display name rides the
+      // dispatch so the collector's chunk metadata cites the stored name.
+      documentName: documentDisplayName,
     })
       .catch((e: unknown) => {
         const msg = e instanceof Error ? e.message : String(e);
@@ -677,6 +900,7 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
 // GET /api/documents/:documentId — get document details with status
 router.get("/:documentId", async (req: Request, res: Response) => {
   try {
+    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
     const document = await prisma.document.findFirst({
       where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
       include: { chunks: true, workspace: { include: { project: true } } },
@@ -690,7 +914,10 @@ router.get("/:documentId", async (req: Request, res: Response) => {
     // D-04 (T-61-01): workspace access check applies to ALL users including admins.
     // Unlike rbac.ts requireWorkspaceAccess (where admin bypasses), the documents
     // route applies the semantic variation: admin requires workspace access here.
-    const isProjectOwner = document.workspace?.project?.createdBy === req.userId;
+    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
+    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
     const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
       where: { userId: req.userId!, workspaceId: document.workspaceId },
     });
@@ -698,11 +925,61 @@ router.get("/:documentId", async (req: Request, res: Response) => {
       where: { userId: req.userId!, projectId: document.workspace?.projectId },
     });
     if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      sendError(res, 403, "access_denied", "Access denied to this document");
+      // Phase 215 (D-05): no-access on a known id is 404 — indistinguishable
+      // from the missing-document arm above; the RBAC router-level 403s are
+      // untouched.
+      sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
 
     res.json(document);
+  } catch (err: unknown) {
+  sendInternalServerError(res, err);
+  }
+});
+
+// GET /api/documents/:documentId/attachment-status — lightweight chat-attachment
+// ingest poll ({ name, status, progress }) for the frontend attachment chip
+// (attached-file-before-ingest gap-close follow-up). IDOR tri-check mirrors
+// GET /:documentId exactly (D-04: admin does NOT bypass; Phase 215 D-05:
+// no-access is the non-enumerating 404). The GET /:documentId contract MINUS
+// the chunks — a 1.5s chip poller must never drag the full chunk payload.
+router.get("/:documentId/attachment-status", async (req: Request, res: Response) => {
+  try {
+    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
+    const document = await prisma.document.findFirst({
+      where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
+      include: { workspace: { include: { project: true } } },
+    });
+
+    if (!document) {
+      sendError(res, 404, "document_not_found", "Document not found");
+      return;
+    }
+
+    // D-04 (T-61-01): workspace access check applies to ALL users including admins.
+    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
+    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
+    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
+      where: { userId: req.userId!, workspaceId: document.workspaceId },
+    });
+    const hasProjectAccess = await prisma.projectAccess.findFirst({
+      where: { userId: req.userId!, projectId: document.workspace?.projectId },
+    });
+    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
+      // Phase 215 (D-05): no-access on a known id is 404 — indistinguishable
+      // from the missing-document arm above.
+      sendError(res, 404, "document_not_found", "Document not found");
+      return;
+    }
+
+    res.json({
+      name: document.name,
+      status: document.status,
+      progress: document.progress,
+    });
   } catch (err: unknown) {
   sendInternalServerError(res, err);
   }
@@ -721,6 +998,7 @@ router.get("/:documentId", async (req: Request, res: Response) => {
 // map loads ONLY after the access gate passes (cost + leak discipline).
 router.get("/:documentId/text", async (req: Request, res: Response) => {
   try {
+    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
     const document = await prisma.document.findFirst({
       where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
       include: { chunks: true, workspace: { include: { project: true } } },
@@ -732,7 +1010,10 @@ router.get("/:documentId/text", async (req: Request, res: Response) => {
     }
 
     // D-04 (T-78-01): workspace access check applies to ALL users including admins.
-    const isProjectOwner = document.workspace?.project?.createdBy === req.userId;
+    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
+    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
     const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
       where: { userId: req.userId!, workspaceId: document.workspaceId },
     });
@@ -740,7 +1021,9 @@ router.get("/:documentId/text", async (req: Request, res: Response) => {
       where: { userId: req.userId!, projectId: document.workspace?.projectId },
     });
     if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      sendError(res, 403, "access_denied", "Access denied to this document");
+      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
+      // missing-document arm.
+      sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
 
@@ -787,16 +1070,42 @@ router.get("/:documentId/text", async (req: Request, res: Response) => {
             // literal (partial unmask, never an error).
             const map = await buildRecompositionMap([document.id]);
             if (map.size > 0) {
-              text = sortedChunks
-                .map((c) => {
-                  let chunkText = c.chunkText;
-                  for (const [placeholder, original] of map) {
-                    if (!chunkText.includes(placeholder.slice(1, -1))) continue;
-                    chunkText = chunkText.replace(buildPlaceholderRegex(placeholder), original);
-                  }
-                  return chunkText;
-                })
-                .join("\n\n");
+              // Phase 248 plan 04 (D-16/D-17): substitute per chunk and report
+              // what ACTUALLY happened — a multi-chunk preview sums the
+              // occurrences and unions the substituted placeholders, then
+              // derives the classes ONCE from that union.
+              const union = new Set<string>();
+              let occurrences = 0;
+              const parts: string[] = [];
+              for (const chunk of sortedChunks) {
+                const substitution = substituteWithReport(chunk.chunkText, map);
+                for (const placeholder of substitution.placeholders) union.add(placeholder);
+                occurrences += substitution.occurrences;
+                parts.push(substitution.text);
+              }
+              text = parts.join("\n\n");
+
+              // One row per successful unmask (UNMASK-03); a map whose tokens
+              // appear in no chunk substituted nothing and writes nothing
+              // (D-03). The seam is fail-open — it never blocks this response.
+              if (union.size > 0) {
+                const placeholders = [...union].sort();
+                await recordUnmaskEvent({
+                  // UNMASK-06: the resource tenant, not the actor's membership
+                  // org — a platform admin acting cross-org must not file the
+                  // owning org's unmask under their own organization.
+                  organizationId: document.organizationId || req.organizationId!,
+                  workspaceId: document.workspaceId,
+                  actorUserId: req.userId!,
+                  surface: "preview",
+                  documentIds: [document.id],
+                  placeholders,
+                  entityClasses: entityClassesOf(placeholders),
+                  distinctCount: placeholders.length,
+                  occurrences,
+                  outcome: hasResidualPlaceholder(text) ? "partial" : "full",
+                });
+              }
             }
           }
         }
@@ -839,8 +1148,7 @@ router.get("/:documentId/text", async (req: Request, res: Response) => {
  *     responses:
  *       202: { description: Edit accepted — re-index dispatched (async completion via the collector callback) }
  *       400: { description: Invalid request body (missing/empty body) or an edited body that still contains DLP placeholders on a scanned document }
- *       403: { description: Access denied (workspace access triple-check with owner/editor role grading, admin does NOT bypass) }
- *       404: { description: Document not found (or soft-deleted) }
+ *       404: { description: Document not found (missing, soft-deleted, or no owner/workspace/project access — non-enumerating, Phase 215 D-05; owner/editor role grading still denies) }
  *       409: { description: Document is not completed, or a DLP scan is currently in progress (fail-closed) }
  */
 // PUT /api/documents/:documentId/text — body-only edit + stored-file rewrite
@@ -876,11 +1184,17 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     }
     const editedBody = parsed.data.body;
 
-    // Phase 207 (CLOUD-03, D-03 site 4): re-ingestion rides the same quota
-    // contract as the first dispatch — gate BEFORE the row mutation and the
-    // 202 (a breached re-dispatch must not stage work it will never run).
+    // Phase 216 (COST-03, D-03 site 4 / D-02): re-ingestion rides the same
+    // HOLD-AND-SETTLE contract as the first dispatch — the reservation opens
+    // before the row mutation/202 (a breached re-dispatch must not stage work
+    // it will never run) and the attach keys the collector callback's settle.
+    // quick QT-4: the token wall rides the same reserve (attach + callback).
+    let costHoldId = "";
+    let tokenHoldId = "";
     try {
-      await checkTokenQuota(req.userId!);
+      const hold = await reserveIngestHold(req.userId!, Buffer.byteLength(editedBody, "utf8"));
+      costHoldId = hold.costHoldId;
+      tokenHoldId = hold.tokenHoldId;
     } catch (err: unknown) {
       if (err instanceof QuotaError) {
         res.status(err.status).json(err.payload);
@@ -891,15 +1205,23 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
 
     // 2. IDOR/soft-delete gate — mirrors the /text read route EXACTLY
     // (workspace + project include for the D-04 access triple-check).
+    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
     const document = await prisma.document.findFirst({
       where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
       include: { workspace: { include: { project: true } } },
     });
     if (!document) {
+      // Phase 216: the hold opened before this lookup — a 404 must NOT leak
+      // its reservation (settle 0, refund the estimate; D-03).
+      if (costHoldId) await settleCostHold(costHoldId, 0);
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
-
+    // Phase 216 (D-02): attach the hold to the row for the collector
+    // re-dispatch's terminal callback (same settle arm as the first dispatch).
+    await attachHoldToDocument(costHoldId, document.id);
+    // quick QT-4: the token-wall hold keys the same callback settle
+    await attachHoldToDocument(tokenHoldId, document.id);
     // api-design sweep (2026-09-24): optional optimistic concurrency — the
     // caller MAY pass `If-Match: "<updatedAt>"` (the value every serialized
     // row carries) to refuse silent last-write-wins over a concurrent edit.
@@ -924,7 +1246,13 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     // this route carries only :documentId. Role resolution stays through the
     // single-resolver columns (owner/editor filter here; the project-owner
     // arm below covers the implicit owner).
-    const isProjectOwner = document.workspace?.project?.createdBy === req.userId;
+    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
+    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
+    // The WR-02 role grading below (owner/editor row filter) is UNCHANGED —
+    // the role-grade intent stays; only the id-scoped no-access denial shape
+    // flips (D-05).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
     const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
       where: {
         userId: req.userId!,
@@ -936,7 +1264,9 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
       where: { userId: req.userId!, projectId: document.workspace?.projectId },
     });
     if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      sendError(res, 403, "access_denied", "Access denied to this document");
+      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
+      // missing-document arm.
+      sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
 
@@ -1002,9 +1332,22 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     // Legacy null-key rows (pre-M6 backfill) carry the cwd-relative filePath
     // as the effective key (LocalFS legacy arm resolves it).
     const sameKey = document.storageKey ?? document.filePath;
-    const newStorageKey = `${document.organizationId}/uploads/${crypto.randomUUID()}-${sanitizeFileName(
-      isTextType ? document.name : document.name.replace(/\.[^.]+$/, "") + ".txt",
-    )}`;
+    // Phase 210 (FILEORG-01, D-03 / RESEARCH Gray Area 1): ACTOR-folder
+    // semantics — the REPLACING user's folder, NOT the original uploader's
+    // (re-keying to the original folder would add a User lookup on the
+    // replace path and contradict D-03; quota attribution rides req.userId
+    // directly, never the folder). The mint is provider-agnostic via the
+    // Plan 210-01 builder; the sameKey text-type arm below stays
+    // byte-identical (text rows keep writing their ORIGINAL key — legacy or
+    // v2, whichever the row already carries).
+    const newStorageKey = await buildUserStorageKey({
+      organizationId: document.organizationId,
+      userId: req.userId!,
+      purpose: "uploads",
+      filename: `${crypto.randomUUID()}-${sanitizeFileName(
+        isTextType ? document.name : document.name.replace(/\.[^.]+$/, "") + ".txt",
+      )}`,
+    });
     const targetKey = isTextType ? sameKey : newStorageKey;
 
     // Edited text → os.tmpdir() ingress buffer (writeSourceBufferToTemp
@@ -1147,6 +1490,7 @@ router.post("/bulk-delete", requirePermission("document:delete"), async (req: Re
     // Fetch all candidate docs in ONE query. Soft-delete-aware: already-deleted
     // docs are excluded (so a repeat bulk-delete reports them as "not found").
     // CR-01: include workspace+project for the D-04 access check below.
+    // visibleSet: per-doc tri-checks widened via isCreatorInScope below (Phase 215 D-02/D-05 — grep-gate site)
     const docs = await prisma.document.findMany({
       where: withSoftDelete({ id: { in: documentIds }, deletedAt: null }),
       select: { id: true, workspaceId: true, workspace: { include: { project: true } } },
@@ -1160,13 +1504,18 @@ router.post("/bulk-delete", requirePermission("document:delete"), async (req: Re
     // admins (same gate as the single DELETE /:documentId route). Without this,
     // any document:delete holder could soft-delete documents in workspaces they
     // have no access to.
+    // Phase 215 (VIS-06, D-02): the scope resolves ONCE before the loop
+    // (Pitfall-4: never per row) and each per-id owner arm widens to
+    // creator ∈ visibleSet — the agency deletes its sub-users' documents
+    // (SC-3); the admin null-fallback keeps the literal comparison (D-06).
+    const scope = await getVisibilityScope(req.userId!, req.user);
     for (const id of documentIds) {
       const doc = docMap.get(id);
       if (!doc) {
         failed.push({ id, error: "Document not found" });
         continue;
       }
-      const isProjectOwner = doc.workspace?.project?.createdBy === req.userId;
+      const isProjectOwner = isCreatorInScope(scope, req.userId!, doc.workspace?.project?.createdBy);
       const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
         where: { userId: req.userId!, workspaceId: doc.workspaceId },
       });
@@ -1174,7 +1523,10 @@ router.post("/bulk-delete", requirePermission("document:delete"), async (req: Re
         where: { userId: req.userId!, projectId: doc.workspace?.projectId },
       });
       if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-        failed.push({ id, error: "Access denied to this document" });
+        // Phase 215 (D-05): the per-id failure entry stops confirming
+        // existence — a foreign id is indistinguishable from a missing one
+        // (the 200-with-failed[] contract itself is unchanged).
+        failed.push({ id, error: "Document not found" });
         continue;
       }
       toDelete.push(doc);
@@ -1269,6 +1621,7 @@ router.post("/bulk-delete", requirePermission("document:delete"), async (req: Re
 // row cancelled when a completing ingest races the flip (T-P3H-04).
 router.post("/:documentId/cancel", requirePermission("document:write"), async (req: Request, res: Response) => {
   try {
+    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
     const document = await prisma.document.findFirst({
       where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
       select: { id: true, status: true, workspaceId: true, workspace: { include: { project: true } } },
@@ -1280,7 +1633,10 @@ router.post("/:documentId/cancel", requirePermission("document:write"), async (r
 
     // CR-01 D-04: workspace access check applies to ALL users including
     // admins — same gate as the DELETE route above (IDOR posture T-P3H-02).
-    const isProjectOwner = document.workspace?.project?.createdBy === req.userId;
+    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
+    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
     const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
       where: { userId: req.userId!, workspaceId: document.workspaceId },
     });
@@ -1288,7 +1644,9 @@ router.post("/:documentId/cancel", requirePermission("document:write"), async (r
       where: { userId: req.userId!, projectId: document.workspace?.projectId },
     });
     if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      sendError(res, 403, "access_denied", "Access denied to this document");
+      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
+      // missing-document arm.
+      sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
 
@@ -1328,6 +1686,7 @@ router.delete("/:documentId", requirePermission("document:delete"), async (req: 
     // vector cleanup below (the collector DELETE needs it to target the right
     // LanceDB table). Soft-delete-aware: a doc already soft-deleted is 404.
     // CR-01: include workspace+project for the D-04 access check below.
+    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
     const document = await prisma.document.findFirst({
       where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
       select: { id: true, workspaceId: true, workspace: { include: { project: true } } },
@@ -1342,7 +1701,10 @@ router.delete("/:documentId", requirePermission("document:delete"), async (req: 
     // any `document:delete` holder (admin included) could soft-delete documents
     // in workspaces they have no access to, contradicting the D-04 policy the
     // phase enforces for read and upload.
-    const isProjectOwner = document.workspace?.project?.createdBy === req.userId;
+    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
+    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
     const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
       where: { userId: req.userId!, workspaceId: document.workspaceId },
     });
@@ -1350,7 +1712,9 @@ router.delete("/:documentId", requirePermission("document:delete"), async (req: 
       where: { userId: req.userId!, projectId: document.workspace?.projectId },
     });
     if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      sendError(res, 403, "access_denied", "Access denied to this document");
+      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
+      // missing-document arm.
+      sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
 
@@ -1595,6 +1959,11 @@ export async function forwardToCollector(
     storageKey?: string | null;
     /** Row's org for provider resolution (row's-org rule — never client input). */
     organizationId?: string;
+    /** Phase 211 (DOCS-01, D-09): the row's exact display name — appended as the
+     * multipart `documentName` field so the collector's chunk metadata cites the
+     * stored name verbatim. Defaults to the (sanitized) upload name for callers
+     * that do not pass it — legacy byte-identical behavior. */
+    documentName?: string;
   },
 ) {
   // delete flag defaults to TRUE — the direct-upload caller (documents.ts
@@ -1758,6 +2127,11 @@ export async function forwardToCollector(
     const blob = new Blob([fileBuffer as unknown as BlobPart]);
     const formData = new FormData();
     formData.append("file", blob, uploadOriginalName);
+    // Phase 211 (DOCS-01, D-09): the row's display name rides the dispatch —
+    // the collector stamps chunk metadata documentName from this field
+    // (pass-through, no re-sanitization). Default = the sanitized upload name
+    // for callers that do not pass it (legacy byte-identical).
+    formData.append("documentName", options?.documentName ?? uploadOriginalName);
     formData.append("documentId", documentId);
     formData.append("workspaceId", workspaceId);
     formData.append("workspaceName", workspaceName);

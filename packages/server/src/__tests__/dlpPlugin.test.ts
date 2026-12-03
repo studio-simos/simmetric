@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -99,6 +99,24 @@ describe("dlpPlugin", () => {
       );
     });
 
+    // SEC-05 (252-01, D-04): the audit rows for REQUEST-phase occurrences
+    // (dlp.input_match) carry aggregated counts only — no matched text.
+    it("dlp.input_match logEvent carries aggregated {type, count} shape", async () => {
+      (getSetting as jest.Mock).mockResolvedValue({ value: "true" });
+      const ctx = baseCtx({ message: "Contact user@example.com please" });
+      await dlpPlugin.inlet!(ctx);
+      expect(logEvent).toHaveBeenCalledWith(
+        "dlp",
+        "chat-1",
+        "dlp.input_match",
+        "user-1",
+        expect.objectContaining({
+          matchCounts: [{ type: "email", count: 1 }],
+        }),
+      );
+      expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain("user@example.com");
+    });
+
     it("DLP_ENABLED='true' + clean message → void return (pass-through)", async () => {
       (getSetting as jest.Mock).mockResolvedValue({ value: "true" });
       const ctx = baseCtx({ message: "no PII here" });
@@ -121,13 +139,13 @@ describe("dlpPlugin", () => {
       expect(matches).toEqual([]);
     });
 
-    it("inlet captures match text after scanContent finds PII", async () => {
+    it("inlet captures the aggregated match count after scanContent finds PII", async () => {
       (getSetting as jest.Mock).mockResolvedValue({ value: "true" });
       const ctx = baseCtx({ message: "email user@example.com found" });
       await dlpPlugin.inlet!(ctx);
       const matches = getAndClearDlpMatches("chat-1");
       expect(matches.length).toBeGreaterThan(0);
-      expect(matches[0]).toMatchObject({ type: "email", text: "user@example.com" });
+      expect(matches[0]).toMatchObject({ type: "email", count: 1 });
     });
 
     it("getAndClearDlpMatches clears the buffer after reading", async () => {
@@ -139,7 +157,7 @@ describe("dlpPlugin", () => {
       expect(matches).toEqual([]);
     });
 
-    it("outlet captures match text for non-streaming DLP scans", async () => {
+    it("outlet captures the aggregated match count for non-streaming DLP scans", async () => {
       (getSetting as jest.Mock).mockResolvedValue({ value: "true" });
       const ctx = baseCtx({
         role: "assistant",
@@ -149,7 +167,7 @@ describe("dlpPlugin", () => {
       await dlpPlugin.outlet!(ctx);
       const matches = getAndClearDlpMatches("chat-1");
       expect(matches.length).toBeGreaterThan(0);
-      expect(matches[0]).toMatchObject({ type: "credit_card", text: "4111111111111111" });
+      expect(matches[0]).toMatchObject({ type: "credit_card", count: 1 });
     });
 
     it("DLP_ENABLED=false does not populate match buffer", async () => {
@@ -214,6 +232,28 @@ describe("dlpPlugin", () => {
         "user-1",
         expect.objectContaining({ matchTypes: expect.arrayContaining(["credit_card"]) }),
       );
+    });
+
+    // SEC-05 (252-01, D-04): same aggregated shape on the non-streaming
+    // outlet path — the matched text never reaches the event log.
+    it("dlp.output_match logEvent carries aggregated {type, count} shape", async () => {
+      (getSetting as jest.Mock).mockResolvedValue({ value: "true" });
+      const ctx = baseCtx({
+        role: "assistant",
+        message: "The card is 4111111111111111 ok",
+        streaming: false,
+      });
+      await dlpPlugin.outlet!(ctx);
+      expect(logEvent).toHaveBeenCalledWith(
+        "dlp",
+        "chat-1",
+        "dlp.output_match",
+        "user-1",
+        expect.objectContaining({
+          matchCounts: [{ type: "credit_card", count: 1 }],
+        }),
+      );
+      expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain("4111111111111111");
     });
 
     it("ctx.streaming=false + DLP_ENABLED='true' + clean response → void return", async () => {

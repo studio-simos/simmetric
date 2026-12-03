@@ -36,6 +36,7 @@ import { verifyLicenseKey, LICENSE_PUBLIC_KEY } from "../src/services/licenseSer
 // A load failure (unreadable .env) maps to exit 2 — the only exit-2 source.
 const dotenvResult = dotenv.config({ path: ENV_PATH });
 
+/** @public — the exit-code contract, asserted by scripts/__tests__/check-license.test.ts (test trees are outside knip's graph). */
 export interface CheckResult {
   tier?: string;
   expiresAt?: string | null;
@@ -44,6 +45,8 @@ export interface CheckResult {
 }
 
 /**
+ * @public — asserted by scripts/__tests__/check-license.test.ts.
+ *
  * Run the license check and return the verdict. Never throws; all failure
  * modes are mapped to the CheckResult.exitCode contract above.
  */

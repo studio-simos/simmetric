@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -25,15 +25,26 @@
  *
  * Return shape `{ ok, reason }` lets the caller distinguish 404 (missing
  * or soft-deleted) from 403 (exists but not owned) without a second
- * `findUnique` round-trip. T-70-07 accepts the 404-vs-403 existence
- * signal: enumeration of UUID archives is not guessable, low-value target.
+ * `findUnique` round-trip.
+ *
+ * Phase 215 (D-04b/D-05): the 404-vs-403 existence signal is RETIRED —
+ * T-70-07's acceptance above is superseded. `assertArchiveAccess` now
+ * rides the visibility lattice (the owner arm is
+ * `archive.createdBy ∈ visibleSet` via `isCreatorInScope`, so the sponsor
+ * passes on its sub-users' archives; the admin terminal keeps the literal
+ * comparison via the null-fallback and the D-06a bypass arm stays
+ * byte-identical), and the "denied" reason collapses onto the SAME
+ * non-enumerating body as "missing":
  *
  * The helper does NOT write the HTTP response. The caller maps:
  *   reason === "missing" → 404 `{ error: "Archive not found" }`
- *   reason === "denied"  → 403 `{ error: "Access denied to this archive" }`
+ *   reason === "denied"  → 404 `{ error: "Archive not found" }` (byte-identical
+ *     to the missing shape — a foreign archiveId is indistinguishable)
  */
 import prisma from "../utils/prisma";
 import { isAdmin } from "../utils/auth";
+// Phase 215 (D-04b): the visibleSet lattice — ONE primitive, zero copies.
+import { getVisibilityScope, isCreatorInScope } from "../services/visibilityScopeService";
 
 export type ArchiveAccessResult =
   | { ok: true; reason: "ok" }
@@ -76,7 +87,14 @@ export async function assertArchiveAccess(
   if (!archive || archive.deletedAt !== null) {
     return { ok: false, reason: "missing" };
   }
-  if (archive.createdBy === userId) {
+  // Phase 215 (D-04b): the owner arm widens to the visibleSet lattice —
+  // the sponsor passes on its sub-users' archives (SC-3 rollup). The
+  // helper resolves the scope internally (one resolution per call, never
+  // cached — the 213 revocation contract); the admin terminal keeps the
+  // literal comparison via the null-fallback (D-06) and the D-06a admin
+  // bypass arm below stays byte-identical.
+  const scope = await getVisibilityScope(userId, user);
+  if (isCreatorInScope(scope, userId, archive.createdBy)) {
     return { ok: true, reason: "ok" };
   }
   if (isAdmin(user)) {

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# This file is part of the Simmetric Chat community build.
+# See LICENSE and NOTICE at the repository root for full terms.
+
+# Pre-commit hook: run the Broken Windows ledger consistency gate when the
+# ledger is staged. Mechanical, deterministic, zero-install (plain node).
+#
+# This file lives at a FIXED, review-gated path (scripts/git-hooks/): it is
+# never executed in place. `pnpm hooks:install` copies it into the per-clone,
+# untracked .git/hooks/pre-commit, so merged PRs cannot alter hook code that
+# auto-runs (supply-chain hardening — do NOT point core.hooksPath at a
+# tracked directory).
+#
+# The same check runs in CI (check:hygiene / check:scripts), so the hook only
+# saves a round-trip — it never bypasses anything. Skip with
+# `git commit --no-verify` only when the failure is a known grandfathered row
+# (the CI gate lists them).
+
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+if git diff --cached --name-only --diff-filter=ACMR | grep -qx '\.planning/WINDOWS\.md'; then
+  exec node "$REPO_ROOT/scripts/check-windows-ledger.cjs"
+fi

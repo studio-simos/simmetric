@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -29,13 +29,12 @@ import { runAgent } from "../../agent/orchestrator";
 // CONNECTOR'S OWNING USER (Connector.createdBy — never widget-service@system,
 // P2). Breach throws QuotaError(409, { error, quota: "tokens" }) which the
 // messageRouter's fallback path surfaces to the channel (SC-1 clear error).
-import { checkTokenQuota } from "../quotaService";
 import { runInlet, runOutlet } from "../../filters/filterChain";
 import { getSetting } from "../../services/systemConfigService";
 import { getDlpBypassRoles } from "../../filters/plugins/dlp";
 import { resolveWidgetSystemPrompt } from "../../services/widgetChatPrompt";
 import { seedServiceAccount } from "../seedService";
-import type { ConnectorPipelineRow } from "./base";
+import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
 
 /** History window: NEWEST 20 rows (desc+reverse) → chronological last-10 pairs (D-08, WR-01). */
 const HISTORY_TAKE = 20;
@@ -137,14 +136,12 @@ export async function runConnectorChatTurn(
   // (a) Acting user — the widget service account (seedServiceAccount's row).
   const userId = await getServiceAccountId();
 
-  // Phase 207 (CLOUD-03, D-03 site 3 / D-05): pre-turn token quota gate on
-  // the connector's OWNING user — before any LLM/persistence work so a
-  // breached turn never consumes tokens or stages messages. The usage ledger
-  // attributes to the same principal (quotaPrincipal below) — gate and
-  // ledger stay consistent by construction. createdBy is non-nullable
-  // (schema-verified) with a Restrict creator relation; the row type carried
-  // by the pipeline (ConnectorPipelineRow) does not project it, so the
-  // owner resolves from the row's id (one indexed read per turn).
+  // Phase 216 (D-09/D-05 carried): the EXPLICIT token pre-gate is RETIRED —
+  // the connector turn's COST gate is the orchestrator's hold-and-settle
+  // reservation (runAgent is invoked with THIS quotaPrincipal below: the
+  // 409 "cost" family propagates to the messageRouter — same SC-1 clear-
+  // error semantics, no double reservation). Attribution: createdBy (P2
+  // fail-loud unchanged).
   const connectorRow = await prisma.chatConnector.findUnique({
     where: { id: connector.id },
     select: { createdBy: true },
@@ -156,7 +153,7 @@ export async function runConnectorChatTurn(
     // the channel (SC-1 clear-error semantics).
     throw new Error(`Connector ${connector.id} has no resolvable owner — quota principal unresolvable (P2)`);
   }
-  await checkTokenQuota(quotaPrincipal);
+  // Phase 216: gate = the runAgent seam's hold (this principal) — see above.
 
   // (b) History: the chat's NEWEST 20 rows (WR-01 — `asc` + take:20 with no
   // skip returns the conversation's OPENING messages and freezes agent
@@ -274,6 +271,10 @@ export async function runConnectorChatTurn(
         toolCalls: result.toolCalls,
         iterations: result.iterations,
         tokenUsage: result.tokenUsage ?? null,
+        // Cost snapshot (G-235-1 follow-up, 2026-10-17): same shape chat.ts
+        // carries on the streaming arms — the ChatCostBadge renders for
+        // connector replies on EVERY platform (one pipeline, one fix).
+        cost: result.cost ?? null,
         modelUsed: result.resolvedModel ?? null,
         modelProvider: result.providerType ?? null,
         // Connector provenance (Phase 199 UI badge support).

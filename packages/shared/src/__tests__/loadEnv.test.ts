@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -25,10 +25,15 @@
  * - NEVER logs or returns env VALUES (security T-177-01).
  * - Browser barrel guard: frontend + widget Preact bundle never value-import
  *   the loader (node:fs must stay out of browser graphs).
+ * - Phase 240 (D-04a): the frontend client graph never value-imports and never
+ *   value-re-exports the bare `@simmetric-chat/shared` barrel; type-only
+ *   imports and source subpaths are the allowed shapes.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+import * as ts from "typescript";
 
 import {
   loadRootEnv,
@@ -283,40 +288,157 @@ describe("parser grammar", () => {
 });
 
 // ===========================================================================
+// ---- browser-barrel guard helpers -----------------------------------------
+//
+// D-04a (Phase 240): the import shape IS the policy, so the guard makes it
+// reviewable. Two checks live in the describe below:
+//   1. no Node-only loader marker may appear in either browser root;
+//   2. no value import / value re-export of the bare shared barrel may appear
+//      in the frontend client graph.
+// `typescript` is already a shared devDependency; the jest transform is
+// @swc/jest, but the compiler API is a plain CommonJS require at runtime.
+
+/** Walk up from this test file to the pnpm workspace root. */
+function repoRoot(): string {
+  let dir = path.resolve(__dirname);
+  while (!fs.existsSync(path.join(dir, "pnpm-workspace.yaml"))) {
+    const parent = path.dirname(dir);
+    if (parent === dir) throw new Error("repo root not found");
+    dir = parent;
+  }
+  return dir;
+}
+
+function walkSourceFiles(root: string): string[] {
+  if (!fs.existsSync(root)) return [];
+  const files: string[] = [];
+  const stack = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop() as string;
+    for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) files.push(full);
+    }
+  }
+  return files;
+}
+
+/**
+ * Test files run in Node under Vitest and never enter the client bundle.
+ * `src/test/airgap.test.ts` and `src/test/app-version.test.ts` import
+ * `node:fs` legitimately; they are exempt from the NODE-MARKER rule only.
+ */
+function isTestPath(root: string, file: string): boolean {
+  const relative = path.relative(root, file).split(path.sep).join("/");
+  const base = path.basename(file);
+  return /\.(test|spec)\.[^/]+$/.test(base) || relative.includes("/src/test/");
+}
+
+const BARREL_SPECIFIER = "@simmetric-chat/shared";
+
+/** Offenders from one file's top-level import/export declarations. */
+function barrelValueOffenders(file: string, source: string): string[] {
+  const sourceFile = ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  const offenders: string[] = [];
+
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      const specifier = statement.moduleSpecifier;
+      if (!ts.isStringLiteral(specifier) || specifier.text !== BARREL_SPECIFIER) continue;
+
+      const clause = statement.importClause;
+      if (!clause) {
+        offenders.push(`${file}: side-effect import of the barrel`);
+        continue;
+      }
+      if (clause.isTypeOnly) continue;
+      if (
+        clause.namedBindings &&
+        ts.isNamedImports(clause.namedBindings) &&
+        clause.namedBindings.elements.every((element) => element.isTypeOnly)
+      ) {
+        continue;
+      }
+      offenders.push(`${file}: value import from the barrel`);
+      continue;
+    }
+
+    if (ts.isExportDeclaration(statement)) {
+      const specifier = statement.moduleSpecifier;
+      if (!specifier || !ts.isStringLiteral(specifier) || specifier.text !== BARREL_SPECIFIER) {
+        continue;
+      }
+      if (statement.isTypeOnly) continue;
+      if (
+        statement.exportClause &&
+        ts.isNamedExports(statement.exportClause) &&
+        statement.exportClause.elements.every((element) => element.isTypeOnly)
+      ) {
+        continue;
+      }
+      // A re-export carries a runtime binding exactly like a value import.
+      offenders.push(`${file}: value re-export of the barrel`);
+    }
+  }
+
+  return offenders;
+}
+
+// ===========================================================================
 describe("browser-barrel guard (research Pattern 3 / Pitfall 2)", () => {
   it("frontend and widget Preact bundle never reference the env loader", () => {
-    // Locate the real repo root by walking up from this test file.
-    let dir = path.resolve(__dirname);
-    while (!fs.existsSync(path.join(dir, "pnpm-workspace.yaml"))) {
-      const parent = path.dirname(dir);
-      if (parent === dir) throw new Error("repo root not found");
-      dir = parent;
-    }
+    const root = repoRoot();
     // Browser graphs only: frontend (whole src) + the widget IIFE sources.
     // packages/widget/src Node-service files (config/env.ts, routes, …) are
     // INTENDED consumers — they are not part of any browser bundle.
     const browserRoots = [
-      path.join(dir, "packages/frontend/src"),
-      path.join(dir, "packages/widget/src/widget"),
+      path.join(root, "packages/frontend/src"),
+      path.join(root, "packages/widget/src/widget"),
     ];
+    const nodeMarker = /loadRootEnv|loadEnv|node:fs|node:fs\/promises/;
     const offenders: string[] = [];
-    const scan = (base: string): boolean => {
-      if (!fs.existsSync(base)) return false;
-      const stack = [base];
-      while (stack.length > 0) {
-        const cur = stack.pop() as string;
-        for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
-          const full = path.join(cur, entry.name);
-          if (entry.isDirectory()) stack.push(full);
-          else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) {
-            const content = fs.readFileSync(full, "utf-8");
-            if (/loadRootEnv|loadEnv/.test(content)) offenders.push(full);
-          }
-        }
+    let scanned = 0;
+
+    for (const browserRoot of browserRoots) {
+      for (const file of walkSourceFiles(browserRoot)) {
+        // Test files and src/test/** run in Node under Vitest; they are not
+        // part of the client bundle (Node-marker rule only).
+        if (isTestPath(root, file)) continue;
+        scanned += 1;
+        if (nodeMarker.test(fs.readFileSync(file, "utf-8"))) offenders.push(file);
       }
-      return true;
-    };
-    for (const root of browserRoots) scan(root);
+    }
+
     expect(offenders).toEqual([]);
+    // Anti-vacuity: an empty walk (wrong root) must not pass.
+    expect(scanned).toBeGreaterThan(0);
+  });
+
+  it("frontend sources never value-import or value-re-export the shared barrel", () => {
+    const root = repoRoot();
+    // Phase 240 boundary (D-04a, D-08): the frontend client graph only.
+    // The widget IIFE is out of this phase's scope — packages/widget/src/widget
+    // keeps two pre-existing barrel value imports (hooks/useWidgetConfig.ts:9,
+    // hooks/useWidgetChat.ts:18) that predate this phase and would be a
+    // separate migration. The marker scan above still covers the widget root.
+    const frontendSrc = path.join(root, "packages/frontend/src");
+    const offenders: string[] = [];
+    let scanned = 0;
+
+    for (const file of walkSourceFiles(frontendSrc)) {
+      scanned += 1;
+      offenders.push(...barrelValueOffenders(file, fs.readFileSync(file, "utf-8")));
+    }
+
+    expect(offenders).toEqual([]);
+    // Anti-vacuity: the barrel rule must actually scan the client tree.
+    expect(scanned).toBeGreaterThan(0);
   });
 });

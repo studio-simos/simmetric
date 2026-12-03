@@ -1,11 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
-// This file is part of the Simmetric Chat community build.
-// See LICENSE and NOTICE at the repository root for full terms.
+// Vendored from shadcn/ui (https://ui.shadcn.com) — MIT License, Copyright (c) 2023 shadcn.
+// SPDX-License-Identifier: MIT
+// Modified for Simmetric Chat. Full license: THIRD_PARTY_NOTICES.md.
 
-import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
 
 export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs))
+  return twMerge(clsx(inputs));
 }

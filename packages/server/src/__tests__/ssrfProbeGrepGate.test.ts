@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -76,14 +76,23 @@ const GUARD_IMPORT_RE =
 // MCP v2 recalibration: the @modelcontextprotocol/client swap in mcpClient.ts
 // does not touch system.ts; the system.ts drift is from an unrelated upstream
 // edit (comment block above the probe block) shifting the pins +7:
-// 426→433, 439→446, 456→463, 532→539, 543→550, 555→562.
+// 426→433, 439→446, 456→463, 532→539, 543→550, 555→562;
+// and AGAIN +12 (quick 261015 debug): 562→574 (the probe block's head comments
+// grew once more). The GUARD calls themselves are intact — only the line pins
+// followed the file.
+// 258-03 recalibration (PROV-05, D-04): the probe-llm openai/anthropic arms now
+// compose the URL with buildProviderUrl before the guard — one import line plus
+// two comment blocks shifted the pins +1/+5: 433→434, 446→451, 463→468,
+// 539→543, 550→554, 574→578. All 6 guard calls present (grep-verified); the
+// guard-call semantics (allowLoopback per arm, pinned href to axios) are
+// unchanged.
 const KNOWN_CALL_SITES: Array<{ file: string; line: number }> = [
-  { file: "system.ts", line: 433 },
-  { file: "system.ts", line: 446 },
-  { file: "system.ts", line: 463 },
-  { file: "system.ts", line: 539 },
-  { file: "system.ts", line: 550 },
-  { file: "system.ts", line: 562 },
+  { file: "system.ts", line: 434 },
+  { file: "system.ts", line: 451 },
+  { file: "system.ts", line: 468 },
+  { file: "system.ts", line: 543 },
+  { file: "system.ts", line: 554 },
+  { file: "system.ts", line: 578 },
 ];
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");

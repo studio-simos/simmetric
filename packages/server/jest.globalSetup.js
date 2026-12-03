@@ -8,6 +8,11 @@
 const { Client } = require("pg");
 const { execFileSync } = require("child_process");
 const path = require("path");
+// globalSetup runs in the Jest MAIN process and does NOT see `setupFiles`, so
+// it must load the fixture itself — otherwise the template DB is prepared on
+// a different server from the one the workers clone from. dotenv is
+// non-overriding: an exported CI/CLI DATABASE_URL still wins.
+require("dotenv").config({ path: path.join(__dirname, ".env.test") });
 
 const BASE_DB_URL =
   process.env.DATABASE_URL ||

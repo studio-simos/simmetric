@@ -1,0 +1,137 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { useQueryClient } from "@tanstack/react-query";
+import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
+
+import { AppShell } from "@/components/layout/app-shell";
+import { ForcePasswordChange } from "@/components/auth/force-password-change";
+import { Button } from "@/components/ui/button";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useMounted } from "@/hooks/use-mounted";
+import { useToken } from "@/hooks/use-token";
+import { ApiError } from "@/lib/api";
+import { resolveAuthPhase, routeFromPathname } from "@/lib/auth-state";
+import { clearToken } from "@/lib/auth-token";
+import { useMe } from "@/queries/use-auth";
+import { useSystemIsInitialized } from "@/queries/use-auth-lifecycle";
+
+function AuthSkeleton({ label }: { label: string }) {
+  return (
+    <div
+      className="flex min-h-dvh w-full items-center justify-center bg-background"
+      aria-label={label}
+      role="status"
+    >
+      <div className="flex flex-col items-center gap-3">
+        <Skeleton className="h-8 w-48 rounded-md" />
+        <Skeleton className="h-4 w-32 rounded-md" />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Client-side auth gate. The JWT lives in localStorage, so it is unknowable
+ * during SSR: everything renders as a skeleton until `useMounted` flips, then
+ * the token decides between login, redirect and the authenticated shell.
+ *
+ * The SidebarProvider sits OUTSIDE the phase switch: route transitions (logout
+ * included) must never leave a lingering `SidebarTrigger` without its context.
+ */
+export function AuthGate() {
+  return (
+    <SidebarProvider>
+      <AuthGateContent />
+    </SidebarProvider>
+  );
+}
+
+function AuthGateContent() {
+  const { t } = useTranslation();
+  const mounted = useMounted();
+  const token = useToken();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const meQuery = useMe(mounted && token !== null);
+  // Public: the wizard decision is server-derived and must be known before the
+  // gate renders a terminal surface on /login or /setup.
+  const setupQuery = useSystemIsInitialized(mounted);
+
+  const meStatus = meQuery.isLoading
+    ? "pending"
+    : meQuery.isError
+      ? "error"
+      : meQuery.isSuccess
+        ? "success"
+        : "pending";
+
+  const phase = resolveAuthPhase({
+    mounted,
+    hasToken: token !== null,
+    route: routeFromPathname(pathname),
+    setupWizardMode: setupQuery.data?.setupWizardMode,
+    isInitializedError: setupQuery.isError,
+    meStatus,
+    meErrorStatus: meQuery.error instanceof ApiError ? meQuery.error.status : undefined,
+  });
+
+  useEffect(() => {
+    if (phase === "setup" && pathname !== "/setup") {
+      void navigate({ to: "/setup", replace: true });
+    } else if (phase === "login" && pathname !== "/login") {
+      void navigate({ to: "/login", replace: true });
+    } else if (phase === "redirect-home") {
+      void navigate({ to: "/", replace: true });
+    } else if (phase === "expired") {
+      // Drop the token AND the cached server state: otherwise the next user
+      // in this tab could see the previous user's cached queries.
+      clearToken();
+      queryClient.clear();
+      void navigate({ to: "/login", replace: true });
+    }
+  }, [phase, pathname, navigate, queryClient]);
+
+  if (phase === "app" && meQuery.data?.mustChangePassword) {
+    // The server rejects every other authenticated path until the rotation is
+    // done (403 password_rotation_required), so the shell must not mount: its
+    // queries would all fail. This screen is the only way forward.
+    return <ForcePasswordChange username={meQuery.data.username} />;
+  }
+
+  if (phase === "app") {
+    return (
+      <AppShell>
+        <Outlet />
+      </AppShell>
+    );
+  }
+
+  // Both public lifecycle surfaces render their own page. They are never
+  // redirected to /login: /register and /reset-password are token-less by
+  // design, and /setup is reachable while the wizard is active.
+  if (phase === "setup" || phase === "public") {
+    return <Outlet />;
+  }
+
+  if (phase === "login") {
+    return pathname === "/login" ? <Outlet /> : <AuthSkeleton label={t("common.loading")} />;
+  }
+
+  if (phase === "error") {
+    return (
+      <div className="flex min-h-dvh w-full flex-col items-center justify-center gap-4 bg-background px-4 text-center">
+        <p className="text-sm text-muted-foreground">{t("auth.error")}</p>
+        <Button onClick={() => void meQuery.refetch()}>{t("common.retry")}</Button>
+      </div>
+    );
+  }
+
+  return <AuthSkeleton label={t("common.loading")} />;
+}

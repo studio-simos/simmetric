@@ -1,0 +1,185 @@
+# Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# documentation: https://github.com/studio-simos/simmetric
+# slogan: Privacy-first AI chat workspace with hybrid RAG
+# category: ai
+# tags: ai,chat,rag,llm,self-hosted
+# logo: svgs/simmetric-chat.svg
+# port: 8080
+# amd_only: true
+
+services:
+  # ─── Frontend (nginx + Nitro SSR, HTTP only — Traefik terminates TLS) ───
+  frontend:
+    image: ghcr.io/studio-simos/simmetric-chat-frontend-coolify:0.36.0
+    environment:
+      # Declares the public domain; Coolify routes <domain>:8080 to this
+      # container. The base SERVICE_URL_FRONTEND (no port) is what the
+      # server consumes for SERVER_URL / ALLOWED_ORIGINS.
+      - SERVICE_FQDN_FRONTEND_8080
+      # Internal URL of the Express API for the Nitro SSR process. Without
+      # this the SSR would call its own loopback (the all-in-one default).
+      - SSR_API_ORIGIN=http://server:3000
+      # ONE upload cap for nginx/server/collector, driven by MAX_UPLOAD_SIZE_MB.
+      - NGINX_MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE_MB:-100}m
+    expose:
+      - "8080"
+    depends_on:
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # ─── Server (Express API, auth, RBAC, migrations + seed) ───
+  server:
+    image: ghcr.io/studio-simos/simmetric-chat-server:0.36.0
+    environment:
+      # Load-bearing: prisma db seed gates the hardcoded admin on NODE_ENV,
+      # not on SEED_BOOTSTRAP_ADMIN. Production + the explicit flag is what
+      # keeps the published default admin credential off a fresh install.
+      - NODE_ENV=production
+      - SERVER_PORT=3000
+      # Public origin, schema included, no port. Never the _8080 variant.
+      - SERVER_URL=${SERVICE_URL_FRONTEND}
+      - ALLOWED_ORIGINS=${SERVICE_URL_FRONTEND}
+      - COLLECTOR_URL=http://collector:3210
+      - WIDGET_SERVICE_URL=http://widget:3211
+      # SERVICE_PASSWORD_* is alphanumeric, so it is URL-safe in the DSN.
+      - "DATABASE_URL=postgresql://simmetricchat:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/simmetricchat"
+      - JWT_SECRET=${SERVICE_BASE64_64_JWTSECRET}
+      - COLLECTOR_SECRET=${SERVICE_BASE64_64_COLLECTORSECRET}
+      # Same magic variable as the widget service: one value, one secret.
+      - WIDGET_API_KEY=${SERVICE_BASE64_64_WIDGETAPIKEY}
+      - REDIS_URL=redis://:${SERVICE_PASSWORD_REDIS}@redis:6379
+      # No bootstrap admin: the /setup wizard creates the first admin.
+      - SEED_BOOTSTRAP_ADMIN=false
+      # The env value precedes the seeded DB default ("true").
+      - ALLOW_REGISTRATION=false
+      - DISABLE_TELEMETRY=true
+      - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}
+    volumes:
+      # Also holds .encryption-key and .api-key-hmac-secret, provisioned by
+      # the entrypoint. Losing this volume invalidates encrypted provider
+      # credentials and API keys. Volumes are not backups.
+      - server-storage:/app/storage
+    expose:
+      - "3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  # ─── Collector (document ingestion, parsing, embeddings) ───
+  collector:
+    image: ghcr.io/studio-simos/simmetric-chat-collector:0.36.0
+    environment:
+      - NODE_ENV=production
+      - COLLECTOR_PORT=3210
+      - STORAGE_PATH=/app/storage
+      # Internal URL: the collector talks to the API inside the network.
+      - SERVER_URL=http://server:3000
+      - COLLECTOR_SECRET=${SERVICE_BASE64_64_COLLECTORSECRET}
+      - EMBEDDING_PROVIDER=local
+      - VECTOR_DB_PROVIDER=lancedb
+      - XENOVA_CACHE_DIR=/app/.cache/xenova
+      # Air-gap-safe default: no runtime model download. To use local
+      # embeddings, pre-seed the xenova-cache volume or opt in explicitly
+      # via the collector environment after reviewing the egress.
+      - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}
+    volumes:
+      - collector-storage:/app/storage
+      - xenova-cache:/app/.cache/xenova
+    expose:
+      - "3210"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3210/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ─── Widget (embeddable chat service, same-origin behind the frontend) ───
+  widget:
+    image: ghcr.io/studio-simos/simmetric-chat-widget:0.36.0
+    environment:
+      - NODE_ENV=production
+      - WIDGET_PORT=3211
+      # Internal URL, must match the server's SERVER_URL posture.
+      - SERVER_URL=http://server:3000
+      - WIDGET_API_KEY=${SERVICE_BASE64_64_WIDGETAPIKEY}
+      - REDIS_URL=redis://:${SERVICE_PASSWORD_REDIS}@redis:6379
+    volumes:
+      # The widget image declares VOLUME /app/storage; name it so the
+      # anonymous volume does not accumulate on every redeploy.
+      - widget-storage:/app/storage
+    expose:
+      - "3211"
+    depends_on:
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3211/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ─── PostgreSQL 16 + pgvector ───
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16
+    environment:
+      POSTGRES_USER: simmetricchat
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+      POSTGRES_DB: simmetricchat
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      # $$ escapes Compose interpolation: the shell expands the container env.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+      start_period: 10s
+
+  # ─── Redis (cache, SSE pub/sub, rate limit) ───
+  redis:
+    image: redis:7.4.12-alpine
+    environment:
+      # Fail-closed: Compose aborts the render when the value is missing/empty.
+      # The container shell expands it, so it is never baked into Config.Cmd.
+      - REDIS_PASSWORD=${SERVICE_PASSWORD_REDIS:?SERVICE_PASSWORD_REDIS must be set}
+    command:
+      - sh
+      - -c
+      - exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass "$${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+    volumes:
+      - redis-data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$${REDIS_PASSWORD:?REDIS_PASSWORD is required} redis-cli --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  server-storage:
+  collector-storage:
+  xenova-cache:
+  widget-storage:
+  pgdata:
+  redis-data:

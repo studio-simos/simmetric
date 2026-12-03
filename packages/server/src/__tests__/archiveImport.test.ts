@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -20,8 +20,8 @@
  *   6. upload .md → 202 + ArchiveImportJob row + axios dispatched
  *   7. upload unsupported MIME (.txt) → 400
  *   8. upload > 100MB → 400 (multer LIMIT_FILE_SIZE)
- *   9. copy-doc IDOR — user without source-document access → 403, axios NOT called
- *   10. copy-doc batch with one inaccessible documentId → 403, no jobs created
+ *   9. copy-doc IDOR — user without source-document access → 404 'Document not found: <id>' (Phase 215 D-05 flip), axios NOT called
+ *   10. copy-doc batch with one inaccessible documentId → 404 'Document not found: <id>' (Phase 215 D-05 flip), no jobs created
  */
 
 import "./helpers/setupEnv";
@@ -187,6 +187,21 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Phase 215 (VIS-06, D-04b): the copy-from-doc start route resolves the
+  // archive via the SCOPED prisma.archive.findFirst before any per-document
+  // access check — the bare factory jest.fn() returns undefined → 404 →
+  // every 2xx pin red without this stub. Plain where-ignoring stub: the
+  // caller's visibleSet ([admin-001] — the local auth mock carries no
+  // admin:settings) matches the fixture's createdBy; the foreign-404 cases
+  // live in contentVisibilityMatrix.test.ts (where-respecting).
+  (prisma.archive.findFirst as jest.Mock).mockResolvedValue({
+    id: ARCHIVE_ID,
+    createdBy: USER_ID,
+    deletedAt: null,
+  });
+  // The route's getVisibilityScope needs the sponsorship delegate for its
+  // non-admin callers (the D-01 regression floor: [] → visibleSet [self]).
+  (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
   // Re-seed the default archiveImportJob.create return so each test starts
   // from a known state.
   (prisma.archiveImportJob.create as jest.Mock).mockResolvedValue({
@@ -502,10 +517,11 @@ describe("KB-05/06 callback PUT /import/:jobId/callback", () => {
 });
 
 describe("B1 IDOR (D-04, T-64-18)", () => {
-  test("9. user without source-document workspace access → 403, axios NOT called", async () => {
+  test("9. user without source-document workspace access → 404 'Document not found: <id>' (Phase 215 D-05: the access-denied mapping flipped 403 → the missing-document 404 shape — non-enumerating), axios NOT called", async () => {
     // Source document exists but user has no workspace/project access and is
     // not the project owner. The helper must throw "Access denied to this
-    // document" → route maps to 403.
+    // document" → route maps to the file's 404 not-found shape (D-05 —
+    // foreign/missing indistinguishable).
     (prisma.document.findFirst as jest.Mock).mockResolvedValue({
       id: DOC_ID,
       workspaceId: "ws-1",
@@ -519,8 +535,8 @@ describe("B1 IDOR (D-04, T-64-18)", () => {
       .set(authHeaders())
       .send({ documentId: DOC_ID });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied/i);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Document not found: " + DOC_ID);
     // Critical IDOR invariant: no archive page is created for a document the
     // user cannot read, and no ArchiveImportJob row is created (no partial dispatch).
     expect(createPage).not.toHaveBeenCalled();
@@ -528,7 +544,7 @@ describe("B1 IDOR (D-04, T-64-18)", () => {
     expect(prisma.archiveImportJob.create).not.toHaveBeenCalled();
   });
 
-  test("10. batch with one inaccessible documentId → 403, no jobs created", async () => {
+  test("10. batch with one inaccessible documentId → 404 'Document not found: <id>' (Phase 215 D-05: the batch access-denied mapping flipped 403 → the missing-document 404 shape), no jobs created", async () => {
     // First doc is accessible, second is not. Fail-closed: reject the whole
     // batch — no partial dispatch.
     let docCall = 0;
@@ -558,8 +574,10 @@ describe("B1 IDOR (D-04, T-64-18)", () => {
       .set(authHeaders())
       .send({ documentIds: [DOC_ID, OTHER_DOC_ID] });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied to document/);
+    expect(res.status).toBe(404);
+    // Phase 215 (D-05): the batch denial re-anchors to the missing-document
+    // 404 shape — the inaccessible doc is never confirmed to exist.
+    expect(res.body.error).toBe("Document not found: " + OTHER_DOC_ID);
     expect(createPage).not.toHaveBeenCalled();
     expect(axios.post).not.toHaveBeenCalled();
     expect(prisma.archiveImportJob.create).not.toHaveBeenCalled();
@@ -626,7 +644,7 @@ describe("GET /import/:jobId status", () => {
     expect(res.body.result).toBeNull();
   });
 
-  test("4. non-owner non-admin → 403, findUnique called once", async () => {
+  test("4. non-owner non-admin → 404 'Import job not found' (Phase 215 D-05: the denial flipped 403 'Insufficient permissions' → the file's own not-found shape), findUnique called once", async () => {
     // Job belongs to USER_ID (admin-001); requester is OTHER_USER_ID without
     // admin:settings permission → ownership + admin checks both fail.
     (prisma.archiveImportJob.findUnique as jest.Mock).mockResolvedValue({
@@ -653,8 +671,11 @@ describe("GET /import/:jobId status", () => {
       .get(`/api/archives/import/${JOB_ID}`)
       .set({ ...authHeaders(OTHER_USER_ID), "x-test-user": nonOwnerUser });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toBe("Insufficient permissions");
+    // Phase 215 (D-05): flipped 403 "Insufficient permissions" → the file's
+    // own not-found shape — a foreign job id is indistinguishable from a
+    // missing one.
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Import job not found");
     expect(prisma.archiveImportJob.findUnique).toHaveBeenCalledTimes(1);
   });
 

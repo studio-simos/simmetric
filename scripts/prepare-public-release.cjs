@@ -66,6 +66,11 @@ const EXCLUDE = [
   'test-widget.html',
   'vibe_loop.sh',
   'docs/hf-cache-layout-verdict.md',
+  // Internal porting/design records (frontend porting plans, specs and
+  // acceptance notes, including paid-tier design). They document past
+  // decisions, not the published product. The boundary manifest under
+  // packages/frontend/docs/boundary/ stays published (tier-boundary contract).
+  'packages/frontend/docs/superpowers/',
   'packages/server/scripts/istruzioni-widget-apikey.txt',
 ];
 
@@ -79,14 +84,14 @@ const ENV_KEEP = [
 ];
 
 // Files whose personal-data tokens are INTENTIONAL and must be excluded from
-// the personal-data grep (the LICENSE copyright line is the Apache-2.0
-// attribution per PUB-03-04 — the grep gate's `:!LICENSE` analog; THIS SCRIPT
+// the personal-data grep (the LICENSE copyright notice is the project
+// attribution — the grep gate's `:!LICENSE` analog; THIS SCRIPT
 // itself carries the token list as its configuration, so it must also be
 // excluded from the output-tree gate — the source-tree gate uses `:!.planning`
 // `:!LICENSE` `:!scripts/prepare-public-release.cjs`. CLA.md names the
 // maintainer by design (contribution-rights attribution) and ships in the
 // public repo today — verified `public/main:CLA.md`).
-const PERSONAL_GREP_EXCLUDE = ['LICENSE', 'CLA.md', 'scripts/prepare-public-release.cjs'];
+const PERSONAL_GREP_EXCLUDE = ['LICENSE', 'NOTICE', 'CLA.md', 'scripts/prepare-public-release.cjs'];
 
 // Personal-data tokens — the real safety net (D-02). Any hit on the output
 // tree exits 1.
@@ -98,6 +103,16 @@ const PERSONAL_PATTERNS = [
   "protonmail",
 ];
 
+// The copyright attribution line names the rights holder by design (it is the
+// project notice, like LICENSE/NOTICE themselves). It is exempted LINE-WISE,
+// never file-wise: a personal-data token anywhere else in the same file still
+// fails the gate. Backslashes are stripped before the test so the assertion
+// regex in scripts/license-artifacts.test.cjs matches as well.
+const ATTRIBUTION_LINE = /Copyright \(C\) 2026 Simone Foschi \(Simmetric Chat\)/i;
+function isAttributionLine(line) {
+  return ATTRIBUTION_LINE.test(line.replace(/\\/g, ''));
+}
+
 // Old-name branding tokens — the gate targets the OLD name (simos-chat),
 // which should be 0 after Phase 133's rename. Reported, not fatal.
 // The NEW name (simmetric-chat) is expected in the output tree — it's the
@@ -108,6 +123,13 @@ const BRANDING_PATTERNS = [
   '@simos-chat',
   'simos.chat',
 ];
+
+/**
+ * Paths that legitimately CONTAIN the branding patterns because they are the
+ * scanner's own needles. Excluded from the report so the tool cannot count
+ * itself (the personal-data gate already uses the same exclusion idiom).
+ */
+const BRANDING_GREP_EXCLUDE = ['scripts/prepare-public-release.cjs'];
 
 function isExcluded(relPath) {
   for (const ex of EXCLUDE) {
@@ -173,18 +195,28 @@ function assemble(outDir) {
  */
 function runGates(outDir) {
   const failures = [];
-  const { execSync } = require('child_process');
+  const { execFileSync } = require('child_process');
 
-  // (a) personal-data grep — fatal (LICENSE excluded: intentional copyright)
+  // (a) personal-data grep — fatal (LICENSE/NOTICE excluded: intentional
+  // copyright; the attribution line is exempt line-wise everywhere else)
   for (const pat of PERSONAL_PATTERNS) {
     try {
-      const hits = execSync(
-        `grep -rl --include='*' -e ${JSON.stringify(pat)} .`,
+      const hits = execFileSync(
+        'grep',
+        ['-rl', '--include=*', '-e', pat, '.'],
         { cwd: outDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
       ).trim();
       const filtered = hits
         .split('\n')
         .filter((f) => !PERSONAL_GREP_EXCLUDE.some((x) => f === './' + x || f.endsWith('/' + x)))
+        .filter((f) => {
+          try {
+            const text = fs.readFileSync(path.join(outDir, f), 'utf8');
+            return text.split('\n').some((line) => line.includes(pat) && !isAttributionLine(line));
+          } catch {
+            return true;
+          }
+        })
         .join('\n');
       if (filtered) failures.push(`personal-data token "${pat}" found in output tree:\n${filtered}`);
     } catch {
@@ -192,19 +224,29 @@ function runGates(outDir) {
     }
   }
 
-  // (b) branding-token grep — report only (Phase 133 clears)
-  let brandingCount = 0;
+  // (b) branding-token grep — report only (Phase 133 clears).
+  // The tool itself carries the four patterns as literals, so a naive scan
+  // counts the scanner as a hit. Excluded by path (the PERSONAL_GREP_EXCLUDE
+  // idiom above) and counted as UNIQUE files: a file matching two patterns is
+  // one file to fix, not two.
+  const brandingHits = new Set();
   for (const pat of BRANDING_PATTERNS) {
     try {
-      const hits = execSync(
-        `grep -rl --include='*' -e ${JSON.stringify(pat)} .`,
+      const hits = execFileSync(
+        'grep',
+        ['-rl', '--include=*', '-e', pat, '.'],
         { cwd: outDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
       ).trim();
-      if (hits) brandingCount += hits.split('\n').length;
+      for (const hit of hits.split('\n')) {
+        if (!hit) continue;
+        if (BRANDING_GREP_EXCLUDE.some((x) => hit === './' + x || hit.endsWith('/' + x))) continue;
+        brandingHits.add(hit);
+      }
     } catch {
       // no matches
     }
   }
+  const brandingCount = brandingHits.size;
   console.log(`${TOOL} old-name branding-token hits in output tree: ${brandingCount} (expected 0 post-rename)`);
 
   // (c) negative assertions
@@ -217,9 +259,13 @@ function runGates(outDir) {
     // (line 65) and .planning — the PUBLISHED copy must not. Filter those
     // lines out of the copied file so the negative assertion holds.
     const gi = fs.readFileSync(pubGitignore, 'utf8');
+    // Match the bare entry AND its sub-paths: `.gitignore` also pins the
+    // regenerated graph artifacts under `.planning/graphs/`, so an exact-line
+    // filter left the assertion below red for a private path that the
+    // published copy cannot contain at all.
     const filtered = gi
       .split('\n')
-      .filter((l) => !/^\s*license-tools\s*$/.test(l) && !/^\s*\.planning\s*$/.test(l))
+      .filter((l) => !/^\s*license-tools\/?\s*$/.test(l) && !/^\s*\.planning(\/.*)?\s*$/.test(l))
       .join('\n');
     if (filtered !== gi) {
       fs.writeFileSync(pubGitignore, filtered);
@@ -237,7 +283,7 @@ function runGates(outDir) {
   const mustBeAbsent = [
     '.planning', 'node_modules', 'storage', 'dist', 'vibe_loop.sh',
     'packages/server/scripts/istruzioni-widget-apikey.txt', 'src-tauri',
-    'test-widget.html', '.claude',
+    'test-widget.html', '.claude', 'packages/frontend/docs/superpowers',
   ];
   for (const p of mustBeAbsent) {
     if (fs.existsSync(path.join(outDir, p))) {

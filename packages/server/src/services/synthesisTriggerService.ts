@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -209,34 +209,10 @@ export async function getNextSynthesisJob(): Promise<{
 }
 
 /**
- * Returns the count of PENDING SynthesisRun records.
- * If archiveId is provided, filters by archive.
- * Used by the frontend badge polling.
- */
-export async function getPendingSynthesisCount(
-  archiveId?: string,
-): Promise<number> {
-  try {
-    const where: Record<string, unknown> = { status: "PENDING" };
-    if (archiveId) {
-      where.archiveId = archiveId;
-    }
-    return await prisma.synthesisRun.count({ where });
-  } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    logger.error("[synthesis] getPendingSynthesisCount failed", {
-      error: message,
-      archiveId,
-    });
-    return 0;
-  }
-}
-
-/**
  * Returns true if the most recent SynthesisRun (any status except PENDING)
  * was created less than 1 hour ago (D-03 cooldown check).
  */
-export async function isCooldownActive(archiveId: string): Promise<boolean> {
+async function isCooldownActive(archiveId: string): Promise<boolean> {
   try {
     const mostRecent = await prisma.synthesisRun.findFirst({
       where: {

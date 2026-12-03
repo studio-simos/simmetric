@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -25,10 +25,14 @@ import prisma from "../utils/prisma";
  *      length ≤ 3 and a small fixed list of generic English stopwords. NO
  *      domain terms are hardcoded — domain vocabulary is handled adaptively.
  *   2. Adaptive per-domain filter: compute document-frequency per token and
- *      drop tokens present in > DF_RATIO of the archive's pages. This auto-
- *      detects the archive's ubiquitous vocabulary ("component", "hook",
- *      "function", "event", ...) without hardcoding it, so the metric
- *      generalizes to any archive topic.
+ *      drop tokens present in more than max(2, DF_RATIO * n) pages. Document
+ *      frequency is not estimable below five pages, so the absolute floor of
+ *      2 keeps small-archive vocabulary: a token shared by two of three pages
+ *      is still discriminating there, while for n >= 5 the rule is identical
+ *      to the previous relative `df / n > DF_RATIO` filter. This auto-detects
+ *      the archive's ubiquitous vocabulary ("component", "hook", "function",
+ *      "event", ...) without hardcoding it, so the metric generalizes to any
+ *      archive topic.
  *   3. Build a "discriminating" token set per page (top MAX_TOKENS by sort
  *      order, deterministic).
  *   4. Build an inverted index token → page indices, then for each page
@@ -55,7 +59,7 @@ const STOPWORDS = new Set([
 ]);
 
 const RELATED_JACCARD_THRESHOLD = 0.10;
-const DF_RATIO = 0.4; // token in > 40% of pages = archive-ubiquitous → drop
+const DF_RATIO = 0.4; // ubiquitous when in > max(2, 40% of) pages — see step 2
 const MAX_TOKENS = 60;
 
 function tokenize(text: string): string[] {
@@ -119,9 +123,15 @@ export async function computeRelatedPairs(
   });
 
   // Adaptive per-domain stopword: drop tokens ubiquitous in THIS archive.
+  // Document frequency is not estimable below five pages, so a token counts as
+  // archive-ubiquitous only when it appears in MORE THAN max(2, DF_RATIO * n)
+  // pages. For n >= 5 this is identical to the old `df / n > DF_RATIO` rule;
+  // for n <= 4 it preserves shared vocabulary, so near-duplicate pages still
+  // relate instead of collapsing to zero pairs. `computeRelatedCounts`
+  // inherits the same behaviour because it calls computeRelatedPairs.
   const tooCommon = new Set<string>();
   for (const [t, c] of df) {
-    if (c / n > DF_RATIO) tooCommon.add(t);
+    if (c > Math.max(2, DF_RATIO * n)) tooCommon.add(t);
   }
 
   // Discriminating token sets (top MAX_TOKENS, deterministic sort).

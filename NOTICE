@@ -13,6 +13,20 @@ Simmetric Chat is distributed under a dual-license model:
    repository, or `docs/ENTERPRISE_LICENSE_TERMS.md` in this repository for
    the operator-facing summary.
 
+3. **SaaS billing plugin** — the `@simmetric-chat/saas` package (a separate
+   private repository, delivered as a tarball; LemonSqueezy billing,
+   per-tenant plans and licenses) is licensed under the same proprietary
+   commercial terms. See `LICENSE_EE.md` in the `simmetric-saas` repository.
+   The plugin is OPTIONAL: without it the server boots in valid
+   free-tier mode (the saasLoader no-ops on absence — never silent
+   degradation of a delivered plugin).
+
+4. **Web Studio plugin** — the `@simmetric-chat/web-studio` package (a
+   separate private repository, delivered as a tarball; web IDE, projects,
+   preview and git surfaces) is licensed under the same proprietary
+   commercial terms. See `LICENSE_EE.md` in the `simmetric-web-studio`
+   repository. The plugin is OPTIONAL and has a Community tier.
+
 ## What this means for you
 
 - **If you use the community build (AGPL-3.0):** you may use, modify, and
@@ -34,19 +48,56 @@ Simmetric Chat is distributed under a dual-license model:
 
 | Package | License | Location |
 |---------|---------|----------|
-| `packages/shared` | AGPL-3.0 (this repo) / commercial (enterprise plugin) | Dual-licensed — the enterprise plugin imports it under the commercial alternative |
+| `packages/shared` | AGPL-3.0 (this repo) / commercial (plugin repos) | Dual-licensed: `AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial` — the plugin repos import it under the commercial alternative described in `packages/shared/LICENSE-COMMERCIAL.md` |
 | `packages/server` | AGPL-3.0 | This repo |
 | `packages/collector` | AGPL-3.0 | This repo |
 | `packages/frontend` | AGPL-3.0 | This repo |
 | `packages/widget` | AGPL-3.0 | This repo |
 | `@simmetric-chat/enterprise` | Proprietary commercial | Separate private repo (`simmetric-enterprise/`) |
+| `@simmetric-chat/saas` | Proprietary commercial | Separate private repo (`simmetric-saas/`) |
+| `@simmetric-chat/web-studio` | Proprietary commercial (Community tier available) | Separate private repo (`simmetric-web-studio/`) |
+
+## Additional permission under AGPL-3.0 section 7 — proprietary plugin integration
+
+Simone Foschi (Simmetric Chat), as the copyright holder of the project and of
+the proprietary plugins, grants the following additional permission under
+section 7 of the GNU Affero General Public License version 3:
+
+Loading, mounting or otherwise integrating a proprietary Simmetric Chat
+plugin (`@simmetric-chat/enterprise`, `@simmetric-chat/saas`,
+`@simmetric-chat/web-studio`) into the community build through the
+documented plugin seams — the `PluginContext` contract
+(`packages/shared/src/schemas/plugin.schema.ts`) and the
+`require.resolve()` → `require()` loader pattern — does not make that plugin
+a Covered Work under AGPL-3.0 and does not impose AGPL-3.0 obligations on it.
+Each plugin remains licensed solely under its own `LICENSE_EE.md`.
+
+This permission:
+
+- is granted by the copyright holder with respect to every version of the
+  community build distributed by the Simmetric Chat project, including the
+  public `v0.22.0` and `v0.25` snapshots (the `studio-simos/simmetric` tree);
+- does not grant any right to copy, modify, distribute, sublicense or
+  reverse-engineer a plugin's source code, and does not reduce any right a
+  recipient already has under AGPL-3.0-or-later in the community build;
+- does not make the community build part of a plugin, nor a plugin part of
+  the community build, for the purposes of AGPL-3.0 sections 5 and 6.
+
+The `@simmetric-chat/shared` package is dual-licensed: the community build
+uses the AGPL branch; the proprietary plugins use the commercial branch as
+described in `packages/shared/LICENSE-COMMERCIAL.md`.
 
 ## Copyright
 
-Copyright (c) 2026 Simmetric Chat. All rights reserved.
+- **Community build** (`packages/*` in this repository): Copyright (c) 2026
+  Simone Foschi (Simmetric Chat). Licensed under `AGPL-3.0-or-later` — see `LICENSE`.
+- **Proprietary components** (`@simmetric-chat/enterprise`,
+  `@simmetric-chat/saas`, `@simmetric-chat/web-studio`): Copyright (c) 2026
+  Simone Foschi (Simmetric Chat). All rights reserved — see `LICENSE_EE.md` and the license
+  file shipped with each plugin.
 
 ## Contact
 
-For licensing inquiries, enterprise license purchase, or questions about
-this dual-license model, see `docs/ENTERPRISE_LICENSE_TERMS.md` or contact
+For licensing inquiries, enterprise/SaaS license purchase, or questions about
+this license model, see `docs/ENTERPRISE_LICENSE_TERMS.md` or contact
 the maintainer.

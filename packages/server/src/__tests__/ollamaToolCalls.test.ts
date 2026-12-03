@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -30,32 +30,68 @@
 import "./helpers/setupEnv";
 
 // Mock env so getEnv() returns deterministic values for the streaming layer.
-jest.mock("../config/env", () => ({
-  getEnv: jest.fn().mockReturnValue({
-    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
-    NODE_ENV: "test",
-    SERVER_PORT: 3000,
-    COLLECTOR_PORT: 3210,
-    SERVER_URL: "http://localhost:3000",
-    COLLECTOR_URL: "http://localhost:3210",
-    LLM_PROVIDER: "ollama",
-    LLM_MODEL: "gemma:latest",
-    OLLAMA_BASE_URL: "http://ollama:11434",
-    OLLAMA_MODEL: "gemma:latest",
-    OPENAI_API_KEY: "sk-test",
-    ANTHROPIC_API_KEY: "sk-test",
-    LLM_API_KEY: "",
-    LLM_TIMEOUT: 5000,
-    OLLAMA_KEEP_ALIVE: "10m",
-    AGENT_WALLCLOCK_TIMEOUT_MS: 5000,
-    AGENT_MAX_TOTAL_TOKENS: 1000,
-    AGENT_MAX_CONTEXT_BYTES: 500000,
-    AGENT_MAX_TOOL_OUTPUT_LENGTH: 5000,
-    AGENT_MAX_SKILL_EXECUTION_MS: 1000,
-    AGENT_LOOP_DETECTION_WINDOW: 3,
-    CHAT_MAX_CONCURRENT_PER_USER: 5,
-  }),
-}));
+// Phase 235 (HARD-01 root-fix; connectors.test.ts canon): requireActual-partial
+// spread + the suite's deterministic literal overrides, PLUS DATABASE_URL —
+// the env-mock literal used to REPLACE getEnv() wholesale, so
+// utils/prisma createAdapter() built `new Pool({ connectionString: undefined })`
+// (pg defaults → passwordless localhost) and the fire-and-forget ledger write
+// in the llmStreaming import chain consulted pgpass at SASL → post-teardown
+// `pgPass is not a function` → ERR_UNHANDLED_ERROR worker death at stack-up.
+// With the param, SASL reads the password from the URL and pgpass is never
+// consulted (235-RESEARCH.md Levels A–C, live-proven).
+jest.mock("../config/env", () => {
+  const actual = jest.requireActual("../config/env") as {
+    getEnv: () => Record<string, unknown>;
+    clearEnvCache: () => void;
+  };
+  return {
+    __esModule: true,
+    getEnv: () => ({
+      ...actual.getEnv(),
+      JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+      NODE_ENV: "test",
+      SERVER_PORT: 3000,
+      COLLECTOR_PORT: 3210,
+      SERVER_URL: "http://localhost:3000",
+      COLLECTOR_URL: "http://localhost:3210",
+      LLM_PROVIDER: "ollama",
+      LLM_MODEL: "gemma:latest",
+      OLLAMA_BASE_URL: "http://ollama:11434",
+      OLLAMA_MODEL: "gemma:latest",
+      OPENAI_API_KEY: "sk-test",
+      ANTHROPIC_API_KEY: "sk-test",
+      LLM_API_KEY: "",
+      LLM_TIMEOUT: 5000,
+      OLLAMA_KEEP_ALIVE: "10m",
+      AGENT_WALLCLOCK_TIMEOUT_MS: 5000,
+      AGENT_MAX_TOTAL_TOKENS: 1000,
+      AGENT_MAX_CONTEXT_BYTES: 500000,
+      AGENT_MAX_TOOL_OUTPUT_LENGTH: 5000,
+      AGENT_MAX_SKILL_EXECUTION_MS: 1000,
+      AGENT_LOOP_DETECTION_WINDOW: 3,
+      CHAT_MAX_CONCURRENT_PER_USER: 5,
+      // The belt param — SASL receives the password, pgpass is never consulted.
+      DATABASE_URL: "postgresql://simmetricchat:simmetricchat@localhost:5434/simmetricchat_test",
+    }),
+    clearEnvCache: actual.clearEnvCache,
+  };
+});
+
+// Phase 235 (HARD-01 arm a — the root-honest fix, connectors.test.ts canon):
+// the llmStreaming import chain pulls privacyLedgerService → utils/prisma →
+// createAdapter() → a REAL pg Pool. Unit tests must never open real pools
+// (AGENTS canon) — mock the prisma singleton before the llmStreaming import.
+jest.mock("../utils/prisma", () => {
+  const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  // withSoftDelete named export: no-op filter alias — the mock has no
+  // soft-delete semantics; without it route/middleware modules importing
+  // `{ withSoftDelete }` resolve undefined (IN-01, review Phase 235).
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    withSoftDelete: (where: object) => where,
+  };
+});
 
 jest.mock("../utils/logger", () => ({
   logger: {
@@ -82,7 +118,11 @@ jest.mock("ollama", () => {
   const chat = jest.fn();
   return {
     __esModule: true,
-    Ollama: jest.fn(() => ({ chat })),
+    // generate/embed MUST exist on the instance: the Phase-221 privacy-ledger
+    // wrapper (services/ollamaClient.ts:168-170) binds client.generate/embed —
+    // a chat-only instance crashed getOllamaClient (caught by streamOllama's
+    // wrap as "Cannot read properties of undefined (reading 'bind')").
+    Ollama: jest.fn(() => ({ chat, generate: jest.fn(), embed: jest.fn() })),
     default: { chat },
     __mockChat: chat,
   };

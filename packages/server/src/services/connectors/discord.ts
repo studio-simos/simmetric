@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 // Phase 199 (199-01, ECCO-04, D-01/D-02/D-03/D-05/D-07) — the Discord
 // platform adapter: the OUTBOUND REST half of the Discord connector.
@@ -11,6 +14,11 @@
 // generalized), 1900-split serial verbatim sends (D-07 — Discord renders
 // markdown natively, so there is NO conversion layer and NO parse_mode), the
 // single-shot typing post (204), and the /users/@me token validation.
+//
+// Phase 247 (D-03): restored in community with DIRECT core imports — the
+// enterprise runtime indirection is gone. logger/env/decrypt come from the
+// core modules; the adapter is registered by initConnectors(), NOT at module
+// load (D-04).
 //
 // The WS Gateway inbound path is a SEPARATE module (discordGateway.ts, Plan
 // 199-03) that feeds messageRouter.handleIncomingMessage directly — this
@@ -29,14 +37,14 @@
 // telegram.ts:20-23 doctrine mirrored).
 
 import { getEnv } from "../../config/env";
+import { logger } from "../../utils/logger";
 import { decrypt } from "../encryptionService";
 import type {
   ConnectorPipelineRow,
   IncomingMessage,
   PlatformAdapter,
   PollBatch,
-} from "./base";
-import { registerAdapter } from "./registry";
+} from "@simmetric-chat/shared";
 // D-07: the 1900 split reuses the EXPORTED telegram splitter — it is pure
 // (text, limit) → segments[], its fence-safe boundary logic is already
 // tested (198 D-17), and importing avoids any copy drift. Markdown handling
@@ -120,9 +128,9 @@ interface DiscordMessageResponse {
  * DiscordAdapter (ECCO-04, D-01): fetch-direct REST v10 transport over the
  * EXISTING PlatformAdapter contract. The token is decrypted per call from
  * the connector row (never cached in module state beyond the call — threat
- * register boundary #3). Registered at module load:
- * registry.isPlatformImplemented("discord") flips true, unblocking the 198
- * create/validate/test routes' 400 "Platform not implemented yet".
+ * register boundary #3). Registered by initConnectors() (Phase 247 D-04):
+ * registry.isPlatformImplemented("discord") flips true there, unblocking the
+ * 198 create/validate/test routes' 400 "Platform not implemented yet".
  */
 export class DiscordAdapter implements PlatformAdapter {
   /**
@@ -134,7 +142,9 @@ export class DiscordAdapter implements PlatformAdapter {
    * 204 returns an empty object (the typing endpoint has no body). Non-OK
    * throws the structured DiscordApiError — a non-JSON body degrades to a
    * "non-JSON response (status N)" description with NO body echo (the body
-   * could carry request material — T-199-01). NEVER logs the token.
+   * could carry request material — T-199-01). A transport rejection (DNS/
+   * TLS/network) is sanitized the same way: the raw undici error can carry
+   * the request URL, so it never reaches a log line. NEVER logs the token.
    */
   private async discordApi(
     token: string,
@@ -144,14 +154,25 @@ export class DiscordAdapter implements PlatformAdapter {
     _depth = 0
   ): Promise<unknown> {
     const base = discordApiBaseOverride ?? getEnv().DISCORD_API_URL; // override wins (E2E seam); env is the air-gap lever
-    const res = await fetch(`${base}${path}`, {
-      method,
-      headers: {
-        "Authorization": `Bot ${token}`,
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${base}${path}`, {
+        method,
+        headers: {
+          "Authorization": `Bot ${token}`,
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch (err: unknown) {
+      // Transport rejection (DNS/TLS/network): the raw undici error can carry
+      // the request URL/material in its message. Re-throw a sanitized
+      // structured failure; log the error CLASS only (T-199-01 / T-247: the
+      // bot token never reaches a log line or a response).
+      const errName = err instanceof Error ? err.name : "UnknownError";
+      logger.warn("[connectors] Discord transport failure", { method, errName });
+      throw new DiscordApiError(method, null, "transport failure");
+    }
 
     if (res.status === 429) {
       // Discord rate-limit body: { message, retry_after (seconds), global }.
@@ -180,7 +201,7 @@ export class DiscordAdapter implements PlatformAdapter {
     }
 
     if (!res.ok) {
-      let description: string | null = null;
+      let description: string | null;
       try {
         const parsed = (await res.json()) as DiscordErrorBody | null;
         description = parsed?.message ?? null;
@@ -350,9 +371,10 @@ export class DiscordAdapter implements PlatformAdapter {
   }
 }
 
-// ===== Registry registration (module load, D-01/Pitfall 5) =====
-
-// The 198 create/validate/test routes' 400 "Platform not implemented yet"
-// flips to the adapter-driven paths automatically once THIS import runs
-// (index.ts side-effect-imports discord.ts beside the telegram import).
-registerAdapter("discord", new DiscordAdapter());
+// ===== Registration (Phase 247, D-04) =====
+//
+// NO module-load registration: importing this module has ZERO side effects.
+// initConnectors() constructs a DiscordAdapter and hands it to
+// registerAdapter("discord", adapter) at boot. The historical
+// registerAdapter(...) side effect left in quick 260930-l4q and comes back
+// here as an explicit-init step, never an import-time one.

@@ -1,9 +1,10 @@
+<!-- generated-by: gsd-doc-writer -->
 
 # Simmetric Chat Documentation
 
 Welcome to the Simmetric Chat documentation. This is a local-first, privacy-first AI chat workspace with RAG, RBAC, and full air-gap capability.
 
-This index is the hub for the 9 canonical development docs. Each canonical doc links back here (and to 2–3 adjacent docs) in a "See also" footer. User guides and the widget integration guide are listed separately.
+This index is the hub for the project documentation: the 9 canonical docs (README, CONTRIBUTING, ARCHITECTURE, GETTING_STARTED, DEVELOPMENT, TESTING, CONFIGURATION, API, DEPLOYMENT), the WIDGET integration guide, and the reference, operations, and user-guide pages listed below. Seven documents link back here from a closing footer (GETTING_STARTED, DEVELOPMENT, WIDGET, ENTERPRISE_PLUGIN, CONNECTORS, MCP_MARKETPLACE, DEPENDENCIES); the others cross-reference each other inline. User guides are listed separately below.
 
 ---
 
@@ -30,8 +31,12 @@ This index is the hub for the 9 canonical development docs. Each canonical doc l
 
 | Document | Description |
 |----------|-------------|
-| [API.md](API.md) | REST API reference: auth, workspaces, chat/SSE, widgets, MCP, backups, restore |
+| [API.md](API.md) | REST API reference: authentication, workspaces, chat/SSE, widgets, MCP, connectors, error shapes, pagination, rate limits |
+| [CONNECTORS.md](CONNECTORS.md) | Connector setup guide: Drive/Graph/Gmail tools, chat connectors (Telegram/Discord/Slack/WhatsApp), air-gap matrix |
+| [DEPENDENCIES.md](DEPENDENCIES.md) | Dependency upgrade cadence: Renovate cohorts, exclusions, 24h release-age, how to disable |
 | [WIDGET.md](WIDGET.md) | Embeddable chat widget integration guide + `simmetric:*` postMessage protocol reference |
+| [SCALING.md](SCALING.md) | Horizontal scaling: Redis layer, SSE fan-out, pg-boss, provider topologies, Milvus §8 |
+| [REPO_BOUNDARIES.md](REPO_BOUNDARIES.md) | The 4-repo boundary map (AGPL core vs private plugins) — CI-enforced |
 
 ---
 
@@ -49,6 +54,17 @@ This index is the hub for the 9 canonical development docs. Each canonical doc l
 | Document | Description |
 |----------|-------------|
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Multi-container & single-container Docker deployment, TLS, backups, air-gap notes |
+| [COOLIFY.md](COOLIFY.md) | Coolify runbook (Enterprise/SaaS mount, quadruple NODE_PATH, INSTLIC paste-slot) |
+| [COOLIFY_TEMPLATE.md](COOLIFY_TEMPLATE.md) | Coolify Service template: six-service Community stack, magic-variable zero-config, wizard first run, provider setup, UAT checklist |
+| [SERVICES.md](SERVICES.md) | Server service layer map — domains, singletons, cron schedulers |
+| [QUOTAS.md](QUOTAS.md) | Usage & cost quota engines: token quotas, hold-and-settle cost quota, tier catalog, token-kind metering wall |
+| [MODEL_COSTS.md](MODEL_COSTS.md) | Per-model pricing doctrine (Phase 203), Decimal snapshots, explicit $0.00 local models |
+| [PROVIDER_CATALOG.md](PROVIDER_CATALOG.md) | Provider preset catalog: dated first-party verifications, retired slugs and manual orphan cleanup, installed-flag-by-name rule |
+| [PRIVACY_LEDGER.md](PRIVACY_LEDGER.md) | The online/local request ledger: choke-point, DLP-masked payloads, retention, surfaces |
+| OCR_RELIABILITY.md / OCR-BENCH.md | Vision-OCR reliability runbook + benchmark records |
+| DLP_DOCUMENT_PIPELINE.md / DLP_EVAL.md | Document-PII masking pipeline + eval harness |
+| PLUGINS.md | Managed-plugin install/load/licensing vertical |
+| WORKSPACE_ACCESS.md / WIKI_SCHEMA_LAYER.md | Workspace grants / wiki schema layer operational guides |
 
 ---
 
@@ -69,7 +85,6 @@ Guides for end users and administrators. These are NOT part of the 9 canonical d
 | [USAGE.md](USAGE.md) | Feature guide: chat, documents, widgets, MCP, settings, analytics |
 | [ADMIN.md](ADMIN.md) | RBAC, roles, license management, and admin tasks |
 | [MCP_MARKETPLACE.md](MCP_MARKETPLACE.md) | MCP Marketplace: browse, install, and manage MCP servers |
-| [CONNECTORS.md](CONNECTORS.md) | Connector setup: Google Drive & M365 Graph first-party tools, OAuth clients, verification paths |
 
 ---
 

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -140,7 +140,21 @@ afterAll(async () => {
 function agencyApp() {
   return (async () => {
     const { getTestApp } = await import("./helpers/testApp");
-    const app = await getTestApp();
+    const app = await getTestApp(); // resets the module registry, then boots
+
+    // Tier-independent fixtures: the CI job's LICENSE_KEY is deliberately
+    // malformed, so the app boots Community with `max_users: 5`
+    // (COMMUNITY_FEATURE_DEFAULTS). The template seed already occupies three
+    // seats (admin, user's demo account, widget-service), so the sponsorship
+    // fixtures here would 402 on the LICENSE seat gate before ever reaching
+    // the agency ceiling — and this suite targets AGENCY sponsorship, not
+    // seats. Raise the per-process limit through the same API the enterprise
+    // loader uses (licenseService.setLimitOverride). Must run AFTER
+    // getTestApp()'s jest.resetModules() so it lands on the app's module
+    // instance; the seat gate itself stays covered by licenseUserSeat.test.ts.
+    const { setLimitOverride } = await import("../services/licenseService");
+    setLimitOverride("max_users", Infinity);
+
     return request(app);
   })();
 }
@@ -210,12 +224,27 @@ describe("Phase 206 sponsorship integration (real PG)", () => {
     expect(login.status).toBe(200);
     expect(login.body.user.mustChangePassword).toBe(true);
 
-    // Menu sections: the Utente Cloud default set (CLOUD-01 D-18)
+    // Menu sections: the Utente Cloud default set (CLOUD-01 D-18).
+    // The sub-user is created with mustChangePassword=true and authMiddleware
+    // refuses every non-rotation endpoint with 403 until the forced rotation
+    // is done, so rotate first (the pre-rotation token dies) and sign in again.
+    const rotated = await agent
+      .post("/api/auth/set-initial-password")
+      .set("Authorization", `Bearer ${login.body.token}`)
+      .send({ newPassword: "Sub206Rotated!1" });
+    expect(rotated.status).toBe(200);
+    const relogin = await agent.post("/api/auth/login").send({
+      username,
+      password: "Sub206Rotated!1",
+    });
+    expect(relogin.status).toBe(200);
     const menus = await agent
       .get("/api/roles/me/menu-sections")
-      .set("Authorization", `Bearer ${login.body.token}`);
+      .set("Authorization", `Bearer ${relogin.body.token}`);
     expect(menus.status).toBe(200);
-    const sections = menus.body as string[];
+    // Phase 206 (VIS-01, D-15) widened this endpoint from a bare string[] to
+    // { menuSections, settingsSections } — read the menu arm.
+    const sections = (menus.body as { menuSections: string[] }).menuSections;
     for (const expected of DEFAULT_ROLE_MENU_SECTIONS[CLOUD_ROLE_NAME] ?? []) {
       expect(sections).toContain(expected);
     }

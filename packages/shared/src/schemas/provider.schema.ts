@@ -1,9 +1,17 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { z } from "zod";
+
+/**
+ * Phase 258 (PROV-04, D-08): the effective protocol of a `generic` provider.
+ * The vocabulary is closed at three values — the server dispatches on it, so
+ * anything else is a contract violation, not a new handler.
+ */
+export const endpointTypeSchema = z.enum(["openai", "anthropic", "gemini"]);
+export type EndpointType = z.infer<typeof endpointTypeSchema>;
 
 export const providerTypeSchema = z.enum([
   "ollama",
@@ -18,24 +26,114 @@ export const providerTypeSchema = z.enum([
   "gemini",
   "xiaomi",
   "minimax",
+  // Phase 258 (PROV-04, D-08): an arbitrary OpenAI/Anthropic/Gemini-compatible
+  // endpoint. The concrete protocol lives in `endpointType`; dispatch normalizes
+  // generic → endpointType before any handler switch, so `generic` itself never
+  // reaches `ProviderConfig`.
+  "generic",
 ]);
 export type ProviderType = z.infer<typeof providerTypeSchema>;
 
-export const createProviderSchema = z.object({
-  name: z.string().min(1, "Name is required").max(100),
-  type: providerTypeSchema,
-  baseUrl: z.string().url("Invalid URL").min(1, "Base URL is required"),
-  apiKey: z.string().optional(),
-});
+/**
+ * Providers are called over HTTP(S) only. `z.string().url()` on its own accepts
+ * any scheme (`ftp:`, `file:`, `javascript:`), and the provider service hands
+ * `baseUrl` straight to an outbound HTTP client. This is a scheme allowlist,
+ * NOT a host policy: the host stays operator-trusted (see the `baseUrl` note
+ * below), because an air-gapped deployment legitimately targets a LAN server.
+ */
+const isHttpUrl = (value: string): boolean => /^https?:\/\//i.test(value);
+
+export const createProviderSchema = z
+  .object({
+    name: z.string().min(1, "Name is required").max(100),
+    type: providerTypeSchema,
+    // Phase 258 (PROV-04, D-08): required when `type` is `generic`, ignored
+    // otherwise. The protocol is an enum so the dispatch cannot see an
+    // unknown handler name.
+    endpointType: endpointTypeSchema.optional(),
+    // `baseUrl` is operator-trusted BY DESIGN — no SSRF guard runs on provider
+    // endpoints. Providers are created and updated only by an admin
+    // (`provider:write`), and an air-gapped deployment legitimately points one
+    // at a LAN model server (host-native Ollama, `http://llmster:1234/v1`, a
+    // bridge-network address); a host policy here would break that supported
+    // topology. The trust boundary is deliberate, not an oversight — see
+    // `.planning/codebase/CONCERNS.md`.
+    //
+    // KNOWN CONSEQUENCE, which the paragraph above does NOT cover: an actor who
+    // holds `provider:write` but cannot read the stored key can retarget an
+    // existing provider at a host they control and receive the credential on
+    // the next outbound call — write access to the endpoint becomes read access
+    // to a secret. That is a different capability from "the admin can set their
+    // own key". The mitigation (require the key to be re-entered when `baseUrl`
+    // changes, and/or a separate rotate-endpoint permission) is recorded as an
+    // open item in CONCERNS; it is not enforced here because it is a product
+    // decision, not a schema one.
+    baseUrl: z
+      .string()
+      .url("Invalid URL")
+      .min(1, "Base URL is required")
+      .refine(isHttpUrl, "Base URL must use http or https"),
+    apiKey: z.string().optional(),
+  })
+  .superRefine((value, ctx) => {
+    // Phase 258 (PROV-04, D-08): a generic provider without a concrete
+    // protocol has no handler to dispatch to. Surface the issue on the field
+    // the form renders, not on the whole object.
+    if (value.type === "generic" && !value.endpointType) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["endpointType"],
+        message: "Endpoint type is required for a generic provider",
+      });
+    }
+  });
 type CreateProviderInput = z.infer<typeof createProviderSchema>;
 
 export const updateProviderSchema = z.object({
   name: z.string().min(1).max(100).optional(),
-  baseUrl: z.string().url().optional(),
+  // Phase 258 (PROV-04, D-09): the type is editable only while the provider
+  // has no models (the route answers 409 otherwise). The pair is validated on
+  // the RESULTING state in the route — the schema cannot see the stored
+  // endpointType, so it only enforces the vocabulary here.
+  type: providerTypeSchema.optional(),
+  endpointType: endpointTypeSchema.nullable().optional(),
+  // Admin-trusted by design, including the endpoint-retargeting consequence —
+  // see the note on createProviderSchema.baseUrl.
+  baseUrl: z
+    .string()
+    .url()
+    .refine(isHttpUrl, "Base URL must use http or https")
+    .optional(),
   apiKey: z.string().optional(),
   isEnabled: z.boolean().optional(),
 });
 type UpdateProviderInput = z.infer<typeof updateProviderSchema>;
+
+/**
+ * Phase 258 (PROV-07, D-06) — the dry-run probe body.
+ *
+ * The admin supplies the protocol, the base URL and the key they just typed;
+ * the server runs discovery only and writes nothing. `apiKey` is REQUIRED here
+ * (unlike createProviderSchema, where a keyless LAN server is legitimate): a
+ * probe without a key cannot demonstrate an authenticated endpoint, which is
+ * exactly what the button promises.
+ */
+export const probeProviderSchema = z.object({
+  endpointType: endpointTypeSchema,
+  baseUrl: z
+    .string()
+    .url()
+    .refine(isHttpUrl, "Base URL must use http or https"),
+  apiKey: z.string().min(1),
+});
+
+/**
+ * Upper bound for a model's stored `maxTokens`. It is a per-request output cap,
+ * not a context window, so 1M is already far beyond any real model; the bound
+ * exists so an operator (or a copied payload) cannot persist an absurd value
+ * that every chat request would then forward to the provider.
+ */
+export const PROVIDER_MODEL_MAX_TOKENS_LIMIT = 1_000_000;
 
 export const updateProviderModelSchema = z.object({
   displayName: z.string().max(100).nullable().optional(),
@@ -43,7 +141,12 @@ export const updateProviderModelSchema = z.object({
   isEmbedding: z.boolean().optional(),
   isOcr: z.boolean().optional(),
   temperature: z.number().min(0).max(2).optional(),
-  maxTokens: z.number().int().min(1).optional(),
+  maxTokens: z
+    .number()
+    .int()
+    .min(1)
+    .max(PROVIDER_MODEL_MAX_TOKENS_LIMIT)
+    .optional(),
 });
 type UpdateProviderModelInput = z.infer<typeof updateProviderModelSchema>;
 

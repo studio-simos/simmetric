@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -34,11 +34,8 @@ jest.mock("../utils/logger", () => ({
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import {
-  QuotaError,
-  checkTokenQuota,
   resolveTokenQuota,
   resetTokenQuota,
-  getTokenWindowUsage,
   windowStart,
 } from "../services/quotaService";
 
@@ -106,80 +103,6 @@ describe("resolveTokenQuota (D-08 chain)", () => {
   });
 });
 
-describe("checkTokenQuota (D-03/D-04 gate)", () => {
-  it("passes silently when unlimited", async () => {
-    mockedPrisma.user.findUnique.mockResolvedValue({
-      tokenQuotaLimit: null,
-      tokenQuotaUnlimited: true,
-    } as never);
-    await expect(checkTokenQuota("u1")).resolves.toBeUndefined();
-    expect(mockedPrisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
-  });
-
-  it("throws the 409 family with quota: tokens on breach (D-04)", async () => {
-    mockedPrisma.user.findUnique.mockResolvedValue({
-      tokenQuotaLimit: 1000,
-      tokenQuotaUnlimited: false,
-    } as never);
-    mockedPrisma.quotaReset.findFirst.mockResolvedValue(null as never);
-    mockedPrisma.workspaceTokenUsage.aggregate.mockResolvedValue({
-      _sum: { totalTokens: 1500 },
-    } as never);
-    const err = await checkTokenQuota("u1").catch((e) => e);
-    expect(err).toBeInstanceOf(QuotaError);
-    expect(err.status).toBe(409);
-    expect(err.payload).toMatchObject({
-      error: "Token quota reached",
-      quota: "tokens",
-      limit: 1000,
-      used: 1500,
-    });
-    expect(err.payload.windowStart).toEqual(expect.any(String));
-  });
-
-  it("allows usage strictly below the limit (overage window semantics)", async () => {
-    mockedPrisma.user.findUnique.mockResolvedValue({
-      tokenQuotaLimit: 1000,
-      tokenQuotaUnlimited: false,
-    } as never);
-    mockedPrisma.quotaReset.findFirst.mockResolvedValue(null as never);
-    mockedPrisma.workspaceTokenUsage.aggregate.mockResolvedValue({
-      _sum: { totalTokens: 999 },
-    } as never);
-    await expect(checkTokenQuota("u1")).resolves.toBeUndefined();
-  });
-
-  it("window usage reads from the latest anchor (D-01/D-02)", async () => {
-    const anchorAt = new Date("2026-09-01T00:00:00Z");
-    mockedPrisma.user.findUnique.mockResolvedValue({
-      tokenQuotaLimit: 1000,
-      tokenQuotaUnlimited: false,
-    } as never);
-    mockedPrisma.quotaReset.findFirst.mockResolvedValue({
-      userId: "u1",
-      kind: "tokens",
-      at: anchorAt,
-      triggeredBy: "cron",
-      id: "a1",
-      createdAt: anchorAt,
-    } as never);
-    mockedPrisma.workspaceTokenUsage.aggregate.mockResolvedValue({
-      _sum: { totalTokens: 10 },
-    } as never);
-    await checkTokenQuota("u1");
-    expect(mockedPrisma.quotaReset.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { userId: "u1", kind: "tokens" } }),
-    );
-    expect(mockedPrisma.workspaceTokenUsage.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { userId: "u1", createdAt: { gt: anchorAt } },
-      }),
-    );
-    const ws = await windowStart("u1", "tokens");
-    expect(ws).toEqual(anchorAt);
-  });
-});
-
 describe("resetTokenQuota (D-02 anchor, P1 immutability)", () => {
   it("manual reset inserts an anchor inside a transaction — usage rows untouched", async () => {
     const tx = { quotaReset: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({}) } };
@@ -219,28 +142,5 @@ describe("resetTokenQuota (D-02 anchor, P1 immutability)", () => {
     const r = await resetTokenQuota("u1", "tokens", "cron", { notBefore: due });
     expect(r.inserted).toBe(true);
     expect(tx.quotaReset.create).toHaveBeenCalled();
-  });
-});
-
-describe("getTokenWindowUsage (D-01 ledger SUM)", () => {
-  it("sums totalTokens from the epoch when no anchor exists", async () => {
-    mockedPrisma.quotaReset.findFirst.mockResolvedValue(null as never);
-    mockedPrisma.workspaceTokenUsage.aggregate.mockResolvedValue({
-      _sum: { totalTokens: 777 },
-    } as never);
-    const usage = await getTokenWindowUsage("u1");
-    expect(usage).toBe(777);
-    expect(mockedPrisma.workspaceTokenUsage.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { userId: "u1", createdAt: { gt: new Date(0) } },
-      }),
-    );
-  });
-  it("returns 0 when the SUM is null (no usage rows)", async () => {
-    mockedPrisma.quotaReset.findFirst.mockResolvedValue(null as never);
-    mockedPrisma.workspaceTokenUsage.aggregate.mockResolvedValue({
-      _sum: { totalTokens: null },
-    } as never);
-    expect(await getTokenWindowUsage("u1")).toBe(0);
   });
 });

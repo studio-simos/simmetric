@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -31,10 +31,50 @@ jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 
+// Phase 259 (PROF-01) — the avatar-cap write must invalidate the global config
+// cache through Redis (T-259-09). The default getEnv mock has no REDIS_URL, so
+// the real getRedis() returns null. This mock keeps that null during bootstrap
+// (rateLimit reads getRedis() at import time) and lets the Phase 259 tests
+// install a fake whose DEL is observable. `get` returns null, so getSetting's
+// read path stays a cache-miss → DB cascade, byte-identical to the
+// single-instance behavior every other arm relies on.
+jest.mock("../services/redisService", () => {
+  const holder: { value: unknown } = { value: null };
+  return {
+    getRedis: jest.fn(() => holder.value),
+    __redisTest: {
+      set: (value: unknown) => {
+        holder.value = value;
+      },
+      reset: () => {
+        holder.value = null;
+      },
+    },
+  };
+});
+
 import request from "supertest";
 import { createApp } from "../index";
 import { generateTestToken, adminUser, regularUser } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
+import { updateSettings } from "../services/systemConfigService";
+import * as redisService from "../services/redisService";
+
+const redisTest = (
+  redisService as unknown as {
+    __redisTest: { set: (value: unknown) => void; reset: () => void };
+  }
+).__redisTest;
+
+// The fake Redis the Phase 259 cache-invalidation arm installs.
+const mockRedis = {
+  get: jest.fn(async () => null),
+  del: jest.fn(async () => 1),
+  smembers: jest.fn(async () => []),
+  sadd: jest.fn(async () => 1),
+  setex: jest.fn(async () => "OK"),
+  call: jest.fn(),
+};
 
 const app = createApp();
 
@@ -44,13 +84,77 @@ describe("GET /api/system/settings", () => {
     expect(res.status).toBe(401);
   });
 
-  it("returns 403 for non-admin user", async () => {
+  it("returns the NON-ADMIN read subset for a regular user (permission-aware read — settings-panel logout fix)", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    // The mock DB carries sensitive rows + whitelisted rows: the subset must
+    // surface ONLY the whitelist (secrets can never reach a non-admin), with
+    // readOnly forced on every entry (no non-admin settings write-path).
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([
+      { key: "BRANDING_APP_NAME", value: "Acme Chat" },
+      { key: "ALLOW_NON_ADMIN_UPLOAD", value: "true" },
+      { key: "SMTP_PASS", value: "s3cret-smtp" },
+      { key: "LLM_API_KEY", value: "sk-leak-me-not" },
+      { key: "JWT_SECRET", value: "boom" },
+    ]);
     const token = generateTestToken(regularUser.id);
     const res = await request(app)
       .get("/api/system/settings")
       .set("Authorization", `Bearer ${token}`);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    const keys = res.body.map((s: { key: string }) => s.key);
+    expect(keys).toContain("BRANDING_APP_NAME");
+    expect(keys).toContain("ALLOW_NON_ADMIN_UPLOAD");
+    // Secret discipline — nothing off the whitelist survives the filter.
+    expect(keys).not.toContain("SMTP_PASS");
+    expect(keys).not.toContain("LLM_API_KEY");
+    expect(keys).not.toContain("JWT_SECRET");
+    // Anti-mismatch rule: a non-admin holds no settings write-path, so every
+    // subset entry renders disabled in the UI (readOnly forced server-side).
+    for (const entry of res.body) {
+      expect(entry.readOnly).toBe(true);
+    }
+  });
+
+  it("never lists the INSTANCE_LICENSE ciphertext (INSTLIC-06 invariant)", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    // The stored license value is AES-256-GCM ciphertext; it must never reach
+    // the settings payload. Before this pin, a bare `return settings;` sat
+    // above the INSTLIC-06 filter, making the filter dead code.
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([
+      { key: "INSTANCE_LICENSE", value: "v1:deadbeef:ciphertext" },
+      { key: "BRANDING_APP_NAME", value: "Acme Chat" },
+    ]);
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    const keys = res.body.map((s: { key: string }) => s.key);
+    expect(keys).toContain("BRANDING_APP_NAME");
+    expect(keys).not.toContain("INSTANCE_LICENSE");
+  });
+
+  it("returns the full payload for a settings-only admin (admin:settings — no admin ROLE required)", async () => {    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      ...regularUser,
+      id: "setadmin-001",
+      roles: [
+        {
+          role: {
+            name: "settings-admin",
+            permissions: [{ permissionName: "admin:settings" }],
+          },
+        },
+      ],
+    });
+    const token = generateTestToken("setadmin-001");
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    // Full console payload — the non-admin subset filter did NOT apply.
+    const keys = res.body.map((s: { key: string }) => s.key);
+    expect(keys.length).toBeGreaterThan(5);
   });
 
   it("returns settings array for admin user", async () => {
@@ -130,6 +234,34 @@ describe("PUT /api/system/settings", () => {
   });
 });
 
+// ── Settings-panel logout fix: the write surface stays admin-only ───────
+
+ describe("settings write routes stay requireAdmin", () => {
+  it("PUT /api/system/settings returns 403 for a regular user", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    (prisma.systemConfig.findMany as jest.Mock).mockReset();
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "BRANDING_APP_NAME", value: "Hacked" }] });
+    expect(res.status).toBe(403);
+    // The write never reached the config service (no findMany for the
+    // updateSettings readOnly-key resolution ran).
+    expect(prisma.systemConfig.findMany).not.toHaveBeenCalled();
+  });
+
+  it("POST /api/system/settings/mail-test returns 403 for a regular user", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .post("/api/system/settings/mail-test")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ to: "victim@example.com" });
+    expect(res.status).toBe(403);
+  });
+});
+
 // ─── Phase 183 (SAAS-02, Plan 05): org-scoped route surface ─────────────────
 //
 // GET ?organizationId=<uuid> → the org-resolved view with per-entry `source`
@@ -138,7 +270,9 @@ describe("PUT /api/system/settings", () => {
 // configs[{key, value, organizationId}] flows to updateSettings — the tenant
 // row's find-first is observable on the prisma mock (D-04); an org-scoped
 // ALWAYS_READONLY write lands in the rejected list, never written (D-11).
-// The requireAdmin matrix holds UNCHANGED — no new gate (D-04).
+// The write gate matrix holds (requireAdmin per-route); the READ is now
+// permission-aware (admin = full payload, non-admin = whitelisted subset —
+// the org-scoped arm stays admin-only).
 
 // Valid v4-variant uuid for the mock org target (passes z.string().uuid()).
 const ORG_A = "11111111-1111-4111-8111-111111111111";
@@ -153,7 +287,7 @@ describe("GET /api/system/settings?organizationId (org-scoped view)", () => {
     expect(res.status).toBe(401);
   });
 
-  it("returns 403 for non-admin user (no new gate — same requireAdmin, D-04)", async () => {
+  it("returns 403 for non-admin user (org cascade stays an admin console surface — fail-closed)", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
     const token = generateTestToken(regularUser.id);
     const res = await request(app)
@@ -648,5 +782,318 @@ describe("Phase 184 storage config keys (D-01)", () => {
     const entryB = resB.body.find((s: { key: string }) => s.key === "STORAGE_PROVIDER");
     expect(entryB.value).toBe("localfs-global");
     expect(entryB.source).toBe("global");
+  });
+});
+
+// ─── Phase 255 (LANG-01, D-06/D-08): dedicated language-policy write route ───
+//
+// PUT /api/system/settings/languages is the SOLE write path for the two
+// global-only language keys. The body is the whole policy, validated by the
+// strict shared schema; organizationId (body key or query) is an explicit 400,
+// and the 200 is the resolved policy echo (D-10), not the full auth payload.
+
+const VALID_LANGUAGE_POLICY = { enabledLanguages: ["it", "en"], defaultUiLanguage: "en" };
+
+describe("Phase 255 language policy route (LANG-01, D-06/D-08)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("admin PUT returns the resolved echo of exactly the two language fields", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({ id: "row-lang" });
+
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/languages")
+      .set("Authorization", `Bearer ${token}`)
+      .send(VALID_LANGUAGE_POLICY);
+
+    expect(res.status).toBe(200);
+    // D-10 echo: EXACTLY the two resolved fields, never the full auth-config
+    // payload (no booleans, no maxUploadBytes).
+    expect(res.body).toEqual({ enabledLanguages: ["it", "en"], defaultUiLanguage: "en" });
+    // Both global rows are written (canonical CSV) with no org target.
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "UI_LANGUAGES_ENABLED", value: "it,en", organizationId: null },
+    });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "UI_DEFAULT_LANGUAGE", value: "en", organizationId: null },
+    });
+  });
+
+  it("non-admin gets 403 and nothing is written", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/languages")
+      .set("Authorization", `Bearer ${token}`)
+      .send(VALID_LANGUAGE_POLICY);
+
+    expect(res.status).toBe(403);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("no token gets 401", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/languages")
+      .send(VALID_LANGUAGE_POLICY);
+
+    expect(res.status).toBe(401);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying organizationId gets 400 with an explicit message (strict body)", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/languages")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ ...VALID_LANGUAGE_POLICY, organizationId: ORG_A });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect((res.body.message as string).length).toBeGreaterThan(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("a query ?organizationId= gets 400 (the keys are global-only)", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put(`/api/system/settings/languages?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(VALID_LANGUAGE_POLICY);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["UI_LANGUAGES_ENABLED", "UI_DEFAULT_LANGUAGE"])(
+    "the generic bulk PUT rejects %s with 400 and writes nothing (sole write path)",
+    async (key) => {
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+      const token = generateTestToken(adminUser.id);
+      const res = await request(app)
+        .put("/api/system/settings")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ configs: [{ key, value: "it,en" }] });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBeDefined();
+      expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    },
+  );
+});
+
+// ─── Phase 259 (PROF-01): dedicated instance avatar-cap write route ───
+//
+// PUT /api/system/settings/avatar-cap is the SOLE write path for the
+// global-only AVATAR_MAX_SIZE_KB key. The body is the whole cap
+// ({ maxSizeKb: number | null }); the server clamps into [64, 5120] KB,
+// invalidates the global config cache after every write, and echoes the
+// stored value plus the effective byte cap. organizationId (body key or
+// query) is an explicit 400; the generic bulk PUT cannot write the key.
+
+describe("Phase 259 avatar cap route (PROF-01)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Install the fake Redis so invalidateGlobalConfigCache's DEL is observable
+    // (bootstrap keeps getRedis() null — other suites see the real degrade).
+    redisTest.set(mockRedis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    // No existing global row → the write helper takes the create arm.
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: "row-avatar", ...data }),
+    );
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  afterAll(() => {
+    redisTest.reset();
+  });
+
+  it("admin PUT with 1024 stores the clamped value and echoes stored + effective bytes", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 1024 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ maxSizeKb: 1024, maxAvatarBytes: 1048576 });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "AVATAR_MAX_SIZE_KB", value: "1024", organizationId: null },
+    });
+  });
+
+  it("non-admin gets 403 and nothing is written", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 1024 });
+
+    expect(res.status).toBe(403);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("no token gets 401", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .send({ maxSizeKb: 1024 });
+
+    expect(res.status).toBe(401);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying organizationId gets 400 with an explicit message (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 1024, organizationId: ORG_A });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect((res.body.message as string).length).toBeGreaterThan(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("a query ?organizationId= gets 400 (the key is global-only)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put(`/api/system/settings/avatar-cap?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 1024 });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("clamps above the ceiling: 999999 → 5120 / 5242880", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 999999 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ maxSizeKb: 5120, maxAvatarBytes: 5242880 });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "AVATAR_MAX_SIZE_KB", value: "5120", organizationId: null },
+    });
+  });
+
+  it("clamps below the floor: 0 → 64 / 65536", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 0 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ maxSizeKb: 64, maxAvatarBytes: 65536 });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "AVATAR_MAX_SIZE_KB", value: "64", organizationId: null },
+    });
+  });
+
+  it("stores a submitted bound unchanged: 64 and 5120 are not re-clamped", async () => {
+    const token = generateTestToken(adminUser.id);
+    const low = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 64 });
+    expect(low.status).toBe(200);
+    expect(low.body).toEqual({ maxSizeKb: 64, maxAvatarBytes: 65536 });
+    const high = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 5120 });
+    expect(high.status).toBe(200);
+    expect(high.body).toEqual({ maxSizeKb: 5120, maxAvatarBytes: 5242880 });
+  });
+
+  it("null is the reset convention: writes \"\" (no row delete) and echoes null", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: null });
+
+    expect(res.status).toBe(200);
+    // After the reset the next read falls to ENV then the 512 KB default.
+    expect(res.body).toEqual({ maxSizeKb: null, maxAvatarBytes: 524288 });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "AVATAR_MAX_SIZE_KB", value: "", organizationId: null },
+    });
+  });
+
+  it("rejects a non-integer with 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 1.5 });
+
+    expect(res.status).toBe(400);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("the generic bulk PUT rejects AVATAR_MAX_SIZE_KB with 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "AVATAR_MAX_SIZE_KB", value: "1024" }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBeDefined();
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("invalidates the global config cache after a clamped write AND after a reset", async () => {
+    const token = generateTestToken(adminUser.id);
+    const clamped = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: 1024 });
+    expect(clamped.status).toBe(200);
+    const reset = await request(app)
+      .put("/api/system/settings/avatar-cap")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSizeKb: null });
+    expect(reset.status).toBe(200);
+
+    // Both writes invalidate the legacy global key (T-259-09).
+    expect(mockRedis.del).toHaveBeenCalledWith("config:AVATAR_MAX_SIZE_KB");
+    // One DEL per write: the clamped write and the reset each invalidate once.
+    const targeted = (mockRedis.del as jest.Mock).mock.calls.filter(
+      (call) => call[0] === "config:AVATAR_MAX_SIZE_KB",
+    );
+    expect(targeted).toHaveLength(2);
+  });
+
+  it("updateSettings (service caller bypassing the route schema) rejects the key, writes nothing", async () => {
+    // This is the RESEARCH Pitfall 7 gate the route schema cannot cover: a
+    // direct service call must not persist a value the dedicated contract
+    // would refuse.
+    const result = await updateSettings([
+      { key: "AVATAR_MAX_SIZE_KB", value: "1024" },
+    ]);
+
+    expect(result.rejected).toContain("AVATAR_MAX_SIZE_KB");
+    expect(result.updated).toHaveLength(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
   });
 });

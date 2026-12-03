@@ -1,29 +1,35 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import "./helpers/setupEnv";
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 
 // Mock prisma BEFORE importing the rotation module — the script imports the
 // real prisma singleton, which would try to connect to Postgres otherwise.
+// Every delegate the registry touches is declared so the complete sweep can run
+// against empty defaults after each reset.
 jest.mock("../utils/prisma", () => {
   const mock = {
     systemConfig: {
       findFirst: jest.fn(),
+      findMany: jest.fn(),
       update: jest.fn(),
       create: jest.fn(),
       deleteMany: jest.fn(),
     },
-    provider: {
-      findMany: jest.fn(),
-      update: jest.fn(),
-    },
-    backupDestination: {
-      findMany: jest.fn(),
-      update: jest.fn(),
-    },
+    provider: { findMany: jest.fn(), update: jest.fn() },
+    userProviderKey: { findMany: jest.fn(), update: jest.fn() },
+    mCPConnection: { findMany: jest.fn(), update: jest.fn() },
+    chatConnector: { findMany: jest.fn(), update: jest.fn() },
+    pluginInstall: { findMany: jest.fn(), update: jest.fn() },
+    dlpEntity: { findMany: jest.fn(), update: jest.fn() },
+    ssoConfig: { findMany: jest.fn(), update: jest.fn() },
+    mfaCredential: { findMany: jest.fn(), update: jest.fn() },
+    backupDestination: { findMany: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(),
     $disconnect: jest.fn(),
   };
@@ -48,6 +54,36 @@ const KEY_A = Buffer.alloc(32, 0xaa).toString("base64");
 const KEY_B = Buffer.alloc(32, 0xbb).toString("base64");
 const KEY_C = Buffer.alloc(32, 0xcc).toString("base64");
 
+// The ordered, complete registry. A drift here is a deliberate review event.
+const EXPECTED_IDS = [
+  "provider.apiKey",
+  "backupDestination.config",
+  "userProviderKey.apiKeyEncrypted",
+  "mCPConnection.credentialsEncrypted",
+  "chatConnector.botTokenEncrypted",
+  "chatConnector.configEncrypted",
+  "pluginInstall.licenseKeyEncrypted",
+  "dlpEntity.originalEncrypted",
+  "ssoConfig.clientSecretEncrypted",
+  "ssoConfig.ldapBindPasswordEncrypted",
+  "mfaCredential.secretEncrypted",
+  "mfaCredential.pendingSecretEncrypted",
+  "systemConfig.value",
+];
+
+const SWEEP_DELEGATES = [
+  "provider",
+  "userProviderKey",
+  "mCPConnection",
+  "chatConnector",
+  "pluginInstall",
+  "dlpEntity",
+  "ssoConfig",
+  "backupDestination",
+  "mfaCredential",
+  "systemConfig",
+] as const;
+
 function setKeyEnv(opts: { current?: string; previous?: string[] }) {
   delete process.env.ENCRYPTION_KEY;
   delete process.env.LEGACY_PREVIOUS_ENCRYPTION_KEYS;
@@ -57,23 +93,73 @@ function setKeyEnv(opts: { current?: string; previous?: string[] }) {
   resetEncryptionKeyCache();
 }
 
-describe("rotate-encryption-key — ENCRYPTED_COLUMNS registry (Pitfall 2)", () => {
-  it("lists exactly 2 entries: provider.apiKey + backupDestination.config", () => {
-    expect(ENCRYPTED_COLUMNS).toHaveLength(2);
-    const tables = ENCRYPTED_COLUMNS.map((c) => `${c.table}.${c.column}`);
-    expect(tables).toEqual(["provider.apiKey", "backupDestination.config"]);
-    expect(ENCRYPTED_COLUMNS.some((c) => (c.table as string) === "system_config")).toBe(false);
-    expect(ENCRYPTED_COLUMNS.some((c) => (c.table as string) === "mcp_connections")).toBe(false);
+// jest.resetAllMocks() clears the factory implementations, so every delegate
+// the sweep walks needs an explicit empty default after each reset.
+function stubEmptySweeps() {
+  for (const name of SWEEP_DELEGATES) {
+    ((prisma as unknown as Record<string, { findMany: jest.Mock }>)[name]!.findMany)
+      .mockResolvedValue([]);
+  }
+  (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
+  (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
+  (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
+}
+
+describe("rotate-encryption-key — ENCRYPTED_COLUMNS registry", () => {
+  it("pins the complete ordered registry and fails when a *Encrypted schema column is absent", () => {
+    expect(ENCRYPTED_COLUMNS.map((c) => c.id)).toEqual(EXPECTED_IDS);
+    expect(new Set(ENCRYPTED_COLUMNS.map((c) => c.id)).size).toBe(EXPECTED_IDS.length);
+    expect(ENCRYPTED_COLUMNS).toHaveLength(13);
+
+    // Drift guard: every *Encrypted schema field must be registered. Limitation:
+    // columns whose name does not end in `Encrypted` (provider.apiKey,
+    // backupDestination.config, systemConfig.value) are covered only by the
+    // explicit expected-id list above, not inferred from the schema.
+    const prismaDir = path.join(__dirname, "..", "..", "prisma");
+    const schemaEncryptedColumns = new Set<string>();
+    for (const file of fs.readdirSync(prismaDir).filter((f) => f.endsWith(".prisma"))) {
+      const text = fs.readFileSync(path.join(prismaDir, file), "utf8");
+      for (const line of text.split("\n")) {
+        const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)Encrypted\b/.exec(line);
+        if (match) schemaEncryptedColumns.add(`${match[1]}Encrypted`);
+      }
+    }
+    expect(schemaEncryptedColumns.size).toBe(10);
+    const registryColumns = new Set(ENCRYPTED_COLUMNS.map((c) => c.column));
+    for (const column of schemaEncryptedColumns) {
+      expect(registryColumns.has(column)).toBe(true);
+    }
   });
 
   it("backupDestination entry has includeDeleted: true (Pitfall 4)", () => {
-    const bd = ENCRYPTED_COLUMNS.find((c) => c.table === "backupDestination");
+    const bd = ENCRYPTED_COLUMNS.find((c) => c.id === "backupDestination.config");
     expect(bd?.includeDeleted).toBe(true);
   });
 
   it("provider entry has includeDeleted: false (no deletedAt field)", () => {
-    const p = ENCRYPTED_COLUMNS.find((c) => c.table === "provider");
+    const p = ENCRYPTED_COLUMNS.find((c) => c.id === "provider.apiKey");
     expect(p?.includeDeleted).toBe(false);
+  });
+
+  it("systemConfig.value is key-scoped to SMTP_PASS + INSTANCE_LICENSE and never the marker", () => {
+    const sc = ENCRYPTED_COLUMNS.find((c) => c.id === "systemConfig.value");
+    expect(sc?.where).toEqual({ key: { in: ["SMTP_PASS", "INSTANCE_LICENSE"] } });
+    expect(typeof sc?.scopeNote).toBe("string");
+    expect(sc?.scopeNote?.length ?? 0).toBeGreaterThan(0);
+    expect(JSON.stringify(sc?.where)).not.toContain("encryption_key_rotation_progress");
+  });
+
+  it("the systemConfig sweep passes the key filter and no deletedAt predicate", async () => {
+    jest.resetAllMocks();
+    stubEmptySweeps();
+    setKeyEnv({ current: KEY_B, previous: [KEY_A] });
+
+    await runRotation({ dryRun: false, resume: false });
+
+    const sysCall = (prisma.systemConfig.findMany as jest.Mock).mock.calls[0]?.[0];
+    expect(sysCall.where).toEqual({ key: { in: ["SMTP_PASS", "INSTANCE_LICENSE"] } });
+    expect(JSON.stringify(sysCall)).not.toContain("deletedAt");
   });
 });
 
@@ -105,6 +191,7 @@ describe("rotate-encryption-key — classify helper", () => {
 describe("rotate-encryption-key — rotation skip-already-new (idempotent)", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    stubEmptySweeps();
     setKeyEnv({ current: KEY_B });
   });
 
@@ -113,11 +200,6 @@ describe("rotate-encryption-key — rotation skip-already-new (idempotent)", () 
     (prisma.provider.findMany as jest.Mock)
       .mockResolvedValueOnce([{ id: "p1", apiKey: activeCiphertext }])
       .mockResolvedValueOnce([]);
-    (prisma.backupDestination.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
     (prisma.$transaction as jest.Mock).mockImplementation(async (cb: any) => cb({
       provider: { findUnique: jest.fn().mockResolvedValue({ apiKey: activeCiphertext }), update: jest.fn() },
     }));
@@ -125,14 +207,15 @@ describe("rotate-encryption-key — rotation skip-already-new (idempotent)", () 
     const result = await runRotation({ dryRun: false, resume: false });
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(result.provider.skipped).toBe(1);
-    expect(result.provider.reEncrypted).toBe(0);
+    expect(result.perColumn["provider.apiKey"]!.skipped).toBe(1);
+    expect(result.perColumn["provider.apiKey"]!.reEncrypted).toBe(0);
   });
 });
 
 describe("rotate-encryption-key — rotation re-encrypts legacy row", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    stubEmptySweeps();
   });
 
   it("re-encrypts a legacy row inside a prisma.$transaction; after, it decrypts with the new key", async () => {
@@ -144,11 +227,6 @@ describe("rotate-encryption-key — rotation re-encrypts legacy row", () => {
     (prisma.provider.findMany as jest.Mock)
       .mockResolvedValueOnce([{ id: "p1", apiKey: legacyCiphertext }])
       .mockResolvedValueOnce([]);
-    (prisma.backupDestination.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     let capturedUpdate: any = null;
     (prisma.$transaction as jest.Mock).mockImplementation(async (cb: any) => {
@@ -167,17 +245,49 @@ describe("rotate-encryption-key — rotation re-encrypts legacy row", () => {
     const result = await runRotation({ dryRun: false, resume: false });
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(result.provider.reEncrypted).toBe(1);
+    expect(result.perColumn["provider.apiKey"]!.reEncrypted).toBe(1);
     expect(capturedUpdate).not.toBeNull();
     // The re-encrypted value must decrypt with the new key (chain[0] = KEY_B).
     setKeyEnv({ current: KEY_B, previous: [KEY_A] });
     expect(decrypt(capturedUpdate.data.apiKey)).toBe("legacy-secret-value");
+  });
+
+  it("re-encrypts a ChatConnector bot token — a column the old two-entry registry never touched", async () => {
+    setKeyEnv({ current: KEY_A });
+    const legacyBotToken = encrypt("bot-token-secret");
+    setKeyEnv({ current: KEY_B, previous: [KEY_A] });
+
+    (prisma.chatConnector.findMany as jest.Mock)
+      .mockResolvedValueOnce([{ id: "cc1", botTokenEncrypted: legacyBotToken }])
+      .mockResolvedValueOnce([]);
+
+    let capturedUpdate: any = null;
+    (prisma.$transaction as jest.Mock).mockImplementation(async (cb: any) => {
+      const tx = {
+        chatConnector: {
+          findUnique: jest.fn().mockResolvedValue({ botTokenEncrypted: legacyBotToken }),
+          update: jest.fn((args: any) => {
+            capturedUpdate = args;
+            return {};
+          }),
+        },
+      };
+      return cb(tx);
+    });
+
+    const result = await runRotation({ dryRun: false, resume: false });
+
+    expect(result.perColumn["chatConnector.botTokenEncrypted"]!.reEncrypted).toBe(1);
+    expect(capturedUpdate).not.toBeNull();
+    setKeyEnv({ current: KEY_B, previous: [KEY_A] });
+    expect(decrypt(capturedUpdate.data.botTokenEncrypted)).toBe("bot-token-secret");
   });
 });
 
 describe("rotate-encryption-key — fail-closed undecryptable (D-07)", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    stubEmptySweeps();
   });
 
   it("throws an Error naming {table, id} and aborts the sweep — no later row touched", async () => {
@@ -191,10 +301,6 @@ describe("rotate-encryption-key — fail-closed undecryptable (D-07)", () => {
         { id: "p-second", apiKey: undecryptableCt },
       ])
       .mockResolvedValueOnce([]);
-    (prisma.backupDestination.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
     (prisma.$transaction as jest.Mock).mockResolvedValue({});
 
     await expect(
@@ -209,16 +315,11 @@ describe("rotate-encryption-key — fail-closed undecryptable (D-07)", () => {
 describe("rotate-encryption-key — resume marker (D-08)", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    stubEmptySweeps();
   });
 
   it("writes the marker via direct find-first-then-write (NOT updateSettings)", async () => {
     setKeyEnv({ current: KEY_B, previous: [KEY_A] });
-    (prisma.provider.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.backupDestination.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     await runRotation({ dryRun: false, resume: false });
 
@@ -236,38 +337,62 @@ describe("rotate-encryption-key — resume marker (D-08)", () => {
     const parsed = JSON.parse(createArgs.data.value);
     expect(parsed.toKeyFingerprint).toBe(keyFingerprint(Buffer.from(KEY_B, "base64")));
     expect(JSON.stringify(createArgs.data.value)).not.toContain(KEY_B);
+    // A fresh marker starts at the first entry id (table.column), not a model name.
+    expect(parsed.lastTable).toBe("provider.apiKey");
   });
 
-  it("--resume reads the marker and skips the completed table/row", async () => {
+  it("--resume skips entries completed before the marker entry and resumes the rest in-entry", async () => {
     setKeyEnv({ current: KEY_B, previous: [KEY_A] });
     const chain = getDecryptKeyChain();
     const marker = {
       fromKeyFingerprint: keyFingerprint(Buffer.from(KEY_A, "base64")),
       toKeyFingerprint: keyFingerprint(chain[0]!),
       startedAt: new Date().toISOString(),
-      lastTable: "provider",
-      lastId: "p-done",
+      lastTable: "backupDestination.config",
+      lastId: "bd-done",
       status: "in_progress",
     };
     (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue({
       key: "encryption_key_rotation_progress",
       value: JSON.stringify(marker),
     });
-    // backupDestination still has rows to sweep.
-    (prisma.provider.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.backupDestination.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     const result = await runRotation({ dryRun: false, resume: true });
 
-    // Provider table skipped (marker.lastTable === "provider"); the findMany
-    // cursor for provider must not re-visit rows before lastId. We assert the
-    // provider sweep reported 0 processed rows (skipped via resume).
-    expect(result.provider.reEncrypted).toBe(0);
-    expect(result.provider.skipped).toBe(0);
-    expect(result.resumedFrom).toEqual({ lastTable: "provider", lastId: "p-done" });
+    // provider.apiKey precedes the marker entry → skipped entirely.
+    expect(prisma.provider.findMany).not.toHaveBeenCalled();
+    expect(result.perColumn["provider.apiKey"]!.visited).toBe(0);
+    // The marker entry resumes from lastId (cursor), not from the first row.
+    const bdArgs = (prisma.backupDestination.findMany as jest.Mock).mock.calls[0][0];
+    expect(bdArgs).toMatchObject({ skip: 1, cursor: { id: "bd-done" } });
+    expect(result.resumedFrom).toEqual({ lastTable: "backupDestination.config", lastId: "bd-done" });
+  });
+
+  it("a pre-expansion marker holding a bare model name starts a fresh, idempotent sweep", async () => {
+    setKeyEnv({ current: KEY_B, previous: [KEY_A] });
+    const chain = getDecryptKeyChain();
+    const activeCiphertext = encrypt("already-rotated");
+    const legacyMarker = {
+      fromKeyFingerprint: keyFingerprint(Buffer.from(KEY_A, "base64")),
+      toKeyFingerprint: keyFingerprint(chain[0]!),
+      startedAt: new Date().toISOString(),
+      lastTable: "provider", // bare model name — matches no registry entry
+      lastId: "p-done",
+      status: "in_progress",
+    };
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue({
+      key: "encryption_key_rotation_progress",
+      value: JSON.stringify(legacyMarker),
+    });
+    (prisma.provider.findMany as jest.Mock)
+      .mockResolvedValueOnce([{ id: "p1", apiKey: activeCiphertext }])
+      .mockResolvedValueOnce([]);
+
+    const result = await runRotation({ dryRun: false, resume: true });
+
+    // Not skipped: the table is swept from the start.
+    expect(prisma.provider.findMany).toHaveBeenCalled();
+    expect(result.perColumn["provider.apiKey"]!.visited).toBe(1);
   });
 
   it("a marker with a non-matching toKeyFingerprint is ignored (fresh sweep)", async () => {
@@ -276,7 +401,7 @@ describe("rotate-encryption-key — resume marker (D-08)", () => {
       fromKeyFingerprint: "deadbeef",
       toKeyFingerprint: "cafef00d", // does NOT match KEY_B fingerprint
       startedAt: new Date().toISOString(),
-      lastTable: "provider",
+      lastTable: "provider.apiKey",
       lastId: "p-old",
       status: "in_progress",
     };
@@ -284,11 +409,6 @@ describe("rotate-encryption-key — resume marker (D-08)", () => {
       key: "encryption_key_rotation_progress",
       value: JSON.stringify(staleMarker),
     });
-    (prisma.provider.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.backupDestination.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     const result = await runRotation({ dryRun: false, resume: true });
 
@@ -299,6 +419,7 @@ describe("rotate-encryption-key — resume marker (D-08)", () => {
 describe("rotate-encryption-key --dry-run no-write", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    stubEmptySweeps();
   });
 
   it("decrypts + classifies + reports but NEVER calls prisma.update / $transaction; marker NOT written", async () => {
@@ -309,11 +430,6 @@ describe("rotate-encryption-key --dry-run no-write", () => {
     (prisma.provider.findMany as jest.Mock)
       .mockResolvedValueOnce([{ id: "p1", apiKey: legacyCiphertext }])
       .mockResolvedValueOnce([]);
-    (prisma.backupDestination.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     const result = await runRotation({ dryRun: true, resume: false });
 
@@ -322,14 +438,15 @@ describe("rotate-encryption-key --dry-run no-write", () => {
     expect(prisma.systemConfig.create).not.toHaveBeenCalled();
     expect(prisma.systemConfig.update).not.toHaveBeenCalled();
     expect(prisma.systemConfig.deleteMany).not.toHaveBeenCalled();
-    expect(result.provider.legacyDetected).toBe(1);
-    expect(result.provider.reEncrypted).toBe(0);
+    expect(result.perColumn["provider.apiKey"]!.legacyDetected).toBe(1);
+    expect(result.perColumn["provider.apiKey"]!.reEncrypted).toBe(0);
   });
 });
 
 describe("rotate-encryption-key — sweep includes soft-deleted BackupDestination (Pitfall 4)", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    stubEmptySweeps();
   });
 
   it("visits a BackupDestination row with deletedAt IS NOT NULL", async () => {
@@ -344,14 +461,9 @@ describe("rotate-encryption-key — sweep includes soft-deleted BackupDestinatio
       deletedAt: new Date("2026-01-01").toISOString(),
     };
 
-    (prisma.provider.findMany as jest.Mock).mockResolvedValue([]);
     (prisma.backupDestination.findMany as jest.Mock)
       .mockResolvedValueOnce([deletedRow])
       .mockResolvedValueOnce([]);
-    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.systemConfig.create as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.update as jest.Mock).mockResolvedValue({});
-    (prisma.systemConfig.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     let capturedWhere: any = null;
     (prisma.$transaction as jest.Mock).mockImplementation(async (cb: any) => {
@@ -372,7 +484,7 @@ describe("rotate-encryption-key — sweep includes soft-deleted BackupDestinatio
     // The findMany call must NOT include a deletedAt: null filter.
     const findArgs = (prisma.backupDestination.findMany as jest.Mock).mock.calls[0][0];
     expect(JSON.stringify(findArgs)).not.toContain("deletedAt");
-    expect(result.backupDestination.reEncrypted).toBe(1);
+    expect(result.perColumn["backupDestination.config"]!.reEncrypted).toBe(1);
     expect(capturedWhere.id).toBe("bd-soft-deleted");
   });
 });

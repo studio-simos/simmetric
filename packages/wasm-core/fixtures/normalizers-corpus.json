@@ -1,0 +1,1598 @@
+[
+  {
+    "function": "normalizeMetadata",
+    "entries": [
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> undefined"
+      },
+      {
+        "input": [
+          "{\"modelUsed\":\"m1\",\"sources\":[]}"
+        ],
+        "note": "JSON string parsed, array sources kept"
+      },
+      {
+        "input": [
+          "{not json"
+        ],
+        "note": "malformed JSON string -> undefined"
+      },
+      {
+        "input": [
+          {
+            "modelUsed": "m2"
+          }
+        ],
+        "note": "object passes through"
+      },
+      {
+        "input": [
+          {
+            "modelUsed": "m3",
+            "sources": "junk"
+          }
+        ],
+        "note": "non-array sources dropped"
+      },
+      {
+        "input": [
+          "[1,2,3]"
+        ],
+        "note": "JSON array string -> not a record -> undefined"
+      },
+      {
+        "input": [
+          "42"
+        ],
+        "note": "JSON number string -> undefined"
+      },
+      {
+        "input": [
+          "\"str\""
+        ],
+        "note": "JSON string literal -> undefined"
+      },
+      {
+        "input": [
+          "null"
+        ],
+        "note": "JSON null string -> undefined"
+      },
+      {
+        "input": [
+          {
+            "sources": [
+              1,
+              "a",
+              null
+            ]
+          }
+        ],
+        "note": "array sources kept as-is"
+      },
+      {
+        "input": [
+          {}
+        ],
+        "note": "empty object passes through"
+      },
+      {
+        "input": [
+          {
+            "sources": [],
+            "a": 1,
+            "b": null
+          }
+        ],
+        "note": "key order preserved"
+      }
+    ]
+  },
+  {
+    "function": "normalizeChatMessage",
+    "entries": [
+      {
+        "input": [
+          {
+            "id": "m1",
+            "role": "assistant",
+            "content": "Ciao",
+            "metadata": "{\"modelUsed\":\"m1\"}",
+            "createdAt": "2026-11-03T10:00:00.000Z"
+          }
+        ],
+        "note": "JSON-string metadata parsed, ISO createdAt kept"
+      },
+      {
+        "input": [
+          {
+            "id": "m2",
+            "role": "user",
+            "content": "x"
+          }
+        ],
+        "note": "missing metadata/createdAt -> createdAt empty string, no metadata key"
+      },
+      {
+        "input": [
+          {
+            "id": "m1",
+            "role": "user",
+            "content": "c",
+            "attachedDocumentId": "d1",
+            "attachedDocumentName": "Manuale.pdf",
+            "createdAt": "2026-11-03T10:00:00Z"
+          }
+        ],
+        "note": "attachment fields mapped into metadata"
+      },
+      {
+        "input": [
+          {
+            "id": "m3",
+            "role": "user",
+            "content": "c",
+            "attachedDocumentId": 123
+          }
+        ],
+        "note": "non-string attachedDocumentId ignored"
+      },
+      {
+        "input": [
+          {
+            "id": "m4",
+            "role": "user",
+            "content": "c",
+            "attachedDocumentId": ""
+          }
+        ],
+        "note": "empty-string attachedDocumentId ignored"
+      },
+      {
+        "input": [
+          {
+            "id": "m5",
+            "role": "user",
+            "content": "c",
+            "attachedDocumentId": "d1"
+          }
+        ],
+        "note": "attachment without name -> metadata with id only"
+      },
+      {
+        "input": [
+          {
+            "id": "m6",
+            "role": "user",
+            "content": "c",
+            "metadata": {
+              "a": 1
+            },
+            "attachedDocumentId": "d2",
+            "attachedDocumentName": ""
+          }
+        ],
+        "note": "empty name omitted, id merged over base metadata"
+      },
+      {
+        "input": [
+          {
+            "id": "m7",
+            "role": "user",
+            "content": "c",
+            "createdAt": 1700000000000
+          }
+        ],
+        "note": "numeric createdAt passes through"
+      },
+      {
+        "input": [
+          {
+            "id": "m8",
+            "role": "user",
+            "content": "c",
+            "createdAt": null
+          }
+        ],
+        "note": "null createdAt -> empty string"
+      },
+      {
+        "input": [
+          {
+            "id": "m9",
+            "role": "user",
+            "content": "c",
+            "metadata": "{bad"
+          }
+        ],
+        "note": "malformed metadata string -> no metadata key"
+      },
+      {
+        "input": [
+          {
+            "id": "m10",
+            "role": "user",
+            "content": "c",
+            "metadata": {
+              "sources": "x",
+              "attachedDocumentId": "old"
+            },
+            "attachedDocumentId": "d3"
+          }
+        ],
+        "note": "non-array sources dropped, attachedDocumentId overwrites in place"
+      },
+      {
+        "input": [
+          {
+            "role": "user",
+            "content": "c"
+          }
+        ],
+        "note": "missing id -> key omitted from JSON output"
+      }
+    ]
+  },
+  {
+    "function": "normalizeChatMessages",
+    "entries": [
+      {
+        "input": [
+          [
+            {
+              "id": "a",
+              "role": "user",
+              "content": "hi"
+            },
+            {
+              "id": "b",
+              "role": "assistant",
+              "content": "yo"
+            }
+          ]
+        ],
+        "note": "two valid messages"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": 1,
+              "content": "x"
+            },
+            {
+              "id": "ok",
+              "content": "y"
+            },
+            {
+              "content": "no id"
+            },
+            {
+              "id": "noContent"
+            },
+            null,
+            "str",
+            42
+          ]
+        ],
+        "note": "only string id+content rows survive"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "m",
+              "content": "c",
+              "metadata": "{\"k\":1}",
+              "createdAt": "2026-01-01T00:00:00.000Z",
+              "attachedDocumentId": "d",
+              "attachedDocumentName": "n.pdf"
+            }
+          ]
+        ],
+        "note": "full row with attachment + metadata string"
+      },
+      {
+        "input": [
+          []
+        ],
+        "note": "empty array -> empty array"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "a",
+              "content": "c",
+              "role": 5
+            }
+          ]
+        ],
+        "note": "non-string role passes through"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "a",
+              "content": "c",
+              "metadata": null
+            }
+          ]
+        ],
+        "note": "explicit null metadata -> no metadata key"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "a",
+              "content": "c",
+              "createdAt": null
+            }
+          ]
+        ],
+        "note": "explicit null createdAt -> empty string"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "a",
+              "content": "c",
+              "extra": "dropped"
+            }
+          ]
+        ],
+        "note": "unknown keys are not copied"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "a",
+              "content": "c",
+              "attachedDocumentId": null
+            }
+          ]
+        ],
+        "note": "explicit null attachment -> ignored"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "ünïcode",
+              "content": "emoji 🎉",
+              "role": "user"
+            }
+          ]
+        ],
+        "note": "unicode passthrough"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "a",
+              "content": "c"
+            },
+            {
+              "id": "b",
+              "content": "d",
+              "metadata": {
+                "sources": "junk"
+              }
+            }
+          ]
+        ],
+        "note": "metadata reduced to empty object stays present"
+      }
+    ]
+  },
+  {
+    "function": "normalizeChatList",
+    "entries": [
+      {
+        "input": [
+          [
+            {
+              "id": "c1",
+              "name": "A"
+            }
+          ]
+        ],
+        "note": "legacy array, model/providerId null"
+      },
+      {
+        "input": [
+          {
+            "items": [
+              {
+                "id": "c2"
+              }
+            ],
+            "nextCursor": null
+          }
+        ],
+        "note": "paginated envelope unwrapped"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "c3",
+              "providerId": "p1",
+              "model": "claude-sonnet-5"
+            }
+          ]
+        ],
+        "note": "model and providerId kept"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> empty list"
+      },
+      {
+        "input": [
+          {
+            "other": 1
+          }
+        ],
+        "note": "object without items -> empty list"
+      },
+      {
+        "input": [
+          {
+            "items": "not-array"
+          }
+        ],
+        "note": "non-array items -> empty list"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": 5
+            },
+            {
+              "id": "ok",
+              "model": "  ",
+              "providerId": ""
+            }
+          ]
+        ],
+        "note": "non-string id skipped; blank strings -> null"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "c",
+              "model": "m",
+              "extra": 1,
+              "nested": {
+                "a": 2
+              }
+            }
+          ]
+        ],
+        "note": "extra keys spread first, providerId appended"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "c",
+              "providerId": "p",
+              "model": "m"
+            }
+          ]
+        ],
+        "note": "existing keys keep their spread position"
+      },
+      {
+        "input": [
+          "string"
+        ],
+        "note": "string -> empty list"
+      },
+      {
+        "input": [
+          [
+            {
+              "name": "no id"
+            }
+          ]
+        ],
+        "note": "row without string id skipped"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "c",
+              "model": 42
+            }
+          ]
+        ],
+        "note": "non-string model -> null"
+      }
+    ]
+  },
+  {
+    "function": "chatTimestamp",
+    "entries": [
+      {
+        "input": [
+          "2026-11-03T10:00:00.000Z"
+        ],
+        "note": "ISO with Z"
+      },
+      {
+        "input": [
+          "2026-11-03"
+        ],
+        "note": "date-only is UTC midnight"
+      },
+      {
+        "input": [
+          "2026-11-03T10:00:00+02:00"
+        ],
+        "note": "positive offset"
+      },
+      {
+        "input": [
+          "2026-11-03T10:00:00-05:00"
+        ],
+        "note": "negative offset"
+      },
+      {
+        "input": [
+          "2026-11-03T10:00:00.500Z"
+        ],
+        "note": "fractional seconds"
+      },
+      {
+        "input": [
+          1000
+        ],
+        "note": "finite number passes through"
+      },
+      {
+        "input": [
+          0
+        ],
+        "note": "zero"
+      },
+      {
+        "input": [
+          -5
+        ],
+        "note": "negative finite number passes through"
+      },
+      {
+        "input": [
+          "not a date"
+        ],
+        "note": "unparseable -> 0"
+      },
+      {
+        "input": [
+          ""
+        ],
+        "note": "empty string -> 0"
+      },
+      {
+        "input": [
+          "2026-13-01T00:00:00Z"
+        ],
+        "note": "month out of range -> 0"
+      },
+      {
+        "input": [
+          "2026-02-30"
+        ],
+        "note": "V8 rolls over-range day into next month (2026-03-02)"
+      }
+    ]
+  },
+  {
+    "function": "normalizeChatTokens",
+    "entries": [
+      {
+        "input": [
+          {
+            "totalInput": 10,
+            "totalOutput": 5,
+            "total": 15,
+            "perMessage": [
+              {
+                "id": "r1",
+                "role": "user",
+                "input": 10,
+                "output": 0,
+                "total": 10
+              }
+            ]
+          }
+        ],
+        "note": "full read with one row"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 0,
+            "totalOutput": 0,
+            "total": 0
+          }
+        ],
+        "note": "absent perMessage -> empty rows"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3,
+            "perMessage": null
+          }
+        ],
+        "note": "null perMessage -> empty rows"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3,
+            "perMessage": "x"
+          }
+        ],
+        "note": "non-array perMessage -> null"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": -1,
+            "totalOutput": 0,
+            "total": 0
+          }
+        ],
+        "note": "negative count -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1.5,
+            "totalOutput": 0,
+            "total": 0
+          }
+        ],
+        "note": "non-integer count -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2
+          }
+        ],
+        "note": "missing total -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3,
+            "perMessage": [
+              {
+                "id": "",
+                "role": "r",
+                "input": 1,
+                "output": 1,
+                "total": 2
+              },
+              {
+                "id": "ok",
+                "role": "r",
+                "input": 0,
+                "output": 0,
+                "total": 0
+              },
+              null,
+              {
+                "id": "x"
+              }
+            ]
+          }
+        ],
+        "note": "malformed rows skipped, not fatal"
+      },
+      {
+        "input": [
+          []
+        ],
+        "note": "array is not a record -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": "10",
+            "totalOutput": 0,
+            "total": 0
+          }
+        ],
+        "note": "numeric string is not a count -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3,
+            "perMessage": [
+              {
+                "id": "a",
+                "role": "user",
+                "input": 1,
+                "output": 1,
+                "total": 2,
+                "extra": "dropped"
+              }
+            ]
+          }
+        ],
+        "note": "row extra keys dropped"
+      }
+    ]
+  },
+  {
+    "function": "normalizeTodayTokens",
+    "entries": [
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3,
+            "since": "2026-11-12T00:00:00.000Z"
+          }
+        ],
+        "note": "full read with since"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3
+          }
+        ],
+        "note": "absent since -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3,
+            "since": null
+          }
+        ],
+        "note": "null since -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 2,
+            "total": 3,
+            "since": 42
+          }
+        ],
+        "note": "non-string since -> null result"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 0,
+            "totalOutput": 0,
+            "total": 0,
+            "since": ""
+          }
+        ],
+        "note": "empty-string since kept"
+      },
+      {
+        "input": [
+          {
+            "totalInput": -1,
+            "totalOutput": 0,
+            "total": 0
+          }
+        ],
+        "note": "negative count -> null"
+      },
+      {
+        "input": [
+          []
+        ],
+        "note": "array -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1.5,
+            "totalOutput": 0,
+            "total": 0
+          }
+        ],
+        "note": "non-integer -> null"
+      },
+      {
+        "input": [
+          {
+            "totalInput": 1,
+            "totalOutput": 0
+          }
+        ],
+        "note": "missing total -> null"
+      }
+    ]
+  },
+  {
+    "function": "normalizeDlpPattern",
+    "entries": [
+      {
+        "input": [
+          {
+            "id": "p1",
+            "name": "n",
+            "displayName": "D",
+            "pattern": "\\d+",
+            "patternFlags": "g",
+            "replacement": "[X]",
+            "isEnabled": true,
+            "isBuiltIn": false
+          }
+        ],
+        "note": "full valid row"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> null"
+      },
+      {
+        "input": [
+          {
+            "id": "",
+            "name": "n",
+            "displayName": "D",
+            "pattern": "x",
+            "patternFlags": "",
+            "replacement": "",
+            "isEnabled": false,
+            "isBuiltIn": true
+          }
+        ],
+        "note": "empty id -> null"
+      },
+      {
+        "input": [
+          {
+            "id": "p",
+            "name": "n",
+            "displayName": "D",
+            "pattern": "x",
+            "patternFlags": "g",
+            "replacement": "r",
+            "isEnabled": "yes",
+            "isBuiltIn": true
+          }
+        ],
+        "note": "non-boolean isEnabled -> null"
+      },
+      {
+        "input": [
+          {
+            "id": "p",
+            "name": "n",
+            "displayName": "D",
+            "pattern": "x",
+            "patternFlags": 5,
+            "replacement": "r",
+            "isEnabled": true,
+            "isBuiltIn": true
+          }
+        ],
+        "note": "non-string patternFlags -> null"
+      },
+      {
+        "input": [
+          []
+        ],
+        "note": "array -> null"
+      },
+      {
+        "input": [
+          {
+            "id": "p",
+            "name": "n",
+            "displayName": "D",
+            "pattern": "x"
+          }
+        ],
+        "note": "missing flags/replacement/booleans -> null"
+      },
+      {
+        "input": [
+          {
+            "id": "p",
+            "name": "n",
+            "displayName": "D",
+            "pattern": "x",
+            "patternFlags": "",
+            "replacement": "",
+            "isEnabled": false,
+            "isBuiltIn": false,
+            "extra": "dropped"
+          }
+        ],
+        "note": "empty strings allowed for flags/replacement, extra dropped"
+      },
+      {
+        "input": [
+          "str"
+        ],
+        "note": "string -> null"
+      },
+      {
+        "input": [
+          {
+            "id": "p",
+            "name": "",
+            "displayName": "D",
+            "pattern": "x",
+            "patternFlags": "g",
+            "replacement": "r",
+            "isEnabled": true,
+            "isBuiltIn": true
+          }
+        ],
+        "note": "empty name -> null"
+      },
+      {
+        "input": [
+          {
+            "id": "pë",
+            "name": " nö",
+            "displayName": "D🎉",
+            "pattern": "\\p{L}+",
+            "patternFlags": "u",
+            "replacement": "",
+            "isEnabled": true,
+            "isBuiltIn": false
+          }
+        ],
+        "note": "unicode fields"
+      }
+    ]
+  },
+  {
+    "function": "normalizeDlpPatterns",
+    "entries": [
+      {
+        "input": [
+          {
+            "patterns": [
+              {
+                "id": "p1",
+                "name": "n",
+                "displayName": "D",
+                "pattern": "\\d+",
+                "patternFlags": "g",
+                "replacement": "[X]",
+                "isEnabled": true,
+                "isBuiltIn": false
+              },
+              {
+                "bad": true
+              },
+              {
+                "id": "p2",
+                "name": "n2",
+                "displayName": "D2",
+                "pattern": "x",
+                "patternFlags": "",
+                "replacement": "",
+                "isEnabled": false,
+                "isBuiltIn": true
+              }
+            ],
+            "extra": 1
+          }
+        ],
+        "note": "mixed rows: valid kept, malformed counted as skipped"
+      },
+      {
+        "input": [
+          {
+            "patterns": []
+          }
+        ],
+        "note": "empty list -> zero skipped"
+      },
+      {
+        "input": [
+          {
+            "other": 1
+          }
+        ],
+        "note": "missing patterns key -> null"
+      },
+      {
+        "input": [
+          {
+            "patterns": "x"
+          }
+        ],
+        "note": "non-array patterns -> null"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> null"
+      },
+      {
+        "input": [
+          {
+            "patterns": [
+              null,
+              42,
+              "s",
+              []
+            ]
+          }
+        ],
+        "note": "all rows malformed -> empty + skipped 4"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "p",
+              "name": "n",
+              "displayName": "D",
+              "pattern": "x",
+              "patternFlags": "g",
+              "replacement": "r",
+              "isEnabled": true,
+              "isBuiltIn": true
+            }
+          ]
+        ],
+        "note": "bare array is not the envelope -> null"
+      },
+      {
+        "input": [
+          {
+            "patterns": [
+              {
+                "id": "p",
+                "name": "n",
+                "displayName": "D",
+                "pattern": "x",
+                "patternFlags": "g",
+                "replacement": "r",
+                "isEnabled": true,
+                "isBuiltIn": true
+              }
+            ],
+            "skipped": 99
+          }
+        ],
+        "note": "server-sent skipped is recomputed"
+      },
+      {
+        "input": [
+          {
+            "patterns": [
+              {
+                "id": "p1",
+                "name": "n",
+                "displayName": "D",
+                "pattern": "\\d+",
+                "patternFlags": "g",
+                "replacement": "[X]",
+                "isEnabled": true,
+                "isBuiltIn": false
+              },
+              {
+                "id": "p2",
+                "name": "n2",
+                "displayName": "D2",
+                "pattern": "y",
+                "patternFlags": "i",
+                "replacement": "",
+                "isEnabled": false,
+                "isBuiltIn": false
+              }
+            ]
+          }
+        ],
+        "note": "two valid rows"
+      },
+      {
+        "input": [
+          {
+            "patterns": [
+              {
+                "id": "p",
+                "name": "n",
+                "displayName": "D",
+                "pattern": "x",
+                "patternFlags": "g",
+                "replacement": "r",
+                "isEnabled": true,
+                "isBuiltIn": true,
+                "extra": {
+                  "deep": [
+                    1,
+                    2
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "note": "row extra keys dropped"
+      }
+    ]
+  },
+  {
+    "function": "normalizeDlpPatternEnvelope",
+    "entries": [
+      {
+        "input": [
+          {
+            "pattern": {
+              "id": "p",
+              "name": "n",
+              "displayName": "D",
+              "pattern": "x",
+              "patternFlags": "g",
+              "replacement": "r",
+              "isEnabled": true,
+              "isBuiltIn": true
+            }
+          }
+        ],
+        "note": "create/update reply unwrapped"
+      },
+      {
+        "input": [
+          {
+            "pattern": {
+              "bad": 1
+            }
+          }
+        ],
+        "note": "invalid inner pattern -> null"
+      },
+      {
+        "input": [
+          {
+            "other": 1
+          }
+        ],
+        "note": "missing pattern key -> null"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> null"
+      },
+      {
+        "input": [
+          {
+            "pattern": null
+          }
+        ],
+        "note": "null pattern -> null"
+      },
+      {
+        "input": [
+          {
+            "pattern": "x"
+          }
+        ],
+        "note": "non-record pattern -> null"
+      },
+      {
+        "input": [
+          "x"
+        ],
+        "note": "non-record envelope -> null"
+      },
+      {
+        "input": [
+          [
+            {
+              "id": "p",
+              "name": "n",
+              "displayName": "D",
+              "pattern": "x",
+              "patternFlags": "g",
+              "replacement": "r",
+              "isEnabled": true,
+              "isBuiltIn": true
+            }
+          ]
+        ],
+        "note": "array envelope -> null"
+      },
+      {
+        "input": [
+          {
+            "pattern": {
+              "id": "p",
+              "name": "n",
+              "displayName": "D",
+              "pattern": "x",
+              "patternFlags": "g",
+              "replacement": "r",
+              "isEnabled": true,
+              "isBuiltIn": false
+            },
+            "id": "envelope-id-ignored"
+          }
+        ],
+        "note": "envelope extra keys ignored"
+      },
+      {
+        "input": [
+          {
+            "pattern": {
+              "id": "",
+              "name": "n",
+              "displayName": "D",
+              "pattern": "x",
+              "patternFlags": "g",
+              "replacement": "r",
+              "isEnabled": true,
+              "isBuiltIn": true
+            }
+          }
+        ],
+        "note": "empty inner id -> null"
+      }
+    ]
+  },
+  {
+    "function": "normalizeDlpEvalResult",
+    "entries": [
+      {
+        "input": [
+          {
+            "noRun": true,
+            "passed": false
+          }
+        ],
+        "note": "no-run branch"
+      },
+      {
+        "input": [
+          {
+            "noRun": true,
+            "passed": true
+          }
+        ],
+        "note": "inconsistent no-run -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": 1
+          }
+        ],
+        "note": "non-boolean non-false noRun -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": true,
+            "fpRate": 0.012,
+            "totalChecks": 120,
+            "perClass": [
+              {
+                "entityClass": "GOV_ID",
+                "detected": 40,
+                "expected": 40,
+                "falsePositives": 0
+              }
+            ],
+            "lastRun": "2026-11-04T09:00:00.000Z",
+            "nerMode": "stub"
+          }
+        ],
+        "note": "full result with one class row"
+      },
+      {
+        "input": [
+          {
+            "passed": true,
+            "fpRate": 0,
+            "totalChecks": 0,
+            "perClass": [],
+            "lastRun": "2026-11-04T09:00:00.000Z",
+            "nerMode": "live"
+          }
+        ],
+        "note": "noRun absent treated as false"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": false,
+            "fpRate": -0.1,
+            "totalChecks": 10,
+            "perClass": [],
+            "lastRun": "x",
+            "nerMode": "skipped"
+          }
+        ],
+        "note": "negative fpRate -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": true,
+            "fpRate": 0.5,
+            "totalChecks": 1.5,
+            "perClass": [],
+            "lastRun": "x",
+            "nerMode": "live"
+          }
+        ],
+        "note": "non-integer totalChecks -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": true,
+            "fpRate": 0.5,
+            "totalChecks": 10,
+            "perClass": "x",
+            "lastRun": "x",
+            "nerMode": "live"
+          }
+        ],
+        "note": "non-array perClass -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": true,
+            "fpRate": 0.5,
+            "totalChecks": 10,
+            "perClass": [],
+            "lastRun": "x",
+            "nerMode": "magic"
+          }
+        ],
+        "note": "unknown nerMode -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": true,
+            "fpRate": 0.5,
+            "totalChecks": 10,
+            "perClass": [],
+            "lastRun": "",
+            "nerMode": "live"
+          }
+        ],
+        "note": "empty lastRun -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": true,
+            "fpRate": 0.5,
+            "totalChecks": 10,
+            "perClass": [
+              {
+                "entityClass": "",
+                "detected": 1,
+                "expected": 1,
+                "falsePositives": 0
+              },
+              null,
+              {
+                "entityClass": "OK",
+                "detected": 1,
+                "expected": 1,
+                "falsePositives": 0
+              }
+            ],
+            "lastRun": "x",
+            "nerMode": "live"
+          }
+        ],
+        "note": "malformed class rows skipped"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> null"
+      },
+      {
+        "input": [
+          {
+            "noRun": false,
+            "passed": "yes",
+            "fpRate": 0.5,
+            "totalChecks": 10,
+            "perClass": [],
+            "lastRun": "x",
+            "nerMode": "live"
+          }
+        ],
+        "note": "non-boolean passed -> null"
+      }
+    ]
+  },
+  {
+    "function": "normalizeDlpBackfill",
+    "entries": [
+      {
+        "input": [
+          {
+            "enqueued": 3,
+            "skipped": 1,
+            "totalEligible": 4,
+            "errors": [
+              "x",
+              7
+            ]
+          }
+        ],
+        "note": "error entries counted regardless of type"
+      },
+      {
+        "input": [
+          {
+            "enqueued": 0,
+            "skipped": 0,
+            "totalEligible": 0,
+            "errors": []
+          }
+        ],
+        "note": "empty errors -> errorCount 0"
+      },
+      {
+        "input": [
+          {
+            "enqueued": -1,
+            "skipped": 0,
+            "totalEligible": 0,
+            "errors": []
+          }
+        ],
+        "note": "negative count -> null"
+      },
+      {
+        "input": [
+          {
+            "enqueued": 1,
+            "skipped": 0,
+            "totalEligible": 1,
+            "errors": "x"
+          }
+        ],
+        "note": "non-array errors -> null"
+      },
+      {
+        "input": [
+          {
+            "enqueued": 1,
+            "skipped": 0,
+            "totalEligible": 1
+          }
+        ],
+        "note": "missing errors -> null"
+      },
+      {
+        "input": [
+          null
+        ],
+        "note": "null -> null"
+      },
+      {
+        "input": [
+          {}
+        ],
+        "note": "empty object -> null"
+      },
+      {
+        "input": [
+          {
+            "enqueued": 1.5,
+            "skipped": 0,
+            "totalEligible": 1,
+            "errors": []
+          }
+        ],
+        "note": "non-integer count -> null"
+      },
+      {
+        "input": [
+          []
+        ],
+        "note": "array -> null"
+      },
+      {
+        "input": [
+          {
+            "enqueued": "3",
+            "skipped": 0,
+            "totalEligible": 3,
+            "errors": [
+              null,
+              {},
+              []
+            ]
+          }
+        ],
+        "note": "numeric-string count -> null; error entries of any type only counted"
+      }
+    ]
+  },
+  {
+    "function": "formatTokens",
+    "tsOnly": true,
+    "entries": []
+  },
+  {
+    "function": "formatRate",
+    "tsOnly": true,
+    "entries": []
+  },
+  {
+    "function": "formatAnalyticsDate",
+    "tsOnly": true,
+    "entries": []
+  }
+]

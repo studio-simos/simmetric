@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -45,9 +45,36 @@ jest.mock("../utils/prisma", () => ({
     user: {
       findUnique: jest.fn(),
     },
+    // Phase 219 (D-08): the visibility upsert path — the dual-flag editor pins
+    // drive it through the same mock instance.
+    roleSectionVisibility: {
+      upsert: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    userRole: {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    // rolePermission replace arm (users-badge drift 2026-10-06 — the PUT /:roleId
+    // permission replace + its audit: users-badge drift quick).
+    rolePermission: {
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      createMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
   },
 }));
 const mockPrisma = require("../utils/prisma").default;
+
+// The permissions-replace audit (permissions.updated) — the lazy-deref wrapper
+// (call-time binding) avoids the mock-factory hoisting TDZ: the factory may
+// run before the const initializer (the authService requireActual chain
+// imports eventLogService first).
+const mockLogEvent = jest.fn(
+  async (_entityType: unknown, _entityId: unknown, _action: unknown, _userId: unknown, _metadata: unknown) => undefined,
+);
+jest.mock("../services/eventLogService", () => ({
+  logEvent: (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown) => mockLogEvent(a, b, c, d, e),
+}));
 
 // --- authService: partial mock (sso.test.ts pattern) ------------------------
 // The real `invalidateAuthCache` is safe in unit tests (getRedis() returns
@@ -238,5 +265,117 @@ describe("GET /api/roles/:roleId", () => {
     // Crucially, the /:roleId handler would have called role.findUnique —
     // it must not be called here (route ordering preserved).
     expect(mockPrisma.role.findUnique).not.toHaveBeenCalled();
+  });});
+
+// ===== Phase 219 (D-08) — dual-flag visibility editor (canModify) =============
+describe("PUT /api/roles/:roleId/visibility — canModify (Phase 219)", () => {
+  beforeEach(() => {
+    (global as any).__AUTH_USER__ = { ...DEFAULT_AUTH_USER };
+    (global as any).__AUTH_USER_ID__ = "admin-001";
+    mockPrisma.role.findUnique.mockResolvedValue({ id: "3f6c8f5a-2d4e-4a1b-9c7a-2f6a8b9c0d11", name: "R" });
+    (mockPrisma.roleSectionVisibility.upsert as jest.Mock).mockResolvedValue({});
+    (mockPrisma.userRole.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  it("206-era leave-as-is: an entry WITHOUT canModify must NOT touch the column", async () => {
+    const res = await request(app)
+      .put("/api/roles/3f6c8f5a-e89b-42d3-a456-426614174000/visibility")
+      .send({ sections: [{ sectionKey: "llm", visible: true }] });
+    expect(res.status).toBe(200);
+    expect(mockPrisma.roleSectionVisibility.upsert).toHaveBeenCalledTimes(1);
+    const arg = mockPrisma.roleSectionVisibility.upsert.mock.calls[0][0];
+    // the update/create arms carry NO canModify key (leave-as-is byte-identical)
+    expect(arg.update).toEqual({ visible: true });
+    expect(arg.create).toEqual({ roleId: "3f6c8f5a-e89b-42d3-a456-426614174000", sectionKey: "llm", visible: true });
+  });
+
+  it("an entry WITH canModify writes the column on both arms + audit counts the delta (D-08)", async () => {
+    const res = await request(app)
+      .put("/api/roles/3f6c8f5a-e89b-42d3-a456-426614174000/visibility")
+      .send({ sections: [{ sectionKey: "llm", visible: true, canModify: false }, { sectionKey: "team", visible: true, canModify: true }] });
+    expect(res.status).toBe(200);
+    expect(mockPrisma.roleSectionVisibility.upsert).toHaveBeenCalledTimes(2);
+    const [first, second] = mockPrisma.roleSectionVisibility.upsert.mock.calls.map((c: any) => c[0]);
+    expect(first.update).toEqual({ visible: true, canModify: false });
+    expect(first.create).toEqual({ roleId: "3f6c8f5a-e89b-42d3-a456-426614174000", sectionKey: "llm", visible: true, canModify: false });
+    expect(second.update).toEqual({ visible: true, canModify: true });
+    expect(second.create).toEqual({ roleId: "3f6c8f5a-e89b-42d3-a456-426614174000", sectionKey: "team", visible: true, canModify: true });
+  });
+});
+// ===== users-badge drift (2026-10-06) — permission replace + audit pin ======
+describe("PUT /api/roles/:roleId — permission replace + permissions.updated audit", () => {
+  const ROLE_ID = "3f6c8f5a-e89b-42d3-a456-426614174000";
+
+  beforeEach(() => {
+    (global as any).__AUTH_USER__ = { ...DEFAULT_AUTH_USER };
+    (global as any).__AUTH_USER_ID__ = "admin-001";
+    mockLogEvent.mockClear();
+    // find #1 = existence check; find #2 = post-update response fetch
+    mockPrisma.role.findUnique
+      .mockResolvedValueOnce({ id: ROLE_ID, name: "user" })
+      .mockResolvedValueOnce({
+        id: ROLE_ID,
+        name: "user",
+        isDefault: true,
+        permissions: [{ permissionName: "chat:read" }, { permissionName: "chat:write" }],
+        menuSections: [],
+      });
+    mockPrisma.role.update.mockResolvedValue({});
+  });
+
+  it("replace rides delete+createMany and logs permissions.updated with the granted count", async () => {
+    const res = await request(app)
+      .put(`/api/roles/${ROLE_ID}`)
+      .send({ permissionNames: ["chat:read", "chat:write"] });
+    expect(res.status).toBe(200);
+    expect(mockPrisma.rolePermission.deleteMany).toHaveBeenCalledWith({ where: { roleId: ROLE_ID } });
+    expect(mockPrisma.rolePermission.createMany).toHaveBeenCalledWith({
+      data: [
+        { roleId: ROLE_ID, permissionName: "chat:read" },
+        { roleId: ROLE_ID, permissionName: "chat:write" },
+      ],
+    });
+    // the audit row: actor + count, NO admin names (a user-level grant set)
+    expect(mockLogEvent).toHaveBeenCalledWith(
+      "role",
+      ROLE_ID,
+      "permissions.updated",
+      "admin-001",
+      { role: "user", count: 2, adminPermissionNames: [] },
+    );
+  });
+
+  it("admin:* grants land in the audit metadata (the drift-attribution contract)", async () => {
+    const res = await request(app)
+      .put(`/api/roles/${ROLE_ID}`)
+      .send({ permissionNames: ["chat:read", "admin:settings", "admin:users"] });
+    expect(res.status).toBe(200);
+    const call = (mockLogEvent.mock.calls as unknown[][])[0] as unknown[];
+    const meta = call[4] as { adminPermissionNames: string[] };
+    expect(meta.adminPermissionNames).toEqual(["admin:settings", "admin:users"]);
+  });
+});
+
+// Code review CR-04: an empty body used to strip both keys and reach
+// `deleteMany({ where: {} })` — a mass-revoke of every role of every user.
+describe("POST /api/roles/revoke (code review CR-04)", () => {
+  const USER_ID = "3f6c8f5a-e89b-42d3-a456-426614174000";
+  const TARGET_ROLE = "3f6c8f5a-e89b-42d3-a456-426614174001";
+
+  it("rejects an empty body with 400 and never issues a where-less deleteMany", async () => {
+    const res = await request(app).post("/api/roles/revoke").send({});
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid request body");
+    expect(mockPrisma.userRole.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("revokes exactly the (userId, roleId) pair when both are UUIDs", async () => {
+    const res = await request(app)
+      .post("/api/roles/revoke")
+      .send({ userId: USER_ID, roleId: TARGET_ROLE });
+    expect(res.status).toBe(200);
+    expect(mockPrisma.userRole.deleteMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID, roleId: TARGET_ROLE },
+    });
   });
 });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -33,6 +33,7 @@
 import axios from "axios";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
+import prisma from "../utils/prisma";
 import { pathRank } from "./memoryPathRank";
 import { stripMemoryBlock, composeMemoryBlock } from "./memorySandbox";
 
@@ -125,6 +126,35 @@ export async function retrieveAndInjectMemory(opts: RetrieveAndInjectOpts): Prom
 
   // Pitfall 3: per-user-per-workspace — never query without both ids.
   if (!userId || !workspaceId) return systemMessageContent;
+
+  // Q2-quick (memory-recall gate): a (userId, workspaceId) pair with ZERO
+  // stored memories skips the whole recall hook — no query embedding, no
+  // collector round-trip, and no per-turn "table not found" warn from a
+  // LanceDB table that only exists AFTER the first memory write
+  // (vectorStore.ensureTable creates on first ingest; the search arm then
+  // fails open to []). The count rides the existing @@index([userId,
+  // workspaceId]); a DB hiccup fails OPEN to the pre-gate behavior (the
+  // recall still runs — the hook's best-effort contract, never block chat).
+  try {
+    const memoryCount = await prisma.memory.count({
+      where: { userId, workspaceId },
+    });
+    if (memoryCount === 0) {
+      logger.debug("[memoryRetrieval] no stored memories — skipping recall", {
+        userId,
+        workspaceId,
+      });
+      // Mirror the empty-results arm: strip any stale <memory_context> block
+      // before returning (a caller passing a previously-injected string must
+      // not keep it — the block is per-turn ephemeral).
+      return stripMemoryBlock(systemMessageContent) || systemMessageContent;
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.debug(
+      `[memoryRetrieval] memory count gate failed (fail-open to recall): ${msg}`
+    );
+  }
 
   const query = buildQueryFromMessages(messages);
   if (!query) return systemMessageContent;

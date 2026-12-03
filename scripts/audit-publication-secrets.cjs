@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -29,12 +29,19 @@ const PATTERNS = [
   { name: "GitLab PAT", re: /glpat-[A-Za-z0-9_-]{20,}/ },
   { name: "AWS access key", re: /AKIA[0-9A-Z]{16}/ },
   { name: "Slack token", re: /xox[baprs]-[A-Za-z0-9-]+/ },
-  { name: "generic assignment secret", re: /(?:LICENSE_KEY|JWT_SECRET|ENCRYPTION_KEY|API_KEY_HMAC_SECRET|WIDGET_API_KEY|COLLECTOR_SECRET)\s*=\s*(?!change-)(?!.*-in-production\b)(?!ci-test)(?!test-key\b)[A-Za-z0-9+/=_.-]{20,}/ },
+  // The lookbehind keeps `process.env.LICENSE_KEY = X` out of scope: without
+  // it the match starts after `process.env.` and the guard below never sees
+  // the prefix, so the right-hand identifier is reported as a value. It must
+  // NOT be the broader `(?<![.\w])` — that also suppresses a PREFIXED name
+  // such as `MY_JWT_SECRET=` or `APP_LICENSE_KEY=`, hiding real secrets. A
+  // quoted literal is still caught.
+  { name: "generic assignment secret", re: /(?<!process\.env\.)(?:LICENSE_KEY|JWT_SECRET|ENCRYPTION_KEY|API_KEY_HMAC_SECRET|WIDGET_API_KEY|COLLECTOR_SECRET)\s*=\s*(?!change-)(?!.*-in-production\b)(?!ci-test)(?!test-key\b)(?!process\.env\.)[A-Za-z0-9+/=_.-]{20,}/ },
 ];
 
-// Files whose CONTENT is a known-safe fixture (test keys, docs examples)
-// or CI-internal (never ships in the orphan public commit — .planning/ is
-// untracked at publication time per the runbook).
+// Files whose CONTENT is a known-safe fixture (test keys, docs examples).
+// Phase 252 (S-251-01): `.planning/` is deliberately ABSENT — the historical
+// planning artifacts are tracked in this repo and were outside every gate. Its
+// hits were inspected and redacted (D-13), and the CI step keeps it scanned.
 const FILE_ALLOWLIST = [
   "packages/server/.env.test",
   "e2e/globalSetup.ts",
@@ -46,9 +53,13 @@ const FILE_ALLOWLIST = [
   "docs/ENTERPRISE_PLUGIN.md",
   "docs/TESTING.md",
   ".gitleaks.toml",
-  ".planning/",
   "__tests__/",
   "packages/server/src/services/license-public-key.ts",
+  // Rust parity/unit fixtures: synthetic PEM blocks, AWS and OpenAI-style
+  // strings that exist only to exercise the DLP patterns (same fixtures
+  // already scoped in .gitleaks.toml). No real credential is present.
+  "packages/wasm-core/fixtures/",
+  "packages/wasm-core/src/dlp/tests.rs",
 ];
 
 // Known-safe literal fixtures (the CI test API key + fake AWS key — both
@@ -56,6 +67,16 @@ const FILE_ALLOWLIST = [
 const VALUE_ALLOWLIST = new Set([
   "sk-c6a7b6662ab64f4c9582bf83e147675b",
   "AKIAABCDEFGHIJKLMNOP",
+  // E2E Slack connector fixture (e2e/connectors-slack.spec.ts) — fake token,
+  // asserted by the spec itself to never be serialized.
+  "xoxb-e2e-fake-token",
+  "xoxb-e2e-fake-token-200-05",
+  // Frontend unit-test fixtures (packages/frontend/src/test/) — obvious fakes
+  // typed into UI fixtures/forms, never real credentials: a display prefix, an
+  // Italian "segreta" placeholder and a Slack bot-token placeholder.
+  "sk_live_ab",
+  "sk_live_segreta",
+  "xoxb-placeholder",
 ]);
 
 function listFiles() {

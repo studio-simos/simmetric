@@ -8,7 +8,7 @@
  *  service is expose-only + profiles:[full]; a plain `docker compose up redis`
  *  binds nothing on localhost:6379). Start it with:
  *    docker run -d --name simmetric-chat-smoke-redis -p 6379:6379 redis:7-alpine
- *  (official image, already declared in docker-compose.yml:176). The script
+ *  (official image, already declared by the compose redis service). The script
  *  pings Redis via ioredis at REDIS_URL=redis://localhost:6379 and FAILS with
  *  a clear message if unreachable — the assertions must never pass vacuously
  *  via the degradation path.
@@ -22,27 +22,30 @@
  *  `[server] Listening on port` AND `[redis] Connected` in both logs.
  *
  *  Assertion 1 — jti revocation cross-instance: login on A → extract jti from
- *  the token (authService.ts:134 mints jti: crypto.randomUUID()) → write the
- *  revocation key directly to the shared Redis (`set rev:jti:<jti> 1 EX 86400`
- *  — revokeToken is NOT route-wired, Pitfall 3; the direct key write proves
- *  the shared-key mechanism) → GET /api/auth/me on B with the revoked token →
- *  401 {"error":"Token revoked"} (auth.ts:30-31) → control: fresh login token
- *  on B → 200.
+ *  the token (generateToken in authService mints it with crypto.randomUUID())
+ *  → write the revocation key directly to the shared Redis
+ *  (`set rev:jti:<jti> 1 EX 86400`) → GET /api/auth/me on B with the revoked
+ *  token → 401 {"error":"Token revoked"} (the authMiddleware "Token revoked"
+ *  branch) → control: fresh login token on B
+ *  → 200. NOTE: POST /api/auth/logout now DOES call revokeToken with the
+ *  caller's jti and remaining TTL (I61); this assertion deliberately keeps the
+ *  direct key write because it proves the shared-key cross-instance mechanism
+ *  independently of the route (and of the route's Redis-availability answer).
  *
  *  Assertion 2 — shared rate-limit bucket: upsert a smoke widget via Prisma
  *  (isActive: true, leadCaptureEnabled: true — the E2E widget's
- *  leadCaptureEnabled defaults false so a dedicated widget avoids the 403 at
- *  internalWidget.ts:102) → POST /api/internal/widget/lead on A 30 times with
- *  X-Api-Key: <WIDGET_API_KEY_PLAINTEXT from e2e/globalSetup.ts:58> → 201 each
- *  → the 31st POST on B → 429 with the widgetLeadLimiter message (rateLimit.ts
- *  :61) → secondary evidence: `GET rl:lead:<ip>` on the shared Redis shows the
- *  counter (the same bucket both instances hit).
+ *  leadCaptureEnabled defaults false, so a dedicated widget avoids the 403
+ *  from the internal-widget lead-capture gate) → POST /api/internal/widget/lead
+ *  on A 30 times with X-Api-Key: <WIDGET_API_KEY_PLAINTEXT, the key the E2E
+ *  global setup seeds> → 201 each → the 31st POST on B → 429 with the
+ *  widgetLeadLimiter message → secondary evidence: `GET rl:lead:<ip>` on the
+ *  shared Redis shows the counter (the same bucket both instances hit).
  *
  *  Assertion 3 — single-executor distributed lock: run concurrently
  *  `withDistributedLock("smoke:lock", 10_000, hold-10s routine)` and
  *  `withDistributedLock("smoke:lock", 10_000, "B-ran" routine)` via
  *  Promise.all → the first resolves with the holder's return value, the second
- *  resolves null (ResourceLockedError, retryCount 0 — distributedLock.ts:94-96).
+ *  resolves null (ResourceLockedError with retryCount 0 in distributedLock).
  *
  *  Teardown: kill both child processes in a finally block. The Redis container
  *  is left running for reuse (research OQ3) — stop with
@@ -56,18 +59,19 @@
 
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import jwt from "jsonwebtoken";
 import Redis from "ioredis";
 
-export interface SmokeCheck {
+interface SmokeCheck {
   name: string;
   ok: boolean;
   detail?: string;
 }
 
-export interface SmokeResult {
+interface SmokeResult {
   checks: SmokeCheck[];
   exitCode: 0 | 1;
 }
@@ -79,7 +83,7 @@ const PORT_B = 3101;
 const REDIS_URL = "redis://localhost:6379";
 const BOOT_TIMEOUT_MS = 90_000;
 const LOG_LINE_TIMEOUT_MS = 30_000;
-const WIDGET_API_KEY_PLAINTEXT = "sk-c6a7b6662ab64f4c9582bf83e147675b"; // e2e/globalSetup.ts:58
+const WIDGET_API_KEY_PLAINTEXT = "sk-c6a7b6662ab64f4c9582bf83e147675b"; // seeded by the E2E global setup
 const WIDGET_NAME = "Smoke Test Widget";
 
 const requireFromServer = createRequire(resolve(SERVER_DIR, "package.json"));
@@ -109,7 +113,9 @@ function waitForLine(log: () => string, matcher: RegExp, timeoutMs: number): Pro
         rejectPromise(new Error(`timed out waiting for line matching ${matcher} (${timeoutMs}ms)`));
         return;
       }
-      setTimeout(tick, 250);
+      // unref: when bootServer's race settles on a spawn error, the losing
+      // wait must not keep the process alive until its timeout.
+      setTimeout(tick, 250).unref();
     };
     tick();
   });
@@ -123,7 +129,35 @@ function readDevDatabaseUrl(): string {
   return m[1].trim().replace(/^["']|["']$/g, "");
 }
 
+/**
+ * Preflight: the fixed smoke ports must be free BEFORE a child is spawned.
+ * A stale listener otherwise burns the full boot timeout and leaves the run
+ * with an orphan still owning the port — fail fast with a named remedy.
+ */
+function assertPortFree(port: number): Promise<void> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const probe = createServer();
+    probe.once("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EADDRINUSE") {
+        rejectPromise(
+          new Error(
+            `port ${port} is already in use — a stale listener owns it. Stop it first ` +
+              `(e.g. lsof -i :${port}, then kill the pid) and re-run the smoke.`,
+          ),
+        );
+      } else {
+        rejectPromise(new Error(`port ${port} check failed: ${err.message}`));
+      }
+    });
+    probe.once("listening", () => {
+      probe.close(() => resolvePromise());
+    });
+    probe.listen(port); // all interfaces
+  });
+}
+
 async function bootServer(port: number): Promise<{ proc: ReturnType<typeof spawn>; log: () => string }> {
+  await assertPortFree(port);
   const child = spawn("pnpm", ["--filter", "server", "exec", "tsx", "src/index.ts"], {
     cwd: ROOT,
     env: {
@@ -132,22 +166,67 @@ async function bootServer(port: number): Promise<{ proc: ReturnType<typeof spawn
       SERVER_PORT: String(port),
       REDIS_URL,
     },
+    // detached: the child leads its own process group, so teardown reaches the
+    // pnpm/tsx/node tree instead of only the wrapper.
+    detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let text = "";
   child.stdout.on("data", (d) => (text += d.toString()));
   child.stderr.on("data", (d) => (text += d.toString()));
-  await waitForLine(() => text, new RegExp(`\\[server\\] Listening on port ${port}`), BOOT_TIMEOUT_MS);
-  await waitForLine(() => text, /\[redis\] Connected/, LOG_LINE_TIMEOUT_MS);
-  return { proc: child, log: () => text };
+  // A failed spawn must reject promptly instead of waiting out the boot timeout.
+  const spawnError = new Promise<never>((_, reject) => {
+    child.once("error", (err) => {
+      reject(new Error(`failed to spawn the server on port ${port}: ${err.message}`));
+    });
+  });
+  try {
+    await Promise.race([
+      spawnError,
+      (async () => {
+        await waitForLine(() => text, new RegExp(`\\[server\\] Listening on port ${port}`), BOOT_TIMEOUT_MS);
+        await waitForLine(() => text, /\[redis\] Connected/, LOG_LINE_TIMEOUT_MS);
+      })(),
+    ]);
+    return { proc: child, log: () => text };
+  } catch (err) {
+    // No orphan may keep the fixed port bound when the boot fails.
+    await killChild(child);
+    throw err;
+  }
+}
+
+function hasExited(proc: ReturnType<typeof spawn>): boolean {
+  return proc.exitCode !== null || proc.signalCode !== null;
 }
 
 async function killChild(proc: ReturnType<typeof spawn>): Promise<void> {
-  if (proc.exitCode !== null || proc.signalCode !== null) return;
-  proc.kill("SIGTERM");
-  await new Promise((r) => setTimeout(r, 800));
-  if (proc.exitCode === null && proc.signalCode === null) {
-    proc.kill("SIGKILL");
+  if (hasExited(proc)) return;
+  const pid = proc.pid;
+  if (pid === undefined) return; // spawn failed — there is no process to signal
+  // Signalling the negative pid reaches the detached process group
+  // (pnpm + tsx + node). Fall back to the wrapper when the group cannot be
+  // signalled (an undefined pid, or a non-detached child).
+  const signalGroup = (signal: NodeJS.Signals): boolean => {
+    if (pid === undefined) return false;
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!signalGroup("SIGTERM")) proc.kill("SIGTERM");
+  await new Promise<void>((resolvePromise) => {
+    if (hasExited(proc)) return resolvePromise();
+    const timer = setTimeout(() => resolvePromise(), 800);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolvePromise();
+    });
+  });
+  if (!hasExited(proc)) {
+    if (!signalGroup("SIGKILL")) proc.kill("SIGKILL");
   }
 }
 
@@ -171,10 +250,71 @@ async function me(port: number, token: string): Promise<{ status: number; body: 
 }
 
 // ---------------------------------------------------------------------------
+// runSelfTest — proves the process-lifecycle helpers without Redis or the DB
+// ---------------------------------------------------------------------------
+
+async function runSelfTest(): Promise<number> {
+  const checks: SmokeCheck[] = [];
+
+  // 1. An occupied port rejects with the named "already in use" message.
+  const occupied = createServer();
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    occupied.once("error", rejectPromise);
+    occupied.listen(0, () => resolvePromise());
+  });
+  const bound = occupied.address();
+  const busyPort = typeof bound === "object" && bound !== null ? bound.port : 0;
+  try {
+    await assertPortFree(busyPort);
+    fail(checks, "occupied port fails fast", `assertPortFree resolved for a bound port (${busyPort})`);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("already in use") && message.includes(String(busyPort))) {
+      pass(checks, "occupied port fails fast with a named message", message);
+    } else {
+      fail(checks, "occupied port fails fast with a named message", message);
+    }
+  }
+  await new Promise<void>((resolvePromise) => occupied.close(() => resolvePromise()));
+
+  // 2. A freed port resolves.
+  try {
+    await assertPortFree(busyPort);
+    pass(checks, "freed port resolves", `port ${busyPort}`);
+  } catch (err) {
+    fail(checks, "freed port resolves", err instanceof Error ? err.message : String(err));
+  }
+
+  // 3. killChild terminates a detached child process.
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  await new Promise<void>((resolvePromise) => child.once("spawn", () => resolvePromise()));
+  await killChild(child);
+  if (hasExited(child)) {
+    pass(checks, "killChild terminates a detached child", `exitCode=${child.exitCode} signalCode=${child.signalCode}`);
+  } else {
+    fail(checks, "killChild terminates a detached child", "the child is still running");
+  }
+
+  for (const check of checks) {
+    console.error(`[smoke:multi-instance self-test] ${check.ok ? "OK  " : "FAIL"} ${check.name}` + (check.detail ? ` — ${check.detail}` : ""));
+  }
+  const failed = checks.some((check) => !check.ok);
+  if (failed) {
+    console.error("SMOKE_SELFTEST_FAILED");
+    return 1;
+  }
+  console.log("SMOKE_SELFTEST_OK");
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
 // runSmokeChecks
 // ---------------------------------------------------------------------------
 
-export async function runSmokeChecks(): Promise<SmokeResult> {
+async function runSmokeChecks(): Promise<SmokeResult> {
   const checks: SmokeCheck[] = [];
   let procA: ReturnType<typeof spawn> | null = null;
   let procB: ReturnType<typeof spawn> | null = null;
@@ -184,7 +324,7 @@ export async function runSmokeChecks(): Promise<SmokeResult> {
   try {
     // ---- Precondition: Redis must be UP (never pass vacuously) ----
     redis = new Redis(REDIS_URL, { maxRetriesPerRequest: 1, retryStrategy: () => null });
-    const pong = await redis.ping().catch((err: Error) => null);
+    const pong = await redis.ping().catch(() => null);
     if (pong !== "PONG") {
       fail(checks, "precondition Redis reachable (PONG)", `redis://localhost:6379 unreachable — start: docker run -d --name simmetric-chat-smoke-redis -p 6379:6379 redis:7-alpine`);
       return { checks, exitCode: 1 };
@@ -206,7 +346,9 @@ export async function runSmokeChecks(): Promise<SmokeResult> {
     if (!decoded?.jti) {
       fail(checks, "A1 jti revocation cross-instance", `login token has no jti claim: ${JSON.stringify(decoded)}`);
     } else {
-      await redis.set(`rev:jti:${decoded.jti}`, "1", "EX", 86400); // direct key write — revokeToken not route-wired (Pitfall 3)
+      // Direct key write — POST /api/auth/logout is route-wired nowadays (I61),
+      // but this assertion proves the shared-key mechanism on its own.
+      await redis.set(`rev:jti:${decoded.jti}`, "1", "EX", 86400);
 
       const revokedOnB = await me(PORT_B, tokenA);
       if (revokedOnB.status === 401 && revokedOnB.body.includes("Token revoked")) {
@@ -322,6 +464,12 @@ export async function runSmokeChecks(): Promise<SmokeResult> {
 }
 
 async function main(): Promise<void> {
+  // The self-test stays ahead of runSmokeChecks so it needs neither Redis nor
+  // a database — it only exercises the process-lifecycle helpers.
+  if (process.argv.includes("--self-test")) {
+    process.exit(await runSelfTest());
+  }
+
   const result = await runSmokeChecks();
 
   process.stdout.write(

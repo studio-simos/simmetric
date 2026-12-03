@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 // Phase 200 (200-01, ECCO-06, D-01/D-02/D-04/D-10) — the Slack platform
 // adapter: fetch-direct Web API transport (NO SDK — zero-dep doctrine D-02),
@@ -33,8 +36,7 @@ import type {
   IncomingMessage,
   PlatformAdapter,
   PollBatch,
-} from "./base";
-import { registerAdapter } from "./registry";
+} from "@simmetric-chat/shared";
 // D-10: the 39000 split reuses the EXPORTED telegram splitter — it is pure
 // (text, limit) → segments[], its fence-safe boundary logic is already
 // tested (198 D-17), and importing avoids any copy drift (discord.ts:45
@@ -123,6 +125,7 @@ interface SlackEvent {
 interface SlackEnvelope {
   type?: string;
   event_id?: string;
+  team_id?: string;
   event?: SlackEvent;
   [key: string]: unknown;
 }
@@ -198,9 +201,9 @@ export function mdToMrkdwn(text: string): string {
  * SlackAdapter (ECCO-06, D-01): fetch-direct Web API transport over the
  * EXISTING PlatformAdapter contract. The token is decrypted per call from
  * the connector row (never cached in module state beyond the call — threat
- * register boundary). Registered at module load:
- * registry.isPlatformImplemented("slack") flips true, unblocking the 198
- * create/validate/test routes' 400 "Platform not implemented yet".
+ * register boundary). Registration happens in initConnectors.ts (D-04): importing
+ * this module has NO side effects — the admin create/validate/test routes'
+ * 400 "Platform not implemented yet" flips once the boot init runs.
  */
 export class SlackAdapter implements PlatformAdapter {
   /**
@@ -223,14 +226,24 @@ export class SlackAdapter implements PlatformAdapter {
     payload?: Record<string, unknown>
   ): Promise<SlackApiResponse> {
     const base = slackApiBaseOverride ?? getEnv().SLACK_API_URL; // override wins (E2E seam); env is the air-gap lever
-    const res = await fetch(`${base}/${method}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload ?? {}),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${base}/${method}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload ?? {}),
+      });
+    } catch (err: unknown) {
+      // Transport rejection: the raw undici error can carry the request URL.
+      // Re-throw sanitized and log the error class only — never the token
+      // (T-200-06 / T-247: same discipline as the Telegram adapter).
+      const errName = err instanceof Error ? err.name : "UnknownError";
+      logger.warn("[connectors] Slack transport failure", { method, errName });
+      throw new SlackApiError(method, null, "transport failure");
+    }
     const retryAfterHeader = res.headers.get("retry-after");
     this.lastRetryAfterSeconds =
       retryAfterHeader !== null && /^\d+$/.test(retryAfterHeader.trim())
@@ -244,6 +257,17 @@ export class SlackAdapter implements PlatformAdapter {
       // Non-JSON body (proxy/error page): surface as a structured failure
       // without any body echo (could carry request material — T-200-06).
       throw new SlackApiError(method, res.status, `non-JSON response (status ${res.status})`);
+    }
+    if (!res.ok) {
+      // Transport/proxy failure (5xx from an air-gap mirror, a gateway error
+      // page that still parses as JSON): the body may carry no `ok` field at
+      // all, which would otherwise read as success and silently lose the
+      // reply. Telegram/Discord/WhatsApp already fail closed here.
+      throw new SlackApiError(
+        method,
+        res.status,
+        parsed.error ?? `HTTP ${res.status}`
+      );
     }
     if (parsed.ok === false) {
       // Slack logical error envelope (HTTP 200 OK included, research P2).
@@ -332,11 +356,35 @@ export class SlackAdapter implements PlatformAdapter {
     if (typeof event.bot_id === "string" && event.bot_id !== "") return null;
     if (event.subtype !== undefined && event.subtype !== null && event.subtype !== "") return null;
 
-    // Bot-user echo guard: the OAuth install seeds botUserId into the
-    // config blob; when absent, skip this one guard (the bot_id/subtype
-    // guards above already cover the real echo surface).
     if (connector) {
       const config = this.configOf(connector);
+
+      // Cross-tenant binding (T-247): a Slack app's signing secret is shared
+      // by EVERY workspace that installs the app, so a validly-signed event
+      // from one workspace could otherwise reach another connector's webhook
+      // URL. Bind the envelope's team_id to the connector's OAuth-installed
+      // team; when the connector carries a team id, a mismatched (or absent)
+      // team_id is dropped. Fail closed for OAuth-installed connectors.
+      const teamId = typeof config.slackTeamId === "string" ? config.slackTeamId : "";
+      if (teamId !== "") {
+        if (envelope.team_id !== teamId) return null;
+      } else if (typeof config.signingSecret === "string" && config.signingSecret !== "") {
+        // Residual risk, recorded: a Slack connector created manually carries a
+        // signing secret but no OAuth-installed team, so the tenant cannot be
+        // bound here. Failing closed would drop EVERY event for such rows, and
+        // the update schema accepts no config fields, so there is no in-phase
+        // way to set one. Surface it instead of silently trusting the secret
+        // alone; backfilling `slackTeamId` (and deriving it via Slack
+        // auth.test) is a follow-up that needs a schema change + migration.
+        logger.warn(
+          "[connectors] Slack connector has no bound slackTeamId — inbound events are not tenant-bound",
+          { platform: "slack" }
+        );
+      }
+
+      // Bot-user echo guard: the OAuth install seeds botUserId into the
+      // config blob; when absent, skip this one guard (the bot_id/subtype
+      // guards above already cover the real echo surface).
       const botUserId = typeof config.botUserId === "string" ? config.botUserId : "";
       if (botUserId !== "" && event.user === botUserId) return null;
     }
@@ -507,9 +555,9 @@ export class SlackAdapter implements PlatformAdapter {
   }
 }
 
-// ===== Registry registration (module load, D-01) =====
-
-// The 198 create/validate/test routes' 400 "Platform not implemented yet"
-// flips to the adapter-driven paths automatically once THIS import runs
-// (index.ts side-effect-imports slack.ts beside the telegram/discord imports).
-registerAdapter("slack", new SlackAdapter());
+// ===== Registration (Phase 247, D-04) =====
+//
+// NO module-load registration: initConnectors() (./initConnectors.ts) creates
+// the adapter instance and hands it to registerAdapter once the boot reaches
+// it. This file must be import-clean (no registry import) — importing it has
+// NO side effects.

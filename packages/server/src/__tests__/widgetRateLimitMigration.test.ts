@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -237,6 +237,9 @@ describe("updateWidgetSchema sessionLimitPerDay validation", () => {
 describe("PUT /api/widgets/:id rateLimitPerMinute passthrough", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Route-level widget_enabled gate (Community freeze) — PUT needs the
+    // flag ON even in this migration suite (module default is false).
+    (isFeatureEnabled as jest.Mock).mockReturnValue(true);
   });
 
   it("updates rateLimitPerMinute to a custom value in the database", async () => {
@@ -459,25 +462,27 @@ describe("server limiters Redis store selection (TEC-03a) — widgetRateLimitMig
     expect(mod.apiRateLimiter).toBeDefined();
     expect(mod.widgetLeadLimiter).toBeDefined();
     expect(mod.probeRateLimiter).toBeDefined();
-    expect(mockRedisStoreConstructor).toHaveBeenCalledTimes(4);
+    expect(mod.resetLimiter).toBeDefined();
+    expect(mockRedisStoreConstructor).toHaveBeenCalledTimes(5);
     const prefixes = mockRedisStoreConstructor.mock.calls.map(
       (c: unknown[]) => (c[0] as { prefix: string }).prefix,
     );
-    expect(prefixes).toEqual(["rl:auth:", "rl:api:", "rl:lead:", "rl:probe:"]);
+    expect(prefixes).toEqual(["rl:auth:", "rl:api:", "rl:lead:", "rl:probe:", "rl:reset:"]);
 
-    const [authOpts, apiOpts, leadOpts, probeOpts] = capturedOptions as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+    const [authOpts, apiOpts, leadOpts, probeOpts, resetOpts] = capturedOptions as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
     expect(authOpts.store).toBe(mockRedisStoreInstances[0]);
     expect(apiOpts.store).toBe(mockRedisStoreInstances[1]);
     expect(leadOpts.store).toBe(mockRedisStoreInstances[2]);
     expect(probeOpts.store).toBe(mockRedisStoreInstances[3]);
+    expect(resetOpts.store).toBe(mockRedisStoreInstances[4]);
   });
 
-  it("(b) REDIS_URL absent → 4 limiters with store undefined (in-process fallback)", () => {
+  it("(b) REDIS_URL absent → 5 limiters with store undefined (in-process fallback)", () => {
     mockEnv.REDIS_URL = undefined;
     freshRateLimit();
 
     expect(mockRedisStoreConstructor).not.toHaveBeenCalled();
-    expect(capturedOptions).toHaveLength(4);
+    expect(capturedOptions).toHaveLength(5);
     for (const opts of capturedOptions) {
       expect(opts.store).toBeUndefined();
     }

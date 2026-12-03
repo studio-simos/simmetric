@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -215,7 +215,7 @@ describe("Document upload D-04 gate (admin requires workspace access, bypasses o
     expect(res.status).not.toBe(403);
   });
 
-  it("admin without workspace access blocked (admin + no workspaceAccess) — 403", async () => {
+  it("admin without workspace access blocked (admin + no workspaceAccess) — 404 'Workspace not found' (Phase 215 D-05: the id-scoped no-access denial is non-enumerating; the D-04 admin access DECISION is unchanged)", async () => {
     // adminWithoutWorkspaceAccess has no workspaceAccess
     (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
@@ -228,8 +228,8 @@ describe("Document upload D-04 gate (admin requires workspace access, bypasses o
       .attach("file", Buffer.from("hello"), { filename: "test.txt", contentType: "text/plain" })
       .field("workspaceId", WS_ID);
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toMatch(/access denied/i);
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Workspace not found");
   });
 });
 
@@ -360,7 +360,7 @@ describe("POST /api/documents/upload — filename sanitization (quick 260808-vzm
     (prisma.document.create as jest.Mock).mockResolvedValue({ id: "doc-new", workspaceId: WS_ID });
   });
 
-  it("stores the sanitized name in Document.name (spaces/parens -> dashes)", async () => {
+  it("stores the EXACT source name in Document.name — Phase 211 (DOCS-01, D-01): dash-mangling left only on path surfaces", async () => {
     const token = generateTestToken(adminWithWorkspaceAccess.id);
     const res = await request(app)
       .post("/api/documents/upload")
@@ -370,7 +370,10 @@ describe("POST /api/documents/upload — filename sanitization (quick 260808-vzm
 
     expect(res.status).toBe(201);
     const createArgs = (prisma.document.create as jest.Mock).mock.calls[0][0];
-    expect(createArgs.data.name).toBe("My-Report-final.txt");
+    // Phase 211 (DOCS-01, D-01): the DISPLAY name is the exact source file
+    // name — the quick-260808-vzm sanitization moved to path-only surfaces
+    // (storageKey/cacheKey); display parity now rides the 211 seam.
+    expect(createArgs.data.name).toBe("My Report (final).txt");
   });
 });
 
@@ -426,8 +429,14 @@ describe("POST /api/documents/upload — provider seam (Phase 184)", () => {
 
     expect(res.status).toBe(201);
     const createArgs = (prisma.document.create as jest.Mock).mock.calls[0][0];
+    // Phase 210 (FILEORG-01): the key rides the central builder —
+    // {org}/users/{slug}-{code6}/uploads/{uuid}-{safeName}. The org prefix
+    // still comes from the WORKSPACE ROW (row's-org rule, T-184-01) and the
+    // leaf is still uuid-safeName; the folder segment is pinned loosely here
+    // (the admin-ws-001 actor yields a non-hex code6) — the hex-{code6}
+    // folder shape is pinned in uploads.test.ts (Phase 210 v2 pin).
     expect(createArgs.data.storageKey).toMatch(
-      /^22222222-2222-4222-8222-222222222222\/uploads\/[0-9a-f-]{36}-report\.txt$/,
+      new RegExp(`^22222222-2222-4222-8222-222222222222/users/[a-z0-9._-]+/uploads/[0-9a-f-]{36}-report\\.txt$`),
     );
     // filePath stays (additive policy, D-05)
     expect(createArgs.data.filePath).toBeDefined();

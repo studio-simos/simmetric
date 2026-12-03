@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -45,8 +45,7 @@
 
 import { test, expect, type Page } from "./fixtures";
 import { ORG_B_ID, ORG_B_USERNAME, ORG_B_WORKSPACE_ID, ORG_B_USER_EMAIL } from "./fixtures";
-
-const SERVER_URL = "http://localhost:3000";
+import { FRONTEND_ORIGIN } from "./lib/endpoints";
 // The admin-seeded default-org workspace (globalSetup seedWorkspaceAndChat
 // + Phase 103 D-01 — the same id every E2E spec rides).
 const DEFAULT_ORG_WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66";
@@ -57,7 +56,7 @@ const DEFAULT_ORG_WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66";
  *  authenticated app shell (<header>) settles directly. */
 async function loginAsOrgB(page: Page): Promise<void> {
   await page.addInitScript((wsId) => {
-    localStorage.setItem("language", "en");
+    localStorage.setItem("simmetric-language", "en");
     // Point the app's restore() probe at the DEFAULT-ORG workspace: the
     // cross-tenant target. restore() GETs /api/workspaces/{id} on boot —
     // tenant scoping must 404 it and heal localStorage (test 1).
@@ -69,11 +68,13 @@ async function loginAsOrgB(page: Page): Promise<void> {
     } catch {}
   }, DEFAULT_ORG_WORKSPACE_ID);
   await page.goto("/");
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  // The shipped Input renders no `type="text"` attribute (243): use the
+  // label's htmlFor id, which is locale-independent.
+  await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
+  const usernameInput = page.locator("input#username");
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill(ORG_B_USERNAME);
-    await page.locator('input[type="password"]').first().fill("orgbpass123");
+    await page.locator("input#password").fill("orgbpass123");
     await page.locator('button[type="submit"]').click();
     await page.locator("header").waitFor({ state: "visible", timeout: 10000 });
   }
@@ -89,26 +90,25 @@ test.describe("E2E cross-tenant isolation (org-b — SAAS-04d, SC-4)", () => {
   test("restore probe — cross-tenant lastWorkspaceId 404s and heals localStorage (no org-a workspace content surfaces)", async ({ page }) => {
     await loginAsOrgB(page);
 
-    // The restore() probe is ASYNC (it starts after the auth settles and the
-    // 404 round-trip lands after <header> mounts) — poll until the heal
-    // completes or the timeout proves the leak. The cross-tenant workspace
-    // id must be GONE from localStorage: restore() GETs
-    // /api/workspaces/{id} → 404 (tenant scoping makes the row invisible)
-    // → removeItem. App.tsx:263-267's persist effect only re-writes the key
-    // when workspace state CHANGES — the 404 heal arm leaves it removed.
-    await expect
-      .poll(
-        async () =>
-          page.evaluate(() => localStorage.getItem("lastWorkspaceId")),
-        {
-          timeout: 15000,
-          message:
-            "restore() must REMOVE the cross-tenant lastWorkspaceId (GET /api/workspaces/{id} returned 404 — " +
-            "if the id persists, the org-b session ADOPTED the org-a workspace = leak; " +
-            "if the org-b login itself failed, seedOrgBFixture did not seed the fixture — check globalSetup logs)",
-        },
-      )
-      .toBeNull();
+    // The heal is ASYNC (it starts after the auth settles and the workspace
+    // list resolves) — wait until the stale cross-tenant id is replaced, then
+    // assert WHAT replaced it. The shipped `resolveWorkspaceId`
+    // (`lib/workspace-selection.ts`) heals by falling back to the first
+    // workspace the user can actually see and writing that id back; the older
+    // SPA removed the key entirely. Both outcomes prove the security property:
+    // the org-a id is never adopted. `Elegregio` (org-a content) must never
+    // surface either way.
+    await page.waitForFunction(
+      (crossTenantId) => localStorage.getItem("lastWorkspaceId") !== crossTenantId,
+      DEFAULT_ORG_WORKSPACE_ID,
+      { timeout: 15000 },
+    );
+    const healedId = await page.evaluate(() => localStorage.getItem("lastWorkspaceId"));
+    expect(
+      healedId === null || healedId === ORG_B_WORKSPACE_ID,
+      `restore() must never ADOPT the cross-tenant lastWorkspaceId: it healed to ${healedId}. ` +
+        "If the org-b login itself failed, seedOrgBFixture did not seed the fixture — check globalSetup logs.",
+    ).toBe(true);
 
     // No workspace selected: the app shell never renders the default-org
     // workspace name ("Elegregio" when seeded) for the org-b session.
@@ -118,9 +118,15 @@ test.describe("E2E cross-tenant isolation (org-b — SAAS-04d, SC-4)", () => {
   test("in-page API probe — GET /api/workspaces/{default-org id} → 404 Workspace not found (SC-4 E2E arm)", async ({ page }) => {
     await loginAsOrgB(page);
 
-    const result = await page.evaluate(async ({ wsId, serverUrl }) => {
+    // The relative /api path is same-origin by construction: the preview server
+    // resolves it, the one hop the enforced connect-src 'self' CSP admits.
+    expect(new URL(page.url()).origin).toBe(FRONTEND_ORIGIN);
+
+    const result = await page.evaluate(async ({ wsId }) => {
       const token = localStorage.getItem("token");
-      const res = await fetch(`${serverUrl}/api/workspaces/${wsId}`, {
+      // Relative path: same-origin through the preview server's /api proxy,
+      // the only hop the enforced connect-src 'self' CSP allows.
+      const res = await fetch(`/api/workspaces/${wsId}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       let body: { error?: string } = {};
@@ -130,7 +136,7 @@ test.describe("E2E cross-tenant isolation (org-b — SAAS-04d, SC-4)", () => {
         body = {};
       }
       return { status: res.status, error: body.error ?? null };
-    }, { wsId: DEFAULT_ORG_WORKSPACE_ID, serverUrl: SERVER_URL });
+    }, { wsId: DEFAULT_ORG_WORKSPACE_ID });
 
     // NEVER 403 — a 403 would mean the row RESOLVED for the org-b principal
     // (Pitfall 8 existence leak). The exact requireWorkspaceAccess 404 branch.
@@ -141,9 +147,14 @@ test.describe("E2E cross-tenant isolation (org-b — SAAS-04d, SC-4)", () => {
   test("negative control — org-b's OWN workspace resolves 200 for the org-b session (scoping-driven isolation, not auth breakage)", async ({ page }) => {
     await loginAsOrgB(page);
 
-    const result = await page.evaluate(async ({ wsId, serverUrl, orgId }) => {
+    // Same-origin contract as the probe above: the fetch below is relative.
+    expect(new URL(page.url()).origin).toBe(FRONTEND_ORIGIN);
+
+    const result = await page.evaluate(async ({ wsId }) => {
       const token = localStorage.getItem("token");
-      const res = await fetch(`${serverUrl}/api/workspaces/${wsId}`, {
+      // Relative path: same-origin through the preview server's /api proxy,
+      // the only hop the enforced connect-src 'self' CSP allows.
+      const res = await fetch(`/api/workspaces/${wsId}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       let body: { id?: string; organizationId?: string; error?: string } = {};
@@ -153,7 +164,7 @@ test.describe("E2E cross-tenant isolation (org-b — SAAS-04d, SC-4)", () => {
         body = {};
       }
       return { status: res.status, id: body.id ?? null, organizationId: body.organizationId ?? null, error: body.error ?? null };
-    }, { wsId: ORG_B_WORKSPACE_ID, serverUrl: SERVER_URL, orgId: ORG_B_ID });
+    }, { wsId: ORG_B_WORKSPACE_ID });
 
     expect(result.status).toBe(200);
     expect(result.id).toBe(ORG_B_WORKSPACE_ID);

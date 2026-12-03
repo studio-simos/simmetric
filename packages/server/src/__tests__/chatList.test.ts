@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -37,6 +37,12 @@ jest.mock("../utils/prisma", () => ({
     chat: {
       findMany: jest.fn(),
     },
+    chatMessage: {
+      findMany: jest.fn(),
+    },
+    document: {
+      findMany: jest.fn(),
+    },
   },
   withSoftDelete: (where: unknown) => where,
 }));
@@ -55,6 +61,7 @@ jest.mock("../middleware/rbac", () => ({
 }));
 
 import chatListRoutes from "../routes/chatList";
+import { decodeCursor, encodeCursor } from "../utils/httpError";
 
 const WS_ID = "aaaaaaaa-0000-4000-8000-0000000000aa";
 const USER_ID = "user-199-04";
@@ -173,5 +180,199 @@ describe("GET /api/workspaces/:workspaceId/chats — connectorPlatform badge (D-
 
     expect(res.status).toBe(200);
     expect(res.body[0].connectorPlatform).toBeNull();
+  });
+});
+describe("unbounded-query safety caps (no pagination)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("legacy chat listing is capped at 1000 and keeps updatedAt desc", async () => {
+    (mockPrisma.chat.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats`);
+
+    expect(res.status).toBe(200);
+    const arg = (mockPrisma.chat.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.take).toBe(1000);
+    expect(arg.orderBy).toEqual([{ updatedAt: "desc" }, { id: "desc" }]);
+  });
+
+  it("envelope mode keeps the requested limit", async () => {
+    (mockPrisma.chat.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats?limit=10`);
+
+    expect(res.status).toBe(200);
+    const arg = (mockPrisma.chat.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.take).toBe(10);
+  });
+
+  it("message listing is capped at 5000 and returned ascending (newest kept)", async () => {
+    // The DB answers newest-first (the route asks desc + take, then reverses).
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      { id: "m2", createdAt: new Date("2026-01-02T00:00:00Z"), attachedDocumentId: null, metadata: null },
+      { id: "m1", createdAt: new Date("2026-01-01T00:00:00Z"), attachedDocumentId: null, metadata: null },
+    ]);
+    (mockPrisma.document.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-1/messages`);
+
+    expect(res.status).toBe(200);
+    // No params → the legacy bare array shape is unchanged.
+    expect(Array.isArray(res.body)).toBe(true);
+    const arg = (mockPrisma.chatMessage.findMany as jest.Mock).mock.calls[0][0];
+    // Workspace binding: the chat must belong to the URL's workspace (IDOR pin).
+    expect(arg.where).toEqual({
+      chatId: "chat-1",
+      chat: { workspaceId: WS_ID, deletedAt: null },
+    });
+    expect(arg.take).toBe(5000);
+    expect(arg.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
+    // Reversed back to the ascending contract this endpoint has always had.
+    expect(res.body.map((m: { id: string }) => m.id)).toEqual(["m1", "m2"]);
+  });
+});
+
+describe("GET /messages — opt-in cursor pagination (envelope mode)", () => {
+  const rowsDesc = [
+    { id: "m4", createdAt: new Date("2026-01-04T00:00:00Z"), attachedDocumentId: null, metadata: null },
+    { id: "m3", createdAt: new Date("2026-01-03T00:00:00Z"), attachedDocumentId: null, metadata: null },
+    { id: "m2", createdAt: new Date("2026-01-02T00:00:00Z"), attachedDocumentId: null, metadata: null },
+    { id: "m1", createdAt: new Date("2026-01-01T00:00:00Z"), attachedDocumentId: null, metadata: null },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockReset();
+    (mockPrisma.document.findMany as jest.Mock).mockReset();
+    (mockPrisma.document.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  it("returns the newest page of `limit` rows, ascending, with the oldest row's cursor", async () => {
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue(rowsDesc);
+
+    const res = await request(buildApp()).get(
+      `/api/workspaces/${WS_ID}/chats/chat-1/messages?limit=3`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ items: expect.any(Array) });
+    // Newest three (m4, m3, m2) reversed to the ascending client contract.
+    expect(res.body.items.map((m: { id: string }) => m.id)).toEqual(["m2", "m3", "m4"]);
+    // take+1 is how the route learns an older page exists.
+    const arg = (mockPrisma.chatMessage.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual({
+      chatId: "chat-1",
+      chat: { workspaceId: WS_ID, deletedAt: null },
+    });
+    expect(arg.take).toBe(4);
+    expect(arg.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
+    // The cursor names the OLDEST returned row (m2), not the look-ahead row.
+    expect(res.body.nextCursor).toBe(
+      encodeCursor(new Date("2026-01-02T00:00:00Z"), "m2"),
+    );
+    expect(decodeCursor(res.body.nextCursor)).toEqual({
+      timestamp: "2026-01-02T00:00:00.000Z",
+      id: "m2",
+    });
+  });
+
+  it("returns nextCursor null when no older page exists", async () => {
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue(rowsDesc.slice(0, 3));
+
+    const res = await request(buildApp()).get(
+      `/api/workspaces/${WS_ID}/chats/chat-1/messages?limit=3`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.items.map((m: { id: string }) => m.id)).toEqual(["m2", "m3", "m4"]);
+    expect(res.body.nextCursor).toBeNull();
+  });
+
+  it("the second page (via nextCursor) queries strictly older rows", async () => {
+    const cursor = encodeCursor(new Date("2026-01-02T00:00:00Z"), "m2");
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      { id: "m1", createdAt: new Date("2026-01-01T00:00:00Z"), attachedDocumentId: null, metadata: null },
+    ]);
+
+    const res = await request(buildApp()).get(
+      `/api/workspaces/${WS_ID}/chats/chat-1/messages?limit=3&before=${encodeURIComponent(cursor)}`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.items.map((m: { id: string }) => m.id)).toEqual(["m1"]);
+    expect(res.body.nextCursor).toBeNull();
+    const arg = (mockPrisma.chatMessage.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.take).toBe(4);
+    expect(arg.where).toMatchObject({
+      chatId: "chat-1",
+      chat: { workspaceId: WS_ID, deletedAt: null },
+    });
+    expect(arg.where.AND).toEqual([
+      {
+        OR: [
+          { createdAt: { lt: new Date("2026-01-02T00:00:00Z") } },
+          {
+            AND: [
+              { createdAt: new Date("2026-01-02T00:00:00Z") },
+              { id: { lt: "m2" } },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("rejects an undecodable cursor with 400 invalid_cursor before querying", async () => {
+    const res = await request(buildApp()).get(
+      `/api/workspaces/${WS_ID}/chats/chat-1/messages?before=not-a-real-cursor`,
+    );
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("invalid_cursor");
+    expect(mockPrisma.chatMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects an out-of-range limit with 400 invalid_query", async () => {
+    const res = await request(buildApp()).get(
+      `/api/workspaces/${WS_ID}/chats/chat-1/messages?limit=0`,
+    );
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("invalid_query");
+    expect(mockPrisma.chatMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("envelope mode keeps the attached-document name and metadata parsing", async () => {
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: "m2",
+        createdAt: new Date("2026-01-02T00:00:00Z"),
+        attachedDocumentId: "d1",
+        metadata: JSON.stringify({ modelUsed: "m" }),
+      },
+      {
+        id: "m1",
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        attachedDocumentId: null,
+        metadata: null,
+      },
+    ]);
+    (mockPrisma.document.findMany as jest.Mock).mockResolvedValue([
+      { id: "d1", name: "Manuale.pdf" },
+    ]);
+
+    const res = await request(buildApp()).get(
+      `/api/workspaces/${WS_ID}/chats/chat-1/messages?limit=10`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.items.map((m: { id: string }) => m.id)).toEqual(["m1", "m2"]);
+    expect(res.body.items[0]).toMatchObject({ metadata: null, attachedDocumentName: null });
+    expect(res.body.items[1]).toMatchObject({
+      metadata: { modelUsed: "m" },
+      attachedDocumentName: "Manuale.pdf",
+    });
   });
 });

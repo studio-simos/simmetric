@@ -9,7 +9,7 @@ When DLP document scanning is enabled for a workspace, every uploaded document p
 1. **Detect** — 3-tier pipeline: admin-configurable regex patterns (`dlpPatternService`), checksum validation for fixed-format Italian identifiers (Codice Fiscale incl. omocodia, P.IVA, IBAN — `dlpChecksum`), and LLM contextual NER for names/addresses (existing Ollama client).
 2. **Mask** — detected entities become document-wide numbered placeholders (`[PERSON_1]`, `[GOV_ID_2]`, …). Masking is idempotent (mask∘mask = mask) — the placeholder syntax can never re-match.
 3. **Re-embed masked** — `document_chunks.chunkText` is rewritten with masked text, FTS `searchVector`/`searchVectorMulti` recomputed, and vectors re-embedded via the collector `/api/ingest/reembed` endpoint. No unredacted vector remains searchable.
-4. **Encrypt originals** — the original text + every entity value are stored AES-256-GCM encrypted (`encryptionService`, ENCRYPTION_KEY contract). Masking is one-way: the encrypted originals are the only clean copy.
+4. **Encrypt entity originals** — every detected entity value is stored AES-256-GCM encrypted in `dlp_entities.originalEncrypted` (`encryptionService`, ENCRYPTION_KEY contract). The full original document text is never rewritten or encrypted by the DLP path, so the original uploaded file remains the clean copy; masking is one-way for entity values, whose encrypted rows are the only clean copy.
 
 ## Admin controls
 
@@ -18,7 +18,7 @@ When DLP document scanning is enabled for a workspace, every uploaded document p
 Settings → Workspaces → **DLP document scan** switch (per-workspace column `workspaces.dlpDocumentScanEnabled`, default **off**).
 
 - The toggle is **disabled with a gate-blocked helper** until the eval gate (below) has passed — disabling is never blocked.
-- State flips optimistically and reverts on save error.
+- The switch patches local form state only; a failed save shows an error (`setError` in `workspace-edit-page.tsx`) but does not revert the flipped value — the workspace row is refetched only after a successful save.
 
 ### Eval gate (DLP-05)
 
@@ -30,7 +30,7 @@ The detection-quality eval must pass before enablement:
 
 ### Legacy corpus backfill (DLP-06)
 
-**POST /api/system/dlp/backfill** (admin, AlertDialog-confirmed in the UI):
+**POST /api/system/dlp/backfill** (admin, Dialog-confirmed in the UI):
 
 - **Eval-gated**: refuses with `409 { error, gate: "eval-not-passed" }` when the last eval result is absent or failed.
 - **Idempotent + resumable**: `dlpScannedAt` marker — re-runs enqueue only documents lacking the marker.

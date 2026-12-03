@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -10,7 +10,8 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import request from "supertest";
-import { ensureOrgMembership } from "../../jest.setup.integration";
+import { NON_ADMIN_SETTINGS_READ_KEYS } from "@simmetric-chat/shared";
+import { ensureOrgMembership, TEST_DEFAULT_ORG_ID } from "../../jest.setup.integration";
 
 let app: ReturnType<typeof import("../index").createApp>;
 let prisma: import("@prisma/client").PrismaClient;
@@ -33,8 +34,20 @@ beforeAll(async () => {
 
   await prisma.$connect();
 
+  // The template DB is seeded by `prisma db seed`, which creates the `admin`
+  // and `user` roles. A missing role is a template-setup fault — never a case
+  // to skip silently: an un-roled actor would make the assertions below pass
+  // or fail for the wrong reason.
   const adminRole = await prisma.role.findUnique({ where: { name: "admin" } });
   const userRole = await prisma.role.findUnique({ where: { name: "user" } });
+  if (!adminRole || !userRole) {
+    throw new Error(
+      "[settings.integration] template DB is missing a seed role " +
+        `(admin: ${adminRole ? "ok" : "MISSING"}, user: ${userRole ? "ok" : "MISSING"}). ` +
+        "Roles come from `prisma db seed` on the template database — delete " +
+        "`simmetricchat_test_template` and re-run so globalSetup rebuilds it.",
+    );
+  }
 
   const salt = await bcrypt.genSalt(12);
 
@@ -48,11 +61,9 @@ beforeAll(async () => {
   });
   adminUserId = admin.id;
 
-  if (adminRole) {
-    await prisma.userRole.create({
-      data: { userId: admin.id, roleId: adminRole.id },
-    });
-  }
+  await prisma.userRole.create({
+    data: { userId: admin.id, roleId: adminRole.id },
+  });
   await ensureOrgMembership(prisma, admin.id);
 
   const regular = await prisma.user.create({
@@ -65,11 +76,9 @@ beforeAll(async () => {
   });
   regularUserId = regular.id;
 
-  if (userRole) {
-    await prisma.userRole.create({
-      data: { userId: regular.id, roleId: userRole.id },
-    });
-  }
+  await prisma.userRole.create({
+    data: { userId: regular.id, roleId: userRole.id },
+  });
   await ensureOrgMembership(prisma, regular.id);
 });
 
@@ -89,10 +98,38 @@ describe("GET /api/system/settings", () => {
     expect(res.status).toBe(401);
   });
 
-  it("returns 403 for non-admin user", async () => {
+  // The un-scoped GET is NOT admin-gated: a non-admin receives the
+  // NON_ADMIN_SETTINGS_READ_KEYS subset with readOnly forced (the "never
+  // enable a form the server 403s" rule). 403 is the contract of the
+  // org-scoped view below — not of the bare GET.
+  it("returns 200 with the read-only whitelisted subset for a non-admin user", async () => {
     const token = generateToken(regularUserId);
     const res = await request(app)
       .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    // Anti-vacuity: the seeded config guarantees whitelisted keys exist.
+    expect(res.body.length).toBeGreaterThan(0);
+
+    const whitelist = NON_ADMIN_SETTINGS_READ_KEYS as readonly string[];
+    for (const entry of res.body as Array<{ key: string; readOnly: boolean }>) {
+      expect(entry.readOnly).toBe(true);
+      expect(whitelist).toContain(entry.key);
+    }
+
+    // Secrets are not on the whitelist, so they can never reach a non-admin.
+    const keys = (res.body as Array<{ key: string }>).map((entry) => entry.key);
+    expect(keys).not.toContain("JWT_SECRET");
+    expect(keys).not.toContain("SMTP_PASS");
+    expect(keys).not.toContain("LLM_API_KEY");
+  });
+
+  it("returns 403 for a non-admin user on the org-scoped settings view", async () => {
+    const token = generateToken(regularUserId);
+    const res = await request(app)
+      .get(`/api/system/settings?organizationId=${TEST_DEFAULT_ORG_ID}`)
       .set("Authorization", `Bearer ${token}`);
     expect(res.status).toBe(403);
   });
@@ -448,5 +485,141 @@ describe("GET/PUT /api/system/settings cross-tenant isolation (SC-3, real PG)", 
     expect(res.body.rejected.length).toBeGreaterThanOrEqual(1);
     // JWT_SECRET should be rejected because it's ALWAYS_READONLY
     expect(res.body.rejected).toContain("JWT_SECRET");
+  });
+});
+
+// ─── Phase 255 (LANG-01, D-04/D-06/D-08/D-10): language policy persistence ───
+//
+// Real Postgres proves the doctrine Plan 01 pinned only with mocks: the
+// dedicated route is the SOLE write path (both global rows, no org target),
+// the 200 echoes the RESOLVED policy, the public auth-config seam reads the
+// stored policy back, the generic bulk PUT is refused at the schema boundary,
+// and updateSettings itself refuses the two keys for any service caller that
+// bypasses that schema (defence in depth, T-255-06).
+//
+// Teardown restores the pre-test state exactly: the template DB seeds both
+// keys with the "" CONFIG_DEFAULTS sentinel, so a snapshot/restore (not a bare
+// delete) is what guarantees no test-written policy survives the suite without
+// also dropping the seeded rows other suites may rely on.
+
+const LANGUAGE_KEYS = ["UI_LANGUAGES_ENABLED", "UI_DEFAULT_LANGUAGE"] as const;
+
+describe("PUT /api/system/settings/languages (Phase 255, LANG-01, real PG)", () => {
+  const originalValues = new Map<string, string>();
+
+  beforeAll(async () => {
+    const rows = await prisma.systemConfig.findMany({
+      where: { key: { in: [...LANGUAGE_KEYS] }, organizationId: null },
+    });
+    for (const row of rows) originalValues.set(row.key, row.value);
+  });
+
+  afterAll(async () => {
+    try {
+      for (const key of LANGUAGE_KEYS) {
+        const original = originalValues.get(key);
+        if (original === undefined) {
+          await prisma.systemConfig.deleteMany({ where: { key, organizationId: null } });
+        } else {
+          await prisma.systemConfig.updateMany({
+            where: { key, organizationId: null },
+            data: { value: original },
+          });
+        }
+      }
+    } catch (err) {
+      console.error(
+        "[settings.integration] language policy cleanup failed:",
+        (err as Error).message,
+      );
+    }
+  });
+
+  it("persists both global rows, echoes the resolved policy, and the public seam reads it back", async () => {
+    const token = generateToken(adminUserId);
+
+    // (1) First write: a single enabled language with itself as default.
+    const first = await request(app)
+      .put("/api/system/settings/languages")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabledLanguages: ["en"], defaultUiLanguage: "en" });
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ enabledLanguages: ["en"], defaultUiLanguage: "en" });
+
+    const rowsAfterFirst = await prisma.systemConfig.findMany({
+      where: { key: { in: [...LANGUAGE_KEYS] }, organizationId: null },
+    });
+    const storedFirst = new Map(rowsAfterFirst.map((row) => [row.key, row.value]));
+    expect(storedFirst.get("UI_LANGUAGES_ENABLED")).toBe("en");
+    expect(storedFirst.get("UI_DEFAULT_LANGUAGE")).toBe("en");
+
+    // (2) Second write: canonical bundle order in the stored CSV, echo resolved.
+    const second = await request(app)
+      .put("/api/system/settings/languages")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabledLanguages: ["it", "en", "es"], defaultUiLanguage: "en" });
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual({
+      enabledLanguages: ["it", "en", "es"],
+      defaultUiLanguage: "en",
+    });
+
+    const rowsAfterSecond = await prisma.systemConfig.findMany({
+      where: { key: { in: [...LANGUAGE_KEYS] }, organizationId: null },
+    });
+    const storedSecond = new Map(rowsAfterSecond.map((row) => [row.key, row.value]));
+    expect(storedSecond.get("UI_LANGUAGES_ENABLED")).toBe("it,en,es");
+    expect(storedSecond.get("UI_DEFAULT_LANGUAGE")).toBe("en");
+
+    // (3) The public seam (no token) reports the stored policy.
+    const config = await request(app).get("/api/auth/auth-config");
+    expect(config.status).toBe(200);
+    expect(config.body.enabledLanguages).toEqual(["it", "en", "es"]);
+    expect(config.body.defaultUiLanguage).toBe("en");
+  });
+
+  it("the generic bulk PUT and updateSettings both refuse the language keys and leave the policy unchanged", async () => {
+    const token = generateToken(adminUserId);
+
+    // Known stored policy, written through the dedicated route.
+    const setup = await request(app)
+      .put("/api/system/settings/languages")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ enabledLanguages: ["en", "de"], defaultUiLanguage: "de" });
+    expect(setup.status).toBe(200);
+
+    // (1) Route level: the bulk PUT is a hard 400 (schema rejection), never a
+    // 200 with a rejected[] item.
+    const refused = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "UI_LANGUAGES_ENABLED", value: "it" }] });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toBe("Invalid request body");
+
+    // (2) Service level (defence in depth, T-255-06): a caller that bypasses
+    // the route schema still cannot persist either key.
+    const { updateSettings } = await import("../services/systemConfigService");
+    const result = await updateSettings([
+      { key: "UI_LANGUAGES_ENABLED", value: "it" },
+      { key: "UI_DEFAULT_LANGUAGE", value: "it" },
+    ]);
+    expect(result.updated).toEqual([]);
+    expect(result.rejected).toEqual(
+      expect.arrayContaining(["UI_LANGUAGES_ENABLED", "UI_DEFAULT_LANGUAGE"]),
+    );
+
+    // (3) Fresh read: no refusal path altered the stored policy.
+    const config = await request(app).get("/api/auth/auth-config");
+    expect(config.status).toBe(200);
+    expect(config.body.enabledLanguages).toEqual(["en", "de"]);
+    expect(config.body.defaultUiLanguage).toBe("de");
+
+    const rows = await prisma.systemConfig.findMany({
+      where: { key: { in: [...LANGUAGE_KEYS] }, organizationId: null },
+    });
+    const stored = new Map(rows.map((row) => [row.key, row.value]));
+    expect(stored.get("UI_LANGUAGES_ENABLED")).toBe("en,de");
+    expect(stored.get("UI_DEFAULT_LANGUAGE")).toBe("de");
   });
 });

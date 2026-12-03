@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -85,7 +85,24 @@ jest.mock("../middleware/auth", () => {
 
       if (token === regularToken) {
         req.userId = "user-001";
-        req.user = regularUser;
+        // Phase 215 (D-05 pin): archive:read joins the file-local regular
+        // fixture so the non-owner pin reaches the SCOPE denial (404) instead
+        // of stopping at the router's archive:read permission gate (403).
+        // Additive — the pin is this file's only regularAuth consumer.
+        req.user = {
+          ...regularUser,
+          roles: [
+            {
+              role: {
+                name: "user",
+                permissions: [
+                  ...regularUser.roles[0]!.role.permissions,
+                  { permissionName: "archive:read" as const },
+                ],
+              },
+            },
+          ],
+        };
       } else if (token === noPermToken) {
         req.userId = "user-002";
         req.user = noPermUser;
@@ -201,16 +218,19 @@ describe("GET /api/archives/:archiveId/export", () => {
       .expect(404);
   });
 
-  it("should return 403 for non-owner non-admin", async () => {
+  it("should return 404 for non-owner non-admin (Phase 215 D-05: the denial arm flipped 403 → the file's own 404 'Archive not found' shape — non-enumerating)", async () => {
     (prisma.archive.findFirst as jest.Mock).mockResolvedValue({
       ...mockArchive,
       createdBy: "other-user",
     });
 
+    // Phase 215 (D-05): a genuine non-admin (visibleSet [user-001] via the
+    // factory's default [] sponsorship) can no longer probe foreign-archive
+    // existence — foreign and missing both read "Archive not found".
     await request(app)
       .get(`/api/archives/${ARCHIVE_ID}/export?format=zip`)
       .set(regularAuth())
-      .expect(403);
+      .expect(404);
   });
 
   it("should allow admin to export any archive", async () => {

@@ -45,7 +45,9 @@ export function makeE2ePrisma(databaseUrl: string): PrismaClient {
         "does not fall back to env — pass an explicit connection string)"
     );
   }
-  const requireFromServer = createRequire(path.resolve("packages/server"));
+  // `createRequire` takes a FILENAME: a bare directory path resolves from its
+  // parent (`packages/node_modules`), not `packages/server/node_modules`.
+  const requireFromServer = createRequire(path.resolve("packages/server/package.json"));
   const { PrismaClient } = requireFromServer("@prisma/client") as typeof import("@prisma/client");
   const { PrismaPg } = requireFromServer("@prisma/adapter-pg") as typeof import("@prisma/adapter-pg");
   const { Pool } = requireFromServer("pg") as typeof import("pg");

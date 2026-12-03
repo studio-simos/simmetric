@@ -13,6 +13,28 @@ process.env.TMPDIR = tmpDir;
 
 module.exports = {
   displayName: "server",
+  // Determinism cap (debug 2026-09-30, full-battery-triage-v028.md): the two
+  // fs-swap/serialization fixture suites (managedLoader + pluginManager —
+  // real-dir installs, .old-/.tmp swaps, same-slug install races) are
+  // contention-sensitive: at the default maxWorkers (cpus-1 = 15 on the
+  // 16-core dev box) they fail in-battery while passing isolated and at
+  // maxWorkers 2/4 (52/52 suites triple-checked on both workers counts);
+  // small CI runners (1–3 vcpu) were ALWAYS within the safe envelope — the
+  // flake was local-parallelism-only. Pinning 4 removes the local flake
+  // without measurably slowing the battery (~40s), and keeps CI semantics
+  // unchanged. Raise only with a re-run of the full battery ≥3 times on a
+  // many-core box.
+  maxWorkers: 4,
+  // quick 261015 (debug server-jest-env-failures): the DEFAULT 5000ms test
+  // timeout flakes under machine load — orchestration suites (streaming/agent
+  // loops) pass standalone in <0.5s but a loaded worker pushes past 5s; the
+  // jest timeout KILL leaves the PENDING run alive, which then consumes the
+  // NEXT test's mockResolvedValueOnce queue out-of-order (the "queue
+  // exhausted" / "usage undefined" cascade documented in
+  // .planning/debug/server-jest-env-failures.md). 15000ms = a 30× margin over
+  // the standalone timing; DB integration suites keep their explicit
+  // per-test timeouts where tighter caps matter.
+  testTimeout: 15000,
   // verbose REQUIRED (quick 260831-sqr CI fix): the default (buffered)
   // reporter triggered a deterministic native abort on the full suite —
   // `CompileFunctionForCJSLoader` assert `args[0]->IsString()` inside
@@ -53,6 +75,17 @@ module.exports = {
     // own jest.mock("pg-boss", …) factory for per-test start/stop control; this
     // manual mock only unblocks suites that load index.ts transitively.
     "^pg-boss$": "<rootDir>/src/__mocks__/pg-boss.ts",
+    // Phase 235 (HARD-01 belt, same pg-boss precedent): pg's `require("pgpass")`
+    // after the jest env teardown returns undefined → `pgPass is not a
+    // function` → ERR_UNHANDLED_ERROR worker death on a passwordless retry
+    // connection. The stub degrades any residual consult to a clean
+    // no-password connection failure. PLAIN .js, NOT .ts: pg is NOT transformed
+    // and calls `require('pgpass')` result DIRECTLY — the real pgpass package
+    // exports the function itself via module.exports; a TS `export default`
+    // ships an exports object and reproduces the very TypeError (live-proven).
+    // See __mocks__/pgpass.js header for the full cause; the treated suites
+    // never hit it — DATABASE_URL param + prisma mock.
+    "^pgpass$": "<rootDir>/src/__mocks__/pgpass.js",
   },
   transform: {
     "^.+\\.(t|j)sx?$": [

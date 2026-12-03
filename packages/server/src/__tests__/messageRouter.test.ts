@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -47,6 +47,15 @@ jest.mock("../utils/logger", () => ({
 
 jest.mock("../services/seedService", () => ({ seedServiceAccount: jest.fn() }));
 
+// Scaling step 2: the session lock now runs its body under a distributed lock.
+// Delegate to the real implementation (which runs locally with no REDIS_URL) so
+// the pipeline tests are unchanged, and keep the jest.fn wrapper so the D-09
+// block can pin the resource naming.
+jest.mock("../services/distributedLock", () => {
+  const actual = jest.requireActual("../services/distributedLock");
+  return { ...actual, withExclusiveLock: jest.fn(actual.withExclusiveLock) };
+});
+
 // connectorChatService — orchestrator + filters stay OUT of this suite.
 jest.mock("../services/connectors/connectorChatService", () => ({
   runConnectorChatTurn: jest.fn(),
@@ -63,7 +72,7 @@ import {
 import { resolveSession } from "../services/connectors/sessionResolver";
 import { runConnectorChatTurn } from "../services/connectors/connectorChatService";
 import { registerAdapter, clearAdapters } from "../services/connectors/registry";
-import type { IncomingMessage, ConnectorPipelineRow, PlatformAdapter } from "../services/connectors/base";
+import type { IncomingMessage, ConnectorPipelineRow, PlatformAdapter } from "@simmetric-chat/shared";
 
 const CONNECTOR_ID = "550e8400-e29b-41d4-a716-4466554400b1";
 const WORKSPACE_ID = "550e8400-e29b-41d4-a716-4466554400b2";
@@ -501,7 +510,10 @@ describe("rate limit (D-10/P-6)", () => {
     wireSession(sessionRow());
     (runConnectorChatTurn as jest.Mock).mockResolvedValue({ replyText: "ok" });
 
-    // The in-row log is the daily counter: 2 in-rows inside the last 24h.
+    // The in-row log is the daily counter: 2 rows ALREADY handled inside the
+    // last 24h. The current message's own row is excluded from the count
+    // (code review 249 CR-01), so a limit of 2 admits this third message's
+    // predecessors and blocks this one.
     (prisma.connectorMessage.count as jest.Mock).mockResolvedValue(2);
 
     await handleIncomingMessage(c, {
@@ -523,8 +535,37 @@ describe("rate limit (D-10/P-6)", () => {
         where: expect.objectContaining({
           sessionId: expect.any(String),
           direction: "in",
+          // The message being handled has already inserted its own in-row;
+          // counting it would make a limit of N admit N-1 (CR-01).
+          id: { not: expect.any(String) },
         }),
       })
+    );
+  });
+
+  it("sessionLimitPerDay: 1 admits exactly one message — the current row is not counted (CR-01)", async () => {
+    const adapter = fakeAdapter();
+    registerAdapter("telegram", adapter);
+    const c = connectorRow({ sessionLimitPerDay: 1 });
+    wireSession(sessionRow());
+    (runConnectorChatTurn as jest.Mock).mockResolvedValue({ replyText: "ok" });
+
+    // Zero rows handled before this one: the first message of the day must
+    // reach the agent, and its own persisted row must not block it.
+    (prisma.connectorMessage.count as jest.Mock).mockResolvedValue(0);
+
+    await handleIncomingMessage(c, {
+      platformMessageId: "pm-first-of-day",
+      platformUserId: "tg-user-1",
+      text: "first of the day",
+      chatType: "private",
+    });
+
+    expect(runConnectorChatTurn).toHaveBeenCalledTimes(1);
+    expect(adapter.sendMessage).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.stringContaining("today")
     );
   });
 
@@ -833,6 +874,61 @@ describe("typing indicator (D-19)", () => {
 // ─── withSessionLock contract ────────────────────────────────────────
 
 describe("withSessionLock (D-09)", () => {
+  it("runs the turn under the cross-replica session lease (scaling step 2)", async () => {
+    const { withExclusiveLock } = jest.requireMock("../services/distributedLock") as {
+      withExclusiveLock: jest.Mock;
+    };
+    withExclusiveLock.mockClear();
+
+    await withSessionLock(sessionKey("c1", "u1"), async () => "ok");
+
+    expect(withExclusiveLock).toHaveBeenCalledWith(
+      "connector:session:c1:u1",
+      30_000,
+      expect.any(Function),
+      2_000,
+      // D-03/D-07: the session keeps its availability posture — contention
+      // and an absent lease both run the turn locally.
+      { posture: "run-local", onUnavailable: "run" },
+    );
+  });
+
+  it("emits the five-field LOCK-04 log through the real withExclusiveLock (D-08)", async () => {
+    // LOCK-04 end-to-end: the module mock above delegates to the REAL
+    // withExclusiveLock, so this asserts the metric emitted by the production
+    // run-local call site (withSessionLock), not a synthetic wrapper run.
+    // Redis is absent in this suite, so the outcome is local-single-instance.
+    (logger.info as jest.Mock).mockClear();
+    (logger.warn as jest.Mock).mockClear();
+
+    await withSessionLock(sessionKey("c1", "u1"), async () => "ok");
+
+    // Find the lock line by message, never by argument position: the logger
+    // mock can carry other info calls.
+    const lockCall = (logger.info as jest.Mock).mock.calls.find(
+      ([message]) => typeof message === "string" && message.includes("[distributed-lock]"),
+    );
+    expect(lockCall).toBeDefined();
+    const meta = lockCall![1] as Record<string, unknown>;
+
+    // Exactly the five fixed fields (D-08).
+    expect(Object.keys(meta).sort()).toEqual(
+      ["instanceId", "lock", "outcome", "posture", "waitMs"].sort(),
+    );
+    expect(meta).toMatchObject({
+      lock: "connector:session",
+      posture: "run-local",
+      outcome: "local-single-instance",
+      waitMs: 2_000,
+      instanceId: expect.any(String),
+    });
+
+    // Namespace only: the per-user session suffix never reaches the log.
+    const serialized = JSON.stringify(meta);
+    expect(serialized).toContain("connector:session");
+    expect(serialized).not.toContain("c1:u1");
+  });
+
   it("serializes same-key operations and isolates prior-op failures (ordering only)", async () => {
     const order: string[] = [];
     const key = sessionKey("c1", "u1");
@@ -864,5 +960,38 @@ describe("withSessionLock (D-09)", () => {
       });
     await Promise.all([run("c1:u1"), run("c1:u2"), run("c2:u1")]);
     expect(peak).toBe(3);
+  });
+
+  it("WINDOWS #36/#37: N overlapping same-key bodies stay strictly serial — the chain tail is re-armed BEFORE the await", async () => {
+    // The OLD lock awaited the prior tail BEFORE re-arming the Map entry.
+    // With >= 3 bodies launched in the same tick, every waiter captured the
+    // head's gate; when it released + DELETED the key, all waiters resumed
+    // their awaits in FIFO microtask order and each re-armed + STARTED its
+    // body while the next waiter's re-arm overwrote the map — bodies ran
+    // CONCURRENTLY (the ~2/3 flaky 21st-message D-10 miss of the telegram
+    // burst E2E). The fixed lock closes the chain: every body's gate is the
+    // new tail before it yields on the old one, and the finally deletes only
+    // an entry still holding its own gate.
+    let inFlight = 0;
+    let peak = 0;
+    const order: string[] = [];
+    const run = (id: number) =>
+      withSessionLock(sessionKey("c-36", "u-36"), async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        order.push(`start:${id}`);
+        // Every body yields mid-flight — the overlap window opens.
+        await new Promise((r) => setTimeout(r, 10));
+        order.push(`end:${id}`);
+        inFlight -= 1;
+      });
+    await Promise.all([run(1), run(2), run(3), run(4)]);
+    expect(peak).toBe(1);
+    expect(order).toEqual([
+      "start:1", "end:1",
+      "start:2", "end:2",
+      "start:3", "end:3",
+      "start:4", "end:4",
+    ]);
   });
 });

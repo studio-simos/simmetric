@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -13,6 +13,7 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceAccess, requireWorkspaceWriteAccess } from "../middleware/rbac";
 import prisma from "../utils/prisma";
 import { scopeToOrg } from "../utils/tenantContext";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 router.use(authMiddleware);
@@ -44,7 +45,7 @@ router.get("/:workspaceId/agent-config", requireWorkspaceAccess, async (req: Req
       enabledSkills: JSON.parse(config.enabledSkills),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -93,7 +94,7 @@ router.put("/:workspaceId/agent-config", requireWorkspaceWriteAccess(), async (r
       enabledSkills: JSON.parse(config.enabledSkills),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 

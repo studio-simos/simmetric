@@ -1,0 +1,101 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import "@/i18n";
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ to, children }: { to: string; children: ReactNode }) => <a href={to}>{children}</a>,
+}));
+
+import { ModelPickerPage } from "@/components/chat/model-picker-page";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { setToken } from "@/lib/auth-token";
+
+const fetchMock = vi.fn();
+function json(body: unknown, status = 200): Response {
+  return { ok: status < 400, status, json: async () => body } as Response;
+}
+
+const PROVIDERS = [
+  {
+    id: "p1",
+    name: "Ollama",
+    type: "ollama",
+    baseUrl: "http://localhost:11434",
+    isEnabled: true,
+    isValid: true,
+    models: [
+      {
+        id: "m1",
+        name: "glm-5.3",
+        displayName: "GLM 5.3",
+        isEnabled: true,
+        isAvailable: true,
+        isEmbedding: false,
+        isOcr: false,
+        isDefault: true,
+        capabilities: ["chat"],
+      },
+      {
+        id: "m2",
+        name: "glm-ocr",
+        displayName: "GLM OCR",
+        isEnabled: true,
+        isAvailable: true,
+        isEmbedding: false,
+        isOcr: true,
+        isDefault: false,
+        capabilities: [],
+      },
+    ],
+  },
+];
+
+beforeEach(() => {
+  window.localStorage.clear();
+  fetchMock.mockImplementation((url: string) => {
+    const target = String(url);
+    if (target.endsWith("/providers/models/available")) return Promise.resolve(json(PROVIDERS));
+    return Promise.resolve(json({}));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  setToken("jwt");
+});
+afterEach(() => vi.unstubAllGlobals());
+
+function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <SidebarProvider>{children}</SidebarProvider>
+    </QueryClientProvider>
+  );
+  render(<ModelPickerPage />, { wrapper });
+}
+
+it("elenca i modelli selezionabili e sceglie quello attivo", async () => {
+  renderPage();
+
+  const chatModel = await screen.findByRole("button", { name: /GLM 5\.3/ });
+  expect(chatModel).toHaveAttribute("aria-pressed", "true");
+  // Un modello OCR non è un modello di chat: non compare.
+  expect(screen.queryByText("GLM OCR")).toBeNull();
+
+  fireEvent.click(chatModel);
+  expect(window.localStorage.getItem("simmetric.activeModel")).toBe(
+    JSON.stringify({ providerId: "p1", model: "glm-5.3" }),
+  );
+});
+
+it("il breadcrumb riporta agli strumenti", async () => {
+  renderPage();
+  const home = await screen.findByRole("link", { name: "Strumenti" });
+  expect(home).toHaveAttribute("href", "/strumenti");
+});

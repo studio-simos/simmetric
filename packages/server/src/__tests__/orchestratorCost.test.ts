@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -78,7 +78,10 @@ jest.mock("../services/providerService", () => ({
 }));
 
 jest.mock("../services/modelPricingService", () => ({
+  // Phase 209 (D-13): the orchestrator now keys pricing on the LEDGER
+  // principal via getModelPricingForUser — the mock resolves through it.
   getModelPricing: jest.fn(),
+  getModelPricingForUser: jest.fn(),
   calculateCost: jest.requireActual("../services/modelPricingService").calculateCost,
   invalidatePricingCache: jest.fn(),
   invalidatePricingCacheAll: jest.fn(),
@@ -97,12 +100,22 @@ jest.mock("../agent/llmStreaming", () => ({
 jest.mock("../agent/builtinSkills", () => ({}));
 
 import prisma from "../utils/prisma";
-import { getModelPricing } from "../services/modelPricingService";
-import { runAgentStreaming } from "../agent/orchestrator";
+import { getModelPricing, getModelPricingForUser } from "../services/modelPricingService";
+import { runAgent, runAgentStreaming } from "../agent/orchestrator";
+import { resolveProviderConfig, resolveProviderConfigStrict } from "../services/providerService";
 import { Prisma } from "@prisma/client";
 
 const mockGetPricing = getModelPricing as jest.Mock;
+// 209 D-13: the orchestrator seam resolves through the principal-aware
+// lookup — delegate it to the same mock (user row > provider row > null).
+const mockGetPricingForUser = getModelPricingForUser as unknown as jest.Mock;
+mockGetPricingForUser.mockImplementation(
+  (_userId: string | undefined, providerId: string | undefined, modelName: string | undefined) => mockGetPricing(providerId, modelName),
+);
 const streamLLMMock = jest.fn();
+// quick 261116-oxn: the key-principal assertions read the resolver's third arg.
+const mockStrictResolver = resolveProviderConfigStrict as unknown as jest.Mock;
+const mockLenientResolver = resolveProviderConfig as unknown as jest.Mock;
 
 beforeEach(() => {
   // NO clearAllMocks — it would clear the factory's inline
@@ -151,6 +164,11 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
       () => {},
     );
 
+    // quick 261015-gou: the usage create rides the billed-decorator's .then
+    // chain — it lands one microtask AFTER the run resolves; flush before
+    // reading the call history.
+    await new Promise((resolve) => setImmediate(resolve));
+
     // The done payload carries the JSON-safe cost snapshot.
     expect(result.cost).toBeTruthy();
     expect(result.cost.currency).toBe("USD");
@@ -170,6 +188,8 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
     );
 
     expect(result.cost).toBeNull();
+    // Fire-and-forget microtask flush (see the priced-model test above).
+    await new Promise((resolve) => setImmediate(resolve));
     const data = (prisma.workspaceTokenUsage.create as jest.Mock).mock.calls[0][0].data;
     expect(data.promptTokens).toBeGreaterThan(0);
     expect(data.promptCost).toBeUndefined();
@@ -186,6 +206,8 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
     );
 
     expect(result.response).toBe("final answer");
+    // Fire-and-forget microtask flush (see the priced-model test above).
+    await new Promise((resolve) => setImmediate(resolve));
     const data = (prisma.workspaceTokenUsage.create as jest.Mock).mock.calls[0][0].data;
     expect(data.promptCost).toBeUndefined();
     expect(data.currency).toBeUndefined();
@@ -206,6 +228,94 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
 
     expect(result.cost).toBeTruthy();
     expect(result.cost.currency).toBe("USD");
+  });
+
+  describe("key principal (quick-261116-oxn) — personal keys belong to the acting person", () => {
+    // Nested reset runs AFTER the outer beforeEach: drop its two scripted
+    // stream values so each case arms exactly what its runs consume.
+    beforeEach(() => {
+      streamLLMMock.mockReset();
+    });
+
+    const armStream = () => {
+      streamLLMMock
+        .mockResolvedValueOnce({
+          content: "",
+          toolCall: { toolName: "rag_search", toolInput: { query: "x" } },
+          usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 },
+        })
+        .mockResolvedValueOnce({
+          content: "final answer",
+          toolCall: null,
+          usage: { promptTokens: 200, completionTokens: 100, totalTokens: 300 },
+        });
+    };
+
+    const runStream = (overrides: Record<string, unknown> = {}) =>
+      runAgentStreaming(
+        { workspaceId: "ws-test", userId: "u-test", message: "hi", chatId: "c-test", ...overrides },
+        () => {},
+        () => {},
+      );
+
+    const runPlain = (overrides: Record<string, unknown> = {}) =>
+      runAgent({ workspaceId: "ws-test", userId: "u-test", message: "hi", chatId: "c-test", ...overrides });
+
+    it("runAgentStreaming — no quotaPrincipal: the acting user is the key principal (strict and lenient)", async () => {
+      armStream();
+      mockStrictResolver.mockClear();
+      await runStream({ strictModelResolution: true });
+      expect(mockStrictResolver).toHaveBeenCalledTimes(1);
+      expect(mockStrictResolver.mock.calls[0][2]).toBe("u-test");
+
+      armStream();
+      mockLenientResolver.mockClear();
+      await runStream({ strictModelResolution: false });
+      expect(mockLenientResolver).toHaveBeenCalledTimes(1);
+      expect(mockLenientResolver.mock.calls[0][2]).toBe("u-test");
+    });
+
+    it("runAgentStreaming — quotaPrincipal present (widget/connector): the key principal is undefined (strict and lenient)", async () => {
+      armStream();
+      mockStrictResolver.mockClear();
+      await runStream({ strictModelResolution: true, quotaPrincipal: "principal-widget" });
+      expect(mockStrictResolver).toHaveBeenCalledTimes(1);
+      expect(mockStrictResolver.mock.calls[0][2]).toBeUndefined();
+
+      armStream();
+      mockLenientResolver.mockClear();
+      await runStream({ strictModelResolution: false, quotaPrincipal: "principal-widget" });
+      expect(mockLenientResolver).toHaveBeenCalledTimes(1);
+      expect(mockLenientResolver.mock.calls[0][2]).toBeUndefined();
+    });
+
+    it("runAgent — no quotaPrincipal: the acting user is the key principal (strict and lenient)", async () => {
+      armStream();
+      mockStrictResolver.mockClear();
+      await runPlain({ strictModelResolution: true });
+      expect(mockStrictResolver).toHaveBeenCalledTimes(1);
+      expect(mockStrictResolver.mock.calls[0][2]).toBe("u-test");
+
+      armStream();
+      mockLenientResolver.mockClear();
+      await runPlain({ strictModelResolution: false });
+      expect(mockLenientResolver).toHaveBeenCalledTimes(1);
+      expect(mockLenientResolver.mock.calls[0][2]).toBe("u-test");
+    });
+
+    it("runAgent — quotaPrincipal present: the key principal is undefined (strict and lenient)", async () => {
+      armStream();
+      mockStrictResolver.mockClear();
+      await runPlain({ strictModelResolution: true, quotaPrincipal: "principal-widget" });
+      expect(mockStrictResolver).toHaveBeenCalledTimes(1);
+      expect(mockStrictResolver.mock.calls[0][2]).toBeUndefined();
+
+      armStream();
+      mockLenientResolver.mockClear();
+      await runPlain({ strictModelResolution: false, quotaPrincipal: "principal-widget" });
+      expect(mockLenientResolver).toHaveBeenCalledTimes(1);
+      expect(mockLenientResolver.mock.calls[0][2]).toBeUndefined();
+    });
   });
 });
 

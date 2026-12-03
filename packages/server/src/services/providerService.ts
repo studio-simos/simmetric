@@ -1,38 +1,62 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import prisma from "../utils/prisma";
 import { encrypt, decrypt } from "./encryptionService";
+import { getModelAccessContext } from "./userModelService";
+import { resolveUserProviderKey } from "./userProviderKeyService";
 import { logger } from "../utils/logger";
 import axios from "axios";
 import { getEnv } from "../config/env";
 import { getOllamaClient } from "./ollamaClient";
+// Phase 258 (PROV-05, D-04): one URL-building rule for every outbound call.
+import { buildProviderUrl } from "./providerUrl";
+import { buildGeminiRequestBody, extractGeminiText } from "./geminiRequest";
+// Phase 221 (D-03): the non-streaming sink records its NON-ollama arms here
+// (the ollama arm rides the client-method wrapper — one row per call).
+import { recordProviderCall } from "./privacyLedgerService";
 import type { AbortableAsyncIterator, ProgressResponse } from "ollama";
-import type { ProviderConfig } from "@simmetric-chat/shared";
+import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, type ProviderConfig, type ProviderType, type EndpointType } from "@simmetric-chat/shared";
 import {
   EMBEDDING_PATTERNS,
   CAPABILITY_OVERRIDES,
   NATIVE_TOOLS_OVERRIDES,
   findPresetNativeToolsReliable,
 } from "./providerCapabilities";
+
+/**
+ * Defense in depth for the per-request output cap: the write schema already
+ * bounds it, but a row written before that bound (or by a direct DB edit) must
+ * not let one request ask the provider for an absurd number of tokens.
+ */
+function clampMaxTokens(value: number | null | undefined): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  return Math.min(Math.max(1, Math.trunc(value)), PROVIDER_MODEL_MAX_TOKENS_LIMIT);
+}
 /**
  * Resolve the effective Ollama base URL at runtime.
  *
- * When the stored baseUrl is a placeholder (localhost, 127.0.0.1, or the Docker
- * service name "ollama:11434"), replace it with the OLLAMA_BASE_URL environment
- * variable so the correct Ollama instance is used in each runtime environment
- * (host vs Docker container network).
+ * Two-tier resolution (quick 260930-l4q — UI authority):
+ *   1. The Docker service-name placeholder ("ollama:11434") IS still
+ *      normalized to OLLAMA_BASE_URL — it's a UI prefill artifact (hardcoded
+ *      in SettingsProviders.tsx and the docker-oriented .env/.env.example
+ *      default) and must stay environment-correct when a row moves across
+ *      host ↔ container runtime.
+ *   2. A baseUrl the admin TYPED in the UI (localhost / 127.0.0.1) now WINS
+ *      over the env var — before this change both were silently rewritten,
+ *      so a host-run dev with a docker-copied .env could never point a row
+ *      at its own daemon no matter what the dialog said. In a container a
+ *      deliberately-typed localhost:11434 fails VISIBLY (nothing listens on
+ *      container-local :11434) and is editable in the same dialog —
+ *      deliberate input surfaces errors instead of being silently rewritten.
+ * Non-placeholder URLs were already literal (unchanged).
  */
 export function resolveOllamaUrl(baseUrl: string): string {
   const envUrl = process.env.OLLAMA_BASE_URL;
   if (!envUrl) return baseUrl;
-  if (
-    baseUrl.includes("localhost") ||
-    baseUrl.includes("127.0.0.1") ||
-    baseUrl.includes("ollama:11434")
-  ) {
+  if (baseUrl.includes("ollama:11434")) {
     return envUrl;
   }
   return baseUrl;
@@ -107,34 +131,55 @@ export async function listProviders() {
   });
 }
 
-export async function listAvailableProviders() {
+export async function listAvailableProviders(userId?: string) {
   const providers = await prisma.provider.findMany({
     where: { isEnabled: true },
     include: { models: { where: { isEnabled: true, isAvailable: true }, orderBy: { name: "asc" } } },
     orderBy: { name: "asc" },
   });
-  return providers.map((p) => {
-    const isOllamaCloud = p.type === "ollama" && !!p.apiKey;
-    const presetNativeTools = findPresetNativeToolsReliable(p.type, p.baseUrl);
-    return {
-      id: p.id,
-      name: p.name,
-      type: p.type,
-      isDefault: p.isDefault,
-      models: p.models.map((m) => ({
-        id: m.id,
-        name: m.name,
-        displayName: m.displayName,
-        isLocal: m.isLocal,
-        isDefault: m.isDefault,
-        // 260919 model-missing UX: surfaced so the chat model selector can
-        // hide/badge OCR + embedding models (they reject chat requests).
-        isOcr: m.isOcr,
-        isEmbedding: m.isEmbedding,
-        capabilities: deriveCapabilities(m.name, p.type, isOllamaCloud && !m.isLocal, presetNativeTools),
-      })),
-    };
-  });
+  // Phase 209 (CLOUD-02, D-03): server-side per-user scoping of the picker
+  // surface — mode "all" users (default) see everything byte-identically;
+  // mode "custom" users see only their allowlisted cloud models. Local
+  // models are NEVER filtered (D-02). Absent userId = legacy behavior.
+  // Quick 7 (CLOUD-02 extension, provider-level visibility): in custom mode
+  // a provider with ZERO visible models (no local + no allowlisted) is
+  // HIDDEN entirely — the sponsor's enablement governs the provider chips
+  // too, not just the model rows ("all" users keep every provider row —
+  // legacy byte-identical surface).
+  const access = userId ? await getModelAccessContext(userId) : null;
+  return providers
+    .map((p) => {
+      const isOllamaCloud = p.type === "ollama" && !!p.apiKey;
+      const presetNativeTools = findPresetNativeToolsReliable(p.type, p.baseUrl);
+      const visibleModels = access
+        ? p.models.filter(
+            (m) =>
+              m.isLocal ||
+              access.mode === "all" ||
+              access.allowed.has(`${p.id}:${m.name}`),
+          )
+        : p.models;
+      if (access && access.mode === "custom" && visibleModels.length === 0) return null;
+      return {
+        id: p.id,
+        name: p.name,
+        type: p.type,
+        isDefault: p.isDefault,
+        models: visibleModels.map((m) => ({
+          id: m.id,
+          name: m.name,
+          displayName: m.displayName,
+          isLocal: m.isLocal,
+          isDefault: m.isDefault,
+          // 260919 model-missing UX: surfaced so the chat model selector can
+          // hide/badge OCR + embedding models (they reject chat requests).
+          isOcr: m.isOcr,
+          isEmbedding: m.isEmbedding,
+          capabilities: deriveCapabilities(m.name, p.type, isOllamaCloud && !m.isLocal, presetNativeTools),
+        })),
+      };
+    })
+    .filter((p): p is NonNullable<typeof p> => p !== null);
 }
 
 export async function getProvider(id: string) {
@@ -147,16 +192,28 @@ export async function getProvider(id: string) {
 export async function createProvider(data: {
   name: string;
   type: string;
+  // Phase 258 (PROV-04, D-08): only a `generic` provider carries it; the
+  // column stays null for every other type (no backfill).
+  endpointType?: string | null;
   baseUrl: string;
   apiKey?: string;
-}) {
+}, organizationId: string) {
   const encryptedKey = data.apiKey ? encrypt(data.apiKey) : null;
+  // quick 261112-osa: explicit org stamp at the call site — the tenant
+  // extension never injects org on writes, and the schema default would
+  // silently land every new provider in DEFAULT_ORG_ID, defeating the
+  // read-scoping of Provider/ProviderModel for every other tenant.
   const provider = await prisma.provider.create({
     data: {
       name: data.name,
       type: data.type,
+      // todo 2026-11-29 (258 WR-01): only a generic row carries a protocol —
+      // a value on a concrete type is a stale protocol a later generic switch
+      // would inherit.
+      endpointType: data.type === "generic" ? (data.endpointType ?? null) : null,
       baseUrl: data.baseUrl,
       apiKey: encryptedKey,
+      organizationId,
     },
   });
 
@@ -177,12 +234,29 @@ export async function createProvider(data: {
 
 export async function updateProvider(id: string, data: {
   name?: string;
+  type?: string;
+  endpointType?: string | null;
   baseUrl?: string;
   apiKey?: string;
   isEnabled?: boolean;
 }) {
   const updateData: Record<string, any> = {};
   if (data.name !== undefined) updateData.name = data.name;
+  // Phase 258 (PROV-04, D-09): the route has already read the model count and
+  // rejected an explicit null endpointType on a provider that stays generic.
+  // Here the `!== undefined` contract matters: omitting endpointType on a
+  // generic update must CONSERVE the stored value (a `?? null` would wipe the
+  // protocol and make the provider unusable); leaving generic nulls it.
+  if (data.type !== undefined) {
+    updateData.type = data.type;
+    if (data.type === "generic") {
+      if (data.endpointType !== undefined) updateData.endpointType = data.endpointType;
+    } else {
+      updateData.endpointType = null;
+    }
+  } else if (data.endpointType !== undefined) {
+    updateData.endpointType = data.endpointType;
+  }
   if (data.baseUrl !== undefined) updateData.baseUrl = data.baseUrl;
   if (data.isEnabled !== undefined) updateData.isEnabled = data.isEnabled;
   if (data.apiKey !== undefined) {
@@ -215,12 +289,26 @@ async function deleteOllamaModelLocally(baseUrl: string, modelName: string) {
 
 // ===== CRUD =====
 
+/**
+ * Not-found contract of the provider service. Carries the Prisma P2025 code so
+ * a caller's existing P2025 → 404 mapping covers it, and keeps the human
+ * message stable for callers that map by message (todo 2026-11-29).
+ */
+export class ProviderNotFoundError extends Error {
+  readonly code = "P2025";
+
+  constructor() {
+    super("Provider not found");
+    this.name = "ProviderNotFoundError";
+  }
+}
+
 export async function deleteProvider(id: string) {
   const provider = await prisma.provider.findUnique({
     where: { id },
     include: { models: true },
   });
-  if (!provider) throw new Error("Provider not found");
+  if (!provider) throw new ProviderNotFoundError();
 
   // Owner decision (2026-09-08): deleting a provider must NOT bulk-delete the
   // models from the Ollama daemon — the downloaded models stay on disk and
@@ -260,14 +348,20 @@ async function discoverOllamaModels(baseUrl: string, apiKey?: string | null): Pr
   return models.map((m) => ({ name: m.name, isLocal: !m.name.endsWith(":cloud") }));
 }
 
-async function discoverOpenAIModels(baseUrl: string, apiKey: string): Promise<DiscoveredModel[]> {
-  // Strip a trailing /v1 (or /v1/) from baseUrl so the final URL is always
-  // `<root>/v1/models`, never `<root>/v1/v1/models`. This accepts both
-  // `https://api.openai.com` and `https://api.openai.com/v1` and the
-  // OpenRouter default `https://openrouter.ai/api/v1` without 404.
-  const normalizedBase = baseUrl.replace(/\/v1\/?$/, "");
-  const response = await axios.get(`${normalizedBase}/v1/models`, {
-    headers: { Authorization: `Bearer ${apiKey}` },
+async function discoverOpenAIModels(
+  baseUrl: string,
+  apiKey?: string | null,
+): Promise<DiscoveredModel[]> {
+  // Phase 258 (PROV-05, D-04): the helper owns the version rule. A base URL
+  // that already ends in /v1 gets one /v1/models (never /v1/v1/models), and a
+  // non-version prefix such as /api/paas/v4 is preserved instead of lost.
+  const response = await axios.get(buildProviderUrl(baseUrl, "openai", "/models"), {
+    // Phase 218 (D-04): KEYLESS tolerance for local OpenAI-compat servers —
+    // no Authorization header when no key is stored (llmster with auth OFF).
+    // Keyed requests stay byte-identical (Bearer only, no extra headers).
+    headers: {
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    },
     timeout: 15000,
   });
   const models: Array<{ id: string }> = response.data.data || [];
@@ -275,7 +369,9 @@ async function discoverOpenAIModels(baseUrl: string, apiKey: string): Promise<Di
 }
 
 async function discoverAnthropicModels(baseUrl: string, apiKey: string): Promise<DiscoveredModel[]> {
-  const response = await axios.get(`${baseUrl}/v1/models`, {
+  // Phase 258 (PROV-05, D-04): the helper owns the version rule — a base URL
+  // that already ends in /v1 gets one /v1/models.
+  const response = await axios.get(buildProviderUrl(baseUrl, "anthropic", "/models"), {
     headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
     timeout: 15000,
   });
@@ -289,7 +385,9 @@ async function discoverAnthropicModels(baseUrl: string, apiKey: string): Promise
 // We keep only models that support `generateContent` and strip the `models/`
 // prefix so the stored ProviderModel.name is the bare model id.
 async function discoverGeminiModels(baseUrl: string, apiKey: string): Promise<DiscoveredModel[]> {
-  const response = await axios.get(`${baseUrl}/v1beta/models`, {
+  // Phase 258 (PROV-05, D-04): a base ending in /v1beta (or /v1beta/) gets
+  // one /v1beta/models, never /v1beta/v1beta/models.
+  const response = await axios.get(buildProviderUrl(baseUrl, "gemini", "/models"), {
     headers: { "x-goog-api-key": apiKey },
     timeout: 15000,
   });
@@ -303,6 +401,102 @@ async function discoverGeminiModels(baseUrl: string, apiKey: string): Promise<Di
     }));
 }
 
+/**
+ * Phase 209 (COSTS-01, D-08): cheap live auth probe — one models-list call
+ * with the user's key. Structured result ONLY (verified + error class);
+ * never the key, and never a blocking gate for saving (the key is already
+ * persisted by the route). Reuses the existing discovery functions so the
+ * probe hits the same endpoints model discovery does.
+ */
+export async function probeProviderKey(
+  provider: { type: string; baseUrl: string; endpointType?: string | null },
+  apiKey: string,
+): Promise<{ verified: boolean; error?: "auth" | "network" | "timeout" | "unsupported" }> {
+  // Phase 258 (code review CR-01): `generic` is a first-class type and carries
+  // its protocol on endpointType. Resolve it BEFORE the switch — the old default
+  // arm reported `verified: true` for a key that was never exercised, so a made-up
+  // key on a generic provider looked verified in the UI.
+  let effective: string;
+  try {
+    effective = effectiveProviderType(provider.type, provider.endpointType);
+  } catch {
+    return { verified: false, error: "unsupported" };
+  }
+  try {
+    switch (effective) {
+      case "openai":
+      case "openrouter":
+        await discoverOpenAIModels(provider.baseUrl, apiKey);
+        break;
+      case "anthropic":
+        await discoverAnthropicModels(provider.baseUrl, apiKey);
+        break;
+      case "gemini":
+        await discoverGeminiModels(provider.baseUrl, apiKey);
+        break;
+      default:
+        // ollama/local types: no key probe (cloud auth rides the docker-login flow)
+        return { verified: true };
+    }
+    return { verified: true };
+  } catch (err: unknown) {
+    const axiosErr = err as { response?: { status?: number }; code?: string };
+    if (axiosErr.response?.status === 401 || axiosErr.response?.status === 403) {
+      return { verified: false, error: "auth" };
+    }
+    if (axiosErr.code === "ECONNABORTED") {
+      return { verified: false, error: "timeout" };
+    }
+    return { verified: false, error: "network" };
+  }
+}
+
+/**
+ * Phase 258 (PROV-07, D-06) — dry-run discovery before a provider is saved.
+ *
+ * The key and the base URL come from the request body, never from the DB: this
+ * function reads and writes NOTHING. It reuses the same discovery handlers the
+ * refresh runs, so the probe exercises exactly the path the provider will use.
+ *
+ * The response is `{ ok, models?, error? }`. A failure carries a machine token
+ * (`auth` | `timeout` | `network`) that the client localizes — no host, path,
+ * topology or header ever leaves the server. The logger only ever receives the
+ * error message — an axios error carries the request config, whose headers hold
+ * the credential, so the error object and that config must never be logged.
+ */
+export async function probeDiscovery(input: {
+  endpointType: EndpointType;
+  baseUrl: string;
+  apiKey: string;
+}): Promise<{ ok: boolean; models?: string[]; error?: string }> {
+  try {
+    const discovered =
+      input.endpointType === "openai"
+        ? await discoverOpenAIModels(input.baseUrl, input.apiKey)
+        : input.endpointType === "anthropic"
+          ? await discoverAnthropicModels(input.baseUrl, input.apiKey)
+          : await discoverGeminiModels(input.baseUrl, input.apiKey);
+    return { ok: true, models: discovered.map((model) => model.name) };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn("[provider] probe failed", {
+      endpointType: input.endpointType,
+      error: message,
+    });
+    // todo 2026-11-29 (258 WR-03): the client localizes the failure, so the
+    // wire carries a machine token — never English prose and never a status
+    // the client would render verbatim. The transport detail stays in the log.
+    const axiosErr = err as { response?: { status?: number }; code?: string };
+    if (axiosErr.response?.status === 401 || axiosErr.response?.status === 403) {
+      return { ok: false, error: "auth" };
+    }
+    if (axiosErr.code === "ECONNABORTED") {
+      return { ok: false, error: "timeout" };
+    }
+    return { ok: false, error: "network" };
+  }
+}
+
 export async function refreshModels(providerId: string): Promise<number> {
   const provider = await prisma.provider.findUnique({
     where: { id: providerId },
@@ -311,10 +505,13 @@ export async function refreshModels(providerId: string): Promise<number> {
   if (!provider) throw new Error("Provider not found");
 
   const apiKey = provider.apiKey ? decrypt(provider.apiKey) : null;
+  // Phase 258 (D-10): a generic row discovers models with its endpointType's
+  // handler, exactly like the resolver dispatches it.
+  const effectiveType = effectiveProviderType(provider.type, provider.endpointType);
   let discovered: DiscoveredModel[];
 
   try {
-    switch (provider.type) {
+    switch (effectiveType) {
       case "ollama":
         discovered = await discoverOllamaModels(
           resolveOllamaUrl(provider.baseUrl),
@@ -323,11 +520,24 @@ export async function refreshModels(providerId: string): Promise<number> {
         break;
       case "openrouter":
       case "openai":
-        if (!apiKey)
-          throw new Error(
-            `API key required for ${provider.type === "openrouter" ? "OpenRouter" : "OpenAI"} model discovery`,
-          );
-        discovered = await discoverOpenAIModels(provider.baseUrl, apiKey);
+        // Phase 218 (D-04): local OpenAI-compat servers (LM Studio/llmster,
+        // Bearer optional) discover KEYLESS — no Authorization header when no
+        // key is stored. A cloud preset without a key hits the remote 401 and
+        // gets the SAME legacy message mapped here (cloud UX parity, RESEARCH
+        // §3/P2 — never regress the fail-fast cloud error). probeProviderKey
+        // is untouched (it is keyed by contract).
+        try {
+          discovered = await discoverOpenAIModels(provider.baseUrl, apiKey);
+        } catch (err) {
+          const status = (err as { response?: { status?: number } }).response?.status;
+          if (!apiKey && (status === 401 || status === 403)) {
+            throw new Error(
+              `API key required for ${effectiveType === "openrouter" ? "OpenRouter" : "OpenAI"} model discovery`,
+              { cause: err },
+            );
+          }
+          throw err;
+        }
         break;
       case "anthropic":
         if (!apiKey)
@@ -342,10 +552,10 @@ export async function refreshModels(providerId: string): Promise<number> {
       case "xiaomi":
       case "minimax":
         throw new Error(
-          `Native handler for ${provider.type} not yet implemented — install the OpenAI-compatible variant or wait for the handler follow-up task`,
+          `Native handler for ${effectiveType} not yet implemented — install the OpenAI-compatible variant or wait for the handler follow-up task`,
         );
       default:
-        throw new Error(`Unknown provider type: ${provider.type}`);
+        throw new Error(`Unknown provider type: ${effectiveType}`);
     }
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
@@ -372,6 +582,13 @@ export async function refreshModels(providerId: string): Promise<number> {
         isLocal: model.isLocal,
         isAvailable: true,
         isEmbedding,
+        // quick 261112-osa: healing arm — a model row that drifted to the
+        // default org is re-stamped to its parent provider's org on the next
+        // refresh. Derived from the loaded provider row (never a parameter):
+        // index.ts's boot loop calls refreshModels outside any tenant context.
+        organizationId: provider.organizationId,
+        // quick 261116-ojl: pricing is deliberately ABSENT from the update arm
+        // — a refresh must never clobber an administrator's rates.
       },
       create: {
         providerId,
@@ -379,6 +596,14 @@ export async function refreshModels(providerId: string): Promise<number> {
         isLocal: model.isLocal,
         isAvailable: true,
         isEmbedding,
+        organizationId: provider.organizationId,
+        // quick 261116-ojl: "no configured price" means 0 in USD. Every model
+        // discovered from now on starts at the default (the update arm above
+        // never touches pricing). Numeric literals are correct: this module
+        // does not import Prisma.
+        inputCostPerToken: 0,
+        outputCostPerToken: 0,
+        currency: "USD",
       },
     });
   }
@@ -610,12 +835,13 @@ function degradeToAvailableModel<
 export async function resolveProviderConfigStrict(
   providerId?: string,
   model?: string,
+  principalUserId?: string,
 ): Promise<{ config: ProviderConfig | null; requestedModel?: string }> {
   if (!model) {
-    const config = await resolveProviderConfig(providerId, model);
+    const config = await resolveProviderConfig(providerId, model, principalUserId);
     return { config };
   }
-  const config = await resolveProviderConfig(providerId, model);
+  const config = await resolveProviderConfig(providerId, model, principalUserId);
   if (!config) {
     return { config: null, requestedModel: model };
   }
@@ -627,9 +853,39 @@ export async function resolveProviderConfigStrict(
   return { config };
 }
 
+/**
+ * Phase 258 (PROV-04, D-10) — translate a stored provider type into the
+ * concrete handler type.
+ *
+ * A `generic` row carries its real protocol in `endpointType`; every switch in
+ * this service (and in the streaming parsers) is keyed on the concrete types.
+ * Normalizing here means `generic` never reaches a `ProviderConfig`, so
+ * `ProviderConfig["type"]` keeps its closed union and no cast can smuggle an
+ * unhandled value past the compiler into a runtime "Unsupported LLM provider".
+ *
+ * The return type is `Exclude<ProviderType, "generic">` — structurally the same
+ * union as `ProviderConfig["type"]`, but also covering `ollama`, `openrouter`,
+ * `xiaomi` and `minimax`, which `isOllamaCloud` and `refreshModels` compare
+ * against. A three-value `EndpointType` return would make those comparisons
+ * impossible (TS2367).
+ */
+export function effectiveProviderType(
+  type: string,
+  endpointType: string | null | undefined,
+): Exclude<ProviderType, "generic"> {
+  if (type !== "generic") return type as Exclude<ProviderType, "generic">;
+  if (endpointType === "openai" || endpointType === "anthropic" || endpointType === "gemini") {
+    return endpointType;
+  }
+  throw new Error(
+    "Provider of type generic has no endpoint type — edit it and choose OpenAI, Anthropic or Gemini",
+  );
+}
+
 export async function resolveProviderConfig(
   providerId?: string,
   model?: string,
+  principalUserId?: string,
 ): Promise<ProviderConfig | null> {
   // 1. Try explicit provider
   if (providerId) {
@@ -638,7 +894,17 @@ export async function resolveProviderConfig(
       include: { models: true },
     });
     if (provider && provider.isEnabled) {
-      const apiKey = provider.apiKey ? decrypt(provider.apiKey) : null;
+      // Phase 258 (D-10): a generic row is dispatched on its endpointType.
+      const effectiveType = effectiveProviderType(provider.type, provider.endpointType);
+      // Phase 209 (COSTS-01, D-06) + quick 261116-oxn: key resolution =
+      // user key > sponsor key > org key > null. The resolver walks the
+      // principal's own row, then the active sponsor's row for the SAME
+      // provider. The principal is the ACTING person (widget and connector
+      // callers pass none). User keys ADD capability (zero behavior change
+      // without one); a strict BYOK admin clears the provider-level key.
+      // Decrypt per call.
+      const userKey = principalUserId ? await resolveUserProviderKey(principalUserId, provider.id) : null;
+      const apiKey = userKey ?? (provider.apiKey ? decrypt(provider.apiKey) : null);
       // 260917-mz6: named model missing on this provider → degrade to the
       // provider's first available model (logged) instead of falling through
       // with a dead model name. Byte-identical when the model IS found.
@@ -648,11 +914,11 @@ export async function resolveProviderConfig(
       const resolvedModel = foundModel ??
         (model ? degradeToAvailableModel(provider.models, model, provider.name) : provider.models.find((m) => m.isEnabled && m.isAvailable));
       if (resolvedModel) {
-        const isOllamaCloud = provider.type === "ollama" && !!apiKey;
-        const presetNativeTools = findPresetNativeToolsReliable(provider.type, provider.baseUrl);
+        const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
+        const presetNativeTools = findPresetNativeToolsReliable(effectiveType, provider.baseUrl);
         const nativeToolsReliable = deriveCapabilities(
           resolvedModel.name,
-          provider.type,
+          effectiveType,
           isOllamaCloud,
           presetNativeTools,
         ).includes("nativeTools");
@@ -660,13 +926,13 @@ export async function resolveProviderConfig(
           // Phase 203 (MCC-02): the resolved provider id — the usage-write
           // cost seam keys pricing on it (spec §2.3 assumed this field).
           providerId: provider.id,
-          type: provider.type as ProviderConfig["type"],
-          baseUrl: provider.type === "ollama" ? resolveOllamaEndpoint(provider.baseUrl, resolvedModel.isLocal) : provider.baseUrl,
+          type: effectiveType,
+          baseUrl: effectiveType === "ollama" ? resolveOllamaEndpoint(provider.baseUrl, resolvedModel.isLocal) : provider.baseUrl,
           apiKey,
           model: resolvedModel.name,
           displayName: resolvedModel.displayName || null,
           temperature: resolvedModel.temperature ?? 0.7,
-          maxTokens: resolvedModel.maxTokens ?? undefined,
+          maxTokens: clampMaxTokens(resolvedModel.maxTokens),
           isLocal: resolvedModel.isLocal ?? true,
           nativeToolsReliable,
           ...(foundModel ? {} : { degradedFrom: model }),
@@ -681,7 +947,13 @@ export async function resolveProviderConfig(
     include: { models: { where: { isEnabled: true, isAvailable: true } } },
   });
   if (defaultProvider) {
-    const apiKey = defaultProvider.apiKey ? decrypt(defaultProvider.apiKey) : null;
+    // Phase 258 (D-10): a generic row is dispatched on its endpointType.
+    const effectiveType = effectiveProviderType(defaultProvider.type, defaultProvider.endpointType);
+    // Phase 209 (COSTS-01, D-06) + quick 261116-oxn: same key resolution as
+    // tier 1 — user key > sponsor key > org key — with the acting person as
+    // the principal (widget and connector callers pass none).
+    const userKey = principalUserId ? await resolveUserProviderKey(principalUserId, defaultProvider.id) : null;
+    const apiKey = userKey ?? (defaultProvider.apiKey ? decrypt(defaultProvider.apiKey) : null);
     // 260917-mz6: same degrade arm as the explicit-provider tier above —
     // the default provider may not carry the requested model either.
     // 260919: degraded configs carry `degradedFrom` (strict resolver reads it).
@@ -689,23 +961,23 @@ export async function resolveProviderConfig(
     const resolvedModel = foundModel ??
       (model ? degradeToAvailableModel(defaultProvider.models, model, defaultProvider.name) : defaultProvider.models[0]);
     if (resolvedModel) {
-      const isOllamaCloud = defaultProvider.type === "ollama" && !!apiKey;
-      const presetNativeTools = findPresetNativeToolsReliable(defaultProvider.type, defaultProvider.baseUrl);
+      const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
+      const presetNativeTools = findPresetNativeToolsReliable(effectiveType, defaultProvider.baseUrl);
       const nativeToolsReliable = deriveCapabilities(
         resolvedModel.name,
-        defaultProvider.type,
+        effectiveType,
         isOllamaCloud,
         presetNativeTools,
       ).includes("nativeTools");
       return {
         providerId: defaultProvider.id,
-        type: defaultProvider.type as ProviderConfig["type"],
-        baseUrl: defaultProvider.type === "ollama" ? resolveOllamaEndpoint(defaultProvider.baseUrl, resolvedModel.isLocal) : defaultProvider.baseUrl,
+        type: effectiveType,
+        baseUrl: effectiveType === "ollama" ? resolveOllamaEndpoint(defaultProvider.baseUrl, resolvedModel.isLocal) : defaultProvider.baseUrl,
         apiKey,
         model: resolvedModel.name,
         displayName: resolvedModel.displayName || null,
         temperature: resolvedModel.temperature ?? 0.7,
-        maxTokens: resolvedModel.maxTokens ?? undefined,
+        maxTokens: clampMaxTokens(resolvedModel.maxTokens),
         isLocal: resolvedModel.isLocal ?? true,
         nativeToolsReliable,
         ...(foundModel ? {} : { degradedFrom: model }),
@@ -719,29 +991,35 @@ export async function resolveProviderConfig(
     include: { models: { where: { isEnabled: true, isAvailable: true } } },
   });
   if (anyProvider) {
-    const apiKey = anyProvider.apiKey ? decrypt(anyProvider.apiKey) : null;
+    // Phase 258 (D-10): a generic row is dispatched on its endpointType.
+    const effectiveType = effectiveProviderType(anyProvider.type, anyProvider.endpointType);
+    // Phase 209 (COSTS-01, D-06) + quick 261116-oxn: same key resolution as
+    // tiers 1-2 — user key > sponsor key > org key — with the acting person
+    // as the principal (widget and connector callers pass none).
+    const userKey = principalUserId ? await resolveUserProviderKey(principalUserId, anyProvider.id) : null;
+    const apiKey = userKey ?? (anyProvider.apiKey ? decrypt(anyProvider.apiKey) : null);
     // 260917-mz6: same degrade arm on the any-enabled-provider tier.
     // 260919: degraded configs carry `degradedFrom` (strict resolver reads it).
     const foundModel = model ? anyProvider.models.find((m) => m.name === model) : undefined;
     const resolvedModel = foundModel ??
       (model ? degradeToAvailableModel(anyProvider.models, model, anyProvider.name) : anyProvider.models[0]);
     if (resolvedModel) {
-      const isOllamaCloud = anyProvider.type === "ollama" && !!apiKey;
-      const presetNativeTools = findPresetNativeToolsReliable(anyProvider.type, anyProvider.baseUrl);
+      const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
+      const presetNativeTools = findPresetNativeToolsReliable(effectiveType, anyProvider.baseUrl);
       const nativeToolsReliable = deriveCapabilities(
         resolvedModel.name,
-        anyProvider.type,
+        effectiveType,
         isOllamaCloud,
         presetNativeTools,
       ).includes("nativeTools");
       return {
-        type: anyProvider.type as ProviderConfig["type"],
-        baseUrl: anyProvider.type === "ollama" ? resolveOllamaEndpoint(anyProvider.baseUrl, resolvedModel.isLocal) : anyProvider.baseUrl,
+        type: effectiveType,
+        baseUrl: effectiveType === "ollama" ? resolveOllamaEndpoint(anyProvider.baseUrl, resolvedModel.isLocal) : anyProvider.baseUrl,
         apiKey,
         model: resolvedModel.name,
         displayName: resolvedModel.displayName || null,
         temperature: resolvedModel.temperature ?? 0.7,
-        maxTokens: resolvedModel.maxTokens ?? undefined,
+        maxTokens: clampMaxTokens(resolvedModel.maxTokens),
         isLocal: resolvedModel.isLocal ?? true,
         nativeToolsReliable,
         ...(foundModel ? {} : { degradedFrom: model }),
@@ -771,6 +1049,10 @@ export async function callNonStreamingLLM(
   providerConfig: ProviderConfig,
   messages: LLMMessage[],
   timeoutMs?: number,
+  // Phase 221 (D-04/D-06): the ledger ctx — ollama arm: threads into
+  // getOllamaClient's method-wrapper (THE one row); NON-ollama arms: the
+  // axios calls are recorded HERE (one row per call, masked + capped).
+  ledgerCtx?: { pipeline?: string; chatId?: string; userId?: string; providerId?: string },
 ): Promise<NonStreamingResult> {
   const timeout = timeoutMs ?? getEnv().LLM_TIMEOUT;
 
@@ -781,7 +1063,9 @@ export async function callNonStreamingLLM(
       // 92-02: ollama-js via the shared factory (D-02). NO apiKey is passed —
       // the pre-migration code sent no Authorization header on this path
       // (parity, plan prohibition).
-      const client = getOllamaClient(baseUrl, { timeoutMs: timeout });
+      // Phase 221: ctx threads → the client-method wrapper row carries the
+      // pipeline/chat provenance (no dispatch-level row here — P3).
+      const client = getOllamaClient(baseUrl, { timeoutMs: timeout }, ledgerCtx);
       const response = await client.chat({
         model: providerConfig.model,
         messages,
@@ -798,18 +1082,26 @@ export async function callNonStreamingLLM(
     // ── OpenAI / OpenRouter ─────────────────────────────────────
     case "openai":
     case "openrouter": {
-      // Normalize: strip trailing /v1 so we always build `<root>/v1/chat/completions`,
-      // not `<root>/v1/v1/chat/completions`.
-      const rawBase = providerConfig.type === "openrouter"
-        ? providerConfig.baseUrl || "https://openrouter.ai/api"
-        : providerConfig.baseUrl;
-      const baseUrl = rawBase.replace(/\/v1\/?$/, "");
+      // Phase 258 (PROV-05, D-04): buildProviderUrl applies the one version
+      // rule — a base ending in /v1 (llmster) or /api/paas/v4 (Z.AI) gets the
+      // endpoint appended once, never `<root>/v1/v1/chat/completions`.
+      const url = buildProviderUrl(
+        providerConfig.type === "openrouter"
+          ? providerConfig.baseUrl || "https://openrouter.ai/api"
+          : providerConfig.baseUrl,
+        "openai",
+        "/chat/completions",
+      );
+      // Phase 218 (D-04): conditional Bearer — keyless local OpenAI-compat
+      // records (llmster) send NO Authorization header; today this arm
+      // interpolated `Bearer undefined` (RESEARCH §3/R4 — P1). Keyed calls
+      // stay byte-identical.
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${providerConfig.apiKey}`,
+        ...(providerConfig.apiKey ? { Authorization: `Bearer ${providerConfig.apiKey}` } : {}),
       };
       const response = await axios.post(
-        `${baseUrl}/v1/chat/completions`,
+        url,
         {
           model: providerConfig.model,
           messages,
@@ -817,6 +1109,17 @@ export async function callNonStreamingLLM(
         },
         { headers, timeout },
       );
+      // Phase 221 (D-03): one ledger row for the non-streaming OpenAI-compat
+      // call (masked + capped by the service; destination-local URLs classify
+      // LOCAL — llmster/llama.cpp style OpenAI-compatible records). Phase 258:
+      // the ledger records the SAME url the request used.
+      void recordProviderCall({
+        destinationUrl: url,
+        ctx: ledgerCtx,
+        model: providerConfig.model,
+        statusCode: response.status,
+        payload: JSON.stringify(messages),
+      });
       const content: string =
         response.data.choices?.[0]?.message?.content || "";
       const tokensUsed: number = response.data.usage?.total_tokens || 0;
@@ -827,8 +1130,10 @@ export async function callNonStreamingLLM(
     case "anthropic": {
       const systemMessage = messages.find((m) => m.role === "system")?.content;
       const nonSystemMessages = messages.filter((m) => m.role !== "system");
+      // Phase 258 (PROV-05, D-04): one URL for the request and the ledger.
+      const url = buildProviderUrl(providerConfig.baseUrl, "anthropic", "/messages");
       const response = await axios.post(
-        `${providerConfig.baseUrl}/v1/messages`,
+        url,
         {
           model: providerConfig.model,
           messages: nonSystemMessages,
@@ -844,6 +1149,14 @@ export async function callNonStreamingLLM(
           timeout,
         },
       );
+      // Phase 221 (D-03): ledger row for the non-streaming Anthropic call.
+      void recordProviderCall({
+        destinationUrl: url,
+        ctx: ledgerCtx,
+        model: providerConfig.model,
+        statusCode: response.status,
+        payload: JSON.stringify(messages),
+      });
       const content: string = response.data.content?.[0]?.text || "";
       const tokensUsed: number =
         (response.data.usage?.input_tokens || 0) +
@@ -854,8 +1167,15 @@ export async function callNonStreamingLLM(
     // ── Gemini (Google native Generative Language API) ───────────────────────
     case "gemini": {
       const body = buildGeminiRequestBody(messages, providerConfig);
+      // Phase 258 (PROV-05, D-04): the helper keeps a base ending in /v1beta
+      // from becoming /v1beta/v1beta.
+      const url = buildProviderUrl(
+        providerConfig.baseUrl,
+        "gemini",
+        `/models/${providerConfig.model}:generateContent`,
+      );
       const response = await axios.post(
-        `${providerConfig.baseUrl}/v1beta/models/${providerConfig.model}:generateContent`,
+        url,
         body,
         {
           headers: {
@@ -885,61 +1205,11 @@ export async function callNonStreamingLLM(
 }
 
 // ============================================================================
-// Native-type guard for the non-streaming path. The gemini/xiaomi/minimax
-// runtime handlers are deferred to a follow-up quick task; until they ship,
-// calls of these types fail with a clear, actionable error instead of
-// silently falling through to the OpenAI handler.
+// Native-type guard for the non-streaming path. Gemini's native handlers
+// shipped (quick 260723-uzf, and the plan runner joined them on 2026-11-29);
+// xiaomi and minimax remain pending and fail with a clear, actionable error
+// instead of silently falling through to the OpenAI handler.
 // ============================================================================
-
-/**
- * Build the Gemini REST request body from the unified `LLMMessage[]` array.
- * Gemini diverges from OpenAI/Anthropic: the system prompt lives in a separate
- * `systemInstruction` field (not as the first message), and the assistant role
- * is named `"model"`. Multi-part text parts are merged at extraction time.
- */
-export function buildGeminiRequestBody(
-  messages: LLMMessage[],
-  providerConfig: ProviderConfig,
-): Record<string, unknown> {
-  const systemMessage = messages.find((m) => m.role === "system")?.content;
-  const contents = messages
-    .filter((m) => m.role !== "system")
-    .map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
-    }));
-
-  const body: Record<string, unknown> = { contents };
-  if (systemMessage) {
-    body.systemInstruction = { parts: [{ text: systemMessage }] };
-  }
-  const generationConfig: Record<string, unknown> = {};
-  if (providerConfig.maxTokens) {
-    generationConfig.maxOutputTokens = providerConfig.maxTokens;
-  }
-  if (typeof providerConfig.temperature === "number") {
-    generationConfig.temperature = providerConfig.temperature;
-  }
-  if (Object.keys(generationConfig).length > 0) {
-    body.generationConfig = generationConfig;
-  }
-  return body;
-}
-
-/**
- * Extract the concatenated text from a Gemini `generateContent` /
- * `streamGenerateContent` response object. Gemini may split the answer across
- * multiple `parts` within `candidates[0].content`.
- */
-export function extractGeminiText(data: unknown): string {
-  const candidate = (data as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })
-    ?.candidates?.[0];
-  const parts = candidate?.content?.parts;
-  if (!Array.isArray(parts)) return "";
-  return parts
-    .map((p) => (typeof p?.text === "string" ? p.text : ""))
-    .join("");
-}
 
 /**
  * Returns true when `type` is a declared native type whose runtime handler
@@ -949,6 +1219,11 @@ export function extractGeminiText(data: unknown): string {
 export function isNativeHandlerPending(type: string): boolean {
   return type === "xiaomi" || type === "minimax";
 }
+
+// The Gemini request helpers live in the dependency-light `geminiRequest`
+// module (todo 2026-11-29 — 258 WR-05) and are RE-EXPORTED here so existing
+// consumers/tests keep their import path unchanged.
+export { buildGeminiRequestBody, extractGeminiText } from "./geminiRequest";
 
 // NOTE (Phase 180 dead-code sweep): the NATIVE_HANDLER_PENDING_MESSAGE
 // template string was REMOVED — its only consumer (routes/providerPresets.ts)

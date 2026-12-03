@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,6 +8,7 @@ import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceAccess } from "../middleware/rbac";
 import { exportWorkspaceChats, exportSingleChat, sanitizeFilename } from "../services/chatExportService";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 router.use(authMiddleware);
@@ -33,7 +34,7 @@ router.get("/:workspaceId/chats/export", requireWorkspaceAccess, async (req: Req
       res.status(404).json({ error: "Workspace not found" });
       return;
     }
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -54,7 +55,7 @@ router.get("/:workspaceId/chats/:chatId/export", requireWorkspaceAccess, async (
       res.status(404).json({ error: "Chat not found" });
       return;
     }
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 

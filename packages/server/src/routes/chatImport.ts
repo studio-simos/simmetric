@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,7 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceWriteAccess } from "../middleware/rbac";
 import { generateImportPreview, importChats } from "../services/chatImportService";
 import multer from "multer";
+import { sendInternalServerError } from "../utils/httpError";
 
 // Multer config for chat import uploads (50 MB limit per D-12).
 // In-memory storage keeps PII chat history in RAM (req.file.buffer) instead of
@@ -53,7 +54,7 @@ router.post("/:workspaceId/chats/import/preview", requireWorkspaceWriteAccess(),
     }
     res.json(preview);
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -86,7 +87,7 @@ router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(),
     const result = await importChats(workspaceId, userId, data, format);
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 

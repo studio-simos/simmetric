@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -48,6 +48,12 @@ jest.mock("../services/redisService", () => {
   };
 });
 
+// Phase 12 (A-04): the LDAP composite must NOT audit a typed MFA refusal as a
+// generic local-login failure — spy on the shim instead of the no-op writer.
+jest.mock("../services/eventLogService", () => ({
+  logEvent: jest.fn(async () => undefined),
+}));
+
 import request from "supertest";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
@@ -55,6 +61,8 @@ import prisma from "../utils/prisma";
 import { createAuthLdapCompositeRouter } from "../routes/authLdapComposite";
 import { authRateLimiter } from "../middleware/rateLimit";
 import { login as realLogin } from "../services/authService";
+import { logEvent } from "../services/eventLogService";
+import { setLoginGuard } from "../services/loginGuardRegistry";
 
 // The enterprise route stand-in. Configurable per-test:
 //  - behavior "defer": the fallback-eligible arm — calls next() with ZERO
@@ -135,6 +143,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   enterpriseBehavior = "defer";
   enterpriseExecutionCount = 0;
+  // Phase 12: process-global guard slot — always reset (Pitfall 2).
+  setLoginGuard(null);
+});
+
+afterEach(() => {
+  setLoginGuard(null);
 });
 
 describe("authLdapComposite — enterprise build (defer-then-serve)", () => {
@@ -305,6 +319,101 @@ describe("authLdapComposite — community build (no enterprise plugin)", () => {
       .send({ username: "u", password: "p" });
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: "Not found" });
+  });
+});
+
+describe("authLdapComposite — MFA typed arms (Phase 12, A-04)", () => {
+  beforeEach(async () => {
+    (prisma.ssoConfig.findFirst as jest.Mock).mockResolvedValue({ ...LDAP_CONFIG_ROW });
+    await primeLocalUser();
+  });
+
+  it("challenge ⇒ 403 mfa_sso_deferred with no challenge body, token, cookie and a typed audit event (never a failed-login audit)", async () => {
+    setLoginGuard(() => ({
+      verdict: "challenge",
+      challengeId: "ch-should-not-leak",
+      expiresAt: "2026-11-19T10:05:00.000Z",
+      uiUrl: "/saas-security",
+    }));
+
+    const res = await request(buildApp())
+      .post("/api/auth/ldap/login")
+      .send({ username: "localoperator", password: "local-secret-123" });
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({
+      error:
+        "Multi-factor authentication is required for this account and cannot be completed on the LDAP/SSO sign-in path",
+      code: "mfa_sso_deferred",
+    });
+    for (const key of ["mfaRequired", "challengeId", "expiresAt", "uiUrl", "token"]) {
+      expect(res.body).not.toHaveProperty(key);
+    }
+    expect(res.headers["set-cookie"]).toBeUndefined();
+    // Security review (2026-11-19): the refusal is alertable but is NOT a
+    // failed login (the password was valid) — a distinct typed event, never
+    // the generic `ldap.login.failed`.
+    expect(logEvent).toHaveBeenCalledTimes(1);
+    expect(logEvent).toHaveBeenCalledWith("user", "localoperator", "ldap.login.mfa_blocked", null, {
+      code: "mfa_sso_deferred",
+      servedBy: "local",
+    });
+    expect(logEvent).not.toHaveBeenCalledWith(
+      "user",
+      "localoperator",
+      "ldap.login.failed",
+      null,
+      expect.anything(),
+    );
+  });
+
+  it("deny ⇒ 403 mfa_locked with retryAfterSeconds and no token", async () => {
+    setLoginGuard(() => ({
+      verdict: "deny",
+      code: "mfa_locked",
+      retryAfterSeconds: 900,
+      uiUrl: "/saas-security",
+    }));
+
+    const res = await request(buildApp())
+      .post("/api/auth/ldap/login")
+      .send({ username: "localoperator", password: "local-secret-123" });
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({
+      error: "Sign-in is temporarily locked after too many failed attempts",
+      code: "mfa_locked",
+      retryAfterSeconds: 900,
+    });
+    expect(res.body).not.toHaveProperty("token");
+    expect(res.headers["set-cookie"]).toBeUndefined();
+    expect(logEvent).toHaveBeenCalledWith("user", "localoperator", "ldap.login.mfa_blocked", null, {
+      code: "mfa_locked",
+      retryAfterSeconds: 900,
+      servedBy: "local",
+    });
+  });
+
+  it("guard throw ⇒ 503 mfa_unavailable and no token (D-04)", async () => {
+    setLoginGuard(() => {
+      throw new Error("guard unavailable");
+    });
+
+    const res = await request(buildApp())
+      .post("/api/auth/ldap/login")
+      .send({ username: "localoperator", password: "local-secret-123" });
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      error: "The sign-in security check could not be completed",
+      code: "mfa_unavailable",
+    });
+    expect(res.body).not.toHaveProperty("token");
+    expect(res.headers["set-cookie"]).toBeUndefined();
+    expect(logEvent).toHaveBeenCalledWith("user", "localoperator", "ldap.login.mfa_blocked", null, {
+      code: "mfa_unavailable",
+      servedBy: "local",
+    });
   });
 });
 

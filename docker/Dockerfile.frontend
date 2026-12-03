@@ -1,11 +1,53 @@
 # ============================================================
-# Frontend — Multi-stage Dockerfile (Vite build + Nginx serve)
+# Frontend — Multi-stage Dockerfile (Nitro SSR build + nginx ingress)
 # ============================================================
+# One image, two supervised processes (Phase 242 / D-01, D-03, D-08):
+#   * nginx (distro package) is the only published ingress: 8080 HTTP, 8443 TLS
+#   * Node runs the Nitro `node-server` artifact on 127.0.0.1:3000, loopback
+#     only — never published, never bound to 0.0.0.0
+# Everything runs as uid 1000 (`USER node`), hence the purpose-built
+# docker/nginx.main.conf and the writable paths under /tmp.
 
-# Stage 1: Build
-FROM node:24-alpine AS builder
+# ---------- Stage 0: wasm build ----------
+# `packages/frontend/scripts/copy-wasm.mjs` is a HARD gate: it aborts the whole
+# frontend build when packages/wasm-core/pkg holds no `.wasm`, and the runtime
+# loader deliberately has no fallback (design Q6=b). The frontend `build` script
+# is invoked through `pnpm --filter`, NOT turbo, so the
+# `@simmetric-chat/wasm-core#build` cascade declared in
+# packages/frontend/turbo.json never fires in this image — the binary has to be
+# produced here. `.dockerignore` excludes `**/wasm-core/pkg` on purpose, so a
+# host artifact can never mask a broken in-image build.
+# Toolchain is digest-pinned exactly like docker/Dockerfile.server's rrf-builder
+# stage: the digest is what makes the build reproducible, and nothing is fetched
+# by a remote install script at build time.
+FROM rust:1.99-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383 AS wasm
 
-RUN corepack enable
+# hadolint ignore=DL3018
+RUN apk add --no-cache musl-dev
+
+# wasm-pack: same version the CI jobs install (ci.yml), installed the same way.
+# `cargo install --locked` is checksum-backed by crates.io — no unverified
+# release tarball is downloaded and executed here (supply-chain review).
+RUN cargo install wasm-pack --version 0.15.1 --locked
+
+# wasm-bindgen CLI: wasm-pack would otherwise fetch this helper binary itself at
+# build time. Installing the lockfile's exact version (packages/wasm-core/
+# Cargo.lock) from crates.io and running wasm-pack in `--mode no-install` keeps
+# every binary in this stage checksum-verified. The crate disables wasm-opt in
+# Cargo.toml (`[package.metadata.wasm-pack.profile.release] wasm-opt = false`),
+# so binaryen is never fetched either.
+RUN cargo install wasm-bindgen-cli --version 0.2.130 --locked
+RUN rustup target add wasm32-unknown-unknown
+
+WORKDIR /app/packages/wasm-core
+COPY packages/wasm-core/Cargo.toml packages/wasm-core/Cargo.lock ./
+COPY packages/wasm-core/src ./src
+RUN wasm-pack build --target web --out-dir pkg --mode no-install
+
+# ---------- Stage 1: build ----------
+FROM node:26-alpine AS builder
+
+RUN npm install -g corepack@0.36.0 && corepack enable
 
 WORKDIR /app
 
@@ -19,6 +61,8 @@ COPY packages/widget/package.json packages/widget/
 
 # Install dependencies (pnpm store persisted via BuildKit cache mount:
 # avoids re-downloading the whole lockfile every build and caps peak disk usage)
+# NO --prod: Vite, TypeScript, lightningcss and @tailwindcss/oxide live in
+# devDependencies and the SSR build needs them (Phase 242 / D-08, SSR-01).
 RUN --mount=type=cache,id=pnpm-store-frontend,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
 
@@ -26,32 +70,123 @@ RUN --mount=type=cache,id=pnpm-store-frontend,target=/root/.local/share/pnpm/sto
 COPY packages/shared/ packages/shared/
 COPY packages/frontend/ packages/frontend/
 
-# Build shared first, then frontend
+# The wasm binary the frontend build requires, from the dedicated stage above
+# (Stage 0). Lands exactly where copy-wasm.mjs looks for it.
+COPY --from=wasm /app/packages/wasm-core/pkg packages/wasm-core/pkg
+
+# Base path is build-time only (Phase 242 / D-11): `base` in vite.config.ts and
+# every emitted absolute URL derive from VITE_BASE_PATH. Default is the root.
+ARG VITE_BASE_PATH=/
+ENV VITE_BASE_PATH=$VITE_BASE_PATH
+
+# Build shared first, then frontend (TanStack Start + Nitro node-server → .output/)
 RUN pnpm --filter shared build && pnpm --filter frontend build
 
-# Stage 2: Nginx
-FROM nginx:alpine AS runtime
+# ---------- Stage 2: runtime ----------
+FROM node:26-alpine AS runtime
 
-# Remove default nginx config
-RUN rm /etc/nginx/conf.d/default.conf
+# The distro nginx + supervisor replace the former official-nginx stage: under
+# USER node the official image's entrypoint (conf.d, root-owned paths) cannot
+# run at all (Phase 242 / MC-4, MC-5). gettext-envsubst provides /usr/bin/
+# envsubst for the upload-size template without pulling full gettext.
+RUN apk add --no-cache nginx supervisor gettext-envsubst openssl
+
+WORKDIR /app
 
 # Self-signed TLS certificate generated at IMAGE BUILD (not committed —
 # a private key must never ship in the repo; Phase 181 publication hardening).
 # Dev/local only: production fronts this with a real reverse proxy + real cert.
-RUN apk add --no-cache openssl && \
-    mkdir -p /etc/nginx/certs && \
+# chown is load-bearing: nginx runs as uid 1000 and must be able to read the key
+# (Phase 242 / MC-6 — root-owned mode 600 fails with "Permission denied").
+RUN mkdir -p /etc/nginx/certs && \
     openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
       -keyout /etc/nginx/certs/selfsigned.key \
       -out /etc/nginx/certs/selfsigned.crt \
       -subj "/CN=simmetric-chat-frontend" && \
-    chmod 600 /etc/nginx/certs/selfsigned.key
+    chmod 600 /etc/nginx/certs/selfsigned.key && \
+    chown -R node:node /etc/nginx/certs
 
-# Copy custom nginx config
-COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+# Every path the non-root nginx writes: pid and temp files under /tmp, the
+# effective vhost under http.d (Alpine includes http.d inside `http`; conf.d is
+# ROOT context and does not even exist in the package — MC-4).
+RUN mkdir -p /etc/nginx/http.d /etc/nginx/templates \
+             /tmp/nginx-tmp/client_body /tmp/nginx-tmp/proxy /tmp/nginx-tmp/fastcgi \
+             /tmp/nginx-tmp/uwsgi /tmp/nginx-tmp/scgi && \
+    chown -R node:node /etc/nginx/http.d /etc/nginx/templates /tmp/nginx-tmp
 
-# Copy built frontend assets
-COPY --from=builder /app/packages/frontend/dist/ /usr/share/nginx/html/
+# Purpose-built main config — the packaged one cannot run as uid 1000.
+COPY --chown=node:node docker/nginx.main.conf /etc/nginx/nginx.conf
 
-EXPOSE 80 443
+# Server-block fragment — parameterized (deploy incident 2026-10-08/09):
+# the COOLIFY compose bakes the http-only variant IN-IMAGE instead of bind-
+# mounting ../docker/ (Coolify's file-copy step + missing-source auto-dir-
+# creation made the FILE-mount flaky with ENOTDIR "not a directory"). ARG
+# values are usable in COPY source paths; the compose passes the variant.
+ARG NGINX_CONF_FILE=nginx.conf
+COPY --chown=node:node docker/${NGINX_CONF_FILE} /etc/nginx/http.d/default.conf
+COPY --chown=node:node docker/templates/${NGINX_CONF_FILE}.template /etc/nginx/templates/default.conf.template
 
-CMD ["nginx", "-g", "daemon off;"]
+# The supervised nginx program (uid 1000) rewrites the rendered fragment at
+# boot (`envsubst '$NGINX_MAX_UPLOAD_SIZE' … > /etc/nginx/http.d/default.conf`),
+# so BOTH the directory and the installed fragment must be writable by uid 1000.
+# Without this the boot step dies with "Permission denied" and nothing serves.
+RUN chown -R node:node /etc/nginx/http.d /etc/nginx/templates
+
+COPY --chown=node:node docker/supervisord.frontend.conf /etc/supervisord.frontend.conf
+
+# Upload-wall boot (MAX_UPLOAD_SIZE_MB alignment). The render step runs at
+# container start inside [program:nginx] and substitutes ONLY the variable named
+# on its command line (an unlisted envsubst would erase $host, $request_uri,
+# $scheme, $uri). The script derives NGINX_MAX_UPLOAD_SIZE from the SAME
+# MAX_UPLOAD_SIZE_MB key the server and collector read via env_file, so one
+# root-.env key drives every gate; the image ENV below is only the fallback
+# when that key is absent (undefined → `client_max_body_size ;` would make nginx
+# refuse to boot). m = megabytes unit stays in the script/ENV — the template
+# itself is unit-agnostic.
+COPY --chown=node:node docker/nginx-boot.sh /usr/local/bin/nginx-boot.sh
+RUN chmod +x /usr/local/bin/nginx-boot.sh
+ENV NGINX_MAX_UPLOAD_SIZE=100m
+# SSR policy origin (Phase 256 LANG-04, WR-02): the all-in-one image runs the
+# server and the Nitro SSR in the SAME container, so loopback is the correct
+# default here. docker-compose*.yml override it with `http://server:3000` for
+# the split stack. A value must be declared at build time because the runtime
+# stage has no root `.env`; when it is missing in production the render still
+# degrades fail-open but warns once.
+ENV SSR_API_ORIGIN=http://127.0.0.1:3000
+
+# The Nitro artifact is fully self-contained (.output/server/package.json traces
+# only tslib), so nothing else from the builder is needed. `dist/` no longer
+# exists — `.output` is the artifact (Phase 242 / SSR-01).
+COPY --from=builder --chown=node:node /app/packages/frontend/.output /app/.output
+
+# Build-time gate: the nginx config must parse before the image is accepted.
+# `nginx -t` creates /tmp/nginx.pid owned by ROOT (measured); the runtime nginx
+# runs as uid 1000 and would die with "open() /tmp/nginx.pid failed (13:
+# Permission denied)", so the gate must clean up after itself.
+#
+# `nginx -t` as ROOT ALSO re-chowns every registered `*_temp_path` directory to
+# the compiled-in `nginx` user — even when the directory already exists. That
+# silently overwrites the `chown -R node:node /tmp/nginx-tmp` performed above
+# (measured with nginx 1.30: node:node → nginx:node, mode 0755, group left as
+# `node`). The runtime process is uid/gid 1000, so the group bits `r-x` deny
+# temp-file creation: every response that needs disk spooling (the 1.5 MB WASM
+# asset, uploads above the body buffer) dies with
+#   open() "/tmp/nginx-tmp/proxy/000000000N" failed (13: Permission denied)
+#   while reading upstream
+# and the client receives a truncated `200`. Re-chown AFTER the gate and assert
+# the result, so a future reordering fails the BUILD instead of the deployment.
+# docker/nginx-boot.sh re-checks and repairs the same invariant at runtime.
+RUN nginx -t && rm -f /tmp/nginx.pid && \
+    chown -R node:node /tmp/nginx-tmp && \
+    for d in client_body proxy fastcgi uwsgi scgi; do \
+      test "$(stat -c %u:%g /tmp/nginx-tmp/$d)" = "$(id -u node):$(id -g node)" || exit 1; \
+    done
+
+USER node
+
+EXPOSE 8080 8443
+
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=30s \
+  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/healthz || exit 1
+
+CMD ["supervisord", "-c", "/etc/supervisord.frontend.conf"]

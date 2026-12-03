@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -200,7 +200,22 @@ describe("Chat Organization API", () => {
       expect(res.body.cascade).toBe(true);
     });
 
+    it("answers 404 and writes nothing when the folder belongs to another workspace", async () => {
+      // Code review CR-03: the tenant extension filters by organizationId only,
+      // so the route itself must resolve the (id, workspaceId) pair.
+      (prisma.chatFolder.findFirst as jest.Mock).mockResolvedValue(null);
+
+      const res = await request(app)
+        .delete("/api/workspaces/ws-1/folders/550e8400-e29b-41d4-a716-446655440001")
+        .set(adminAuth());
+
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBe("Folder not found");
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it("returns 500 when transaction fails", async () => {
+      (prisma.chatFolder.findFirst as jest.Mock).mockResolvedValue(mockFolder);
       (prisma.$transaction as jest.Mock).mockRejectedValue(new Error("Record not found"));
 
       const res = await request(app)

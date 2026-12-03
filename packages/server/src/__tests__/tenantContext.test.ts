@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -44,6 +44,15 @@ jest.mock("../config/env", () => ({
     COLLECTOR_URL: "http://localhost:3210",
     COLLECTOR_SECRET: "test-collector-secret-for-unit-tests",
   })),
+}));
+
+jest.mock("../utils/logger", () => ({
+  logger: {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  },
 }));
 
 jest.mock("../services/licenseService", () => ({
@@ -96,6 +105,8 @@ import request from "supertest";
 import { createApp } from "../index";
 import { generateTestToken, regularUser, adminUser } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
+import { logger } from "../utils/logger";
+import { setTenantResolver } from "../services/tenantResolverRegistry";
 import {
   getTenantContext,
   runInTenant,
@@ -129,6 +140,7 @@ let alsCanary: { storeOrgAtCall: string | undefined; calledWhere: any } = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  setTenantResolver(null);
   alsCanary = { storeOrgAtCall: undefined, calledWhere: undefined };
 
   (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
@@ -163,6 +175,12 @@ beforeEach(() => {
     };
     return Promise.resolve(null); // org-a workspace invisible to org-b store
   });
+});
+
+// Pitfall: the resolver slot is process-global — reset it so no resolver
+// leaks into a later suite in the same worker.
+afterEach(() => {
+  setTenantResolver(null);
 });
 
 function orbUserFixture() {
@@ -444,7 +462,7 @@ describe("tenantContextMiddleware (D-01/D-02/D-08)", () => {
     expect(req.organizationId).toBeUndefined();
   });
 
-  it("defensive re-entry: existing store → next() without re-resolution", async () => {
+  it("defensive re-entry: existing store → req.organizationId taken from the store, no re-resolution", async () => {
     const req: any = { userId: regularUser.id };
     const { res } = makeRes();
     const next = jest.fn();
@@ -453,9 +471,117 @@ describe("tenantContextMiddleware (D-01/D-02/D-08)", () => {
       await tenantContextMiddleware(req, res, next);
     });
 
-    expect(req.organizationId).toBeUndefined(); // untouched
+    // todo 2026-11-29: the re-entry arm used to leave req.organizationId
+    // untouched, so a handler reached through the re-entrant chain stamped
+    // Prisma's DEFAULT_ORG_ID into new rows. The store IS the resolved org.
+    expect(req.organizationId).toBe("already-inside");
     expect(prisma.organizationMember.findFirst).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-entry never overwrites an organizationId already present on req", async () => {
+    const req: any = { userId: regularUser.id, organizationId: "request-org" };
+    const { res } = makeRes();
+    const next = jest.fn();
+
+    await runInTenant({ organizationId: "store-org", bypass: false }, async () => {
+      await tenantContextMiddleware(req, res, next);
+    });
+
+    expect(req.organizationId).toBe("request-org");
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("bypass arm leaves req.organizationId unset — the route-level guard owns the fail-closed answer", async () => {
+    const req: any = { userId: regularUser.id, tenantBypass: true };
+    const { res } = makeRes();
+    const next = jest.fn();
+
+    await tenantContextMiddleware(req, res, next);
+
+    // BYPASS is a sentinel, never a tenant an INSERT may stamp.
+    expect(req.organizationId).toBeUndefined();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  // ————— Phase 11 (TEAM-06) — the additive tenant-resolver seam ————————
+
+  it("Phase 11 D-02: a registered resolver's non-null answer wins over first-live membership", async () => {
+    const resolver = jest.fn(async () => ORG_B_ID);
+    setTenantResolver(resolver);
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+      organizationId: ORG_A_ID,
+    });
+
+    const org = await resolveOrgFor({ userId: regularUser.id } as any);
+
+    expect(org).toBe(ORG_B_ID);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(resolver).toHaveBeenCalledWith({ userId: regularUser.id });
+    expect(prisma.organizationMember.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("Phase 11 D-02: a null resolver answer falls through to the first live membership (joinedAt asc)", async () => {
+    setTenantResolver(async () => null);
+    (prisma.organizationMember.findFirst as jest.Mock).mockImplementation((args: any) => {
+      expect(args?.orderBy).toEqual({ joinedAt: "asc" });
+      return Promise.resolve({ organizationId: ORG_A_ID });
+    });
+
+    const org = await resolveOrgFor({ userId: regularUser.id } as any);
+
+    expect(org).toBe(ORG_A_ID);
+    expect(prisma.organizationMember.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it("Phase 11: with NO resolver registered resolution is byte-identical (first live membership)", async () => {
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+      organizationId: ORG_A_ID,
+    });
+
+    const org = await resolveOrgFor({ userId: regularUser.id } as any);
+
+    expect(org).toBe(ORG_A_ID);
+    expect(prisma.organizationMember.findFirst).toHaveBeenCalledWith({
+      where: { userId: regularUser.id, deletedAt: null },
+      orderBy: { joinedAt: "asc" },
+      select: { organizationId: true },
+    });
+  });
+
+  it("Phase 11: tenantOrgCandidate present → the resolver is NEVER called (API-key arm wins first)", async () => {
+    const resolver = jest.fn(async () => ORG_B_ID);
+    setTenantResolver(resolver);
+    const req: any = { userId: regularUser.id, tenantOrgCandidate: ORG_A_ID };
+
+    const org = await resolveOrgFor(req);
+
+    expect(org).toBe(ORG_A_ID);
+    expect(resolver).not.toHaveBeenCalled();
+    expect(prisma.organizationMember.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("Phase 11 D-03: a throwing resolver logs one warn and falls through — NEVER 404s", async () => {
+    setTenantResolver(async () => {
+      throw new Error("plugin blew up");
+    });
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+      organizationId: ORG_A_ID,
+    });
+    const req: any = { userId: regularUser.id };
+    const { res, state } = makeRes();
+    const next = jest.fn();
+
+    await tenantContextMiddleware(req, res, next);
+
+    expect(state.statusCode).toBeUndefined(); // never a 404
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.organizationId).toBe(ORG_A_ID);
+    expect(logger.warn as jest.Mock).toHaveBeenCalledTimes(1);
+    expect(logger.warn as jest.Mock).toHaveBeenCalledWith(
+      "[tenantContext] tenant resolver failed — falling through",
+      { error: "plugin blew up" },
+    );
   });
 });
 
@@ -655,7 +781,7 @@ describe("Plan-02 principal variants (D-08)", () => {
     const allowed = new Set([
       "documents.ts",      // collector status callback (secretEquals gate)
       "archiveImport.ts",  // collector parse-result callback (secretEquals gate)
-      "mcpServer.ts",      // MCP SSE + message (admin/loopback mcpAuthCheck)
+      "mcpServer.ts",      // MCP Streamable HTTP (admin/loopback mcpAuthCheck)
     ]);
 
     const hits: string[] = [];
@@ -701,8 +827,12 @@ describe("Plan-02 principal variants (D-08)", () => {
       "utf8",
     );
     // The ONLY app.use inside mountProtected must carry all three in order.
+    // quick 261026-27y (TB-05) inserted the frontend-manifest decorator
+    // between the tenant slot and the plugin router — the slot order this gate
+    // protects (auth → tenant → router) is unchanged, so the decorator is
+    // accepted as an OPTIONAL hop and the pin stays just as strict.
     expect(src).toMatch(
-      /app\.use\(path,\s*authMiddleware,\s*tenantContextMiddleware,\s*router\)/,
+      /app\.use\(path,\s*authMiddleware,\s*tenantContextMiddleware,\s*(?:withFrontendManifest\(\),\s*)?router\)/,
     );
     // And mountPublic documents the no-slot posture explicitly (D-02
     // auth-tier exception — IdP callbacks have no principal, SCIM has its

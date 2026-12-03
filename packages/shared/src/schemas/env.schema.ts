@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -17,9 +17,15 @@
  * - EMBEDDING_PROVIDERS — Phase 89-03 (D-05): "hf-local" added additively;
  *   "local" stays the unchanged default (Xenova 2.x).
  * - VECTOR_DB_PROVIDERS — Phase 91-01 (D-08): "pgvector" widened additively;
- *   Phase 114-01: "chroma". Default "lancedb" is invariant (Rule 3 additive
+ *   Phase 114-01: "chroma". Phase 223: "milvus" widened additively (append
+ *   at the end; default "lancedb" stays invariant — Rule 3 additive
  *   widening — do NOT touch or reorder). The pgvector URL is served by
- *   /api/system/vector-db-config from getEnv().DATABASE_URL.
+ *   /api/system/vector-db-config from getEnv().DATABASE_URL; the milvus
+ *   URL falls back to MILVUS_URL (env/compose alias) when neither the
+ *   runtime-config VECTOR_DB_URL nor the env one is set.
+ * - MILVUS_URL — Phase 223: optional server|collector env key (gRPC address
+ *   form "http(s)://host:19530"); single-source schema imported by both
+ *   consuming packages (same single-source convention as the enums).
  * - OLLAMA_KEEP_ALIVE — Phase 92-01 (D-04): ollama-js keep_alive for warm KV
  *   cache between requests (guidance 5–30 min; never -1/infinite — no
  *   permanent memory pinning on small deployments).
@@ -41,6 +47,7 @@ export const VECTOR_DB_PROVIDERS = [
   "qdrant",
   "pgvector",
   "chroma",
+  "milvus",
 ] as const;
 
 export const embeddingProviderSchema = z
@@ -52,6 +59,11 @@ export const vectorDbProviderSchema = z
   .default("lancedb");
 
 export const ollamaKeepAliveSchema = z.string().default("10m");
+
+// Phase 223: Milvus gRPC endpoint address ("http(s)://host:19530") — the
+// settings/runtime-config VECTOR_DB_URL (Settings UI, DB > ENV) wins over
+// this env/compose alias when both are set.
+export const milvusUrlSchema = z.string().optional();
 
 type EmbeddingProviderValue = (typeof EMBEDDING_PROVIDERS)[number];
 type VectorDBProviderValue = (typeof VECTOR_DB_PROVIDERS)[number];

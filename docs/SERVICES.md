@@ -1,7 +1,7 @@
-
+<!-- generated-by: gsd-doc-writer -->
 # Server Services
 
-This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — 77 modules that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `enterpriseLoader.ts` at boot).
+This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — **152 modules** (top-level TypeScript service files) that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `enterpriseLoader.ts` at boot).
 
 ## Service Domains
 
@@ -9,15 +9,18 @@ This document describes the service layer of the Simmetric Chat server (`package
 |---|---|---|
 | Auth & identity | `authService`, `apiKeyService`, `tokenRevocation` | `routes/auth.ts`, `routes/apiKeys.ts`, `middleware/auth.ts` |
 | License & enterprise seam | `licenseService`, `license-public-key`, `enterpriseLoader`, `eventLogService`, `systemConfigService` (config-key validator seam) | `middleware/license.ts`, `index.ts` boot sequence |
-| Agent orchestration support | `agentBudgetService`, `providerService`, `providerCapabilities`, `ollamaClient`, `ollamaAutoDetectService`, `templateService`, `postProcessingService` | `agent/orchestrator.ts`, `agent/builtinSkills.ts`, `agent/modelFallback.ts`, `routes/chatAgentConfig.ts`, `routes/providers.ts` |
+| Agent orchestration support | `agentBudgetService`, `providerService`, `providerCapabilities`, `ollamaClient`, `ollamaAutoDetectService`, `templateService`, `postProcessingService` | `agent/orchestrator.ts`, `agent/modelFallback.ts`, `routes/providers.ts` |
 | Chat & streaming | `chatArchiveService`, `chatExportService`, `chatImportService` | `routes/chatCrud.ts`, `routes/chatExport.ts`, `routes/chatImport.ts` |
 | Search & RAG | `hybridSearchService`, `ftsService`, `rerankService`, `wikiEmbeddingService`, `ragOcrService` | `agent/builtinSkills.ts`, `routes/internalWidget.ts`, `routes/documents.ts`, `routes/archiveSearch.ts` |
-| Wiki & archive | `archiveService`, `archivePageService`, `archiveIndexService`, `archiveConfigService`, `archiveGraphService`, `archiveRelatedService`, `archiveInventoryService`, `archiveBacklinkService`, `archiveMaintenanceService`, `archiveLogService`, `archiveSchemaValidator`, `archiveSchemaTemplatesService`, `wikiWriteService`, `wikiLinkService`, `wikiLockService`, `wikiMarkdownService`, `wikiGraphService`, `wikiGraphStage` | `routes/archives.ts`, `routes/archivePages.ts`, `routes/wikiChat.ts`, `routes/archiveGraph.ts`, `routes/archiveSchemaTemplates.ts`, `routes/wikiLinks.ts` |
-| Ingestion & uploads | `uploadDraftService`, `archiveImportService`, `ocrJobService` | `routes/uploads.ts`, `routes/archives.ts`, `routes/ocr.ts`, `routes/documents.ts` |
+| Wiki & archive | `archiveService`, `archivePageService`, `archiveIndexService`, `archiveConfigService`, `archiveGraphService`, `archiveRelatedService`, `archiveInventoryService`, `archiveBacklinkService`, `archiveMaintenanceService`, `archiveLogService`, `archiveSchemaValidator`, `archiveSchemaTemplatesService`, `wikiWriteService`, `wikiLinkService`, `wikiLockService`, `wikiMarkdownService`, `wikiGraphService`, `wikiGraphStage` | `routes/archives.ts`, `routes/archivePages.ts`, `routes/wikiChat.ts`, `routes/archiveGraph.ts`, `routes/archiveSchemaTemplates.ts`, `routes/wikilinks.ts` |
+| Ingestion & uploads | `uploadDraftService`, `archiveImportService`, `ocrJobService` | `routes/uploads.ts`, `routes/documents.ts`, `routes/archiveImport.ts`, `routes/ocr.ts`, `agent/builtinSkills.ts` |
 | Synthesis | `synthesisService` (facade), `synthesis/synthesisStages.ts`, `synthesisBudgetService`, `synthesisContradictionService`, `synthesisFidelityService`, `synthesisOrphanService`, `synthesisPageWriter`, `synthesisTriggerService` | `routes/synthesis.ts` |
-| Webhooks, push & widget | `webhookService`, `widgetAnalyticsService`, `widgetCacheBustService`, `avatarService` | `routes/webhooks.ts`, `routes/push.ts`, `routes/internalWidget.ts`, `routes/widgets.ts` |
-| Schedulers & jobs (pg-boss cron) | `jobQueue`, `chatMessageReaperJob`, `uploadDraftReaperJob`, `vectorCleanupJob`, `synthesisReaperJob`, `mcpReaperJob`, `mcpHealthCheckJob`, `archiveConsistencyService` (scheduler) | `index.ts` production boot block |
-| MCP | `mcpUninstallService` | `routes/mcp.ts`, `agent/mcpClient.ts` |
+| Webhooks, push & widget | `webhookService`, `widgetAnalyticsService`, `widgetCacheBustService`, `avatarService` | `routes/webhooks.ts`, `routes/widgets.ts`, `routes/users.ts` |
+| Schedulers & jobs (pg-boss cron) | `jobQueue`, `chatMessageReaperJob`, `uploadDraftReaperJob`, `vectorCleanupJob`, `synthesisReaperJob`, `mcpReaperJob`, `mcpHealthCheckJob`, `privacyLedgerPruneJob` (Phase 221 — hourly retention), `archiveConsistencyService` (scheduler) | `index.ts` boot (pg-boss cron init in the `NODE_ENV === "production"` block; `initWikiConsistencyScheduler` registers unconditionally) |
+| Quotas & metering | `quotaService` (Phase 207 token quotas + storage), `quotaResetJob` (hourly sweep), `costQuotaService` (Phase 216 hold-and-settle + the kind-token metering wall `reserveUsageHold`, plus the named-tier catalog `QUOTA_COST_TIERS`), `modelPricingService` (Decimal pricing, TTL cache) | `routes/quota.ts`, `routes/chat.ts`, `routes/uploads.ts`, `routes/documents.ts`, `routes/userModels.ts`, `routes/providers.ts`, `agent/orchestrator.ts` usage seam |
+| Privacy ledger (Phase 221/222) | `privacyLedgerService` (choke-point wrapper + runs-summary + DLP-masked payloads), `privacyLedgerPruneJob` (retention cron) | `agent/llmStreaming/`, `services/ollamaClient.ts`, `routes/privacyLedger.ts`, `routes/chatPrivacyLedger.ts`, `routes/chat.ts` (done aggregate) |
+| Vector DB connection test (Phase 223) | `vectorDbProbeService` (`probeMilvusConnection` with the strict/loose SSRF postures against `utils/ssrfGuard.ts`) | `routes/settings.ts`, `routes/system.ts` (wizard arm) |
+| MCP | `mcpUninstallService` (`revokeAndWipeCredentials`; `uninstallMcpServer` is exercised only by its unit test) | `routes/mcp.ts`, `routes/marketplace.ts` (both import `revokeAndWipeCredentials`; the marketplace uninstall route inlines the flow) |
 | Web search & DLP | `webSearchService`, `dlpFilter` | `agent/builtinSkills.ts`, `routes/chat.ts`, `agent/memoryService.ts` |
 | Infrastructure & misc | `redisService`, `distributedLock`, `encryptionService`, `seedService`, `topicClassificationService`, `webSearchService` helpers, backfill scripts (`rawSourcesRenameBackfill`, `archivePageTitleBackfill`, `searchVectorMultiBackfill`, `archiveLocalLLMOnlyPropagation`) | boot, `routes/settings.ts`, `routes/system.ts` |
 
@@ -26,7 +29,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 ### Auth, API keys, and token revocation
 
 - **`authService.ts`** — `register`, `login`, `generateToken`, `verifyToken`, `getUserWithRoles`, `getCachedUserWithRoles`, `invalidateAuthCache`. bcrypt (12 salt rounds) password hashing, JWT issuance/verification, and role/permission loading with an optional Redis auth cache.
-- **`apiKeyService.ts`** — `createApiKey`, `validateApiKey`, `listApiKeys`, `revokeApiKey`, plus `getHmacSecret`/`hmacSha256`. Widget/API keys are verified via a deterministic HMAC-SHA256 digest against a single indexed `findUnique({ key_hash })` — no bcrypt loop (; added the original `take: 10` bcrypt cap).
+- **`apiKeyService.ts`** — `createApiKey`, `validateApiKey`, `listApiKeys`, `revokeApiKey`, plus `getHmacSecret`/`hmacSha256`. Widget/API keys are verified via a deterministic HMAC-SHA256 digest against a single indexed `findUnique({ key_hash })` — no bcrypt loop and no `take` cap.
 - **`tokenRevocation.ts`** — `isTokenRevoked`, `revokeToken`. JWT `jti` blacklist stored as `rev:jti:<jti>` keys in Redis (TTL = session expiry); degrades to allow-all when Redis is absent.
 
 ### License and enterprise plugin seam
@@ -40,7 +43,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 ### Agent orchestration support
 
 - **`agentBudgetService.ts`** — `AgentBudgetTracker`, `LoopDetector`, `AgentConcurrencyError`, `AgentSkillTimeoutError`, `truncateToolOutput`, `isToolResult`, `truncateContextToByteBudget`. Watchdogs for the ReAct loop: wallclock timeout, token budget, context byte cap, tool-output truncation, per-skill timeout, loop detection, and per-user concurrency cap.
-- **`providerService.ts`** — `listProviders`, `createProvider`, `updateProvider`, `deleteProvider`, `listModels`, `refreshModels`, `setDefaultProvider`, `setDefaultModel`, `resolveProviderConfig`, `callNonStreamingLLM`, `startOllamaPull`, `validateOllamaModelAvailability`, plus Gemini body/response helpers. Provider registry CRUD and the resolution chain (per-chat override → workspace default → global default → env).
+- **`providerService.ts`** — `listProviders`, `createProvider`, `updateProvider`, `deleteProvider`, `listModels`, `refreshModels`, `setDefaultProvider`, `setDefaultModel`, `resolveProviderConfig`, `callNonStreamingLLM`, `startOllamaPull`, `validateOllamaModelAvailability`, plus Gemini body/response helpers. Provider registry CRUD and the resolution chain (explicit provider+model → global default provider → any enabled provider → `null`, letting the caller fall back to env).
 - **`providerCapabilities.ts`** — `EMBEDDING_PATTERNS`, `CAPABILITY_OVERRIDES`, `NATIVE_TOOLS_OVERRIDES`, `findPresetNativeToolsReliable`. Capability inference (embedding, native tool support) per provider type/preset.
 - **`ollamaClient.ts` / `ollamaAutoDetectService.ts`** — `getOllamaClient` (shared fetch-based client) and `autoDetectOllama` (boot-time reachability check + model auto-selection from `/api/tags`).
 - **`templateService.ts`** — `getTemplateForWorkspace`, `listTemplates`, `resolveSystemPrompt`, `resolveSkills`, `saveTemplateToFile`, `seedTemplates`. Chat-agent template resolution with workspace-scoped config (used by the orchestrator to build the system prompt and skill list).
@@ -49,13 +52,13 @@ This document describes the service layer of the Simmetric Chat server (`package
 ### Chat, export, and import
 
 - **`chatArchiveService.ts`** — `linkArchive`. Links a chat to an archive with workspace-scoped IDOR checks (discriminated-union not-found, never throws).
-- **`chatExportService.ts`** — `exportWorkspaceChats`, `exportSingleChat`, `sanitizeFilename`. Markdown/JSON chat export.
+- **`chatExportService.ts`** — `exportWorkspaceChats`, `exportSingleChat`, `sanitizeFilename`. JSON chat export.
 - **`chatImportService.ts`** — `detectImportFormat`, `parseChatGPT`, `parseClaude`, `parseOpenWebUI`, `parseGeneric`, `generateImportPreview`, `importChats`. Multi-format chat history import with preview.
 
 ### Search & RAG
 
 - **`hybridSearchService.ts`** — `hybridSearch`, `hybridSearchWithRerank`, `multiWorkspaceHybridSearch`, `checkCollectorHealth`. Fusion of Postgres FTS (tsvector) with vector search via the collector (RRF, `RRF_K = 60`); optional cross-encoder rerank pass.
-- **`ftsService.ts`** — `MULTI_CONFIG_TSVECTOR`, `MULTI_CONFIG_TSQUERY`, `MULTI_CONFIG_PLAINTO_TSQUERY`, `initPostgreSQLFTS`, `ftsSearch`. Parameterized multi-config (per-column weight) tsvector/tsquery fragments used via `Prisma.raw` — the single source of FTS expression truth (CI grep gate).
+- **`ftsService.ts`** — `MULTI_CONFIG_TSVECTOR`, `MULTI_CONFIG_TSQUERY`, `MULTI_CONFIG_PLAINTO_TSQUERY`, `initPostgreSQLFTS`, `ftsSearch`. Parameterized multi-locale tsvector/tsquery fragments used via `Prisma.raw` — each is a seven-config (`english`, `italian`, `german`, `french`, `spanish`, `russian`, `simple`) concatenation of `to_tsvector`/`websearch_to_tsquery`/`plainto_tsquery` calls, substituted on the column alias `t` (write side) and the query placeholder `q` (read side); the single source of FTS expression truth (CI grep gate).
 - **`rerankService.ts`** — `rerankCandidates`. Forwards query/candidate pairs to the collector's CrossEncoder when `rag_reranker_enabled` is on; returns candidates unchanged when off (DB > ENV > default).
 - **`wikiEmbeddingService.ts`** — `indexWikiPage`, `indexAllWikiPages`, `deleteWikiVectors`. Keeps wiki page vectors in sync with the resolved vector provider.
 - **`ragOcrService.ts`** — `extractTextFromPdf`, `cleanupOcrTextFile`. Server-side PDF text extraction for the RAG leg.
@@ -66,14 +69,14 @@ This document describes the service layer of the Simmetric Chat server (`package
 - **`archivePageService.ts`** — `createPage`, `getPage`, `getPages`, `updatePage`, `deletePage`, `deleteGeneratedPages`, `rebuildIndex`. Archive page CRUD with git-backed writes.
 - **`archiveIndexService.ts`** — `generateIndexFile`, `rebuildAllIndexFiles`. Markdown index generation per archive.
 - **`archiveConfigService.ts`** — `getArchiveConfig`, `setArchiveConfig`, `deleteArchiveConfig`, `getSynthesisOverrides`. Per-archive synthesis/parsing config.
-- **`archiveGraphService.ts` / `archiveRelatedService.ts`** — `buildArchiveGraph`, `computeRelatedPairs`, `computeRelatedCounts`. Graph construction and related-page discovery (link/embedding hybrid).
+- **`archiveGraphService.ts` / `archiveRelatedService.ts`** — `buildArchiveGraph`, `computeRelatedPairs`, `computeRelatedCounts`. Graph construction from explicit wikilinks (`buildArchiveGraph`), plus related-page discovery from token-overlap Jaccard with an adaptive document-frequency filter (`computeRelatedPairs`/`computeRelatedCounts`); no embedding/vector path.
 - **`archiveBacklinkService.ts`** — `establishBacklinks`, `propagateRename`. Wikilink backlink maintenance on page write/rename.
 - **`archiveMaintenanceService.ts`** — `getMaintenanceSuggestions`. Surfaces stale/contradiction/redlink pages.
 - **`archiveSchemaValidator.ts`** — `validatePageContent`, `validateSlugAgainstConvention`. Blocks human writes on errors, warns for agent writes.
 - **`archiveSchemaTemplatesService.ts`** — `listTemplates`, `getTemplate`, `createTemplate`, `applyTemplate`, `seedBuiltInTemplates`. Reusable schema templates.
 - **`wikiWriteService.ts`** — `generatePreview`, `applyWikiEdit`, `revertWikiEdit`, `destructiveClassifier`. Agent wiki write pipeline (preview → apply → revert) with destructiveness classification.
 - **`wikiLinkService.ts`** — `resolveWikilinks`, `extractWikilinkSlugs`, `redirectWikilinks`. Wikilink resolution and redirect following.
-- **`wikiLockService.ts`** — `withPageLock`. Per-`{archiveId}:{slug}` async write lock spanning filesystem, DB, and git commit.
+- **`wikiLockService.ts`** — `withPageLock`. Archive-scoped async write lock (`wiki:repo:{archiveId}`) spanning filesystem, DB, and git commit; the `slug` parameter is kept for call-site readability only and does not partition the lock (per-page keying was removed to avoid `index.lock` races).
 - **`wikiMarkdownService.ts`** — `generateWikiMarkdown`, `indexArticle`, `communityArticle`, `godNodeArticle`. Deterministic markdown generation for graph runs.
 - **`wikiGraphService.ts`** — `buildGraphologyGraph`, `computeGodNodes`, `detectCommunities`, `mulberry32`, `cyrb53`. Deterministic graph pipeline (graphology 0.26.0 + Louvain pinned exactly; golden-snapshot tested).
 - **`wikiGraphStage.ts`** — `runWikiGraphPipeline`. Full graph run orchestration (stages → markdown → git commit).
@@ -82,7 +85,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 
 - **`uploadDraftService.ts`** — `dispatchUploadDraft`, `dispatchRagLeg`, `dispatchKbLeg`, `dispatchKbLegUrl`, `enrichDraftWithLegStatus`. Fan-out of uploads to the collector RAG leg and the archive KB leg (`Promise.allSettled`; per-leg failure does not invalidate the other).
 - **`archiveImportService.ts`** — `dispatchCopyDocToArchive`, `dispatchUploadToArchive`, `handleArchiveImportCallback`, `assertDocumentReadAccess`. Feeds the collector's parse-only pipeline via HTTP with `COLLECTOR_SECRET`.
-- **`ocrJobService.ts`** — `createOcrJob`, `startOcrJob`, `updateJobProgress`, `completeOcrJob`, `failOcrJob`, `getOcrJob`, `getNextPendingJob`, `resetStaleJobs`, `getActiveJobCount`, `cleanupOrphanedRawFiles`. OCR job lifecycle (polled by the scheduler, HTTP-only with the collector).
+- **`ocrJobService.ts`** — `createOcrJob`, `startOcrJob`, `updateJobProgress`, `completeOcrJob`, `failOcrJob`, `getOcrJob`, `getNextPendingJob`, `resetStaleJobs`, `getActiveJobCount`, `cleanupOrphanedRawFiles`. OCR job lifecycle (in-process via `ocr/ocrPipeline`, polled by `index.ts`'s interval — no collector HTTP call).
 
 ### Synthesis
 
@@ -91,7 +94,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 - **`synthesisContradictionService.ts`** — `detectContradictions`, `jaccardPairCandidates`, `judgePairContradiction`, `buildContradictionMarker`, `extractClaimSummary`. Jaccard (threshold 0.15) + LLM judge contradiction detection.
 - **`synthesisOrphanService.ts`** — `detectOrphanPages`, `detectBrokenWikilinks`.
 - **`synthesisPageWriter.ts`** — `buildSourceFrontmatter`, `applyApprovedChanges`. Persists approved synthesis changes to pages.
-- **`synthesisTriggerService.ts`** — `onOcrJobCompleted`, `getNextSynthesisJob`, `getPendingSynthesisCount`, `isCooldownActive`. Cooldown-gated queue for post-OCR synthesis runs.
+- **`synthesisTriggerService.ts`** — `onOcrJobCompleted`, `getNextSynthesisJob`, `isCooldownActive`. Cooldown-gated queue for post-OCR synthesis runs.
 - **`synthesisFidelityService.ts`** — `runFidelitySample`. Weekly (Sun 03:00) fidelity sampling of synthesis output.
 
 ### Webhooks, push, and widget
@@ -99,7 +102,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 - **`webhookService.ts`** — `dispatchWebhookEvent`. Fan-out of events (`*` or explicit list) to enabled webhook URLs with retry/backoff (`MAX_RETRIES = 3`), non-blocking.
 - **`widgetAnalyticsService.ts`** — `recordWidgetEvent`, `getWidgetAnalyticsDaily`, `getWidgetTopicDistribution`, `getWidgetAnalyticsSummary`. Topic classification-backed analytics for widget conversations.
 - **`widgetCacheBustService.ts`** — `fireWidgetCacheBust`. Fire-and-forget HTTP POST to the widget service's config cache-bust endpoint (5-minute widget config cache).
-- **`avatarService.ts`** — `avatarUpload`, `resizeAvatar`, `deleteOldAvatars`, `removeAvatarFiles` (sizes 32/64/128, max 512 KB). Note: Web Push lives in `routes/push.ts` (`sendPushNotification` with VAPID), not in a service module.
+- **`avatarService.ts`** — `createAvatarUpload`, `avatarFileFilter`, `extractUserIdFromFilename`, `resizeAvatar`, `deleteOldAvatars`, `removeAvatarFiles`, `AVATAR_SIZES` (sizes 32/64/128, max 512 KB). Note: Web Push lives in `routes/push.ts` (`sendPushNotification` with VAPID), not in a service module.
 
 ### Schedulers & jobs (pg-boss cron, production boot)
 
@@ -116,14 +119,14 @@ All schedulers run only when `getBoss()` is non-null; otherwise they log a warn 
 
 ### MCP
 
-- **`mcpUninstallService.ts`** — `uninstallMcpServer`. Atomic marketplace MCP uninstall: disconnect transport → unregister skills → hard-delete record (pins survive).
+- **`mcpUninstallService.ts`** — `uninstallMcpServer`. Atomic marketplace MCP uninstall: disconnect transport → unregister skills → delete dependent chat pins (D-12, to avoid the FK violation) → hard-delete record.
 
 ### Infrastructure
 
-- **`redisService.ts`** — `getRedis`, `isRedisAvailable`. Lazy ioredis singleton; `null` when `REDIS_URL` absent or connection fails.
-- **`distributedLock.ts`** — `getRedlock`, `withDistributedLock`, `acquireRedisLock`, `releaseRedisLock`, `acquireBackupMutex`, `releaseBackupMutex`. Redis-based mutexes for backup and cross-instance jobs; degrade to no-op/in-memory when Redis is absent.
+- **`redisService.ts`** — `getRedis`. Lazy ioredis singleton; `null` when `REDIS_URL` absent or connection fails (consumers check `getRedis() !== null`).
+- **`distributedLock.ts`** — `withDistributedLock` (its `getRedlock` singleton is internal, deliberately not exported). Redlock-based mutex for cross-instance jobs and reapers (`retryCount 0` = skip-on-busy, returning `null`); when Redis is absent it runs the routine locally and leaves the caller's own guards authoritative.
 - **`encryptionService.ts`** — `encrypt`, `decrypt`, `getDecryptKeyChain`, `maskApiKey`. AES-256-GCM; key from `ENCRYPTION_KEY` (base64, 32 raw bytes) when set, else legacy `scryptSync(JWT_SECRET)` derivation (backward-compatible).
-- **`seedService.ts`** — `seedPermissions`, `seedRoles`, `seedMenuSections`, `seedCatalogEntries`, `seedServiceAccount`, `seedWidgetApiKey`, `seedBootstrapAdmin`, `seedDatabase`. Idempotent bootstrap seeding.
+- **`seedService.ts`** — exports `seedServiceAccount`, `seedWidgetApiKey`, `seedBootstrapAdmin`, `seedDatabase`; `seedPermissions`, `seedRoles`, `seedMenuSections` (plus `seedBuiltinSkills`, `seedProviderPresets`, `seedBuiltinDlpPatterns`) are internal helpers. Idempotent bootstrap seeding. The MCP catalog seed `seedCatalogEntries` is not part of this module — it is exported from `packages/server/prisma/seed.ts`.
 - **`topicClassificationService.ts`** — `classifyTopic`, `TOPIC_CATEGORIES` (`pricing | support | product | technical | general`). LLM prompt classification with "general" fallback.
 - **Backfill scripts** — one-shot migrations: `rawSourcesRenameBackfill` (`renameRawToRawSources`), `archivePageTitleBackfill` (`backfillArchivePageTitles`), `searchVectorMultiBackfill` (`backfillSearchVectorMulti`), `archiveLocalLLMOnlyPropagation` (`backfillLocalLLMOnlyPropagation`).
 
@@ -163,7 +166,7 @@ await redis.set(`key`, value, "EX", ttl);
 }
 ```
 
-The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 7 production-boot cron jobs (the wiki-consistency scheduler registers outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
+The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 12 production-boot cron jobs (the wiki-consistency scheduler registers outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
 
 ### Pattern 3 — Agent skills consume services directly
 

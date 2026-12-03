@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -277,6 +277,7 @@ describe("enterpriseLoader — success path", () => {
       logger: unknown;
       env: unknown;
       licenseInfo: unknown;
+      isFeatureEnabled: unknown;
       mountProtected: unknown;
       mountPublic: unknown;
       registerScheduler: unknown;
@@ -294,6 +295,16 @@ describe("enterpriseLoader — success path", () => {
     expect(ctx.logger).toBe(logger);
     expect(ctx.env).toBeDefined();
     expect(ctx.licenseInfo).toBeDefined();
+    // CR-05 (quick 261120-x45): the ctx exposes the LIVE feature predicate and
+    // delegates to licenseService.isFeatureEnabled — the same predicate the
+    // core's own feature gate uses — so runtime expiry/rotation is visible
+    // without a restart.
+    expect(typeof ctx.isFeatureEnabled).toBe("function");
+    const { isFeatureEnabled } = require("../services/licenseService") as {
+      isFeatureEnabled: jest.Mock;
+    };
+    expect((ctx.isFeatureEnabled as (flag: string) => boolean)("widget_enabled")).toBe(false);
+    expect(isFeatureEnabled).toHaveBeenCalledWith("widget_enabled");
     expect(typeof ctx.mountProtected).toBe("function");
     expect(typeof ctx.mountPublic).toBe("function");
     expect(typeof ctx.registerScheduler).toBe("function");
@@ -381,14 +392,27 @@ describe("enterpriseLoader — success path", () => {
     // The pre-185-05 shape (3-arg, no tenant slot) left every enterprise
     // requireFeatureLimit route 404ing (req.organizationId undefined) and
     // tenant-model reads unscoped.
-    expect(use).toHaveBeenCalledWith("/api/enterprise", expect.any(Function), expect.any(Function), router);
-    // Order probe: arg 1 is authMiddleware, arg 2 is tenantContextMiddleware.
+    // quick 261026-27y (TB-05): the module-manifest decorator sits on this same
+    // seam, between the tenant slot and the plugin router (a no-op next() when
+    // no UI is registered) — so the chain is auth → tenant → decorator → router.
+    expect(use).toHaveBeenCalledWith(
+      "/api/enterprise",
+      expect.any(Function),
+      expect.any(Function),
+      expect.any(Function),
+      router,
+    );
+    // Order probe: arg 1 is authMiddleware, arg 2 is tenantContextMiddleware,
+    // arg 3 is the manifest decorator (a fresh closure per mount), arg 4 is the
+    // plugin router.
     const { tenantContextMiddleware } = require("../middleware/tenantContext");
     const { authMiddleware: realAuthMiddleware } = require("../middleware/auth");
     const args = use.mock.calls[0]!;
     expect(args[1]).toBe(realAuthMiddleware);
     expect(args[2]).toBe(tenantContextMiddleware);
-    expect(args[3]).toBe(router);
+    expect(typeof args[3]).toBe("function");
+    expect(args[3]).not.toBe(router);
+    expect(args[4]).toBe(router);
   });
 
   it("mountPublic calls app.use('/api/enterprise', router) (default — Phase 143 standardized)", async () => {
@@ -433,7 +457,14 @@ describe("enterpriseLoader — success path", () => {
     const router = { name: "ssoRoutes" };
     ctx.mountProtected("/api/sso", router);
     // CR-05 (185-05): path-arg form carries the SAME chain — auth → tenant → router.
-    expect(use).toHaveBeenCalledWith("/api/sso", expect.any(Function), expect.any(Function), router);
+    // quick 261026-27y (TB-05): plus the manifest decorator before the router.
+    expect(use).toHaveBeenCalledWith(
+      "/api/sso",
+      expect.any(Function),
+      expect.any(Function),
+      expect.any(Function),
+      router,
+    );
   });
 
   // ─── Phase 143 capability delegation tests (generateToken/decrypt/encrypt) ──

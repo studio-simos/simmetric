@@ -1,10 +1,11 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 // @ts-nocheck
-import { AVATAR_SIZES, AVATAR_MAX_SIZE, avatarUpload, resizeAvatar, deleteOldAvatars, removeAvatarFiles } from "../services/avatarService";
+import path from "path";
+import { AVATAR_SIZES, createAvatarUpload, avatarFileFilter, resizeAvatar, deleteOldAvatars, removeAvatarFiles, extractUserIdFromFilename } from "../services/avatarService";
 
 jest.mock("sharp", () => {
   const chain = {
@@ -33,6 +34,9 @@ jest.mock("../utils/prisma", () => ({
   __esModule: true,
   default: {
     organizationMember: { findFirst: jest.fn() },
+    // Phase 210 (FILEORG-01): the builder resolves the per-user folder via
+    // user.findUnique — the resize/delete arms ride it.
+    user: { findUnique: jest.fn() },
   },
 }));
 
@@ -63,21 +67,24 @@ beforeEach(() => {
   mockMembershipFindFirst.mockResolvedValue(null);
 });
 
-describe("avatarService constants", () => {
+describe("avatarService constants and upload factory", () => {
   test("AVATAR_SIZES is [32, 64, 128]", () => {
     expect(AVATAR_SIZES).toEqual([32, 64, 128]);
   });
 
-  test("AVATAR_MAX_SIZE is 512KB", () => {
-    expect(AVATAR_MAX_SIZE).toBe(512 * 1024);
+  test("createAvatarUpload(maxBytes) returns a multer instance with a single() middleware", () => {
+    // Phase 259 (PROF-01): the static instance + AVATAR_MAX_SIZE constant are
+    // gone; enforcement is a per-request factory parameterised by the cap.
+    const upload = createAvatarUpload(1024);
+    expect(typeof upload.single).toBe("function");
   });
 });
 
-describe("avatarUpload.fileFilter", () => {
+describe("avatarFileFilter", () => {
   function callFilter(mimetype: string): { ok: boolean; error?: string } {
     let err: Error | null = null;
     let accepted: boolean | null = null;
-    avatarUpload.fileFilter(
+    avatarFileFilter(
       {} as Express.Request,
       { mimetype } as Express.Multer.File,
       (e, a) => {
@@ -104,14 +111,20 @@ describe("avatarUpload.fileFilter", () => {
 });
 
 describe("resizeAvatar (D-03 resize→put)", () => {
+  // Phase 210 (FILEORG-01, D-01): a uuid-shaped userId so the {slug}-{code6}
+  // folder segment carries a HEX code6; the builder lookup is primed with a
+  // username-carrying row (folder = user-42-a1b2c3).
+  const UUID_USER = "a1b2c3d4-1111-4111-8111-111111111111";
+
   test("calls sharp chain for each size, puts ×3 through the provider, returns primary path", async () => {
     const chain = mockSharp() as { resize: jest.Mock; webp: jest.Mock; toFile: jest.Mock };
     mockSharp.mockClear();
     chain.resize.mockClear();
     chain.toFile.mockClear();
     mockProviderPut.mockClear();
+    (prisma.user.findUnique as unknown as jest.Mock).mockResolvedValue({ username: "user-42" });
 
-    const primaryPath = await resizeAvatar("/tmp/input.webp", "user-42", "org-abc");
+    const primaryPath = await resizeAvatar("/tmp/input.webp", UUID_USER, "org-abc");
 
     // sharp called once per size
     expect(mockSharp).toHaveBeenCalledTimes(AVATAR_SIZES.length);
@@ -119,16 +132,17 @@ describe("resizeAvatar (D-03 resize→put)", () => {
     expect(mockFs.mkdirSync).toHaveBeenCalledTimes(AVATAR_SIZES.length);
     // toFile called once per size (via chain)
     expect(chain.toFile).toHaveBeenCalledTimes(AVATAR_SIZES.length);
-    // put called ×3 with row's-org keys {orgId}/avatars/{size}/{filename}.webp
+    // put called ×3 with v2 per-user keys {orgId}/users/{folder}/uploads/avatars/{size}/{userId}-{ts}.webp
     expect(mockProviderPut).toHaveBeenCalledTimes(AVATAR_SIZES.length);
     const putKeys = mockProviderPut.mock.calls.map((c) => c[1]);
-    const timestamp = putKeys[0].match(/user-42-(\d+)\.webp/)?.[1];
+    const timestamp = putKeys[0].match(new RegExp(`${UUID_USER}-(\\d+)\\.webp`))?.[1];
     expect(putKeys).toEqual([
-      `org-abc/avatars/32/user-42-${timestamp}.webp`,
-      `org-abc/avatars/64/user-42-${timestamp}.webp`,
-      `org-abc/avatars/128/user-42-${timestamp}.webp`,
+      `org-abc/users/user-42-a1b2c3/uploads/avatars/32/${UUID_USER}-${timestamp}.webp`,
+      `org-abc/users/user-42-a1b2c3/uploads/avatars/64/${UUID_USER}-${timestamp}.webp`,
+      `org-abc/users/user-42-a1b2c3/uploads/avatars/128/${UUID_USER}-${timestamp}.webp`,
     ]);
-    // provider resolved ONCE per upload with the passed org
+    // provider resolved ONCE per upload with the passed org (the builder's
+    // folder lookup rides prisma, NOT the provider resolution)
     expect(mockGetStorageProvider).toHaveBeenCalledTimes(1);
     expect(mockGetStorageProvider).toHaveBeenCalledWith("org-abc");
     // temp input unlinked AFTER the puts (ingress cleanup post-put)
@@ -136,8 +150,36 @@ describe("resizeAvatar (D-03 resize→put)", () => {
     const firstPutOrder = mockProviderPut.mock.invocationCallOrder[0];
     const unlinkOrder = mockFs.unlinkSync.mock.invocationCallOrder[0];
     expect(unlinkOrder).toBeGreaterThan(firstPutOrder);
-    // primary path uses the 128 size (URL shape unchanged — A2)
-    expect(primaryPath).toMatch(/^\/avatars\/128\/user-42-\d+\.webp$/);
+    // primary path uses the 128 size (URL shape unchanged — A2; the leaf is
+    // the raw userId + timestamp, as pre-210)
+    expect(primaryPath).toMatch(new RegExp(`^/avatars/128/${UUID_USER}-\\d+\\.webp$`));
+  });
+
+  test("resizeAvatar keeps the public URL byte-identical (no /users/… prefix leaks into the URL)", async () => {
+    const chain = mockSharp() as { resize: jest.Mock; webp: jest.Mock; toFile: jest.Mock };
+    (prisma.user.findUnique as unknown as jest.Mock).mockResolvedValue({ username: "user-42" });
+
+    const primaryPath = await resizeAvatar("/tmp/input.webp", UUID_USER, "org-abc");
+
+    // The URL contract (T-210-12 anti-enumeration): the SPA-visible path is
+    // exactly /avatars/128/{userId}-{timestamp}.webp — the v2 FOLDER (the
+    // username slug) lives ONLY in the physical provider key; the URL keeps
+    // the pre-210 leaf shape (userId + timestamp) byte-identical.
+    const timestamp = primaryPath.match(new RegExp(`${UUID_USER}-(\\d+)\\.webp`))?.[1];
+    expect(primaryPath).toBe(`/avatars/128/${UUID_USER}-${timestamp}.webp`);
+    expect(primaryPath).not.toContain("/users/");
+    expect(primaryPath).not.toContain("user-42");
+    // The provider key, by contrast, DOES carry the per-user folder.
+    expect(mockProviderPut.mock.calls[2][1]).toContain(
+      `org-abc/users/user-42-a1b2c3/uploads/avatars/128/${UUID_USER}-${timestamp}.webp`,
+    );
+  });
+
+  test("basename parsing pin: extractUserIdFromFilename still decodes {userId}-{ts}.webp under the v2 prefix", () => {
+    // The URL/public-leaf shape is unchanged — path.basename strips the
+    // folder prefix, so the regex keeps matching (PATTERNS §F5 leaf parity).
+    expect(extractUserIdFromFilename(path.basename("/avatars/128/user-42-1764000000000.webp"))).toBe("user-42");
+    expect(extractUserIdFromFilename(path.basename("org-abc/users/u/uploads/avatars/128/user-42-1764000000000.webp"))).toBe("user-42");
   });
 
   test("each put happens AFTER that size's toFile (resize rides the local tmp first)", async () => {
@@ -194,7 +236,9 @@ describe("resizeAvatar (D-03 resize→put)", () => {
     // Only the completed first size was put (intermediate state stays servable);
     // the row update at the route level can never be reached (resize rejects first).
     expect(mockProviderPut).toHaveBeenCalledTimes(1);
-    expect(mockProviderPut.mock.calls[0][1]).toMatch(/^org-abc\/avatars\/32\//);
+    expect(mockProviderPut.mock.calls[0][1]).toMatch(
+      /^org-abc\/users\/[a-z0-9._-]+\/uploads\/avatars\/32\//,
+    );
     // tmp NOT unlinked on failure — the input stays for a retried upload
     expect(mockFs.unlinkSync).not.toHaveBeenCalled();
   });
@@ -230,8 +274,11 @@ describe("removeAvatarFiles", () => {
     expect(mockProviderDelete).not.toHaveBeenCalled();
   });
 
-  test("D-03 provider arm: deletes new-layout keys {orgId}/avatars/{size}/{filename} for the user's org", async () => {
+  test("D-03 provider arm: deletes v2 per-user keys + 184-era keys for the user's org (Phase 210 dual-probe)", async () => {
     mockMembershipFindFirst.mockResolvedValue({ organizationId: "org-row" });
+    // The builder folder lookup: no primed username for uuid-1 → the
+    // deterministic unknown-{code6} fail-soft folder (code6 = "uuid-1").
+    (prisma.user.findUnique as unknown as jest.Mock).mockResolvedValue(null);
     mockFs.existsSync.mockReturnValue(false);
 
     await removeAvatarFiles("/avatars/128/uuid-1-1700000000.webp");
@@ -239,10 +286,16 @@ describe("removeAvatarFiles", () => {
     expect(mockMembershipFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: "uuid-1", deletedAt: null } }),
     );
-    expect(mockProviderDelete).toHaveBeenCalledTimes(AVATAR_SIZES.length);
+    // Phase 210 (FILEORG-01, D-02): each size deletes the v2 key FIRST (the
+    // writer's chain) then the 184-era key as the second best-effort probe —
+    // pre-210 bytes are reclaimed instead of leaking.
+    expect(mockProviderDelete).toHaveBeenCalledTimes(2 * AVATAR_SIZES.length);
     expect(mockProviderDelete.mock.calls.map((c) => c[0])).toEqual([
+      "org-row/users/unknown-uuid-1/uploads/avatars/32/uuid-1-1700000000.webp",
       "org-row/avatars/32/uuid-1-1700000000.webp",
+      "org-row/users/unknown-uuid-1/uploads/avatars/64/uuid-1-1700000000.webp",
       "org-row/avatars/64/uuid-1-1700000000.webp",
+      "org-row/users/unknown-uuid-1/uploads/avatars/128/uuid-1-1700000000.webp",
       "org-row/avatars/128/uuid-1-1700000000.webp",
     ]);
   });
@@ -290,14 +343,21 @@ describe("deleteOldAvatars", () => {
     expect(mockFs.unlinkSync).not.toHaveBeenCalled();
   });
 
-  test("deletes existing files for all sizes (fs arm) plus the provider keys (D-03)", async () => {
+  test("deletes existing files for all sizes (fs arm) plus the provider keys (D-03 + Phase 210 dual-probe)", async () => {
     mockFs.existsSync.mockReturnValue(true);
+    (prisma.user.findUnique as unknown as jest.Mock).mockResolvedValue(null);
     await deleteOldAvatars("/avatars/128/user-1-1.webp");
     // fs arm: legacy physical files removed
     expect(mockFs.unlinkSync).toHaveBeenCalledTimes(AVATAR_SIZES.length);
-    // provider arm: new-layout keys removed for the resolved org
-    expect(mockProviderDelete).toHaveBeenCalledTimes(AVATAR_SIZES.length);
-    expect(mockProviderDelete.mock.calls[0][0]).toMatch(/^00000000-0000-0000-0000-000000000000\/avatars\/32\/user-1-1\.webp$/);
+    // provider arm: v2 per-user keys (unknown-user-1 fail-soft folder) + the
+    // 184-era keys — both probed for the resolved org
+    expect(mockProviderDelete).toHaveBeenCalledTimes(2 * AVATAR_SIZES.length);
+    // v2 arm first (the writer's chain)…
+    expect(mockProviderDelete.mock.calls[0][0]).toMatch(
+      /^00000000-0000-0000-0000-000000000000\/users\/unknown-user-1\/uploads\/avatars\/32\/user-1-1\.webp$/,
+    );
+    // …then the 184-era probe (replaced pre-210 bytes reclaimed).
+    expect(mockProviderDelete.mock.calls[1][0]).toMatch(/^00000000-0000-0000-0000-000000000000\/avatars\/32\/user-1-1\.webp$/);
   });
 
   test("provider delete failures are best-effort (fs arm still runs, never throws)", async () => {

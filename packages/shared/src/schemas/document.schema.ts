@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -64,7 +64,7 @@ export const documentListQuerySchema = z.object({
   // response must stay byte-identical). The route falls back to 50 itself.
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
-export type DocumentListQuery = z.infer<typeof documentListQuerySchema>;
+type DocumentListQuery = z.infer<typeof documentListQuerySchema>;
 
 type DocumentType = z.infer<typeof documentTypeSchema>;
 type UploadDocumentInput = z.infer<typeof uploadDocumentSchema>;

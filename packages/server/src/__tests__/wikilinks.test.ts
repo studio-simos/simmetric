@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -109,6 +109,20 @@ const PAGE_C_ID = "660e8400-e29b-41d4-a716-446655440203";
 
 beforeEach(() => {
   jest.clearAllMocks();
+
+  // Phase 215 (VIS-06, D-04b/Pitfall-5): the NEW scoped archive resolve in
+  // the maintenance routes adds a prisma.archive.findFirst call this suite
+  // did not stub (the shared factory's bare jest.fn() → undefined → 404 →
+  // every 2xx pin red). The suite's adminAuth() caller is a settings-less
+  // admin-001 — non-admin under isAdmin, visibleSet [admin-001] — whose
+  // visibleSet matches the fixture's createdBy, so the 2xx pins stay green
+  // through the widened resolve. A plain where-ignoring stub is sufficient
+  // here; the where-respecting foreign-404 cases live in the matrix.
+  (prisma.archive.findFirst as jest.Mock).mockResolvedValue({
+    id: ARCHIVE_ID,
+    createdBy: "admin-001",
+    deletedAt: null,
+  });
 });
 
 // ===========================================================================
@@ -197,6 +211,10 @@ describe("POST /api/wikilinks/maintenance/:archiveId/merge", () => {
     const callArgs = (createPage as jest.Mock).mock.calls[0]!;
     expect(callArgs[0]).toBe(ARCHIVE_ID);
     expect(callArgs[2]).toBe("admin-001");
+    // The requested slug must reach createPage, not only the response body
+    // (code review 249 CR-04): otherwise C is created under a title-derived
+    // slug while every redirect names the requested one.
+    expect(callArgs[1].slug).toBe("merged-page");
     const passedContent = callArgs[1].content as string;
     const parsed = matter(passedContent);
     expect(parsed.content).toContain("Body A content");
@@ -226,6 +244,51 @@ describe("POST /api/wikilinks/maintenance/:archiveId/merge", () => {
     const logArgs = (logEvent as jest.Mock).mock.calls[0]!;
     expect(logArgs[0]).toBe("archive_page");
     expect(logArgs[2]).toBe("archive_page.merged");
+  });
+
+  it("merge: a collided slug keeps redirects, audit and body on the CREATED slug (CR-04)", async () => {
+    (getPage as jest.Mock)
+      .mockResolvedValueOnce({
+        id: PAGE_A_ID,
+        archiveId: ARCHIVE_ID,
+        slug: "page-a",
+        title: "Page A",
+        bodyText: "Body A content",
+        frontmatter: { Fonti: [] },
+        category: "entities",
+      })
+      .mockResolvedValueOnce({
+        id: PAGE_B_ID,
+        archiveId: ARCHIVE_ID,
+        slug: "page-b",
+        title: "Page B",
+        bodyText: "Body B content",
+        frontmatter: { Fonti: [] },
+        category: "entities",
+      });
+    // resolveCollision suffixed the requested slug — the row's real slug wins.
+    (createPage as jest.Mock).mockResolvedValue({
+      id: PAGE_C_ID,
+      archiveId: ARCHIVE_ID,
+      slug: "merged-page-1",
+      title: "Merged Page",
+      category: "entities",
+    });
+    (prisma.archivePage.update as jest.Mock).mockResolvedValue({});
+
+    const res = await request(app)
+      .post(`/api/wikilinks/maintenance/${ARCHIVE_ID}/merge`)
+      .set(adminAuth())
+      .send({ pageA: "page-a", pageB: "page-b", title: "Merged Page", slug: "merged-page" })
+      .expect(201);
+
+    expect((createPage as jest.Mock).mock.calls[0]![1].slug).toBe("merged-page");
+    expect(res.body.pageC).toBe("merged-page-1");
+    expect((redirectWikilinks as jest.Mock).mock.calls[0]![1]).toEqual({
+      "page-a": "merged-page-1",
+      "page-b": "merged-page-1",
+    });
+    expect((logEvent as jest.Mock).mock.calls[0]![4]).toMatchObject({ pageC: "merged-page-1" });
   });
 
   it("merge: 400 on invalid body (pageA === pageB)", async () => {

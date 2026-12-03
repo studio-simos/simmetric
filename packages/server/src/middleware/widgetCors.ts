@@ -1,13 +1,19 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { type Request, type Response, type NextFunction } from "express";
-import prisma from "../utils/prisma";
+import { getAllowedWidgetOrigins } from "../services/widgetOriginAllowlistService";
+import { normalizeOrigin } from "../services/widgetOriginMatch";
 
 const ALLOWED_METHODS = "GET, POST, PATCH, OPTIONS";
-const ALLOWED_HEADERS = "Content-Type, Authorization, X-Api-Key, X-Widget-Session";
+// X-Session-Token is the header the widget runtime actually sends
+// (packages/widget/src/middleware/session.ts:23); X-Widget-Session is the
+// historical name kept for existing callers. X-Widget-Origin carries the
+// browser-derived embedder origin the widget service asserts per widget.
+const ALLOWED_HEADERS =
+  "Content-Type, Authorization, X-Api-Key, X-Widget-Session, X-Session-Token, X-Widget-Origin";
 const MAX_AGE = "86400"; // 24 hours preflight cache
 
 /**
@@ -29,22 +35,16 @@ export async function widgetCors(req: Request, res: Response, next: NextFunction
   }
 
   try {
-    // Check if any widget allows this origin
-    // allowedOrigins is a JSON-encoded string array, e.g. '["http://localhost:3000","https://example.com"]'
-    const widgets = await prisma.widget.findMany({
-      where: { deletedAt: null, isActive: true },
-      select: { allowedOrigins: true },
-    });
-
-    const isOriginAllowed = widgets.some((w) => {
-      if (!w.allowedOrigins) return false;
-      try {
-        const origins: string[] = JSON.parse(w.allowedOrigins);
-        return origins.includes(origin);
-      } catch {
-        return false;
-      }
-    });
+    // Check if any active widget allows this origin. The union of every
+    // allowedOrigins blob is cached (60s TTL + invalidation on widget writes)
+    // so this is not a full-table read per request. allowedOrigins is a
+    // JSON-encoded string array, e.g. '["http://localhost:3000"]'.
+    const allowedOrigins = await getAllowedWidgetOrigins();
+    // Normalize the candidate with the SAME rule as the stored entries, so a
+    // stored trailing-slash (or default-port) entry matches its canonical
+    // Origin. An unparseable Origin normalizes to null and stays fail-closed.
+    const normalized = normalizeOrigin(origin);
+    const isOriginAllowed = normalized !== null && allowedOrigins.has(normalized);
 
     if (!isOriginAllowed) {
       if (req.method === "OPTIONS") {

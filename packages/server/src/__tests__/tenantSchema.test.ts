@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -269,5 +269,53 @@ describe("tenant schema — roleInOrg geometry", () => {
 
   test("roleInOrg comment pins the owner | admin | member value set", () => {
     expect(schemaModels["OrganizationMember"]).toMatch(/owner \| admin \| member/);
+  });
+});
+
+describe("tenant schema — DlpUnmaskEvent (Phase 248 / UNMASK-01)", () => {
+  const modelBlock = schemaModels["DlpUnmaskEvent"] ?? "";
+  const migrationSql = fs.readFileSync(
+    path.resolve(
+      __dirname,
+      "../../prisma/migrations/20261117140000_dlp_unmask_events/migration.sql",
+    ),
+    "utf8",
+  );
+
+  test("declares the eleven mandated columns and maps to dlp_unmask_events", () => {
+    expect(modelBlock).not.toBe("");
+    for (const column of [
+      "organizationId",
+      "workspaceId",
+      "actorUserId",
+      "chatId",
+      "surface",
+      "outcome",
+      "documentIds",
+      "placeholders",
+      "entityClasses",
+      "distinctCount",
+      "occurrences",
+    ]) {
+      expect(modelBlock).toMatch(new RegExp(`^\\s*${column}\\s+`, "m"));
+    }
+    expect(modelBlock).toContain('@@map("dlp_unmask_events")');
+    expect(modelBlock).toContain("@@index([organizationId, createdAt])");
+    expect(modelBlock).toContain("@@index([workspaceId, createdAt])");
+  });
+
+  test("declares NO relation and NO cascade — the audit rows must outlive their subjects (D-01)", () => {
+    expect(modelBlock).not.toContain("@relation");
+    expect(modelBlock).not.toMatch(/onDelete/);
+  });
+
+  test("migration DDL creates the table with three TEXT[] columns and no foreign key", () => {
+    expect(migrationSql).toContain('CREATE TABLE "dlp_unmask_events"');
+    expect(migrationSql).toContain('"documentIds" TEXT[]');
+    expect(migrationSql).toContain('"placeholders" TEXT[]');
+    expect(migrationSql).toContain('"entityClasses" TEXT[]');
+    expect(migrationSql).not.toContain("FOREIGN KEY");
+    expect(migrationSql).not.toContain("REFERENCES");
+    expect(migrationSql).not.toContain("ON DELETE");
   });
 });

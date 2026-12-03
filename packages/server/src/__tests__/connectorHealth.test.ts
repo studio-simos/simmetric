@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -46,6 +46,11 @@ jest.mock("../services/connectors/messageRouter", () => ({
   handleIncomingMessage: jest.fn(async () => undefined),
 }));
 
+// Default null = single-instance: the poll-lease election is a no-op and the
+// whole suite below keeps exercising the pre-election behaviour. The lease
+// describe installs a fake client.
+jest.mock("../services/redisService", () => ({ getRedis: jest.fn(() => null) }));
+
 jest.mock("../config/env", () => ({
   getEnv: jest.fn(() => ({
     TELEGRAM_API_URL: "https://api.telegram.org",
@@ -54,6 +59,12 @@ jest.mock("../config/env", () => ({
     NODE_ENV: "test",
   })),
 }));
+
+// The factory owns the jest.fn so the hoisted mock never reads an uninitialized
+// const; this handle is the same object, resolved after the module graph loads.
+const { getRedis: mockPollLeaseGetRedis } = jest.requireMock("../services/redisService") as {
+  getRedis: jest.Mock;
+};
 
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
@@ -64,7 +75,7 @@ import {
 } from "../services/connectors/connectorPoller";
 import { registerAdapter, clearAdapters } from "../services/connectors/registry";
 import { handleIncomingMessage } from "../services/connectors/messageRouter";
-import type { PlatformAdapter, IncomingMessage } from "../services/connectors/base";
+import type { PlatformAdapter, IncomingMessage } from "@simmetric-chat/shared";
 
 const CONNECTOR_ID = "550e8400-e29b-41d4-a716-4466554400b1";
 const CONNECTOR_ID_2 = "550e8400-e29b-41d4-a716-4466554400b3";
@@ -136,6 +147,9 @@ async function driveTick(): Promise<void> {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // clearAllMocks keeps implementations, so the no-Redis default is re-armed
+  // explicitly: a lease test must not leak its fake client into the next one.
+  mockPollLeaseGetRedis.mockReturnValue(null);
   clearAdapters();
   resetConnectorPollState();
   jest.useFakeTimers();
@@ -512,5 +526,108 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
 
     expect(logger.error).not.toHaveBeenCalled();
     expect(prisma.chatConnector.update).not.toHaveBeenCalled();
+  });
+});
+// ─── scaling step 3: cross-replica owner election ──────────────────────
+
+describe("poll lease (owner election)", () => {
+  /** The lease fake: `eval` answers the acquire-or-renew, `get` the check. */
+  function leaseRedis(grants: number, ownerAfterPoll: "self" | "peer") {
+    const instanceIds: string[] = [];
+    return {
+      eval: jest.fn(async (_script: string, _keys: number, _key: string, instanceId: string) => {
+        instanceIds.push(instanceId);
+        return grants;
+      }),
+      get: jest.fn(async () =>
+        ownerAfterPoll === "self" ? (instanceIds.at(-1) ?? null) : "another-replica",
+      ),
+    };
+  }
+
+  async function driveTickDeep(): Promise<void> {
+    await jest.advanceTimersByTimeAsync(3000);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    await jest.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  }
+
+  it("skips a connector another replica owns", async () => {
+    const adapter = fakeAdapter();
+    registerAdapter("telegram", adapter);
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
+    mockPollLeaseGetRedis.mockReturnValue(leaseRedis(0, "peer"));
+
+    initConnectorPollScheduler();
+    await driveTickDeep();
+
+    expect(adapter.pollUpdates).not.toHaveBeenCalled();
+    expect(prisma.chatConnector.update).not.toHaveBeenCalled();
+  });
+
+  it("polls under the lease it holds and advances the offset", async () => {
+    const adapter = fakeAdapter();
+    adapter.pollUpdates.mockResolvedValue({
+      messages: [pollUpdate(7)],
+      maxUpdateId: 7n,
+    });
+    registerAdapter("telegram", adapter);
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
+    mockPollLeaseGetRedis.mockReturnValue(leaseRedis(1, "self"));
+
+    initConnectorPollScheduler();
+    await driveTickDeep();
+
+    expect(adapter.pollUpdates).toHaveBeenCalledTimes(1);
+    expect(handleIncomingMessage).toHaveBeenCalledTimes(1);
+    expect(prisma.chatConnector.update).toHaveBeenCalledWith({
+      where: { id: CONNECTOR_ID },
+      data: expect.objectContaining({ pollOffset: 8n }),
+    });
+  });
+
+  it("discards the batch when the lease is lost mid-poll (offset untouched, nothing routed)", async () => {
+    const adapter = fakeAdapter();
+    adapter.pollUpdates.mockResolvedValue({
+      messages: [pollUpdate(9)],
+      maxUpdateId: 9n,
+    });
+    registerAdapter("telegram", adapter);
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
+    // Granted at the tick, stolen by a peer while the long-poll was running.
+    mockPollLeaseGetRedis.mockReturnValue(leaseRedis(1, "peer"));
+
+    initConnectorPollScheduler();
+    await driveTickDeep();
+
+    expect(adapter.pollUpdates).toHaveBeenCalledTimes(1);
+    expect(handleIncomingMessage).not.toHaveBeenCalled();
+    // The cursor must NOT move: the new owner re-reads the unconfirmed batch.
+    expect(prisma.chatConnector.update).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("lease lost mid-poll"),
+      expect.objectContaining({ connectorId: CONNECTOR_ID }),
+    );
+  });
+
+  it("keeps polling when Redis itself errors (availability over exclusivity)", async () => {
+    const adapter = fakeAdapter();
+    registerAdapter("telegram", adapter);
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
+    mockPollLeaseGetRedis.mockReturnValue({
+      eval: jest.fn(async () => {
+        throw new Error("redis down");
+      }),
+      get: jest.fn(),
+    });
+
+    initConnectorPollScheduler();
+    await driveTickDeep();
+
+    expect(adapter.pollUpdates).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("connector lease unavailable"),
+      expect.objectContaining({ connectorId: CONNECTOR_ID, scope: "poll" }),
+    );
   });
 });

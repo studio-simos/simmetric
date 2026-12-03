@@ -1,0 +1,111 @@
+// =============================================================================
+// Web Studio Prisma schema fragment
+// (license boundary: commercial plugin physical tables live here, NOT in
+//  schema.prisma — see scripts/tier-boundary-check.cjs WebStudio-model check)
+// =============================================================================
+//
+// This file holds the three Web Studio models (WebStudioProject,
+// WebStudioAuditReport, WebStudioSetting) of the private
+// @simmetric-chat/web-studio plugin (simmetric-web-studio repo). It lives in
+// the COMMUNITY `prisma/` directory — NOT the private package — on purpose,
+// exactly like schema-saas.prisma / schema-enterprise.prisma: the IP boundary
+// keeps all business logic in the private fork, but physical tables are
+// core-repo assets, and Prisma's directory-mode fragment merge
+// (`schema: "prisma"` in `prisma.config.ts`) merges every `.prisma` file in
+// this directory at `prisma generate` time.
+//
+// The Organization back-relations (webStudioProjects / webStudioAuditReports
+// / webStudioSettings) stay in schema.prisma — cross-fragment relations
+// resolve at generate time; BOTH files are edited before any generate
+// (the schema-saas precedent).
+//
+// Consequences:
+//   - The generated client ALWAYS has the prisma.webStudioProject /
+//     webStudioAuditReport / webStudioSetting delegates, even in a pure
+//     community build with no Web Studio plugin loaded.
+//   - Only the Web Studio plugin writes these rows.
+//   - No migration is needed: moving a model between fragments does not
+//     change the physical schema (same @@map tables, same columns).
+
+// ============================================================
+// Web Studio (Phase 2, CORE-05, D-06/D-07) — additive models.
+// `organizationId` is the tenancy axis on all three; the project is the
+// aggregate root and the only soft-deleted row.
+// ============================================================
+
+// WebStudioProject — one real website repo per row. `slug` is unique PER
+// ORGANIZATION (D-06): two tenants may both own "acme", one tenant may not
+// own it twice. `deletedAt` is the soft delete.
+model WebStudioProject {
+  id             String    @id @default(uuid())
+  // Phase 2 (CORE-05, D-06): tenant owner. @default pins the air-gap default
+  // org, mirroring model Project.
+  organizationId String    @default("00000000-0000-0000-0000-000000000000")
+  name           String
+  slug           String
+  framework      String    @default("vite")
+  deployedUrl    String?
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Relations
+  organization Organization            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  auditReports WebStudioAuditReport[]
+  settings     WebStudioSetting[]
+
+  // D-06: slug is per-tenant, never global.
+  @@unique([organizationId, slug])
+  @@index([organizationId])
+  // D-08: the freemium project count (Phase 3/10) reads
+  // WHERE "organizationId" = ? AND "deletedAt" IS NULL — this composite
+  // index serves that read. The enforcement itself lives in the service
+  // layer (D-09) so agent tools hit the same limit; it is NOT implemented
+  // in this plan.
+  @@index([organizationId, deletedAt])
+  @@map("web_studio_projects")
+}
+
+// WebStudioAuditReport — per PROJECT + PAGE (D-07): a site has many pages and
+// the trend line is per page. No unique constraint: the history is the point.
+model WebStudioAuditReport {
+  id             String   @id @default(uuid())
+  // Phase 2 (CORE-05, D-06): tenant owner on every row, even though the
+  // project already carries it — reads are AND-merged per organization.
+  organizationId String   @default("00000000-0000-0000-0000-000000000000")
+  projectId      String
+  pagePath       String
+  strategy       String   @default("mobile")
+  categories     Json
+  createdAt      DateTime @default(now())
+
+  // Relations
+  project      WebStudioProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId])
+  @@index([projectId, pagePath, createdAt])
+  @@map("web_studio_audit_reports")
+}
+
+// WebStudioSetting — per PROJECT (D-07): two sites of the same company may
+// carry different design tokens, so the key is scoped to the project, not
+// the organization. `key` defaults to "tokens" (the design-token blob).
+model WebStudioSetting {
+  id             String   @id @default(uuid())
+  // Phase 2 (CORE-05, D-06): tenant owner, same sentinel as the other models.
+  organizationId String   @default("00000000-0000-0000-0000-000000000000")
+  projectId      String
+  key            String   @default("tokens")
+  value          Json
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  project      WebStudioProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, key])
+  @@index([organizationId])
+  @@map("web_studio_settings")
+}

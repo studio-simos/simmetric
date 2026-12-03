@@ -289,7 +289,7 @@ async function main() {
           `| ${r.id} | ${r.durationMs} | ${r.tokensUsed} | ${r.ttftMs} | ${r.truncated} | ${r.markdownLength} | ${r.note} |`,
       ),
       ``,
-      `Environment: Ollama daemon at \`${host}\` — daemon/model/CPU details in the doc header.`,
+      `Environment: Ollama daemon at \`${host}\` — daemon/model/CPU details in §6.`,
     ].join("\n");
     fs.writeFileSync(DOC_PATH, writeBaselineBlock(doc, rows));
     console.log(`${TOOL} baseline rows written to docs/OCR_RELIABILITY.md`);

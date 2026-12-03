@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -371,6 +371,41 @@ export function truncateToolOutput(
   }
   if (text.length <= maxLength) return text;
   return text.substring(0, maxLength) + "...[truncated]";
+}
+
+/**
+ * Phase 10 (D-143.a) — cap every first-level field of a tool call's persisted
+ * `input`.
+ *
+ * `output` already goes through `truncateToolOutput`, but the orchestrator
+ * persisted `toolCalls.input` verbatim: a `ws_write_file` would carry the
+ * whole file body in `ChatMessage.metadata` forever. This applies the SAME
+ * threshold and the SAME marker as `output`, field by field. Values under the
+ * threshold keep their shape (so existing toolCalls assertions stay green);
+ * an unserialisable value collapses to `"[truncated]"`.
+ */
+export function capToolInput(
+  input: Record<string, unknown>,
+  maxLength: number
+): Record<string, unknown> {
+  const capped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    let serialized: string | null;
+    try {
+      serialized = JSON.stringify(value);
+    } catch {
+      serialized = null;
+    }
+    if (serialized === null) {
+      capped[key] = "[truncated]";
+      continue;
+    }
+    capped[key] =
+      serialized.length > maxLength
+        ? truncateToolOutput(value, maxLength)
+        : value;
+  }
+  return capped;
 }
 
 /**

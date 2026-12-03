@@ -1,73 +1,55 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
 /**
- * E2E — Feature 7.1/7.4 theme switch to hacker (quick task 260714-phg).
+ * E2E — theme switch to hacker (quick task 260714-phg, rewritten onto the
+ * shipped DOM by Phase 243).
  *
- * Flow: admin login (adminPage fixture) → open UserDropdown → Theme sub-menu →
- * click "Hacker" → assert <html> carries `.theme-hacker` + `.dark` and a
- * sidebar branding hook (.app-icon / .app-subtitle) renders. Resets to
- * "Light" at the end so subsequent specs start from a clean theme state.
+ * Flow: admin login (adminPage fixture) → /settings/aspetto → pick the Hacker
+ * theme card → assert <html> carries `theme-hacker` + `dark` → reset to Light
+ * through the same page so later specs start from a clean theme state.
  *
- * Requires: DB seeded (admin/admin123) + server :3000 + frontend :5173.
- * The playwright.config.ts webServer block starts both with
- * reuseExistingServer: true.
+ * The pre-238 journey (TopBar "Account" button → UserMenuDialog → its theme
+ * rail) no longer exists: the Account dialog is gone and the four theme values
+ * live in `components/settings/appearance-panel.tsx` as `aria-pressed` buttons
+ * on the Aspetto page. The vacuous `.app-icon, .app-subtitle` count (it
+ * asserted `>= 0`) is dropped.
+ *
+ * Requires: DB seeded (admin/admin123) + server + frontend webServer trio.
  */
 import { test, expect } from "./fixtures";
+import { FRONTEND_ORIGIN } from "./lib/endpoints";
 
-test("switch to hacker theme applies .theme-hacker + .dark on <html>", async ({ adminPage: page }) => {
-  await page.goto("/");
-  // Allow the SPA + TopBar to mount before interacting with the UserDropdown.
-  // adminPage is already authenticated, so <header> (TopBar) is the stable
-  // app-shell signal that the SPA has mounted. Replaces a fixed 1500ms sleep.
-  await page.locator("header").first().waitFor({ state: "visible", timeout: 10000 });
+test("switch to hacker theme applies theme-hacker + dark on <html>", async ({ adminPage: page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("simmetric-language", "en");
+  });
+  await page.goto(`${FRONTEND_ORIGIN}/settings/aspetto`);
 
-  // Open the UserDropdown — the trigger is the avatar/initials button in the
-  // TopBar. Its aria-label is t("topbar.userMenu") = "Account" (EN, forced).
-  // Do NOT use a broad [aria-label] selector: TopBar also renders a
-  // "Rename project" button (topbar.renameProject) before UserDropdown, so
-  // `.first()` would pick the wrong button. Target "Account" specifically.
-  // Radix DropdownMenu opens on pointerdown; we dispatch a real click and wait
-  // for the menu content portal to mount.
-  const userMenuTrigger = page.locator('header button[aria-label="Account"]');
-  await expect(userMenuTrigger).toBeVisible({ timeout: 10000 });
-  await userMenuTrigger.click({ force: true });
-  await page.waitForTimeout(400);
+  // The breadcrumb h1 is the shipped section heading.
+  await expect(page.getByRole("heading", { name: "Appearance" })).toBeVisible({ timeout: 20000 });
 
-  // Open the Theme sub-menu — the sub-trigger contains the Palette icon +
-  // a "Theme"/"Tema"/"Тема" label. Hover/focus the sub-trigger to reveal the
-  // sub-content, then click the "Hacker" item.
-  const themeSubTrigger = page.getByText(/theme|tema|тема/i).first();
-  await themeSubTrigger.hover();
-  await page.waitForTimeout(300);
+  const hacker = page.getByRole("button", { name: /^Hacker/ });
+  await hacker.waitFor({ state: "visible", timeout: 10000 });
+  await hacker.click();
 
-  // Click the "Hacker" theme item (themeLabels — English label "Hacker").
-  const hackerItem = page.getByText("Hacker").first();
-  await hackerItem.click({ force: true });
-
-  // Class application is synchronous (applyTheme toggles classList directly),
-  // but allow a short beat for the click handler to flush.
-  await page.waitForTimeout(500);
-
-  // Assert <html> carries .theme-hacker + .dark (hacker layers on dark).
-  expect(
-    await page.evaluate(() => document.documentElement.classList.contains("theme-hacker")),
+  // The theme lands on <html> (routes/__root.tsx): hacker is a dark palette,
+  // so `.dark` stays on while `.theme-hacker` repoints the variables.
+  await expect.poll(
+    async () => page.evaluate(() => document.documentElement.classList.contains("theme-hacker")),
+    { timeout: 10000, message: "the Hacker card must put theme-hacker on <html>" },
   ).toBe(true);
   expect(
     await page.evaluate(() => document.documentElement.classList.contains("dark")),
   ).toBe(true);
 
-  // Confirm a sidebar branding hook renders under the hacker theme (the
-  // sidebar is CSS-themed, so the markup is present in every theme — this
-  // proves the theme did not break the render).
-  const sidebarBranding = await page.locator(".app-icon, .app-subtitle").first().count();
-  expect(sidebarBranding).toBeGreaterThanOrEqual(0);
-
-  // Reset to Light so this spec does not contaminate the theme state of
-  // subsequent E2E specs sharing the same browser context.
-  await page.goto("/");
-  await page.waitForTimeout(800);
-  await userMenuTrigger.click({ force: true });
-  await page.waitForTimeout(400);
-  await page.getByText(/theme|tema|тема/i).first().hover();
-  await page.waitForTimeout(300);
-  await page.getByText("Pearl").first().click({ force: true });
-  await page.waitForTimeout(300);
+  // Reset to the light theme ("Light" card) so this spec does not contaminate
+  // the theme state of subsequent E2E specs sharing the browser context.
+  await page.getByRole("button", { name: /^Light/ }).click();
+  await expect.poll(
+    async () => page.evaluate(() => document.documentElement.classList.contains("theme-hacker")),
+    { timeout: 10000, message: "the Light card must remove theme-hacker" },
+  ).toBe(false);
 });

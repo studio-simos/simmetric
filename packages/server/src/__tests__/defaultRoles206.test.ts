@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -104,8 +104,13 @@ describe("Phase 206 default roles (CLOUD-01 D-18 / AGENCY D-19)", () => {
     ]);
     expect(DEFAULT_ROLE_MENU_SECTIONS["Web Agency"]).toContain("settings");
     expect(DEFAULT_ROLE_MENU_SECTIONS["Web Agency"]).not.toContain("marketplace");
-    expect(DEFAULT_ROLE_MENU_SECTIONS["Web Agency"]).not.toContain("eventLog");
-    expect(DEFAULT_ROLE_MENU_SECTIONS["Web Agency"]).not.toContain("analytics");
+    // Phase 213 (D-01/D-02): eventLog is an agency surface now (the scoped
+    // event-log panel, self + sub-users) — the 206-era not.toContain pin went
+    // stale and flips to a positive pin.
+    expect(DEFAULT_ROLE_MENU_SECTIONS["Web Agency"]).toContain("eventLog");
+    // Phase 214 (VIS-04, D-10): analytics is an agency surface now (the scoped
+    // dashboard rollup, self + sub-users) — same flip, same reasoning.
+    expect(DEFAULT_ROLE_MENU_SECTIONS["Web Agency"]).toContain("analytics");
   });
 });
 

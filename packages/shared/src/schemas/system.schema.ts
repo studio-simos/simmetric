@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -25,9 +25,10 @@ export const initializeSchema = z.object({
       EMBEDDING_PROVIDER: z.enum(["local", "openai", "ollama"]).optional(),
       EMBEDDING_MODEL: z.string().optional(),
       // D-08 (Phase 91-01): widened additively with "pgvector" (Rule 3).
-      // Optional: this schema drives the setup wizard; default remains "lancedb"
+      // Phase 114-01: "chroma". Phase 223: "milvus". Optional: this schema
+      // drives the setup wizard; default remains "lancedb"
       // in CONFIG_DEFAULTS (packages/shared/src/constants/permissions.ts).
-      VECTOR_DB_PROVIDER: z.enum(["lancedb", "qdrant", "pgvector", "chroma"]).optional(),
+      VECTOR_DB_PROVIDER: z.enum(["lancedb", "qdrant", "pgvector", "chroma", "milvus"]).optional(),
       VECTOR_DB_URL: z.string().optional(),
     })
     .optional(),

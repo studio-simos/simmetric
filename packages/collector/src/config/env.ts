@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,8 +8,11 @@ import {
   embeddingProviderSchema,
   vectorDbProviderSchema,
   ollamaKeepAliveSchema,
+  milvusUrlSchema,
   loadRootEnv,
   resolveRootEnvPath,
+  isPlaceholderSecret,
+  allowsPlaceholderSecrets,
 } from "@simmetric-chat/shared";
 import { logger } from "../utils/logger";
 
@@ -46,6 +49,10 @@ export const envSchema = z.object({
   VECTOR_DB_PROVIDER: vectorDbProviderSchema,
   VECTOR_DB_URL: z.string().optional(),
   VECTOR_DB_API_KEY: z.string().optional(),
+  // Phase 223: Milvus gRPC endpoint (compose/dev alias) — the Settings
+  // runtime-config VECTOR_DB_URL (DB > ENV) wins over this when set.
+  // Single source of truth: packages/shared/src/schemas/env.schema.ts.
+  MILVUS_URL: milvusUrlSchema,
   OLLAMA_BASE_URL: z.string().default("http://ollama:11434"),
   // D-04 (Phase 92-01): ollama-js keep_alive for warm KV cache between
   // requests (guidance 5–30min; never -1/infinite). Threaded to embed calls
@@ -64,9 +71,38 @@ export const envSchema = z.object({
   // RERANKER_CACHE_DIR mirrors HF_CACHE_DIR: optional override; when unset the
   // reranker falls back to HF_CACHE_DIR then env.cacheDir (HF v3 default).
   RERANKER_CACHE_DIR: z.string().optional(),
+  // Phase 252 (SEC-06 / S-251-09): the compose default
+  // (`${COLLECTOR_SECRET:-change-me-in-production}`) opens the collector HTTP
+  // boundary if it reaches production. Same shared set and same override rule
+  // as the server's JWT_SECRET.
   COLLECTOR_SECRET: z
     .string()
-    .min(1, "COLLECTOR_SECRET is required"),
+    .min(1, "COLLECTOR_SECRET is required")
+    .refine(
+      (value) =>
+        !isPlaceholderSecret(value) ||
+        allowsPlaceholderSecrets(
+          process.env.NODE_ENV,
+          process.env.ALLOW_PLACEHOLDER_SECRETS,
+        ),
+      {
+        message:
+          "COLLECTOR_SECRET is set to a scaffolding placeholder; set a real secret. " +
+          "ALLOW_PLACEHOLDER_SECRETS=1 only permits it outside production.",
+      },
+    ),
+  // Upload size cap (MB) — mirrors the server's MAX_UPLOAD_SIZE_MB (same root
+  // .env, same default 100, same 2048 RAM-driven ceiling). Gates the collector
+  // multer wall (routes/ingest.ts); the server's CONNECTOR_INGEST_MAX_BYTES
+  // pre-dispatch wall reads ITS OWN env value — when the two diverge the
+  // server's pre-check and the collector's 413 cap disagree, so keep ONE key
+  // for both processes (they load the same root .env).
+  MAX_UPLOAD_SIZE_MB: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(2048)
+    .default(100),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -104,3 +140,14 @@ export function getEnv(): Env {
 export function clearEnvCache(): void {
   parsedEnv = null;
 }
+
+// ─── MAX_UPLOAD_SIZE_MB — upload cap consumption convention ─────────────
+// Mirrors the server's config/env.ts convention comment (same root .env key,
+// same semantics). Consumers MUST read it as
+// `(getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024` —
+// the fallback constant comes from @simmetric-chat/shared, never from this
+// module (154→N partial `../config/env`-style module mocks would erase any
+// new export): multer 2.4 validates limits at construction, so a bare
+// undefined read NaN-poisons the suite. In production Zod (default 100,
+// min(1), max(2048)) makes `undefined` unreachable — the ?? fallback is
+// test-shape tolerance, not a prod masking path.

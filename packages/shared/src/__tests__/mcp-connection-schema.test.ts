@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -15,6 +15,7 @@ import {
   McpConnectionUpdateInput,
   createMcpCatalogEntrySchema,
   updateMcpCatalogEntrySchema,
+  installMcpServerSchema,
 } from "../schemas/mcpConnection.schema";
 
 // ─── createMcpConnectionSchema ──────────────────────────────────
@@ -327,6 +328,126 @@ describe("updateMcpConnectionSchema", () => {
   });
 });
 
+// ─── quick 261117-stu: write-only static credential ──────────────
+
+describe("createMcpConnectionSchema — static credential (quick 261117-stu)", () => {
+  const base = {
+    name: "Static MCP",
+    url: "https://mcp.example.com/sse",
+    projectId: "550e8400-e29b-41d4-a716-446655440000",
+  };
+
+  it("accepts static + credential + header shape", () => {
+    const result = createMcpConnectionSchema.safeParse({
+      ...base,
+      authType: "static",
+      credential: "s3cr3t",
+      authHeaderName: "X-Api-Key",
+      authValuePrefix: "",
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects a credential with authType none, oauth, or absent", () => {
+    for (const authType of ["none", "oauth", undefined]) {
+      const result = createMcpConnectionSchema.safeParse({
+        ...base,
+        ...(authType === undefined ? {} : { authType }),
+        credential: "s3cr3t",
+        ...(authType === "oauth" ? { oauthProvider: "google" } : {}),
+      });
+      expect(result.success).toBe(false);
+    }
+  });
+
+  it("rejects an empty credential", () => {
+    const result = createMcpConnectionSchema.safeParse({
+      ...base,
+      authType: "static",
+      credential: "",
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("accepts the header shape with static and rejects it with none", () => {
+    const ok = createMcpConnectionSchema.safeParse({
+      ...base,
+      authType: "static",
+      authHeaderName: "X-Api-Key",
+    });
+    expect(ok.success).toBe(true);
+    const bad = createMcpConnectionSchema.safeParse({
+      ...base,
+      authType: "none",
+      authHeaderName: "X-Api-Key",
+    });
+    expect(bad.success).toBe(false);
+  });
+
+  // quick 261117-stu (security review): the credential and prefix are
+  // concatenated into a header value, so CR/LF/NUL must be rejected at write.
+  it("rejects control characters in the credential and in the value prefix", () => {
+    for (const value of ["a\r\nb", "a\nb", "a\0b"]) {
+      expect(
+        createMcpConnectionSchema.safeParse({ ...base, authType: "static", credential: value }).success
+      ).toBe(false);
+      expect(
+        createMcpConnectionSchema.safeParse({ ...base, authType: "static", authValuePrefix: value }).success
+      ).toBe(false);
+    }
+  });
+
+  // quick 261117-stu (security review): the injected header name obeys the
+  // same hop-by-hop blocklist as mcpHeadersSchema.
+  it("rejects a hop-by-hop injection header name", () => {
+    for (const headerName of ["Connection", "transfer-encoding", "Upgrade", "TE"]) {
+      expect(
+        createMcpConnectionSchema.safeParse({ ...base, authType: "static", authHeaderName: headerName }).success
+      ).toBe(false);
+    }
+  });
+});
+
+describe("updateMcpConnectionSchema — static credential (quick 261117-stu)", () => {
+  it("accepts { authType: static, credential } and { credential }", () => {
+    expect(
+      updateMcpConnectionSchema.safeParse({ authType: "static", credential: "s3cr3t" }).success,
+    ).toBe(true);
+    expect(updateMcpConnectionSchema.safeParse({ credential: "s3cr3t" }).success).toBe(true);
+  });
+
+  it("rejects a credential with an explicit none/oauth authType", () => {
+    expect(
+      updateMcpConnectionSchema.safeParse({ authType: "none", credential: "s3cr3t" }).success,
+    ).toBe(false);
+    expect(
+      updateMcpConnectionSchema.safeParse({
+        authType: "oauth",
+        oauthProvider: "google",
+        credential: "s3cr3t",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("installMcpServerSchema — credential (quick 261117-stu)", () => {
+  it("accepts a credential", () => {
+    const result = installMcpServerSchema.safeParse({
+      workspaceId: "660e8400-e29b-41d4-a716-446655440001",
+      credential: "s3cr3t",
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an empty credential", () => {
+    const result = installMcpServerSchema.safeParse({
+      workspaceId: "660e8400-e29b-41d4-a716-446655440001",
+      credential: "",
+    });
+    expect(result.success).toBe(false);
+  });
+});
+
 // ─── Barrel Export / Type Inference ──────────────────────────────
 
 describe("MCP connection schema exports", () => {
@@ -478,9 +599,31 @@ describe("createMcpCatalogEntrySchema", () => {
   it("rejects an unknown authType value", () => {
     const result = createMcpCatalogEntrySchema.safeParse({
       ...base,
-      authType: "static",
+      authType: "bearer",
     });
     expect(result.success).toBe(false);
+  });
+
+  // quick 261117-stu: static entries are legal and carry the header shape.
+  it("accepts a static entry with a custom header name and an empty prefix", () => {
+    const result = createMcpCatalogEntrySchema.safeParse({
+      ...base,
+      authType: "static",
+      authHeaderName: "X-Api-Key",
+      authValuePrefix: "",
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects a header name containing a space or colon", () => {
+    for (const authHeaderName of ["X Api Key", "X-Api:Key"]) {
+      const result = createMcpCatalogEntrySchema.safeParse({
+        ...base,
+        authType: "static",
+        authHeaderName,
+      });
+      expect(result.success).toBe(false);
+    }
   });
 
   it("rejects an invalid URL", () => {

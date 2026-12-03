@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -25,11 +25,13 @@
  * - No Postgres is needed: this suite needs only the ollama daemon, the
  *   committed fixtures and `helpers/setupEnv` (loaded as a setupFile by the
  *   nodb config; imported again here so the file is config-agnostic).
- * - The `OLLAMA_BASE_URL` skip-guard below (the `ollamaAvailable` const) is
- *   the correct no-model behavior: with the env var absent the suite skips
- *   — do NOT "fix" the `env.ts` OLLAMA_BASE_URL default
- *   (`http://ollama:11434`): it is compose-shaped by design and dead-DNS
- *   only for host-side processes, so pass the override at the command line.
+ * - The `ollamaAvailable` guard below requires BOTH `RUN_OLLAMA_INTEGRATION=1`
+ *   and `OLLAMA_BASE_URL` (runner opt-in, quick 261027-l19 follow-up). The URL
+ *   alone is not enough: `env.ts` defaults it to `http://ollama:11434` and
+ *   `.env.test` is compose-shaped, so a generic run would otherwise enter a
+ *   suite whose per-fixture budget is 11 minutes and wedge the job. Do NOT
+ *   "fix" the `env.ts` default — it is correct for containers; pass the
+ *   override at the command line together with the opt-in.
  * - The model arm requires the model to be PULLED on the targeted instance
  *   (`ollama pull glm-ocr:latest`); the per-model availability probe below
  *   (`client.list()`) skips the fixture tests with an explicit reason when
@@ -69,7 +71,14 @@ import { ocrPage, type OcrPageResult } from "../ocr/ollamaVisionClient";
 import { resolveModelConfig } from "../ocr/modelRegistry";
 import { getOllamaClient } from "../services/ollamaClient";
 
-const ollamaAvailable = !!process.env.OLLAMA_BASE_URL;
+// Runner opt-in, mirroring nativeToolsIntegration (quick 261027-l19 follow-up):
+// this suite's arm budget is 11 minutes per fixture (real OCR calls run to
+// 300s each), so a generic run that merely inherits a compose-shaped
+// OLLAMA_BASE_URL from .env.test would wedge the whole job on a host with no
+// reachable daemon. BOTH conditions are required: pointing at a daemon AND
+// asking for this suite to run.
+const ollamaAvailable =
+  process.env.RUN_OLLAMA_INTEGRATION === "1" && !!process.env.OLLAMA_BASE_URL;
 
 const TIMEOUT_MS = 660000; // both arms + probe slack (see RUNBOOK)
 const PROBE_TIMEOUT_MS = 30000;

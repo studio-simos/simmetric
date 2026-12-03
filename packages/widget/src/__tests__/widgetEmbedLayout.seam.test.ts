@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -60,9 +60,9 @@ describe("131-04 real-embed UAT fixes (seam)", () => {
     expect(chatPanelSource).not.toMatch(/justify-center gap-2 px-4 pb-2/);
     expect(chatPanelSource).toMatch(/flex items-center justify-between px-4 pb-2/);
     // Left block = "generato con IA" statement (w-1/2, text-left).
-    expect(chatPanelSource).toMatch(/<span className="w-1\/2 text-xs text-\[#6b7280\] text-left">/);
+    expect(chatPanelSource).toMatch(/<span className="w-1\/2 text-xs text-muted-foreground text-left">/);
     // Right block = credits link (w-1/2, justify-end text-right).
-    expect(chatPanelSource).toMatch(/className="w-1\/2 text-xs text-\[#6b7280\] underline/);
+    expect(chatPanelSource).toMatch(/className="w-1\/2 text-xs text-muted-foreground underline/);
     expect(chatPanelSource).toMatch(/inline-flex items-center justify-end text-right/);
     // The old max-w-[60%] inner-span cap is removed (blocks are now 50%).
     expect(chatPanelSource).not.toMatch(/max-w-\[60%\]/);
@@ -83,7 +83,9 @@ describe("131-04 real-embed UAT fixes (seam)", () => {
     // 151-02 (G-151-1b): the hook surface also exposes sessionLimitReached
     // (daily message limit — input disabled).
     expect(chatPanelSource).toMatch(/const \{ messages, isStreaming, error, rateLimit, sessionLimitReached, sendMessage, abortStream, clearError, sessionToken \} = chat;/);
-    expect(chatPanelSource).toMatch(/\[config\.widgetId, messages, sessionToken\]/);
+    // Quick 261117-fqz: the lead POST also echoes the server-injected
+    // embedder origin, so it joins the memo dependency list.
+    expect(chatPanelSource).toMatch(/\[config\.widgetId, config\.embedOrigin, messages, sessionToken\]/);
   });
 });
 
@@ -129,7 +131,7 @@ describe("131-05 contact banner (G-131-16)", () => {
     expect(contactBannerSource).toMatch(/onClick=\{onDismiss\}/);
     expect(contactBannerSource).toMatch(/aria-label=\{t\("lead\.dismissLabel"\)\}/);
     expect(contactBannerSource).toMatch(/width="16" height="16" viewBox="0 0 16 16"/);
-    expect(contactBannerSource).toMatch(/stroke="#6b7280"/);
+    expect(contactBannerSource).toMatch(/style=\{\{ stroke: "var\(--widget-cursor\)" \}\}/);
     expect(contactBannerSource).toMatch(/aria-hidden="true"/);
   });
 });
@@ -191,6 +193,29 @@ describe("131 UAT re-test widget layout fixes (seam)", () => {
     expect(indexCssSource).toMatch(/overflow-x: auto/);
     expect(indexCssSource).toMatch(/white-space: pre/);
   });
+
+  it("(f) every assistant response captions its AI generation (261020-gn7)", () => {
+    // The caption key is the ×8-localized chrome copy — never admin-supplied.
+    expect(messageBubbleSource).toContain('t("message.aiNote")');
+    // Assistant bubbles only, AFTER the stream ends (never mid-stream, else
+    // the caption looks like content), and suppressed on canned fallback
+    // replies — a "contact us" notice is not AI-generated.
+    expect(messageBubbleSource).toMatch(
+      /role === "assistant" && !isStreaming && !suppressAiNote/,
+    );
+    // The rendering half: MessageArea passes suppressAiNote for fallback
+    // content, and WelcomeScreen captions the admin welcome message too.
+    const messageAreaSource = fs.readFileSync(
+      path.resolve(__dirname, "../widget/components/MessageArea.tsx"),
+      "utf-8",
+    );
+    expect(messageAreaSource).toMatch(/suppressAiNote=\{/);
+    const welcomeScreenSource = fs.readFileSync(
+      path.resolve(__dirname, "../widget/components/WelcomeScreen.tsx"),
+      "utf-8",
+    );
+    expect(welcomeScreenSource).toContain('t("message.aiNote")');
+  });
 });
 
 // 188-03 (WGTA-03, D-12/D-13): attribution links — the row gated by the
@@ -222,13 +247,16 @@ describe("188-03 attribution links (WGTA-03, D-12/D-13)", () => {
   it("(d) attribution anchors keep the 44px touch target + line-clamp-2 on an INNER span (Phase 131 discipline)", () => {
     // min-h-[44px] on the anchors (already pinned for the credits anchor —
     // here we assert the attribution row carries the same discipline).
-    expect(chatPanelSource).toMatch(/className="w-1\/2 text-xs text-\[#6b7280\] underline underline-offset-2 hover:text-\[var\(--widget-primary\)\] min-h-\[44px\] inline-flex items-center justify-start text-left"/);
-    expect(chatPanelSource).toMatch(/className="w-1\/2 text-xs text-\[#6b7280\] underline underline-offset-2 hover:text-\[var\(--widget-primary\)\] min-h-\[44px\] inline-flex items-center justify-end text-right"/);
+    expect(chatPanelSource).toMatch(/className="w-1\/2 text-xs text-muted-foreground underline underline-offset-2 hover:text-\[var\(--widget-primary\)\] min-h-\[44px\] inline-flex items-center justify-start text-left"/);
+    expect(chatPanelSource).toMatch(/className="w-1\/2 text-xs text-muted-foreground underline underline-offset-2 hover:text-\[var\(--widget-primary\)\] min-h-\[44px\] inline-flex items-center justify-end text-right"/);
   });
 
   it("(e) the attribution row sits ABOVE the credits row (credits keeps its last-child position — Pitfall 5)", () => {
     const attributionIndex = chatPanelSource.indexOf('shouldShowLinks(config.whiteLabel)');
-    const creditsIndex = chatPanelSource.indexOf("shouldShowCredits(config.whiteLabel, config.credits)");
+    // Phase 212 (WIDGET-02): the credits row now renders on the SERVER-DECIDED
+    // creditsVisible flag (the shouldShowCredits client recomputation moved
+    // server-side into the config payload).
+    const creditsIndex = chatPanelSource.indexOf("config.creditsVisible");
     expect(attributionIndex).toBeGreaterThanOrEqual(0);
     expect(creditsIndex).toBeGreaterThan(attributionIndex);
   });
@@ -241,9 +269,10 @@ describe("188-03 attribution links (WGTA-03, D-12/D-13)", () => {
 // 188-03 (WGTA-02, D-09/D-10): the product fallback mark — a self-contained
 // Preact copy of the Monogram geometry rendered in ChatHeader's logo slot and
 // WelcomeScreen's avatar circle when the admin logoUrl/avatarUrl are ABSENT.
-// Same fs+regex seam idiom; EXTEND ONLY (existing pins stay byte-intact). The
-// loader FAB fallback chain geometry is NOT touched here — loader.test.ts
-// pins setFabContent structure and those pins must stay green unmodified.
+// Same fs+regex seam idiom; EXTEND ONLY (existing pins stay byte-intact).
+// Quick 261116-mdw later removed the loader FAB logo/initial branches: those
+// loader pins live in loader.test.ts and were updated there, while the
+// ProductMark pins below stay untouched.
 describe("188-03 product fallback mark (WGTA-02, D-09/D-10)", () => {
   const productMarkPath = path.resolve(__dirname, "../widget/components/ProductMark.tsx");
   const chatHeaderPath = path.resolve(__dirname, "../widget/components/ChatHeader.tsx");
@@ -279,8 +308,40 @@ describe("188-03 product fallback mark (WGTA-02, D-09/D-10)", () => {
   it("(d) WelcomeScreen renders ProductMark when config.avatarUrl is absent (primary circle preserved)", () => {
     expect(welcomeScreenSource).toMatch(/config\.avatarUrl \? \(/);
     expect(welcomeScreenSource).toMatch(/<ProductMark/);
-    // The primary-colored circle geometry is preserved (D-10 restyle-not-rebuild).
-    expect(welcomeScreenSource).toMatch(/w-12 h-12 rounded-full flex items-center justify-center mb-4/);
+    // The primary-colored circle geometry is preserved (D-10 restyle-not-rebuild);
+    // 20261015-icon-squash: shrink-0 joins the geometry — the circle is exempt
+    // from flex compression on short panels (was collapsing to 0px tall).
+    expect(welcomeScreenSource).toMatch(/w-12 h-12 shrink-0 rounded-full flex items-center justify-center mb-4/);
     expect(welcomeScreenSource).toMatch(/var\(--widget-primary\)/);
+  });
+});
+
+// Quick 261116-mdw: the branding icon leaves the FAB only — the closed ChatFab
+// always renders the generic chat glyph (no logo image, no bot-name initial),
+// while every other branding surface (ChatHeader, WelcomeScreen, ProductMark,
+// MessageBubble, --widget-logo) stays untouched. Same fs+regex seam idiom.
+describe("quick 261116-mdw — widget FAB renders the chat glyph only", () => {
+  const chatFabPath = path.resolve(__dirname, "../widget/components/ChatFab.tsx");
+  const appPath = path.resolve(__dirname, "../widget/App.tsx");
+  const chatFabSource = fs.readFileSync(chatFabPath, "utf-8");
+  const appSource = fs.readFileSync(appPath, "utf-8");
+
+  it("(a) ChatFab renders the close glyph when open and the chat glyph when closed", () => {
+    expect(chatFabSource).toContain("{isOpen ? <CloseIcon /> : <ChatIcon />}");
+  });
+
+  it("(b) ChatFab has no logoUrl prop and no image element", () => {
+    expect(chatFabSource).not.toContain("logoUrl");
+    expect(chatFabSource).not.toContain("<img");
+  });
+
+  it("(c) ChatFab keeps the open/close aria-labels and aria-expanded", () => {
+    expect(chatFabSource).toContain('t(isOpen ? "chat.closeLabel" : "chat.openLabel")');
+    expect(chatFabSource).toContain("aria-expanded={isOpen}");
+  });
+
+  it("(d) App passes no logo prop to ChatFab and posts no logo in the config bridge", () => {
+    expect(appSource).not.toMatch(/logoUrl=\{/);
+    expect(appSource).not.toMatch(/notifyWidgetConfig\([^)]*logoUrl/);
   });
 });

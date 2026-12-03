@@ -1,10 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { Router, type Request, type Response } from "express";
-import { z } from "zod";
+import { timingSafeEqual } from "crypto";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
@@ -12,15 +12,55 @@ import { getAllSettings, getSetting, updateSettings } from "../services/systemCo
 import { decrypt } from "../services/encryptionService";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
+import { isAdmin } from "../utils/auth";
 import prisma from "../utils/prisma";
+import { probeMilvusConnection } from "../services/vectorDbProbeService";
+import {
+  mailTestSchema,
+  languagePolicySchema,
+  avatarCapSchema,
+  NON_ADMIN_SETTINGS_READ_KEYS,
+  orgIdQuerySchema,
+  vectorDbTestSchema,
+} from "@simmetric-chat/shared";
+import { sendTestEmail } from "../services/mailService";
+import { logEvent } from "../services/eventLogService";
 import { bulkSetConfigSchema } from "@simmetric-chat/shared";
 import { resolveOllamaUrl } from "../services/providerService";
+import { sendInternalServerError } from "../utils/httpError";
+import { setUiLanguagePolicy } from "../services/uiLanguagePolicyService";
+import { setAvatarCap } from "../services/avatarPolicyService";
 
 const router = Router();
 
+/**
+ * Constant-time comparison of the X-Collector-Secret header (code review
+ * CR-01/CR-02): both collector endpoints below return decrypted credentials
+ * (a provider API key, the pgvector DATABASE_URL, the vector-DB API key), so
+ * they cannot stay open. The collector is a service-to-service caller with no
+ * principal; the project's established internal-auth mechanism is the shared
+ * COLLECTOR_SECRET, compared in constant time.
+ */
+function secretEquals(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length) return false;
+  return timingSafeEqual(ab, bb);
+}
+
+function requireCollectorSecret(req: Request, res: Response): boolean {
+  const presented = String(req.headers["x-collector-secret"] ?? "");
+  if (!secretEquals(presented, getEnv().COLLECTOR_SECRET)) {
+    res.status(401).json({ error: "Unauthorized" });
+    return false;
+  }
+  return true;
+}
+
 // GET /api/system/embedding-config — returns the active embedding provider config
-// (unauthenticated: called by collector service)
-router.get("/embedding-config", async (_req: Request, res: Response) => {
+// (internal: called by the collector, authenticated by X-Collector-Secret)
+router.get("/embedding-config", async (req: Request, res: Response) => {
+  if (!requireCollectorSecret(req, res)) return;
   try {
     const providerSetting = await getSetting("EMBEDDING_PROVIDER");
     const modelSetting = await getSetting("EMBEDDING_MODEL");
@@ -117,8 +157,9 @@ router.get("/embedding-config", async (_req: Request, res: Response) => {
 });
 
 // GET /api/system/vector-db-config — returns the active vector database provider config
-// (unauthenticated: called by collector service)
-router.get("/vector-db-config", async (_req: Request, res: Response) => {
+// (internal: called by the collector, authenticated by X-Collector-Secret)
+router.get("/vector-db-config", async (req: Request, res: Response) => {
+  if (!requireCollectorSecret(req, res)) return;
   try {
     const providerSetting = await getSetting("VECTOR_DB_PROVIDER");
     const urlSetting = await getSetting("VECTOR_DB_URL");
@@ -135,6 +176,13 @@ router.get("/vector-db-config", async (_req: Request, res: Response) => {
       url = getEnv().DATABASE_URL;
       apiKey = undefined; // pgvector does not use an API key
     }
+    // Phase 223 (D-02): milvus URL resolution order — the settings value
+    // (runtime config, DB > ENV) wins; fall back to env VECTOR_DB_URL, then
+    // to the env/compose alias MILVUS_URL. The bearer token rides the SAME
+    // runtime-config slot as the other providers (VECTOR_DB_API_KEY).
+    if (provider === "milvus") {
+      url = urlSetting.value || getEnv().VECTOR_DB_URL || getEnv().MILVUS_URL;
+    }
 
     res.json({ provider, url, apiKey });
   } catch (err: unknown) {
@@ -144,13 +192,16 @@ router.get("/vector-db-config", async (_req: Request, res: Response) => {
   }
 });
 
-// All settings routes require admin access
-router.use(authMiddleware, tenantContextMiddleware, requireAdmin);
+// All settings routes require authentication. The WRITE routes are gated
+// per-route with requireAdmin (below); the READ route is permission-aware
+// (settings-panel logout fix): admins get the full console payload, non-admins
+// get the NON_ADMIN_SETTINGS_READ_KEYS subset (readOnly forced). The two
+// unauthenticated collector endpoints (embedding-config / vector-db-config)
+// stay public and sit ABOVE this router gate.
+router.use(authMiddleware, tenantContextMiddleware);
 
-// Phase 183 (SAAS-02, T-183-09): the org target arrives explicitly in the
-// query string — uuid-validate it at the route boundary (SP-4 safeParse;
-// 400 { error, details } on a malformed value).
-const orgIdQuerySchema = z.object({ organizationId: z.string().uuid() });
+// Phase 252 (S-251-14): orgIdQuerySchema and vectorDbTestSchema live in the
+// shared barrel — no local declarations here.
 
 // WR-02 (183-REVIEW Fix Round 1): uuid-shape validation alone let a
 // valid-uuid UNKNOWN organizationId through — the PUT then died as a raw
@@ -174,15 +225,29 @@ async function resolveOrgIdOr400(
   return true;
 }
 
-// GET /api/system/settings — retrieve all system settings.
+// GET /api/system/settings — retrieve system settings (permission-aware read).
 // Optional ?organizationId=<uuid> returns the org-resolved view (cascade
 // tenant > global > ENV > default) with a per-entry `source` flag (D-05).
-// Absent param → the global view, byte-identical to the pre-183 payload
-// (Pitfall P2 — no source field on any entry).
+// • Admin (isAdmin — admin:settings holder): the full payload, byte-identical
+//   to the pre-fix output (global view has no source field — Pitfall P2).
+// • Non-admin: ONLY the NON_ADMIN_SETTINGS_READ_KEYS subset (non-sensitive
+//   keys consumed by non-admin-reachable surfaces — appearance branding,
+//   ChatPanel header, UnifiedUploadPage's upload-toggle probe), every entry
+//   readOnly:true (non-admins hold no settings write-path — anti-mismatch
+//   rule: never enable a form the server 403s). Secrets (SMTP_PASS,
+//   LLM_API_KEY, JWT_SECRET, ...) can never reach a non-admin response —
+//   they are not on the whitelist.
+// • The org-scoped view (?organizationId=) stays an ADMIN-only console
+//   surface (fail-closed 403 for non-admins — tenant cascade is not a
+//   per-user concern).
 router.get("/", async (req: Request, res: Response) => {
   try {
     const orgParam = req.query.organizationId;
     if (orgParam !== undefined) {
+      if (!isAdmin(req.user)) {
+        res.status(403).json({ error: "Admin access required" });
+        return;
+      }
       const orgId = Array.isArray(orgParam) ? orgParam[0] : orgParam;
       const parsed = orgIdQuerySchema.safeParse({ organizationId: orgId });
       if (!parsed.success) {
@@ -201,14 +266,25 @@ router.get("/", async (req: Request, res: Response) => {
       return;
     }
     const settings = await getAllSettings();
+    if (!isAdmin(req.user)) {
+      // Permission-aware subset: whitelist-filtered, readOnly forced.
+      res.json(
+        settings
+          .filter((s) => (NON_ADMIN_SETTINGS_READ_KEYS as readonly string[]).includes(s.key))
+          .map((s) => ({ ...s, readOnly: true })),
+      );
+      return;
+    }
     res.json(settings);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
-// PUT /api/system/settings — update system settings.
+// PUT /api/system/settings — update system settings (ADMIN-only — the write
+// surface never opens to the visibility lattice; the MODIFY lattice grants
+// nothing below admin:settings for appearance, so a non-admin PUT has no
+// reachable form).
 // Phase 183 (SAAS-02, D-04): configs[] items may carry an optional
 // organizationId (shared bulkSetConfigSchema, uuid-validated). It rides the
 // parsed data into updateSettings untouched — tenant-row vs global-row
@@ -218,11 +294,18 @@ router.get("/", async (req: Request, res: Response) => {
 // for org-scoped items too (D-11 — service-side, probed below). WR-02 (Fix
 // Round 1): org existence is validated BEFORE updateSettings — unknown org
 // → 400 "Organization not found" instead of a raw P2003 500.
-router.put("/", async (req: Request, res: Response) => {
+router.put("/", requireAdmin, async (req: Request, res: Response) => {
   try {
     const parsed = bulkSetConfigSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      // Phase 252 plan 15 (T-252-33): the additive `message` field carries the
+      // explicit text of the first issue (e.g. a duplicated config key) so the
+      // client can surface it; `error` and `details` stay byte-identical.
+      res.status(400).json({
+        error: "Invalid request body",
+        details: parsed.error.flatten().fieldErrors,
+        message: parsed.error.issues[0]?.message,
+      });
       return;
     }
 
@@ -247,14 +330,184 @@ router.put("/", async (req: Request, res: Response) => {
 
     const result = await updateSettings(parsed.data.configs);
 
+    // Phase 252 plan 04 (S-251-06, D-03, T-252-09): a security-relevant config
+    // change must leave a trace. One audit row per key that was ACTUALLY
+    // updated (rejected keys are absent from `result.updated`), emitted from
+    // the route because only the route holds the acting user. The metadata
+    // carries the key NAME and the target organization — never the value in
+    // any form: SMTP_PASS is ciphertext at the write seam (systemConfigService)
+    // and a ciphertext in the audit log is still a leaked secret. logEvent
+    // never throws to the caller, so a failed audit write cannot break the
+    // response; Promise.all keeps the added latency to one round trip.
+    // Phase 252 plan 15 (T-252-33): the audited organization is the one the
+    // SERVICE reports it actually wrote (`AppliedSettingsEntry.organizationId`),
+    // never a key→org map rebuilt from the request — that map's last-duplicate-
+    // wins order could label a write with a scope it never touched. Duplicate
+    // keys are rejected upstream by bulkSetConfigSchema, so each entry here is
+    // unambiguous.
+    await Promise.all(
+      result.updated.map((entry) =>
+        logEvent("system_config", entry.key, "config.updated", req.userId ?? null, {
+          key: entry.key,
+          organizationId: entry.organizationId,
+        }),
+      ),
+    );
+
     // Return 200 with both updated and rejected — frontend handles partial success
     res.json({
       updated: result.updated,
       rejected: result.rejected,
     });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// PUT /api/system/settings/languages — dedicated admin write surface for the
+// instance UI-language policy (Phase 255, LANG-01, D-06/D-08). The body is the
+// WHOLE policy; the two keys are global-only, so an organizationId body key
+// (rejected by the strict schema) or an organizationId query param is an
+// explicit 400 — never a 200 with a rejected[] item. The generic bulk PUT is
+// NOT a second write path: bulkSetConfigSchema rejects both keys upstream.
+// The 200 is the RESOLVED policy echo (D-10), exactly
+// { enabledLanguages, defaultUiLanguage } — the same shape the public
+// auth-config seam and Phase 256 consume.
+router.put("/languages", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract (D-06): an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the language policy",
+      });
+      return;
+    }
+    const parsed = languagePolicySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid language policy",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    const resolved = await setUiLanguagePolicy(parsed.data);
+    await Promise.all([
+      logEvent("system_config", "UI_LANGUAGES_ENABLED", "config.updated", req.userId ?? null, {
+        key: "UI_LANGUAGES_ENABLED",
+        organizationId: null,
+      }),
+      logEvent("system_config", "UI_DEFAULT_LANGUAGE", "config.updated", req.userId ?? null, {
+        key: "UI_DEFAULT_LANGUAGE",
+        organizationId: null,
+      }),
+    ]);
+    res.json(resolved);
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// PUT /api/system/settings/avatar-cap — dedicated admin write surface for the
+// instance profile-image size cap (Phase 259, PROF-01). The body is the WHOLE
+// cap ({ maxSizeKb: number | null }); the key is global-only, so an
+// organizationId body key (rejected by the strict schema) or an
+// organizationId query param is an explicit 400. The server clamps into
+// [64, 5120] KB before persisting, invalidates the global config cache after
+// every write, and the 200 is the stored + effective echo
+// { maxSizeKb, maxAvatarBytes }. The generic bulk PUT is NOT a second write
+// path: bulkSetConfigSchema rejects the key and updateSettings rejects it
+// again for any service caller (defence in depth).
+router.put("/avatar-cap", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract: an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the avatar cap",
+      });
+      return;
+    }
+    const parsed = avatarCapSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid avatar cap",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    const echo = await setAvatarCap(parsed.data.maxSizeKb);
+    await logEvent("system_config", "AVATAR_MAX_SIZE_KB", "config.updated", req.userId ?? null, {
+      key: "AVATAR_MAX_SIZE_KB",
+      organizationId: null,
+    });
+    res.json(echo);
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// POST /api/system/settings/mail-test — requireAdmin-gated helper action for the
+// Settings → Security panel. Sends one best-effort test message; the SMTP
+// error CLASS is surfaced (never credentials — secret-echo-back forbidden).
+// (The gate lives inline here — the router default is authentication only.)
+router.post("/mail-test", requireAdmin, async (req, res) => {
+  try {
+    const parsed = mailTestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const result = await sendTestEmail(parsed.data.to);
+    res.status(200).json({ delivered: result.delivered, carrier: result.carrier });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
+  }
+});
+
+// POST /api/system/settings/vector-db-test — requireAdmin-gated helper action
+// (Phase 223, VDB-01/SC-2, D-10): explicit connection test with the PENDING
+// form values (test-before-save). Currently serves the `milvus` provider
+// (SDK checkHealth over gRPC); other providers return a structured 400 —
+// honest, never a fake-green (extension tracked as a deferred idea).
+// Never echoes the token/payload back (secret-echo-back forbidden — IN-01
+// + mail-test doctrine).
+// Phase 252 (S-251-14): vectorDbTestSchema is imported from the shared barrel.
+router.post("/vector-db-test", requireAdmin, async (req, res) => {
+  try {
+    const parsed = vectorDbTestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    if (parsed.data.provider !== "milvus") {
+      // Honest, non-echoing arm (IN-01 doctrine) — the other providers' test
+      // arms are a deferred extension, never a fake-green.
+      res.status(400).json({ error: "Connection test not supported for this provider" });
+      return;
+    }
+    const result = await probeMilvusConnection(parsed.data.url, parsed.data.apiKey, {
+      // UAT F6-A (owner decision, 2026-10-07): the settings test is
+      // requireAdmin + test-before-save — the operator tests their OWN
+      // local/LAN Milvus (compose/bridge/LAN = the documented self-hosted
+      // topology; ollama allowLoopback precedent). The WIZARD probe-vector
+      // arm keeps the STRICT default (see vectorDbProbeService — same
+      // helper, default opts, T-223-01 unchanged).
+      allowLoopback: true,
+      allowPrivate: true,
+    });
+    res.status(200).json({ ok: result.ok, error: result.error });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
   }
 });
 

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -20,13 +20,17 @@
 // Per-session ordering (D-09): withSessionLock is the withConnectionLock
 // pattern (mcpClient.ts:96-117) keyed `${connectorId}:${platformUserId}` —
 // messages from the SAME external user process strictly sequentially;
-// different users run in parallel. Single-instance v1 assumption (in-process
-// Map; the optional Redis scale layer is NOT a dependency, repo rule).
+// different users run in parallel. The Map orders callers inside one process;
+// the turn then runs under a distributed lock too (scaling step 2), so the D-10
+// fresh count and the session increment are authoritative across replicas.
+// Redis stays optional: without it the lock degrades to the local run, which is
+// the documented single-release contract.
 
 import prisma from "../../utils/prisma";
 import { logger } from "../../utils/logger";
+import { withExclusiveLock } from "../distributedLock";
 import { getAdapter } from "./registry";
-import type { IncomingMessage, ConnectorPipelineRow } from "./base";
+import type { IncomingMessage, ConnectorPipelineRow } from "@simmetric-chat/shared";
 import { resolveSession } from "./sessionResolver";
 import { runConnectorChatTurn } from "./connectorChatService";
 
@@ -75,36 +79,75 @@ const LIMIT_REACHED_TEXT =
 
 /**
  * D-09: the chain-tail Map — the withConnectionLock pattern (mcpClient.ts:
- * 96-117) keyed `${connectorId}:${platformUserId}`. Each entry is the
+ * 111-132) keyed `${connectorId}:${platformUserId}`. Each entry is the
  * in-flight gate Promise for that session; a message for the same key awaits
  * the prior gate (ordering only, not the prior result) before running.
- * Deleted in the finally block — no leak across messages.
+ * Deletion is identity-guarded in the finally block — no leak across messages.
  */
 const sessionLocks = new Map<string, Promise<void>>();
+
+/**
+ * Cross-replica lease for the same session. The wait is short on purpose: an
+ * agent turn can run for minutes, so parking a second message behind a peer's
+ * in-flight turn would only add latency before the local fallback anyway —
+ * what the lease actually closes is the sub-second read-check-write race.
+ */
+const SESSION_LOCK_PREFIX = "connector:session:";
+const SESSION_LOCK_TTL_MS = 30_000;
+const SESSION_LOCK_WAIT_MS = 2_000;
 
 /**
  * D-09: Serialize an async operation against a (connectorId, platformUserId)
  * session. Same-key messages process strictly sequentially; different keys
  * proceed concurrently. Errors in the prior operation do NOT poison the
  * queue (ordering-only guarantee — the swallowed catch).
+ *
+ * WINDOWS #36/#37 fix (chain-tail re-arm gap, 198 D-09): the gate is armed
+ * BEFORE awaiting the prior tail. The previous await-then-set order left a
+ * hole between the head's release+delete and each waiter's re-set: with N
+ * piled-up burst bodies every waiter resumed from the SAME resolved gate,
+ * and each re-armed in FIFO microtask order — waiter 2 set its gate and
+ * STARTED its body while waiter 3's re-arm OVERWROTE the map entry, so
+ * bodies ran CONCURRENTLY and the D-10 fresh-count trip was skipped
+ * (~2/3 of runs). Arming first keeps the chain closed (each waiter holds
+ * the new tail before yielding), and the finally's delete is taken only by
+ * the gate still standing in the map (the last-arrived op) — a finisher
+ * whose gate a successor overwrote must not drop the successor's chain.
  */
 export async function withSessionLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const existing = sessionLocks.get(key);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // Re-arm FIRST: our gate is the new tail before we yield on the old one.
+  sessionLocks.set(key, gate);
   if (existing) {
     await existing.catch(() => {
       // Swallow — we only need the ordering guarantee, not the prior result.
     });
   }
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  sessionLocks.set(key, gate);
   try {
-    return await fn();
+    // Inside the in-process chain, so this replica never waits on its own lock.
+    // Cross-replica the lease is what makes the D-10 fresh count meaningful:
+    // without it two replicas each read the same messageCount and both append.
+    // lock-posture: run-local/run — pinned by lockPostureInventory.test.ts (D-11); do not edit without the pin
+    return await withExclusiveLock(
+      `${SESSION_LOCK_PREFIX}${key}`,
+      SESSION_LOCK_TTL_MS,
+      fn,
+      SESSION_LOCK_WAIT_MS,
+      // D-03/D-07: the session keeps its pre-lock availability posture — a
+      // contended lease runs the turn locally (no re-enqueue path in this
+      // phase), and a configured-but-absent lease does the same.
+      { posture: "run-local", onUnavailable: "run" },
+    );
   } finally {
     release();
-    sessionLocks.delete(key);
+    // Identity-guarded delete: drop the entry only if it is still OUR gate.
+    if (sessionLocks.get(key) === gate) {
+      sessionLocks.delete(key);
+    }
   }
 }
 
@@ -180,8 +223,9 @@ export async function handleIncomingMessage(
   // (3) D-11 dedup — the in-row is the first pipeline WRITE. P2002 on THIS
   // insert only = already-processed → skip SILENTLY (P-9: no reply, no error
   // log, no health flip).
+  let inboundMessageId: string;
   try {
-    await prisma.connectorMessage.create({
+    const created = await prisma.connectorMessage.create({
       data: {
         connectorId: connector.id,
         sessionId: session.id,
@@ -190,6 +234,7 @@ export async function handleIncomingMessage(
         charCount: msg.text?.length ?? 0,
       },
     });
+    inboundMessageId = created.id;
   } catch (err: unknown) {
     if (isP2002(err)) {
       return;
@@ -295,14 +340,19 @@ export async function handleIncomingMessage(
     // user A's shared pool.
     const rawDaily = connector.sessionLimitPerDay;
     if (rawDaily !== null && rawDaily !== undefined && rawDaily !== 0) {
-      const inRowsLast24h = await prisma.connectorMessage.count({
+      // EXCLUDE this message's own in-row (step 3 inserted it before the lock).
+      // Counting it too would make a limit of N admit only N-1 messages, and a
+      // limit of 1 block every message forever (code review 249 CR-01). The
+      // count below is therefore "messages already handled in the window".
+      const priorInRowsLast24h = await prisma.connectorMessage.count({
         where: {
           sessionId: session.id,
           direction: "in",
           createdAt: { gt: new Date(now - DAY_WINDOW_MS) },
+          id: { not: inboundMessageId },
         },
       });
-      if (inRowsLast24h >= rawDaily) {
+      if (priorInRowsLast24h >= rawDaily) {
         const notifiedAt = limitNotifiedWindows.get(`${session.id}:daily`);
         if (notifiedAt === undefined || notifiedAt < now - DAY_WINDOW_MS) {
           await sendAndLogReply(

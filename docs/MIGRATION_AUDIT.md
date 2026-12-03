@@ -1,6 +1,6 @@
 ## Migration Audit Report
 
-**Total:** 24 migrations · **Additive:** 24 · **Destructive:** 0
+**Total:** 63 migrations · **Additive:** 63 · **Destructive:** 0
 
 | Migration | Date | Type | Operations |
 |-----------|------|------|------------|
@@ -28,3 +28,42 @@
 | 20260924151243_add_model_cost_columns | 2026-09-24 | additive | none |
 | 20260925095429_phase206_rbac_foundation | 2026-09-25 | additive | none |
 | 20260925174500_quota_engine_additive | 2026-09-25 | additive | none |
+| 20260926090000_auth_lifecycle_additive | 2026-09-26 | additive | none |
+| 20260926110000_user_model_layer_additive | 2026-09-26 | additive | none |
+| 20260926203000_document_naming_raw_name_additive | 2026-09-26 | additive | none |
+| 20260928090000_widget_booking_html_additive | 2026-09-28 | additive | none |
+| 20260928095328_saas_billing_models_additive | 2026-09-28 | additive | none |
+| 20260929120000_quota_cost_engine_v2_additive | 2026-09-29 | additive | none |
+| 20260929130000_quota_index_canonicalization | 2026-09-29 | additive | none |
+| 20260929140000_saas_invitations_additive | 2026-09-29 | additive | none |
+| 20260929230000_saas_overage_invoiced_at_additive | 2026-09-29 | additive | none |
+| 20260930090000_phase219_sections_can_modify_additive | 2026-09-30 | additive | none |
+| 20261001175103_q4_model_default_sentinel | 2026-10-01 | additive | none |
+| 20261005183253_add_widget_users_and_owner_quota | 2026-10-05 | additive | none |
+| 20261006171237_add_user_cost_quota_tier | 2026-10-06 | additive | none |
+| 20261006211500_add_privacy_ledger | 2026-10-06 | additive | none |
+| 20261014190000_widget_custom_locales | 2026-10-14 | additive | none |
+| 20261015120000_saas_pricing_markup | 2026-10-15 | additive | none |
+| 20261015160301_add_chat_id_to_workspace_token_usage | 2026-10-15 | additive | none |
+| 20261015204339_widget_chat_link | 2026-10-15 | additive | none |
+| 20261020095205_widget_cost_attribution | 2026-10-20 | additive | none |
+| 20261020161523_widget_booking_show_mode | 2026-10-20 | additive | none |
+| 20261024190627_web_studio_models | 2026-10-24 | additive | none |
+| 20261031120000_memory_embedding_nullable_restore_additive | 2026-10-31 | additive | none |
+| 20261108080000_backup_log_file_size_bigint | 2026-11-08 | additive | none |
+| 20261109120000_document_workspace_dlp_scanned_index | 2026-11-09 | additive | none |
+| 20261112120000_provider_model_org_backfill | 2026-11-12 | additive | none |
+| 20261116120000_provider_model_price_default_zero | 2026-11-16 | additive | none |
+| 20261116130000_widget_chat_memory | 2026-11-16 | additive | none |
+| 20261116140000_user_tokens_valid_after | 2026-11-16 | additive | none |
+| 20261117120000_mcp_catalog_health_default_unknown | 2026-11-17 | additive | none |
+| 20261117120100_mcp_catalog_dead_placeholders_soft_delete | 2026-11-17 | additive | none |
+| 20261117130000_mcp_static_credential_shape | 2026-11-17 | additive | none |
+| 20261117140000_dlp_unmask_events | 2026-11-17 | additive | none |
+| 20261118120000_saas_tenant_selection | 2026-11-18 | additive | none |
+| 20261119120000_saas_auth_lifecycle | 2026-11-19 | additive | none |
+| 20261119140000_saas_invitation_delivery | 2026-11-19 | additive | none |
+| 20261119150000_saas_privacy_ledger | 2026-11-19 | additive | none |
+| 20261121120000_dlp_metadata_redaction | 2026-11-21 | additive | none |
+| 20261126120000_saas_email_unique_lower | 2026-11-26 | additive | none |
+| 20261128120000_provider_endpoint_type | 2026-11-28 | additive | none |

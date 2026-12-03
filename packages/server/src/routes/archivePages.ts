@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -14,11 +14,19 @@ import {
 } from "@simmetric-chat/shared";
 import type { CreatePageInput, UpdatePageInput } from "@simmetric-chat/shared";
 import { createPage, getPage, getPages, updatePage, deletePage } from "../services/archivePageService";
+import prisma from "../utils/prisma";
+// Phase 215 (VIS-06): the shared visibility-scope primitive — ONE resolution
+// per request, zero per-route copies (Pitfall-4).
+import { getVisibilityScope } from "../services/visibilityScopeService";
 import { generateIndexFile } from "../services/archiveIndexService";
 import { logEvent } from "../services/eventLogService";
 import { logger } from "../utils/logger";
 import { validatePageContent, validateSlugAgainstConvention } from "../services/archiveSchemaValidator";
 import { getArchiveConfig } from "../services/archiveConfigService";
+// Phase 249 (LOCK-03, D-04): lock-coordination failures cross the route boundary
+// so the ONE catch-all mapping answers 409/503 — the router never duplicates the
+// status or the Retry-After header.
+import { isLockCoordinationError } from "../services/distributedLock";
 
 const router = Router();
 
@@ -31,6 +39,28 @@ router.get("/:archiveId/pages", authMiddleware, tenantContextMiddleware, async (
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuidRegex.test(archiveId)) {
       res.status(400).json({ error: "Invalid archive ID: must be a valid UUID" });
+      return;
+    }
+
+    // Phase 215 (VIS-06, D-04b): scoped archive resolve FIRST — a foreign
+    // (or missing/tombstoned) archiveId is 404 "Archive not found"
+    // (non-enumerating) before any page work runs; the pages inherit the
+    // archive's access transitively (D-04 — no per-page arm), and the page
+    // CRUD bodies/permission gates stay untouched.
+    // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const archive = await prisma.archive.findFirst({
+      where: {
+        id: archiveId,
+        deletedAt: null,
+        ...(scope.visibleUserIds !== null
+          ? { createdBy: { in: scope.visibleUserIds } }
+          : {}),
+      },
+      select: { id: true },
+    });
+    if (!archive) {
+      res.status(404).json({ error: "Archive not found" });
       return;
     }
 
@@ -86,6 +116,28 @@ router.post("/:archiveId/pages", authMiddleware, tenantContextMiddleware, requir
       return;
     }
 
+    // Phase 215 (VIS-06, D-04b): scoped archive resolve FIRST — a foreign
+    // (or missing/tombstoned) archiveId is 404 "Archive not found"
+    // (non-enumerating) before any page work runs; the pages inherit the
+    // archive's access transitively (D-04 — no per-page arm), and the page
+    // CRUD bodies/permission gates stay untouched.
+    // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const archive = await prisma.archive.findFirst({
+      where: {
+        id: archiveId,
+        deletedAt: null,
+        ...(scope.visibleUserIds !== null
+          ? { createdBy: { in: scope.visibleUserIds } }
+          : {}),
+      },
+      select: { id: true },
+    });
+    if (!archive) {
+      res.status(404).json({ error: "Archive not found" });
+      return;
+    }
+
     const result = createPageSchema.safeParse(req.body);
     if (!result.success) {
       res.status(400).json({
@@ -136,6 +188,7 @@ router.post("/:archiveId/pages", authMiddleware, tenantContextMiddleware, requir
       throw err;
     }
   } catch (err: unknown) {
+    if (isLockCoordinationError(err)) throw err;
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[archivePages] Error creating page", { error: message });
     res.status(500).json({ error: "Internal server error" });
@@ -152,6 +205,27 @@ router.get("/:archiveId/pages/:slug", authMiddleware, tenantContextMiddleware, a
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuidRegex.test(archiveId)) {
       res.status(400).json({ error: "Invalid archive ID: must be a valid UUID" });
+      return;
+    }
+
+    // Phase 215 (VIS-06, D-04b): scoped archive resolve FIRST — a foreign
+    // (or missing/tombstoned) archiveId is 404 "Archive not found"
+    // (non-enumerating) before any page work runs; the pages inherit the
+    // archive's access transitively (D-04 — no per-page arm).
+    // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const archive = await prisma.archive.findFirst({
+      where: {
+        id: archiveId,
+        deletedAt: null,
+        ...(scope.visibleUserIds !== null
+          ? { createdBy: { in: scope.visibleUserIds } }
+          : {}),
+      },
+      select: { id: true },
+    });
+    if (!archive) {
+      res.status(404).json({ error: "Archive not found" });
       return;
     }
 
@@ -191,6 +265,27 @@ router.put("/:archiveId/pages/:slug", authMiddleware, tenantContextMiddleware, r
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuidRegex.test(archiveId)) {
       res.status(400).json({ error: "Invalid archive ID: must be a valid UUID" });
+      return;
+    }
+
+    // Phase 215 (VIS-06, D-04b): scoped archive resolve FIRST — a foreign
+    // (or missing/tombstoned) archiveId is 404 "Archive not found"
+    // (non-enumerating) before any page work runs; the pages inherit the
+    // archive's access transitively (D-04 — no per-page arm).
+    // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const archive = await prisma.archive.findFirst({
+      where: {
+        id: archiveId,
+        deletedAt: null,
+        ...(scope.visibleUserIds !== null
+          ? { createdBy: { in: scope.visibleUserIds } }
+          : {}),
+      },
+      select: { id: true },
+    });
+    if (!archive) {
+      res.status(404).json({ error: "Archive not found" });
       return;
     }
 
@@ -300,6 +395,7 @@ router.put("/:archiveId/pages/:slug", authMiddleware, tenantContextMiddleware, r
       throw err;
     }
   } catch (err: unknown) {
+    if (isLockCoordinationError(err)) throw err;
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[archivePages] Error updating page", { error: message });
     res.status(500).json({ error: "Internal server error" });
@@ -316,6 +412,27 @@ router.delete("/:archiveId/pages/:slug", authMiddleware, tenantContextMiddleware
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuidRegex.test(archiveId)) {
       res.status(400).json({ error: "Invalid archive ID: must be a valid UUID" });
+      return;
+    }
+
+    // Phase 215 (VIS-06, D-04b): scoped archive resolve FIRST — a foreign
+    // (or missing/tombstoned) archiveId is 404 "Archive not found"
+    // (non-enumerating) before any page work runs; the pages inherit the
+    // archive's access transitively (D-04 — no per-page arm).
+    // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const archive = await prisma.archive.findFirst({
+      where: {
+        id: archiveId,
+        deletedAt: null,
+        ...(scope.visibleUserIds !== null
+          ? { createdBy: { in: scope.visibleUserIds } }
+          : {}),
+      },
+      select: { id: true },
+    });
+    if (!archive) {
+      res.status(404).json({ error: "Archive not found" });
       return;
     }
 
@@ -355,6 +472,7 @@ router.delete("/:archiveId/pages/:slug", authMiddleware, tenantContextMiddleware
       throw err;
     }
   } catch (err: unknown) {
+    if (isLockCoordinationError(err)) throw err;
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[archivePages] Error deleting page", { error: message });
     res.status(500).json({ error: "Internal server error" });

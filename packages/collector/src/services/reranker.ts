@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -20,8 +20,15 @@
  *   D-05: rerank score = sigmoid(logit) = 1/(1+Math.exp(-score)) → 0..1 prob;
  *         candidates sorted DESC by the route (rerank() returns scores in
  *         candidate order so the route can re-align by index).
- *   D-06: Xenova v2 (^4.2.0, upgraded from ^3.8.1 in 105-01); dtype 'q8' (NOT quantized:true — Pitfall 3:
- *         passing `quantized` silently ignores and loads fp32, 5x larger/slower).
+ *   D-06: @huggingface/transformers v4 (moved from @xenova v2 in
+ *         collector-tensor-location, 2026-10-13 — v2's ort-web@1.14 Tensor
+ *         layer fails the 1.2x onnxruntime-node location validation forced by
+ *         the security override in pnpm-workspace.yaml); dtype 'q8' (NOT
+ *         quantized:true — v2-only, and v4 would silently load fp32); pair
+ *         scoring via AutoTokenizer+AutoModelForSequenceClassification with
+ *         batched text_pair (v4's text-classification pipeline has NO pair
+ *         support, and the old positional call scored the query alone —
+ *         repaired to the documented per-pair intent).
  *   D-08: rerank is a pure function over {query, candidates}; warm-cache latency
  *         target ~50ms +1 hop is a design target, NOT a CI gate.
  *
@@ -50,9 +57,9 @@ export interface RerankScore {
   score: number;
 }
 
-// NOTE: the 4 files the quantized ONNX pipeline actually loads (mirror of
+// NOTE: the 4 files the quantized ONNX model load actually needs (mirror of
 // embeddings.ts REQUIRED_FILES) are documented in the operator runbook and
-// the CrossEncoderReranker pipeline-load errors — the former
+// the CrossEncoderReranker model-load errors — the former
 // checkRerankerAvailability() pre-flight that enumerated them was removed
 // with the Phase 180 dead-code sweep (no production caller).
 
@@ -70,14 +77,25 @@ function sigmoid(logit: number): number {
 }
 
 /**
- * CrossEncoder reranker — loads a `text-classification` pipeline over the
- * ONNX-quantized bge-reranker-v2-m3 model and scores `{query, candidate}` text
- * pairs. The pipeline is loaded lazily on first `rerank()` call (lazy singleton
- * via getReranker); the `initializing` promise mutex prevents concurrent load
- * storms (mirror HuggingFaceLocalEmbeddingProvider).
+ * CrossEncoder reranker — loads a quantized bge-reranker-base cross-encoder via
+ * @huggingface/transformers v4 (AutoTokenizer + AutoModelForSequenceClassification)
+ * and scores `{query, candidate}` text pairs with batched text_pair encoding.
+ * Loading is lazy on first `rerank()` call (lazy singleton via getReranker); the
+ * `initializing` promise mutex prevents concurrent load storms.
+ *
+ * collector-tensor-location (2026-10-13): the package import moved from
+ * @xenova/transformers v2 to @huggingface/transformers v4 (the pinned ort-web
+ * 1.14 Tensor layer fails the 1.2x onnxruntime-node location validation), and
+ * pair scoring was REPAIRED: the former positional `pipeline(query,
+ * candidatesArr)` call scored the query ALONE (both xenova v2 and hf v4
+ * text-classification pipelines ignore text_pair) — one meaningless score for
+ * the whole list. The tokenizer's batched text_pair path gives one logit row
+ * per (query, passage) pair, aligned 1:1 with the candidate order (validated
+ * live: Paris/Eiffel/bananas query → logits [8.61, 1.76, -10.18]).
  */
 export class CrossEncoderReranker {
-  private pipeline: any = null;
+  private tokenizer: any = null;
+  private model: any = null;
   private modelName: string;
   private initializing: Promise<any> | null = null;
 
@@ -86,7 +104,7 @@ export class CrossEncoderReranker {
   }
 
   async initialize(): Promise<void> {
-    if (this.pipeline) return;
+    if (this.model) return;
     if (this.initializing) {
       await this.initializing;
       return;
@@ -95,10 +113,13 @@ export class CrossEncoderReranker {
     this.initializing = (async () => {
       logger.info(`[reranker] Loading CrossEncoder model: ${this.modelName}`);
       logger.info(`[reranker] warming reranker model (cold start may take 5-30s)`);
-      const { pipeline, env } = await import("@xenova/transformers");
-      // Air-gap safety (T-93-01 mitigate): fail-closed — no remote HF hub
-      // downloads. A cache miss throws at pipeline() load time, NOT a silent
-      // network attempt (mirror embeddings.ts:170-171).
+      // collector-tensor-location: import @huggingface/transformers v4, NOT
+      // @xenova v2 (v2's ort-web@1.14 Tensor layer fails the 1.2x binding's
+      // location validation — "Tensor.location must be a string.").
+      const { AutoTokenizer, AutoModelForSequenceClassification, env } =
+        await import("@huggingface/transformers");
+      // Air-gap safety (T-93-01 mitigate): fail-closed on cache MISS unless
+      // HF_ALLOW_REMOTE_MODELS allows first-use download.
       // HF_ALLOW_REMOTE_MODELS=true (docker-compose default) allows first-use
       // download when the cache is empty; set to false for air-gapped deployments
       // with a pre-seeded cache.
@@ -108,11 +129,13 @@ export class CrossEncoderReranker {
       // embed cache or pin a separate dir for the larger reranker model).
       env.cacheDir =
         process.env.RERANKER_CACHE_DIR || process.env.HF_CACHE_DIR || env.cacheDir;
-      // quantized: true works identically in Xenova v2 (v4 API identical to v3 — never
-      // pass `quantized` which would silently load fp32, ~2.2 GB, 5x slower).
-      this.pipeline = await pipeline("text-classification", this.modelName, {
-        quantized: true,
-      });
+      this.tokenizer = await AutoTokenizer.from_pretrained(this.modelName);
+      this.model = await AutoModelForSequenceClassification.from_pretrained(
+        this.modelName,
+        // v4 API: dtype 'q8' (NOT quantized — v2-only and silently loads fp32
+        // under v4).
+        { dtype: "q8" },
+      );
       logger.info(`[reranker] CrossEncoder model loaded: ${this.modelName}`);
     })();
 
@@ -136,20 +159,22 @@ export class CrossEncoderReranker {
     await this.initialize();
     if (candidates.length === 0) return [];
 
-    // text_pair: the Xenova v2 text-classification pipeline accepts a single
-    // `text` + an array `text_pair` and returns one { label, score } per pair.
-    const output = await this.pipeline(
-      query,
-      candidates.map((c) => c.chunkText),
-    );
+    // Batch the whole list as (query, passage_i) pairs in ONE forward pass.
+    // The tokenizer's batched text_pair path yields one logit row per pair,
+    // aligned 1:1 with the candidate order (collector-tensor-location repair:
+    // the former positional pipeline call scored the query alone).
+    const passages = candidates.map((c) => c.chunkText);
+    const inputs = this.tokenizer(passages.map(() => query), {
+      text_pair: passages,
+      padding: true,
+      truncation: true,
+    });
+    const outputs = await this.model(inputs);
 
-    // Normalize to RerankScore[] in candidate order. The HF pipeline returns
-    // either an array (multi-pair) or a single object (one pair); normalize
-    // both shapes to an array.
-    const results: Array<{ label: string; score: number }> = Array.isArray(output)
-      ? output
-      : [output];
-    return results.map((r) => ({ score: sigmoid(r.score) }));
+    // Rows aligned with the candidate order; bge-reranker-base is a single-logit
+    // classifier (one relevance logit per pair). Sigmoid → 0..1 probability.
+    const rows: number[][] = outputs.logits.tolist();
+    return rows.map((row) => ({ score: sigmoid(Number(row[0] ?? 0)) }));
   }
 
   getModelName(): string {

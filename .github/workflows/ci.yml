@@ -21,6 +21,15 @@ on:
 permissions:
   contents: read
 
+# One run per ref, and only PULL REQUESTS may be cancelled: on `main` every
+# pushed commit has landed, so cancelling its run could leave the commit that
+# is actually in the tree without a completed gitleaks scan. PRs are ephemeral,
+# so cancelling their superseded runs is safe and saves runners.
+# Release keeps NO cancel-in-progress at all — a release publishes images.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint-and-typecheck:
     runs-on: ubuntu-latest
@@ -40,10 +49,44 @@ jobs:
         # Do NOT pass `version:` here — action-setup conflicts if both are set.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:generate
+      # wasm:build now runs as a turbo dep of frontend lint/typecheck (packages/
+      # frontend/turbo.json), so this job needs the Rust toolchain + pinned
+      # wasm-pack exactly like test-unit below — without them `pnpm lint` fails
+      # with "wasm-pack: not found" (run 43121787986).
+      - name: Set up Rust toolchain (frontend lint/typecheck cascade into wasm:build)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      # Phase 243 Task 3: every scripts/*.test.cjs self-test runs in CI, not
+      # only locally. The `ci.yml` license-artifacts step above records the
+      # failure this avoids: a guarantee whose only gate no job invoked.
+      - name: Script self-tests
+        run: pnpm check:scripts
+      # Phase 252 (S-251-01): the publication secret audit now scans the tracked
+      # planning artifacts too. It runs here explicitly — `pnpm check` would drag
+      # the whole local gate chain into CI — so a change that touches only code
+      # can never leave the scan unexecuted.
+      - name: Publication secret audit (.planning included)
+        run: node scripts/audit-publication-secrets.cjs
+      # Phase 252 (SEC-07, D-09): the static pin gate for security fixes whose
+      # SHAPE no unit test can see (CSP header, workflow permissions, egress
+      # inventory, local schema declarations). Zero-dependency; the self-test
+      # runs in the `Script self-tests` step above.
+      - name: Security pins gate (static regression pins)
+        run: node scripts/security-pins-check.cjs
+      # Phase 254 (QUAL-04): the doc-facts gate reads the manifests directly
+      # (engines.node, packageManager, the MCP pins) and the cap from this
+      # file. docs-guard only sees doc-shaped paths, so a manifest-only change
+      # would otherwise never run the gate that pins those facts.
+      - name: Doc facts gate (manifest-derived facts)
+        run: node scripts/check-doc-facts.cjs
       - run: pnpm lint
       - run: pnpm typecheck
       # Phase 180 PUB-04: dead-code gate — knip fails on unused files/deps/
@@ -53,6 +96,11 @@ jobs:
       # run is green; the gate only blocks NEW dead code.
       - name: Dead-code gate (knip)
         run: pnpm knip
+      # Phase 239 GATE-03 / D-04: plural-aware i18n parity + usage gate.
+      # The root script runs the frontend --self-test and gate, then the widget
+      # gate; the self-test stops the run if the detector itself is broken.
+      - name: i18n parity gate
+        run: pnpm i18n:check
       # Phase 172 VER-01 / D-02: fail CI if root package.json major.minor ≠
       # Phase 173 CL-01 / D-04: fail CI if [Unreleased] is empty on PRs
       # touching packages/*/src/** (excluding __tests__/ at any depth). Pairs
@@ -61,6 +109,29 @@ jobs:
       # (same job, same checkout, no new job).
       - name: Changelog discipline check ([Unreleased] non-empty + KaC format)
         run: pnpm changelog:check
+
+  cla-check:
+    # PR-only: the CLA is accepted in the pull-request description. A push to
+    # main is already-merged work and has no PR body to inspect.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+      - name: Contributor License Agreement
+        # Untrusted PR text is passed via env, never interpolated into the
+        # shell command (GitHub Actions injection guidance). The `cla-signed`
+        # label is the maintainer override for an off-platform signature.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          # Maintainers and automation are exempt from signing their own CLA.
+          SKIP_CLA_ACTORS: "dependabot[bot],renovate[bot],simooooone"
+        run: node scripts/check-cla.cjs
 
   test-unit:
     runs-on: ubuntu-latest
@@ -76,7 +147,16 @@ jobs:
         # pulls of minio/minio (3x "pull access denied", repro'd off-runner
         # even for :latest) while quay.io — MinIO's documented primary
         # registry — served the same tag anonymously. Same tag, mirrored.
-        image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+        #
+        # 2026-10-24 (run 40092292410): the purge reached quay.io too — BOTH
+        # `quay.io/minio/minio` and `docker.io/minio/minio` answer
+        # "unauthorized" for every tag (verified with `docker manifest inspect`
+        # against 4 candidates). Pinned to the same-registry copy already
+        # shipped for the milvus arm in docker/docker-compose.yml
+        # (milvusdb/minio:RELEASE.2024-12-18T13-15-44Z — the only pullable
+        # candidate; S3-API identical at conformance usage). Retag to an
+        # official post-purge channel when one exists.
+        image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
         # quay.io mirror Cmd defect (run 35633896713): the mirror's image Cmd
         # is ["minio"] (bare, no args) — the entrypoint skips its prepend
         # check and execs bare `minio`, which prints usage and exits 0, so
@@ -101,28 +181,96 @@ jobs:
         # Do NOT pass `version:` here — action-setup conflicts if both are set.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Ensure ripgrep is available (the grep/count gates below use it)
+        # 2026-10-25: a runner image shipped without `rg`, and the gate shape
+        # `if rg …; then fail; fi` treats exit 127 as "no match" — the air-gap
+        # and FTS-locale gates would PASS silently. Install it and fail loud
+        # if the install does not produce a working binary.
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+          fi
+          rg --version
       - run: pnpm db:generate
+      # Rust toolchain + pinned wasm-pack MUST be in place before `pnpm test`:
+      # frontend turbo `test` depends on @simmetric-chat/wasm-core#wasm:build
+      # (packages/frontend/turbo.json), and a clean checkout has no
+      # packages/wasm-core/pkg/ (gitignored) — without this, 14 frontend suites
+      # fail with 'Failed to resolve import "@wasm-core"' (runs 43125886972 /
+      # 43128307296). The same install also backs the parity gate below;
+      # installed once, not duplicated.
+      - name: Set up Rust toolchain (wasm:build needed before frontend tests)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      # WASM RRF plan Task 4: the server imports services/rrfNative at module
+      # load (hybridSearchService), and the loader throws when
+      # packages/wasm-core-node/native/rrf.node is absent (Q6=b, no TS
+      # fallback). `pnpm test` below is turbo: @simmetric-chat/wasm-core-node#build
+      # is a dependency of the server test task and the Rust toolchain above is
+      # all it needs — exactly ONE native build in this job.
       - name: Verify @prisma/client resolvable (Prisma 7 + pnpm symlink check)
         run: pnpm --filter server exec node -e "const { PrismaClient } = require('@prisma/client'); if (typeof PrismaClient !== 'function') process.exit(1); console.log('PrismaClient OK');"
       - name: Create conformance bucket in MinIO service container
         # D-09: the bucket must exist before the S3 conformance arm runs.
-        # Uses the minio/mc image against the service's host-published port
-        # 9000 (run 35651336523: the `job.container-network` context is not
-        # populated on hosted runners and a hardcoded network name can't
-        # match the per-job `github_network_<hash>` suffix — --network host
-        # targets 127.0.0.1:9000 reliably instead).
+        # Uses the `mc` client that SHIPS INSIDE the pinned server image (it is
+        # what the service healthcheck calls) instead of a second registry
+        # dependency: `quay.io/minio/mc` is dead too — same purge, `unauthorized`
+        # at pull (run 40092913385).
+        # ONE docker run: `--rm` destroys the container, and mc's config dir is
+        # ephemeral (`MC_CONFIG_DIR=/tmp/.mc`), so the alias must be set in the
+        # SAME invocation that uses it. The image ships a baked-in config with a
+        # `local` alias, which is why the previous two-run form appeared to work
+        # on a host where :9000 happens to be reachable — do not rely on it.
+        # `--entrypoint sh` is required: the image entrypoint prepends `minio`
+        # to a bare command (the old "`sh` is not a recognized command" note
+        # applied to the mc-only image, whose entrypoint WAS `mc`).
+        # --network host targets the service's host-published port 9000 (the
+        # per-job `github_network_<hash>` name is not exposed as a context —
+        # run 35651336523).
         run: |
-          # One docker run per mc subcommand — the quay.io/minio/mc image's
-          # entrypoint IS `mc` (run 35651908053: `sh -c "…"` reached mc as
-          # args → "`sh` is not a recognized command"; mc takes no shell).
-          docker run --rm --network host \
-            quay.io/minio/mc:latest alias set ci http://127.0.0.1:9000 simmetricchat simmetricchat
-          docker run --rm --network host \
-            quay.io/minio/mc:latest mb --ignore-existing ci/simmetricchat
+          docker run --rm --network host --entrypoint sh \
+            milvusdb/minio:RELEASE.2024-12-18T13-15-44Z -c \
+            'mc alias set ci http://127.0.0.1:9000 simmetricchat simmetricchat && mc mb --ignore-existing ci/simmetricchat'
       - run: pnpm test
+      # WASM pipeline parity gate (wasm plan Task 4): the toolchain installed
+      # above builds the crate, cargo test runs the Rust unit suite, and the
+      # parity vitest runs the fixed corpus through BOTH the TS reference
+      # (server dlpFilter) and the built WASM engine, asserting identical
+      # matches arrays and redactedText. Air-gap note: toolchain and wasm-pack
+      # are downloaded at CI BUILD time only; the parity test itself reads the
+      # .wasm from disk and makes no network call, so the runtime air-gap proof
+      # (test-airgap job) is unaffected.
+      - name: Build WASM core and run cargo unit tests
+        run: |
+          pnpm wasm:build
+          pnpm --filter @simmetric-chat/wasm-core test
+      - name: DLP parity gate (TS reference vs WASM on fixed corpus)
+        run: pnpm --filter frontend test dlp-parity
+      - name: Normalizers parity gate (TS reference vs WASM on fixed corpus)
+        # WASM step B: the 12 ported structural normalizers (normalizers.rs)
+        # are pinned field-for-field against the TS references on
+        # fixtures/normalizers-corpus.json, same pattern as dlp-parity above.
+        # Reads the built .wasm from disk — no network call, so the test-airgap
+        # runtime proof (which builds the pkg with NETWORK_EGRESS_BLOCKED=1 and
+        # runs the whole frontend suite, normalizers-parity included) is
+        # unaffected.
+        run: pnpm --filter frontend test normalizers-parity
+      - name: Router dedup gate (WS-04)
+        # Phase 238: two resolved copies of @tanstack/react-router split the
+        # router context and break hydration. The self-test proves the scan's
+        # zero/one/two and order-independence arms; the live scan proves this
+        # tree resolves exactly one version. A local-only assert would leave
+        # WS-04's "anti-duplicate check in CI" unmet.
+        run: |
+          node scripts/check-router-dedup.mjs --self-test
+          node scripts/check-router-dedup.mjs
       - name: Air-gap grep gate (no outbound HTTP from license service)
         # Phase 148 SC-2 / D-04 / D-06: the license service MUST be phone-home-free.
         # The grep matches actual HTTP-call primitives (not the bare string "http",
@@ -134,6 +282,22 @@ jobs:
             exit 1
           fi
           echo "OK: license service has zero outbound HTTP primitives."
+      - name: Frontend air-gap gate (no remote resources in src/public)
+        # Phase 239 GATE-10 / D-01: fonts and every other asset must load
+        # same-origin. The scanner is the ONE implementation — the vitest suite
+        # imports the same module — and it is Node-native on purpose: `if rg …`
+        # reads exit 127 as "no match" on a runner without ripgrep, which is how
+        # a gate silently disappears.
+        run: |
+          node packages/frontend/scripts/airgap-check.mjs --self-test
+          node packages/frontend/scripts/airgap-check.mjs
+      - name: nginx config parity (static twin of template, four files)
+        # Phase 242 D-05 / MC-8: the template overwrites the static fragment at
+        # boot, so a location present in one and not the other is silently
+        # discarded. `scripts/*.test.cjs` run only when a step names them —
+        # run-script-selftests.cjs is invoked by no workflow — so both the gate
+        # and its negative self-test are named here explicitly.
+        run: node scripts/nginx-parity-check.cjs && node scripts/nginx-parity-check.test.cjs
       - name: FTS locale grep gate (no english-only query literals outside ftsService.ts)
         # Phase 151 RAG-01: the query side must use the OR-ed 7-config fragments
         # (MULTI_CONFIG_TSQUERY / MULTI_CONFIG_PLAINTO_TSQUERY) against
@@ -151,10 +315,32 @@ jobs:
             exit 1
           fi
           echo "OK: no english-only query literals outside ftsService.ts."
-      - name: Test-count guard (community suite ≤ 6197, recalibrated 204-sweep)
-        # Phase 148 SC-3 / D-07: cap community suite growth. The glob is top-level
-        # __tests__/ files only (NOT recursive — Pitfall 6). The enterprise package's
-        # own __tests__/ is a separate package and NOT counted (D-07).
+      - name: Raw-500 grep gate (no internal error text in 5xx bodies)
+        # Info-disclosure guard: a 500 catch arm must answer through
+        # sendInternalServerError() (utils/httpError.ts), which logs the real
+        # error server-side and returns the canonical envelope
+        # { error: { code: "internal_error", message: "Internal server error" } }.
+        # This pattern targets a status(500) response followed, within a bounded
+        # window and across lines (-U), by a raw err.message / String(err) /
+        # `error: message` / `details: message`. 4xx bodies are untouched — the
+        # window is anchored on status(500). Zero matches = pass.
+        run: |
+          if rg -U -n \
+             --glob '!**/__tests__/**' \
+             --glob '!**/utils/httpError.ts' \
+             'status\(500\)[^;]{0,400}(err\.message|String\(err\)|error:\s*message\b|details:\s*message\b)' \
+             packages/server/src; then
+            echo "::error::Raw internal error text returned in a 500 body — use sendInternalServerError(res, err) from utils/httpError.ts."
+            exit 1
+          fi
+          echo "OK: no raw internal error text in 500 response bodies."
+      - name: Test-count guard (community suite ≤ 10950, recalibrated 2026-11-30)
+        # Phase 148 SC-3 / D-07: cap community suite growth. Both globs are
+        # passed through `--glob` and `.` is the positional path: ripgrep treats
+        # path arguments literally, so a shell-style glob there counts nothing
+        # (and a missing `globstar` would only make `**` one level deep). The
+        # enterprise package's own __tests__/ is a separate package and NOT
+        # counted (D-07).
         # Recalibration history:
         #  - quick 260831-sqr: original cap 3404 (15% over the v1.0 baseline
         #    2960) went stale — the v0.22 milestone grew the suite to 3781
@@ -165,17 +351,88 @@ jobs:
         #    5200 ≈ 3% headroom over the audited 5045 — still an anti-bloat
         #    tripwire, not a permanent red. Re-audit when this trips again.
         #  - 204-sweep: cap 5200 stale — suite grew through v0.26 lanes (195-199 + 201); new cap 6197 ≈ 3% headroom over audited 6016 (source-line mode; jest-run total 5792 measured 2026-09-23), measured 2026-09-23
+        #  - 215-06: cap 6197 stale — the baseline went over-cap through 213/214 growth AFTER the 2026-09-23 recalibration (pre-existing 213/214 debt, not plan-caused) and phase 215 adds the per-role visibility matrix + the content-model grep-gate cases (~50-60 deliberate access-control cases; audited post-215 count 7006 = server 5790 + frontend 1216); new cap 7070 ≈ 3% headroom over audited 7006 (source-line mode), measured 2026-09-28
+        #  - 2026-10-25 audit: cap 7070 stale — the suite grew through v0.31 (phases 232-236) and the subsequent quick-task wave to 7413 (server 6011 + frontend 1402, measured 2026-10-25 with this exact command; +407 over the 7006 baseline). New cap 7636 = ceil(7413 × 1.03) ≈ 3% headroom. The growth is feature-bearing (cost visibility, widget continuity/attribution, settings routed pages, connector seams), not padding — the tripwire did its job and the re-audit is recorded here rather than absorbed silently.
+        #  - 2026-10-27 audit — NO recalibration, and that is the decision: the
+        #    cap 7636 is NOT stale. Measured 7508 (server 6107 + frontend 1401)
+        #    with this exact command = +95 over the 7413 baseline, 128 of
+        #    headroom left. Attribution of the +95: +93 came from the TB-11
+        #    plugin-UI wave completed before this date (frontend delivery
+        #    contract, per-slot props, plugin asset serving, admin.nav slots, and
+        #    the SaaS-pricing/SSO retirements that moved surface out of core);
+        #    +2 came from quick 261027-kfn (read-route 401 arms) and 261027-l19
+        #    (actor-identity contracts for auth/settings). All feature-bearing,
+        #    none padding. Raising a tripwire before it trips would remove the
+        #    only thing it does, so the audit is recorded here instead and the
+        #    number is left alone. Trend for the next reader: +95 in 2 days
+        #    leaves roughly 2.7 days of headroom at that rate — a real trip is
+        #    likely soon; re-measure, and do not assume the growth is still
+        #    feature-bearing just because it was this time.
+        #  - 2026-11-06 audit (Phase 239 GATE-07 / D-01): the frontend glob still
+        #    pointed at the pre-replacement tree (`src/__tests__/*.test.tsx`) and
+        #    counted 0; it now matches `src/**/*.test.{ts,tsx}` through `--glob`.
+        #    Measured with this exact command at this commit: 8545 (server 6126
+        #    + frontend 2419, including the 5 tests this gate plan adds). New cap
+        #    8802 = ceil(8545 × 1.03) ≈ 3% headroom, still an anti-bloat
+        #    tripwire rather than a permanent red.
+        #  - 2026-11-11 audit (Phase 247 — connectors back to community): cap
+        #    8802 went stale when the v0.25 connector suites were restored
+        #    in-tree (telegram/discord/slack/whatsapp adapters + formatters +
+        #    slackVerify + discordGateway + the connectors integration and
+        #    wiring suites). Measured with this exact command at this commit:
+        #    9065 (server 6470 + frontend 2595). New cap 9337 =
+        #    ceil(9065 × 1.03) ≈ 3% headroom. The growth is feature-bearing
+        #    (restored AGPL code, not padding), so the tripwire is recalibrated
+        #    rather than trimmed.
+        #  - 2026-11-17 audit (security-remediation wave): cap 9337 was ALREADY
+        #    stale at HEAD before this wave — measured 9502 with this exact
+        #    command on a clean tree (server 6901 + frontend 2601), i.e. the
+        #    suite had grown past the cap without a recalibration. The wave
+        #    adds 32 deliberate regression pins (credential-epoch revocation,
+        #    PKCE per-connection quota, widget-origin cache, forgot-window
+        #    bound, safety caps), measured 9534. New cap 9820 =
+        #    ceil(9534 × 1.03) ≈ 3% headroom. Growth is feature- and
+        #    security-bearing, not padding; the tripwire keeps its job.
+        #  - 2026-11-21 audit (Phase 252 security remediation): cap 9820 was
+        #    ALREADY red at HEAD before this phase — measured 10190 with this
+        #    exact command on a clean tree (server 7252 + frontend 2938). The
+        #    phase's fixes add deliberate regression pins (the security-pin
+        #    gate, bounded parser/OCR work, settings/provider audit contracts),
+        #    measured 10260 (server 7305 + frontend 2955). New cap 10568 =
+        #    ceil(10260 × 1.03) ≈ 3% headroom. The added tests are regression
+        #    pins, not padding; the tripwire keeps its job.
+        #  - 2026-11-24 audit (Phase 254): measured 10271 with this exact command on
+        #    a clean tree (server 7316 + frontend 2955); the +11 since the 10260
+        #    baseline are Phase 253.1's restoration tests, not padding. New cap
+        #    10580 = ceil(10271 × 1.03) ≈ 3% headroom.
+        #  - 2026-11-30 audit (v0.35 close): cap 10580 red — measured 10631 with
+        #    this exact command on a clean tree (server 7492 + frontend 3139), +360
+        #    over the 10271 baseline, all attributed to feature-bearing suites:
+        #    Phase 258 provider catalog / BYOK (+39 providerService, +19 providers,
+        #    +28 custom-provider-dialog, +21 provider-preset-catalog, +12
+        #    provider-dialog, +11 provider-normalize, +9 seedProviderPresets, +8
+        #    providerPresetVerification, +7 llmStreaming, +6 providerUrl, +5
+        #    providerPresets, +5 planRunnerUrl, +6 provider-preset-normalize), Phase
+        #    259 avatar cap (+8 avatarCap, +12 profile-panel), Phase 260/261 language
+        #    and theme boot (+16 ui-language-cookie, +15 languages-policy-panel, +10
+        #    theme-boot-script, +10 request-i18n, +9 ui-language, +5
+        #    i18n-language, +5 chat-store-theme), and +21 settings. None padding. New
+        #    cap 10950 = ceil(10631 × 1.03) ≈ 3% headroom.
         run: |
           COUNT=$(rg -c '^\s*(it|test|describe)\(' \
-            packages/server/src/__tests__/*.test.ts \
-            packages/frontend/src/__tests__/*.test.tsx \
-            2>/dev/null | awk -F: '{s+=$2} END {print s}')
-          echo "Community suite test count: $COUNT (cap: 6197, recalibrated baseline: 6016)"
-          if [ "$COUNT" -gt 6197 ]; then
-            echo "::error::Test count $COUNT exceeds cap 6197 (recalibrated 204-sweep over the audited 6016). Suite bloat — add tests only when the behavior demands it."
+            --glob 'packages/server/src/__tests__/*.test.ts' \
+            --glob 'packages/frontend/src/**/*.test.{ts,tsx}' \
+            . 2>/dev/null | awk -F: '{s+=$2} END {print s}')
+          if [ -z "$COUNT" ] || [ "$COUNT" -lt 1 ]; then
+            echo "::error::Community suite test count is empty — the tripwire glob is broken (ripgrep does not expand globs in path arguments; use --glob)."
             exit 1
           fi
-          echo "OK: $COUNT tests under cap 6197"
+          echo "Community suite test count: $COUNT (cap: 10950, recalibrated baseline: 10631)"
+          if [ "$COUNT" -gt 10950 ]; then
+            echo "::error::Test count $COUNT exceeds cap 10950 (recalibrated 2026-11-30 over the measured 10631). Suite bloat — add tests only when the behavior demands it."
+            exit 1
+          fi
+          echo "OK: $COUNT tests under cap 10950"
     env:
       JWT_SECRET: ci-test-secret-key-32chars-long!!
       DATABASE_URL: postgresql://simmetricchat:simmetricchat@127.0.0.1:5432/simmetricchat_test
@@ -194,6 +451,160 @@ jobs:
       S3_ACCESS_KEY_ID: simmetricchat
       S3_SECRET_ACCESS_KEY: simmetricchat
 
+  # The real-database half of the suite. No CI job ran a Jest integration config
+  # before this one: `test-unit` is Postgres-free BY DESIGN (mocked Prisma) and
+  # `test-e2e` is Playwright against a live server. So the 29 server
+  # `*.integration.test.ts` files shipped without any CI execution — the DB layer
+  # (delegates, tenancy/visibility filters, migration compatibility) could regress
+  # on main with every gate green.
+  #
+  # Harness (do not "simplify" this away): `packages/server/jest.globalSetup.js`
+  # drops+creates the `simmetricchat_test_template` DB, runs `prisma migrate
+  # deploy` and `prisma db seed` on it; `packages/server/jest.setup.integration.ts`
+  # then clones one worker DB per test FILE (sha256 of the path) and
+  # `jest.globalTeardown.js` drops them. That requires a Postgres role with
+  # CREATEDB — the service container's POSTGRES_USER is a superuser, so it has it.
+  #
+  # KNOWN GAP TO OBSERVE ON THE FIRST RUN: no collector service is provided here.
+  # Suites that reach the collector over HTTP must mock the call (most do, via
+  # axios mocks); any suite that expects a live collector will fail loudly rather
+  # than silently skip — fix the suite, do not add a fake collector.
+  #
+  # BLOCKING GATE since 2026-10-31. Measured against a pristine
+  # pgvector/pgvector:pg16 database with this job's own env block below:
+  # 27 suites pass, 2 suites are skip-gated on live external LLM providers
+  # (ocrReliability: OLLAMA_BASE_URL; nativeToolsIntegration: Ollama / OpenAI /
+  # Anthropic credentials — 7 tests total, self-skipping and documented in
+  # their headers), 0 failures, ~36s wall. Both skipped suites still execute
+  # their provider-independent tests. The clean-DB blockers are fixed:
+  # jest.setup.integration.ts now pins DATABASE_URL to the per-file worker DB
+  # at setup-module evaluation time (so module-scope Prisma imports no longer
+  # bind to the empty base DB), memories has a corrective additive migration
+  # restoring embedding nullability, and the stale crossTenant/agency
+  # expectations were realigned with the WOWN-01 / VIS-01 shapes.
+  test-integration-server:
+    runs-on: ubuntu-latest
+    needs: lint-and-typecheck
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: simmetricchat
+          POSTGRES_PASSWORD: simmetricchat
+          POSTGRES_DB: simmetricchat_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U simmetricchat"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4 (annotated tag — dereferenced to commit, Pitfall P1)
+        # version is sourced from package.json `packageManager` (corepack).
+        # Do NOT pass `version:` here — action-setup conflicts if both are set.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The client is generated, never committed — globalSetup shells out to
+      # `npx prisma migrate deploy` and `prisma db seed`, and the app imports it.
+      - run: pnpm db:generate
+      # jest.config.integration.js maps @simmetric-chat/shared to
+      # ../shared/dist/index.js — without this build every suite fails to resolve.
+      - run: pnpm --filter @simmetric-chat/shared build
+      # WASM RRF plan Task 4: the server imports services/rrfNative at module
+      # load and the loader throws when native/rrf.node is absent (no TS
+      # fallback). This job invokes jest DIRECTLY, bypassing turbo's
+      # @simmetric-chat/wasm-core-node#build edge, so build it here explicitly.
+      - name: Set up Rust toolchain (native RRF addon)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Build native RRF addon
+        run: pnpm --filter @simmetric-chat/wasm-core-node build
+      - name: Server integration suites (real PostgreSQL)
+        run: pnpm --filter server test:integration
+    env:
+      # Mirrors the test-unit/test-e2e env class deliberately: throwaway CI
+      # values, and the non-JWT LICENSE_KEY literal keeps the tier at Community
+      # so enterprise-gated suites self-skip instead of failing on a missing key.
+      JWT_SECRET: ci-test-secret-key-32chars-long!!
+      DATABASE_URL: postgresql://simmetricchat:simmetricchat@127.0.0.1:5432/simmetricchat_test
+      LICENSE_KEY: ci-test-license
+      COLLECTOR_SECRET: ci-test-collector-secret
+      NODE_ENV: test
+      NODE_OPTIONS: --max-old-space-size=4096
+
+  # The collector's three integration suites. They need their own pgvector — and
+  # they are a SEPARATE JOB on purpose, not a second step in the job above:
+  # `packages/collector/src/__tests__/integration-globalSetup.cjs` and its
+  # per-worker twin in `setup-integration.ts` both `process.exit(1)` when
+  # `process.env.DATABASE_URL` is set (Pitfall 4 — the harness must never write
+  # to the main DB). The job above exports exactly that variable for the server
+  # harness. Two jobs keep the two contracts from colliding by construction.
+  test-integration-collector:
+    runs-on: ubuntu-latest
+    needs: lint-and-typecheck
+    services:
+      pgvector:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: pgvector_test
+        ports:
+          # 5433 on the runner, as the harness expects (NEVER 5432 — that is the
+          # main dev DB port in the compose dev stack).
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4 (annotated tag — dereferenced to commit, Pitfall P1)
+        # version is sourced from package.json `packageManager` (corepack).
+        # Do NOT pass `version:` here — action-setup conflicts if both are set.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @simmetric-chat/shared build
+      # The harness DEGRADES TO SKIP when pgvector is unreachable or the extension
+      # is missing (it sets PGVECTOR_AVAILABLE=false and the suites use
+      # `describe.skip`) — correct for a developer laptop, a silent green on CI.
+      # Assert the service really has the extension before jest can see it
+      # missing, so a broken service container fails the job instead of passing it.
+      # Mirror the harness exactly: CREATE EXTENSION IF NOT EXISTS first (the
+      # pgvector image ships the files; the row only exists once someone creates
+      # it), THEN read pg_extension. Checking the row alone fails on a healthy
+      # fresh database.
+      - name: Assert the pgvector service is really usable
+        working-directory: packages/collector
+        run: |
+          node -e '
+            const { Pool } = require("pg");
+            const pool = new Pool({ connectionString: process.env.PGVECTOR_TEST_URL, connectionTimeoutMillis: 5000 });
+            pool.query("CREATE EXTENSION IF NOT EXISTS vector")
+              .then(() => pool.query("SELECT 1 FROM pg_extension WHERE extname = $1", ["vector"]))
+              .then((r) => {
+                if (r.rows.length === 0) { console.log("::error::pgvector extension missing — the suites would SKIP, not run"); process.exit(1); }
+                console.log("pgvector extension present — integration suites will run");
+              })
+              .catch((e) => { console.log(`::error::pgvector probe failed: ${e.message}`); process.exit(1); })
+              .finally(() => pool.end());
+          '
+      - name: Collector integration suites (pgvector on 5433)
+        run: pnpm --filter collector test:integration
+    env:
+      # NO DATABASE_URL HERE — the harness refuses to run with it set (Pitfall 4).
+      PGVECTOR_TEST_URL: postgres://test:test@127.0.0.1:5433/pgvector_test
+      NODE_ENV: test
+
   test-airgap:
     # Phase 148 SC-2 / D-05: runtime air-gap proof. Runs the unit suite with
     # NETWORK_EGRESS_BLOCKED=1 (a belt-and-suspenders guard — no test should
@@ -209,7 +620,7 @@ jobs:
         # Do NOT pass `version:` here — action-setup conflicts if both are set.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:generate
@@ -221,11 +632,37 @@ jobs:
       # @simmetric-chat/shared"). Same rationale as the test-e2e job's
       # explicit shared build (see its comment).
       - run: pnpm --filter @simmetric-chat/shared build
+      # WASM parity artifacts must exist under NETWORK_EGRESS_BLOCKED=1: the
+      # frontend suite includes dlp-parity.test.ts and normalizers-parity.test.ts,
+      # which read the built .wasm from disk (no egress). Building pkg here proves
+      # the air-gap runtime proof runs with the wasm artifacts present, exactly
+      # like the test-unit parity gates.
+      - name: Set up Rust toolchain (wasm build under egress block)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      - name: Build WASM core (pkg present under NETWORK_EGRESS_BLOCKED=1)
+        run: pnpm wasm:build
+      # Native RRF napi addon (wasm-rrf plan Task 3): the server suite includes
+      # rrfNativeParity.test.ts, which loads native/rrf.node. Build it here
+      # (network available) so the egress-blocked unit run below only reads the
+      # artifact from disk, exactly like the built .wasm above.
+      - name: Build native RRF addon (napi parity gate)
+        run: pnpm --filter @simmetric-chat/wasm-core-node build
       - name: Unit suite with NETWORK_EGRESS_BLOCKED=1 (air-gap runtime proof)
         run: |
           pnpm --filter shared test
           pnpm --filter server test
           pnpm --filter frontend test
+          pnpm --filter @simmetric-chat/collector test
+          # Phase 252 (SEC-06 / S-251-17): the collector suite is part of the
+          # air-gap proof too — it is the service allowed to reach local
+          # storage/vector DB, so its unit suite must stay clean under the
+          # egress block rather than being exercised only by the integration
+          # job above.
         env:
           NETWORK_EGRESS_BLOCKED: "1"
           JWT_SECRET: ci-test-secret-key-32chars-long!!
@@ -249,7 +686,7 @@ jobs:
         # Do NOT pass `version:` here — action-setup conflicts if both are set.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -310,9 +747,27 @@ jobs:
         # Do NOT pass `version:` here — action-setup conflicts if both are set.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # `pnpm --filter frontend build` below cascades into
+      # @simmetric-chat/wasm-core#wasm:build (packages/frontend/turbo.json),
+      # so this job needs the Rust toolchain + pinned wasm-pack exactly like
+      # lint-and-typecheck/test-unit — without them the wasm-pack invocation
+      # fails with "wasm-pack: not found".
+      - name: Set up Rust toolchain (wasm:build cascade via frontend build)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      # Phase 243 D-07 / UI-SPEC C-4: the executable origins sweep. No spec may
+      # hard-code a loopback E2E port or seed the legacy `language` key, and
+      # every spec/harness file must import e2e/lib/endpoints.ts. Zero-dep, so
+      # it runs without a build; `pnpm check:scripts` covers its self-test.
+      - name: E2E origins gate
+        run: node scripts/e2e-origins-gate.cjs
       - run: pnpm db:generate
       # Apply the Prisma schema to the empty simmetricchat_test DB. Without this the
       # server's auto-seed queries a non-existent `users` table, crashes, tsx
@@ -329,9 +784,60 @@ jobs:
       # from the `build` job, so build shared here or the server crashes on module
       # resolve and Playwright times out waiting for :3000.
       - run: pnpm --filter @simmetric-chat/shared build
-      - run: pnpm --filter frontend build
+      # The frontend build script runs `node scripts/copy-wasm.mjs` directly,
+      # which requires packages/wasm-core/pkg/*.wasm to already exist. Running
+      # the script outside turbo bypasses the `wasm:build` graph dependency,
+      # so build the WASM core explicitly here first.
+      - name: Build WASM core (frontend build cascade)
+        run: pnpm wasm:build
+      # WASM RRF plan Task 4: Playwright's webServer boots the server with plain
+      # `tsx src/index.ts` (NOT turbo), and the server imports services/rrfNative
+      # at module load — absent the addon it throws by design (no TS fallback).
+      # Build it explicitly; this is the ONE native build in this job.
+      - name: Build native RRF addon (server boot import)
+        run: pnpm --filter @simmetric-chat/wasm-core-node build
+      # Phase 260 (WIDGET-01): Playwright boots the widget service with plain
+      # `tsx`, which serves the iframe's Preact bundle from the GITIGNORED
+      # `packages/widget/dist-widget/` but never builds it. Absent the bundle,
+      # `/widget/app.js` 404s and every widget-UI arm fails for an artifact
+      # reason (measured on the Phase 260 opaque-origin pair: 2 failed,
+      # "POST /api/sessions never completed" / textarea never visible).
+      - name: Build the widget iframe bundle (widget service static asset)
+        run: pnpm --filter widget build:widget
+      - name: Build the frontend artifact (production transform)
+        # This job exports NODE_ENV=test for the servers below. Vite reads
+        # NODE_ENV to pick the JSX transform: under "test" it emits jsxDEV
+        # calls, but the production React runtime ships no jsxDEV, so every
+        # SSR render dies with "(0, import_jsx_dev_runtime.jsxDEV) is not a
+        # function" and all specs time out. The previewed artifact must be a
+        # production build, so pin it here instead of inheriting the job env.
+        env:
+          NODE_ENV: production
+        run: pnpm --filter frontend build
+      # Phase 243 D-19: fail loud when the built frontend artifact is missing.
+      # `vite preview` needs the Nitro entry (.output/server/index.mjs) and the
+      # public directory (.output/public, where the widget host page lives); a
+      # stale or partial build must stop the job before Chromium, not let
+      # Playwright time out. Each message names the producing command.
+      - name: Assert the built frontend artifact exists
+        run: |
+          missing=0
+          test -f packages/frontend/.output/server/index.mjs || {
+            echo "::error::packages/frontend/.output/server/index.mjs missing — run \`pnpm --filter frontend build\`"
+            missing=1
+          }
+          test -d packages/frontend/.output/public || {
+            echo "::error::packages/frontend/.output/public missing — run \`pnpm --filter frontend build\`"
+            missing=1
+          }
+          exit "$missing"
       - run: npx playwright install --with-deps chromium
       - run: pnpm test:e2e
+      # Phase 243 Task 3 (E2E-05/E2E-06): the spec set must match disk and a
+      # spec that executed zero tests is a failure unless every skip carries a
+      # written reason. Reads the JSON report playwright.config.ts writes.
+      - name: E2E spec coverage gate
+        run: node scripts/e2e-spec-coverage.cjs
     env:
       JWT_SECRET: ci-test-secret-key-32chars-long!!
       DATABASE_URL: postgresql://simmetricchat:simmetricchat@127.0.0.1:5432/simmetricchat_test
@@ -375,7 +881,7 @@ jobs:
         # Do NOT pass `version:` here — action-setup conflicts if both are set.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -383,6 +889,14 @@ jobs:
         # Per-package license-checker-rseidelsohn --onlyAllow (PUB-03-02).
         # Any license string not in the allowlist fails the gate (D-05 strictness).
         run: node scripts/license-policy-check.cjs
+      - name: Set up Rust toolchain (cargo license gate)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+      - name: Cargo license policy gate (wasm-core crates)
+        # Rust counterpart of the gate above: cargo metadata on
+        # packages/wasm-core, SPDX-expression allowlist (same 8 core
+        # licenses) + the documented Unicode-3.0 exception for
+        # unicode-ident (COPY_VERDICTS-style record in the script header).
+        run: node scripts/cargo-license-check.cjs
       - name: Regenerate third-party notices + SPDX report
         # Emits BOTH THIRD_PARTY_NOTICES.md (sentinel-delimited auto-gen section)
         # and docs/LICENSE_AUDIT.md (full SPDX report) from one pnpm licenses call.
@@ -417,6 +931,11 @@ jobs:
         # project's own license). Does NOT replace license-policy-check (which
         # scans the dependency tree) — this reads the project's own package.json.
         run: pnpm license:check-self
+      - name: License artifact conformance (LIC-01/02/03 + per-package AGPL headers)
+        # Phase 239 GATE-04 / code review WR-04: the per-package SPDX header
+        # assertion this phase added lived only behind `pnpm check:scripts`,
+        # which no CI job invoked — a guarantee with no gate behind it.
+        run: node scripts/license-artifacts.test.cjs
       - name: Stale Apache-2.0 reference gate (user-facing docs)
         # Phase 168 LIC-03: the project license is AGPL-3.0. User-facing docs
         # must not reference Apache-2.0 as the project's own license. The
@@ -428,22 +947,50 @@ jobs:
         # Excluded by glob from this grep, NOT reworded: the CONTRIBUTING.md
         # descriptions of this gate use the reworded "old permissive license"
         # phrasing so the gate can scan CONTRIBUTING.md itself.
-        run: |
-          if rg -n 'Apache-2\.0' docs/ README.md CONTRIBUTING.md \
-             --glob '!docs/LICENSE_AUDIT.md' \
-             --glob '!docs/COPY_VERDICTS.md' \
-             --glob '!docs/LICENSE_DECISION.md' \
-             --glob '!docs/ENTERPRISE_LICENSE_TERMS.md' \
-             --glob '!docs/ENTERPRISE_PLUGIN.md' \
-             --glob '!docs/ARCHITECTURE.md'; then
-            echo "::error::Stale Apache-2.0 reference found in user-facing docs. The project license is AGPL-3.0 (per docs/LICENSE_DECISION.md)."
-            exit 1
-          fi
-          echo "OK: no stale Apache-2.0 references in user-facing docs."
+        # 2026-10-25: the inline ripgrep form silently passed when `rg` was
+        # absent (exit 127 looks like "no match"); the node script is the same
+        # file set with no tool dependency.
+        run: node scripts/check-license-language.cjs
 
-  build:
+  audit-prod:
+    # Network-only production advisory gate (Phase 254, QUAL-01 / D-02, D-03).
+    # It runs the EXACT command behind `pnpm deps:check:audit` so local and CI
+    # cannot diverge. Kept in its own job so the registry surface stays
+    # isolated and the offline chain (`pnpm check`) never touches the network.
+    # It blocks the `build` job of THIS workflow; the tag-triggered release
+    # runs its own `audit-prod` job, and BOTH `github-release` (so no release
+    # page or source archive exists) and `docker-images` need it.
+    # First real run happens on the owner's push (HART: the agent never pushes).
+    #
+    # The registry is pinned here, not taken from a checkout-controlled config:
+    # the audit's verdict is only as trustworthy as the endpoint that answers it.
+    env:
+      npm_config_registry: https://registry.npmjs.org
     runs-on: ubuntu-latest
-    needs: [lint-and-typecheck, test-unit, test-airgap, migration-safety-check, license-policy-check]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        # No fetch-depth: the audit reads the lockfile, never git history.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4 (annotated tag — dereferenced to commit, Pitfall P1)
+        # version is sourced from package.json `packageManager` (corepack).
+        # Do NOT pass `version:` here — action-setup conflicts if both are set.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Production audit (high + critical block the CI build)
+        # The wrapper trusts the report, not the exit code: JSON without
+        # integer high/critical counts is a malformed red, a registry failure
+        # is red, and a non-zero exit that still claims zero high/critical is
+        # red too (the flag that would mask a registry outage is not passed).
+        # No `-gt`/`-lt` here — extractTestCap reads the FIRST `-gt` in this
+        # file (research Pitfall 8).
+        run: node scripts/deps-check.cjs --audit
+
+  repo-boundary-check:
+    runs-on: ubuntu-latest
+    needs: [lint-and-typecheck]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4 (annotated tag — dereferenced to commit, Pitfall P1)
@@ -451,10 +998,113 @@ jobs:
         # Do NOT pass `version:` here — action-setup conflicts if both are set.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          node-version: 24
+          node-version: 26
+      - name: Repo boundary gate
+        # Phase 220 (SPLIT-02, SC-4): the community code must not reference the
+        # private plugin packages outside the two loader seams (+ the documented
+        # contract-comment/allowlist sites, each carrying a reason in the
+        # script header). Zero-dep — no install step (runs on git ls-files).
+        run: node scripts/repo-boundary-check.cjs
+
+      - name: Tier boundary gate (enterprise/SaaS/web-studio symbols)
+        # quick 261026-1ib: tier identifiers and tier-named paths must either
+        # live in the exact-path allowlist (each entry carries a reason) or
+        # fail the build. Zero-dep — runs on git ls-files, no install step.
+        run: node scripts/tier-boundary-check.cjs
+
+      - name: Publication assembly gate (personal-data + exclusions)
+        # scripts/prepare-public-release.cjs assembles the publication tree from
+        # `git ls-files` minus the EXCLUDE list and runs the PUB-01 gates
+        # (personal-data grep, negative assertions, exclusion set). Zero-dep —
+        # no install step — but it needs `git` and `grep` (both on the runner).
+        # Running it in CI makes the publication boundary a gate rather than a
+        # manual pre-release step: a personal-data hit or an exclusion
+        # regression fails the push, not the next release.
+        run: node scripts/prepare-public-release.cjs
+
+      - name: Tier boundary gate on the assembled public tree
+        # The assembled `.public-release/` tree is the ACTUAL publication
+        # surface. Scanning it (in addition to the dev tree above) catches a
+        # tier file the EXCLUDE list forgot to name: a file present in dev but
+        # absent from the publication tree is not public; one present in both is.
+        run: node scripts/tier-boundary-check.cjs --tree .public-release
+
+  compose-config:
+    runs-on: ubuntu-latest
+    needs: [lint-and-typecheck]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - name: Main compose validates standalone
+        # Phase 218 precedent (llmster gate): the main compose must interpolate
+        # without external env (defaults/${VAR:-} only).
+        run: docker compose -f docker/docker-compose.yml config -q
+      - name: Coolify template interpolates with deployment env
+        # The coolify compose is a TEMPLATE: its ${VAR:?} required vars are
+        # Coolify-injected at deploy time (they are NOT repo config); the gate
+        # proves the template interpolates deterministically with placeholders
+        # (debug session 2026-09-30: the bare config -q failure was a red
+        # herring — with env provided it is green).
+        run: |
+          COLLECTOR_SECRET=ci-placeholder POSTGRES_PASSWORD=ci-placeholder \
+          APP_URL=https://chat.example.test JWT_SECRET=ci-placeholder \
+          WIDGET_API_KEY=ci-placeholder ALLOWED_ORIGINS=https://chat.example.test \
+          docker compose -f docker/docker-compose.coolify.yml config -q
+      - name: Coolify Service template structural and render invariants
+        # The six-service Service template (templates/compose/simmetric-chat.yaml)
+        # is validated here: the structural matrix over the raw YAML plus the
+        # real `docker compose config --format json` render with the fixture
+        # env. The Docker-free half also runs via `pnpm check:scripts`; this
+        # explicit step owns the render. No `uses:` — the runner already ships
+        # Docker Compose and the job must not add an unpinned action.
+        run: node scripts/coolify-template-check.cjs
+
+  build:
+    runs-on: ubuntu-latest
+    # Both real-database gates are blocking: `test-integration-collector` and
+    # `test-integration-server` are green on a pristine database (the latter
+    # measured 2026-10-31: 27/27 reported suites pass, 2 external-LLM-gated
+    # suites self-skip with documented reasons, 0 failures, ~36s). A release
+    # build that never ran the real-database suites is exactly the hole this
+    # pair exists to close.
+    needs: [lint-and-typecheck, test-unit, test-integration-server, test-integration-collector, test-airgap, migration-safety-check, license-policy-check, audit-prod, repo-boundary-check, compose-config]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4 (annotated tag — dereferenced to commit, Pitfall P1)
+        # version is sourced from package.json `packageManager` (corepack).
+        # Do NOT pass `version:` here — action-setup conflicts if both are set.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      # `pnpm build` (turbo build) runs frontend#build, which depends on
+      # @simmetric-chat/wasm-core#wasm:build (packages/frontend/turbo.json) —
+      # this job needs the Rust toolchain + pinned wasm-pack exactly like the
+      # other build-cascading jobs, or the wasm-pack invocation fails with
+      # "wasm-pack: not found".
+      - name: Set up Rust toolchain (wasm:build cascade via turbo build)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1 — review Minor from Task 1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      # WASM RRF plan Task 4: the same Rust toolchain also builds the native RRF
+      # addon. `pnpm build` (turbo) inserts @simmetric-chat/wasm-core-node#build
+      # as a dependency of @simmetric-chat/server#build — exactly ONE native
+      # build in this job; no explicit step (it would duplicate the edge).
+      # Phase 241 PLG-02 + PLG-06: both post-build gates run exactly once, from
+      # the frontend package's own `build` script (`vite build && node
+      # scripts/check-plugin-runtime.mjs && node
+      # scripts/check-community-bundle.mjs`), which turbo invokes here. No
+      # duplicate step: the workload belongs to the package, not this workflow.
+      - name: "Build (PLG-02 single-React runtime + PLG-06 community-bundle absence)"
+        run: pnpm build
+      # Phase 240 SHARED-03 / D-05: a green build is not evidence. The package
+      # script owns the client-bundle scan, the ephemeral loopback server, the
+      # SSR assertions and the teardown — no logic belongs in this workflow.
+      - name: "Frontend build smoke (SHARED-03: client bundle + SSR HTML + built server)"
+        run: pnpm --filter @simmetric-chat/frontend smoke:build
       - name: Build-freshness check (dist not stale relative to src)
         run: pnpm --filter server exec node scripts/check-build-freshness.cjs
 
@@ -482,10 +1132,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           fetch-depth: 0
-      - name: Install gitleaks (pinned v8.24.3, no license required)
+      - name: Install gitleaks (pinned v8.24.3, checksum-verified)
+        # Phase 252 (SEC-06 / S-251-18, T-252-28): verify the release artifact
+        # against the checksums file published with the same pinned tag before
+        # extracting it. A download that crosses the upstream→runner boundary
+        # without an integrity check can install an arbitrary binary.
         run: |
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz -o gitleaks.tgz
-          tar -xzf gitleaks.tgz gitleaks
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz -o gitleaks_8.24.3_linux_x64.tar.gz
+          # Authenticity, not merely integrity: the expected digest is pinned
+          # HERE. Fetching the checksum manifest from the same release it
+          # vouches for would let a compromised release serve a matching hash.
+          # Bumping gitleaks means updating this literal in the same commit.
+          echo '9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  gitleaks_8.24.3_linux_x64.tar.gz' | sha256sum -c -
+          tar -xzf gitleaks_8.24.3_linux_x64.tar.gz gitleaks
           sudo install gitleaks /usr/local/bin/gitleaks
           gitleaks version
       - name: Secret scan (working tree, .gitleaks.toml config)

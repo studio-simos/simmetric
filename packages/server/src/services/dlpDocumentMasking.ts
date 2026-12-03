@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -182,6 +182,12 @@ export async function callMaskedReembed(
   });
 
   const response = await fetch(`${collectorUrl}/api/ingest/reembed`, {
+    // quick QT-2 (20261006-ingest-hold-channels): deliberately UN-METERED —
+    // the DLP masked-reembed is ADMIN/SYSTEM maintenance that re-spends the
+    // document's own already-charged ingest budget (the Document model has
+    // no per-user owner: docs ride workspaces); threading an actor through
+    // the scan state machine would redesign the DLP flow for zero fairness
+    // gain.
     method: "POST",
     body: JSON.stringify(payload),
     headers: {

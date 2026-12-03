@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -31,6 +31,9 @@ jest.mock("../utils/prisma", () => {
         findMany: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+        // quick 261001-wgv: license seat arm (checkUserSeatLimit) reads count;
+        // 0 = under the Community default so pre-existing creation paths pass.
+        count: jest.fn(async () => 0),
       },
       userSponsorship: {
         findFirst: jest.fn(),
@@ -68,6 +71,13 @@ jest.mock("../services/eventLogService", () => ({
 // getCachedUserWithRoles returns the CURRENT test's user payload.
 let AUTH_USER_PAYLOAD: unknown = null;
 jest.mock("../services/authService", () => ({
+  // quick 261117-jwt-epoch: authMiddleware imports the epoch predicate from
+  // this module — delegate to the REAL one, resolved lazily: an eager
+  // requireActual during factory evaluation re-enters the
+  // authService → agencyUserService → authService cycle and leaves
+  // agencyUserService holding a partially initialized export.
+  isTokenBeforeCredentialEpoch: (user: { tokensValidAfter?: Date | string | null }, iat: unknown) =>
+    jest.requireActual("../services/authService").isTokenBeforeCredentialEpoch(user, iat),
   verifyToken: jest.fn((token: string) =>
     JSON.parse(Buffer.from(token, "base64").toString("utf8")),
   ),
@@ -157,6 +167,33 @@ function mockActorUser(payload: unknown) {
   AUTH_USER_PAYLOAD = payload;
 }
 
+// Phase 219 (SETP-02): the section gate drives prisma.user.findUnique with the
+// resolver include — these helpers keep the SAME mock serving both the gate
+// (full visibility shape) and the handler payload (expectations unchanged).
+const VIS_ROWS: Record<string, unknown>[] = [];
+function visRoles(payload: Record<string, unknown>): Record<string, unknown> {
+  // Permission rows fall back to the CURRENT AUTH_USER_PAYLOAD when the
+  // handler-shaped payload (e.g. {id, maxSponsoredUsers}) carries no roles —
+  // the actor's permissions are the test's authority either way (Phase 219:
+  // the gate resolves through the SAME findUnique mock the handler uses).
+  const perms =
+    ((payload as Record<string, any>).roles?.[0]?.role?.permissions as Record<string, unknown>[]) ??
+    ((AUTH_USER_PAYLOAD as Record<string, any> | null)?.roles?.[0]?.role?.permissions as Record<string, unknown>[]) ??
+    [];
+  return {
+    ...(payload as Record<string, unknown>),
+    roles: [
+      {
+        role: {
+          menuSections: [],
+          sectionVisibilities: VIS_ROWS,
+          permissions: perms,
+        },
+      },
+    ],
+  };
+}
+
 beforeEach(() => {
   jest.resetAllMocks();
   // resetAllMocks wipes factory-set implementations — rebind the auth-chain
@@ -175,6 +212,7 @@ beforeEach(() => {
   // Rebind $transaction after resetAll (the hoisted factory implementation is wiped).
   (p.$transaction as jest.Mock).mockImplementation(async (fn: (tx: any) => Promise<unknown>) => fn(p));
   AUTH_USER_PAYLOAD = null;
+  VIS_ROWS.length = 0; // Phase 219: deny rows reset per test
   // Tenant context membership lookup (every request).
   (p.organizationMember.findFirst as jest.Mock).mockResolvedValue({
     organizationId: ORG_ID,
@@ -185,7 +223,7 @@ beforeEach(() => {
 describe("POST /api/agency/users (AGENCY-01/04)", () => {
   it("creates a sub-user: 201 + transactional rows + logEvent (D-01/D-02/D-20)", async () => {
     AUTH_USER_PAYLOAD = actorRolesPayload;
-    (p.user.findUnique as jest.Mock).mockResolvedValue({ id: SPONSOR_ID, maxSponsoredUsers: 2 });
+    (p.user.findUnique as jest.Mock).mockResolvedValue(visRoles({ id: SPONSOR_ID, maxSponsoredUsers: 2 }));
     (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null); // actor-is-subuser guard
     (p.userSponsorship.count as jest.Mock).mockResolvedValue(1);
     (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
@@ -221,7 +259,7 @@ describe("POST /api/agency/users (AGENCY-01/04)", () => {
   it("returns 409 { error, quota: 'users' } when the ceiling is reached (D-11/D-12)", async () => {
     AUTH_USER_PAYLOAD = actorRolesPayload;
     const token = generateToken(SPONSOR_ID);
-    (p.user.findUnique as jest.Mock).mockResolvedValue({ id: SPONSOR_ID, maxSponsoredUsers: 2 });
+    (p.user.findUnique as jest.Mock).mockResolvedValue(visRoles({ id: SPONSOR_ID, maxSponsoredUsers: 2 }));
     (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
     (p.userSponsorship.count as jest.Mock).mockResolvedValue(2);
     // plan 04: the breach arm fires INSIDE the transaction — the role lookup
@@ -237,10 +275,138 @@ describe("POST /api/agency/users (AGENCY-01/04)", () => {
     expect(res.body).toMatchObject({ error: "User ceiling reached", quota: "users" });
   });
 
+  // quick-7 follow-up (surface lattice D-09): the sub-user is BORN inside the
+  // sponsor's surface — a custom-mode sponsor's sub-users start custom+empty
+  // (local-only until rows are granted ⊆ surface); admin-side keeps default.
+  it("inherits the sponsor's cloudModelMode at creation — custom-mode sponsor → sub born custom (surface lattice D-09)", async () => {
+    AUTH_USER_PAYLOAD = actorRolesPayload;
+    const token = generateToken(SPONSOR_ID);
+    (p.user.findUnique as jest.Mock).mockResolvedValue(
+      visRoles({ id: SPONSOR_ID, maxSponsoredUsers: 2, cloudModelMode: "custom" }),
+    );
+    (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
+    (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
+    (p.user.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.user.create as jest.Mock).mockResolvedValue({ id: "sub-user-1", username: "mario.rossi", email: "mario@example.com", mustChangePassword: true });
+
+    const res = await request(makeApp("/api/agency", agencyRoutes))
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "mario.rossi", email: "mario@example.com" });
+    expect(res.status).toBe(201);
+    expect(p.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ cloudModelMode: "custom" }),
+      }),
+    );
+  });
+
+  it("admin-side creation keeps the bare default mode (no inheritance — D-12 terminal authority)", async () => {
+    AUTH_USER_PAYLOAD = { ...actorRolesPayload, roles: [{ role: { id: "role-admin", name: "admin", isDefault: false, permissions: [{ permissionName: "admin:settings" }, { permissionName: "agency:users:manage" }] } }] };
+    const token = generateToken(SPONSOR_ID);
+    (p.user.findUnique as jest.Mock).mockResolvedValue(
+      visRoles({ id: SPONSOR_ID, maxSponsoredUsers: null, cloudModelMode: "custom" }), // admin's own mode is irrelevant
+    );
+    (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
+    (p.user.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.user.create as jest.Mock).mockResolvedValue({ id: "sub-user-1", username: "mario.rossi", email: "mario@example.com", mustChangePassword: true });
+
+    const res = await request(makeApp("/api/agency", agencyRoutes))
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "mario.rossi", email: "mario@example.com" });
+    expect(res.status).toBe(201);
+    // cloudModelMode never set — the DB default ("all") applies unchanged
+    expect(p.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.not.objectContaining({ cloudModelMode: expect.anything() }),
+      }),
+    );
+  });
+
+  // QT-1 (quick 20261006-plan-at-birth): the sponsor's PAID PLAN flows DOWN —
+  // a bounded sponsor births each sub with its OWN costQuotaLimitCents (sub
+  // plan ≤ sponsor plan, own balance per user, never infinity delegation);
+  // unlimited/plan-less sponsors birth the bare default (resolve chain:
+  // preset or unset — never a fabricated limit); admin-side stays bare (D-12).
+  it("QT-1: BOUNDED sponsor births the sub with ITS cost plan (costQuotaLimitCents inherited)", async () => {
+    AUTH_USER_PAYLOAD = actorRolesPayload;
+    const token = generateToken(SPONSOR_ID);
+    (p.user.findUnique as jest.Mock).mockResolvedValue(
+      visRoles({ id: SPONSOR_ID, maxSponsoredUsers: 2, cloudModelMode: "custom", costQuotaLimitCents: 1500, costQuotaUnlimited: false }),
+    );
+    (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
+    (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
+    (p.user.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.user.create as jest.Mock).mockResolvedValue({ id: "sub-user-1", username: "mario.rossi", email: "mario@example.com", mustChangePassword: true });
+
+    const res = await request(makeApp("/api/agency", agencyRoutes))
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "mario.rossi", email: "mario@example.com" });
+    expect(res.status).toBe(201);
+    expect(p.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ costQuotaLimitCents: 1500 }),
+      }),
+    );
+  });
+
+  it("QT-1: UNLIMITED sponsor births NO fabricated plan (bare default — preset governs at read time)", async () => {
+    AUTH_USER_PAYLOAD = actorRolesPayload;
+    const token = generateToken(SPONSOR_ID);
+    (p.user.findUnique as jest.Mock).mockResolvedValue(
+      visRoles({ id: SPONSOR_ID, maxSponsoredUsers: 2, costQuotaUnlimited: true, costQuotaLimitCents: null }),
+    );
+    (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
+    (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
+    (p.user.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.user.create as jest.Mock).mockResolvedValue({ id: "sub-user-1", username: "mario.rossi", email: "mario@example.com", mustChangePassword: true });
+
+    const res = await request(makeApp("/api/agency", agencyRoutes))
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "mario.rossi", email: "mario@example.com" });
+    expect(res.status).toBe(201);
+    expect(p.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.not.objectContaining({ costQuotaLimitCents: expect.anything() }),
+      }),
+    );
+  });
+
+  it("QT-1: plan-less sponsor (no override, no unlimited flag) births NO plan either — preset governs", async () => {
+    AUTH_USER_PAYLOAD = actorRolesPayload;
+    const token = generateToken(SPONSOR_ID);
+    (p.user.findUnique as jest.Mock).mockResolvedValue(
+      visRoles({ id: SPONSOR_ID, maxSponsoredUsers: 2, costQuotaLimitCents: null, costQuotaUnlimited: false }),
+    );
+    (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
+    (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
+    (p.user.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.user.create as jest.Mock).mockResolvedValue({ id: "sub-user-1", username: "mario.rossi", email: "mario@example.com", mustChangePassword: true });
+
+    const res = await request(makeApp("/api/agency", agencyRoutes))
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "mario.rossi", email: "mario@example.com" });
+    expect(res.status).toBe(201);
+    expect(p.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.not.objectContaining({ costQuotaLimitCents: expect.anything() }),
+      }),
+    );
+  });
+
   it("treats a NULL ceiling as 0 — fail-closed (D-11)", async () => {
     AUTH_USER_PAYLOAD = actorRolesPayload;
     const token = generateToken(SPONSOR_ID);
-    (p.user.findUnique as jest.Mock).mockResolvedValue({ id: SPONSOR_ID, maxSponsoredUsers: null });
+    (p.user.findUnique as jest.Mock).mockResolvedValue(visRoles({ id: SPONSOR_ID, maxSponsoredUsers: null }));
     (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
     (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
     (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
@@ -257,7 +423,7 @@ describe("POST /api/agency/users (AGENCY-01/04)", () => {
   it("refuses an actor who is themselves a sub-user (D-03 structural guard)", async () => {
     AUTH_USER_PAYLOAD = actorRolesPayload;
     const token = generateToken(SPONSOR_ID);
-    (p.user.findUnique as jest.Mock).mockResolvedValueOnce(actorRolesPayload);
+    (p.user.findUnique as jest.Mock).mockResolvedValueOnce(visRoles(actorRolesPayload as unknown as Record<string, unknown>));
     (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue({ id: "someone-else-sponsors-me" });
 
     const res = await request(makeApp("/api/agency", agencyRoutes))
@@ -271,7 +437,7 @@ describe("POST /api/agency/users (AGENCY-01/04)", () => {
   it("returns 403 for a caller without agency:users:manage (D-07)", async () => {
     AUTH_USER_PAYLOAD = plainUserRolesPayload;
     const token = generateToken(plainUserRolesPayload.id);
-    (p.user.findUnique as jest.Mock).mockResolvedValue(plainUserRolesPayload);
+    (p.user.findUnique as jest.Mock).mockResolvedValue(visRoles(plainUserRolesPayload as unknown as Record<string, unknown>));
 
     const res = await request(makeApp("/api/agency", agencyRoutes))
       .post("/api/agency/users")
@@ -284,7 +450,7 @@ describe("POST /api/agency/users (AGENCY-01/04)", () => {
   it("lets an admin pass the permission gate (isAdmin bypass)", async () => {
     AUTH_USER_PAYLOAD = adminRolesPayload;
     const token = generateToken(adminRolesPayload.id);
-    (p.user.findUnique as jest.Mock).mockResolvedValue({ id: adminRolesPayload.id, maxSponsoredUsers: 2 });
+    (p.user.findUnique as jest.Mock).mockResolvedValue(visRoles({ id: adminRolesPayload.id, maxSponsoredUsers: 2 }));
     (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
     (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
     (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
@@ -395,5 +561,46 @@ describe("PUT /api/users/:id ceiling (AGENCY-04 D-11)", () => {
       .set("Authorization", `Bearer ${token}`)
       .send({ maxSponsoredUsers: 99 });
     expect(res.status).toBe(403);
+  });
+});
+
+// Phase 219 (SETP-02, D-05/D-10/D-04) — section-modify gate on the team tab.
+describe("POST /api/agency/users — assertSectionModify (team)", () => {
+  it("agency:users:manage holder with canModify:false row → 403 { error, section: 'team' }", async () => {
+    AUTH_USER_PAYLOAD = actorRolesPayload;
+    VIS_ROWS.push({ sectionKey: "team", visible: true, canModify: false });
+    (p.user.findUnique as jest.Mock).mockImplementation(async () =>
+      visRoles(actorRolesPayload as unknown as Record<string, unknown>),
+    );
+    const token = generateToken(SPONSOR_ID);
+    const res = await request(makeApp("/api/agency", agencyRoutes))
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "mario.rossi", email: "mario@example.com" });
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "Section modify denied", section: "team" });
+    // the handler never ran (gate fires first)
+    expect(p.user.create).not.toHaveBeenCalled();
+  });
+
+  it("no rows (fallback) → the gate passes and the normal flow proceeds (201 pin)", async () => {
+    AUTH_USER_PAYLOAD = actorRolesPayload;
+    (p.user.findUnique as jest.Mock).mockResolvedValue(visRoles({ id: SPONSOR_ID, maxSponsoredUsers: 2 }));
+    (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
+    (p.role.findFirst as jest.Mock).mockResolvedValue({ id: CLOUD_ROLE_ID, name: "Utente Cloud" });
+    (p.user.findFirst as jest.Mock).mockResolvedValue(null);
+    (p.user.create as jest.Mock).mockResolvedValue({
+      id: "sub-user-2",
+      username: "anna.bianchi",
+      email: "anna@example.com",
+      mustChangePassword: false,
+    });
+    const token = generateToken(SPONSOR_ID);
+    const res = await request(makeApp("/api/agency", agencyRoutes))
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "anna.bianchi", email: "anna@example.com" });
+    expect(res.status).toBe(201); // the gate allowed — handler ran to completion
   });
 });

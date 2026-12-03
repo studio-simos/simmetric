@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -30,8 +30,13 @@ import {
   getSlackApiBaseOverride,
 } from "../services/connectors/slack";
 import { splitMessage } from "../services/connectors/telegram";
-import { getAdapter, isPlatformImplemented } from "../services/connectors/registry";
-import type { ConnectorPipelineRow } from "../services/connectors/base";
+import {
+  clearAdapters,
+  getAdapter,
+  isPlatformImplemented,
+  registerAdapter,
+} from "../services/connectors/registry";
+import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
 
 const BOT_TOKEN = "xoxb-unit-test-token-not-a-real-token";
 
@@ -126,10 +131,18 @@ function dmEnvelope(overrides: Record<string, unknown> = {}, eventOverrides: Rec
   };
 }
 
-// ─── D-01: module-load registration ────────────────────────────────────
+// ─── Explicit registration (D-04: no module-load side effect) ──────────
 
-describe("registration (module load)", () => {
-  it("registerAdapter('slack') ran at module load — isPlatformImplemented flips true", () => {
+describe("explicit adapter registration", () => {
+  it("is NOT registered by importing the module — the init must register it (D-04)", () => {
+    clearAdapters();
+    expect(isPlatformImplemented("slack")).toBe(false);
+    expect(getAdapter("slack")).toBeUndefined();
+  });
+
+  it("registers after an explicit registerAdapter — isPlatformImplemented flips true", () => {
+    clearAdapters();
+    registerAdapter("slack", new SlackAdapter());
     expect(isPlatformImplemented("slack")).toBe(true);
     expect(getAdapter("slack")).toBeInstanceOf(SlackAdapter);
   });
@@ -216,6 +229,45 @@ describe("parseIncomingWebhook (D-01/D-04/D-18/P4)", () => {
     ).toMatchObject({ platformUserId: "D024BE91L" });
   });
 
+  // Cross-tenant binding (T-247): a Slack app's signing secret is shared by
+  // every workspace that installs it, so team_id must match the connector's
+  // OAuth-installed team or one workspace's events could reach another's row.
+  it("drops an envelope whose team_id differs from the connector's slackTeamId (cross-tenant)", () => {
+    const row = connectorRow({
+      configEncrypted: encrypt(JSON.stringify({ slackTeamId: "T0OTHER" })),
+    });
+    expect(
+      adapter.parseIncomingWebhook(dmEnvelope({ team_id: "T123" }), row)
+    ).toBeNull();
+  });
+
+  it("drops an envelope with NO team_id when the connector carries a slackTeamId (fail closed)", () => {
+    const row = connectorRow({
+      configEncrypted: encrypt(JSON.stringify({ slackTeamId: "T123" })),
+    });
+    expect(
+      adapter.parseIncomingWebhook(dmEnvelope({ team_id: undefined }), row)
+    ).toBeNull();
+  });
+
+  it("accepts an envelope whose team_id matches the connector's slackTeamId", () => {
+    const row = connectorRow({
+      configEncrypted: encrypt(JSON.stringify({ slackTeamId: "T123" })),
+    });
+    expect(
+      adapter.parseIncomingWebhook(dmEnvelope({ team_id: "T123" }), row)
+    ).toMatchObject({ platformUserId: "D024BE91L" });
+  });
+
+  it("skips the team_id binding when the connector carries no slackTeamId (non-OAuth install)", () => {
+    const row = connectorRow({
+      configEncrypted: encrypt(JSON.stringify({})),
+    });
+    expect(
+      adapter.parseIncomingWebhook(dmEnvelope({ team_id: "T123" }), row)
+    ).toMatchObject({ platformUserId: "D024BE91L" });
+  });
+
   it("maps a non-text im message to text null (politeness fallback downstream)", () => {
     const msg = adapter.parseIncomingWebhook(dmEnvelope({}, { text: undefined }));
     expect(msg).toMatchObject({ platformMessageId: "Ev0PV52K21", text: null });
@@ -266,6 +318,18 @@ describe("sendMessage (D-10)", () => {
     await expect(adapter.sendMessage(connectorRow(), "D024BE91L", "hi")).rejects.toMatchObject({
       name: "SlackApiError",
       status: 502,
+    });
+  });
+
+  it("non-2xx JSON body WITHOUT an `ok` field → SlackApiError, not a silent success (WR-02)", async () => {
+    // An air-gap mirror / gateway error page can return parseable JSON with no
+    // `ok` key. `parsed.ok === false` alone would read that as success.
+    queueSlackResponse({ message: "upstream unavailable" }, 503);
+
+    const adapter = new SlackAdapter();
+    await expect(adapter.sendMessage(connectorRow(), "D024BE91L", "hi")).rejects.toMatchObject({
+      name: "SlackApiError",
+      status: 503,
     });
   });
 

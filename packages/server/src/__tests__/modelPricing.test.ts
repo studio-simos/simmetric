@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -78,14 +78,15 @@ describe("getModelPricing — cache contract (D6)", () => {
     expect(prisma.providerModel.findUnique).toHaveBeenCalledTimes(2);
   });
 
-  it("N/A is a cacheable verdict: pricing unset → null (cached; never 'free')", async () => {
+  it("legacy unset row (pre-default-0) -> null (cached)", async () => {
     (prisma.providerModel.findUnique as jest.Mock).mockResolvedValue(
       pricingRow({ inputCostPerToken: null, outputCostPerToken: null }),
     );
 
     const verdict = await getModelPricing("prov-3", "cloud-unset");
     expect(verdict).toBeNull();
-    // The null verdict is cached — no second query.
+    // The null verdict is cached — no second query. Since quick 261116-ojl this
+    // is the defensive verdict for a missing or legacy configuration only.
     await getModelPricing("prov-3", "cloud-unset");
     expect(prisma.providerModel.findUnique).toHaveBeenCalledTimes(1);
   });
@@ -101,7 +102,7 @@ describe("getModelPricing — cache contract (D6)", () => {
     expect(prisma.providerModel.findUnique).not.toHaveBeenCalled();
   });
 
-  it("local model with $0.00 rates → pricing WITH zero rates (free is a REAL verdict, distinct from N/A)", async () => {
+  it("default-0 policy: explicit Decimal(0) rates → zero pricing AND calculateCost totals 0.000000 USD", async () => {
     (prisma.providerModel.findUnique as jest.Mock).mockResolvedValue(
       pricingRow({ inputCostPerToken: new Prisma.Decimal(0), outputCostPerToken: new Prisma.Decimal(0), currency: "USD" }),
     );
@@ -111,6 +112,14 @@ describe("getModelPricing — cache contract (D6)", () => {
     expect(pricing).not.toBeNull();
     expect(String(pricing!.inputCostPerToken)).toBe("0");
     expect(String(pricing!.outputCostPerToken)).toBe("0");
+
+    // quick 261116-ojl: the whole zero path proves $0.00 is a REAL, computed
+    // verdict — not an absence. Money math stays in Decimal.
+    const cost = calculateCost(pricing!, 10_000, 2_000);
+    expect(cost.promptCost.toFixed(6)).toBe("0.000000");
+    expect(cost.completionCost.toFixed(6)).toBe("0.000000");
+    expect(cost.totalCost.toFixed(6)).toBe("0.000000");
+    expect(cost.currency).toBe("USD");
   });
 });
 

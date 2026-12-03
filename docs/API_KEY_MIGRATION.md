@@ -1,18 +1,24 @@
-# API Key HMAC Migration Runbook (SCALE-03 / )
+# API Key HMAC Migration Runbook (SCALE-03)
 
 Operator runbook for migrating the API-key verification path from the
 bcrypt-loop lookup (`api_keys.hashedKey` + `findMany({prefix})` + `bcrypt.compare`,
-capped at `take: 10` by CSW-05/) to a keyed-HMAC O(1) digest lookup
+capped at `take: 10` by CSW-05) to a keyed-HMAC O(1) digest lookup
 (`api_keys.key_hash` + `findUnique({key_hash})`). Closes SCALE-03 of the v1.4
-milestone ( — "Keyed-HMAC API Keys").
+milestone — "Keyed-HMAC API Keys".
 
 This is the **only operator surface** for the breaking `api_keys` schema change.
-The migration is **destructive** (it `DROP COLUMN "hashedKey"` and deletes
-existing rows) — it is the ONE documented additive-only exception (CC-02 in
-`.planning/milestones/v1.4-REQUIREMENTS.md`, case #2 from `docs/MIGRATION_SAFETY.md:93` — "Schema
-refactor with explicit consent"). `pnpm audit:migrations` flags it as
-destructive; CI's `migration-safety-check` job blocks the PR unless
-`PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION` is set.
+The change originally shipped as a **destructive** migration,
+`20260827120000_api_keys_key_hash_hmac` (it `DROP COLUMN "hashedKey"` and
+deleted existing rows) — the ONE documented additive-only exception (the
+schema-refactor-with-explicit-consent case, #2 in `docs/MIGRATION_SAFETY.md`).
+That standalone migration **no longer exists in the current tree**: it was
+flattened into the single additive baseline `00000000000000_init`, which
+already declares `api_keys."key_hash"` and never had `hashedKey`.
+`pnpm audit:migrations` therefore reports **63 migrations, all additive, 0
+destructive**, and CI's `migration-safety-check` job has no destructive
+migration left to block. The rest of this runbook is retained as the
+historical operator procedure for deployments upgrading from a pre-squash
+chain.
 
 > **Why the migration is breaking (irreversible by design).** Bcrypt hashes
 > **cannot** be converted to HMAC-SHA256 digests — they are different
@@ -61,26 +67,34 @@ their bcrypt hashes are dropped.
 
 3. **Set `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION`** as a GitHub Actions
 **repo Variable** (Settings → Secrets and variables → Actions → Variables)
-to `yes` (or `1` / `true`) so CI's `migration-safety-check` job passes the
-destructive migration. This is case #2 from `docs/MIGRATION_SAFETY.md:93`
-("Schema refactor with explicit consent"). Without this variable the PR's
-CI is red with `::error::Destructive Prisma migration(s) detected`.
+to `yes` (or `1` / `true`) if the PR carries a destructive migration (for
+example while reconciling a pre-squash chain — the re-baseline runbook in
+`docs/MIGRATION_SAFETY.md` requires it for `prisma migrate resolve` too). This
+is case #2 from `docs/MIGRATION_SAFETY.md:189` ("Schema refactor with explicit
+consent"). Without this variable the PR's CI is red with
+`::error::Destructive Prisma migration(s) detected`.
 
 ## Upgrade steps
 
-1. **Apply the migration** — the migration
-`20260827120000_api_keys_key_hash_hmac` drops the bcrypt `hashedKey`
-column, deletes existing rows (invalidated by design D-02), adds the
-`key_hash TEXT NOT NULL` column, and creates the unique index backing
-`findUnique({key_hash})`:
+1. **Apply the schema change** — on the current tree there is no standalone
+migration to apply. The squashed baseline `00000000000000_init` already
+creates `api_keys."key_hash" TEXT NOT NULL` and the unique index
+`api_keys_key_hash_key`, and the table has no `hashedKey` column, so the
+standard migration command is a no-op for this change:
 ```bash
 pnpm --filter server db:migrate # dev
 # or in prod:
 prisma migrate deploy
 ```
-The `DELETE FROM "api_keys"` before `ADD COLUMN ... NOT NULL` is intentional
-(the NOT NULL column cannot apply on a populated table without a default;
-there is no backfill — see "Why the migration is breaking" above).
+The historical `20260827120000_api_keys_key_hash_hmac` migration dropped the
+bcrypt `hashedKey` column, deleted existing rows (invalidated by design D-02),
+added the `key_hash TEXT NOT NULL` column, and created the unique index
+backing `findUnique({key_hash})`. Its `DELETE FROM "api_keys"` before
+`ADD COLUMN ... NOT NULL` was intentional (the NOT NULL column cannot apply on
+a populated table without a default; there is no backfill — see "Why the
+migration is breaking" above). If you are upgrading a database that still
+carries the pre-squash 25-migration chain, follow the "Re-baseline Runbook" in
+`docs/MIGRATION_SAFETY.md`.
 
 2. **Restart the server.** On boot, `seedService.seedWidgetApiKey` runs and
 re-seeds the widget service-account `api_keys` row with the HMAC digest of
@@ -120,7 +134,7 @@ plaintext is the only copy — store it securely at the client.
 
 ## Rollback
 
-This is a **one-way migration** . The bcrypt `hashedKey` column is
+This is a **one-way migration**. The bcrypt `hashedKey` column is
 dropped; rollback requires authoring a downgrade migration that re-adds
 the column and re-seeding bcrypt rows from scratch (the old bcrypt hashes
 are gone — they cannot be reconstructed from the raw keys, which were never
@@ -154,10 +168,13 @@ curl -H "X-Api-Key: <WIDGET_API_KEY value>" http://localhost:3000/api/internal/w
 # A newly-issued admin key authenticates against an admin API route:
 curl -H "X-Api-Key: <new-admin-sk-key>" http://localhost:3000/api/internal/widget/<widget-id>/config
 
-# The audit reports the migration as destructive (the SCALE-03 exception):
+# The audit shows the current tree as entirely additive — the key_hash
+# schema ships inside 00000000000000_init, so the standalone migration has
+# no row (the SCALE-03 destructive exception is historical):
 pnpm audit:migrations
-grep "api_keys_key_hash_hmac" docs/MIGRATION_AUDIT.md
-# → 20260827120000_api_keys_key_hash_hmac | 2026-08-27 | destructive | DROP COLUMN, DELETE
+# → Total: 63 migrations · Additive: 63 · Destructive: 0
+grep "api_keys_key_hash_hmac" docs/MIGRATION_AUDIT.md \
+  || echo "no standalone row — flattened into 00000000000000_init"
 ```
 
 ## Env Var Reference
@@ -166,7 +183,7 @@ grep "api_keys_key_hash_hmac" docs/MIGRATION_AUDIT.md
 | ------------------------ | -------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
 | `API_KEY_HMAC_SECRET` | yes | HMAC-SHA256 signing secret for API-key digests (base64-encoded, exactly 32 raw bytes). | `openssl rand -base64 32` |
 | `WIDGET_API_KEY` | yes\* | The raw widget service key (sent as `X-Api-Key`). Unchanged by this migration — only the `api_keys` row's hash column changes. \*Required when the widget is enabled. | Existing value — do NOT rotate it as part of this runbook. |
-| `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION` | CI only | Unlocks CI's `migration-safety-check` job for the destructive migration. Set as a GitHub repo **Variable** (not a Secret — it must be readable by the workflow). | `yes` / `1` / `true` |
+| `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION` | CI only | Unlocks CI's `migration-safety-check` job when a destructive migration is present; also required by the re-baseline runbook. Set as a GitHub repo **Variable** (not a Secret — it must be readable by the workflow). | `yes` / `1` / `true` |
 
 Validation of `API_KEY_HMAC_SECRET` is performed at the consumption site in
 `packages/server/src/services/apiKeyService.ts` (NOT in `config/env.ts`),
@@ -177,11 +194,13 @@ returns 500 (fail-loud, not 401).
 
 ## Related documents
 
-- `docs/MIGRATION_SAFETY.md:93` — case #2 ("Schema refactor with explicit
-consent"), the precedent this migration cites.
-- `docs/MIGRATION_AUDIT.md` — the regenerated audit report; the
-`20260827120000_api_keys_key_hash_hmac` migration is listed as
-`destructive` (the SCALE-03 exception). CI drift-checks this file.
+- `docs/MIGRATION_SAFETY.md:189` — case #2 ("Schema refactor with explicit
+consent"), the precedent this migration cites; its "Re-baseline Runbook"
+covers reconciling a pre-squash database.
+- `docs/MIGRATION_AUDIT.md` — the regenerated audit report; it lists 63
+additive migrations and 0 destructive, with no
+`20260827120000_api_keys_key_hash_hmac` row (flattened into
+`00000000000000_init`). CI drift-checks this file.
 - `docs/ENCRYPTION_KEY_ROTATION.md` — the sibling operator runbook for
 `ENCRYPTION_KEY` rotation; this runbook mirrors its structure (operator
 surface, pre-upgrade checklist, step-by-step, rollback note).

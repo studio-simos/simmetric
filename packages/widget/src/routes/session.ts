@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -6,6 +6,8 @@
 import { Router, type Request, type Response, type Router as RouterType } from "express";
 import { widgetSessionCreateSchema } from "@simmetric-chat/shared";
 import { createSession } from "../services/widgetApi";
+import { resolveClientIp } from "../utils/clientIp";
+import { forwardedVisitorOrigin } from "../utils/visitorOrigin";
 import { logger } from "../utils/logger";
 
 const router: RouterType = Router();
@@ -24,7 +26,13 @@ router.post("/", async (req: Request, res: Response) => {
   const { widgetId } = parsed.data;
 
   try {
-    const result = await createSession(widgetId, req.ip);
+    // 20261014-ipfix: store the REAL visitor IP (CF-Connecting-IP behind
+    // Cloudflare) for audit — req.ip collapsed to the ingress for everyone.
+    const result = await createSession(
+      widgetId,
+      resolveClientIp(req),
+      forwardedVisitorOrigin(req),
+    );
     res.status(201).json({
       sessionToken: result.sessionToken,
       expiresAt: result.expiresAt,
@@ -39,6 +47,14 @@ router.post("/", async (req: Request, res: Response) => {
     // gracefully (503) instead of a generic 500.
     if (err.response?.status === 402) {
       res.status(503).json({ error: "Widget disabled" });
+      return;
+    }
+    // 261117-fqz: upstream 403 = the per-widget origin allowlist refused the
+    // embed (or the embedder origin could not be decided while the widget has
+    // an allowlist). That is a policy denial, not a server fault — mirror the
+    // status instead of reporting a generic 500.
+    if (err.response?.status === 403) {
+      res.status(403).json({ error: "Origin not allowed" });
       return;
     }
     logger.error("[widget/session] Failed to create session", { error: err.message });

@@ -22,12 +22,12 @@ COPY packages/widget/package.json packages/widget/
 RUN --mount=type=cache,id=pnpm-store-collector,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
 
-# Copy source code
+# ─── Layer: shared ──── (quick 261007-fsa: pack-build nel SUO layer — cache-skip se il source è invariato) ────
 COPY packages/shared/ packages/shared/
-COPY packages/collector/ packages/collector/
+RUN pnpm --filter shared build
 
-# Build shared first, then collector
-RUN pnpm --filter shared build && pnpm --filter collector build
+# ─── Layer: collector (source-only: la cache-dir reranker va dopo) ────
+COPY packages/collector/ packages/collector/
 
 # Phase 93 / DEP-06: ensure the reranker cache dir exists in the builder stage
 # so the runtime COPY below always succeeds (empty if unseeded → air-gap runtime
@@ -35,6 +35,9 @@ RUN pnpm --filter shared build && pnpm --filter collector build
 # populated if the operator ran `pnpm seed:reranker` before `docker build`).
 # `.cache/` is in .gitignore so this never leaks into the repo, only the image.
 RUN mkdir -p packages/collector/.cache/huggingface
+
+# ─── Layer: collector build ──── (skipped se il source collector è invariato; cache-stabile via .dockerignore **/storage) ────
+RUN pnpm --filter collector build
 
 # Stage 2: Runtime
 FROM node:24-slim AS runtime
@@ -57,9 +60,12 @@ COPY packages/frontend/package.json packages/frontend/
 COPY packages/collector/package.json packages/collector/
 COPY packages/widget/package.json packages/widget/
 
-# Install production dependencies only
+# Install production dependencies ONLY for this service (quick 261007-fsa):
+# filtered install — collector + its workspace prod deps (shared); the server/widget
+# frontend prod sets do NOT enter this image (the collector's own native stack —
+# @lancedb/lancedb, onnxruntime transformer deps, tesseract wrappers — IS its prod set, kept).
 RUN --mount=type=cache,id=pnpm-store-collector,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile --prod
+    pnpm install --frozen-lockfile --prod --filter "collector..."
 
 # Copy built artifacts
 COPY --from=builder /app/packages/shared/dist/ packages/shared/dist/

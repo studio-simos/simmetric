@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -15,24 +15,55 @@
 // configured quota — admin included; unset = unlimited (D-10).
 
 import { Prisma } from "@prisma/client";
+import { quotaBreach, type QuotaBreachPayload } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getSetting } from "./systemConfigService";
 
+/**
+ * Storage-accounting attribution horizon (2026-10-06 "users-badge storage
+ * gap-close"): the D-13 per-user byte accounting attributes durable
+ * Documents via their ORIGINATING done-draft row — and the attribution
+ * filters `expiresAt > now`. A done draft was left with the STAGE retention
+ * expiry (30d default), so the user's durable storage usage silently fell
+ * to the org bucket after retention: the per-user GB cap became a rolling
+ * ~30-day window. Any row that becomes a PERMANENT attribution anchor
+ * (direct-upload attribution rows + the done-persist renewal in
+ * uploadDraftService) carries this horizon instead — far past every
+ * retention value, reaper-invisible (done drafts are already excluded by
+ * the reaper's parseStatus selector).
+ */
+export const STORAGE_ATTRIBUTION_HORIZON_DAYS = 36500; // 100 years
+
+export function attributionHorizonExpiry(now = new Date()): Date {
+  return new Date(now.getTime() + STORAGE_ATTRIBUTION_HORIZON_DAYS * 86400000);
+}
+
 /** Quota kinds riding the reset ledger. Only "tokens" resets today — storage
  * is a cap on stored bytes, not a rolling allowance (D-12). */
-export type QuotaKind = "tokens" | "storage";
+/** Quota kinds riding the reset ledger AND the metering state tables —
+ * string, NOT a Prisma enum (repo A4 idiom; kinds extend additively).
+ * "tokens" resets (207), "storage" never resets (a cap, D-12), "cost" is
+ * the Phase 216 addition (COST-01/03 — the € quota; resets per 216 D-10). */
+export type QuotaKind = "tokens" | "storage" | "cost";
 
 /**
  * Typed service error — the route maps status+payload 1:1 (AgencyError
  * pattern, agencyUserService.ts:30-41). The `quota` field is the contract
  * the frontend/widget/connector handlers key on (206 D-12; 207 D-04).
  */
+/**
+ * The payload is typed against the shared breach family: `quota`, when present,
+ * must be a member of QUOTA_BREACH_KINDS. Non-breach payloads (402 seats, plain
+ * 400s) carry only `error`, which the partial intersection still admits.
+ */
+export type ErrorPayload = { error: string } & Partial<QuotaBreachPayload> & Record<string, unknown>;
+
 export class QuotaError extends Error {
   status: number;
-  payload: Record<string, unknown>;
+  payload: ErrorPayload;
 
-  constructor(status: number, payload: Record<string, unknown>) {
+  constructor(status: number, payload: ErrorPayload) {
     super(String(payload.error ?? "Quota error"));
     this.status = status;
     this.payload = payload;
@@ -64,20 +95,6 @@ export async function latestAnchor(userId: string, kind: QuotaKind) {
 export async function windowStart(userId: string, kind: QuotaKind): Promise<Date> {
   const anchor = await latestAnchor(userId, kind);
   return anchor ? anchor.at : EPOCH;
-}
-
-/**
- * Token usage for the CURRENT window: SUM of WorkspaceTokenUsage.totalTokens
- * since the latest reset anchor (D-01). The userId index makes this one
- * bounded indexed query; window-bounding keeps it off unbounded history.
- */
-export async function getTokenWindowUsage(userId: string): Promise<number> {
-  const start = await windowStart(userId, "tokens");
-  const agg = await prisma.workspaceTokenUsage.aggregate({
-    _sum: { totalTokens: true },
-    where: { userId, createdAt: { gt: start } },
-  });
-  return agg._sum.totalTokens ?? 0;
 }
 
 /**
@@ -131,30 +148,12 @@ export async function resolveTokenQuota(userId: string): Promise<QuotaResolution
   return { limit: null, source: "unset" };
 }
 
-/**
- * D-03 site 1 (chat): pre-turn token quota check. Throws the 409 family on
- * breach; resolves unlimited silently when no quota binds the user. The
- * check NEVER runs mid-stream (D-06 — pre-turn only, accepted overage
- * window). Callers pass the quota principal (D-05) — for the chat site that
- * is the acting user; anonymous surfaces resolve their own principal before
- * calling (Plan 03).
- */
-export async function checkTokenQuota(principalId: string): Promise<void> {
-  const resolution = await resolveTokenQuota(principalId);
-  if (resolution.limit == null) return;
-  const used = await getTokenWindowUsage(principalId);
-  if (used >= resolution.limit) {
-    const start = await windowStart(principalId, "tokens");
-    throw new QuotaError(409, {
-      error: "Token quota reached",
-      quota: "tokens",
-      limit: resolution.limit,
-      used,
-      windowStart: start.toISOString(),
-    });
-  }
-}
-
+// Phase 216 (COST-01/02, D-09 — decisione owner): the token GATE is retired
+// (checkTokenQuota / getTokenWindowUsage removed — the four consumption sites
+// reserve/settle via costQuotaService; the token columns stay inert in
+// schema per the additive-only policy). resolveTokenQuota/windowStay for
+// reads and the anchor machinery remain: the routes' legacy read shape
+// (216-03 rewrites) and the sweeps still consume them.
 /**
  * D-02/D-11: write a reset anchor (manual or cron). NEVER deletes or zeroes
  * usage rows (P1 prohibition — 203 cost history stays truthful). Idempotency:
@@ -309,29 +308,89 @@ function gbToBytes(limitGb: number): Prisma.Decimal {
  * org's first admin member (lowest createdAt, roleInOrg "admin" — A3).
  * The widget proxy authenticates as the shared widget-service@system account
  * (P2: NEVER a quota principal) — anonymous visitor consumption attributes
- * to the org owner so per-user quotas mean something on exactly the SaaS
- * surfaces this milestone sells. Unresolvable (data corruption: workspace
- * without org / org without admin) → fail-LOUD Error — the caller's catch
- * surfaces a 500 rather than mis-attributing to the service account or
- * silently allowing (fail-closed beats wrong attribution).
+ * to an org owner so per-user quotas mean something on exactly the SaaS
+ * surfaces this milestone sells.
+ *
+ * widget-quota-principal (2026-10-13): PRIORITY CHAIN —
+ *   1. SaaS arm: a REAL org binding (≠ the zero-UUID @default sentinel) →
+ *      its first admin member, unchanged.
+ *   2. COMMUNITY arm: no org binding (null or the sentinel) → the
+ *      workspace's PROJECT CREATOR (createdBy). Workspace.organizationId
+ *      DEFAULTS to the zero-UUID sentinel, so "workspace without org" is the
+ *      NORMAL state on community/air-gap deployments (DB probe: 6/7 live
+ *      workspaces on the sentinel, all with a populated project creator) —
+ *      treating it as data corruption made every community widget-chat a
+ *      hard 500. Per-user attribution stays meaningful: anonymous consume
+ *      draws the project owner's quota.
+ *   3. Both unresolvable (nonexistent workspace / project without a creator,
+ *      or a REAL org with no admin member — the latter is genuine SaaS data
+ *      corruption the community arm cannot repair) → fail-LOUD Error — the
+ *      caller's catch surfaces a 500 rather than mis-attributing to the
+ *      service account or silently allowing (fail-closed beats wrong
+ *      attribution).
  */
-export async function resolveWidgetQuotaPrincipal(workspaceId: string): Promise<string> {
+export async function resolveWidgetQuotaPrincipal(
+  workspaceId: string,
+  // Quick 261020-gf5: the per-widget cost-attribution OVERRIDE (null/undefined
+  // = the default arms below, byte-identical behavior). Validated AT WRITE
+  // (admin-only; member of the widget's org); re-verified HERE live (a user
+  // deleted or orgless after the write must not hijack the attribution) — a
+  // stale override WARNS and falls through to the standard chain. Falls are
+  // availability-first BY DESIGN: the embedded public surface must never die
+  // for an attribution preference, while the DEFAULT arm keeps the strict
+  // fail-loud contract (mis-attribution is worse than a failed turn there —
+  // same P2 doctrine as the connector's creator arm).
+  overrideUserId?: string | null,
+): Promise<string> {
   const ws = await prisma.workspace.findUnique({
     where: { id: workspaceId },
-    select: { organizationId: true },
+    select: { organizationId: true, project: { select: { createdBy: true } } },
   });
-  if (!ws?.organizationId || ws.organizationId === "00000000-0000-0000-0000-000000000000") {
-    throw new Error("Widget quota principal unresolvable: workspace has no organization");
+  if (!ws) {
+    throw new Error(
+      `Widget quota principal unresolvable: workspace ${workspaceId} not found`,
+    );
   }
-  const admin = await prisma.organizationMember.findFirst({
-    where: { organizationId: ws.organizationId, deletedAt: null, roleInOrg: "admin" },
-    orderBy: { joinedAt: "asc" },
-    select: { userId: true },
-  });
-  if (!admin) {
-    throw new Error(`Widget quota principal unresolvable: org ${ws.organizationId} has no admin member`);
+
+  const hasRealOrg =
+    !!ws.organizationId && ws.organizationId !== "00000000-0000-0000-0000-000000000000";
+  if (overrideUserId) {
+    const overrideUser = await prisma.user.findUnique({
+      where: { id: overrideUserId },
+      select: { id: true, organizationMemberships: { where: { deletedAt: null }, select: { userId: true }, take: 1 } },
+    });
+    if (overrideUser) {
+      return overrideUserId;
+    }
+    logger.warn(
+      `[quota] widget cost-attribution override ${overrideUserId} is stale (user gone/orgless) — falling back to the default principal arm`,
+    );
   }
-  return admin.userId;
+
+  if (hasRealOrg) {
+    const admin = await prisma.organizationMember.findFirst({
+      where: { organizationId: ws.organizationId, deletedAt: null, roleInOrg: "admin" },
+      orderBy: { joinedAt: "asc" },
+      select: { userId: true },
+    });
+    if (admin) {
+      return admin.userId;
+    }
+    // A REAL org without any admin member is genuine data corruption (SaaS
+    // surface) — the community arm cannot repair this case.
+    throw new Error(
+      `Widget quota principal unresolvable: org ${ws.organizationId} has no admin member`,
+    );
+  }
+  // Community arm — the workspace's project creator (always populated on
+  // community deployments; see DB-probe evidence in the debug session).
+  const creator = ws.project?.createdBy;
+  if (creator) {
+    return creator;
+  }
+  throw new Error(
+    `Widget quota principal unresolvable: workspace ${workspaceId} has no organization and its project has no creator`,
+  );
 }
 
 /**
@@ -355,12 +414,13 @@ export async function checkStorageQuota(
   const usage = await computeStorageUsage(client, principalId, now);
   const limitBytes = gbToBytes(resolution.limit);
   if (usage.totalBytes + incomingBytes > limitBytes.toNumber()) {
-    throw new QuotaError(409, {
-      error: "Storage limit reached",
-      quota: "storage",
-      limit: resolution.limit,
-      used: usage.totalBytes,
-    });
+    throw new QuotaError(
+      409,
+      quotaBreach("storage", "Storage limit reached", {
+        limit: resolution.limit,
+        used: usage.totalBytes,
+      }),
+    );
   }
   return usage;
 }

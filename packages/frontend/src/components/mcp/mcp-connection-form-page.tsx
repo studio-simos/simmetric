@@ -1,0 +1,568 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { X } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+
+import { FormPage } from "@/components/layout/form-page";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useKeyedReset } from "@/hooks/use-keyed-reset";
+import { ApiError } from "@/lib/api";
+import { MCP_TRANSPORTS, type McpConnection, type McpTransport } from "@/lib/mcp-types";
+import { useMe } from "@/queries/use-auth";
+import {
+  useCreateMcpConnection,
+  useMcpConnectionList,
+  useUpdateMcpConnection,
+} from "@/queries/use-mcp-connections";
+import { useProjects } from "@/queries/use-projects";
+import { useWorkspaces } from "@/queries/use-workspaces";
+
+function messageFor(error: unknown, fallback: string): string {
+  return error instanceof ApiError && error.message ? error.message : fallback;
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+interface HeaderRow {
+  name: string;
+  value: string;
+}
+
+function destinationOf(connection: McpConnection | null): string {
+  if (connection?.projectId) return `project:${connection.projectId}`;
+  if (connection?.workspaceId) return `workspace:${connection.workspaceId}`;
+  return "";
+}
+
+/**
+ * Create and edit an MCP connection. This used to be a dialog owned by the
+ * list; the fields, validation rules and submit bodies are unchanged, only the
+ * frame is a page. Edit reads the connection from the list every screen reads
+ * and selects it by id, so a missing row is a distinct not-found state.
+ *
+ * A connection belongs to exactly one project or one workspace — the server's
+ * schema rejects both and neither — so the destination is a single choice
+ * whose value carries which of the two it is. The update schema cannot move a
+ * connection between scopes (nor clear one), so an existing row keeps the
+ * destination read-only.
+ */
+export function McpConnectionFormPage({ connectionId }: { connectionId?: string }): ReactNode {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const me = useMe();
+  const isEdit = connectionId !== undefined;
+  const isAdmin = (me.data?.permissions ?? []).includes("admin:settings");
+
+  const list = useMcpConnectionList(isAdmin && isEdit);
+  const projectsQuery = useProjects(isAdmin);
+  const workspacesQuery = useWorkspaces(isAdmin);
+  const create = useCreateMcpConnection();
+  const update = useUpdateMcpConnection();
+
+  const connection = isEdit
+    ? (list.data?.connections.find((entry) => entry.id === connectionId) ?? null)
+    : null;
+  // A row the reply named but could not be read is not a missing connection.
+  const skipped = list.data?.skipped ?? 0;
+
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [transport, setTransport] = useState<McpTransport>("sse");
+  const [destination, setDestination] = useState("");
+  const [headers, setHeaders] = useState<HeaderRow[]>([]);
+  // quick 261117-stu: static auth. The credential is ALWAYS an empty input —
+  // it is never seeded from the row (the server never returns it); an empty
+  // value on save means "keep the stored one".
+  const [authMode, setAuthMode] = useState<"none" | "static">("none");
+  const [credential, setCredential] = useState("");
+  const [authHeaderName, setAuthHeaderName] = useState("Authorization");
+  const [authValuePrefix, setAuthValuePrefix] = useState("Bearer ");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // The entity key reseeds the form on the render that first has the row,
+  // never a frame later from an effect.
+  useKeyedReset(
+    connection?.id ?? (isEdit ? "" : "new"),
+    () => {
+      setName(connection?.name ?? "");
+      setUrl(connection?.url ?? "");
+      setTransport(connection?.transportType ?? "sse");
+      setDestination(destinationOf(connection));
+      setHeaders(
+        Object.entries(connection?.headers ?? {}).map(([headerName, value]) => ({
+          name: headerName,
+          value,
+        })),
+      );
+      setAuthMode(connection?.authType === "static" ? "static" : "none");
+      setCredential("");
+      setAuthHeaderName(connection?.authHeaderName ?? "Authorization");
+      setAuthValuePrefix(connection?.authValuePrefix ?? "Bearer ");
+      setError(null);
+      setSaving(false);
+    },
+    { runOnMount: true },
+  );
+
+  // OAuth credentials are not ours to rewrite from a rename: the field stays
+  // off the wire entirely, so the stored row keeps what it had.
+  const isOauth = connection?.authType === "oauth";
+  // The update schema cannot move a connection between scopes — and cannot
+  // clear one — so an editable destination would promise a change that never
+  // travels. It stays read-only on an existing row.
+  const destinationsUnavailable = projectsQuery.isError || workspacesQuery.isError;
+  const blocked = !connection && destinationsUnavailable;
+
+  const submit = async () => {
+    const trimmedName = name.trim();
+    const trimmedUrl = url.trim();
+    if (trimmedName.length === 0) {
+      setError(t("settings.mcp.dialog.nameRequired"));
+      return;
+    }
+    if (!isHttpUrl(trimmedUrl)) {
+      setError(t("settings.mcp.dialog.urlInvalid"));
+      return;
+    }
+    if (!connection && destination === "") {
+      setError(t("settings.mcp.dialog.destinationRequired"));
+      return;
+    }
+    if (blocked) {
+      setError(t("settings.mcp.dialog.destinationsError"));
+      return;
+    }
+    // quick 261117-stu: a static connection needs a credential the first time.
+    // On edit, an existing blob means an empty input keeps it.
+    if (authMode === "static" && credential.length === 0 && !connection?.hasCredential) {
+      setError(t("settings.mcp.dialog.credentialRequired"));
+      return;
+    }
+
+    const headerMap: Record<string, string> = {};
+    for (const row of headers) {
+      const headerName = row.name.trim();
+      if (headerName.length === 0) continue;
+      headerMap[headerName] = row.value;
+    }
+
+    // quick 261117-stu: auth fields travel only on non-oauth rows. The
+    // credential is included only when typed (empty = keep the stored blob);
+    // choosing "none" on a static row reaches the server and clears it.
+    const staticFields = isOauth
+      ? {}
+      : {
+          authType: authMode,
+          ...(authMode === "static"
+            ? {
+                authHeaderName: authHeaderName.trim() || "Authorization",
+                authValuePrefix,
+              }
+            : {}),
+          ...(authMode === "static" && credential.length > 0 ? { credential } : {}),
+        };
+
+    setError(null);
+    setSaving(true);
+    try {
+      if (connection) {
+        await update.mutateAsync({
+          id: connection.id,
+          name: trimmedName,
+          url: trimmedUrl,
+          transportType: transport,
+          ...(isOauth ? {} : { headers: headerMap }),
+          ...staticFields,
+        });
+        toast.success(t("settings.mcp.dialog.updated"));
+      } else {
+        const [kind, id] = destination.split(":");
+        await create.mutateAsync({
+          name: trimmedName,
+          url: trimmedUrl,
+          transportType: transport,
+          ...(kind === "project" ? { projectId: id ?? "" } : { workspaceId: id ?? "" }),
+          ...(Object.keys(headerMap).length > 0 ? { headers: headerMap } : {}),
+          ...staticFields,
+        });
+        toast.success(t("settings.mcp.dialog.created"));
+      }
+      void navigate({ to: "/mcp-connections" });
+    } catch (err) {
+      setError(
+        messageFor(
+          err,
+          t(connection ? "settings.mcp.dialog.updateError" : "settings.mcp.dialog.createError"),
+        ),
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const destinations = [
+    ...(projectsQuery.data ?? []).map((project) => ({
+      value: `project:${project.id}`,
+      label: t("settings.mcp.targetProject", { name: project.name }),
+    })),
+    ...(workspacesQuery.data ?? []).map((workspace) => ({
+      value: `workspace:${workspace.id}`,
+      label: t("settings.mcp.targetWorkspace", { name: workspace.name }),
+    })),
+  ];
+
+  // An existing connection keeps its destination even when the project and
+  // workspace lists fail: without an option carrying its value the locked
+  // select would fall back to "—" and deny a destination it still has.
+  const connectionDestination = connection ? destinationOf(connection) : "";
+  const destinationInList = destinations.some((entry) => entry.value === connectionDestination);
+  const fallbackDestination =
+    connection && connectionDestination !== "" && !destinationInList
+      ? {
+          value: connectionDestination,
+          label: connection.projectId
+            ? t("settings.mcp.targetProject", { name: connection.projectId })
+            : t("settings.mcp.targetWorkspace", {
+                name: connection.workspaceId ?? connectionDestination,
+              }),
+        }
+      : null;
+
+  const loading = me.isLoading || (isEdit && list.isLoading);
+
+  let content: ReactNode;
+  let footer: ReactNode = null;
+
+  if (loading) {
+    content = (
+      <div role="status" aria-label={t("common.loading")} className="space-y-3">
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
+  } else if (me.isError) {
+    content = (
+      <div className="flex flex-col items-start gap-3">
+        <p className="text-sm text-muted-foreground">{t("settings.mcp.sessionError")}</p>
+        <Button type="button" size="sm" onClick={() => void me.refetch()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  } else if (!isAdmin) {
+    content = <p className="text-sm text-muted-foreground">{t("settings.mcp.adminOnly")}</p>;
+  } else if (isEdit && list.isError) {
+    content = (
+      <div className="flex flex-col items-start gap-3">
+        <p className="text-sm text-muted-foreground">{t("settings.mcp.loadError")}</p>
+        <Button type="button" size="sm" onClick={() => void list.refetch()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  } else if (isEdit && list.data === null) {
+    content = (
+      <div className="flex flex-col items-start gap-3">
+        <p className="text-sm text-muted-foreground">{t("settings.mcp.unreadable")}</p>
+        <Button type="button" size="sm" onClick={() => void list.refetch()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  } else if (isEdit && !connection && skipped > 0) {
+    // The id is absent, but the reply named rows it could not read: one of
+    // them may be this connection, so "not found" would be a guess.
+    content = (
+      <div className="flex flex-col items-start gap-3">
+        <p className="text-sm text-muted-foreground">{t("settings.mcp.unreadable")}</p>
+        <Button type="button" size="sm" onClick={() => void list.refetch()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  } else if (isEdit && !connection) {
+    content = (
+      <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-6 text-center">
+        <p className="text-sm text-muted-foreground">{t("settings.mcp.notFound")}</p>
+        <Link to="/mcp-connections" className="text-sm font-medium text-primary hover:underline">
+          {t("settings.mcp.backToList")}
+        </Link>
+      </div>
+    );
+  } else {
+    content = (
+      <div className="space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="mcp-name">{t("settings.mcp.dialog.name")}</Label>
+          <Input
+            id="mcp-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            autoComplete="off"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="mcp-url">{t("settings.mcp.dialog.url")}</Label>
+          <Input
+            id="mcp-url"
+            type="url"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            autoComplete="off"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium">{t("settings.mcp.dialog.transport")}</p>
+          <RadioGroup
+            value={transport}
+            onValueChange={(value) =>
+              setTransport(value === "streamable-http" ? "streamable-http" : "sse")
+            }
+            aria-label={t("settings.mcp.dialog.transport")}
+            className="flex gap-4"
+          >
+            {MCP_TRANSPORTS.map((value) => (
+              <div key={value} className="flex items-center gap-2">
+                <RadioGroupItem value={value} id={`mcp-transport-${value}`} />
+                <Label htmlFor={`mcp-transport-${value}`}>
+                  {t(`settings.mcp.transport.${value}`)}
+                </Label>
+              </div>
+            ))}
+          </RadioGroup>
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="mcp-destination">{t("settings.mcp.dialog.destination")}</Label>
+          <NativeSelect
+            id="mcp-destination"
+            value={destination}
+            disabled={connection !== null}
+            onChange={(event) => setDestination(event.target.value)}
+            className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-60"
+          >
+            <option value="">—</option>
+            {fallbackDestination ? (
+              <option value={fallbackDestination.value}>{fallbackDestination.label}</option>
+            ) : null}
+            {destinations.map((entry) => (
+              <option key={entry.value} value={entry.value}>
+                {entry.label}
+              </option>
+            ))}
+          </NativeSelect>
+          {connection ? (
+            <p className="text-xs text-muted-foreground">
+              {t("settings.mcp.dialog.destinationLocked")}
+            </p>
+          ) : destinationsUnavailable ? (
+            <div className="flex flex-col items-start gap-2">
+              <p role="alert" className="text-sm text-destructive">
+                {t("settings.mcp.dialog.destinationsError")}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void projectsQuery.refetch();
+                  void workspacesQuery.refetch();
+                }}
+              >
+                {t("common.retry")}
+              </Button>
+            </div>
+          ) : projectsQuery.isLoading || workspacesQuery.isLoading ? (
+            <p className="text-xs text-muted-foreground">
+              {t("settings.mcp.dialog.destinationsLoading")}
+            </p>
+          ) : null}
+        </div>
+
+        {isOauth ? (
+          <p className="text-sm text-muted-foreground">{t("settings.mcp.dialog.oauthNote")}</p>
+        ) : (
+          <>
+            <div className="space-y-2">
+              <p className="text-sm font-medium">{t("settings.mcp.dialog.authentication")}</p>
+              <RadioGroup
+                value={authMode}
+                onValueChange={(value) => setAuthMode(value === "static" ? "static" : "none")}
+                aria-label={t("settings.mcp.dialog.authentication")}
+                className="flex gap-4"
+              >
+                <div className="flex items-center gap-2">
+                  <RadioGroupItem value="none" id="mcp-auth-none" />
+                  <Label htmlFor="mcp-auth-none">{t("settings.mcp.dialog.authNone")}</Label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <RadioGroupItem value="static" id="mcp-auth-static" />
+                  <Label htmlFor="mcp-auth-static">{t("settings.mcp.dialog.authStatic")}</Label>
+                </div>
+              </RadioGroup>
+
+              {authMode === "static" ? (
+                <div className="space-y-2">
+                  <Label htmlFor="mcp-credential">
+                    {t("settings.mcp.dialog.credential")}
+                  </Label>
+                  <Input
+                    id="mcp-credential"
+                    type="password"
+                    autoComplete="new-password"
+                    value={credential}
+                    onChange={(event) => setCredential(event.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {connection?.hasCredential
+                      ? t("settings.mcp.dialog.credentialConfigured")
+                      : t("settings.mcp.dialog.credentialHint")}
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="mcp-auth-header-name">
+                        {t("settings.mcp.dialog.authHeaderName")}
+                      </Label>
+                      <Input
+                        id="mcp-auth-header-name"
+                        value={authHeaderName}
+                        onChange={(event) => setAuthHeaderName(event.target.value)}
+                        autoComplete="off"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="mcp-auth-value-prefix">
+                        {t("settings.mcp.dialog.authValuePrefix")}
+                      </Label>
+                      <Input
+                        id="mcp-auth-value-prefix"
+                        value={authValuePrefix}
+                        onChange={(event) => setAuthValuePrefix(event.target.value)}
+                        autoComplete="off"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {t("settings.mcp.dialog.authShapeHint")}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-2">
+            <p className="text-sm font-medium">{t("settings.mcp.dialog.headers")}</p>
+            {headers.map((row, index) => (
+              <div key={index} className="flex items-center gap-2">
+                <Input
+                  aria-label={t("settings.mcp.dialog.headerName")}
+                  value={row.name}
+                  placeholder={t("settings.mcp.dialog.headerName")}
+                  onChange={(event) =>
+                    setHeaders((current) =>
+                      current.map((item, i) =>
+                        i === index ? { ...item, name: event.target.value } : item,
+                      ),
+                    )
+                  }
+                />
+                <Input
+                  aria-label={t("settings.mcp.dialog.headerValue")}
+                  value={row.value}
+                  placeholder={t("settings.mcp.dialog.headerValue")}
+                  onChange={(event) =>
+                    setHeaders((current) =>
+                      current.map((item, i) =>
+                        i === index ? { ...item, value: event.target.value } : item,
+                      ),
+                    )
+                  }
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t("settings.mcp.dialog.removeHeader", { index: index + 1 })}
+                  onClick={() => setHeaders((current) => current.filter((_, i) => i !== index))}
+                >
+                  <X aria-hidden />
+                </Button>
+              </div>
+            ))}
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => setHeaders((current) => [...current, { name: "", value: "" }])}
+            >
+              {t("settings.mcp.dialog.addHeader")}
+            </Button>
+            </div>
+          </>
+        )}
+
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    );
+
+    footer = (
+      <>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={saving}
+          onClick={() => void navigate({ to: "/mcp-connections" })}
+        >
+          {t("common.cancel")}
+        </Button>
+        <Button type="button" onClick={() => void submit()} disabled={saving || blocked}>
+          {saving
+            ? t("settings.mcp.dialog.saving")
+            : t(connection ? "settings.mcp.dialog.submitEdit" : "settings.mcp.dialog.submitCreate")}
+        </Button>
+      </>
+    );
+  }
+
+  return (
+    <FormPage
+      items={[
+        { label: t("routeMeta.mcpConnections.title"), to: "/mcp-connections" },
+        {
+          label: isEdit
+            ? (connection?.name ?? t("routeMeta.mcpConnectionEdit.title"))
+            : t("routeMeta.mcpConnectionNew.title"),
+        },
+      ]}
+      title={t(isEdit ? "routeMeta.mcpConnectionEdit.title" : "routeMeta.mcpConnectionNew.title")}
+      description={t("settings.mcp.dialog.description")}
+      footer={footer}
+    >
+      {content}
+    </FormPage>
+  );
+}

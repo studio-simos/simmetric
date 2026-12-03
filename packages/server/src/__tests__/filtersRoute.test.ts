@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -328,7 +328,7 @@ describe("PATCH /api/filters/:name", () => {
 // ─── Permission constant ─────────────────────────────────────────────────
 
 describe("PERMISSION_NAMES — filters:manage (D-09)", () => {
-  it("includes 'filters:manage' at index 30 (after 'memory:write'; length 41 after the Phase 206 agency:users:manage append)", () => {
+  it("includes 'filters:manage' at index 30 (length 48 after the Phase 2 webstudio:* appends)", () => {
     expect(PERMISSION_NAMES).toContain("filters:manage");
     const idx = PERMISSION_NAMES.indexOf("filters:manage");
     const memoryWriteIdx = PERMISSION_NAMES.indexOf("memory:write");
@@ -340,7 +340,16 @@ describe("PERMISSION_NAMES — filters:manage (D-09)", () => {
     // (indexes 37-38), and Phase 202 the plugins:manage row (index 39).
     // Phase 206 (AGENCY-03 D-07): appends agency:users:manage (index 40,
     // length 41) — filters:manage keeps its index-30 position.
+    // Phase 209 (COSTS-02/03 D-09): appends user:costs:manage (index 41,
+    // length 42). Phase 213/214: appends eventlog:read + analytics:read
+    // (indices 42/43, length 44). Quick 261005-scn (WOWN-01 D-02): inserts
+    // Quick 261005-scn (WOWN-01 D-02): inserts
+    // widget:manage at index 40 (after plugins:manage — length 45). The
+    // appends after index 30 never shift filters:manage's pinned position.
+    // Phase 221 (PRIVLOG): appends privacy:ledger:read as the 46° grant.
+    // Phase 2 (CORE-04): appends webstudio:read + webstudio:write as the
+    // 47°-48° grants (length 48); the pinned index-30 position is untouched.
     expect(idx).toBe(30);
-    expect(PERMISSION_NAMES).toHaveLength(41);
+    expect(PERMISSION_NAMES).toHaveLength(48);
   });
 });

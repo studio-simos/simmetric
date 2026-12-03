@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -45,7 +45,18 @@ jest.mock("../services/license-public-key", () => {
   };
 });
 
-import { initLicense, getLicenseInfo, isFeatureEnabled, getFeatureLimit, verifyLicenseKey } from "../services/licenseService";
+import {
+  initLicense,
+  getLicenseInfo,
+  isFeatureEnabled,
+  getFeatureLimit,
+  setCachedLicense,
+  verifyLicenseKey,
+} from "../services/licenseService";
+import {
+  isCommercialLicense,
+  resetLicensePostureForTests,
+} from "../services/licensePostureRegistry";
 import { getEnv } from "../config/env";
 import { requireFeature, requireFeatureLimit } from "../middleware/license";
 import { logger } from "../utils/logger";
@@ -650,7 +661,7 @@ describe("requireFeatureLimit — QuotaEnforcer precedence (Phase 186 D-06)", ()
     expect(next).toHaveBeenCalled();
   });
 
-  it("(e) enforcer THROW → logger.error with org/flag + 500 response, NEVER the fail-open next() (Pitfall 5)", async () => {
+  it("(i) enforcer THROW → logger.error with org/flag + 500 response, NEVER the fail-open next() (Pitfall 5)", async () => {
     (getEnv as jest.Mock).mockReturnValue(envWith(undefined));
     initLicense();
     prisma.workspace.count.mockResolvedValue(1);
@@ -671,22 +682,89 @@ describe("requireFeatureLimit — QuotaEnforcer precedence (Phase 186 D-06)", ()
     );
   });
 
-  it("(f) limit === Infinity → next() BEFORE anything — enforcer not consulted even if registered", async () => {
+  // ─── D-12 (Phase 14) — Infinity/finite × enforcer/no-enforcer matrix ──
+  // The SaaS plugin raises every numeric plan flag to Infinity at boot; the
+  // middleware now returns at Infinity ONLY when no enforcer is registered,
+  // and the core deny applies only to a FINITE limit. These arms pin both
+  // branches — asserting side effects (count ran / did not run, enforcer
+  // called / not called), not just status codes (T-14-04).
+
+  it("(e) Infinity + enforcer: the count runs and the enforcer verdict 402s", async () => {
     const licenseKey = signTestLicense({ tier: "enterprise", sub: "Test Corp" });
     (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
-    initLicense(); // enterprise max_workspaces = Infinity
-    prisma.workspace.count.mockResolvedValue(100);
+    initLicense(); // enterprise max_widgets = Infinity
+    prisma.widget.count.mockResolvedValue(5);
 
-    const enforcer = jest.fn().mockResolvedValue({ allowed: false });
+    const enforcer = jest.fn().mockResolvedValue({ allowed: false, current: 5, limit: 5 });
     setQuotaEnforcer(enforcer);
 
-    const middleware = requireFeatureLimit("max_workspaces", "workspace");
+    const middleware = requireFeatureLimit("max_widgets", "widget");
     const { req, res, next, state } = makeHarness({ organizationId: ORG_A });
 
     await middleware(req, res, next);
-    expect(state.statusCode).toBe(200);
+    expect(state.statusCode).toBe(402);
+    expect(state.body.feature).toBe("max_widgets");
+    expect(state.body.limit).toBe(5);
+    expect(state.body.current).toBe(5);
+    expect(next).not.toHaveBeenCalled();
+    // Both side effects: the org-scoped count ran exactly once and the
+    // enforcer was consulted exactly once with the count as `current`.
+    expect(prisma.widget.count).toHaveBeenCalledTimes(1);
+    expect(enforcer).toHaveBeenCalledTimes(1);
+    expect(enforcer).toHaveBeenCalledWith({
+      organizationId: ORG_A,
+      flag: "max_widgets",
+      current: 5,
+    });
+  });
+
+  it("(f) Infinity + no enforcer: next() with NO count and NO consult", async () => {
+    const licenseKey = signTestLicense({ tier: "enterprise", sub: "Test Corp" });
+    (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
+    initLicense(); // enterprise max_widgets = Infinity
+    prisma.widget.count.mockResolvedValue(100);
+
+    const middleware = requireFeatureLimit("max_widgets", "widget");
+    const { req, res, next, state } = makeHarness({ organizationId: ORG_A });
+
+    await middleware(req, res, next);
     expect(next).toHaveBeenCalled();
-    expect(enforcer).not.toHaveBeenCalled();
+    expect(prisma.widget.count).not.toHaveBeenCalled();
+    expect(state.statusCode).toBe(200);
+  });
+
+  it("(g) finite + no enforcer: the 185 402 shape is unchanged", async () => {
+    (getEnv as jest.Mock).mockReturnValue(envWith(undefined));
+    initLicense(); // community max_widgets = 1
+    prisma.widget.count.mockResolvedValue(1); // at limit
+
+    const middleware = requireFeatureLimit("max_widgets", "widget");
+    const { req, res, next, state } = makeHarness({ organizationId: ORG_A });
+
+    await middleware(req, res, next);
+    expect(state.statusCode).toBe(402);
+    expect(Object.keys(state.body).sort()).toEqual(
+      ["current", "error", "feature", "limit", "tier"],
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("(h) Infinity + enforcer but no org: 404 fail-closed", async () => {
+    const licenseKey = signTestLicense({ tier: "enterprise", sub: "Test Corp" });
+    (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
+    initLicense(); // enterprise max_widgets = Infinity
+
+    const enforcer = jest.fn().mockResolvedValue({ allowed: true });
+    setQuotaEnforcer(enforcer);
+
+    const middleware = requireFeatureLimit("max_widgets", "widget");
+    const { req, res, next, state } = makeHarness({}); // no organizationId
+
+    await middleware(req, res, next);
+    expect(state.statusCode).toBe(404);
+    expect(state.body.error).toBe("Not found");
+    expect(prisma.widget.count).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
   });
 
   it("(b-sync) sync enforcer verdict (non-Promise) is honored (A4 — verdict union)", async () => {
@@ -768,6 +846,26 @@ describe("licenseService — Enterprise Edition", () => {
 
     expect(info.features.sso_enabled).toBe(true);
     expect(info.features.max_workspaces).toBe(100);
+  });
+
+  it("ignores a JWT feature key absent from the contract", () => {
+    // A license may be issued against a different build of the feature
+    // contract: it can carry a key this build no longer ships (a removed
+    // flag) or one a newer build introduced. licenseService drops unknown
+    // keys via the `key in tierFeatures` guard and keeps the known ones.
+    // The synthetic key exercises that compatibility path without naming any
+    // historical flag.
+    const licenseKey = signTestLicense({
+      tier: "enterprise",
+      sub: "Compat Corp",
+      features: { future_plugin_flag: true, sso_enabled: true },
+    });
+
+    (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
+    const info = initLicense();
+
+    expect(info.features.sso_enabled).toBe(true);
+    expect("future_plugin_flag" in info.features).toBe(false);
   });
 });
 
@@ -996,5 +1094,74 @@ describe("verifyLicenseKey", () => {
         expect(meta).not.toContain(secret);
       }
     }
+  });
+});
+
+// ─── Phase 18 HARDEN-01 (D-09): licence-posture registry ──────────────
+//
+// The cost-enforcement seam reads `isCommercialLicense()` instead of
+// importing this service. Every `cachedLicense` mutation point must keep the
+// registry in sync — a stale value flips a commercial deployment back to the
+// Community no-op (fail-open) or denies a legitimate Community install.
+describe("licenseService — commercial-posture registry (HARDEN-01, D-09)", () => {
+  beforeEach(() => {
+    resetLicensePostureForTests();
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    resetLicensePostureForTests();
+  });
+
+  it("the Community fallback sets the registry to false", () => {
+    (getEnv as jest.Mock).mockReturnValue(envWith(undefined));
+    initLicense();
+    expect(isCommercialLicense()).toBe(false);
+  });
+
+  it("an enterprise key loaded from env sets the registry to true", () => {
+    const licenseKey = signTestLicense({ tier: "enterprise", sub: "Registry Corp" });
+    (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
+    initLicense();
+    expect(isCommercialLicense()).toBe(true);
+  });
+
+  it("setCachedLicense({tier:'enterprise'}) sets true and {tier:'community'} sets false", () => {
+    setCachedLicense({
+      tier: "enterprise",
+      licensee: "DB Override Corp",
+      expiresAt: null,
+      features: {},
+      valid: true,
+    });
+    expect(isCommercialLicense()).toBe(true);
+
+    setCachedLicense({
+      tier: "community",
+      licensee: "Community Edition",
+      expiresAt: null,
+      features: {},
+      valid: true,
+    });
+    expect(isCommercialLicense()).toBe(false);
+  });
+
+  it("the runtime-expiry arm clears the registry back to false", () => {
+    const licenseKey = signTestLicense(
+      { tier: "enterprise", sub: "Expiring Registry Corp" },
+      { expiresIn: 1 },
+    );
+    (getEnv as jest.Mock).mockReturnValue(envWith(licenseKey));
+    initLicense();
+    expect(isCommercialLicense()).toBe(true);
+
+    // Force the cached licence past its expiry and read it again: the
+    // graceful-degradation arm rebuilds Community and must clear the registry.
+    const cachedRef = getLicenseInfo();
+    (cachedRef as any).expiresAt = new Date(Date.now() - 10000).toISOString();
+
+    const degraded = getLicenseInfo();
+    expect(degraded.tier).toBe("community");
+    expect(isCommercialLicense()).toBe(false);
   });
 });

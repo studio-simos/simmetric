@@ -11,6 +11,10 @@
  *       configKeySchema enum and would reject the marker key). Inline shape —
  *       no settings-service import (standalone tsx CLI layering). Composite-
  *       unique safe (Plan 183). Mirrors seed.ts's standalone precedent.
+ *       The marker's lastTable holds a registry ENTRY ID (table.column), not a
+ *       bare model name. A pre-expansion marker that still holds a bare model
+ *       name matches no entry, so --resume starts a fresh sweep; this is safe
+ *       because rotation is idempotent.
  *
  * Strict deploy order (ROADMAP line 124):
  *   1. Deploy multi-key v2 (encryptionService.ts) — Plan 01
@@ -31,35 +35,23 @@ import {
   getDecryptKeyChain,
   resetEncryptionKeyCache,
 } from "../src/services/encryptionService";
+import { ENCRYPTED_COLUMNS, type EncryptedColumnSpec } from "./encrypted-columns";
 
 // ---------------------------------------------------------------------------
-// Static encrypted-column registry (RESEARCH §Encrypted-Column Enumeration).
-// EXACTLY 2 columns. system_config + mcp_connections.headers are OUT (plaintext).
-// DO NOT runtime-grep `encrypt(` — a static registry is the source of truth.
+// Encrypted-column registry — the COMPLETE, static source of truth lives in
+// ./encrypted-columns and is shared verbatim with verify-encryption-key.ts, so
+// the sweep and the verification pass cannot drift. It is a static list: this
+// script never runtime-greps `encrypt(`.
+// `mcp_connections.headers` remains plaintext JSON and is deliberately absent.
 // ---------------------------------------------------------------------------
-export const ENCRYPTED_COLUMNS = [
-  {
-    table: "provider",
-    column: "apiKey",
-    model: "provider" as const,
-    includeDeleted: false,
-  },
-  {
-    table: "backupDestination",
-    column: "config",
-    model: "backupDestination" as const,
-    includeDeleted: true, // bypass withSoftDelete (Pitfall 4) — tombstoned rows still brick
-  },
-] as const;
-
-export type EncryptedColumnSpec = (typeof ENCRYPTED_COLUMNS)[number];
+export { ENCRYPTED_COLUMNS };
 
 // ---------------------------------------------------------------------------
 // Resume marker (D-08 — direct find-first-then-write, NOT the settings service)
 // ---------------------------------------------------------------------------
 const MARKER_KEY = "encryption_key_rotation_progress";
 
-export interface ResumeMarker {
+interface ResumeMarker {
   fromKeyFingerprint: string;
   toKeyFingerprint: string;
   startedAt: string;
@@ -197,24 +189,28 @@ async function sweepColumn(
     undecryptable: 0,
   };
 
-  // Resume: skip this table entirely if the marker already passed it.
-  const markerTables: string[] = ENCRYPTED_COLUMNS.map((c) => c.table);
-  const specIndex = markerTables.indexOf(spec.table);
+  // Resume: entries are identified by `${table}.${column}` (one model can carry
+  // two encrypted columns, so a bare table name is no longer unique). A
+  // pre-expansion marker whose lastTable holds a bare model name matches no
+  // entry and therefore starts a fresh sweep — safe, because rotation is
+  // idempotent.
+  const entryIds: string[] = ENCRYPTED_COLUMNS.map((c) => c.id);
+  const specIndex = entryIds.indexOf(spec.id);
   const markerIndex = opts.resumeMarker
-    ? markerTables.indexOf(opts.resumeMarker.lastTable)
+    ? entryIds.indexOf(opts.resumeMarker.lastTable)
     : -1;
   if (
     opts.resumeMarker &&
     markerIndex > specIndex &&
     opts.resumeMarker.status === "in_progress"
   ) {
-    // This table was fully completed before the marker advanced.
+    // This entry was fully completed before the marker advanced.
     return result;
   }
 
-  // Cursor pagination — start after the marker's lastId if resuming in-table.
+  // Cursor pagination — start after the marker's lastId when resuming in-entry.
   let cursor: string | undefined =
-    opts.resumeMarker && opts.resumeMarker.lastTable === spec.table
+    opts.resumeMarker && opts.resumeMarker.lastTable === spec.id
       ? opts.resumeMarker.lastId
       : undefined;
 
@@ -225,6 +221,9 @@ async function sweepColumn(
       take: BATCH_SIZE,
       orderBy: { id: "asc" },
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      // Key-scoped entry (systemConfig.value) restricts the sweep to the two
+      // ciphertext keys; every other entry carries no filter.
+      ...(spec.where ? { where: spec.where } : {}),
       // includeDeleted: true → do NOT add deletedAt: null filter (Pitfall 4).
     });
     if (rows.length === 0) break;
@@ -272,9 +271,10 @@ async function sweepColumn(
           data: { [spec.column]: reEncrypted },
         });
       });
-      // Update the resume marker after each committed row.
+      // Update the resume marker after each committed row. lastTable holds the
+      // entry id (table.column), never the bare model name.
       if (opts.resumeMarker) {
-        opts.resumeMarker.lastTable = spec.table;
+        opts.resumeMarker.lastTable = spec.id;
         opts.resumeMarker.lastId = row.id;
         await writeMarker(opts.resumeMarker);
       }
@@ -289,8 +289,9 @@ async function sweepColumn(
 // main() — exported as runRotation for unit testing (bypasses commander parse)
 // ---------------------------------------------------------------------------
 export interface RotationSummary {
-  provider: SweepResult & { legacyDetected: number };
-  backupDestination: SweepResult & { legacyDetected: number };
+  // Keyed by the registry entry id (`${table}.${column}`) — stable and unique
+  // even when one model carries two encrypted columns.
+  perColumn: Record<string, SweepResult>;
   resumedFrom: { lastTable: string; lastId: string } | null;
 }
 
@@ -328,7 +329,7 @@ export async function runRotation(opts: RunOpts): Promise<RotationSummary> {
       resumeMarker = existing;
       resumedFrom = { lastTable: existing.lastTable, lastId: existing.lastId };
       console.warn(
-        `[rotate-encryption-key] Resuming from ${existing.lastTable}.id=${existing.lastId}`,
+        `[rotate-encryption-key] Resuming from ${existing.lastTable} id=${existing.lastId}`,
       );
     } else {
       console.warn(
@@ -343,7 +344,7 @@ export async function runRotation(opts: RunOpts): Promise<RotationSummary> {
       fromKeyFingerprint: chain.length > 1 ? keyFingerprint(chain[1]!) : "",
       toKeyFingerprint: toFingerprint,
       startedAt: new Date().toISOString(),
-      lastTable: ENCRYPTED_COLUMNS[0].table,
+      lastTable: ENCRYPTED_COLUMNS[0]!.id,
       lastId: "",
       status: "in_progress",
     };
@@ -351,27 +352,29 @@ export async function runRotation(opts: RunOpts): Promise<RotationSummary> {
   }
 
   const summary: RotationSummary = {
-    provider: { visited: 0, skipped: 0, reEncrypted: 0, legacyDetected: 0, undecryptable: 0 },
-    backupDestination: { visited: 0, skipped: 0, reEncrypted: 0, legacyDetected: 0, undecryptable: 0 },
+    perColumn: {},
     resumedFrom,
   };
 
   for (const spec of ENCRYPTED_COLUMNS) {
     const res = await sweepColumn(spec, { dryRun: opts.dryRun, resumeMarker });
-    (summary as unknown as Record<string, SweepResult>)[spec.table] = res;
+    summary.perColumn[spec.id] = res;
   }
 
-  // On success: clear the marker (non-dry-run only) + log a summary.
+  // On success: clear the marker (non-dry-run only) + log a per-entry summary.
   if (!opts.dryRun && resumeMarker) {
     await clearMarker();
   }
 
+  const entryLines = ENCRYPTED_COLUMNS.map((spec) => {
+    const c = summary.perColumn[spec.id]!;
+    return (
+      `${spec.id} { visited: ${c.visited}, skipped: ${c.skipped}, ` +
+      `reEncrypted: ${c.reEncrypted}, legacyDetected: ${c.legacyDetected} }`
+    );
+  });
   console.warn(
-    `[rotate-encryption-key] Summary: ` +
-      `provider { visited: ${summary.provider.visited}, skipped: ${summary.provider.skipped}, ` +
-      `reEncrypted: ${summary.provider.reEncrypted}, legacyDetected: ${summary.provider.legacyDetected} }, ` +
-      `backupDestination { visited: ${summary.backupDestination.visited}, skipped: ${summary.backupDestination.skipped}, ` +
-      `reEncrypted: ${summary.backupDestination.reEncrypted}, legacyDetected: ${summary.backupDestination.legacyDetected} }` +
+    `[rotate-encryption-key] Summary: ${entryLines.join(", ")}` +
       (opts.dryRun ? " (dry-run — no writes)" : ""),
   );
 

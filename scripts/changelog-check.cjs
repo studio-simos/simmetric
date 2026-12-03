@@ -214,17 +214,7 @@ function main() {
   return 0
 }
 
-module.exports = {
-  main,
-  CHANGELOG,
-  CATEGORIES,
-  RELEASED_HEADER_RE,
-  SRC_RE,
-  TESTS_RE,
-  countUnreleasedBullets,
-  validateFormat,
-  getChangedFiles,
-}
+module.exports = { main }
 
 // CLI entrypoint — only runs when invoked directly, not when required by tests.
 if (require.main === module) {

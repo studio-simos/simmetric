@@ -46,11 +46,11 @@
  * 73-03-PLAN.md Task 2 + 73-RESEARCH.md §"Pattern 1/2/3".
  */
 
-import { test, expect, type APIRequestContext, type Page } from "./fixtures";
+import { test, expect, type APIRequestContext } from "./fixtures";
 import { makeE2ePrisma } from "./lib/prisma";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (admin-owned, dev DB)
-const SERVER_URL = "http://localhost:3000";
 
 /** Best-effort DATABASE_URL resolution for the non-admin Prisma seed.
  *  Mirrors e2e/globalSetup.ts:50-61 but resolves `dotenv` from
@@ -66,7 +66,11 @@ async function loadDatabaseUrl(): Promise<string | undefined> {
   try {
     const { createRequire } = await import("node:module");
     const path = await import("node:path");
-    const requireFromServer = createRequire(path.resolve("packages/server"));
+    // `createRequire` takes a FILENAME: a bare directory path resolves from
+    // its parent (`packages/node_modules`), where `dotenv` is not installed,
+    // so the fallback silently failed and the seed never ran (Phase 243
+    // WR-10 — same bug the phase fixed in e2e/lib/prisma.ts and globalSetup).
+    const requireFromServer = createRequire(path.resolve("packages/server/package.json"));
     const dotenv = requireFromServer("dotenv") as { config: (opts: { path: string }) => void };
     dotenv.config({ path: path.resolve(".env") });
   } catch {
@@ -77,7 +81,7 @@ async function loadDatabaseUrl(): Promise<string | undefined> {
 
 /** Login as admin via API and return the JWT bearer token. */
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -93,7 +97,7 @@ async function setToggle(
   key: string,
   value: string,
 ): Promise<void> {
-  const res = await request.put(`${SERVER_URL}/api/system/settings`, {
+  const res = await request.put(`${SERVER_ORIGIN}/api/system/settings`, {
     headers: { Authorization: `Bearer ${adminToken}` },
     data: { configs: [{ key, value }] },
     timeout: 8000,
@@ -127,7 +131,7 @@ test.describe("unified-upload destinations", () => {
     const filename = `e2e-rag-${RUN_ID}.txt`;
 
     // Stage a .txt draft (text/plain is RAG-eligible).
-    const stageRes = await request.post(`${SERVER_URL}/api/uploads`, {
+    const stageRes = await request.post(`${SERVER_ORIGIN}/api/uploads`, {
       headers,
       multipart: {
         file: {
@@ -146,7 +150,7 @@ test.describe("unified-upload destinations", () => {
     createdDocumentNames.push(filename);
 
     // Assign to RAG only.
-    const assignRes = await request.post(`${SERVER_URL}/api/uploads/${draft.id}/assign`, {
+    const assignRes = await request.post(`${SERVER_ORIGIN}/api/uploads/${draft.id}/assign`, {
       headers,
       data: { rag: true, kb: false },
       timeout: 20000,
@@ -158,7 +162,7 @@ test.describe("unified-upload destinations", () => {
     // synchronously by dispatchRagLeg (uploadDraftService.ts:99) BEFORE the
     // async collector callback — visible in the document list right away.
     const listRes = await request.get(
-      `${SERVER_URL}/api/documents?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/documents?workspaceId=${WORKSPACE_ID}`,
       { headers, timeout: 10000 },
     );
     expect(listRes.ok(), `document list must return 2xx, got ${listRes.status()}`).toBeTruthy();
@@ -176,7 +180,7 @@ test.describe("unified-upload destinations", () => {
     const filename = `e2e-kb-${RUN_ID}.md`;
 
     // Create an archive (global entity — no workspaceId in the body).
-    const archiveRes = await request.post(`${SERVER_URL}/api/archives`, {
+    const archiveRes = await request.post(`${SERVER_ORIGIN}/api/archives`, {
       headers,
       data: { name: archiveName, description: "E2E KB destination flow" },
       timeout: 10000,
@@ -188,7 +192,7 @@ test.describe("unified-upload destinations", () => {
 
     try {
       // Stage a .md draft (text/markdown is KB-eligible via ALLOWED_ARCHIVE_MIME).
-      const stageRes = await request.post(`${SERVER_URL}/api/uploads`, {
+      const stageRes = await request.post(`${SERVER_ORIGIN}/api/uploads`, {
         headers,
         multipart: {
           file: {
@@ -205,7 +209,7 @@ test.describe("unified-upload destinations", () => {
       createdDraftIds.push(draft.id);
 
       // Assign to KB only.
-      const assignRes = await request.post(`${SERVER_URL}/api/uploads/${draft.id}/assign`, {
+      const assignRes = await request.post(`${SERVER_ORIGIN}/api/uploads/${draft.id}/assign`, {
         headers,
         data: { rag: false, kb: true, archiveId: archive.id },
         timeout: 20000,
@@ -221,7 +225,7 @@ test.describe("unified-upload destinations", () => {
       // row creation — the ArchivePage itself is produced by the async
       // collector parse pipeline, which is out of scope for this assertion).
       const pendingRes = await request.get(
-        `${SERVER_URL}/api/uploads/pending?workspaceId=${WORKSPACE_ID}`,
+        `${SERVER_ORIGIN}/api/uploads/pending?workspaceId=${WORKSPACE_ID}`,
         { headers, timeout: 10000 },
       );
       expect(pendingRes.ok()).toBeTruthy();
@@ -237,7 +241,7 @@ test.describe("unified-upload destinations", () => {
     } finally {
       // Idempotent soft-delete cleanup (analog create-project-sidebar.spec.ts).
       await request
-        .delete(`${SERVER_URL}/api/archives/${archive.id}`, { headers })
+        .delete(`${SERVER_ORIGIN}/api/archives/${archive.id}`, { headers })
         .catch(() => {});
     }
   });
@@ -248,7 +252,7 @@ test.describe("unified-upload destinations", () => {
     const archiveName = `e2e-both-${RUN_ID}`;
     const filename = `e2e-both-${RUN_ID}.md`;
 
-    const archiveRes = await request.post(`${SERVER_URL}/api/archives`, {
+    const archiveRes = await request.post(`${SERVER_ORIGIN}/api/archives`, {
       headers,
       data: { name: archiveName },
       timeout: 10000,
@@ -259,7 +263,7 @@ test.describe("unified-upload destinations", () => {
 
     try {
       // .md is both RAG-eligible (all 12 MIME) and KB-eligible (ALLOWED_ARCHIVE_MIME).
-      const stageRes = await request.post(`${SERVER_URL}/api/uploads`, {
+      const stageRes = await request.post(`${SERVER_ORIGIN}/api/uploads`, {
         headers,
         multipart: {
           file: {
@@ -276,7 +280,7 @@ test.describe("unified-upload destinations", () => {
       createdDraftIds.push(draft.id);
       createdDocumentNames.push(filename);
 
-      const assignRes = await request.post(`${SERVER_URL}/api/uploads/${draft.id}/assign`, {
+      const assignRes = await request.post(`${SERVER_ORIGIN}/api/uploads/${draft.id}/assign`, {
         headers,
         data: { rag: true, kb: true, archiveId: archive.id },
         timeout: 20000,
@@ -285,7 +289,7 @@ test.describe("unified-upload destinations", () => {
 
       // RAG immediate-persist: the Document row is visible right away.
       const listRes = await request.get(
-        `${SERVER_URL}/api/documents?workspaceId=${WORKSPACE_ID}`,
+        `${SERVER_ORIGIN}/api/documents?workspaceId=${WORKSPACE_ID}`,
         { headers, timeout: 10000 },
       );
       expect(listRes.ok()).toBeTruthy();
@@ -294,7 +298,7 @@ test.describe("unified-upload destinations", () => {
 
       // KB leg: the pending list shows kbEnabled=true + assignedArchiveId.
       const pendingRes = await request.get(
-        `${SERVER_URL}/api/uploads/pending?workspaceId=${WORKSPACE_ID}`,
+        `${SERVER_ORIGIN}/api/uploads/pending?workspaceId=${WORKSPACE_ID}`,
         { headers, timeout: 10000 },
       );
       expect(pendingRes.ok()).toBeTruthy();
@@ -309,7 +313,7 @@ test.describe("unified-upload destinations", () => {
       expect(ours!.assignedArchiveId).toBe(archive.id);
     } finally {
       await request
-        .delete(`${SERVER_URL}/api/archives/${archive.id}`, { headers })
+        .delete(`${SERVER_ORIGIN}/api/archives/${archive.id}`, { headers })
         .catch(() => {});
     }
   });
@@ -320,7 +324,7 @@ test.describe("unified-upload destinations", () => {
     const filename = `e2e-unassigned-${RUN_ID}.txt`;
 
     // Stage with no destination (no archiveId, no assign yet).
-    const stageRes = await request.post(`${SERVER_URL}/api/uploads`, {
+    const stageRes = await request.post(`${SERVER_ORIGIN}/api/uploads`, {
       headers,
       multipart: {
         file: {
@@ -340,7 +344,7 @@ test.describe("unified-upload destinations", () => {
     // The pending list must surface the unassigned draft (parseStatus
     // "uploaded", both legs disabled).
     const pendingRes = await request.get(
-      `${SERVER_URL}/api/uploads/pending?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/uploads/pending?workspaceId=${WORKSPACE_ID}`,
       { headers, timeout: 10000 },
     );
     expect(pendingRes.ok()).toBeTruthy();
@@ -357,7 +361,7 @@ test.describe("unified-upload destinations", () => {
     expect(before!.kbEnabled).toBe(false);
 
     // Assign-later to RAG.
-    const assignRes = await request.post(`${SERVER_URL}/api/uploads/${draft.id}/assign`, {
+    const assignRes = await request.post(`${SERVER_ORIGIN}/api/uploads/${draft.id}/assign`, {
       headers,
       data: { rag: true, kb: false },
       timeout: 20000,
@@ -366,7 +370,7 @@ test.describe("unified-upload destinations", () => {
 
     // Immediate-persist: the Document row appears after the late assign.
     const listRes = await request.get(
-      `${SERVER_URL}/api/documents?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/documents?workspaceId=${WORKSPACE_ID}`,
       { headers, timeout: 10000 },
     );
     expect(listRes.ok()).toBeTruthy();
@@ -390,15 +394,22 @@ test.describe("unified-upload destinations", () => {
       email: `e2e_nonadmin_${RUN_ID}@test.local`,
       password: "Test1234!",
     };
-    await request
-      .post(`${SERVER_URL}/api/auth/admin-register`, {
+    const regRes = await request
+      .post(`${SERVER_ORIGIN}/api/auth/admin-register`, {
         headers: adminHeaders,
         data: nonAdminCreds,
         timeout: 8000,
       })
-      .catch(() => { /* already exists on re-run — proceed to login */ });
+      .catch(() => null);
+    // Community caps seats at max_users: 5 (packages/shared/src/constants/
+    // license.ts); once the shared E2E database holds five users the register
+    // route fail-closes 402, the login below 401s, and this arm can never
+    // reach its subject. Skip with the reason instead of failing.
+    if (regRes && regRes.status() === 402) {
+      test.skip(true, "Community seat cap reached (max_users 5) — the non-admin fixture cannot be created on this stack");
+    }
 
-    const loginRes = await request.post(`${SERVER_URL}/api/auth/login`, {
+    const loginRes = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
       data: { username: nonAdminCreds.username, password: nonAdminCreds.password },
       timeout: 8000,
     });
@@ -407,7 +418,7 @@ test.describe("unified-upload destinations", () => {
     const nonAdminHeaders = { Authorization: `Bearer ${nonAdminToken.token}` };
 
     // Resolve the non-admin user id (needed for the Prisma project/workspace seed).
-    const meRes = await request.get(`${SERVER_URL}/api/auth/me`, { headers: nonAdminHeaders, timeout: 8000 });
+    const meRes = await request.get(`${SERVER_ORIGIN}/api/auth/me`, { headers: nonAdminHeaders, timeout: 8000 });
     expect(meRes.ok()).toBeTruthy();
     const me = (await meRes.json()) as { id: string };
     const nonAdminUserId = me.id;
@@ -441,11 +452,21 @@ test.describe("unified-upload destinations", () => {
       // disabled" assertion never sees its target. set-initial-password sets
       // the new password to the SAME value ("Test1234!") so the subsequent
       // non-admin login still works.
-      await request.post(`${SERVER_URL}/api/auth/set-initial-password`, {
+      await request.post(`${SERVER_ORIGIN}/api/auth/set-initial-password`, {
         headers: nonAdminHeaders,
         data: { newPassword: nonAdminCreds.password },
         timeout: 8000,
       });
+      // quick 261117-jwt-epoch: set-initial-password stamps tokensValidAfter, so
+      // the pre-rotation token is now dead. Re-login (same password) to obtain a
+      // token minted after the epoch before reusing the headers below.
+      const reloginRes = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
+        data: { username: nonAdminCreds.username, password: nonAdminCreds.password },
+        timeout: 8000,
+      });
+      expect(reloginRes.ok(), `non-admin re-login failed: ${reloginRes.status()}`).toBeTruthy();
+      const rotatedToken = (await reloginRes.json()) as { token: string };
+      nonAdminHeaders.Authorization = `Bearer ${rotatedToken.token}`;
       const project = await prisma.project.create({
         data: { name: `e2e-na-proj-${RUN_ID}`, createdBy: nonAdminUserId },
       });
@@ -466,7 +487,7 @@ test.describe("unified-upload destinations", () => {
       //     non-admin JWT (PRM-02 assertNonAdminUploadAllowed OR-gate fails:
       //     ALLOW_NON_ADMIN_UPLOAD="false" && workspace.allowMemberUploads=false,
       //     non-admin → no bypass). ---
-      const uploadRes = await request.post(`${SERVER_URL}/api/uploads`, {
+      const uploadRes = await request.post(`${SERVER_ORIGIN}/api/uploads`, {
         headers: nonAdminHeaders,
         multipart: {
           file: {
@@ -487,15 +508,19 @@ test.describe("unified-upload destinations", () => {
       //     empty-state (UnifiedUploadPage.tsx:185-198 isNonAdminDisabled
       //     gate — Lock icon + "Uploads disabled" heading). Hydrate the
       //     session by setting the token + lastWorkspaceId in localStorage
-      //     before first navigation (mirrors the adminPage fixture pattern). ---
+      //     before first navigation (mirrors the adminPage fixture pattern).
+      //     The token MUST be the post-rotation one: set-initial-password
+      //     stamps tokensValidAfter, so the first login's token is already
+      //     dead when this arm runs — injecting it renders the auth redirect
+      //     and the assertion can never see its target. ---
       await page.addInitScript(({ token, wsId }) => {
-        localStorage.setItem("language", "en");
+        localStorage.setItem("simmetric-language", "en");
         localStorage.setItem("token", token);
         localStorage.setItem("lastWorkspaceId", wsId);
         const style = document.createElement("style");
         style.textContent = "* { animation: none !important; transition: none !important; }";
         document.head.appendChild(style);
-      }, { token: nonAdminToken.token, wsId: nonAdminWorkspaceId });
+      }, { token: rotatedToken.token, wsId: nonAdminWorkspaceId });
 
       await page.goto("/uploads");
       // The isNonAdminDisabled gate fires after the useMe/useSettingsHelpers

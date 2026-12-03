@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -9,9 +9,11 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireProjectAccess, requirePermission } from "../middleware/rbac";
 import { requireFeatureLimit } from "../middleware/license";
 import prisma, { withSoftDelete } from "../utils/prisma";
-import { createProjectSchema, updateProjectSchema } from "@simmetric-chat/shared";
+import { createProjectSchema, updateProjectSchema, projectAccessBodySchema } from "@simmetric-chat/shared";
 import { logEvent } from "../services/eventLogService";
 import { isAdmin } from "../utils/auth";
+import { getVisibilityScope, creatorArm, isCreatorInScope } from "../services/visibilityScopeService";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 
@@ -27,13 +29,22 @@ router.get("/", async (req: Request, res: Response) => {
   try {
     let projects;
     if (isAdmin(req.user)) {
+      // Admin terminal (D-06): the admin branch shape stays byte-invariant —
+      // no visibleSet arm, no `in:` key.
+      // scope-gate: allow — admin terminal branch, no per-user arm by design (Phase 215 D-06 byte-invariance; the scope rides getVisibilityScope's null terminal)
       projects = await prisma.project.findMany({ where: withSoftDelete({ deletedAt: null }) });
     } else {
+      // Phase 215 (D-01/D-02): per-request visibleSet — the self-owned arm
+      // widens to creator ∈ visibleSet (agency sees sub-user-created
+      // projects, SC-3); the grant arms stay caller-scoped literals (D-01:
+      // grants are NOT rolled up).
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      // visibleSet: creator in scope (Phase 215 D-01 — grep-gate site)
       projects = await prisma.project.findMany({
         where: {
           deletedAt: null,
           OR: [
-            { createdBy: req.userId! },
+            { createdBy: creatorArm(scope, req.userId!) },
             { accessGrants: { some: { userId: req.userId! } } },
           ],
         },
@@ -42,15 +53,19 @@ router.get("/", async (req: Request, res: Response) => {
 
     res.json(projects);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
 // POST /api/projects — create a project
 router.post("/", requirePermission("project:create"), requireFeatureLimit("max_projects", "project"), async (req: Request, res: Response) => {
   try {
-    const validated = createProjectSchema.parse(req.body);
+    const parsed = createProjectSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const project = await prisma.project.create({
       data: {
@@ -78,6 +93,7 @@ router.post("/", requirePermission("project:create"), requireFeatureLimit("max_p
 // GET /api/projects/:projectId — get a specific project
 router.get("/:projectId", requireProjectAccess, async (req: Request, res: Response) => {
   try {
+    // scope-gate: allow — data fetch behind the widened requireProjectAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const project = await prisma.project.findFirst({
       where: withSoftDelete({ id: req.params.projectId as string, deletedAt: null }),
       include: { workspaces: { where: withSoftDelete({ deletedAt: null }) } },
@@ -90,8 +106,7 @@ router.get("/:projectId", requireProjectAccess, async (req: Request, res: Respon
 
     res.json(project);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -99,6 +114,7 @@ router.get("/:projectId", requireProjectAccess, async (req: Request, res: Respon
 router.get("/:projectId/usage", requireProjectAccess, async (req: Request, res: Response) => {
   try {
     const projectId = req.params.projectId as string;
+    // scope-gate: allow — data fetch behind the widened requireProjectAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const project = await prisma.project.findFirst({
       where: withSoftDelete({ id: projectId, deletedAt: null }),
     });
@@ -121,8 +137,7 @@ router.get("/:projectId/usage", requireProjectAccess, async (req: Request, res: 
 
     res.json({ workspaces, chats, documents, mcpConnections, accessGrants });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -130,6 +145,7 @@ router.get("/:projectId/usage", requireProjectAccess, async (req: Request, res: 
 router.get("/:projectId/export", requireProjectAccess, async (req: Request, res: Response) => {
   try {
     const projectId = req.params.projectId as string;
+    // scope-gate: allow — data fetch behind the widened requireProjectAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const project = await prisma.project.findFirst({
       where: withSoftDelete({ id: projectId, deletedAt: null }),
     });
@@ -139,6 +155,7 @@ router.get("/:projectId/export", requireProjectAccess, async (req: Request, res:
       return;
     }
 
+    // scope-gate: allow — data fetch behind the widened requireProjectAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const workspaces = await prisma.workspace.findMany({
       where: { projectId, deletedAt: null },
       include: {
@@ -211,15 +228,19 @@ router.get("/:projectId/export", requireProjectAccess, async (req: Request, res:
     res.setHeader("Content-Disposition", `attachment; filename="project-${safeName}.json"`);
     res.json(payload);
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
 // PUT /api/projects/:projectId — update a project
 router.put("/:projectId", requireProjectAccess, async (req: Request, res: Response) => {
   try {
-    const validated = updateProjectSchema.parse(req.body);
+    const parsed = updateProjectSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const project = await prisma.project.update({
       where: { id: req.params.projectId as string },
@@ -251,8 +272,7 @@ router.delete("/:projectId", requireProjectAccess, async (req: Request, res: Res
 
     res.json({ message: "Project deleted" });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -260,6 +280,7 @@ router.delete("/:projectId", requireProjectAccess, async (req: Request, res: Res
 router.get("/:projectId/usage", requireProjectAccess, async (req: Request, res: Response) => {
   try {
     const id = req.params.projectId as string;
+    // scope-gate: allow — data fetch behind the widened requireProjectAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const project = await prisma.project.findFirst({
       where: withSoftDelete({ id, deletedAt: null }),
     });
@@ -281,8 +302,7 @@ router.get("/:projectId/usage", requireProjectAccess, async (req: Request, res: 
 
     res.json({ workspaces, chats, documents, mcpConnections, accessGrants });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -290,6 +310,7 @@ router.get("/:projectId/usage", requireProjectAccess, async (req: Request, res: 
 router.get("/:projectId/export", requireProjectAccess, async (req: Request, res: Response) => {
   try {
     const id = req.params.projectId as string;
+    // scope-gate: allow — data fetch behind the widened requireProjectAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const project = await prisma.project.findFirst({
       where: withSoftDelete({ id, deletedAt: null }),
     });
@@ -298,6 +319,7 @@ router.get("/:projectId/export", requireProjectAccess, async (req: Request, res:
       return;
     }
 
+    // scope-gate: allow — data fetch behind the widened requireProjectAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const workspaces = await prisma.workspace.findMany({
       where: { projectId: id, deletedAt: null },
       include: {
@@ -373,15 +395,58 @@ router.get("/:projectId/export", requireProjectAccess, async (req: Request, res:
 
     res.json(payload);
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
+
+// Phase 215 gap closure (CR-03): access-management is an OWNER-OR-ADMIN
+// privilege — the sibling workspaces access trio has carried this gate since
+// Phase 189; projects is the last access surface without it. Role-grade 403
+// STAYS (the caller passed requireProjectAccess — the project existence is
+// legitimately visible to ANY grantee; the denial is a privilege byte, not an
+// existence oracle — D-05 untouched).
+async function assertProjectAccessManager(
+  req: Request,
+  res: Response,
+  projectId: string,
+): Promise<boolean> {
+  // visibleSet: manager arm — owner-or-admin gates the access write (Phase 215 gap closure CR-03)
+  const project = await prisma.project.findFirst({
+    where: withSoftDelete({ id: projectId, deletedAt: null }),
+    select: { createdBy: true },
+  });
+  if (!project) {
+    res.status(404).json({ error: "Project not found" });
+    return false;
+  }
+  const admin = isAdmin(req.user);
+  const scope = await getVisibilityScope(req.userId!, req.user);
+  if (!admin && !isCreatorInScope(scope, req.userId!, (project as unknown as { createdBy: string }).createdBy)) {
+    res.status(403).json({ error: "Insufficient permissions" });
+    return false;
+  }
+  return true;
+}
 
 // POST /api/projects/:projectId/access — grant a user access to a project
 router.post("/:projectId/access", requireProjectAccess, async (req: Request, res: Response) => {
   try {
-    const userId: string = req.body.userId;
+    // Phase 215 (CR-03/WR-06): owner-or-admin BEFORE any body consumption /
+    // write — a read-grade grantee could grant to arbitrary user ids (the
+    // workspaces.ts:555 idiom; 403 role-grade STAYS).
+    if (!(await assertProjectAccessManager(req, res, req.params.projectId as string))) {
+      return;
+    }
+
+    // D-18 idiom: safeParse against the shared route schema (NEVER .parse —
+    // bad input is a 400 with details, never a 500; and the Prisma
+    // undefined-key strip on a missing userId was the mass-revoke vector).
+    const parsed = projectAccessBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const { userId } = parsed.data;
 
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
@@ -390,14 +455,18 @@ router.post("/:projectId/access", requireProjectAccess, async (req: Request, res
     }
 
     // T-185-10 disposition (Pitfall-2 grep-gate): parent-verified — the
-    // route proves project access upstream (requireProjectAccess chain);
-    // the composite-unique upsert keys (userId, projectId), both
-    // access-checked parameters.
+    // route proves project access upstream (requireProjectAccess chain) AND
+    // the owner-or-admin manager gate above; the composite-unique upsert
+    // keys (userId, projectId), both access-checked parameters.
     await prisma.projectAccess.upsert({
       where: {
         userId_projectId: { userId, projectId: req.params.projectId as string },
       },
-      create: { userId, projectId: req.params.projectId as string },
+      // Phase 215 (WR-06): explicit organizationId stamp — ProjectAccess IS
+      // in TENANT_READ_MODELS and tenantScope SKIPS create/upsert, so a
+      // schema-defaulted row lands in the DEFAULT org and is invisible to
+      // the org-scoped read path (the workspaces grantor idiom).
+      create: { userId, projectId: req.params.projectId as string, organizationId: req.organizationId! },
       update: {},
     });
 
@@ -411,7 +480,18 @@ router.post("/:projectId/access", requireProjectAccess, async (req: Request, res
 // DELETE /api/projects/:projectId/access — revoke a user's access to a project
 router.delete("/:projectId/access", requireProjectAccess, async (req: Request, res: Response) => {
   try {
-    const userId: string = req.body.userId;
+    // Phase 215 (CR-03): manager gate + VALIDATED body — the uuid-validated
+    // userId makes the deleteMany where undefined-key-proof (the malformed
+    // body previously stripped the key and revoked EVERY grant).
+    if (!(await assertProjectAccessManager(req, res, req.params.projectId as string))) {
+      return;
+    }
+    const parsed = projectAccessBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const { userId } = parsed.data;
 
     await prisma.projectAccess.deleteMany({
       where: { userId, projectId: req.params.projectId as string },

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -90,19 +90,17 @@ describe("archiveRelatedService.computeRelatedCounts", () => {
   });
 
   it("does not relate pages whose only shared tokens are archive-ubiquitous", async () => {
-    // Two pages that share ONLY the word "component" (appearing in BOTH
-    // pages = 100% of pages → dropped by the adaptive DF filter). With the
-    // ubiquitous token removed, their discriminating sets are disjoint →
-    // not related.
+    // Five pages share ONLY the word "component" (present in every page =
+    // archive-ubiquitous → dropped). Each page also carries one exclusive
+    // token. With the ubiquitous token removed their discriminating sets are
+    // disjoint → not related. Expressed at n = 5 because the support floor
+    // keeps small-archive vocabulary: at n = 2 two such pages WOULD relate.
     (prisma.archivePage.findMany as jest.Mock).mockResolvedValue([
-      {
-        slug: "page-alpha",
-        bodyText: "component component component component",
-      },
-      {
-        slug: "page-beta",
-        bodyText: "component component component component",
-      },
+      { slug: "page-alpha", bodyText: "component alphabet" },
+      { slug: "page-beta", bodyText: "component betatron" },
+      { slug: "page-gamma", bodyText: "component gammaray" },
+      { slug: "page-delta", bodyText: "component deltawave" },
+      { slug: "page-epsilon", bodyText: "component epsilonite" },
     ]);
 
     const counts = await computeRelatedCounts(ARCHIVE_ID);
@@ -111,5 +109,33 @@ describe("archiveRelatedService.computeRelatedCounts", () => {
     // overlap → not related.
     expect(counts["page-alpha"]).toBe(0);
     expect(counts["page-beta"]).toBe(0);
+    expect(counts["page-gamma"]).toBe(0);
+    expect(counts["page-delta"]).toBe(0);
+    expect(counts["page-epsilon"]).toBe(0);
+  });
+
+  it("keeps near-duplicate pages related on a small archive (n = 3)", async () => {
+    // Small-archive reproduction: the shared vocabulary sits in 2 of 3 pages
+    // (df/n = 0.67), which the old relative filter dropped → zero pairs.
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue([
+      {
+        slug: "reducer-basics",
+        bodyText: "reducer dispatch action state transition",
+      },
+      {
+        slug: "reducer-advanced",
+        bodyText: "reducer dispatch action state transition hook",
+      },
+      {
+        slug: "weather-forecast",
+        bodyText: "weather climate forecast rain precipitation atmosphere",
+      },
+    ]);
+
+    const counts = await computeRelatedCounts(ARCHIVE_ID);
+
+    expect(counts["reducer-basics"]).toBe(1);
+    expect(counts["reducer-advanced"]).toBe(1);
+    expect(counts["weather-forecast"]).toBe(0);
   });
 });

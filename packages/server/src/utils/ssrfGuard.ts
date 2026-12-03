@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -21,11 +21,18 @@
  * guard is the single choke point that must not be bypassed.
  */
 import { lookup as dnsLookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 
 export interface AssertSafeProbeUrlOpts {
   /** When true, 127.0.0.0/8 and ::1 are allowed (local Ollama default). */
   allowLoopback: boolean;
+  /** When true, RFC1918 private ranges (10/8, 172.16/12, 192.168/16) are
+   *  allowed. Admin-gated vector-db test only (UAT F6-A, 2026-10-07 owner
+   *  decision): the operator tests their OWN compose/bridge/LAN instance —
+   *  mail-test idioma (requireAdmin + test-before-save, secrets never
+   *  echoed). allowPrivate NEVER opens loopback (127/8, ::1 — that is
+   *  allowLoopback alone), link-local, ULA or the cloud-metadata hosts. */
+  allowPrivate?: boolean;
 }
 
 // Cloud-metadata literal hosts — always blocked, regardless of allowLoopback.
@@ -41,7 +48,11 @@ const CLOUD_METADATA_LITERALS = new Set<string>([
  * Hostname-level literal block (cloud metadata) is handled by the caller
  * BEFORE resolution; this function only inspects resolved IP literals.
  */
-function isBlockedIp(ip: string, allowLoopback: boolean): boolean {
+function isBlockedIp(
+  ip: string,
+  allowLoopback: boolean,
+  allowPrivate: boolean = false,
+): boolean {
   // IPv6 bracket-stripping (defensive — dns lookup returns bare literals).
   const v6 = ip.startsWith("[") && ip.endsWith("]")
     ? ip.slice(1, -1)
@@ -61,12 +72,13 @@ function isBlockedIp(ip: string, allowLoopback: boolean): boolean {
     // are also blocked at hostname level, but a resolved link-local IP must
     // be blocked here too).
     if (a === 169 && b === 254) return true;
-    // RFC1918 10.0.0.0/8
-    if (a === 10) return true;
-    // RFC1918 172.16.0.0/12 (172.16.0.0 – 172.31.255.255)
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    // RFC1918 192.168.0.0/16
-    if (a === 192 && b === 168) return true;
+    // RFC1918 10.0.0.0/8 — allowPrivate only (admin-gated vector-db test,
+    // UAT F6-A): the operator tests their OWN compose/bridge/LAN instance.
+    if (a === 10) return !allowPrivate;
+    // RFC1918 172.16.0.0/12 (172.16.0.0 – 172.31.255.255) — allowPrivate only.
+    if (a === 172 && b >= 16 && b <= 31) return !allowPrivate;
+    // RFC1918 192.168.0.0/16 — allowPrivate only (UAT F6-A).
+    if (a === 192 && b === 168) return !allowPrivate;
     // 0.0.0.0/8 (current network — block, never a valid probe target)
     if (a === 0) return true;
     return false;
@@ -97,6 +109,9 @@ function isBlockedIp(ip: string, allowLoopback: boolean): boolean {
     return isBlockedIp(`${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}`, allowLoopback);
   }
   // Unique-local fc00::/7 — first 7 bits = 1111110 → first byte 0xfc or 0xfd.
+  // ALWAYS blocked: the documented contract (AssertSafeProbeUrlOpts) says
+  // allowPrivate NEVER opens ULA — it only opens RFC1918 IPv4. Restored by
+  // quick 261117-stu to match that contract (was `!allowPrivate`).
   if (normV6.startsWith("fc") || normV6.startsWith("fd")) return true;
   // Link-local fe80::/10 — first 10 bits = 1111111010 → first group fe8X.
   if (
@@ -188,7 +203,7 @@ export async function assertSafeProbeUrl(
     throw new Error("Could not resolve hostname");
   }
   for (const r of records) {
-    if (isBlockedIp(r.address, opts.allowLoopback)) {
+    if (isBlockedIp(r.address, opts.allowLoopback, opts.allowPrivate ?? false)) {
       throw new Error("Resolved address is in a blocked range");
     }
   }
@@ -213,4 +228,32 @@ export async function assertSafeProbeUrl(
     `${parsed.protocol}//${pinnedHost}${port}${parsed.pathname}${parsed.search}${parsed.hash}`,
   );
   return rebuilt;
+}
+
+/**
+ * Build the connection-side half of the DNS-rebinding defense: a `lookup`
+ * function for `net.connect`/`tls.connect` (and the undici Agent `connect`
+ * option) that always answers with `address`. It IGNORES the hostname it is
+ * given and never imports or calls `node:dns`, so the transport cannot obtain
+ * a second answer after `assertSafeProbeUrl` validated the first one.
+ *
+ * Node lookup contract (verified on Node 24.19 and 26.13): a custom lookup is
+ * called with `{ hints: 32, all: true }` and MUST answer with an array of
+ * `{ address, family }`; the legacy bare-address callback form fails with
+ * `Invalid IP address: undefined`. Both forms are implemented — the array
+ * branch is the live one, the bare-address branch keeps older callers working.
+ */
+export function createPinnedLookup(address: string): LookupFunction {
+  const family = isIP(address);
+  if (family === 0) {
+    // Fail closed rather than let a hostname reach a socket.
+    throw new Error("Pinned lookup requires an IP literal");
+  }
+  return (_hostname, options, callback) => {
+    if (options.all) {
+      callback(null, [{ address, family }]);
+    } else {
+      callback(null, address, family);
+    }
+  };
 }

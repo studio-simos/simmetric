@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -21,11 +21,16 @@ import { logEvent } from "../services/eventLogService";
 // token lifecycle (exchange/decrypt/revoke through the AES-256-GCM blob).
 import { resolveProvider, hasClientConfigured, buildAuthorizeUrl, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
 import { signOAuthState } from "../services/oauthStateService";
+import { respondOAuthStartCapacity } from "./oauthStartCapacity";
 import { revokeProviderToken, decryptTokenBlob } from "../services/oauthTokenLifecycle";
 // Phase 197 (MCPO-03 D-08): the shared revoke+wipe helper consumed by both
 // hard-delete paths (generic DELETE here + marketplace uninstall).
 import { revokeAndWipeCredentials } from "../services/mcpUninstallService";
+import { createPinnedMcpProbeTarget, type PinnedMcpProbeTarget } from "../services/mcpProbe";
 import { getEnv } from "../config/env";
+// quick 261117-stu: the write-only static credential is stored as a
+// plain-string AES-256-GCM blob; responses expose only `hasCredential`.
+import { encrypt } from "../services/encryptionService";
 
 const router = Router();
 
@@ -89,6 +94,10 @@ function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unk
     ...rest,
     oauthErrorSummary: deriveOauthErrorSummary(_oe),
     headers: parsedHeaders,
+    // quick 261117-stu: the ONLY credential-derived response field. The
+    // plaintext never exists server-side after the write, the blob stays
+    // stripped.
+    hasCredential: typeof _ce === "string" && _ce.length > 0,
   };
 }
 
@@ -103,6 +112,20 @@ router.get("/", async (_req: Request, res: Response) => {
     logger.error("[mcp] Error listing connections", { error: (err instanceof Error ? err.message : String(err)) });
     res.status(500).json({ error: "Internal server error" });
   }
+});
+
+// Route 1.5: GET /oauth/providers — OAuth-provider visibility signal (quick
+// 20261007-mcp-oauth-providers — pending TODO quick-mcp-oauth-start-400: the
+// Connect button fired OAuth blindly and a 400 "OAuth provider client not
+// configured" was the admin's only feedback). Mirrors the Phase 200
+// connectors precedent (routes/connectors.ts GET /oauth/providers):
+// boolean surface ONLY — no client IDs, no redirect URIs, no secret material
+// (T-200-13 posture). Registered BEFORE the /:connectionId POST routes so
+// the "oauth" segment is never swallowed.
+router.get("/oauth/providers", requirePermission("mcp:oauth:manage"), async (_req: Request, res: Response) => {
+  res.json({
+    providers: ["google", "microsoft", "slack"].map((id) => ({ id, configured: hasClientConfigured(id) })),
+  });
 });
 
 // Route 2: GET /statuses — Live connection status (MUST be before /:connectionId)
@@ -139,6 +162,12 @@ router.get("/statuses", async (_req: Request, res: Response) => {
         tokenExpiresAt: c.tokenExpiresAt,
         oauthScopes: c.oauthScopes,
         oauthErrorSummary: deriveOauthErrorSummary(c.oauthError),
+        // quick 261117-stu: the edit form seeds its advanced row from the
+        // non-secret shape and shows the "configured" indicator from
+        // hasCredential — the blob itself stays stripped.
+        hasCredential: Boolean(c.credentialsEncrypted),
+        authHeaderName: c.authHeaderName,
+        authValuePrefix: c.authValuePrefix,
         // CR-02: re-include the deserialized static headers. Phase 196
         // repointed the settings list to /statuses, which omitted headers —
         // the edit dialog seeded from `connection.headers` (always undefined
@@ -193,7 +222,7 @@ router.post("/", async (req: Request, res: Response) => {
       }
     }
 
-    const { name, url, transportType, projectId, workspaceId, headers, enabled, authType, oauthProvider, oauthScopes, oauthClientId } = parsed.data;
+    const { name, url, transportType, projectId, workspaceId, headers, enabled, authType, oauthProvider, oauthScopes, oauthClientId, credential, authHeaderName, authValuePrefix } = parsed.data;
 
     const connection = await prisma.mCPConnection.create({
       data: {
@@ -211,12 +240,27 @@ router.post("/", async (req: Request, res: Response) => {
         oauthProvider: oauthProvider ?? null,
         oauthScopes: oauthScopes ?? null,
         oauthClientId: oauthClientId ?? null,
+        // quick 261117-stu: the write-only credential arrives only for static
+        // auth (schema refine) and is encrypted before it ever reaches the
+        // row. The injection shape is persisted so the live path can build the
+        // header; the plaintext is never in the Prisma data.
+        ...(credential !== undefined ? { credentialsEncrypted: encrypt(credential) } : {}),
+        authHeaderName: authHeaderName ?? "Authorization",
+        authValuePrefix: authValuePrefix ?? "Bearer ",
         // CR-03 (185-05, D-04): explicit org stamp (MCPConnection is Tier-A —
         // cross-org reads hide as 404 via the post-fetch assertion; the row
         // itself must carry the creator's org to be self-visible).
         organizationId: req.organizationId!,
       },
     });
+
+    // quick 261117-stu: audit the credential set by name only — the value is
+    // never part of the event metadata.
+    if (credential !== undefined) {
+      await logEvent("mcp_connection", connection.id, "mcp.credential_set", req.userId!, {
+        serverName: connection.name,
+      });
+    }
 
     // Auto-connect if enabled
     if (connection.enabled) {
@@ -267,23 +311,54 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       return;
     }
 
-    const updateData: Record<string, unknown> = { ...parsed.data };
+    // quick 261117-stu: the credential / header shape is only meaningful on a
+    // static row. The shared refine catches an explicit non-static authType;
+    // this catches an absent authType on a row that is not static today.
+    const credential = parsed.data.credential;
+    const { credential: _credential, ...updatePayload } = parsed.data;
+    const effectiveAuthType = parsed.data.authType ?? existing.authType;
+    if (
+      effectiveAuthType !== "static" &&
+      (credential !== undefined ||
+        parsed.data.authHeaderName !== undefined ||
+        parsed.data.authValuePrefix !== undefined)
+    ) {
+      res.status(400).json({
+        error: "credential and header shape are only allowed when authType is static",
+      });
+      return;
+    }
+
+    const updateData: Record<string, unknown> = { ...updatePayload };
 
     // WR-04: an auth-semantics transition (authType flip, or provider change
     // on an oauth row) invalidates the stored credential material — the old
     // blob belongs to the previous auth identity (a Google token under a
     // Microsoft-configured row, or a decryptable blob on a non-oauth row
     // that could be silently reused after flipping back). Clears in the SAME
-    // update so the row never rests in a mixed state.
+    // update so the row never rests in a mixed state. A static → none|oauth
+    // flip therefore clears the static blob here.
+    // Security review: a provider write only invalidates the blob on an OAuth
+    // row. On a static row the blob is the API key; a stray oauthProvider
+    // write must not destroy it.
     const authTypeChanged =
       parsed.data.authType !== undefined && parsed.data.authType !== existing.authType;
     const providerChanged =
-      parsed.data.oauthProvider !== undefined && parsed.data.oauthProvider !== existing.oauthProvider;
+      existing.authType === "oauth" &&
+      parsed.data.oauthProvider !== undefined &&
+      parsed.data.oauthProvider !== existing.oauthProvider;
     if (authTypeChanged || providerChanged) {
       updateData.credentialsEncrypted = null;
       updateData.tokenExpiresAt = null;
       updateData.oauthStatus = "none";
       updateData.oauthError = null;
+    }
+
+    // quick 261117-stu: a supplied credential replaces the blob with a fresh
+    // AES-256-GCM encryption. Placed AFTER WR-04 so a simultaneous auth-type
+    // change cannot erase the credential just written.
+    if (credential !== undefined) {
+      updateData.credentialsEncrypted = encrypt(credential);
     }
 
     // Serialize headers if present in update
@@ -307,6 +382,26 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       where: { id: connectionId },
       data: updateData,
     });
+
+    // quick 261117-stu: audit set/clear by name only — never the value.
+    if (credential !== undefined) {
+      await logEvent("mcp_connection", connectionId, "mcp.credential_set", req.userId!, {
+        serverName: updated.name,
+      });
+    }
+    // Security review: audit EVERY wipe of a non-empty blob, whichever
+    // transition produced it (authType flip or provider change) — not only the
+    // static→other case. A supplied credential overwrites the column with a
+    // fresh blob, so it is not a clear and the set audit above already fires.
+    if (
+      updateData.credentialsEncrypted === null &&
+      typeof existing.credentialsEncrypted === "string" &&
+      existing.credentialsEncrypted.length > 0
+    ) {
+      await logEvent("mcp_connection", connectionId, "mcp.credential_cleared", req.userId!, {
+        serverName: updated.name,
+      });
+    }
 
     // WR-06: only unregister skills once the DB update has committed.
     if (existing.enabled) {
@@ -371,6 +466,18 @@ router.delete("/:connectionId", async (req: Request, res: Response) => {
       workspaceId: connection.workspaceId,
       serverName: connection.name,
     });
+
+    // quick 20261007-mcp-pin-fk (pending TODO quick-mcp-delete-500): the
+    // ChatMCPPin.connection FK is onDelete: NoAction — a connection with one
+    // or more live pins tripped the P2003 FK violation and this route
+    // surfced it as a blind 500 (the card stayed because the mutation
+    // invalidation sat behind the error). The pins die WITH the connection
+    // (hard DELETE, D-05 parity with the marketplace uninstall): the chat
+    // keeps its messages, it loses only the pin rows referencing the removed
+    // tool source — unregisterSkillsForConnection above already dropped the
+    // runtime skills, so no chat-side pin remnant can reference a dead
+    // connection.
+    await prisma.chatMCPPin.deleteMany({ where: { connectionId } });
 
     await prisma.mCPConnection.delete({ where: { id: connectionId } });
 
@@ -457,6 +564,22 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
     await disconnectMCPServer(connectionId);
 
     const url = connection.url;
+
+    // SSRF posture (quick 261117-smc): the shared pinned target validates the
+    // URL once and returns the ONLY fetch this probe may use — name resolution
+    // is pinned to the validated address and redirects fail closed. A rejected
+    // target is a generic 400; the resolved address stays in the server log,
+    // never in the response.
+    let probeTarget: PinnedMcpProbeTarget;
+    try {
+      probeTarget = await createPinnedMcpProbeTarget(url);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn("[mcp] Connection test target rejected", { connectionId, error: message });
+      res.status(400).json({ error: "Connection URL is not a permitted test target" });
+      return;
+    }
+
     // Phase 195 (MCPO-01 D-15a): resolve headers through the SAME
     // resolveConnectionHeaders helper connectMCPServer uses — the admin
     // validates the config the same way the live path runs (oauth rows get
@@ -470,18 +593,40 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
     const headers = resolved.headers;
     const transportType = connection.transportType as "sse" | "streamable-http" | undefined;
 
-    // 10-second timeout
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("Connection test timed out after 10 seconds")), 10000)
-    );
+    // 10-second timeout — the handle is cleared in `finally` so a fast probe
+    // does not leave a pending timer behind.
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(
+        () => reject(new Error("Connection test timed out after 10 seconds")),
+        10000,
+      );
+    });
 
     let result: { success?: boolean; toolCount?: number; error?: string };
     try {
-      // D-17: pass transportType so testMCPServerConnection honors StreamableHTTP + 4xx fallback.
-      result = await Promise.race([testMCPServerConnection(url, headers, transportType), timeoutPromise]);
+      // D-17: pass transportType so testMCPServerConnection honors StreamableHTTP
+      // + 4xx fallback; the fourth argument is the pinned fetch (quick 261117-smc).
+      result = await Promise.race([
+        testMCPServerConnection(url, headers, transportType, probeTarget.fetch),
+        timeoutPromise,
+      ]);
     } catch (err: unknown) {
       res.json({ success: false, error: (err instanceof Error ? err.message : String(err)) });
       return;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      // Close on every path — success, probe failure and the timeout arm (it
+      // aborts a still-in-flight probe). A close failure cannot replace an
+      // already-sent response.
+      try {
+        await probeTarget.close();
+      } catch (err: unknown) {
+        logger.warn("[mcp] Probe dispatcher close failed", {
+          connectionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
     // On test success, if connection is enabled, auto-connect
@@ -588,6 +733,9 @@ router.post("/:connectionId/oauth/start", requirePermission("mcp:oauth:manage"),
     // state/code/token field beyond it.
     res.json({ authorizeUrl });
   } catch (err: unknown) {
+    // Capacity refusals are retryable (503 global / 429 per-connection);
+    // every other error keeps the generic 500 path.
+    if (respondOAuthStartCapacity(res, err)) return;
     logger.error("[mcp] Error starting OAuth flow", { error: (err instanceof Error ? err.message : String(err)) });
     res.status(500).json({ error: "Internal server error" });
   }
@@ -608,6 +756,15 @@ router.delete("/:connectionId/oauth", requirePermission("mcp:oauth:manage"), asy
     // T-185-10 org assertion: cross-org connection hides as 404 (fail-closed).
     if (!connection || connection.organizationId !== req.organizationId) {
       res.status(404).json({ error: "Connection not found" });
+      return;
+    }
+
+    // quick 261117-stu (security review): this route wipes the SHARED
+    // credentialsEncrypted column. A static connection stores its API key
+    // there, so anything that is not an OAuth row must be refused — otherwise
+    // "revoke OAuth" would silently destroy an unrelated credential.
+    if (connection.authType !== "oauth") {
+      res.status(400).json({ error: "Connection is not configured for OAuth" });
       return;
     }
 
@@ -651,6 +808,16 @@ router.delete("/:connectionId/oauth", requirePermission("mcp:oauth:manage"), asy
       });
     }
 
+    // Security review: the shared blob was wiped — audit the credential clear
+    // itself, not only the OAuth revoke, so the trail cannot miss it.
+    if (
+      typeof connection.credentialsEncrypted === "string" &&
+      connection.credentialsEncrypted.length > 0
+    ) {
+      await logEvent("mcp_connection", connectionId, "mcp.credential_cleared", req.userId!, {
+        serverName: connection.name,
+      });
+    }
     await logEvent("mcp_connection", connectionId, "mcp.oauth_revoked", req.userId!, { provider: connection.oauthProvider ?? "" });
 
     res.json({ revoked: true });

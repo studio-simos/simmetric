@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -119,6 +119,59 @@ export const PERMISSION_NAMES = [
   // non-delegable — an agency holding it must not be able to re-grant it
   // (2-level hierarchy, D-03).
   "agency:users:manage",
+  // Phase 209 (COSTS-02/03, D-09): per-user model-pricing configuration — 42nd.
+  // Gates the per-user pricing PUT/DELETE/copy routes via requirePermission.
+  // Admin role spreads [...PERMISSION_NAMES] so it auto-gains; deliberately
+  // NOT in DELEGATION_DENYLIST — a Web Agency holding it may configure pricing
+  // for its OWN sub-users (sponsor-scoped routes, 206 D-04 idiom). NOT
+  // self-service: the routes never accept a non-scoped target (analytics
+  // integrity, 209 CONTEXT D-09).
+  "user:costs:manage",
+  // Phase 213 (VIS-01/03, D-01): event-log read access — 43rd. Gates the
+  // enterprise /api/event-logs route (license flag audit_log_immutable STAYS).
+  // Admin auto-gains via [...PERMISSION_NAMES]; deliberately NOT in
+  // DELEGATION_DENYLIST — delegated through the 206 lattice (reading generated
+  // events is not elevated, 209 precedent). Web Agency default gains it + the
+  // eventLog menu section (updates 206 D-19).
+  "eventlog:read",
+  // Phase 214 (VIS-04/05, D-01): analytics read access — 44th. Replaces the
+  // requireAdmin monolith on /api/system/analytics/* and /api/widgets/analytics/*
+  // (scoped per-role reads ride the SAME endpoints, 213 D-10 idiom). Admin
+  // auto-gains via [...PERMISSION_NAMES]; deliberately NOT in
+  // DELEGATION_DENYLIST — reading one's own/sponsored-usage statistics is not
+  // elevated (eventlog:read precedent). Web Agency default gains it + the
+  // analytics menu section (updates 206 D-19/213 D-19).
+  "analytics:read",
+  // Quick 261005-scn (WOWN-01, D-02): widget-ownership management — 45th,
+  // APPEND-ONLY (the seed_rbac() static twin list is order-pinned — Pitfall 8
+  // ledger). Gates the NON-admin arm of the widget lifecycle: POST /api/widgets
+  // (create-within-ceiling) + the per-widget user-grant surface. NOT
+  // requireAdmin — the exact audience is the non-admin OWNER whose ceiling
+  // an admin assigns (NULL resolves 0 fail-closed, so the permission alone
+  // grants nothing until a ceiling exists). Admin role spreads
+  // [...PERMISSION_NAMES] so it auto-gains; DEFAULT_USER_ROLE includes it
+  // (own-widget lifecycle is the default user's widget-area capability,
+  // quota-gated); Utente Cloud does NOT (least-privilege D-18).
+  "widget:manage",
+  // Phase 221 (PRIVLOG-03/04): privacy-ledger read — 46th, APPEND-ONLY.
+  // Gates GET /api/privacy-ledger (the online/local request ledger, its OWN
+  // route — NOT the enterprise event-logs). Admin auto-gains via
+  // [...PERMISSION_NAMES]; deliberately NOT in DELEGATION_DENYLIST — a Web
+  // Agency holding it reads only the filtered visibility granted (the route
+  // rides the org/visible-set contract like eventlog:read, Phase 213).
+  "privacy:ledger:read",
+  // Phase 2 (CORE-04): Web Studio read — 47th, APPEND-ONLY (the seed_rbac()
+  // static twin list is order-pinned — Pitfall 8 ledger). Gates the IDE shell
+  // and read-only project views. Admin auto-gains via [...PERMISSION_NAMES];
+  // granted to DEFAULT_USER_ROLE and DEFAULT_WEB_AGENCY_ROLE. Deliberately
+  // NOT in DELEGATION_DENYLIST (see the decision note beneath the list).
+  "webstudio:read",
+  // Phase 2 (CORE-04): Web Studio write — 48th, APPEND-ONLY. Gates project
+  // create/modify. Admin auto-gains via the spread; granted to
+  // DEFAULT_USER_ROLE and DEFAULT_WEB_AGENCY_ROLE. The per-project access
+  // check and the freemium count are Phase 3 — this permission opens the
+  // surface, it does not bound it (T-2-06, accepted).
+  "webstudio:write",
 ] as const;
 
 export type PermissionName = (typeof PERMISSION_NAMES)[number];
@@ -153,6 +206,13 @@ export const DELEGATION_DENYLIST: {
   ],
 } as const;
 
+// Phase 2 (CORE-04) design decision, recorded deliberately: `webstudio:write`
+// is NOT in DELEGATION_DENYLIST. The audience for this capability is the Web
+// Agency itself (it builds and edits client sites), so a sponsor must be able
+// to delegate it. The real gate is the Phase 3 per-project access check plus
+// the freemium count, not the permission name. Revisit only if a future phase
+// attaches a tenant-wide destructive action to this name.
+
 /** Phase 206 (D-08): a permission is delegable when it is neither an exact
  * denylist member nor under a denylist prefix rule. Failure mode is
  * deny-by-default for unknown-shaped names (fail-closed). */
@@ -160,6 +220,184 @@ export function isDelegatable(permission: PermissionName): boolean {
   if (DELEGATION_DENYLIST.exact.includes(permission)) return false;
   return !DELEGATION_DENYLIST.prefixRules.some((prefix) => permission.startsWith(prefix));
 }
+
+// ===== users-badge quick (2026-10-06 "subsection-visibility-lattice") =====
+// Phase 219 extension: the visibility/modify lattice descends to EVERY
+// settings SUB-SECTION (the 34 <SubSection> mounts of SettingsPage).
+//
+// SETTINGS_SUBSECTION_PERMISSIONS — the per-sub permission-OR fallback,
+// mirroring VERBATIM the hard-coded `show={has(...)}` gates that rendered
+// these panels before the lattice (the fallback = the previous behavior:
+// zero behavior change without override rows). Empty list = visible to every
+// authenticated user. An override row (visible=false) SUBTRACTS; a row
+// visible=true is meaningful ONLY within the permission reality (the
+// anti-mismatch rule 219: the flag cannot open a route the write-permission
+// closes — the panels' mutations remain requireAdmin/admin:*-gated).
+//
+// SETTINGS_SUBSECTION_PARENT — the tab each sub-section belongs to (the
+// resolver gates sub-visibility behind the parent tab; the roles editor
+// groups the rows under their parent; the readOnly expressions' modify
+// domain rides this parent too).
+export const SETTINGS_SUBSECTION_PERMISSIONS: Record<string, PermissionName[]> = {
+  // profile
+  personalInfo: [],
+  customInstructions: [],
+  languages: ["admin:settings"],
+  providerKeys: [], // COSTS-01 self-service BYO keys
+  // llm
+  providers: ["provider:read", "provider:write"],
+  llmEmbedding: ["admin:settings"],
+  // security
+  roles: ["admin:roles"],
+  users: ["admin:users", "agency:users:manage"],
+  workspaceAccess: ["admin:settings"],
+  license: ["admin:settings"],
+  nonAdminUpload: ["admin:settings"],
+  notifications: ["admin:settings"],
+  mailRegistration: ["admin:settings"],
+  // advanced
+  vectorDB: ["admin:settings"],
+  ocrEngine: ["admin:settings"],
+  apiKeys: ["admin:settings"],
+  quotaUsage: [],
+  mcpConnections: ["admin:settings"],
+  connectors: ["connector:view"],
+  htmlSnippets: ["admin:settings"],
+  maintenance: ["admin:settings"],
+  backups: ["backup:destination:read", "backup:job:read", "backup:log:read"],
+  dlp: ["admin:settings"],
+  quotaPresets: ["admin:settings"],
+  webSearch: ["admin:settings"],
+  agentWatchdog: ["admin:settings"],
+  reranker: ["admin:settings"],
+  vapid: ["admin:settings"],
+  filters: ["filters:manage"],
+  dlpAudit: ["admin:settings"],
+  // Phase 221 (PRIVLOG-03): the privacy ledger — gated by the DEDICATED
+  // permission (NOT the admin:settings monolith): it rides the 46° grant.
+  privacyLedger: ["privacy:ledger:read"],
+  dlpPatterns: ["admin:settings"],
+  // quick 261015-gou: the SaaS pricing markup panel — admin:settings.
+  saasPricing: ["admin:settings"],
+  // quick 261020-gf1: the per-widget cost-attribution switch — admin:settings
+  // (the billing family — the saasPricing precedent: a spend redirect is a
+  // BILLING decision, never a widget-settings write; the panel rides the
+  // admin widget-list + the PUT /:id admin gate).
+  widgetCostAttribution: ["admin:settings"],
+  // Quick 261020-x8b: the widget embed snippet generator — admin:settings (the
+  // panel picks a widget and pastes data-widget-id=<widgetId>; the legacy
+  // workspace-keyed panel was orphaned by the 180-01 sweep and remounted here).
+  embed: ["admin:settings"],
+  templates: ["admin:settings"],
+  chatData: [],
+  resetDb: ["admin:settings"],
+  // team
+  agencyUsers: ["agency:users:manage"],
+} as const;
+
+export const SETTINGS_SUBSECTION_PARENT: Record<string, string> = {
+  personalInfo: "profile",
+  customInstructions: "profile",
+  languages: "profile",
+  // Phase 233 (D-06): providerKeys moved profile -> llm in the page; the map
+  // still said "profile", so the server graded the sub behind the WRONG tab.
+  providerKeys: "llm",
+  providers: "llm",
+  llmEmbedding: "llm",
+  roles: "security",
+  users: "security",
+  workspaceAccess: "security",
+  license: "security",
+  nonAdminUpload: "security",
+  notifications: "security",
+  mailRegistration: "security",
+  // Quick 261020-wqz: BOTH OCR voices + the vector DB moved under the LLM
+  // tab (Provider LLM family — the operator view: one engine block).
+  vectorDB: "llm",
+  ocrEngine: "llm",
+  apiKeys: "advanced",
+  quotaUsage: "advanced",
+  mcpConnections: "advanced",
+  connectors: "advanced",
+  htmlSnippets: "advanced",
+  maintenance: "advanced",
+  backups: "advanced",
+  dlp: "advanced",
+  quotaPresets: "advanced",
+  webSearch: "advanced",
+  agentWatchdog: "advanced",
+  reranker: "advanced",
+  vapid: "advanced",
+  filters: "advanced",
+  dlpAudit: "advanced",
+  privacyLedger: "advanced",
+  dlpPatterns: "advanced",
+  widgetCostAttribution: "advanced", // 261020-gf1: the spend/billing voice (menu/page parity)
+  embed: "advanced", // 261020-x8b: the site-embed snippet voice (widget family)
+  saasPricing: "advanced",
+  templates: "advanced",
+  chatData: "advanced",
+  resetDb: "advanced",
+  agencyUsers: "team",
+  // The appearance tab IS its own section (single-component tab). It was the
+  // one id missing from this map, so a tab-derivation would have found none.
+  appearance: "appearance",
+} as const;
+
+export const SETTINGS_SUBSECTION_KEYS = Object.keys(SETTINGS_SUBSECTION_PERMISSIONS);
+
+/**
+ * The MODIFY-DOMAIN per sub-section (users-badge quick 2026-10-06): the readOnly
+ * expression's argument VERBATIM as it exists today on the mounts — the
+ * sub's no-override modify fallback = the resolution of THAT domain (the
+ * readOnly={ !modifyFor("X") } expressions are byte-preserved). EMPTY string
+ * = the mounts WITHOUT a readOnly attribute (apiKeys/apiKeys-style panels,
+ * self-service quotaUsage/chatData/etc.): always modifiable when shown
+ * (their internal permission gating governs; the deny-wins rows still lock).
+ */
+export const SETTINGS_SUBSECTION_MODIFY_DOMAIN: Record<string, string> = {
+  personalInfo: "",
+  customInstructions: "",
+  languages: "security",
+  providerKeys: "",
+  providers: "llm",
+  llmEmbedding: "advanced",
+  roles: "security",
+  users: "",
+  workspaceAccess: "security",
+  license: "security",
+  nonAdminUpload: "security",
+  notifications: "security",
+  mailRegistration: "advanced",
+  vectorDB: "advanced",
+  ocrEngine: "advanced",
+  apiKeys: "",
+  quotaUsage: "",
+  mcpConnections: "advanced",
+  connectors: "",
+  htmlSnippets: "advanced",
+  maintenance: "advanced",
+  backups: "",
+  dlp: "advanced",
+  quotaPresets: "advanced",
+  webSearch: "advanced",
+  agentWatchdog: "advanced",
+  reranker: "advanced",
+  vapid: "advanced",
+  filters: "advanced",
+  dlpAudit: "advanced",
+  privacyLedger: "advanced",
+  dlpPatterns: "advanced",
+  // quick 261020-gf1: the attribution WRITE rides the admin PUT — the modify
+  // domain is the advanced/advanced parent (the billing family idiom).
+  widgetCostAttribution: "advanced",
+  embed: "advanced", // 261020-x8b: snippet generation is an admin write
+  saasPricing: "advanced",
+  templates: "advanced",
+  chatData: "",
+  resetDb: "advanced",
+  agencyUsers: "",
+} as const;
 
 // ===== Default Role Definitions =====
 // These are seeded on first boot via prisma/seed.ts
@@ -197,6 +435,15 @@ const DEFAULT_USER_ROLE = {
     "skill:read",
     "skill:write",
     "skill:delete",
+    // Quick 261005-scn (WOWN-01, D-02): own-widget lifecycle (POST within
+    // the admin-assigned ceiling; PUT settings; grant users to own widgets).
+    // Fail-closed: ceiling NULL resolves 0 — the permission alone creates
+    // nothing until an admin assigns a quota.
+    "widget:manage",
+    // Phase 2 (CORE-04): Web Studio — the default user edits their own site.
+    // The per-project access gate and the freemium limit stay in Phase 3.
+    "webstudio:read",
+    "webstudio:write",
   ] as PermissionName[],
 } as const;
 
@@ -224,7 +471,11 @@ const DEFAULT_CLOUD_USER_ROLE = {
 // Phase 206 (AGENCY-01..03 D-19): delegation-capable agency role. User-level
 // set + agency:users:manage; NEVER admin:* (isAdmin() flips on admin:settings
 // — the Web Agency must remain a non-admin role). Menu omits admin-only
-// sections (marketplace, mcpConnections, eventLog, analytics, plugins).
+// sections (marketplace, mcpConnections, plugins) — Phase 213 (D-01/D-02)
+// ADDS eventlog:read + the eventLog menu section, and Phase 214 (VIS-04/05,
+// D-10) ADDS analytics:read + the analytics menu section: agencies read the
+// event log and the analytics dashboard scoped to self + sub-users (reading
+// own/sponsored statistics is not elevated, 209 user:costs:manage precedent).
 const DEFAULT_WEB_AGENCY_ROLE = {
   name: "Web Agency",
   description: "Web agency — manages its own sub-users within its permission subset",
@@ -248,6 +499,15 @@ const DEFAULT_WEB_AGENCY_ROLE = {
     "skill:write",
     "skill:delete",
     "agency:users:manage",
+    "eventlog:read",
+    // Phase 214 (VIS-04, D-10): the analytics dashboard rollup (self +
+    // sub-users) IS the agency use case — delegable (not elevated).
+    "analytics:read",
+    // Phase 2 (CORE-04): building and editing client sites IS the agency use
+    // case — both grants ride the role, delegable (not denylisted). The
+    // per-project gate and the freemium count are Phase 3.
+    "webstudio:read",
+    "webstudio:write",
   ] as PermissionName[],
 } as const;
 
@@ -269,7 +529,10 @@ export const SETTINGS_TAB_PERMISSIONS: Record<string, PermissionName[]> = {
   appearance: [],  // Theme/accent/font/density — visible to all authenticated users
   // Phase 70 Pitfall 6: admin:settings added so a settings-only admin sees the
   // Security tab where the ALLOW_NON_ADMIN_UPLOAD toggle lives (OR semantics).
-  security: ["admin:roles", "admin:users", "admin:settings"], // Roles + Users + non-admin upload toggle
+  // Phase 213 (VIS-07, D-10): agencies read the scheda utenti scoped to self
+  // + sub-users (SettingsUsers renders read-only; mutations stay requireAdmin
+  // server-side).
+  security: ["admin:roles", "admin:users", "admin:settings", "agency:users:manage"], // Roles + Users + non-admin upload toggle
   advanced: [],  // Chat Data (always visible) keeps the tab open to all; admin-only
                 // sub-sections (VectorDB, ApiKeys, Mcp, Maintenance, DLP, ResetDB,
                 // Backups) are gated individually via per-sub-section `show`.
@@ -278,6 +541,62 @@ export const SETTINGS_TAB_PERMISSIONS: Record<string, PermissionName[]> = {
   // server-derived data only (D-10: the client never computes the lattice).
   team: ["agency:users:manage"],
 };
+
+// Phase 219 (SETP-01, D-03) — settings-section MODIFY fallback constants.
+// Companion of SETTINGS_TAB_PERMISSIONS for the second visibility domain: the
+// per-role `canModify` flag (RoleSectionVisibility.canModify, D-02) SUBTRACTS
+// from this fallback — it NEVER grants (D-04 subtract-only lattice: a flag
+// cannot open a route the write-permission closes; admin:settings holders are
+// terminal and bypass the gate entirely).
+// ANTI-MISMATCH RULE (219-RESEARCH finding 2): a listed permission MUST carry
+// a real write-path for non-admins (route reachable without requireAdmin).
+// `connector:manage` / `mcp:oauth:manage` are deliberately EXCLUDED — their
+// routers are requireAdmin at the router level (mcp.ts:33 / connectors.ts:161),
+// so claiming modify there would enable forms the server 403s (client-only
+// gate — the exact forbidden pattern). Effective enforcement targets:
+// providers (llm) and agency users (team).
+export const SETTINGS_SECTION_MODIFY_PERMISSIONS: Record<
+  string,
+  PermissionName[]
+> = {
+  profile: [], // self-data only (D-07 exempt surfaces)
+  llm: ["provider:write"],
+  appearance: ["admin:settings"], // accent/branding; self controls are client-only (D-07)
+  security: ["admin:users", "admin:roles", "admin:settings"], // self-arm exempt (D-07)
+  advanced: ["admin:settings"], // admin-only router; non-admins have no write-path
+  team: ["agency:users:manage"],
+};
+
+// ===== Non-admin settings READ subset (settings-panel logout fix) ==========
+// The GET /api/system/settings payload is PERMISSION-AWARE (settings.ts):
+// admins (admin:settings holders — the isAdmin() semantic) get the full
+// console payload (secrets, infra knobs); every OTHER authenticated user
+// gets ONLY the keys below — the non-sensitive whitelist consumed by
+// non-admin-reachable surfaces:
+//
+//   BRANDING_*            — SettingsAppearance (appearance tab is visible
+//                           to ALL authenticated users; SETTINGS_TAB_PERMISSIONS
+//                           .appearance = []), the ChatPanel header and the
+//                           App.tsx fetchBranding probe. Public by design: the
+//                           login page renders branding pre-auth.
+//   ALLOW_NON_ADMIN_UPLOAD — UnifiedUploadPage (the "uploads" menu section is
+//                           held by the default user role) reads it for the
+//                           SC-5 admin-disabled empty-state gate.
+//
+// ANTI-MISMATCH twin rule (companion of SETTINGS_SECTION_MODIFY_PERMISSIONS):
+// a key NOT on this list must NOT be consumed by a non-admin-reachable
+// component (the client reads "" — the pre-fix 403-arm semantics); a key ON
+// this list must be non-sensitive. Every subset entry is served with
+// readOnly: true forced — non-admins hold no settings write-path (the MODIFY
+// lattice grants nothing below admin:settings for appearance), so the UI
+// renders those surfaces disabled instead of enabling forms the server 403s.
+export const NON_ADMIN_SETTINGS_READ_KEYS = [
+  "BRANDING_PRIMARY_COLOR",
+  "BRANDING_APP_NAME",
+  "BRANDING_APP_SUBTITLE",
+  "BRANDING_APP_ICON_URL",
+  "ALLOW_NON_ADMIN_UPLOAD",
+] as const;
 
 export const DEFAULT_ROLES = [DEFAULT_ADMIN_ROLE, DEFAULT_USER_ROLE, DEFAULT_CLOUD_USER_ROLE, DEFAULT_WEB_AGENCY_ROLE] as const;
 
@@ -313,6 +632,11 @@ export const MENU_SECTIONS = [
   // upserts it for both default roles at next boot). Dedicated /plugins
   // management page (202-05); menuSectionSchema widens automatically.
   "plugins",
+  // Phase 2 (CORE-04): 'webStudio' is the 16th section (additive — stored as
+  // strings in RoleMenuSection, no migration; seedMenuSections upserts it for
+  // both default roles at next boot). The visible sidebar entry and the route
+  // land in Phase 3; here only the RBAC data matrix moves.
+  "webStudio",
 ] as const;
 
 export type MenuSection = (typeof MENU_SECTIONS)[number];
@@ -322,12 +646,16 @@ export const menuSectionSchema = z.enum(MENU_SECTIONS);
 export const DEFAULT_ROLE_MENU_SECTIONS: Record<string, MenuSection[]> = {
   admin: [...MENU_SECTIONS],
   // Phase 190 (SKIL-01 D-19): user gains the skills management entry.
-  user: ["dashboard", "chat", "documents", "knowledgeBase", "workspaces", "widget", "uploads", "skills"],
+  // Phase 2 (CORE-04): user gains the Web Studio entry (16th section).
+  user: ["dashboard", "chat", "documents", "knowledgeBase", "workspaces", "widget", "uploads", "skills", "webStudio"],
   // Phase 206 (CLOUD-01 D-18): Utente Cloud — widget + knowledge/RAG focus.
   "Utente Cloud": ["dashboard", "chat", "knowledgeBase", "documents", "widget"],
   // Phase 206 (D-19): Web Agency — user-level surfaces + settings (own
-  // profile); admin-only sections excluded.
-  "Web Agency": ["dashboard", "chat", "documents", "knowledgeBase", "workspaces", "projects", "widget", "uploads", "skills", "settings"],
+  // profile); admin-only sections excluded. Phase 213 (D-01/D-02): eventLog
+  // added — the scoped event-log panel (self + sub-users) is an agency
+  // surface now. Phase 214 (VIS-04, D-10): analytics added — the scoped
+  // dashboard rollup (self + sub-users) is an agency surface now.
+  "Web Agency": ["dashboard", "chat", "documents", "knowledgeBase", "workspaces", "projects", "widget", "uploads", "skills", "settings", "eventLog", "analytics", "webStudio"],
 };
 
 // ===== Config Defaults =====
@@ -365,6 +693,30 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // bypass (every request is scanned). The seedConfigDefaults loop
   // auto-seeds this row; admin-editable via PUT /api/system/settings.
   DLP_BYPASS_ROLES: "[]",
+  // Phase 248 (CORE-02, D-18/D-20) — DLP unmask-history retention. The empty
+  // string is the chat_message_retention_days sentinel, and it is load-bearing:
+  // getSetting's global path evaluates `dbValue || (hasEnvOverride ? envValue! :
+  // "")` over `getDbValue(key) = entry?.value ?? CONFIG_DEFAULTS[key] ?? ""`, so
+  // a non-empty default (or a seeded non-empty row) would shadow every
+  // process.env override. seedConfigDefaults therefore seeds an empty global row,
+  // not "365"; resolveUnmaskRetentionDays and the settings panel both map "" to
+  // the 365-day effective default (floor 90, no off-switch).
+  DLP_UNMASK_RETENTION_DAYS: "",
+  // Phase 255 (LANG-01/LANG-03, D-05) — instance UI-language policy. The empty
+  // string is the same load-bearing sentinel: getSetting's global path evaluates
+  // `dbValue || (hasEnvOverride ? envValue! : "")`, so a non-empty default (or a
+  // seeded non-empty row) would shadow every process.env override. Both keys
+  // therefore seed "", and the fail-open resolver (resolveUiLanguagePolicy)
+  // maps "" to all 8 codes with "it" as the effective default.
+  UI_LANGUAGES_ENABLED: "",
+  UI_DEFAULT_LANGUAGE: "",
+  // Phase 259 (PROF-01) — profile-image size cap (KB). The empty string is the
+  // same load-bearing sentinel: getSetting's global path evaluates
+  // `dbValue || (hasEnvOverride ? envValue! : "")`, so a non-empty default (or a
+  // seeded non-empty row) would shadow every process.env override. The shared
+  // resolver (resolveAvatarMaxSizeKb) maps "" to the 512 KB effective default
+  // (floor 64, ceiling 5120).
+  AVATAR_MAX_SIZE_KB: "",
   // Phase 189 (WSIS-04, D-13): workspace role-graded enforcement — FLIPPED
   // "false"→"true" on 2026-09-16 (Plan 189-04 Task 2) after the checkpoint
   // approved it on the three parity-evidence classes: (1) Plan 02 route-matrix
@@ -380,6 +732,13 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // overwrite:false at every boot). Rollback: re-run the script with "false"
   // or PUT the key via the settings UI.
   WORKSPACE_ROLE_ENFORCEMENT: "true",
+  // Phase 217 (OCR-01/02/03, D-02/D-03/D-04): the air-gapped tesseract is
+  // the DEFAULT engine (unset = tesseract, fail-open); "ollama" = the
+  // quality opt-in. OCR_LANGS = the runtime language set (default "eng";
+  // the BUNDLE ships deu/eng/fra/ita/por/rus/spa traineddata — the owner
+  // extended the set 2026-09-29). Both ride DB > ENV > default.
+  OCR_ENGINE: "tesseract",
+  OCR_LANGS: "eng",
   OCR_DEFAULT_MODEL: "",
   OCR_DEFAULT_MODE: "text",
   OCR_DEFAULT_CUSTOM_INSTRUCTIONS: "",
@@ -441,4 +800,40 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // per-user override tier rides the User columns (207 schema, D-07).
   QUOTA_TOKEN_DEFAULT: "0",
   QUOTA_STORAGE_GB_DEFAULT: "",
+  // Phase 216 (COST-01/02, D-06/D-08) — COST-quota preset + unpriced-model
+  // fallback (SC-4). QUOTA_COST_EUR_DEFAULT "" = NOT configured (the D-08
+  // chain falls through to unlimited — fail-open, zero behavior change for
+  // existing installs). The fallback rates are cents PER 1 MILLION tokens;
+  // they apply ONLY where pricing resolution is N/A (never over a priced
+  // model — local $0.00 stays $0.00, 203 doctrine) and their built-in floor
+  // is NON-ZERO ("gratis di fatto" P5 is prohibited on the quota path).
+  QUOTA_COST_EUR_DEFAULT: "",
+  QUOTA_COST_FALLBACK_INPUT_CENTS_PER_1M: "500",
+  QUOTA_COST_FALLBACK_OUTPUT_CENTS_PER_1M: "1500",
+
+  // Phase 208 (AUTH-01/02, D-02) — SMTP mail config. Empty string = NOT
+  // configured: mailService degrades to the operator WARN-log carrier (D-03)
+  // and forgot-password keeps its uniform non-enumerating contract (D-08).
+  // Resolution DB > ENV > default via getSetting (systemConfigService).
+  // SMTP_PASS is stored encrypted (encryptionService) and decrypted PER CALL
+  // — never logged, never echoed in API responses (repo secret doctrine).
+  SMTP_HOST: "",
+  SMTP_PORT: "",
+  SMTP_SECURE: "",
+  SMTP_USER: "",
+  SMTP_PASS: "",
+  SMTP_FROM: "",
+
+  // Phase 208 (AUTH-02, D-13) — policy toggles (admin-settable, DB-overridable).
+  // "" default = the forgot/reset surface is ABSENT (the forgot-password
+  // endpoint answers 404 and the login-page link is hidden — D-15; feature
+  // dark-launches OFF per AUTH-02). The empty-chain sentinel is what lets the
+  // ENV tier fill (repo doctrine: ENV only wins an empty chain) — the DB tier
+  // (admin toggle) overrides it without reboot. ALLOW_REGISTRATION keeps
+  // its current default — the DB tier closes it without reboot. ORG_USER_CEILING:
+  // "" = unlimited (D-14 fail-open for registration); a positive integer caps
+  // the member count of the org a self-registered user joins (consumed by the
+  // register() ceiling check, Plan 208-03). All three audited via logEvent.
+  AUTH_RESET_VIA_EMAIL: "",
+  ORG_USER_CEILING: "",
 } as const;

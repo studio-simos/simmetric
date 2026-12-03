@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -76,7 +76,7 @@ describe("webhook-setup response discipline (T-198-03 backstop)", () => {
     jest.mock("../services/licenseService", () => ({
       initLicense: jest.fn(() => ({})),
       getLicenseInfo: jest.fn(() => ({})),
-      isFeatureEnabled: jest.fn(() => false),
+      isFeatureEnabled: jest.fn(() => true),
       getFeatureLimit: jest.fn(() => 1),
     }));
     jest.mock("../agent/builtinSkills", () => {});

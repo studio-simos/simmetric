@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat) -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="simmetric-chat-title">
+  <title id="simmetric-chat-title">Simmetric Chat</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#0f172a"/>
+  <path d="M16 13h32a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5H31l-8 6v-6h-7a5 5 0 0 1-5-5V18a5 5 0 0 1 5-5z" fill="#38bdf8"/>
+  <circle cx="24" cy="26" r="2.4" fill="#0f172a"/>
+  <circle cx="32" cy="26" r="2.4" fill="#0f172a"/>
+  <circle cx="40" cy="26" r="2.4" fill="#0f172a"/>
+  <text x="32" y="57" text-anchor="middle" font-family="system-ui, sans-serif" font-size="6.5" font-weight="600" fill="#e2e8f0">Simmetric Chat</text>
+</svg>

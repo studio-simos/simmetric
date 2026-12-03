@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,6 +8,7 @@ import axios, { type AxiosRequestConfig } from "axios";
 import { widgetChatRequestSchema } from "@simmetric-chat/shared";
 import { incrementSessionCounters, searchWidgetWorkspaces } from "../services/widgetApi";
 import { getEnv } from "../config/env";
+import { forwardedVisitorOrigin } from "../utils/visitorOrigin";
 import { logger } from "../utils/logger";
 
 const router: Router = Router();
@@ -59,18 +60,27 @@ router.post("/:widgetId/stream", async (req: Request<{ widgetId: string }>, res:
     return;
   }
 
+  // Quick 261117-fqz: the visitor origin forwarded on every upstream call for
+  // this request (pre-search, chat stream, counter increment) so the server can
+  // re-evaluate the widget's allowlist at each entry point.
+  const visitorOrigin = forwardedVisitorOrigin(req);
+
   // Check DB-tracked rate limits from session
   if (session.hourlyRemaining !== undefined && session.hourlyRemaining <= 0) {
     res.set("Retry-After", "3600");
-      res.status(429).json({ error: "Rate limit exceeded", retryAfter: "3600" });
+    res.status(429).json({
+      error: "Daily message limit reached",
+      // 20261014-limit-ux: the DB-tracked arm IS the per-visitor daily budget
+      // (resolveWidgetSessionCaps — hourlyRemaining is the session
+      // messageCount's remaining). WITHOUT the daily markers the client
+      // treated this as a transient 60s warn: sessionLimitReached never set,
+      // the input re-enabled, AND the limit surfaces (ContactOptionsCard +
+      // LeadCaptureCard — both gated on it) never rendered.
+      daily: true,
+      dailyRemaining: 0,
+      retryAfter: "3600",
+    });
     return;
-  }
-
-  // Increment message counter before proxying (D-10)
-  try {
-    await incrementSessionCounters(session.sessionToken, "messageCount");
-  } catch (err: any) {
-    logger.error("[widget/chat] Failed to increment session counters", { error: err.message });
   }
 
   // Pre-search widget's linked workspaces for RAG context (RAG-02, RAG-03)
@@ -83,7 +93,8 @@ router.post("/:widgetId/stream", async (req: Request<{ widgetId: string }>, res:
   try {
     const searchResponse = await searchWidgetWorkspaces(
       message,
-      config.id   // widgetId -- server resolves workspaceIds from DB
+      config.id,  // widgetId -- server resolves workspaceIds from DB
+      visitorOrigin,
     );
     const results = searchResponse.results || [];
     if (results.length === 0) {
@@ -161,6 +172,9 @@ router.post("/:widgetId/stream", async (req: Request<{ widgetId: string }>, res:
         "X-Api-Key": env.WIDGET_API_KEY,
         "X-Widget-Id": widgetId,
         ...(session.id ? { "X-Widget-Session-Id": session.id } : {}),
+        // Quick 261117-fqz: the same visitor origin the pre-search carried —
+        // the server checks it per widget before opening the stream.
+        ...(visitorOrigin ? { "X-Widget-Origin": visitorOrigin } : {}),
         // WID-01 D-08: disable intermediary (nginx) buffering along the whole path
         // and advertise SSE intent on the upstream REQUEST (not just the response)
         "X-Accel-Buffering": "no",
@@ -169,6 +183,21 @@ router.post("/:widgetId/stream", async (req: Request<{ widgetId: string }>, res:
       responseType: "stream",
       signal: abortController.signal,
     } as AxiosRequestConfig);
+
+    // 20261014-v78 (follow-up): budget burn eliminated — the counter
+    // increments ONLY after the upstream CONNECTION succeeded (axios
+    // resolved 2xx). Immediate dead streams (upstream 400
+    // model-not-supporting-chat / 401 cloud-auth / 5xx) used to burn a
+    // budget slot BEFORE the model even ran (observed: the 2 failed
+    // pre-deploy attempts consumed budget and pre-empted the limit
+    // surfaces). The catch path (502 relay / error event) leaves the
+    // budget untouched; a MID-STREAM abort still counts (the increment
+    // already ran server-side).
+    try {
+      await incrementSessionCounters(session.sessionToken, "messageCount", visitorOrigin);
+    } catch (err: any) {
+      logger.error("[widget/chat] Failed to increment session counters", { error: err.message });
+    }
 
     // D-03 (Phase 94): stripBuffer holds incomplete SSE blocks split across
     // `data` chunks. The stripThinkingEvent filter removes `event: thinking`

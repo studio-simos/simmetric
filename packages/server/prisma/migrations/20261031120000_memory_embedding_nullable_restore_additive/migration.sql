@@ -1,0 +1,14 @@
+-- Corrective migration — docs/MIGRATION_SAFETY.md, "Editing an Already-Applied
+-- Migration": 20260924121400_add_plugin_installs re-applies the Prisma-generated
+-- `memories.embedding SET NOT NULL` drift-repair arm (its header even warns
+-- "Made the column `embedding` on table `memories` required"). That contradicts
+-- the Phase 194-02 gate fix (20260921110000 dropped NOT NULL) and
+-- schema.prisma's `embedding Unsupported("vector(384)?")` (nullable), so on a
+-- fresh migration chain the column ends NOT NULL again and every manual
+-- POST /api/memories — which writes NULL and defers the embedding to
+-- auto-extraction — fails with PG 23502.
+--
+-- Fix forward instead of editing the already-applied 20260924121400 file
+-- (checksum drift): relax the constraint again. Semantically additive — it
+-- only widens the accepted value set and loses no data.
+ALTER TABLE "memories" ALTER COLUMN "embedding" DROP NOT NULL;

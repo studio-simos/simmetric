@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -14,6 +14,38 @@
  */
 
 import "./helpers/setupEnv";
+
+// quick debug 261015: the ingest size cap is NOW env-configurable
+// (MAX_UPLOAD_SIZE_MB, the v0.30 upload wall) — the module constant
+// CONNECTOR_INGEST_MAX_BYTES reads getEnv() AT LOAD. This machine's operator
+// .env carries MAX_UPLOAD_SIZE_MB=200 → the suite's 101MB fixture PASSED the
+// cap and died at the (never-mocked) collector fetch with "fetch failed"
+// instead of the "too large" rejection. Pin the TEST contract: 100 MB
+// (DEFAULT_UPLOAD_SIZE_MB), every other key passthrough.
+jest.mock("../config/env", () => {
+  const actual = jest.requireActual("../config/env") as {
+    getEnv: () => Record<string, unknown>;
+    clearEnvCache: () => void;
+  };
+  return {
+    __esModule: true,
+    // Phase 235 (HARD-01 belt uniformity): the DATABASE_URL param rides here
+    // too — provably unnecessary for this suite (prisma already mocked),
+    // belt-consistent so every env-mocking suite carries the param.
+    getEnv: () => ({
+      ...actual.getEnv(),
+      MAX_UPLOAD_SIZE_MB: 100,
+      // The X-Collector-Secret assertion below pins the .env.test default, so
+      // the value must come from THIS contract — not from whatever the runner
+      // exports. CI's test-airgap job sets COLLECTOR_SECRET=ci-test-collector-secret,
+      // and setupEnv keeps an ambient value (`?? default`), so without this pin
+      // the suite passed locally and failed only under that job (2026-10-24).
+      COLLECTOR_SECRET: "test-collector-secret-for-unit-tests",
+      DATABASE_URL: "postgresql://simmetricchat:simmetricchat@localhost:5434/simmetricchat_test",
+    }),
+    clearEnvCache: actual.clearEnvCache,
+  };
+});
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");

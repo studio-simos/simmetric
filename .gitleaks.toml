@@ -16,6 +16,11 @@
 #   synthetic unit-test keys (denyList/audit fixtures)
 # - DropboxProvider — class name, not a token
 # - eyJhbGciOiJIUzI1NiIs... — truncated JWT doc example (docs/API.md)
+# - -----BEGIN (RSA|OPENSSH) PRIVATE KEY----- with synthetic bodies MIIBOg== /
+#   MIIBog== / abc123 / 😀 — DLP parity-test fixtures in
+#   packages/wasm-core/fixtures/corpus.json and packages/wasm-core/src/dlp/tests.rs
+#   (paths-scoped below; the regex pins the synthetic bodies so a real PEM
+#   block would still be flagged)
 
 title = "Simmetric Chat gitleaks config"
 
@@ -40,6 +45,11 @@ regexes = [
   "sk-aaaaaaaaa",
   "sk-xxxxxxxxx",
   "AKIAIOSFODNN",
+  # Synthetic PEM bodies used ONLY by the wasm-core DLP parity fixtures/tests
+  # (corpus.json, tests.rs). Real PEM bodies (e.g. MIIEpAIBAAKCAQEA...) do
+  # NOT match, so a genuine leaked key is still caught.
+  "-----BEGIN (RSA|OPENSSH) PRIVATE KEY-----\\\\n(MIIBOg==|MIIBog==|abc123|😀)\\\\n-----END (RSA|OPENSSH) PRIVATE KEY-----",
+  "-----(BEGIN (RSA|OPENSSH) PRIVATE KEY-----abc123-----END OPENSSH PRIVATE KEY|BEGIN EC PRIVATE KEY----- senza chiusura)",
 ]
 paths = [
   "packages/server/\\.env\\.test",
@@ -50,6 +60,10 @@ paths = [
   "packages/server/src/__tests__/",
   "packages/shared/src/__tests__/",
   "packages/frontend/src/__tests__/",
+  # Phase 238 replaced the frontend tree; the TanStack Start layout moved the
+  # unit tests to src/test/ (same intent as the __tests__ trees above — the
+  # sk-1234567890 fixtures in use-provider-keys.test.tsx are synthetic).
+  "packages/frontend/src/test/",
   "scripts/audit-publication-secrets\\.cjs",
   "e2e/globalSetup\\.ts",
   "scripts/smoke-multi-instance\\.ts",
@@ -64,4 +78,9 @@ paths = [
   "\\.public-release/",
   "docs/API_KEY_MIGRATION\\.md",
   "docs/ENCRYPTION_KEY_ROTATION\\.md",
+  # wasm-core DLP parity fixtures: corpus.json + tests.rs contain synthetic
+  # PEM blocks (see regexes above) that exist solely to test private_key
+  # detection — real keys elsewhere are still flagged.
+  "packages/wasm-core/fixtures/",
+  "packages/wasm-core/src/dlp/tests\\.rs",
 ]

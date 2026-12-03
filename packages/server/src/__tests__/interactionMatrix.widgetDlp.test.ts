@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -68,12 +68,18 @@ jest.mock("../middleware/rbac", () => ({
 }));
 
 const mockBuildRecompositionMap = jest.fn();
-jest.mock("../services/dlpEntityService", () => ({
-  __esModule: true,
-  buildRecompositionMap: (...args: unknown[]) => mockBuildRecompositionMap(...args),
-  buildPlaceholderRegex:
-    jest.requireActual("../services/dlpEntityService").buildPlaceholderRegex,
-}));
+jest.mock("../services/dlpEntityService", () => {
+  const actual = jest.requireActual("../services/dlpEntityService");
+  return {
+    __esModule: true,
+    buildRecompositionMap: (...args: unknown[]) => mockBuildRecompositionMap(...args),
+    // Phase 248: the report path calls these on a successful re-composition;
+    // without them the authorized arm crashes on `is not a function`.
+    buildPlaceholderRegex: actual.buildPlaceholderRegex,
+    entityClassesOf: actual.entityClassesOf,
+    hasResidualPlaceholder: actual.hasResidualPlaceholder,
+  };
+});
 
 import prisma from "../utils/prisma";
 import { recomposeForUser, extractCitedDocumentIds } from "../services/dlpRecomposeService";

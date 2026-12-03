@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -77,8 +77,67 @@ describe("buildArchiveGraph", () => {
       expect.objectContaining({
         where: { archiveId: ARCHIVE_ID, deletedAt: null },
         select: { id: true, slug: true, title: true, category: true, wikilinks: true },
+        orderBy: { slug: "asc" },
       })
     );
+  });
+
+  it("should resolve a wikilink written as a page title to that page's slug", async () => {
+    const pages = [
+      makePage({ slug: "linker", title: "Linker Page", wikilinks: ["ACME Corporation"] }),
+      makePage({ slug: "acme-corp", title: "ACME Corporation", wikilinks: [] }),
+    ];
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue(pages);
+
+    const result = await buildArchiveGraph(ARCHIVE_ID);
+
+    expect(result.edges).toEqual([{ source: "linker", target: "acme-corp" }]);
+  });
+
+  it("should resolve title links case- and whitespace-insensitively", async () => {
+    const pages = [
+      makePage({ slug: "linker", title: "Linker Page", wikilinks: ["  acme   corporation "] }),
+      makePage({ slug: "acme-corp", title: "ACME Corporation", wikilinks: [] }),
+    ];
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue(pages);
+
+    const result = await buildArchiveGraph(ARCHIVE_ID);
+
+    expect(result.edges).toEqual([{ source: "linker", target: "acme-corp" }]);
+  });
+
+  it("should prefer a page slug over another page's colliding title", async () => {
+    const pages = [
+      makePage({ slug: "linker", title: "Linker", wikilinks: ["ACME"] }),
+      makePage({ slug: "acme", title: "Acme Reference", wikilinks: [] }),
+      makePage({ slug: "other", title: "ACME", wikilinks: [] }),
+    ];
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue(pages);
+
+    const result = await buildArchiveGraph(ARCHIVE_ID);
+
+    expect(result.edges).toHaveLength(1);
+    expect(result.edges[0]).toEqual({ source: "linker", target: "acme" });
+    expect(result.edges[0]!.target).not.toBe("other");
+  });
+
+  it("should strip alias and heading syntax before resolving a title link", async () => {
+    const pages = [
+      makePage({
+        slug: "linker",
+        title: "Linker",
+        wikilinks: ["ACME Corporation|the company", "page-b#History"],
+      }),
+      makePage({ slug: "acme-corp", title: "ACME Corporation", wikilinks: [] }),
+      makePage({ slug: "page-b", title: "Page B", wikilinks: [] }),
+    ];
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue(pages);
+
+    const result = await buildArchiveGraph(ARCHIVE_ID);
+
+    expect(result.edges).toHaveLength(2);
+    expect(result.edges).toContainEqual({ source: "linker", target: "acme-corp" });
+    expect(result.edges).toContainEqual({ source: "linker", target: "page-b" });
   });
 
   it("should return nodes but no edges when pages have no wikilinks", async () => {

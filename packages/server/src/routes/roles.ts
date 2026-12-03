@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -15,9 +15,10 @@ import prisma from "../utils/prisma";
 // Phase-182 D-01/D-04 verdict (User is identity-pure, Role is global;
 // getEffectivePermissions intact). None are in TENANT_READ_MODELS — exempt
 // from the org-assertion gate by design.
-import { createRoleSchema, updateRoleSchema, menuSectionSchema, roleIdParamSchema, roleSectionVisibilitySchema } from "@simmetric-chat/shared";
+import { createRoleSchema, updateRoleSchema, menuSectionSchema, roleIdParamSchema, roleSectionVisibilitySchema, assignRoleSchema, MENU_SECTIONS, SETTINGS_TAB_PERMISSIONS, SETTINGS_SUBSECTION_PERMISSIONS } from "@simmetric-chat/shared";
 import { resolveRoleSections, resolveUserSections } from "../services/visibilityService";
 import { logEvent } from "../services/eventLogService";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 
@@ -56,7 +57,7 @@ router.get("/me/menu-sections", async (req, res) => {
     const resolved = await resolveUserSections(userId);
     res.json(resolved);
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -76,7 +77,7 @@ router.get("/:roleId/visibility", requireAdmin, async (req, res) => {
     }
     res.json(resolved);
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -96,6 +97,23 @@ router.put("/:roleId/visibility", requireAdmin, async (req, res) => {
       res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
       return;
     }
+    // Subsection-lattice extension (2026-10-06): the section keys are now the
+    // FULL canonical set (menu + settings tabs + the 34 settings
+    // sub-sections) — an unknown key would land INERT (the resolvers iterate
+    // the canonical lists only): reject it loudly instead (hygiene: a typo'd
+    // key never becomes a silent silent-row).
+    const knownKeys = new Set<string>([
+      ...MENU_SECTIONS,
+      ...Object.keys(SETTINGS_TAB_PERMISSIONS),
+      ...Object.keys(SETTINGS_SUBSECTION_PERMISSIONS),
+    ]);
+    const unknownKeys = parsed.data.sections
+      .map((s) => s.sectionKey)
+      .filter((k) => !knownKeys.has(k));
+    if (unknownKeys.length > 0) {
+      res.status(400).json({ error: "Unknown section key", unknownKeys });
+      return;
+    }
     const roleId = parsedId.data;
     const role = await prisma.role.findUnique({ where: { id: roleId } });
     if (!role) {
@@ -104,15 +122,21 @@ router.put("/:roleId/visibility", requireAdmin, async (req, res) => {
     }
 
     for (const entry of parsed.data.sections) {
+      // Phase 219 (D-08): `canModify` writes ONLY when the entry carries it —
+      // 206-era payloads (view-only) leave the column untouched (leave-as-is).
+      const canModifyPatch =
+        entry.canModify !== undefined ? { canModify: entry.canModify } : {};
       await prisma.roleSectionVisibility.upsert({
         where: { roleId_sectionKey: { roleId, sectionKey: entry.sectionKey } },
-        update: { visible: entry.visible },
-        create: { roleId, sectionKey: entry.sectionKey, visible: entry.visible },
+        update: { visible: entry.visible, ...canModifyPatch },
+        create: { roleId, sectionKey: entry.sectionKey, visible: entry.visible, ...canModifyPatch },
       });
     }
 
     logEvent("role", roleId, "visibility.updated", req.userId!, {
       sections: parsed.data.sections.length,
+      // Phase 219 (D-08): surface the modify delta in the same audit event.
+      modifyCount: parsed.data.sections.filter((s) => s.canModify !== undefined).length,
     }).catch(() => {});
 
     // Pitfall 3: kill the auth cache for every holder so the next request
@@ -124,7 +148,7 @@ router.put("/:roleId/visibility", requireAdmin, async (req, res) => {
 
     res.json({ updated: parsed.data.sections.length });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -153,7 +177,7 @@ router.get("/", requireAdmin, async (_req, res) => {
 
     res.json(formatted);
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -210,14 +234,19 @@ router.get("/:roleId", requireAdmin, async (req, res) => {
       menuSections: typed.menuSections.map((ms) => ms.menuSection),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
 // POST /api/roles — create a new role
 router.post("/", requireAdmin, async (req, res) => {
   try {
-    const validated = createRoleSchema.parse(req.body);
+    const parsed = createRoleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const role = await prisma.role.create({
       data: {
@@ -260,7 +289,12 @@ router.put("/:roleId", requireAdmin, async (req, res) => {
       });
       return;
     }
-    const validated = updateRoleSchema.parse(req.body);
+    const parsed = updateRoleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const existing = await prisma.role.findUnique({ where: { id: roleId } });
     if (!existing) {
@@ -287,6 +321,19 @@ router.put("/:roleId", requireAdmin, async (req, res) => {
           roleId,
           permissionName: permName,
         })),
+      });
+
+      // Audit (users-badge drift 2026-10-06): a permission REPLACE was the
+      // only role mutation without an event-log row — an accidental save (e.g.
+      // the default registration role gaining admin:*) left NO attribution
+      // trail. Mirror the visibility.updated idiom; carry the granted set
+      // (admin action on a role table, no secrets) + the drift-relevant delta
+      // names: any admin:* granted to a NON-admin-default role is exactly
+      // what made the badge-isadmin confusion undebuggable.
+      await logEvent("role", roleId, "permissions.updated", req.userId ?? null, {
+        role: existing.name,
+        count: validated.permissionNames.length,
+        adminPermissionNames: validated.permissionNames.filter((p) => p.startsWith("admin:")),
       });
     }
 
@@ -348,7 +395,7 @@ router.put("/:roleId/menu-sections", requireAdmin, async (req, res) => {
 
     res.json({ roleId, menuSections });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -371,7 +418,7 @@ router.delete("/:roleId", requireAdmin, async (req, res) => {
     await prisma.role.delete({ where: { id: roleId } });
     res.json({ message: "Role deleted" });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -410,7 +457,15 @@ router.post("/assign", requireAdmin, async (req, res) => {
 // POST /api/roles/revoke — revoke a role from a user
 router.post("/revoke", requireAdmin, async (req, res) => {
   try {
-    const { userId, roleId } = req.body;
+    // Code review CR-04: a missing body previously stripped both keys and
+    // `deleteMany({ where: {} })` would revoke EVERY role of EVERY user. The
+    // shared schema makes the where-clause undefined-key-proof.
+    const parsed = assignRoleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const { userId, roleId } = parsed.data;
 
     await prisma.userRole.deleteMany({
       where: { userId, roleId },

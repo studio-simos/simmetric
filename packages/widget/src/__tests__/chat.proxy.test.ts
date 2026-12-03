@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -68,6 +68,74 @@ describe("POST /api/chat/:widgetId/stream", () => {
 
     expect(res.status).toBe(400);
   });
+
+  // 20261014-limit-ux: the DB-tracked arm (session budget exhausted) IS the
+  // per-visitor DAILY cap — its 429 must carry the daily markers so the
+  // widget client sets sessionLimitReached (persistent block + the limit
+  // surfaces: ContactOptionsCard + LeadCaptureCard, both gated on it).
+  it("429 on exhausted budget carries the DAILY markers (not a transient hourly warn)", async () => {
+    mockedValidateSession.mockResolvedValue({
+      widgetId: "widget-1",
+      messageCount: 7,
+      hourlyRemaining: 0,
+      sessionToken: "tok-1",
+    });
+    mockedGetWidgetConfig.mockResolvedValue({
+      id: "widget-1",
+      name: "Test",
+      workspaceId: "ws-1",
+      workspaceIds: ["ws-1"],
+      isActive: true,
+    });
+
+    const res = await request(app)
+      .post("/api/chat/widget-1/stream")
+      .set("X-Session-Token", "valid-token")
+      .send({ message: "Hello" });
+
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({
+      error: "Daily message limit reached",
+      daily: true,
+      dailyRemaining: 0,
+      retryAfter: "3600",
+    });
+    // No counter increment on a blocked message (never burns the budget)
+    expect(mockedIncrementSessionCounters).not.toHaveBeenCalled();
+  });
+
+  // 20261014-v78 (budget-burn follow-up): a DEAD stream (upstream 4xx/5xx)
+  // costs NOTHING — the increment fires only after a successful upstream
+  // connection, so model-configuration/auth errors never consume budget.
+  it("upstream failure does not burn the budget (no increment on dead streams)", async () => {
+    mockedValidateSession.mockResolvedValue({
+      widgetId: "widget-1",
+      messageCount: 0,
+      hourlyRemaining: 20,
+      sessionToken: "tok-1",
+    });
+    mockedGetWidgetConfig.mockResolvedValue({
+      id: "widget-1",
+      name: "Test",
+      workspaceId: "ws-1",
+      workspaceIds: ["ws-1"],
+      isActive: true,
+    });
+    mockedAxiosPost.mockRejectedValue(new Error("Request failed with status code 500"));
+
+    const res = await request(app)
+      .post("/api/chat/widget-1/stream")
+      .set("X-Session-Token", "valid-token")
+      .send({ message: "Hello" });
+
+    // SSE semantics: the stream headers flush BEFORE the upstream call
+    // resolves, so a dead stream surfaces as an in-stream error event
+    // (status stays 200) — the CONTRACT under test is the MISSING increment.
+    expect(mockedIncrementSessionCounters).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("event: error");
+    expect(res.text).toContain("Upstream request failed");
+  });
 });
 
 describe("Widget chat pre-search (RAG-02, RAG-03)", () => {
@@ -106,7 +174,8 @@ describe("Widget chat pre-search (RAG-02, RAG-03)", () => {
 
     expect(mockedSearchWidgetWorkspaces).toHaveBeenCalledWith(
       "What is RAG?",
-      "widget-1"  // widgetId, NOT workspaceIds
+      "widget-1",  // widgetId, NOT workspaceIds
+      null,        // quick 261117-fqz: no visitor origin could be derived
     );
   });
 

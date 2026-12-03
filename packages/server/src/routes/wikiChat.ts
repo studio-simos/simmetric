@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -7,7 +7,7 @@ import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requirePermission } from "../middleware/rbac";
+import { requirePermission, resolveWorkspaceRole } from "../middleware/rbac";
 import {
   wikiWritePreviewSchema,
   wikiWriteApproveRejectSchema,
@@ -16,7 +16,9 @@ import {
 import {
   generatePreview,
   applyWikiEdit,
+  rejectWikiEdit,
   revertWikiEdit,
+  WikiEditStateError,
 } from "../services/wikiWriteService";
 import { createPage } from "../services/archivePageService";
 import { resolveProviderConfig } from "../services/providerService";
@@ -24,6 +26,12 @@ import { streamLLM } from "../agent/llmStreaming";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { logEvent } from "../services/eventLogService";
+// Phase 215 (VIS-06): the shared visibility-scope primitive + the D-05
+// creator-arm helper — ONE resolution per request, zero per-route copies.
+import { getVisibilityScope, creatorArm } from "../services/visibilityScopeService";
+// Phase 249 (LOCK-03, D-04): lock errors rethrow to the ONE catch-all mapping
+// (409/503 + Retry-After) — never swallowed into a 500 by the route.
+import { isLockCoordinationError } from "../services/distributedLock";
 
 const router = Router();
 
@@ -222,6 +230,27 @@ router.post(
 
       const { archiveId, slug, content, action } = parsed.data;
 
+      // Phase 215 (VIS-06, D-04b): the body's archiveId had NO ownership arm
+      // (A7 deep-read) — the scoped archive resolve runs FIRST so a foreign
+      // archiveId is 404 "Archive not found" (non-enumerating) before
+      // generatePreview ever runs. Admin (null) resolves any org archive —
+      // byte-invariant.
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      const previewArchive = await prisma.archive.findFirst({
+        where: {
+          id: archiveId,
+          deletedAt: null,
+          ...(scope.visibleUserIds !== null
+            ? { createdBy: { in: scope.visibleUserIds } }
+            : {}),
+        },
+      });
+      if (!previewArchive) {
+        res.status(404).json({ error: "Archive not found" });
+        return;
+      }
+
       const run = await generatePreview(
         archiveId,
         slug,
@@ -294,11 +323,18 @@ router.post(
         return;
       }
 
-      // Load the WikiEditRun with ownership verification
+      // Load the WikiEditRun with ownership verification.
+      // Phase 215 (VIS-06, D-04): the run-creator arm WIDENS via creatorArm —
+      // non-admin ⇒ archive.createdBy ∈ visibleSet (the agency approves its
+      // sub-users' runs, SC-3); the admin null-fallback keeps the literal
+      // selfId byte-invariant (D-06). The relation object KEEPS its createdBy
+      // nesting — creatorArm is valid ONLY at the scalar position.
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+      const scope = await getVisibilityScope(req.userId!, req.user);
       const run = await prisma.wikiEditRun.findFirst({
         where: {
           id: runId,
-          archive: { createdBy: req.userId! },
+          archive: { createdBy: creatorArm(scope, req.userId!) },
         },
       });
 
@@ -334,6 +370,13 @@ router.post(
 
       res.json({ success: true, commitHash: result.commitHash });
     } catch (err: unknown) {
+      if (isLockCoordinationError(err)) throw err;
+      // A lost concurrent-approval race is a client-visible state conflict,
+      // not an internal error: keep the route's existing 400 semantics.
+      if (err instanceof WikiEditStateError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
   const message = err instanceof Error ? err.message : String(err);
       logger.error("[wiki-write] POST /:runId/approve error", {
         error: message,
@@ -368,8 +411,9 @@ router.post(
  *     responses:
  *       200:
  *         description: Edit rejected
- *       400: { description: Invalid request or run status }
+ *       400: { description: Invalid request }
  *       404: { description: Run not found }
+ *       409: { description: Run is no longer pending (state conflict) }
  *       500: { description: Internal error }
  */
 router.post(
@@ -392,11 +436,16 @@ router.post(
         return;
       }
 
-      // Load the WikiEditRun with ownership verification
+      // Load the WikiEditRun with ownership verification.
+      // Phase 215 (VIS-06, D-04): the run-creator arm WIDENS via creatorArm
+      // (non-admin ⇒ ∈ visibleSet; admin null-fallback literal — D-06). The
+      // 404 "Wiki edit run not found" body is unchanged (non-enumerating).
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+      const scope = await getVisibilityScope(req.userId!, req.user);
       const run = await prisma.wikiEditRun.findFirst({
         where: {
           id: runId,
-          archive: { createdBy: req.userId! },
+          archive: { createdBy: creatorArm(scope, req.userId!) },
         },
       });
 
@@ -405,15 +454,11 @@ router.post(
         return;
       }
 
-      if (run.status !== "PENDING") {
-        res.status(400).json({ error: "Only pending runs can be rejected" });
-        return;
-      }
-
-      await prisma.wikiEditRun.update({
-        where: { id: runId },
-        data: { status: "REJECTED" },
-      });
+      // CR-01 v2: the service is the authoritative arbiter. It performs the
+      // conditional PENDING → REJECTED transition under the SAME per-page lock
+      // an approval takes, so a reject racing an approval can never overwrite
+      // APPLIED. Its pre-lock status check answers for an already-terminal run.
+      await rejectWikiEdit(runId, req.userId!);
 
       // Log event (fire-and-forget)
       logEvent("wiki_edit", runId, "wiki_edit.rejected", req.userId!, {
@@ -433,7 +478,14 @@ router.post(
 
       res.json({ message: "Edit rejected" });
     } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
+      if (isLockCoordinationError(err)) throw err;
+      // A lost approve↔reject race is a client-visible state conflict, not an
+      // internal error: the run already moved to a terminal state.
+      if (err instanceof WikiEditStateError) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      const message = err instanceof Error ? err.message : String(err);
       logger.error("[wiki-write] POST /:runId/reject error", {
         error: message,
       });
@@ -472,11 +524,16 @@ router.post(
       // Validate runId UUID
       z.string().uuid().parse(runId);
 
-      // Load the WikiEditRun with ownership verification
+      // Load the WikiEditRun with ownership verification.
+      // Phase 215 (VIS-06, D-04): the run-creator arm WIDENS via creatorArm
+      // (non-admin ⇒ ∈ visibleSet; admin null-fallback literal — D-06). The
+      // 404 "Wiki edit run not found" body is unchanged (non-enumerating).
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+      const scope = await getVisibilityScope(req.userId!, req.user);
       const run = await prisma.wikiEditRun.findFirst({
         where: {
           id: runId,
-          archive: { createdBy: req.userId! },
+          archive: { createdBy: creatorArm(scope, req.userId!) },
         },
       });
 
@@ -516,6 +573,15 @@ router.post(
 
       res.json({ success: true });
     } catch (err: unknown) {
+      // WR-01: FIRST statement — a lock-coordination failure must reach the
+      // centralized 409/503 + Retry-After arm, never this route's 500.
+      // Mirrors approve (:371) and distill.
+      if (isLockCoordinationError(err)) throw err;
+      // A lost concurrent-undo race is a client-visible state conflict.
+      if (err instanceof WikiEditStateError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
   const message = err instanceof Error ? err.message : String(err);
       logger.error("[wiki-write] POST /:runId/undo error", {
         error: message,
@@ -554,10 +620,32 @@ router.get(
       // Validate archiveId UUID
       z.string().uuid().parse(archiveId);
 
+      // Phase 215 (VIS-06, D-04b): the archive arm comes FIRST — the scoped
+      // archive resolve turns a foreign archiveId into 404 "Archive not
+      // found" (non-enumerating), never today's soft empty list. Then the
+      // run-creator arm WIDENS (A2/Q2 — a plain user's visibleSet is [self],
+      // so their behavior is byte-identical; it is not replaced).
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+      const archive = await prisma.archive.findFirst({
+        where: {
+          id: archiveId,
+          deletedAt: null,
+          ...(scope.visibleUserIds !== null
+            ? { createdBy: { in: scope.visibleUserIds } }
+            : {}),
+        },
+      });
+      if (!archive) {
+        res.status(404).json({ error: "Archive not found" });
+        return;
+      }
+
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
       const runs = await prisma.wikiEditRun.findMany({
         where: {
           archiveId,
-          createdBy: req.userId!,
+          createdBy: creatorArm(scope, req.userId!),
         },
         orderBy: { createdAt: "desc" },
         take: 50,
@@ -621,12 +709,37 @@ router.post(
 
       const { archiveId, title, category, chatId, messageIds } = parsed.data;
 
-      // Verify archive ownership
+      // Verify archive ownership.
+      // Phase 215 (VIS-06, D-04): the SCALAR creator arm inside the archive's
+      // own where widens via creatorArm (non-admin ⇒ ∈ visibleSet, SC-3;
+      // admin null-fallback keeps the literal selfId byte-invariant, D-06).
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+      const scope = await getVisibilityScope(req.userId!, req.user);
       const archive = await prisma.archive.findFirst({
-        where: { id: archiveId, createdBy: req.userId!, deletedAt: null },
+        where: { id: archiveId, createdBy: creatorArm(scope, req.userId!), deletedAt: null },
       });
       if (!archive) {
         res.status(404).json({ error: "Archive not found" });
+        return;
+      }
+
+      // Phase 215 gap closure (CR-02): the chat arm — the archive check above
+      // does NOT carry any chat authority. Mirror the rbac/mcpPins inline
+      // tri-check: resolve the chat, assert the org (findUnique is SKIPPED by
+      // the tenantScope extension — utils/prisma.ts:30-33), then resolve the
+      // workspace role; any failure is the non-enumerating 404 byte BELOW
+      // (byte-identical to the mcpPins.ts:53/:88 arms — Pitfall-9).
+      const chat = await prisma.chat.findUnique({
+        where: { id: chatId },
+        select: { id: true, workspaceId: true, organizationId: true },
+      });
+      if (!chat || chat.organizationId !== req.organizationId) {
+        res.status(404).json({ error: "Chat not found" });
+        return;
+      }
+      const chatRole = await resolveWorkspaceRole(req.userId!, chat.workspaceId, req.user);
+      if (!chatRole) {
+        res.status(404).json({ error: "Chat not found" });
         return;
       }
 
@@ -689,6 +802,9 @@ router.post(
 
       res.status(201).json(page);
     } catch (err: unknown) {
+      // BEFORE the includes ladder below: a lock error must never land in the
+      // prose-only 503 arm — it has its own envelope mapping in the catch-all.
+      if (isLockCoordinationError(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
       logger.error("[wiki-write] POST /distill error", { error: message });
 

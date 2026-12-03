@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -37,10 +37,12 @@ import axios from "axios";
 import matter from "gray-matter";
 import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
+import { isCreatorInScope } from "./visibilityScopeService";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { createPage } from "./archivePageService";
 import { logEvent } from "./eventLogService";
+import { deriveDocumentName } from "@simmetric-chat/shared";
 
 /**
  * Reconstruct a document's extracted text from its persisted chunks, ordered
@@ -110,6 +112,7 @@ export async function dispatchCopyDocToArchive(params: {
     try {
       // findFirst — findUnique cannot apply the `deletedAt: null` soft-delete
       // filter to a non-unique compound (per server CLAUDE.md).
+      // scope-gate: allow — post-dispatch job-worker refetch; access was enforced pre-dispatch via assertDocumentReadAccess (Phase 215 D-05 mapping at the caller)
       const document = await prisma.document.findFirst({
         where: { id: params.documentId, deletedAt: null },
         include: { chunks: true },
@@ -230,6 +233,11 @@ export async function dispatchUploadToArchive(params: {
 
   axios
     .post(`${env.COLLECTOR_URL}/api/ingest/archive-page`, bodyBuffer, {
+      // quick QT-2 (20261006-ingest-hold-channels): the archive-page dispatch
+      // is PARSE-ONLY (collector contract — no chunk, no embed, no vector
+      // write) → ZERO token consumption at this seam; the page's embed cost
+      // is metered (or owner-neutral-skipped) downstream by indexWikiPage.
+      // No cost hold here by design.
       timeout: 30000,
       headers: {
         "X-Collector-Secret": env.COLLECTOR_SECRET,
@@ -268,8 +276,9 @@ export async function dispatchUploadToArchive(params: {
  * archivePageService.createPage (Plan 03 D-12 UUID/placeholder reject applies
  * to the title). On "failed" the job is flipped to FAILED and no page is
  * created. The title defaults to the callback-supplied title, then the
- * job's sourceFileName, then "Untitled" — createPage D-10 derivation kicks in
- * if the resolved title is a UUID/placeholder/empty (Plan 03 D-12).
+ * job's sourceFileName — and since Phase 211 the chain routes through
+ * deriveDocumentName (createPage D-10/D-12 derivation + rejection stay as
+ * downstream defense).
  */
 export async function handleArchiveImportCallback(
   jobId: string,
@@ -335,7 +344,20 @@ export async function handleArchiveImportCallback(
   //     The upload import path does NOT persist raw files to raw_sources/,
   //     so this wikilink is a redlink by design — documented divergence
   //     for 79-05 (do NOT "fix" by writing raw files here).
-  const resolvedTitle = body.title || job.sourceFileName || "Untitled";
+  // Phase 211 (DOCS-02, D-05): the archive-import title chain routes through
+  // the locked seam — the Untitled literal is eliminated for non-empty
+  // extracted text (the callback title stays arm 1; content arms take over
+  // when it is empty; quick 261006-s8v — a structure-less/empty body falls
+  // to the sourceFileName arm 4b instead of the Untitled/kind+date
+  // literals). createPage's D-12 rejection stays as defense-in-depth (D-07).
+  const resolvedTitle = deriveDocumentName(
+    {
+      fileName: job.sourceFileName ?? undefined,
+      extractedTitle: body.title ?? undefined,
+      content: body.extractedText?.slice(0, 2000) ?? "",
+    },
+    "archive-import",
+  );
   const fontiValue = job.documentId
     ? [`[[doc:${job.documentId}]]`]
     : [`[[raw_sources/${job.sourceFileName}]]`];
@@ -388,12 +410,22 @@ export async function handleArchiveImportCallback(
  *   - "Document not found: <id>"    → caller maps to 404
  *   - "Access denied to this document" → caller maps to 403
  *
+ * Phase 215 (VIS-06, D-01/D-02): the owner arm widens to creator ∈ visibleSet
+ * through a REQUIRED third parameter `visibleUserIds` — the caller resolves
+ * the scope (the service never resolves per call: zero double-resolution,
+ * Pitfall-4) and threads it; the admin terminal (null) keeps today's literal
+ * comparison via the helper's null-fallback (D-06). The throw bodies are
+ * UNCHANGED — the caller's access-denied → 403 mapping is plan 06's flip
+ * (D-05); the service contract stays string-stable.
+ *
  * Exported so the route can call it for both single and batch paths.
  */
 export async function assertDocumentReadAccess(
   documentId: string,
   userId: string,
+  visibleUserIds: string[] | null,
 ): Promise<void> {
+  // visibleSet: owner arm widened via isCreatorInScope (Phase 215 D-02 — grep-gate site)
   const document = await prisma.document.findFirst({
     where: { id: documentId, deletedAt: null },
     include: { workspace: { include: { project: true } } },
@@ -403,7 +435,11 @@ export async function assertDocumentReadAccess(
     throw new Error("Document not found: " + documentId);
   }
 
-  const isProjectOwner = document.workspace?.project?.createdBy === userId;
+  const isProjectOwner = isCreatorInScope(
+    { visibleUserIds },
+    userId,
+    document.workspace?.project?.createdBy,
+  );
   const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
     where: { userId, workspaceId: document.workspaceId },
   });

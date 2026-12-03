@@ -1,13 +1,18 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { Router, type Request, type Response, type Router as RouterType } from "express";
 import crypto from "crypto";
-import { getWidgetConfig } from "../services/widgetApi";
+import {
+  bustWidgetConfig,
+  loadWidgetConfigCached,
+  peekCachedConfig,
+  peekMemoryConfig,
+} from "../services/widgetConfigCache";
 import { getEnv } from "../config/env";
-import { getRedis } from "../services/redisService";
+import { forwardedVisitorOrigin } from "../utils/visitorOrigin";
 import { logger } from "../utils/logger";
 
 const router: RouterType = Router();
@@ -28,52 +33,29 @@ function secretEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ab, bb);
 }
 
-interface CacheEntry {
-  data: any;
-  expiresAt: number;
-}
-
-const configCache = new Map<string, CacheEntry>();
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const CACHE_TTL_SECONDS = 300;
-
 router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Response) => {
   const widgetId = req.params.widgetId;
 
-  const redis = getRedis();
-  if (redis) {
-    try {
-      const cached = await redis.get(`widget:config:${widgetId}`);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        res.json(parsed);
-        return;
-      }
-    } catch {
-    }
-  }
-
-  const memCached = configCache.get(widgetId);
-  if (memCached && memCached.expiresAt > Date.now()) {
-    res.json(memCached.data);
+  // 20261014-wrl: the cache layers moved to services/widgetConfigCache.ts —
+  // the SAME module the rate limiters consume, so both paths always share the
+  // exact same widget:config:{widgetId} payload. Layer 1: Redis (shared
+  // across widget-service instances); Layer 2: node-local memory.
+  const peeked = await peekCachedConfig(widgetId);
+  if (peeked) {
+    res.json(peeked);
     return;
   }
 
+  const memCached = peekMemoryConfig(widgetId);
+  if (memCached) {
+    res.json(memCached);
+    return;
+  }
+
+  // Layer 3 — internal server API. loadWidgetConfigCached already repopulates
+  // both layers on success (Redis setex with the pinned 5-minute TTL).
   try {
-    const config = await getWidgetConfig(widgetId);
-
-    if (redis) {
-      try {
-        await redis.setex(`widget:config:${widgetId}`, CACHE_TTL_SECONDS, JSON.stringify(config));
-      } catch {
-      }
-    }
-
-    configCache.set(widgetId, {
-      data: config,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
-
+    const config = await loadWidgetConfigCached(widgetId, forwardedVisitorOrigin(req));
     res.json(config);
   } catch (err: any) {
     if (err.response?.status === 404) {
@@ -104,15 +86,14 @@ router.post("/:widgetId/cache-bust", async (req: Request<{ widgetId: string }>, 
     return;
   }
 
-  const redis = getRedis();
-  if (redis) {
-    try {
-      await redis.del(`widget:config:${widgetId}`);
-    } catch {
-    }
-  }
-
-  configCache.delete(widgetId);
+  // 20261014-wrl: the shared bust ALSO clears the widget's 24h rate-limit
+  // counters (rl:widget:{widgetId}:*) and the failed-refresh negative marker
+  // — a loosened limit must not leave already-throttled visitors pinned to
+  // the stale budget (al-volo semantics). The WID-04 response shape
+  // { busted, widgetId } is UNCHANGED (server-side caller + tests pin it);
+  // the removed-counter count is logged for observability.
+  const countersRemoved = await bustWidgetConfig(widgetId);
+  logger.info("[widget/config] cache-bust", { widgetId, countersRemoved });
   res.json({ busted: true, widgetId });
 });
 

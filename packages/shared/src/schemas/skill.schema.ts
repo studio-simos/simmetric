@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -51,6 +51,15 @@ export const RESERVED_SLUGS = [
   "wiki_query",
   "wiki_write",
 ] as const;
+
+/**
+ * D-277 (Phase 18) / spec §3.13.4 — the reserved PREFIX namespace for plugin
+ * builtin skills. The client already refuses a `webstudio`/`webstudio-` slug
+ * (`ui/src/api/chatKnowledge.ts`), but the registry did not apply the rule:
+ * without it a custom skill could shadow a plugin builtin. This is additive —
+ * `RESERVED_SLUGS` above keeps its twelve values.
+ */
+export const RESERVED_SLUG_PREFIXES = ["webstudio-"] as const;
 
 /** D-05 — three scope levels (per-project rides Workspace → Project, no column). */
 const skillScopeSchema = z.enum(["personal", "workspace", "global"]);
@@ -147,9 +156,12 @@ export const createSkillSchema = z
     // "/model…" input (handleModelCommand takes the whole "/model" prefix,
     // no word boundary), so slug "model-x" would be captured by the /model
     // branch and the palette would advertise a dead command.
+    // D-277 (Phase 18) adds the plugin builtin namespace: a custom skill can
+    // never shadow a `webstudio-*` builtin registered through ctx.registerSkill.
     if (
       (RESERVED_SLUGS as readonly string[]).includes(data.slug) ||
-      data.slug.startsWith("model")
+      data.slug.startsWith("model") ||
+      RESERVED_SLUG_PREFIXES.some((prefix) => data.slug.startsWith(prefix))
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

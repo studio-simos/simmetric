@@ -75,12 +75,12 @@
  */
 
 import { test, expect, type APIRequestContext } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 import http from "node:http";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (admin-owned, globalSetup-seeded)
-const SERVER_URL = "http://localhost:3000";
 // Fixed ports (45912-style convention — fresh unused ports; playwright.config
 // passes GDRIVE_API_BASE_URL / GRAPH_API_BASE_URL / OLLAMA_BASE_URL /
 // COLLECTOR_URL derived from these same constants to the server process).
@@ -366,7 +366,7 @@ async function startFakeIdp(): Promise<{ server: http.Server; ownsPort: boolean 
 }
 
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -381,14 +381,14 @@ async function enableConnectorSkills(
   token: string,
   names: string[],
 ): Promise<string[]> {
-  const cfgRes = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
+  const cfgRes = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
     headers: { Authorization: `Bearer ${token}` },
     timeout: 8000,
   });
   expect(cfgRes.ok(), `agent-config read failed: ${cfgRes.status()}`).toBeTruthy();
   const cfg = (await cfgRes.json()) as { enabledSkills: string[] };
   const merged = Array.from(new Set([...(cfg.enabledSkills ?? []), ...names]));
-  const putRes = await request.put(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
+  const putRes = await request.put(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
     headers: { Authorization: `Bearer ${token}` },
     data: {
       enabledSkills: merged,
@@ -414,19 +414,19 @@ async function enableConnectorSkills(
  */
 async function createModelNullChat(request: APIRequestContext, token: string): Promise<string> {
   const headers = { Authorization: `Bearer ${token}` };
-  await request.post(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chat`, {
+  await request.post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
     headers,
     data: { message: "e2e connector tools setup" },
     timeout: 15_000,
   }).catch(() => { /* Chat row persists even when the agent errors */ });
-  const res = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats`, { headers, timeout: 8000 });
+  const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, { headers, timeout: 8000 });
   expect(res.ok(), `chat list fetch failed: ${res.status()}`).toBeTruthy();
   const chats = await res.json();
   const list = Array.isArray(chats) ? chats : (chats as { chats: unknown[] }).chats;
   if (!Array.isArray(list) || list.length === 0) throw new Error("createModelNullChat: no chats returned");
   const chatId = (list as Array<{ id: string }>)[0].id;
   const patchRes = await request.patch(
-    `${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats/${chatId}/model`,
+    `${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats/${chatId}/model`,
     { headers, data: { model: "deepseek-v4-flash:cloud" }, timeout: 8000 },
   );
   expect(patchRes.ok(), `chat model patch failed: ${patchRes.status()}`).toBeTruthy();
@@ -440,7 +440,7 @@ async function runChat(
   chatId: string,
   message: string,
 ): Promise<{ response: string; toolCalls: Array<{ tool: string; input?: unknown }>; iterations: number }> {
-  const res = await request.post(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chat`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { message, chatId },
     timeout: 120_000,
@@ -486,7 +486,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     // (D-11). The GDRIVE/GRAPH/OLLAMA/COLLECTOR overrides ride the SAME env
     // object as the OAUTH_* overrides, so the probe gates every connector
     // fetch too (no tool can execute before this passes).
-    const probe = await request.post(`${SERVER_URL}/api/mcp-connections`, {
+    const probe = await request.post(`${SERVER_ORIGIN}/api/mcp-connections`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: {
         name: "E2E Connector Probe (temp)",
@@ -504,12 +504,12 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     }
     const probeBody = (await probe.json()) as { id: string };
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${probeBody.id}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     if (!startRes.ok()) {
       skipReason = `oauth start probe failed (${startRes.status()})`;
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${probeBody.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
       return;
@@ -517,7 +517,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     const probeStart = (await startRes.json()) as { authorizeUrl: string };
     if (!probeStart.authorizeUrl.startsWith(`http://127.0.0.1:${FAKE_IDP_PORT}`)) {
       skipReason = `server process did not pick up the E2E overrides (authorizeUrl: ${probeStart.authorizeUrl.split("?")[0]}) — restart the E2E server with the playwright config`;
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${probeBody.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
       return;
@@ -539,20 +539,20 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
 
   test.afterAll(async ({ request }) => {
     if (googleConnectionId) {
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${googleConnectionId}/oauth`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${googleConnectionId}/oauth`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${googleConnectionId}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${googleConnectionId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
     }
     if (microsoftConnectionId) {
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${microsoftConnectionId}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${microsoftConnectionId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
     }
     for (const docId of createdDocumentIds.splice(0)) {
-      await request.delete(`${SERVER_URL}/api/documents/${docId}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/documents/${docId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
     }
@@ -569,7 +569,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     if (!googleConnectionId) return;
 
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${googleConnectionId}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${googleConnectionId}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(startRes.ok()).toBeTruthy();
@@ -582,7 +582,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     // Simulate the browser redirect: GET the PUBLIC callback with code+state
     // (no Authorization header — the 195 public-mount contract).
     const cbRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections/oauth/callback?code=e2e-connector-code&state=${encodeURIComponent(state!)}`,
+      `${SERVER_ORIGIN}/api/mcp-connections/oauth/callback?code=e2e-connector-code&state=${encodeURIComponent(state!)}`,
       { timeout: 10_000, maxRedirects: 0, failOnStatusCode: false },
     );
     expect([302, 303]).toContain(cbRes.status());
@@ -590,7 +590,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
 
     // MCPO-02 at the E2E layer — the statuses enrichment (plan 01) serves
     // the six-field badge-matrix set the frontend badges render from.
-    const statusesRes = await request.get(`${SERVER_URL}/api/mcp-connections/statuses`, {
+    const statusesRes = await request.get(`${SERVER_ORIGIN}/api/mcp-connections/statuses`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       timeout: 8000,
     });
@@ -614,7 +614,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     if (!googleConnectionId) return;
 
     const listRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(listRes.ok()).toBeTruthy();
@@ -655,7 +655,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     // Microsoft connection (oauth) — the fake IdP token endpoint echoes the
     // requested scopes back into the blob (full-URL form incl Mail.Read),
     // so the D-08 scope gate passes.
-    const createRes = await request.post(`${SERVER_URL}/api/mcp-connections`, {
+    const createRes = await request.post(`${SERVER_ORIGIN}/api/mcp-connections`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: {
         name: "E2E Graph Connector (temp)",
@@ -672,7 +672,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     microsoftConnectionId = created.id;
 
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${microsoftConnectionId}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${microsoftConnectionId}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(startRes.ok(), `microsoft oauth start failed: ${startRes.status()}`).toBeTruthy();
@@ -681,7 +681,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     const state = new URL(authorizeUrl).searchParams.get("state");
     expect(state).toBeTruthy();
     const cbRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections/oauth/callback?code=e2e-ms-code&state=${encodeURIComponent(state!)}`,
+      `${SERVER_ORIGIN}/api/mcp-connections/oauth/callback?code=e2e-ms-code&state=${encodeURIComponent(state!)}`,
       { timeout: 10_000, maxRedirects: 0, failOnStatusCode: false },
     );
     expect([302, 303]).toContain(cbRes.status());
@@ -736,7 +736,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     // Pitfall 3 at the E2E layer: the Document row exists in the workspace
     // documents list (the bridge created it BEFORE dispatch).
     const listRes = await request.get(
-      `${SERVER_URL}/api/documents?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/documents?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(listRes.ok()).toBeTruthy();
@@ -750,14 +750,14 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     test.skip(!!skipReason || !googleConnectionId || !chatId, skipReason ?? "connection not available");
     if (!googleConnectionId) return;
 
-    const res = await request.delete(`${SERVER_URL}/api/mcp-connections/${googleConnectionId}/oauth`, {
+    const res = await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${googleConnectionId}/oauth`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       timeout: 8000,
     });
     expect(res.ok()).toBeTruthy();
     expect(await res.json()).toEqual({ revoked: true });
 
-    const statusesRes = await request.get(`${SERVER_URL}/api/mcp-connections/statuses`, {
+    const statusesRes = await request.get(`${SERVER_ORIGIN}/api/mcp-connections/statuses`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       timeout: 8000,
     });
@@ -767,7 +767,7 @@ test.describe("E2E — MCP connector tools full-mock (MCPO-04 D-11)", () => {
     expect(row?.["tokenExpiresAt"] ?? null).toBeNull();
 
     for (const docId of createdDocumentIds.splice(0)) {
-      const del = await request.delete(`${SERVER_URL}/api/documents/${docId}`, {
+      const del = await request.delete(`${SERVER_ORIGIN}/api/documents/${docId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
         timeout: 8000,
       });

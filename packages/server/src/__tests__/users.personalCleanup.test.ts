@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -40,6 +40,9 @@ jest.mock("../utils/prisma", () => ({
     project: {
       findMany: jest.fn(),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // users-delete ownership-transfer arms (2026-10-06): updateMany runs
+      // BEFORE the personal-chain lookup — order-relative pins below unchanged.
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     workspace: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
     user: {
@@ -47,6 +50,23 @@ jest.mock("../utils/prisma", () => ({
       delete: jest.fn().mockResolvedValue({ id: "target-1", username: "victim", email: "v@t.co" }),
     },
     apiKey: { deleteMany: jest.fn() },
+    // storage-attribution transfer arm (users-badge gap-close): the drafts
+    // move uploadedBy BEFORE the user hard-delete (cascade otherwise drops
+    // them and the transferred documents fall out of the accounting)
+    uploadDraft: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    // transfer delegates (restrict-FK work-artifact tables — the acting admin
+    // inherits the artifacts per MIGRATION_SAFETY "never wipe"; the route
+    // never reads these models here)
+    archive: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    archivePage: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    widget: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    htmlSnippet: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    chatConnector: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    ocrJob: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    archiveImportJob: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    synthesisRun: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    wikiEditRun: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    backupDestination: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
   },
   withSoftDelete: (where: unknown) => where,
 }));
@@ -80,10 +100,20 @@ jest.mock("../services/authService", () => ({
 }));
 
 jest.mock("../services/avatarService", () => ({
-  avatarUpload: { single: () => (_req: unknown, _res: unknown, next: () => void) => next() },
+  // Phase 259 (PROF-01): the route builds a per-request parser from the
+  // resolved cap — the mock factory returns a no-op middleware.
+  createAvatarUpload: () => ({
+    single: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+  }),
   resizeAvatar: jest.fn(),
   deleteOldAvatars: jest.fn(),
   removeAvatarFiles: jest.fn().mockResolvedValue(undefined),
+}));
+
+// Phase 259 (PROF-01): the upload middleware resolves the cap per request —
+// pin it so the route never reaches the real config cascade.
+jest.mock("../services/avatarPolicyService", () => ({
+  safeGetAvatarMaxBytes: jest.fn(async () => 512 * 1024),
 }));
 
 jest.mock("../middleware/rbac", () => ({

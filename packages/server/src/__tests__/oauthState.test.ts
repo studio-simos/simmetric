@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -17,11 +17,27 @@ import {
   consumeVerifier,
   verifyOAuthState,
   pendingVerifierCount,
+  pendingVerifierCountForConnection,
   CONNECTOR_OAUTH_STATE_AUDIENCE,
+  PKCE_VERIFIER_MAX_ENTRIES,
+  PKCE_VERIFIER_MAX_PER_CONNECTION,
+  PKCE_VERIFIER_RETRY_AFTER_SECONDS,
+  PKCE_VERIFIER_TTL_MS,
+  PkceVerifierQuotaExceededError,
+  PkceVerifierStoreSaturatedError,
+  __pkceVerifiersHasForTest,
+  __clearPkceVerifiersForTest,
 } from "../services/oauthStateService";
 import { getEnv } from "../config/env";
 
 const CONNECTION_ID = "550e8400-e29b-41d4-a716-446655440000";
+
+// The verifier Map and its per-connection index are module-level state: start
+// every test from an empty store so quota accounting from one test can never
+// leak into another (the bounded-map suite already did this locally).
+beforeEach(() => {
+  __clearPkceVerifiersForTest();
+});
 
 describe("oauthStateService — sign → verify roundtrip (D-07)", () => {
   it("signs a state that verifies to the original connectionId within the exp window", () => {
@@ -146,5 +162,229 @@ describe("oauthStateService — PKCE verifier Map (D-08)", () => {
     expect(state.includes(verifier)).toBe(false);
     const decoded = jwt.decode(state) as Record<string, unknown>;
     expect(Object.values(decoded)).not.toContain(verifier);
+  });
+});
+
+/**
+ * Deferred security-review fix: capacity is attributed per connectionId (the
+ * caller's own resource) so one connection cannot deny OAuth starts to every
+ * other principal. The global cap stays as the last-resort memory bound.
+ */
+describe("oauthStateService — per-connection PKCE quota", () => {
+  const OTHER_CONNECTION_ID = "660e8400-e29b-41d4-a716-4466554400ff";
+  // Real clock: consumeVerifier keeps its own TTL-on-read check, so pairings
+  // minted for the consume assertions must be live in real time.
+  const t0 = Date.now();
+
+  it("refuses only the connection at its quota; other connections still mint", () => {
+    for (let i = 0; i < PKCE_VERIFIER_MAX_PER_CONNECTION; i += 1) {
+      signOAuthState(CONNECTION_ID, undefined, t0);
+    }
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION,
+    );
+
+    // The next start for the SAME connection is refused with the typed,
+    // attributable error (route maps it to 429) — not the global 503 class.
+    expect(() => signOAuthState(CONNECTION_ID, undefined, t0)).toThrow(
+      PkceVerifierQuotaExceededError,
+    );
+    expect(() => signOAuthState(CONNECTION_ID, undefined, t0)).toThrow(
+      /oauth_state_connection_quota_exceeded/,
+    );
+    // Refusal is side-effect free: nothing was admitted or evicted.
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION,
+    );
+
+    // A DIFFERENT connection is unaffected (the isolation the fix buys).
+    const { state } = signOAuthState(OTHER_CONNECTION_ID, undefined, t0);
+    expect(state.split(".")).toHaveLength(3);
+    expect(pendingVerifierCountForConnection(OTHER_CONNECTION_ID)).toBe(1);
+  });
+
+  it("decrements the per-connection index exactly on consume", () => {
+    const signed = Array.from({ length: PKCE_VERIFIER_MAX_PER_CONNECTION }, () =>
+      signOAuthState(CONNECTION_ID, undefined, t0),
+    );
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION,
+    );
+
+    const first = signed[0]!;
+    const firstNonce = (jwt.decode(first.state) as { nonce: string }).nonce;
+    expect(consumeVerifier(firstNonce)).toBe(first.verifier);
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION - 1,
+    );
+
+    // The freed slot admits a new start (no drift upward after a consume).
+    signOAuthState(CONNECTION_ID, undefined, t0);
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION,
+    );
+
+    // Consuming a nonce that never signed cannot drive the index negative.
+    expect(consumeVerifier("never-signed")).toBeNull();
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION,
+    );
+  });
+
+  it("reclaims expired entries before refusing (expiry-reclaim decrements the index)", () => {
+    for (let i = 0; i < PKCE_VERIFIER_MAX_PER_CONNECTION; i += 1) {
+      signOAuthState(CONNECTION_ID, undefined, t0);
+    }
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION,
+    );
+
+    // Past the TTL the quota path sweeps the expired head itself, so the
+    // connection is NOT pinned by abandoned entries: the new start succeeds
+    // and the index reflects exactly one live pairing.
+    const afterWindow = t0 + PKCE_VERIFIER_TTL_MS + 1;
+    expect(() => signOAuthState(CONNECTION_ID, undefined, afterWindow)).not.toThrow();
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(1);
+    expect(pendingVerifierCount()).toBe(1); // the five expired entries are gone
+  });
+
+  it("clears the per-connection index in lockstep with the Map (test clear)", () => {
+    signOAuthState(CONNECTION_ID, undefined, t0);
+    signOAuthState(OTHER_CONNECTION_ID, undefined, t0);
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(1);
+
+    __clearPkceVerifiersForTest();
+    expect(pendingVerifierCount()).toBe(0);
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(0);
+    expect(pendingVerifierCountForConnection(OTHER_CONNECTION_ID)).toBe(0);
+  });
+
+  it("advertises a Retry-After upper bound of one TTL on both typed refusals", () => {
+    expect(PKCE_VERIFIER_RETRY_AFTER_SECONDS).toBe(PKCE_VERIFIER_TTL_MS / 1000);
+    expect(new PkceVerifierQuotaExceededError().retryAfterSeconds).toBe(
+      PKCE_VERIFIER_RETRY_AFTER_SECONDS,
+    );
+    expect(new PkceVerifierStoreSaturatedError().retryAfterSeconds).toBe(
+      PKCE_VERIFIER_RETRY_AFTER_SECONDS,
+    );
+  });
+});
+
+/**
+ * Security fix (CONCERNS): the verifier Map must not grow with abandoned
+ * OAuth start flows. These tests drive the write path with an explicit clock
+ * (no consumeVerifier call for the abandoned entries, no real waiting) and
+ * pin the documented cap plus both reclamation paths.
+ */
+describe("oauthStateService — PKCE verifier Map is memory-bounded", () => {
+  const nonceOf = (state: string): string => (jwt.decode(state) as { nonce: string }).nonce;
+
+  beforeEach(() => {
+    __clearPkceVerifiersForTest();
+  });
+
+  it("reclaims abandoned entries without any consumeVerifier call", () => {
+    const t0 = 1_000_000;
+    // Distinct ids keep this sweep test independent of the per-connection
+    // quota (10 abandoned pairings for ONE connection would hit its quota).
+    const abandoned = Array.from({ length: 10 }, (_, i) =>
+      signOAuthState(`abandoned-connection-${i}`, undefined, t0),
+    );
+    expect(pendingVerifierCount()).toBe(10);
+
+    // Past the TTL, 256 fresh writes trigger the periodic head sweep. None of
+    // the abandoned flows is ever resumed (no consumeVerifier call), yet all
+    // their entries are reclaimed. The fresh writes use DISTINCT connection
+    // ids so the per-connection quota does not interfere with this sweep test.
+    const afterWindow = t0 + PKCE_VERIFIER_TTL_MS + 1;
+    for (let i = 0; i < 256; i += 1) {
+      signOAuthState(`sweep-connection-${i}`, undefined, afterWindow);
+    }
+
+    for (const signed of abandoned) {
+      const nonce = nonceOf(signed.state);
+      expect(__pkceVerifiersHasForTest(nonce)).toBe(false);
+      // Reclaimed entries fail closed exactly like unknown nonces.
+      expect(consumeVerifier(nonce)).toBeNull();
+    }
+    expect(pendingVerifierCount()).toBe(256); // only the fresh entries remain
+    // The expiry reclaim decremented each abandoned connection's index exactly.
+    expect(pendingVerifierCountForConnection("abandoned-connection-0")).toBe(0);
+    expect(pendingVerifierCountForConnection("sweep-connection-0")).toBe(1);
+  });
+
+  it("never exceeds the documented cap and fails closed with the typed error when every entry is live", () => {
+    const t0 = 2_000_000;
+    // Distinct connection ids: the global cap is the last-resort bound; each
+    // connection stays at one outstanding pairing (well under its quota).
+    for (let i = 0; i < PKCE_VERIFIER_MAX_ENTRIES; i += 1) {
+      signOAuthState(`cap-connection-${i}`, undefined, t0);
+      expect(pendingVerifierCount()).toBeLessThanOrEqual(PKCE_VERIFIER_MAX_ENTRIES);
+    }
+    expect(pendingVerifierCount()).toBe(PKCE_VERIFIER_MAX_ENTRIES);
+
+    // Full of LIVE pairings: the new flow is refused instead of evicting one,
+    // and the refusal is the distinguishable global (503) class.
+    expect(() => signOAuthState("cap-overflow-connection", undefined, t0)).toThrow(
+      PkceVerifierStoreSaturatedError,
+    );
+    expect(() => signOAuthState("cap-overflow-connection", undefined, t0)).toThrow(
+      /oauth_state_store_saturated/,
+    );
+    expect(pendingVerifierCount()).toBe(PKCE_VERIFIER_MAX_ENTRIES);
+  });
+
+  it("reclaims expired head entries at the cap before admitting a new flow", () => {
+    const t0 = 3_000_000;
+    for (let i = 0; i < PKCE_VERIFIER_MAX_ENTRIES; i += 1) {
+      signOAuthState(`cap-expired-${i}`, undefined, t0);
+    }
+    expect(pendingVerifierCount()).toBe(PKCE_VERIFIER_MAX_ENTRIES);
+
+    // One write past the TTL hits the cap path: its bounded head sweep makes
+    // room, so the write SUCCEEDS and the map shrinks back under the cap.
+    const afterWindow = t0 + PKCE_VERIFIER_TTL_MS + 1;
+    const { state } = signOAuthState("cap-fresh-connection", undefined, afterWindow);
+    expect(__pkceVerifiersHasForTest(nonceOf(state))).toBe(true);
+    expect(pendingVerifierCount()).toBeLessThan(PKCE_VERIFIER_MAX_ENTRIES);
+    // The reclamation decremented the expired connections' indexes in lockstep.
+    expect(pendingVerifierCountForConnection("cap-expired-0")).toBe(0);
+  });
+
+  it("never evicts an ACTIVE flow while reclaiming abandoned ones", () => {
+    // The injected clock drives the WRITE-side sweep only; consumeVerifier
+    // keeps its real-clock TTL-on-read semantics unchanged, so the live
+    // flow's exp must sit in the real future for the final assertion.
+    const t0 = Date.now();
+    // Stay within the per-connection quota (4 abandoned + 1 active = 5).
+    const abandoned = Array.from({ length: PKCE_VERIFIER_MAX_PER_CONNECTION - 1 }, () =>
+      signOAuthState(CONNECTION_ID, undefined, t0),
+    );
+    // This flow stays inside its TTL when the sweep runs.
+    const active = signOAuthState(CONNECTION_ID, undefined, t0 + PKCE_VERIFIER_TTL_MS + 1);
+    const activeNonce = nonceOf(active.state);
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(
+      PKCE_VERIFIER_MAX_PER_CONNECTION,
+    );
+
+    // Past the abandoned TTL but BEFORE the active one's: 256 writes (distinct
+    // ids, so the quota is not the trigger) run the periodic sweep, which must
+    // stop at the live head frontier.
+    const sweepAt = t0 + PKCE_VERIFIER_TTL_MS + 2;
+    for (let i = 0; i < 256; i += 1) {
+      signOAuthState(`active-sweep-${i}`, undefined, sweepAt);
+    }
+
+    for (const signed of abandoned) {
+      expect(__pkceVerifiersHasForTest(nonceOf(signed.state))).toBe(false);
+    }
+    expect(__pkceVerifiersHasForTest(activeNonce)).toBe(true);
+    // Only the active pairing remains for this connection — the reclaim
+    // decremented the index for each abandoned entry.
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(1);
+    // The active flow's exact single-use pairing is untouched.
+    expect(consumeVerifier(activeNonce)).toBe(active.verifier);
+    expect(consumeVerifier(activeNonce)).toBeNull();
+    expect(pendingVerifierCountForConnection(CONNECTION_ID)).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -51,7 +51,7 @@ describe("server envSchema ↔ root .env.example parity", () => {
     expect(missing).toEqual([]);
   });
 
-  it("introspects the full server schema (118 keys)", () => {
+  it("introspects the full server schema (128 keys — the Phase 2 WEBSTUDIO_* surface + the Phase 223 120 base)", () => {
     // Structural sentinel: if this drifts, the schema changed and the root
     // .env.example must be re-checked against the new surface. Phase 193
     // (D-05): 84 → 94 with the 10 optional LDAP_* keys. Phase 195 (MCPO-01):
@@ -79,6 +79,26 @@ describe("server envSchema ↔ root .env.example parity", () => {
     // the 195 D-05 air-gap lever pattern extended to the Slack provider).
     // Phase 205 (OCR-02, 205-01): 117 → 118 with OCR_NUM_CTX (runtime
     // num_ctx override, 0 = registry fallback — D-09).
-    expect(schemaKeys.length).toBe(118);
+    // Phase 223: 118 → 120 — MILVUS_URL (this phase) + one key whose
+    // sentinel bump was missed by earlier un-bumped commits (pre-existing
+    // drift, dispositioned here rather than masked; .env.example covers both).
+    // Runtime-configurable upload wall: 120 → 121 with MAX_UPLOAD_SIZE_MB
+    // (ENV-only infra key — drives every size wall: multer documents/uploads/
+    // plugins, express.json, shared Zod cap via setUploadSizeLimit,
+    // CONNECTOR_INGEST_MAX_BYTES, nginx envsubst template, the frontend
+    // client cap served on /auth/auth-config; documented in the [server]
+    // section of .env.example).
+    // Phase 2 (CORE-03): 121 → 128 with the 7 pre-agent WEBSTUDIO_* keys (2
+    // security keys, optional in the core schema and required in the plugin
+    // register; 5 tuning keys with defaults; documented in the [server]
+    // section).
+    // Phase 10 (D-135.a): 128 → 129 with WEBSTUDIO_AGENT_CLAIM_SECRET (the
+    // optional HMAC secret for the per-call actor claim; empty means unset).
+    // quick 261117-stu: 129 → 130 with MCP_PROBE_ALLOW_PRIVATE (probe-only
+    // SSRF relaxation, .default(false); documented in the SCIM/MCP section).
+    // Phase 249 (LOCK-04 / D-09): 130 → 131 with INSTANCE_ID (optional
+    // process identity for distributed-lock logs and connector leases;
+    // documented in the optional-infra block).
+    expect(schemaKeys.length).toBe(131);
   });
 });

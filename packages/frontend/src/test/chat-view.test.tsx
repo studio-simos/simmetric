@@ -1,0 +1,292 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import "@/i18n";
+import { ChatView } from "@/components/chat/chat-view";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { setToken } from "@/lib/auth-token";
+import {
+  FakeIntersectionObserver,
+  installFakeIntersectionObserver,
+} from "@/test/intersection-observer-mock";
+vi.mock("@/lib/wasm-normalizers", async () => (await import("@/test/wasm-normalizers-mock")).wasmNormalizersMockModule());
+
+const response = (body: unknown, init: { ok?: boolean; status?: number } = {}) =>
+  ({
+    ok: init.ok ?? true,
+    status: init.status ?? 200,
+    statusText: "OK",
+    json: async () => body,
+  }) as Response;
+
+const chat = {
+  id: "c1",
+  name: "Prova",
+  workspaceId: "w1",
+  updatedAt: "2026-11-03T10:00:00.000Z",
+  createdAt: "2026-11-03T09:00:00.000Z",
+};
+
+const messages = [
+  { id: "m1", role: "user", content: "Domanda", createdAt: "2026-11-03T10:00:00.000Z" },
+  { id: "m2", role: "assistant", content: "Risposta", createdAt: "2026-11-03T10:01:00.000Z" },
+];
+
+const fetchMock = vi.fn();
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockReset();
+  setToken("jwt");
+  localStorage.setItem("lastWorkspaceId", "w1");
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+function renderView(threadId = "c1") {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rootRoute = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <ChatView threadId={threadId} />
+      </SidebarProvider>
+    ),
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const chatRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/chat/$threadId",
+    component: () => null,
+  });
+  const compareRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/model-compare",
+    component: () => null,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, chatRoute, compareRoute]),
+    history: createMemoryHistory({ initialEntries: [threadId ? `/chat/${threadId}` : "/"] }),
+    context: { queryClient: client },
+  });
+
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  return router;
+}
+
+function mockHappyPath() {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+
+    if (url.endsWith("/workspaces")) {
+      return Promise.resolve(response([{ id: "w1", name: "A" }]));
+    }
+    if ((url.split("?")[0] ?? url).endsWith("/workspaces/w1/chats")) {
+      return Promise.resolve(response([chat]));
+    }
+    if ((url.split("?")[0] ?? url).endsWith("/workspaces/w1/chats/c1/messages")) {
+      return Promise.resolve(response(messages));
+    }
+
+    return Promise.resolve(response({}));
+  });
+}
+
+/**
+ * Two message pages: the newest (`Terza`, `Quarta`, cursor set) and the older
+ * one (`Prima`, `Seconda`, final). The chat list itself stays a bare array.
+ */
+function mockPaginatedPath() {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+    const path = url.split("?")[0] ?? url;
+
+    if (path.endsWith("/workspaces")) {
+      return Promise.resolve(response([{ id: "w1", name: "A" }]));
+    }
+    if ((path.split("?")[0] ?? path).endsWith("/workspaces/w1/chats")) {
+      return Promise.resolve(response([chat]));
+    }
+    if (path.endsWith("/workspaces/w1/chats/c1/messages")) {
+      const before = new URL(url, "http://localhost").searchParams.get("before");
+      if (before === null) {
+        return Promise.resolve(
+          response({
+            items: [
+              { id: "m3", role: "user", content: "Terza", createdAt: "2026-11-03T10:02:00.000Z" },
+              { id: "m4", role: "assistant", content: "Quarta", createdAt: "2026-11-03T10:03:00.000Z" },
+            ],
+            nextCursor: "older-cursor",
+          }),
+        );
+      }
+      return Promise.resolve(
+        response({
+          items: [
+            { id: "m1", role: "user", content: "Prima", createdAt: "2026-11-03T10:00:00.000Z" },
+            { id: "m2", role: "assistant", content: "Seconda", createdAt: "2026-11-03T10:01:00.000Z" },
+          ],
+          nextCursor: null,
+        }),
+      );
+    }
+
+    return Promise.resolve(response({}));
+  });
+}
+
+describe("ChatView", () => {
+  it("renders server messages for the active chat", async () => {
+    mockHappyPath();
+
+    renderView();
+
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+    expect(screen.getByText("Risposta")).toBeTruthy();
+    expect(screen.getByText("Prova")).toBeTruthy();
+  });
+
+  it("renders the newest page and prepends older messages when asked", async () => {
+    mockPaginatedPath();
+
+    renderView();
+
+    // Page 0 is the newest page: the older rows are not in the DOM yet.
+    await waitFor(() => expect(screen.getByText("Terza")).toBeTruthy());
+    expect(screen.getByText("Quarta")).toBeTruthy();
+    expect(screen.queryByText("Prima")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Carica messaggi precedenti" }));
+
+    await waitFor(() => expect(screen.getByText("Prima")).toBeTruthy());
+    expect(screen.getByText("Seconda")).toBeTruthy();
+    // No older history left → the control disappears.
+    expect(
+      screen.queryByRole("button", { name: "Carica messaggi precedenti" }),
+    ).toBeNull();
+
+    // The older page is PREPENDED: chronological order survives the fetch.
+    const text = document.body.textContent ?? "";
+    expect(text.indexOf("Prima")).toBeLessThan(text.indexOf("Seconda"));
+    expect(text.indexOf("Seconda")).toBeLessThan(text.indexOf("Terza"));
+    expect(text.indexOf("Terza")).toBeLessThan(text.indexOf("Quarta"));
+  });
+
+  it("loads the older page when the top sentinel becomes visible", async () => {
+    installFakeIntersectionObserver();
+    mockPaginatedPath();
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Terza")).toBeTruthy());
+    expect(screen.queryByText("Prima")).toBeNull();
+
+    // Scrolling the history to the top brings the sentinel into view; nobody
+    // clicked the button.
+    act(() => FakeIntersectionObserver.latest().emit(true));
+
+    await waitFor(() => expect(screen.getByText("Prima")).toBeTruthy());
+  });
+
+  it("keeps the reading position when the older page is prepended", async () => {
+    mockPaginatedPath();
+    renderView();
+    await waitFor(() => expect(screen.getByText("Terza")).toBeTruthy());
+
+    const scroller = screen.getByText("Terza").closest(".overflow-y-auto");
+    if (!(scroller instanceof HTMLElement)) throw new Error("scroll container not found");
+    // jsdom has no layout: the heights are faked so the anchoring arithmetic is
+    // observable. The container held 1000px and the user was 40px from its top.
+    let scrollHeight = 1000;
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    scroller.scrollTop = 40;
+
+    fireEvent.click(screen.getByRole("button", { name: "Carica messaggi precedenti" }));
+    // The prepended page adds 600px ABOVE the reading position.
+    scrollHeight = 1600;
+
+    await waitFor(() => expect((scroller as HTMLElement).scrollTop).toBe(640));
+    expect(screen.getByText("Prima")).toBeTruthy();
+  });
+
+  it("opens the model comparison with Ctrl+Shift+M", async () => {
+    mockHappyPath();
+
+    const router = renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "M", code: "KeyM", ctrlKey: true, shiftKey: true }),
+    );
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/model-compare"));
+  });
+
+  it("ignores a bare M while typing, and Shift+M without a modifier", async () => {
+    mockHappyPath();
+
+    const router = renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "m", code: "KeyM" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "M", code: "KeyM", shiftKey: true }));
+
+    expect(router.state.location.pathname).toBe("/chat/c1");
+  });
+
+  it("shows not-found for a chat outside the workspace list", async () => {
+    mockHappyPath();
+
+    renderView("missing-chat");
+
+    expect(await screen.findByText("Conversazione non trovata")).toBeTruthy();
+    expect(screen.queryByText("Come posso aiutarti oggi?")).toBeNull();
+  });
+
+  it("shows a load error when the chat list fails", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+
+      if (url.endsWith("/workspaces")) {
+        return Promise.resolve(response([{ id: "w1", name: "A" }]));
+      }
+      if ((url.split("?")[0] ?? url).endsWith("/workspaces/w1/chats")) {
+        return Promise.resolve(
+          response({ error: { code: "BOOM", message: "boom" } }, { ok: false, status: 500 }),
+        );
+      }
+
+      return Promise.resolve(response({}));
+    });
+
+    renderView();
+
+    expect(await screen.findByText("Impossibile caricare la conversazione")).toBeTruthy();
+  });
+});

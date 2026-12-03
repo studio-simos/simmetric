@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -82,6 +82,9 @@ export interface OcrPageResult {
   markdown: string;
   /** Number of tokens used by the vision model (eval_count) */
   tokensUsed: number;
+  /** quick FT-2: the prompt-side tokens (prompt_eval_count — the image +
+   * prompt; the billing side) — 0 when the stream carries no done-marker. */
+  promptTokens: number;
   /** Duration of the OCR call in milliseconds */
   durationMs: number;
   /** Time-to-first-token in ms (first stream chunk carrying content) — Phase 205 D-14, additive */
@@ -221,7 +224,7 @@ export async function ocrPage(
   // ONLY timeout mechanism (Pitfall 1: ollama-js has NO timeout option).
   const client = getOllamaClient(getEnv().OLLAMA_BASE_URL, {
     timeoutMs: getEnv().OCR_TIMEOUT,
-  });
+  }, { pipeline: "ocr" });
 
   // Runtime num_ctx resolution (Phase 205, OCR-02 / D-09): the boundary is
   // exact — 0 means "registry fallback" (modelConfig.contextWindow), any
@@ -321,6 +324,10 @@ export async function ocrPage(
       done?: boolean;
       done_reason?: string;
       eval_count?: number;
+      // quick FT-2 (20261006-ocr-pricing): the ollama done-chunk ALSO carries
+      // prompt_eval_count (the image+prompt tokens — the BILLING side) — the
+      // split feeds the usage ledger + the token wall's exact true-up.
+      prompt_eval_count?: number;
     };
     type Stream = AsyncIterable<StreamChunk> & { abort(): void };
 
@@ -359,6 +366,8 @@ export async function ocrPage(
 
     let content = "";
     let evalCount = 0;
+    // quick FT-2: the prompt-side count (the image+prompt tokens — billed)
+    let promptEvalCount = 0;
     let truncated = false;
     // Phase 205 (D-14): time-to-first-token — first chunk carrying content.
     let firstChunkAt = 0;
@@ -403,6 +412,7 @@ export async function ocrPage(
         }
         if (chunk.done) {
           evalCount = chunk.eval_count ?? 0;
+          promptEvalCount = chunk.prompt_eval_count ?? 0;
           // done_reason: "stop" (normal), "length" (truncated), "load" (unloaded)
           if (chunk.done_reason === "length") {
             truncated = true;
@@ -431,6 +441,7 @@ export async function ocrPage(
           pageNumber,
           markdown: content,
           tokensUsed: evalCount,
+          promptTokens: promptEvalCount,
           durationMs: Date.now() - startedAt,
           ttftMs, // D-14: salvaged runs are degraded successes — metrics still reported
           truncated: true,
@@ -445,6 +456,7 @@ export async function ocrPage(
       pageNumber,
       markdown: content,
       tokensUsed: evalCount,
+      promptTokens: promptEvalCount,
       durationMs: Date.now() - startedAt,
       ttftMs,
       truncated,

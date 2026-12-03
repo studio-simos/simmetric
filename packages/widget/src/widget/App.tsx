@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -17,7 +17,14 @@ export default function App() {
   // 131-07 (G-131-19): the resolved visitor locale (config.locale) threads
   // into the stream POST body via the hook's locale param — the proxy forwards
   // it upstream so the server can localize the no-results sentence.
-  const chat = useWidgetChat(config.widgetId, config.locale);
+  const chat = useWidgetChat(
+    config.widgetId,
+    config.locale,
+    { mode: config.chatMemoryMode, value: config.chatMemoryValue },
+    // Quick 261117-fqz: echo the server-injected embedder origin on session
+    // creation and the chat stream POST.
+    config.embedOrigin,
+  );
 
   // 260808-wtz: propagate open/close to the host page so the loader toggles the
   // container's pointer-events. Every path (ChatFab toggle, auto-open triggers,
@@ -39,8 +46,12 @@ export default function App() {
   // loader's listener is always registered before this iframe mounts (loader
   // script runs synchronously), so no message is lost.
   useEffect(() => {
-    if (config.hostFab) notifyWidgetConfig(config.primaryColor);
-  }, [config.hostFab, config.primaryColor]);
+    // Quick 261020-x8b: the post carries the effective colour and bot name so
+    // the host FAB repaints from the EFFECTIVE config (no embed change needed
+    // when the admin re-brands the widget). Quick 261116-mdw: the FAB no longer
+    // renders a logo, so logoUrl is not posted.
+    if (config.hostFab) notifyWidgetConfig(config.primaryColor, config.botName);
+  }, [config.hostFab, config.primaryColor, config.botName]);
 
   // G-128-2 + 260809-ipv: the host FAB (created by LOADER_JS on the host page)
   // posts simmetric:widgetOpen / simmetric:widgetClose to this iframe when clicked —
@@ -93,7 +104,6 @@ export default function App() {
         <ChatFab
           isOpen={isOpen}
           position={config.position}
-          logoUrl={config.logoUrl}
           onClick={() => setIsOpen(!isOpen)}
         />
       )}

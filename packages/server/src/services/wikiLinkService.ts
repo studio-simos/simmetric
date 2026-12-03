@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -16,10 +16,17 @@ export interface ResolvedWikilink {
 /**
  * Resolve an array of wikilink slugs to page metadata.
  * Deduplicates slugs internally and strips aliases/anchors.
+ *
+ * Phase 215 gap closure (CR-01): body-less callers (archiveId undefined)
+ * MUST pass the caller's visibleSet — the archive arm AND-merges
+ * `archive: { createdBy: { in: visibleUserIds } }` (the parent archive is
+ * the access dimension for pages, D-04). `visibleUserIds === null` (admin
+ * terminal, 213 D-06) adds NO key — byte-invariant admin resolution.
  */
 export async function resolveWikilinks(
   slugs: string[],
   archiveId?: string,
+  visibleUserIds?: string[] | null,
 ): Promise<ResolvedWikilink[]> {
   if (slugs.length === 0) return [];
   const uniqueSlugs = [...new Set(slugs.map(s => s.split("|")[0]!.split("#")[0]!.trim()))];
@@ -29,6 +36,11 @@ export async function resolveWikilinks(
       slug: { in: uniqueSlugs },
       deletedAt: null,
       ...(archiveId && { archiveId }),
+      // Phase 215 gap closure (CR-01): the body-less arm scopes to the
+      // caller's lattice — never a cross-org metadata oracle.
+      ...(!archiveId && Array.isArray(visibleUserIds) && {
+        archive: { createdBy: { in: visibleUserIds } },
+      }),
     },
     select: { slug: true, title: true, category: true },
   });

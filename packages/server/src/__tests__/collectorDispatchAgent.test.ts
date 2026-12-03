@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -21,6 +21,15 @@
  *             FormData → instant TypeError (any body size).
  *   Repro B — same request via undici v8's own fetch + v8 Agent → 200 OK.
  *   Repro C — undici 7.29.1 Agent + built-in global fetch + same body → 200 OK.
+ *
+ * Second occurrence (2026-10-30 dependency sweep): undici was bumped to
+ * 8.12.3 and the SAME failure returned — Test 1 rejected instantly with the
+ * identical TypeError whose cause carries
+ * `InvalidArgumentError: UND_ERR_INVALID_ARG invalid onRequestStart method`
+ * (no network I/O), and Test 2 failed on its `version.startsWith("7.")` guard.
+ * quick 261031-um9 reverted the server to `^7.30.1` (the latest v7); see the
+ * UPGRADE RULE block in collectorDispatchAgent.ts. The assertions below are
+ * the guard — do not weaken Test 2 and do not add skip logic.
  *
  * The four existing ingest suites mock globalThis.fetch entirely, so this
  * class of failure was invisible to unit tests. These tests pin the REAL

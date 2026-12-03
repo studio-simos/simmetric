@@ -27,6 +27,11 @@ export default defineConfig({
         inlineDynamicImports: true,
       },
     },
+    // Phase 229 (D-04): the vendored Inter woff2 MUST be inlined into the IIFE
+    // (opaque-origin iframe — cross-origin asset fetches are impossible and
+    // air-gap posture forbids them); default 4096 would emit standalone asset
+    // URLs the embedded page cannot resolve.
+    assetsInlineLimit: 1572864,
     // Target modern browsers for smaller bundle
     target: "es2020",
     // Minify for production

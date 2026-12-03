@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,10 @@ import {
   mcpPinIdParamSchema,
 } from "@simmetric-chat/shared";
 import prisma, { withSoftDelete } from "../utils/prisma";
+import {
+  getVisibilityScope,
+  isCreatorInScope,
+} from "../services/visibilityScopeService";
 import { logger } from "../utils/logger";
 
 const router = Router();
@@ -52,6 +56,7 @@ router.get("/:chatId/pins", async (req: Request, res: Response) => {
 
     // D-11: any workspace member — check ownership or WorkspaceAccess
     const userId = req.userId!;
+    // visibleSet: inline tri-check replica widened via isCreatorInScope below (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: chat.workspaceId, deletedAt: null }),
       include: { project: true },
@@ -60,8 +65,13 @@ router.get("/:chatId/pins", async (req: Request, res: Response) => {
       res.status(404).json({ error: "Workspace not found" });
       return;
     }
-    // Check if user owns the parent project
-    const isOwner = (workspace as unknown as { project: { createdBy: string } }).project.createdBy === userId;
+    // Phase 215 (D-02/D-05/D-08 — the one chat surface with INLINE replicas,
+    // no resolver consumption): the owner arm widens to creator ∈ visibleSet
+    // via the 213 helpers; the final denial flips to this handler's own
+    // org-assertion 404 body verbatim (indistinguishable, Pitfall-9). ONE
+    // scope resolve per handler, never cached (Pitfall-4).
+    const scope = await getVisibilityScope(userId, req.user);
+    const isOwner = isCreatorInScope(scope, userId, (workspace as unknown as { project: { createdBy: string } }).project.createdBy);
     if (!isOwner) {
       // Check explicit workspace access
       const wsAccess = await prisma.workspaceAccess.findFirst({
@@ -73,7 +83,9 @@ router.get("/:chatId/pins", async (req: Request, res: Response) => {
           where: { userId, projectId: (workspace as unknown as { projectId: string }).projectId } as Record<string, unknown>,
         });
         if (!projAccess) {
-          res.status(403).json({ error: "Insufficient permissions" });
+          // Phase 215 (D-05): flip to the org-assertion 404 body VERBATIM —
+          // indistinguishable from the "Chat not found" arm above (Pitfall-9).
+          res.status(404).json({ error: "Chat not found" });
           return;
         }
       }
@@ -141,6 +153,7 @@ router.post("/:chatId/pins", async (req: Request, res: Response) => {
     }
 
     const userId = req.userId!;
+    // visibleSet: inline tri-check replica widened via isCreatorInScope below (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: chat.workspaceId, deletedAt: null }),
       include: { project: true },
@@ -149,8 +162,9 @@ router.post("/:chatId/pins", async (req: Request, res: Response) => {
       res.status(404).json({ error: "Workspace not found" });
       return;
     }
-    // Check if user owns the parent project
-    const isOwner = (workspace as unknown as { project: { createdBy: string } }).project.createdBy === userId;
+    // Phase 215 (D-02/D-05): same widened replica as the GET handler above.
+    const scope = await getVisibilityScope(userId, req.user);
+    const isOwner = isCreatorInScope(scope, userId, (workspace as unknown as { project: { createdBy: string } }).project.createdBy);
     if (!isOwner) {
       // Check explicit workspace access
       const wsAccess = await prisma.workspaceAccess.findFirst({
@@ -162,7 +176,8 @@ router.post("/:chatId/pins", async (req: Request, res: Response) => {
           where: { userId, projectId: (workspace as unknown as { projectId: string }).projectId } as Record<string, unknown>,
         });
         if (!projAccess) {
-          res.status(403).json({ error: "Insufficient permissions" });
+          // Phase 215 (D-05): same flip — indistinguishable 404.
+          res.status(404).json({ error: "Chat not found" });
           return;
         }
       }
@@ -246,6 +261,7 @@ router.delete("/:chatId/pins/:pinId", async (req: Request, res: Response) => {
     }
 
     const userId = req.userId!;
+    // visibleSet: inline tri-check replica widened via isCreatorInScope below (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: chat.workspaceId, deletedAt: null }),
       include: { project: true },
@@ -254,8 +270,9 @@ router.delete("/:chatId/pins/:pinId", async (req: Request, res: Response) => {
       res.status(404).json({ error: "Workspace not found" });
       return;
     }
-    // Check if user owns the parent project
-    const isOwner = (workspace as unknown as { project: { createdBy: string } }).project.createdBy === userId;
+    // Phase 215 (D-02/D-05): same widened replica as the GET handler above.
+    const scope = await getVisibilityScope(userId, req.user);
+    const isOwner = isCreatorInScope(scope, userId, (workspace as unknown as { project: { createdBy: string } }).project.createdBy);
     if (!isOwner) {
       // Check explicit workspace access
       const wsAccess = await prisma.workspaceAccess.findFirst({
@@ -267,7 +284,8 @@ router.delete("/:chatId/pins/:pinId", async (req: Request, res: Response) => {
           where: { userId, projectId: (workspace as unknown as { projectId: string }).projectId } as Record<string, unknown>,
         });
         if (!projAccess) {
-          res.status(403).json({ error: "Insufficient permissions" });
+          // Phase 215 (D-05): same flip — indistinguishable 404.
+          res.status(404).json({ error: "Chat not found" });
           return;
         }
       }

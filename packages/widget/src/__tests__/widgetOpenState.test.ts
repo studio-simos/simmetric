@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -98,6 +98,22 @@ describe("notifyWidgetConfig — primaryColor postMessage bridge (260809-i6b)", 
     }
   });
 
+  it("notifyWidgetConfig(\"#123abc\", \"Assistant\") posts primaryColor + botName only — no logoUrl (261116-mdw)", () => {
+    notifyWidgetConfig("#123abc", "Assistant");
+
+    expect(postMessageMock).toHaveBeenCalledTimes(1);
+    const firstCall = postMessageMock.mock.calls[0] as unknown as [Record<string, unknown>, string];
+    expect(firstCall[0]).toEqual({
+      type: "simmetric:widgetConfig",
+      primaryColor: "#123abc",
+      botName: "Assistant",
+    });
+    // The FAB no longer renders a logo, so the dynamic config post must not
+    // carry the field at all.
+    expect(firstCall[0]).not.toHaveProperty("logoUrl");
+    expect(firstCall[1]).toBe("*");
+  });
+
   it("notifyWidgetConfig(\"#123abc\") posts { type: \"simmetric:widgetConfig\", primaryColor } to window.parent with \"*\" target", () => {
     notifyWidgetConfig("#123abc");
 
@@ -132,12 +148,13 @@ describe("notifyWidgetConfig — primaryColor postMessage bridge (260809-i6b)", 
 // to the host page — the sandboxed iframe (allow-scripts allow-forms, no
 // allow-popups) cannot window.open itself. notifyCreditsOpen posts
 // simmetric:creditsOpen with the validated URL; the LOADER_JS relay re-validates
-// and calls window.open. Same outbound-bridge convention as notifyOpenState /
+// and calls window.open (http/https) or the anchor-click dispatch (mailto).
+// Same outbound-bridge convention as notifyOpenState /
 // notifyWidgetConfig: target "*" is safe (opaque-origin sandboxed iframe), the
 // loader's inbound event.source check is the real authentication. The helper
-// owns the http/https prefix validation — the SAME allowlist literal as
-// isValidUrl in useWidgetConfig.ts and the widgetCreditsSchema refine — so a
-// javascript:/data:/ftp: payload is a no-op, never a post.
+// owns the http/https/mailto prefix validation — the MIRROR allowlist of the
+// loader's creditsOpen branch (260917-mz6 loader side, 261019-mailto-bridge
+// iframe side) — so a javascript:/data:/ftp: payload is a no-op, never a post.
 describe("notifyCreditsOpen — credits URL postMessage bridge (130-01, D-02)", () => {
   let postMessageMock: jest.Mock;
   let originalWindow: typeof global.window | undefined;
@@ -173,6 +190,19 @@ describe("notifyCreditsOpen — credits URL postMessage bridge (130-01, D-02)", 
     expect(postMessageMock).toHaveBeenCalledTimes(1);
     const firstCall = postMessageMock.mock.calls[0] as unknown as [any, string];
     expect(firstCall[0]).toEqual({ type: "simmetric:creditsOpen", url: "http://example.com" });
+  });
+
+  // 261019-mailto-bridge: the allowlist mirrors the loader's 260917-mz6
+  // widening — the contact options card builds `mailto:${email}` for the
+  // owner-email entry; with the old http/https-only guard that URL was
+  // silently dropped (no post → no host dispatch → mail client never opened).
+  it("notifyCreditsOpen(\"mailto:info@example.com\") posts — mailto is allowed (261019-mailto-bridge)", () => {
+    notifyCreditsOpen("mailto:info@example.com");
+
+    expect(postMessageMock).toHaveBeenCalledTimes(1);
+    const firstCall = postMessageMock.mock.calls[0] as unknown as [any, string];
+    expect(firstCall[0]).toEqual({ type: "simmetric:creditsOpen", url: "mailto:info@example.com" });
+    expect(firstCall[1]).toBe("*");
   });
 
   it.each([

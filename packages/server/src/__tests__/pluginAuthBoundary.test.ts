@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -404,7 +404,13 @@ describe("both ctx delegates lazy-require their community service and forward ar
     const { invalidateAuthCache } = require("../services/authService") as {
       invalidateAuthCache: jest.Mock;
     };
-    const registries = { schedulers: new Map(), shutdownCallbacks: [] };
+    const registries = {
+      schedulers: new Map(),
+      shutdownCallbacks: [],
+      upgradeRoutes: [],
+      frontendModules: new Map(),
+      assetMounts: new Map(),
+    };
     const ctx = buildPluginContext(express() as Express, registries);
 
     await ctx.invalidateAuthCache("u1");
@@ -417,7 +423,13 @@ describe("both ctx delegates lazy-require their community service and forward ar
     const { createPersonalWorkspace } = require("../services/personalWorkspaceService") as {
       createPersonalWorkspace: jest.Mock;
     };
-    const registries = { schedulers: new Map(), shutdownCallbacks: [] };
+    const registries = {
+      schedulers: new Map(),
+      shutdownCallbacks: [],
+      upgradeRoutes: [],
+      frontendModules: new Map(),
+      assetMounts: new Map(),
+    };
     const ctx = buildPluginContext(express() as Express, registries);
 
     await ctx.provisionPersonalWorkspace("u1", "ws", "org1");

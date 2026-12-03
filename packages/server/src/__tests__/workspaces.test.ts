@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -49,6 +49,21 @@ jest.mock("../utils/prisma", () => ({
       findMany: jest.fn(),
       create: jest.fn(),
       deleteMany: jest.fn(),
+    },
+    // Code review WR-06: the update path now tenant-scopes the template before
+    // connecting it. Default: a visible template (the connect case).
+    workspaceTemplate: {
+      findFirst: jest.fn().mockResolvedValue({ id: "template-default" }),
+    },
+    // Phase 215 (plan 02): the widened workspaces list OR-arm resolves
+    // getVisibilityScope on every NON-admin request — default [] ⇒ visibleSet
+    // [self], behaviorally byte-identical to the pre-215 literal arms (D-01
+    // regression floor; the same 1-3-line idiom plan 04 prescribes for the
+    // uploads suites). This suite's fixtures ride the mocked admin arm
+    // (isAdmin → true), so the delegate is defensive — it exists so a
+    // non-admin pin can never TypeError on a missing delegate.
+    userSponsorship: {
+      findMany: jest.fn().mockResolvedValue([]),
     },
     workspaceAgentConfig: {
       upsert: jest.fn().mockResolvedValue({}),
@@ -222,6 +237,31 @@ describe("PUT /api/workspaces/:workspaceId — update data contract (260809-cxp)
     expect(data).not.toHaveProperty("skills");
     expect(data).not.toHaveProperty("templateId");
     expect(data).toHaveProperty("template", { connect: { id: templateId } });
+
+    // Code review WR-02: the tenant scoping IS the security property. Without
+    // this assertion a mock that ignores its args lets an unscoped `{ id }`
+    // lookup — the WR-06 regression — pass this test unchanged.
+    expect(mockPrisma.workspaceTemplate.findFirst).toHaveBeenCalledWith({
+      where: { id: templateId, organizationId: "org-default" },
+    });
+  });
+
+  it("Test 2b: a foreign-org templateId is refused with 404 (WR-06)", async () => {
+    (mockPrisma.workspaceTemplate.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const app = buildApp();
+    const templateId = "00000000-0000-4000-8000-000000000001";
+
+    const res = await request(app)
+      .put("/api/workspaces/ws-1")
+      .send({ name: "Workspace", templateId });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Template not found");
+    expect(mockPrisma.workspace.update).not.toHaveBeenCalled();
+    // Code review WR-02: pin the scoped lookup itself (see Test 2).
+    expect(mockPrisma.workspaceTemplate.findFirst).toHaveBeenCalledWith({
+      where: { id: templateId, organizationId: "org-default" },
+    });
   });
 
   it("Test 3: templateId absent → no template key in update data", async () => {

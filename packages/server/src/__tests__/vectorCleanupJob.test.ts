@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -112,7 +112,12 @@ beforeEach(() => {
 describe("runVectorCleanupCycle (D-08)", () => {
   it("marks vectorCleanupAt on 2xx", async () => {
     (prisma.document.findMany as jest.Mock).mockResolvedValue([
-      { id: "doc-1", workspaceId: "ws-1", vectorCleanupAttempts: 0 },
+      {
+        id: "doc-1",
+        workspaceId: "ws-1",
+        vectorCleanupAttempts: 0,
+        workspace: { name: "Team WS" },
+      },
     ]);
     (global.fetch as jest.Mock).mockResolvedValue({ ok: true, status: 200 });
 
@@ -127,10 +132,37 @@ describe("runVectorCleanupCycle (D-08)", () => {
         headers: { "X-Collector-Secret": "test-collector-secret-for-unit-tests" },
       }),
     );
+    // Phase 13 (D-21): the purge URL MUST carry workspaceName (the
+    // routes/documents.ts:1751 shape) — without it the collector resolves the
+    // wrong collection and orphans the vectors.
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining("workspaceName=Team%20WS"),
+      expect.anything(),
+    );
     // document.update called with vectorCleanupAt (attempts not touched on success)
     expect(prisma.document.update).toHaveBeenCalledWith({
       where: { id: "doc-1" },
       data: { vectorCleanupAt: expect.any(Date) },
+    });
+  });
+
+  it("selects the workspace name for the purge URL (D-21)", async () => {
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([]);
+
+    await runVectorCleanupCycle();
+
+    expect(prisma.document.findMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: { not: null },
+        vectorCleanupAt: null,
+        vectorCleanupFailedAt: null,
+      },
+      select: {
+        id: true,
+        workspaceId: true,
+        vectorCleanupAttempts: true,
+        workspace: { select: { name: true } },
+      },
     });
   });
 
@@ -254,7 +286,12 @@ describe("initVectorCleanupScheduler pg-boss registration (Phase 165, Q-02)", ()
     // Stage a pending doc so runVectorCleanupCycle exercises the collector
     // purge path — proves the cycle actually ran inside the work handler.
     (prisma.document.findMany as jest.Mock).mockResolvedValue([
-      { id: "doc-1", workspaceId: "ws-1", vectorCleanupAttempts: 0 },
+      {
+        id: "doc-1",
+        workspaceId: "ws-1",
+        vectorCleanupAttempts: 0,
+        workspace: { name: "Team WS" },
+      },
     ]);
     (global.fetch as jest.Mock).mockResolvedValue({ ok: true, status: 200 });
 

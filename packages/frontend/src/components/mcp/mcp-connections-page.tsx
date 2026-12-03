@@ -1,0 +1,367 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import type { TFunction } from "i18next";
+import { Plus } from "lucide-react";
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+
+import { PageActions } from "@/components/layout/page-actions";
+import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { ApiError } from "@/lib/api";
+import type { McpConnection } from "@/lib/mcp-types";
+import { useMe } from "@/queries/use-auth";
+import {
+  useDeleteMcpConnection,
+  useMcpConnectionList,
+  useTestMcpConnection,
+  useToggleMcpConnection,
+} from "@/queries/use-mcp-connections";
+import { useProjects } from "@/queries/use-projects";
+import { useDeletedWorkspaces, useWorkspaces } from "@/queries/use-workspaces";
+
+function messageFor(error: unknown, fallback: string): string {
+  return error instanceof ApiError && error.message ? error.message : fallback;
+}
+
+/**
+ * Every MCP route is mounted behind `requireAdmin`, reading included, so the
+ * whole page is gated — and a person without it is told why rather than shown
+ * a 403. Nothing is fetched in that case.
+ *
+ * Create and edit live on their own pages: the list only links to them.
+ */
+export function McpConnectionsPage() {
+  const { t } = useTranslation();
+  const me = useMe();
+  const isAdmin = (me.data?.permissions ?? []).includes("admin:settings");
+  const query = useMcpConnectionList(isAdmin);
+  // The destination lists are admin data as well: a person without the
+  // permission must not cause these reads either.
+  const projectsQuery = useProjects(isAdmin);
+  const workspacesQuery = useWorkspaces(isAdmin);
+  const deletedWorkspacesQuery = useDeletedWorkspaces(isAdmin);
+  const projects = projectsQuery.data ?? [];
+  const workspaces = workspacesQuery.data ?? [];
+  const destinationsLoading =
+    projectsQuery.isLoading || workspacesQuery.isLoading || deletedWorkspacesQuery.isLoading;
+  const { workspaceId: activeWorkspaceId } = useCurrentWorkspace(workspacesQuery.data);
+  // A connection can outlive its workspace (the webstudio seed points at
+  // soft-deleted ones), so the deleted half is what lets a row say
+  // "Elegregio (eliminato)" instead of looking identical to its neighbours.
+  const workspaceNames = new Map<string, { name: string; deleted: boolean }>();
+  for (const workspace of workspaces) {
+    workspaceNames.set(workspace.id, { name: workspace.name, deleted: false });
+  }
+  for (const workspace of deletedWorkspacesQuery.data ?? []) {
+    if (!workspaceNames.has(workspace.id)) {
+      workspaceNames.set(workspace.id, { name: workspace.name, deleted: true });
+    }
+  }
+  const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId);
+  const [showAll, setShowAll] = useState(false);
+
+  const body = (() => {
+    if (me.isLoading) {
+      return (
+        <div role="status" aria-label={t("common.loading")} className="space-y-2">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+      );
+    }
+
+    if (me.isError) {
+      // A failed read is not a missing permission: saying "restricted" here
+      // would send an administrator looking for a problem that is not theirs.
+      return (
+        <div className="flex flex-col items-start gap-3">
+          <p className="text-sm text-muted-foreground">{t("settings.mcp.sessionError")}</p>
+          <Button type="button" size="sm" onClick={() => void me.refetch()}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      );
+    }
+
+    if (!isAdmin) {
+      return <p className="text-sm text-muted-foreground">{t("settings.mcp.adminOnly")}</p>;
+    }
+
+    if (query.isLoading) {
+      return (
+        <div role="status" aria-label={t("common.loading")} className="space-y-2">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+      );
+    }
+
+    if (query.isError) {
+      return (
+        <div className="flex flex-col items-start gap-3">
+          <p className="text-sm text-muted-foreground">{t("settings.mcp.loadError")}</p>
+          <Button type="button" size="sm" onClick={() => void query.refetch()}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      );
+    }
+
+    if (query.data === null) {
+      return (
+        <div className="flex flex-col items-start gap-3">
+          <p className="text-sm text-muted-foreground">{t("settings.mcp.unreadable")}</p>
+          <Button type="button" size="sm" onClick={() => void query.refetch()}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      );
+    }
+
+    const connections = query.data?.connections ?? [];
+    // The default is the workspace the rest of the app is looking at (the
+    // marketplace already scopes installations that way); "all" is there for
+    // the administrator who has to clean up another workspace's connection.
+    const visibleConnections =
+      showAll || activeWorkspaceId === null
+        ? connections
+        : connections.filter(
+            (connection) =>
+              connection.workspaceId === activeWorkspaceId ||
+              (activeWorkspace !== undefined && connection.projectId === activeWorkspace.projectId),
+          );
+
+    if (visibleConnections.length === 0) {
+      return <p className="text-sm text-muted-foreground">{t("settings.mcp.empty")}</p>;
+    }
+
+    return (
+      <ul className="divide-y overflow-hidden rounded-xl border px-4">
+        {visibleConnections.map((connection) => (
+          <McpRow
+            key={connection.id}
+            connection={connection}
+            destinationLabel={destinationLabel(
+              connection,
+              projects,
+              workspaceNames,
+              destinationsLoading,
+              t,
+            )}
+          />
+        ))}
+      </ul>
+    );
+  })();
+
+  return (
+    <div className="flex min-h-dvh flex-col">
+      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
+        <SidebarTrigger />
+        <PageBreadcrumbs items={[{ label: t("routeMeta.mcpConnections.title") }]} />
+        <PageActions />
+      </header>
+
+      <main className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            {t("routeMeta.mcpConnections.description")}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Switch
+                checked={showAll}
+                onCheckedChange={setShowAll}
+                aria-label={t("settings.mcp.allWorkspaces")}
+              />
+              {t("settings.mcp.allWorkspaces")}
+            </label>
+            <Button asChild size="sm" variant="secondary">
+              <Link to="/mcp-marketplace">{t("settings.mcp.available")}</Link>
+            </Button>
+            {isAdmin && !me.isLoading ? (
+              <Button asChild size="sm">
+                <Link to="/mcp-connections/new">
+                  <Plus className="h-4 w-4" /> {t("settings.mcp.add")}
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {body}
+      </main>
+    </div>
+  );
+}
+
+function destinationLabel(
+  connection: McpConnection,
+  projects: ReadonlyArray<{ id: string; name: string }>,
+  workspaceNames: ReadonlyMap<string, { name: string; deleted: boolean }>,
+  loading: boolean,
+  t: TFunction,
+): string {
+  if (!connection.projectId && !connection.workspaceId) return t("settings.mcp.targetUnknown");
+  if (connection.workspaceId) {
+    const workspace = workspaceNames.get(connection.workspaceId);
+    if (workspace) {
+      return workspace.deleted
+        ? t("settings.mcp.targetDeletedWorkspace", { name: workspace.name })
+        : t("settings.mcp.targetWorkspace", { name: workspace.name });
+    }
+  }
+  const project = connection.projectId
+    ? projects.find((entry) => entry.id === connection.projectId)
+    : undefined;
+  if (project) return t("settings.mcp.targetProject", { name: project.name });
+  // Not resolved yet is not the same as unresolvable: while the lists are in
+  // flight the row must not claim the destination is unknown.
+  return loading ? t("common.loading") : t("settings.mcp.targetUnknown");
+}
+
+function McpRow({
+  connection,
+  destinationLabel,
+}: {
+  connection: McpConnection;
+  destinationLabel: string;
+}) {
+  const { t } = useTranslation();
+  const toggle = useToggleMcpConnection();
+  const probe = useTestMcpConnection();
+  const remove = useDeleteMcpConnection();
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const runTest = () => {
+    probe.mutate(connection.id, {
+      onSuccess: (result) => {
+        if (!result.success) {
+          toast.error(result.error ?? t("settings.mcp.testFailed"));
+          return;
+        }
+        toast.success(
+          result.toolCount === null
+            ? t("settings.mcp.testOkUnknown")
+            : t("settings.mcp.testOk", { count: result.toolCount }),
+        );
+      },
+      onError: (error) => toast.error(messageFor(error, t("settings.mcp.testFailed"))),
+    });
+  };
+
+  const confirmDelete = () => {
+    remove.mutate(connection.id, {
+      onSuccess: () => {
+        setConfirmOpen(false);
+        toast.success(t("settings.mcp.deleted"));
+      },
+      onError: (error) => {
+        setConfirmOpen(false);
+        toast.error(messageFor(error, t("settings.mcp.deleteError")));
+      },
+    });
+  };
+
+  return (
+    <li className="flex flex-wrap items-start justify-between gap-3 py-4 first:pt-0 last:pb-0">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="font-medium">{connection.name}</p>
+          <Badge variant={connection.liveStatus === "connected" ? "default" : "outline"}>
+            {t(`settings.mcp.status.${connection.liveStatus}`)}
+          </Badge>
+        </div>
+        <p className="mt-1 break-all text-sm text-muted-foreground">{connection.url}</p>
+        <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+          <span>{t(`settings.mcp.transport.${connection.transportType}`)}</span>
+          <span aria-hidden>·</span>
+          <span>{destinationLabel}</span>
+          <span aria-hidden>·</span>
+          <span>{t("settings.mcp.toolCount", { count: connection.toolCount })}</span>
+        </p>
+        {connection.lastError ? (
+          <p className="mt-1 text-xs text-destructive">
+            {t("settings.mcp.lastError", { message: connection.lastError })}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Switch
+          aria-label={connection.name}
+          checked={connection.enabled}
+          disabled={toggle.isPending}
+          onCheckedChange={(enabled) =>
+            toggle.mutate(
+              { id: connection.id, enabled },
+              { onError: (error) => toast.error(messageFor(error, t("settings.mcp.toggleError"))) },
+            )
+          }
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={probe.isPending}
+          onClick={runTest}
+        >
+          {t("settings.mcp.test", { name: connection.name })}
+        </Button>
+        <Button size="sm" variant="secondary" asChild>
+          <Link to="/mcp-connections/$connectionId/edit" params={{ connectionId: connection.id }}>
+            {t("settings.mcp.edit", { name: connection.name })}
+          </Link>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="text-muted-foreground hover:text-destructive"
+          disabled={remove.isPending}
+          onClick={() => setConfirmOpen(true)}
+        >
+          {t("settings.mcp.delete", { name: connection.name })}
+        </Button>
+      </div>
+
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("settings.mcp.deleteTitle", { name: connection.name })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.mcp.deleteDescription")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDelete}>
+              {t("settings.mcp.deleteConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </li>
+  );
+}

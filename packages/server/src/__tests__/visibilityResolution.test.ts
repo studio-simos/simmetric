@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -33,6 +33,13 @@ jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn(async () => 
 
 let AUTH_USER_PAYLOAD: unknown = null;
 jest.mock("../services/authService", () => ({
+  // quick 261117-jwt-epoch: authMiddleware imports the epoch predicate from
+  // this module — delegate to the REAL one, resolved lazily: an eager
+  // requireActual during factory evaluation re-enters the
+  // authService → agencyUserService → authService cycle and leaves
+  // agencyUserService holding a partially initialized export.
+  isTokenBeforeCredentialEpoch: (user: { tokensValidAfter?: Date | string | null }, iat: unknown) =>
+    jest.requireActual("../services/authService").isTokenBeforeCredentialEpoch(user, iat),
   verifyToken: jest.fn((token: string) => JSON.parse(Buffer.from(token, "base64").toString("utf8"))),
   generateToken: jest.fn((userId: string) => Buffer.from(JSON.stringify({ userId })).toString("base64")),
   getCachedUserWithRoles: jest.fn(async () => AUTH_USER_PAYLOAD),

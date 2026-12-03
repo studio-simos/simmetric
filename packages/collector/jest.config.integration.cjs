@@ -17,6 +17,11 @@
 module.exports = {
   displayName: "collector-integration",
   testEnvironment: "node",
+  // Phase 223 (UAT): the Milvus SDK chain (SDK → parquetjs → thrift) pulls
+  // uuid@13, which is ESM-ONLY — with the default "/node_modules/" ignore
+  // pattern jest require()s its dist and crashes before any live assertion.
+  // Allowlist pnpm-virtual uuid so swc transforms exactly that package.
+  transformIgnorePatterns: ["node_modules/(?!.pnpm/uuid@)(?!.*uuid/)"],
   roots: ["<rootDir>/src"],
   testMatch: ["**/__tests__/**/*.integration.test.ts"],
   globalSetup: "<rootDir>/src/__tests__/integration-globalSetup.cjs",

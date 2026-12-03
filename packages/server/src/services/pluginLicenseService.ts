@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -38,9 +38,24 @@
 
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
-import { ENTERPRISE_FEATURE_DEFAULTS, type LicenseInfo } from "@simmetric-chat/shared";
+import {
+  ENTERPRISE_FEATURE_DEFAULTS,
+  type LicenseInfo,
+  type LicensePayload,
+} from "@simmetric-chat/shared";
 import { decrypt, encrypt } from "./encryptionService";
-import { verifyLicenseKey, setCachedLicense, LICENSE_PUBLIC_KEY } from "./licenseService";
+import {
+  verifyLicenseKey,
+  setCachedLicense,
+  LICENSE_PUBLIC_KEY,
+} from "./licenseService";
+import { getSetting } from "./systemConfigService";
+import { getEnv } from "../config/env";
+import type {
+  InstanceLicenseRejectReason,
+  InstanceLicenseSource,
+  InstanceLicenseStatus,
+} from "@simmetric-chat/shared";
 
 /** Closed enum of per-plugin license reasons (D-03 observability doctrine). */
 type PluginLicenseReason =
@@ -65,6 +80,52 @@ export interface PluginLicenseVerdict {
 function mapVerifyReason(reason: string): PluginLicenseReason {
   if (reason === "expired") return "expired";
   return "invalid";
+}
+
+// ===== Phase 221 (INSTLIC) — the INSTANCE license slot (SystemConfig) =====
+// Instance-slot CONTRACT types (reject-reason enum, source enum, status
+// shape) live in @simmetric-chat/shared — re-exported above the service
+// body (the LicenseInfo precedent: contracts never re-declared per-package).
+
+/**
+ * The verify verdict for the INSTANCE slot: the verified payload, or a
+ * reject reason from the closed enum above. Never carries key/plaintext
+ * material.
+ */
+export type InstanceLicenseVerifyResult =
+  | { ok: true; payload: LicensePayload }
+  | { ok: false; reason: InstanceLicenseRejectReason };
+
+/**
+ * Where the ACTIVE instance license comes from. Type contract in
+ * @simmetric-chat/shared (Phase 221 INSTLIC — the LicenseInfo precedent:
+ * contract types live in shared, never re-declared per-package).
+ */
+export type {   InstanceLicenseStatus } from "@simmetric-chat/shared";
+
+/**
+ * Instance-slot contract gates (D-policied verify — used by BOTH the paste
+ * route (probe-first, nothing persists on a rejected key) and the slot
+ * resolution. Never returns key/plaintext material.
+ */
+export function verifyInstanceLicenseKey(key: string): InstanceLicenseVerifyResult {
+  // REUSED RS256 pipeline — the alg:none guard rides along, never bypassed.
+  const result = verifyLicenseKey(key, LICENSE_PUBLIC_KEY);
+  if (!result.ok) {
+    // P-8 fold: expired stays expired; every other crypto arm folds into
+    // "invalid" (mapVerifyReason semantics — the plugin-row arm's enum).
+    return {
+      ok: false,
+      reason: result.reason === "expired" ? "expired" : "invalid",
+    };
+  }
+  if (result.payload.plugin) {
+    return { ok: false, reason: "plugin_bound" };
+  }
+  if (result.payload.tier !== "enterprise") {
+    return { ok: false, reason: "community_tier" };
+  }
+  return { ok: true, payload: result.payload };
 }
 
 /**
@@ -192,6 +253,20 @@ export async function savePluginLicense(
  */
 export async function resolveInstanceLicenseFromDB(): Promise<void> {
   try {
+    // Phase 221 (INSTLIC-09) — SOURCE PRIORITY: the INSTANCE_LICENSE slot
+    // (the dedicated no-.env paste) outranks the plugin-row fallback. The
+    // slot arm is additive to this function's contract: when the slot is
+    // missing/unusable, the row arm below runs EXACTLY as before (boot and
+    // runtime resolve behave byte-identical to the pre-221 resolver).
+    const slot = await resolveInstanceSlotLicense();
+    if (slot.ok) {
+      setCachedLicense(enterpriseInfoFromPayload(slot.payload));
+      logger.info("[pluginLicense] instance license overridden from DB slot", {
+        reason: "verified",
+      });
+      return;
+    }
+
     const row = await prisma.pluginInstall.findFirst({
       where: { licenseStatus: "verified" },
     });
@@ -251,4 +326,163 @@ export async function resolveInstanceLicenseFromDB(): Promise<void> {
       reason: "invalid",
     });
   }
+}
+
+// ===== Phase 221 (INSTLIC) — slot helpers + status =====
+
+/**
+ * Verified enterprise payload → LicenseInfo (slot + status shared builder).
+ * The features override loop mirrors the plugin-row arm byte-for-byte; a
+ * v1.0 JWT flag key that left FEATURE_FLAGS is silently dropped (the
+ * `key in tierFeatures` guard — EPA-10 additive invariant).
+ */
+function enterpriseInfoFromPayload(payload: LicensePayload): LicenseInfo {
+  const tierFeatures: Record<string, boolean | number> = {
+    ...ENTERPRISE_FEATURE_DEFAULTS,
+  };
+  if (payload.features) {
+    for (const [key, value] of Object.entries(payload.features)) {
+      if (key in tierFeatures) {
+        tierFeatures[key] = value;
+      }
+    }
+  }
+  return {
+    tier: "enterprise",
+    licensee: payload.sub,
+    expiresAt: new Date(payload.exp * 1000).toISOString(),
+    features: tierFeatures,
+    valid: true,
+  };
+}
+
+/**
+ * Phase 221 (INSTLIC-07) — read + verify the INSTANCE_LICENSE SystemConfig
+ * slot. The stored value is CIPHERTEXT (SMTP_PASS discipline: the paste
+ * route encrypts at the write seam; consumers decrypt per call). Every
+ * unusable arm returns a closed-enum reason and is LOGGED at reason-enum
+ * granularity (never key/plaintext/payload material) — the resolution chain
+ * falls through on any non-ok verdict: a slot miss NEVER blocks the
+ * plugin-row arm, the env-cached license survives untouched, nothing ever
+ * elevates without full RS256 verification.
+ */
+async function resolveInstanceSlotLicense(): Promise<InstanceLicenseVerifyResult> {
+  let cipher: string;
+  try {
+    const entry = await getSetting("INSTANCE_LICENSE");
+    cipher = (entry.value || "").trim();
+  } catch (err: unknown) {
+    // A config-layer hiccup (Redis outage/DB) is a slot MISS, not an invalid
+    // key — fail-open to the SAFER state (the env/plugin-row fallback),
+    // never elevated and never a boot failure.
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn("[pluginLicense] instance slot read failed", {
+      reason: "missing",
+      error: message,
+    });
+    return { ok: false, reason: "missing" };
+  }
+  if (!cipher) {
+    logger.info("[pluginLicense] instance slot", { reason: "missing" });
+    return { ok: false, reason: "missing" };
+  }
+
+  // Decrypt the at-rest blob — corrupt ciphertext fails CLOSED → "invalid"
+  // (the resolvePluginLicense idiom: never a 500, never fail-open).
+  let plain: string;
+  try {
+    plain = decrypt(cipher);
+  } catch {
+    logger.warn("[pluginLicense] instance slot", { reason: "invalid" });
+    return { ok: false, reason: "invalid" };
+  }
+
+  return verifyInstanceLicenseKey(plain);
+}
+
+/**
+ * Phase 221 (INSTLIC-10) — where does the ACTIVE instance license come
+ * from? The status arm behind GET /api/license/instance (metadata only —
+ * the JWT/ciphertext NEVER reaches a response). Source precedence mirrors
+ * the resolver exactly: slot → verified plugin row → ENV → Community, so
+ * the paste runtime arm and a boot resolve report the SAME source.
+ */
+export async function getInstanceLicenseStatus(): Promise<InstanceLicenseStatus> {
+  const env = getEnv();
+  const envLicenseKeyPresent = Boolean(env.LICENSE_KEY);
+
+  const slot = await resolveInstanceSlotLicense();
+  if (slot.ok) {
+    return {
+      source: "slot",
+      tier: "enterprise",
+      licensee: slot.payload.sub,
+      expiresAt: new Date(slot.payload.exp * 1000).toISOString(),
+      reason: "ok",
+      envLicenseKeyPresent,
+    };
+  }
+  const slotReason = slot.reason;
+
+  // Plugin-row diagnostic re-check (the SAME gates the resolver's row arm
+  // applies — verified ciphertext, RS256, package binding, T-202-26 tier).
+  try {
+    const row = await prisma.pluginInstall.findFirst({
+      where: { licenseStatus: "verified" },
+    });
+    if (row && row.licenseKeyEncrypted) {
+      let plain: string | null = null;
+      try {
+        plain = decrypt(row.licenseKeyEncrypted);
+      } catch {
+        logger.warn("[pluginLicense] status row", { reason: "invalid" });
+      }
+      if (plain) {
+        const result = verifyLicenseKey(plain, LICENSE_PUBLIC_KEY);
+        if (
+          result.ok &&
+          result.payload.tier === "enterprise" &&
+          result.payload.plugin === row.packageName
+        ) {
+          return {
+            source: "plugin",
+            tier: "enterprise",
+            licensee: result.payload.sub,
+            expiresAt: new Date(result.payload.exp * 1000).toISOString(),
+            reason: slotReason,
+            envLicenseKeyPresent,
+          };
+        }
+      }
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn("[pluginLicense] status row failed", { reason: "invalid", error: message });
+  }
+
+  // ENV arm — mirror initLicense: the raw env key resolves ANY verified
+  // JWT (plugin-bound or not — the env arm predates the claim contract).
+  // The slot's reject reason stays surfaced (source labels what won).
+  if (envLicenseKeyPresent) {
+    const result = verifyLicenseKey(env.LICENSE_KEY);
+    if (result.ok) {
+      return {
+        source: "env",
+        tier: result.payload.tier,
+        licensee: result.payload.sub,
+        expiresAt: result.expiresAt,
+        reason: slotReason,
+        envLicenseKeyPresent: true,
+      };
+    }
+  }
+
+  return {
+    source: "community",
+    tier: "community",
+    licensee: null,
+    expiresAt: null,
+    reason: slotReason,
+    envLicenseKeyPresent,
+  };
 }

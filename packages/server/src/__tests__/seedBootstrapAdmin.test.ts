@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -282,5 +282,59 @@ describe("seedBootstrapAdmin", () => {
     // Wizard skip wins — admin-creation queries never run.
     expect(prisma.user.create).not.toHaveBeenCalled();
     expect(prisma.userRole.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses the published default password in production", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    delete process.env.SEED_ADMIN_PASSWORD;
+    clearEnvCache();
+    try {
+      (prisma.role.findFirst as jest.Mock).mockResolvedValue(ADMIN_ROLE);
+      (prisma.userRole.count as jest.Mock).mockResolvedValue(0);
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue(null); // handle free
+      (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue({
+        key: "setup_wizard_mode",
+        value: "completed",
+      });
+
+      await seedBootstrapAdmin();
+
+      // Never create admin/admin123 on a production install.
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(prisma.userRole.create).not.toHaveBeenCalled();
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+      clearEnvCache();
+    }
+  });
+
+  it("still creates the admin in production when SEED_ADMIN_PASSWORD is explicit", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    process.env.SEED_ADMIN_PASSWORD = "a-strong-production-password";
+    clearEnvCache();
+    try {
+      (prisma.role.findFirst as jest.Mock).mockResolvedValue(ADMIN_ROLE);
+      (prisma.userRole.count as jest.Mock).mockResolvedValue(0);
+      (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.user.create as jest.Mock).mockResolvedValue({ id: "user-prod", username: "admin" });
+      (prisma.userRole.create as jest.Mock).mockResolvedValue({});
+      (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue({
+        key: "setup_wizard_mode",
+        value: "completed",
+      });
+
+      await seedBootstrapAdmin();
+
+      expect(prisma.user.create).toHaveBeenCalledTimes(1);
+      const createArgs = (prisma.user.create as jest.Mock).mock.calls[0][0];
+      expect(await bcrypt.compare("a-strong-production-password", createArgs.data.passwordHash)).toBe(true);
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = originalNodeEnv;
+      clearEnvCache();
+    }
   });
 });

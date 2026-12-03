@@ -1,0 +1,20 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { useMutation } from "@tanstack/react-query";
+
+import { apiPost, type ApiError } from "@/lib/api";
+import { normalizeMailTestResult, type MailTestResult } from "@/lib/mail-normalize";
+
+/**
+ * Admin-only test email. The server reads only the SAVED SMTP configuration —
+ * the recipient is the sole parameter — so unsaved form edits are not tested.
+ */
+export function useSendTestEmail() {
+  return useMutation<MailTestResult | null, ApiError, { to: string }>({
+    mutationFn: async ({ to }) =>
+      normalizeMailTestResult(await apiPost<unknown>("/system/settings/mail-test", { to })),
+  });
+}

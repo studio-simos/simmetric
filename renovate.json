@@ -1,0 +1,159 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:best-practices"],
+  "timezone": "Europe/Rome",
+  "schedule": ["* 8-11 * * 1"],
+  "automerge": false,
+  "platformAutomerge": false,
+  "prHourlyLimit": 4,
+  "prConcurrentLimit": 10,
+  "cargo": {
+    "enabled": false
+  },
+  "docker-compose": {
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "matchDatasources": ["npm"],
+      "minimumReleaseAge": "1 day",
+      "internalChecksFilter": "strict"
+    },
+    {
+      "matchDepTypes": ["devDependencies"],
+      "rangeStrategy": "replace"
+    },
+    {
+      "matchPackageNames": [
+        "typescript",
+        "i18next",
+        "react-i18next",
+        "preact",
+        "web-push",
+        "pdf-parse",
+        "officeparser",
+        "nitro",
+        "prisma",
+        "@prisma/client",
+        "@prisma/adapter-pg",
+        "@prisma/client-runtime-utils",
+        "@tanstack/react-start",
+        "@tanstack/react-router",
+        "@tanstack/router-plugin",
+        "@tauri-apps/cli"
+      ],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": [
+        "ioredis",
+        "jsdom",
+        "undici",
+        "@zilliz/milvus2-sdk-node"
+      ],
+      "matchFileNames": ["packages/server/package.json"],
+      "enabled": false
+    },
+    {
+      "matchFileNames": ["docker/Dockerfile.collector"],
+      "enabled": false
+    },
+    {
+      "groupName": "tier-1 runtime",
+      "matchPackageNames": [
+        "axios",
+        "dompurify",
+        "express-rate-limit",
+        "pg-boss",
+        "ws",
+        "simple-git",
+        "puppeteer",
+        "stdnum",
+        "pdfjs-dist",
+        "nodemailer",
+        "@aws-sdk/client-s3",
+        "@aws-sdk/lib-storage",
+        "dotenv",
+        "@modelcontextprotocol/client",
+        "@modelcontextprotocol/server",
+        "@tavily/core",
+        "@langchain/core",
+        "@langchain/textsplitters",
+        "read-excel-file",
+        "youtube-transcript-plus"
+      ]
+    },
+    {
+      "groupName": "tier-2 framework",
+      "matchPackageNames": [
+        "express",
+        "react",
+        "react-dom",
+        "@tanstack/react-query",
+        "@tanstack/charts",
+        "@tanstack/react-start",
+        "@tanstack/react-router",
+        "@tanstack/router-plugin",
+        "tailwindcss",
+        "@tailwindcss/vite",
+        "@tailwindcss/postcss",
+        "nitro",
+        "i18next",
+        "react-i18next",
+        "vite",
+        "prisma",
+        "@prisma/client",
+        "@prisma/adapter-pg",
+        "@prisma/client-runtime-utils"
+      ]
+    },
+    {
+      "groupName": "tier-3 dev tooling",
+      "matchPackageNames": [
+        "eslint",
+        "@eslint/js",
+        "typescript-eslint",
+        "eslint-plugin-react-compiler",
+        "eslint-plugin-react-hooks",
+        "eslint-plugin-react-refresh",
+        "knip",
+        "turbo",
+        "typescript",
+        "jest",
+        "ts-jest",
+        "vitest",
+        "@swc/core",
+        "@swc/jest",
+        "@vitejs/plugin-react",
+        "@playwright/test",
+        "tsx",
+        "commander",
+        "@babel/core",
+        "babel-plugin-react-compiler",
+        "rolldown",
+        "@rolldown/plugin-babel"
+      ]
+    },
+    {
+      "groupName": "tier-4 dev-only",
+      "matchPackageNames": [
+        "@testing-library/dom",
+        "@testing-library/jest-dom",
+        "@testing-library/react",
+        "supertest",
+        "http-proxy-middleware",
+        "postcss",
+        "autoprefixer",
+        "jsdom",
+        "globals",
+        "@types/*"
+      ]
+    },
+    {
+      "description": "MUST stay last. packageRules apply AFTER the top-level config and after every preset's own rules, so `config:best-practices` -> `config:recommended` automerge rules would win over the top-level `automerge: false`. `*` alone does NOT cross `/` (Renovate string patterns: `abc*` does not match `abc/def`), so it would miss every scoped package; `**` and the `/.*/` regex are the cross-slash forms.",
+      "matchPackageNames": ["*", "**", "/.*/"],
+      "automerge": false,
+      "platformAutomerge": false
+    }
+  ]
+}

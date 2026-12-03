@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -94,6 +94,16 @@ export const linkArchiveSchema = z.object({
 type LinkArchiveInput = z.infer<typeof linkArchiveSchema>;
 
 /**
+ * Phase 252 (S-251-14): widget-side body for
+ * `PATCH /session/:token/chat/archive`. The session token occupies the path,
+ * so chatId travels in the body; `archiveId` is INHERITED from
+ * linkArchiveSchema (uuid|null), never re-declared.
+ */
+export const widgetLinkArchiveBodySchema = linkArchiveSchema.extend({
+  chatId: z.string().uuid("Invalid chat ID"),
+});
+
+/**
  * Workspace agent config update schema (PUT /workspaces/:id/agent-config).
  * All fields optional — the route upserts and only touches provided keys.
  * `planMode` enables the two-phase (plan → execute) orchestrator flow.
@@ -173,4 +183,17 @@ export const chatListQuerySchema = z.object({
   // must stay byte-identical for paramless requests).
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
-export type ChatListQuery = z.infer<typeof chatListQuerySchema>;
+type ChatListQuery = z.infer<typeof chatListQuerySchema>;
+
+// Cursor pagination for GET /api/workspaces/:workspaceId/chats/:chatId/messages.
+// Envelope mode activates when `before` OR `limit` is present (absent query =
+// legacy bare array, byte-identical). `before` is the opaque keyset cursor
+// (base64url of `v1|<createdAt ISO>|<id>` — utils/httpError.ts encodeCursor);
+// the page is the NEWEST `limit` messages at or before that cursor, returned
+// ascending. Limit capped at 200; the frontend asks for 50.
+export const messagesQuerySchema = z.object({
+  before: z.string().min(1).optional(),
+  // NOTE: no .default() — see chatListQuerySchema (legacy array response must
+  // stay byte-identical for paramless requests).
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});

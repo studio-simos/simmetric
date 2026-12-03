@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -74,6 +74,19 @@ jest.mock("../utils/logger", () => ({
     warn: jest.fn(),
     error: jest.fn(),
   },
+}));
+
+// 20261014-wrl: mock getWidgetConfig — on cache miss the max() now refreshes
+// via services/widgetConfigCache → getWidgetConfig, so without this mock the
+// fallback paths below would issue REAL axios calls to SERVER_URL.
+const mockGetWidgetConfig = jest.fn();
+jest.mock("../services/widgetApi", () => ({
+  getWidgetConfig: mockGetWidgetConfig,
+  validateSession: jest.fn(),
+  createSession: jest.fn(),
+  incrementSessionCounters: jest.fn(),
+  searchWidgetWorkspaces: jest.fn(),
+  submitLead: jest.fn(),
 }));
 
 jest.mock("rate-limit-redis", () => ({
@@ -229,5 +242,27 @@ describe("widgetDailyMessageLimiter max function (151-02, G-151-1b)", () => {
     ) => Promise<number>;
 
     expect(await maxFn(maxReq("/api/other"), {})).toBe(50);
+  });
+
+  // 20261014-wrl: al-volo fix — on cache miss the daily limiter refreshes the
+  // config from the server API and applies 0 = unlimited instead of silently
+  // running the global default (5 msgs/day prod).
+  it("refreshes the config from the server API on cache miss and applies 0 = unlimited", async () => {
+    freshRateLimit();
+    const maxFn = capturedRateLimitOptions!.max as (
+      req: unknown,
+      res: unknown,
+    ) => Promise<number>;
+
+    mockRedisInstance.get.mockResolvedValue(null);
+    mockGetWidgetConfig.mockResolvedValue({ id: "wid-abc", sessionLimitPerDay: 0 });
+
+    expect(await maxFn(maxReq("/api/chat/wid-abc/stream"), {})).toBe(2147483647);
+    expect(mockGetWidgetConfig).toHaveBeenCalledWith("wid-abc");
+    expect(mockRedisInstance.setex).toHaveBeenCalledWith(
+      "widget:config:wid-abc",
+      300,
+      JSON.stringify({ id: "wid-abc", sessionLimitPerDay: 0 }),
+    );
   });
 });

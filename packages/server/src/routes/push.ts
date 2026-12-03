@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,7 @@ import prisma from "../utils/prisma";
 import webpush from "web-push";
 import { logger } from "../utils/logger";
 import { getEnv } from "../config/env";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 
@@ -149,8 +150,7 @@ router.post("/test", authMiddleware, tenantContextMiddleware, requireAdmin, asyn
 
     res.json({ message: `Test push sent`, succeeded, failed });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 

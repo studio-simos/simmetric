@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -44,7 +44,7 @@ jest.mock("../config/env", () => ({
 jest.mock("../services/licenseService", () => ({
   initLicense: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
   getLicenseInfo: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
-  isFeatureEnabled: jest.fn(() => false),
+  isFeatureEnabled: jest.fn(() => true),
   getFeatureLimit: jest.fn(() => 1),
 }));
 
@@ -458,6 +458,45 @@ describe("RBAC on /api/connectors", () => {
   });
 });
 
+// ─── Community tier: no licence gate (Phase 247, D-07/CONN-02) ───────
+//
+// The platform adapters are community code again, so the admin router must
+// NOT answer 402 when the (now-removed) connectors flag would have been off.
+// The RBAC chain is pinned alongside, proving the gate removal did not
+// loosen authentication/authorization.
+
+describe("community tier — no licence gate", () => {
+  it("returns 200 for an admin even when isFeatureEnabled is false (no 402 body)", async () => {
+    const { isFeatureEnabled } = await import("../services/licenseService");
+    (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([]);
+
+    try {
+      const res = await request(app).get("/api/connectors").set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body).not.toHaveProperty("feature");
+    } finally {
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
+    }
+  });
+
+  it("keeps the RBAC chain intact: 401 without auth, 403 for a non-admin", async () => {
+    const { isFeatureEnabled } = await import("../services/licenseService");
+    (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+
+    try {
+      const unauthenticated = await request(app).get("/api/connectors");
+      expect(unauthenticated.status).toBe(401);
+
+      const nonAdmin = await request(app).get("/api/connectors").set(userAuth());
+      expect(nonAdmin.status).toBe(403);
+    } finally {
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
+    }
+  });
+});
+
 // ─── validate + webhook-setup secret discipline (D-14) ───────────────
 
 describe("POST /api/connectors/:platform/validate", () => {
@@ -547,6 +586,76 @@ describe("POST /api/connectors/:id/test", () => {
       .set(adminAuth())
       .send({ platformUserId: "tg-user-1" });
 
+    expect(res.status).toBe(404);
+  });
+
+  it("G-235-1: returns 502 with the platform's own message when the adapter sendMessage throws (never an opaque 500)", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockResolvedValue(mockConnectorRow);
+    const { getAdapter } = await import("../services/connectors/registry");
+    (getAdapter as jest.Mock).mockReturnValue({
+      sendMessage: jest.fn(async () => {
+        throw new Error("Telegram sendMessage failed (HTTP 400): Bad Request: chat not found");
+      }),
+    });
+
+    const res = await request(app)
+      .post(`/api/connectors/${CONNECTOR_ID}/test`)
+      .set(adminAuth())
+      .send({ platformUserId: "tg-user-1" });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error).toContain("chat not found");
+  });
+});
+
+// ─── GET /api/connectors/:id/sessions (G-235-1 follow-up) ─────────────
+
+describe("GET /api/connectors/:id/sessions", () => {
+  it("returns the connector's active sessions (most-recent first)", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockResolvedValue(mockConnectorRow);
+    (prisma.connectorSession.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: "s1",
+        platformUserId: "111",
+        platformUserName: "Alice",
+        chatId: "c1",
+        messageCount: 3,
+        lastMessageAt: new Date("2026-10-17T10:00:00Z"),
+        expiresAt: new Date("2026-10-18T10:00:00Z"),
+      },
+    ]);
+
+    const res = await request(app)
+      .get(`/api/connectors/${CONNECTOR_ID}/sessions`)
+      .set(adminAuth());
+    expect(res.status).toBe(200);
+    expect(res.body.sessions).toHaveLength(1);
+    expect(res.body.sessions[0].platformUserId).toBe("111");
+  });
+
+  it("filters expired sessions out of the picker (expiresAt > now)", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockResolvedValue(mockConnectorRow);
+    (prisma.connectorSession.findMany as jest.Mock).mockClear();
+    (prisma.connectorSession.findMany as jest.Mock).mockResolvedValue([]);
+    const { getAdapter } = await import("../services/connectors/registry");
+    void getAdapter; // import parity with the sibling describe blocks
+
+    await request(app)
+      .get(`/api/connectors/${CONNECTOR_ID}/sessions`)
+      .set(adminAuth());
+    const arg = (prisma.connectorSession.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual({
+      connectorId: CONNECTOR_ID,
+      expiresAt: { gt: expect.any(Date) },
+    });
+  });
+
+  it("returns 404 for cross-org sessions reads (404-hide)", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockResolvedValue(otherOrgRow);
+
+    const res = await request(app)
+      .get(`/api/connectors/${OTHER_ORG_CONNECTOR_ID}/sessions`)
+      .set(adminAuth());
     expect(res.status).toBe(404);
   });
 });
@@ -782,6 +891,57 @@ describe("Phase 200: create-route platform-config persistence + leak-strip", () 
     expect(prisma.chatConnector.update).not.toHaveBeenCalled();
     // The secret value never echoes back.
     expect(JSON.stringify(res.body)).not.toContain("validate-passthrough-secret");
+  });
+});
+
+// ─── Webhook hardening (Phase 247 info fixes) ────────────────────────
+
+describe("webhook platform gates and WhatsApp handshake echo (IN-01/IN-07)", () => {
+  const whatsappRow = {
+    ...mockConnectorRow,
+    platform: "whatsapp",
+    configEncrypted: encrypt(
+      JSON.stringify({ verifyToken: "verify-token-value", appSecret: "app-secret-value" })
+    ),
+  };
+
+  it("echoes the WhatsApp challenge VERBATIM — leading zeros are not truncated (IN-01)", async () => {
+    (prisma.chatConnector.findUnique as jest.Mock).mockResolvedValue(whatsappRow);
+    const res = await request(app)
+      .get(`/api/connectors/whatsapp/${CONNECTOR_ID}/webhook`)
+      .query({ "hub.mode": "subscribe", "hub.verify_token": "verify-token-value", "hub.challenge": "00123" });
+    expect(res.status).toBe(200);
+    expect(res.text).toBe("00123");
+  });
+
+  it("rejects a Telegram row on the WhatsApp webhook path — platform gate (IN-07)", async () => {
+    // mockConnectorRow is a telegram row; the WhatsApp handler must fail
+    // closed BEFORE any signature work.
+    (prisma.chatConnector.findUnique as jest.Mock).mockResolvedValue(mockConnectorRow);
+    const res = await request(app)
+      .post(`/api/connectors/whatsapp/${CONNECTOR_ID}/webhook`)
+      .send({ object: "whatsapp_business_account" });
+    expect(res.status).toBe(404);
+  });
+
+  it("rejects a WhatsApp row on the Telegram webhook path — platform gate (IN-07)", async () => {
+    (prisma.chatConnector.findUnique as jest.Mock).mockResolvedValue(whatsappRow);
+    const res = await request(app)
+      .post(`/api/connectors/telegram/${CONNECTOR_ID}/webhook`)
+      .send({ update_id: 1 });
+    expect(res.status).toBe(404);
+  });
+
+  it("serializeConnector exposes the WhatsApp config presence booleans (IN-08)", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockResolvedValue(whatsappRow);
+    const res = await request(app)
+      .get(`/api/connectors/${CONNECTOR_ID}`)
+      .set(adminAuth());
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ hasAppSecret: true, hasPhoneNumberId: false });
+    // Values never echo.
+    expect(JSON.stringify(res.body)).not.toContain("app-secret-value");
+    expect(JSON.stringify(res.body)).not.toContain("verify-token-value");
   });
 });
 

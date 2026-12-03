@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -41,6 +41,7 @@ import prisma from "../../utils/prisma";
 import { getEnv } from "../../config/env";
 import { logger } from "../../utils/logger";
 import { collectorDispatchAgent } from "../../utils/collectorDispatchAgent";
+import { deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
 
 /** Provider byte source of the ingest (registry provider ids). */
 type ConnectorIngestProvider = "google" | "microsoft";
@@ -50,9 +51,13 @@ type ConnectorIngestProvider = "google" | "microsoft";
  * payload exceeds this BEFORE the multipart POST. Mirrors the collector's
  * ingest.ts upload-limit posture — the collector would 413 the dispatch
  * anyway, but the bytes must never be downloaded+held for a file that can
- * never be processed.
+ * never be processed. Runtime-configurable via MAX_UPLOAD_SIZE_MB (the
+ * same env key as every other upload wall; getUploadSizeLimitBytes reads
+ * the operator value and falls back to the historical 100 MB for partial
+ * ../config/env test mocks).
  */
-export const CONNECTOR_INGEST_MAX_BYTES = 100 * 1024 * 1024; // 100 MB
+export const CONNECTOR_INGEST_MAX_BYTES =
+  (getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024; // default 100 MB — connector ingest cap mirrors the upload walls
 
 export interface CreateAndDispatchConnectorDocumentParams {
   workspaceId: string;
@@ -117,7 +122,10 @@ export async function createAndDispatchConnectorDocument(
   const document = await prisma.document.create({
     data: {
       workspaceId,
-      name: fileName,
+      // Phase 211 (DOCS-01, D-02): the connector arm mints the display name
+      // through the locked seam (exact file name — spaces/accents intact).
+      // cacheKey stays run-suffixed (path/id surface, untouched).
+      name: deriveDocumentName({ fileName }, "connector"),
       type: docType,
       filePath: "", // non-nullable column; unlink arm guards on existence — no-op (documents.ts:243-250)
       storageKey: null,
@@ -135,6 +143,10 @@ export async function createAndDispatchConnectorDocument(
     const blob = new Blob([fileBytes as unknown as BlobPart]);
     const formData = new FormData();
     formData.append("file", blob, fileName);
+    // Phase 211 (DOCS-01, D-02/D-09): the row's exact display name rides the
+    // dispatch so connector citations carry the same name the row stored
+    // (single-source parity with the direct-upload arm).
+    formData.append("documentName", document.name);
     formData.append("documentId", document.id);
     formData.append("workspaceId", workspaceId);
     formData.append("workspaceName", workspaceName);

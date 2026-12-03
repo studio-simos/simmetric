@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -211,5 +211,58 @@ describe("Phase 145 (EPA-05) — configKeyValidator hook + D-02 fallback", () =>
       "[config] BRANDING_* key rejected (no enterprise plugin loaded)",
       expect.anything(),
     );
+  });
+});
+
+describe("OCR config values are bounded (security review 2026-11-16)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.resetModules();
+    ckvMockFindMany.mockResolvedValue([]);
+    ckvMockFindUnique.mockResolvedValue(null);
+    ckvMockFindFirst.mockResolvedValue(null);
+    ckvMockUpdate.mockResolvedValue({});
+    ckvMockCreate.mockResolvedValue({});
+    ckvMockUpsert.mockResolvedValue({});
+    mockLoggerWarn.mockReset();
+  });
+
+  it("rejects OCR_DEFAULT_MODE outside the four-mode enum", async () => {
+    const { updateSettings } = freshSystemConfigForValidators();
+    const result = await updateSettings([{ key: "OCR_DEFAULT_MODE", value: "auto" }]);
+
+    expect(result.rejected).toContain("OCR_DEFAULT_MODE");
+    expect(result.updated).toEqual([]);
+    expect(ckvMockUpdate).not.toHaveBeenCalled();
+    expect(ckvMockCreate).not.toHaveBeenCalled();
+  });
+
+  it("accepts an empty OCR_DEFAULT_MODE (unset) and an enum value", async () => {
+    const { updateSettings } = freshSystemConfigForValidators();
+
+    for (const value of ["", "generic", "table"]) {
+      const result = await updateSettings([{ key: "OCR_DEFAULT_MODE", value }]);
+      expect(result.rejected).toEqual([]);
+    }
+  });
+
+  it("rejects OCR_DEFAULT_CUSTOM_INSTRUCTIONS over the cap", async () => {
+    const { updateSettings } = freshSystemConfigForValidators();
+    const result = await updateSettings([
+      { key: "OCR_DEFAULT_CUSTOM_INSTRUCTIONS", value: "x".repeat(10_001) },
+    ]);
+
+    expect(result.rejected).toContain("OCR_DEFAULT_CUSTOM_INSTRUCTIONS");
+    expect(ckvMockUpdate).not.toHaveBeenCalled();
+    expect(ckvMockCreate).not.toHaveBeenCalled();
+  });
+
+  it("accepts instructions exactly at the cap", async () => {
+    const { updateSettings } = freshSystemConfigForValidators();
+    const result = await updateSettings([
+      { key: "OCR_DEFAULT_CUSTOM_INSTRUCTIONS", value: "x".repeat(10_000) },
+    ]);
+
+    expect(result.rejected).toEqual([]);
   });
 });

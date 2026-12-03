@@ -57,8 +57,7 @@
  */
 
 import { test, expect } from "./fixtures";
-
-const SERVER_URL = "http://localhost:3000";
+import { SERVER_ORIGIN, WIDGET_HOST, WIDGET_ORIGIN } from "./lib/endpoints";
 
 test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)", () => {
   // License-tier probe (quick 260831-sqr): every route this suite touches is
@@ -69,7 +68,7 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
   // override), so Community CI skips the suite cleanly instead of failing.
   // Local runs with an Enterprise LICENSE_KEY in the root .env run it fully.
   test.beforeAll(async ({ request }) => {
-    const res = await request.get(`${SERVER_URL}/api/license/info`, { timeout: 10000 });
+    const res = await request.get(`${SERVER_ORIGIN}/api/license/info`, { timeout: 10000 });
     if (res.ok()) {
       const info = (await res.json()) as { tier?: string };
       if (info.tier !== "enterprise") {
@@ -107,13 +106,13 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     const sessionCreateCount = (widgetPage as any).__sessionCreateCount.value as number;
 
     // Iframe mounted with src pointing at the widget service.
-    const iframe = widgetPage.locator('iframe[src*="localhost:3211"]').first();
+    const iframe = widgetPage.locator(`iframe[src*="${WIDGET_HOST}"]`).first();
     await expect(iframe).toBeVisible({ timeout: 10000 });
 
     // The seeded session key parses to a 256-bit hex WidgetSession token
     // (the shape POST /api/sessions returns — RESEARCH KF-4).
     const sessionKey = `sc-widget-${widgetId}-session`;
-    const seededRaw = await widgetPage.evaluate((k) => sessionStorage.getItem(k), sessionKey);
+    const seededRaw = await widgetPage.evaluate((k) => localStorage.getItem(k), sessionKey);
     expect(seededRaw, "seeded session key must be present").toBeTruthy();
     const seededToken = (JSON.parse(seededRaw as string) as { token: string }).token;
     expect(seededToken).toMatch(/^[0-9a-f]{64}$/);
@@ -122,13 +121,13 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // FAB is hidden on real embeds — hostFab=1). Drive
     // #simmetric-widget button[aria-expanded] — never a frame locator
     // (131-RESEARCH Pitfall 1). The chat panel starts closed.
-    const frame = widgetPage.frameLocator('iframe[src*="localhost:3211"]');
+    const frame = widgetPage.frameLocator(`iframe[src*="${WIDGET_HOST}"]`);
     const hostFab = widgetPage.locator("#simmetric-widget button[aria-expanded]");
     await expect(hostFab).toHaveAttribute("aria-expanded", "false");
     await hostFab.click();
     await expect(hostFab).toHaveAttribute("aria-expanded", "true");
     await expect(frame.locator("textarea")).toBeVisible({ timeout: 10000 });
-    await expect(frame.locator("text=Seeded answer").first()).toBeVisible({ timeout: 10000 });
+    await expect(frame.getByText("Seeded answer")).toBeVisible({ timeout: 10000 });
 
     // ZERO new POST /api/sessions — the seeded token is reused (WID-03 CR-01).
     // The counter covers the FULL handshake including the fixture-time iframe
@@ -144,7 +143,7 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
 
     // Seeded-value assertion (KF-5): the fixture seeded the session key before
     // the loader ran — assert its shape instead of polling for it to appear.
-    const initialTokenRaw = await widgetPage.evaluate((k) => sessionStorage.getItem(k), sessionKey);
+    const initialTokenRaw = await widgetPage.evaluate((k) => localStorage.getItem(k), sessionKey);
     expect(initialTokenRaw, "seeded session key must be present").toBeTruthy();
     const initialToken = (JSON.parse(initialTokenRaw as string) as { token: string }).token;
     expect(initialToken).toMatch(/^[0-9a-f]{64}$/);
@@ -176,7 +175,7 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
 
     // Type a message in the iframe chat input and send. The iframe src is
     // <baseUrl>/<widgetId>?... — frameLocator targets the iframe content.
-    const frame = widgetPage.frameLocator('iframe[src*="localhost:3211"]');
+    const frame = widgetPage.frameLocator(`iframe[src*="${WIDGET_HOST}"]`);
     // Phase 128-04: open the panel via the PARENT-page host FAB (the iframe
     // FAB is hidden on real embeds). The Preact InputBar renders a textarea
     // for the chat input once the panel is open.
@@ -188,17 +187,14 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     const chatInput = frame.locator("textarea").first();
     await expect(chatInput).toBeVisible({ timeout: 10000 });
     // The PII consent gate disables the input until "I understand" is clicked
-    // (ChatPanel.tsx:174 disabled={!hasConsented}). The consent prompt only
-    // renders on textarea focus (ChatPanel.tsx:54-58 handleInputFocus →
-    // setShowPIIPrompt(true)) — and the seeded path never focuses the input,
-    // so the prompt never appears and the old isVisible-guarded click was a
-    // guaranteed miss. dispatchEvent("focus") fires Preact's direct onFocus
-    // listener even on a disabled textarea (programmatic dispatch is not
-    // gated by the disabled attribute — only user-initiated focus is). The
-    // click itself is frameLocator interaction (audit §3.4: DOM consent
-    // banner behavior MAY be asserted; only the sc-consent key itself is
-    // off-limits — never asserted, never seeded).
-    await chatInput.dispatchEvent("focus");
+    // (ChatPanel disabled={!hasConsented}). 20261015-pii-open: the prompt now
+    // surfaces at panel OPEN — the mount consent-restore settles without
+    // consent and an at-open effect shows the PIIWarningPrompt, so NO textarea
+    // focus reveal step exists anymore (the old dispatchEvent("focus") pattern
+    // is gone). No assertion ever touches the sc-consent storage key itself
+    // (off-limits — never asserted, never seeded); the "I understand" click is
+    // frameLocator interaction (audit §3.4: DOM consent banner behavior MAY be
+    // asserted).
     const consentBtn = frame.getByRole("button", { name: "I understand" });
     await expect(consentBtn).toBeVisible({ timeout: 5000 });
     await consentBtn.click();
@@ -208,7 +204,7 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
 
     // The mock SSE chat emits tokens "Hello", " world", "!" + done. Wait for
     // the assistant message to render inside the iframe.
-    await expect(frame.locator("text=Hello world!").first()).toBeVisible({ timeout: 15000 });
+    await expect(frame.getByText("Hello world!")).toBeVisible({ timeout: 15000 });
 
     // WID-03 D-05: on `done`, the iframe persists messages to the loader's
     // sessionStorage via postMessage simmetric:storage-set. PRIMARY gate (OQ4):
@@ -217,7 +213,7 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // present (the seeded path hydrates then appends).
     await expect.poll(
       async () => {
-        const raw = await widgetPage.evaluate((k) => sessionStorage.getItem(k), messagesKey);
+        const raw = await widgetPage.evaluate((k) => localStorage.getItem(k), messagesKey);
         if (!raw) return null;
         try {
           const parsed = JSON.parse(raw) as Array<{ role: string; content: string }>;
@@ -243,19 +239,22 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // handshake; the iframe asks the loader for cached storage; the loader
     // returns the existing session token; the iframe must REUSE it without
     // creating a new session — WID-03 CR-01 fix).
-    await widgetPage.evaluate((wId) => {
-      const iframe = document.querySelector<HTMLIFrameElement>('iframe[src*="localhost:3211"]');
-      if (!iframe) throw new Error("iframe not found for reload");
-      // Reset src to force a fresh load of the iframe document.
-      const src = iframe.src;
-      iframe.src = "about:blank";
-      // Restore on next tick so the iframe re-fetches.
-      setTimeout(() => { iframe.src = src; }, 100);
-      void wId;
-    }, widgetId);
+    await widgetPage.evaluate(
+      ({ wId, widgetHost }) => {
+        const iframe = document.querySelector<HTMLIFrameElement>(`iframe[src*="${widgetHost}"]`);
+        if (!iframe) throw new Error("iframe not found for reload");
+        // Reset src to force a fresh load of the iframe document.
+        const src = iframe.src;
+        iframe.src = "about:blank";
+        // Restore on next tick so the iframe re-fetches.
+        setTimeout(() => { iframe.src = src; }, 100);
+        void wId;
+      },
+      { wId: widgetId, widgetHost: WIDGET_HOST },
+    );
 
     // Wait for the iframe to re-mount with the widget service URL.
-    await widgetPage.waitForSelector('iframe[src*="localhost:3211"]', { timeout: 10000 });
+    await widgetPage.waitForSelector(`iframe[src*="${WIDGET_HOST}"]`, { timeout: 10000 });
     // The reloaded widget remounts with the chat panel CLOSED (App.tsx
     // isOpen=false) — the iframe's initial mount posts simmetric:widgetClose, so
     // the host FAB flips back to aria-expanded=false. The FAB itself survives
@@ -265,16 +264,17 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // re-navigation, then the click reopens the panel. Deterministic waits
     // only (Pitfall 9) — no isVisible-with-catch-false guards
     // (131-RESEARCH Pitfall 1).
-    const reloadedFrame = widgetPage.frameLocator('iframe[src*="localhost:3211"]');
+    const reloadedFrame = widgetPage.frameLocator(`iframe[src*="${WIDGET_HOST}"]`);
     await expect(hostFab).toHaveAttribute("aria-expanded", "false");
     await hostFab.click();
     await expect(hostFab).toHaveAttribute("aria-expanded", "true");
-    await expect(reloadedFrame.locator("text=Seeded answer").first()).toBeVisible({ timeout: 10000 });
+    await expect(reloadedFrame.getByText("Seeded answer")).toBeVisible({ timeout: 10000 });
 
-    // Assert: the session token in parent sessionStorage is UNCHANGED
-    // (i.e., the iframe reused the cached token, not a new one).
+    // Assert: the session token in parent localStorage (the loader's primary
+    // persisted store) is UNCHANGED (i.e., the iframe reused the cached token,
+    // not a new one).
     const postReloadTokenRaw = await widgetPage.evaluate(
-      (k) => sessionStorage.getItem(k),
+      (k) => localStorage.getItem(k),
       sessionKey
     );
     expect(postReloadTokenRaw).toBeTruthy();
@@ -313,8 +313,10 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     }
 
     // Assert: previous messages are still visible in the reloaded iframe
-    // (useWidgetChat hydrates from the cached messages payload).
-    await expect(reloadedFrame.locator("text=hello").first()).toBeVisible({ timeout: 10000 });
+    // (useWidgetChat hydrates from the cached messages payload). `exact`
+    // keeps the match to the user bubble — substring matching would also hit
+    // the assistant reply "Hello world!".
+    await expect(reloadedFrame.getByText("hello", { exact: true })).toBeVisible({ timeout: 10000 });
   });
 
   test("NO allow-same-origin sandbox guardrail (WID-03 security invariant)", async ({ widgetPage }) => {
@@ -324,11 +326,11 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // sessionStorage directly (same-origin) and read/inject session tokens
     // for any widget on the page. The loader sets the sandbox attribute
     // verbatim (packages/widget/src/routes/loader.ts:32).
-    const sandbox = await widgetPage.evaluate(() => {
-      const iframe = document.querySelector<HTMLIFrameElement>('iframe[src*="localhost:3211"]');
+    const sandbox = await widgetPage.evaluate((widgetHost) => {
+      const iframe = document.querySelector<HTMLIFrameElement>(`iframe[src*="${widgetHost}"]`);
       if (!iframe || !iframe.sandbox) return null;
       return Array.from(iframe.sandbox);
-    });
+    }, WIDGET_HOST);
     expect(sandbox, "iframe must have a sandbox attribute").not.toBeNull();
     expect(sandbox as string[]).toContain("allow-scripts");
     expect(sandbox as string[]).toContain("allow-forms");
@@ -340,7 +342,7 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // full round-trip — aria-expanded false → click → true (panel textarea
     // visible) → close via the panel header button → false → click again →
     // true. The FAB stays clickable through open → close → reopen.
-    const frame = widgetPage.frameLocator('iframe[src*="localhost:3211"]');
+    const frame = widgetPage.frameLocator(`iframe[src*="${WIDGET_HOST}"]`);
     const hostFab = widgetPage.locator("#simmetric-widget button[aria-expanded]");
 
     // Open via the host FAB.
@@ -351,13 +353,18 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
 
     // BUG-01 (depends_on 131-01): the InputBar send button must render at
     // 44×44px (w-11 h-11) in the real embed — the e2e proof the class change
-    // landed (not 36×36).
+    // landed (not 36×36). The panel opens with the `animate-in zoom-in-95`
+    // transform, so a single immediate boundingBox() samples the still-scaling
+    // node (~41.97px at scale .95). Poll until the 200ms animation settles;
+    // the assertion still fails loudly for a 36px button.
     const sendButton = frame.locator('button[aria-label="Send message"]');
     await expect(sendButton).toBeVisible({ timeout: 10000 });
-    const box = await sendButton.boundingBox();
-    expect(box, "send button must have a bounding box").not.toBeNull();
-    expect(box!.width).toBeCloseTo(44, 0);
-    expect(box!.height).toBeCloseTo(44, 0);
+    await expect
+      .poll(async () => (await sendButton.boundingBox())?.width ?? 0, { timeout: 5000 })
+      .toBeCloseTo(44, 0);
+    await expect
+      .poll(async () => (await sendButton.boundingBox())?.height ?? 0, { timeout: 5000 })
+      .toBeCloseTo(44, 0);
 
     // BUG-03 (D-03): the interactive surfaces render inline SVGs — the send
     // button (viewBox 0 0 16 16, InputBar.tsx:83) and the panel header close
@@ -373,13 +380,12 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // overlay intercepts, no pointer-events leak, no z-index stacking
     // defect. The click succeeding IS the audit for stacking.
     //
-    // The PII consent gate disables the textarea until "I understand" is
-    // clicked (ChatPanel.tsx:174). dispatchEvent("focus") fires Preact's
-    // direct onFocus listener even on a disabled textarea (programmatic
-    // dispatch is not gated by the disabled attribute), which surfaces the
-    // consent prompt — same pattern as Test 2.
+    // The PII consent gate disables the send until "I understand" is clicked.
+    // 20261015-pii-open: the prompt surfaces at panel OPEN — no focus reveal
+    // step (same mechanism as Test 2). The prompt's visibility here also
+    // proves the at-open behavior end-to-end: the button is visible right
+    // after the panel opened, before any input interaction.
     const chatInput = frame.locator("textarea").first();
-    await chatInput.dispatchEvent("focus");
     const consentBtn = frame.getByRole("button", { name: "I understand" });
     await expect(consentBtn).toBeVisible({ timeout: 5000 });
     await consentBtn.click();
@@ -428,9 +434,9 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
       window.open = (url: string) => { (window as any).__creditsOpened = url; return null as any; };
     });
     await widgetPage.reload();
-    await widgetPage.waitForSelector('iframe[src*="localhost:3211"]', { timeout: 10000 });
+    await widgetPage.waitForSelector(`iframe[src*="${WIDGET_HOST}"]`, { timeout: 10000 });
 
-    const frame = widgetPage.frameLocator('iframe[src*="localhost:3211"]');
+    const frame = widgetPage.frameLocator(`iframe[src*="${WIDGET_HOST}"]`);
     const hostFab = widgetPage.locator("#simmetric-widget button[aria-expanded]");
     await expect(hostFab).toHaveAttribute("aria-expanded", "false");
     await hostFab.click();
@@ -456,19 +462,19 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     // Fetched server-side: the iframe document is served by the widget
     // service under /widget/<id> (the loader mounts its routes at /widget —
     // index.ts:47; the sandboxed frame itself is opaque-origin).
-    const iframeHtml = await request.get(`http://localhost:3211/widget/${widgetId}`);
+    const iframeHtml = await request.get(`${WIDGET_ORIGIN}/widget/${widgetId}`);
     expect(iframeHtml.ok(), "iframe HTML route responds").toBeTruthy();
     const html = await iframeHtml.text();
     expect(html).toContain('rel="icon"');
     expect(html).toContain("/widget/favicon.svg");
 
     // The static asset itself resolves (tracked packages/widget/public/favicon.svg).
-    const favicon = await request.get("http://localhost:3211/widget/favicon.svg");
+    const favicon = await request.get(`${WIDGET_ORIGIN}/widget/favicon.svg`);
     expect(favicon.ok(), "favicon.svg static route responds").toBeTruthy();
     expect((await favicon.body()).length).toBeGreaterThan(0);
 
     // Open the panel so the header + footer rows render.
-    const frame = widgetPage.frameLocator('iframe[src*="localhost:3211"]');
+    const frame = widgetPage.frameLocator(`iframe[src*="${WIDGET_HOST}"]`);
     const hostFab = widgetPage.locator("#simmetric-widget button[aria-expanded]");
     await expect(hostFab).toHaveAttribute("aria-expanded", "false");
     await hostFab.click();
@@ -477,8 +483,11 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
 
     // (b) ProductMark fallback in the chat header (D-09): logoUrl/avatarUrl
     // UNSET on the seeded widget → the header renders the baked monogram
-    // (<svg role="img" aria-label="Simmetric Chat"> — ProductMark.tsx).
-    const headerMark = frame.locator('[role="img"][aria-label="Simmetric Chat"]');
+    // (<svg role="img" aria-label="Simmetric Chat"> — ProductMark.tsx). The
+    // WelcomeScreen mounts its own ProductMark when there are no messages, so
+    // scope to the first (the header) — the header is always the first mark in
+    // the dialog DOM (CONTEXT D-04: `.first()` for an intentional duplicate).
+    const headerMark = frame.locator('[role="img"][aria-label="Simmetric Chat"]').first();
     await expect(headerMark).toBeVisible({ timeout: 10000 });
 
     // (c) Attribution row (WGTA-03, D-12/D-13a): visibility follows the
@@ -491,7 +500,7 @@ test.describe("E2E-02 — Widget embed lifecycle WID-03 (D-07, D-03 full-mock)",
     //   - Community CI → the describe's tier-probe self-skips before here,
     //     so the visible branch runs wherever whiteLabel resolves false.
     const configRes = await request.get(
-      `http://localhost:3000/api/internal/widget/${widgetId}/config`,
+      `${SERVER_ORIGIN}/api/internal/widget/${widgetId}/config`,
       { headers: { "X-Api-Key": process.env.E2E_WIDGET_API_KEY ?? "sk-c6a7b6662ab64f4c9582bf83e147675b" } },
     );
     expect(configRes.ok(), "internal widget config responds").toBeTruthy();

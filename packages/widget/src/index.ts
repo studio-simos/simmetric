@@ -1,13 +1,13 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import express, { type Express } from "express";
-import cors from "cors";
 import helmet from "helmet";
 import path from "path";
 import { logger } from "./utils/logger";
+import { widgetCors } from "./cors";
 import chatRoutes from "./routes/chat";
 import sessionRoutes from "./routes/session";
 import configRoutes from "./routes/config";
@@ -27,7 +27,10 @@ export function createApp(): Express {
     crossOriginOpenerPolicy: false,
     crossOriginEmbedderPolicy: false,
   }));
-  app.use(cors());
+  // Phase 252 (D-07): per-widget CORS predicate (no more wildcard). Mounted
+  // after the helmet headers and before the JSON parser; it answers preflight
+  // itself, so an OPTIONS never reaches an authenticating router.
+  app.use(widgetCors());
   app.use(express.json({ limit: "1mb" }));
   app.set("trust proxy", 1);
 

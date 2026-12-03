@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -82,6 +82,8 @@ import request from "supertest";
 import axios from "axios";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
+import { isFeatureEnabled } from "../services/licenseService";
+import { invalidateWidgetOriginCache } from "../services/widgetOriginAllowlistService";
 import { generateTestToken } from "./helpers/mockAuth";
 
 const app = createApp();
@@ -113,6 +115,9 @@ const mockWidget = {
 describe("WID-04 PUT /api/widgets/:id cache-bust dispatch", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Route-level widget_enabled gate (Community freeze) — PUT needs the
+    // flag ON even in this suite (module default is false).
+    (isFeatureEnabled as jest.Mock).mockReturnValue(true);
     (axios.post as jest.Mock).mockImplementation(() => Promise.resolve({ status: 200 }));
   });
 
@@ -153,5 +158,41 @@ describe("WID-04 PUT /api/widgets/:id cache-bust dispatch", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.id).toBe("widget-1");
+  });
+
+  it("PUT /api/widgets/:id invalidates the widget origin CORS cache", async () => {
+    invalidateWidgetOriginCache();
+    (prisma.widget.findMany as jest.Mock).mockResolvedValue([
+      { allowedOrigins: '["https://old.example"]' },
+    ]);
+
+    // Seed the cache with the pre-update allowlist.
+    const before = await request(app)
+      .options("/api/internal/widget/anything")
+      .set("Origin", "https://old.example")
+      .set("Access-Control-Request-Method", "POST");
+    expect(before.status).toBe(204);
+    expect(prisma.widget.findMany).toHaveBeenCalledTimes(1);
+
+    // A settings write must drop the cached union synchronously.
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.widget.update as jest.Mock).mockResolvedValue(mockWidget);
+    await request(app)
+      .put("/api/widgets/widget-1")
+      .set(adminAuth())
+      .send({ allowedOrigins: '["https://new.example"]' })
+      .expect(200);
+
+    (prisma.widget.findMany as jest.Mock).mockResolvedValue([
+      { allowedOrigins: '["https://new.example"]' },
+    ]);
+    const after = await request(app)
+      .options("/api/internal/widget/anything")
+      .set("Origin", "https://new.example")
+      .set("Access-Control-Request-Method", "POST");
+
+    expect(after.status).toBe(204);
+    expect(after.headers["access-control-allow-origin"]).toBe("https://new.example");
+    expect(prisma.widget.findMany).toHaveBeenCalledTimes(2);
   });
 });

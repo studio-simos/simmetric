@@ -70,17 +70,19 @@ async function main(): Promise<void> {
   }
 
   // Call the collector (HTTP-only boundary — no LanceDB import).
+  const env = getEnv();
   let resp;
   try {
     resp = await axios.post<CollectorResponseBody>(
-      `${getEnv().COLLECTOR_URL}/api/ingest/query`,
+      `${env.COLLECTOR_URL}/api/ingest/query`,
       {
         query: "test",
         workspaceId: workspaceIdArg,
         limit: 1,
         embeddingModel,
       },
-      { timeout: 30000 },
+      // quick 261027-kfn: /ingest/query is secret-gated; read config once.
+      { timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } },
     );
   } catch (err: unknown) {
     console.error(

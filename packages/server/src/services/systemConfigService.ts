@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,12 @@
  */
 
 import { configKeySchema, type ConfigKey } from "@simmetric-chat/shared";
+import {
+  OCR_MODE_VALUES,
+  OCR_CUSTOM_INSTRUCTIONS_MAX,
+  parseUnmaskRetentionDays,
+} from "@simmetric-chat/shared";
+import { encrypt } from "./encryptionService";
 import { CONFIG_DEFAULTS } from "@simmetric-chat/shared";
 import { Prisma } from "@prisma/client";
 import type { SystemConfig } from "@prisma/client";
@@ -20,6 +26,58 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getRedis } from "./redisService";
 import type { SettingsEntry, ConfigKeyValidator, LicenseInfo } from "@simmetric-chat/shared";
+
+const OCR_MODE_SET = new Set<string>(OCR_MODE_VALUES);
+
+/**
+ * The bulk channel accepts any string for any allowlisted key. These two OCR
+ * keys are injected into every OCR prompt, so a malformed mode or an unbounded
+ * instruction block must be rejected per key rather than stored (security
+ * review, 2026-11-16). An empty value means "unset" and stays legal.
+ */
+function configValueRejected(key: ConfigKey, value: string): boolean {
+  if (key === "OCR_DEFAULT_MODE") {
+    return value.length > 0 && !OCR_MODE_SET.has(value);
+  }
+  if (key === "OCR_DEFAULT_CUSTOM_INSTRUCTIONS") {
+    return value.length > OCR_CUSTOM_INSTRUCTIONS_MAX;
+  }
+  return false;
+}
+
+/**
+ * Phase 248 (CORE-02 / UNMASK-05, D-20): normalize a submitted value at the
+ * WRITE seam, before it is persisted and echoed.
+ *
+ * `DLP_UNMASK_RETENTION_DAYS` is the only normalized key today. The bulk
+ * channel accepts any string, and this key has an absolute floor and no off
+ * switch: storing `30` would make the settings panel report a window the job
+ * never applies, and storing `0`/garbage would leave the table's retention
+ * undefined. The stored value is therefore the effective value — the echo
+ * below returns this same string, so what the operator sees is what runs.
+ *
+ * Every other key is returned unchanged (byte-identical to the pre-248 path).
+ */
+function normalizeConfigValue(key: ConfigKey, value: string): string {
+  if (key !== "DLP_UNMASK_RETENTION_DAYS") return value;
+
+  // The empty sentinel is preserved ON PURPOSE: `getSetting` resolves
+  // DB > ENV > default, so a stored empty row still lets a non-empty
+  // DLP_UNMASK_RETENTION_DAYS environment value win (air-gapped deploys
+  // without a UI). Normalizing "" to "365" would persist a concrete value
+  // and permanently shadow that ENV tier.
+  if (value.trim() === "") return "";
+
+  const effective = parseUnmaskRetentionDays(value);
+  if (String(effective) !== value.trim()) {
+    logger.warn("[config] DLP unmask retention value normalized", {
+      key,
+      submitted: value,
+      stored: effective,
+    });
+  }
+  return String(effective);
+}
 
 /**
  * Phase 145 (EPA-05 — D-01): plugin-supplied config-key validators. Empty
@@ -56,6 +114,34 @@ const ALWAYS_READONLY: ConfigKey[] = [
 // invalidation (DEL) in updateSettings(). 5-minute TTL as secondary expiry.
 const CONFIG_CACHE_PREFIX = "config:";
 const CONFIG_CACHE_TTL_SECONDS = 300;
+
+/**
+ * Phase 221 (INSTLIC-04): invalidate the Redis cache for a GLOBAL config-key
+ * write — the exact invalidation block of updateSettings()'s global arm,
+ * extracted so dedicated-key write routes (the instance-license slot's
+ * PUT/DELETE /api/license/instance) reuse the same discipline instead of
+ * duplicating the prefix/fan-out literals. Global key: DEL the legacy
+ * `config:{key}` + SMEMBERS `config:tenants:{key}` → per-member DEL of the
+ * namespaced `config:{orgId}:{key}` keys — O(override-count), no keys/scan.
+ * Redis absent → no-op; an error is warn-logged and swallowed (non-blocking,
+ * the DB write already succeeded — the SP-2 contract).
+ */
+export async function invalidateGlobalConfigCache(key: string): Promise<void> {
+  const redis = getRedis();
+  if (!redis) return;
+  try {
+    await redis.del(`${CONFIG_CACHE_PREFIX}${key}`);
+    const overriddenOrgs = await redis.smembers(`config:tenants:${key}`);
+    for (const orgId of overriddenOrgs) {
+      await redis.del(`${CONFIG_CACHE_PREFIX}${orgId}:${key}`);
+    }
+  } catch (err: unknown) {
+    logger.warn("[redis] config cache invalidation failed (non-blocking)", {
+      error: err instanceof Error ? err.message : String(err),
+      key,
+    });
+  }
+}
 
 /**
  * Phase 183 (SAAS-02 — 183-01): the single write path for SystemConfig rows.
@@ -222,9 +308,14 @@ export async function getAllSettings(organizationId?: string): Promise<SettingsE
     // wins, then global row, then ENV, then CONFIG_DEFAULTS.
     const tenantValue = tenantMap.get(key);
     const tenantWins = tenantValue !== undefined;
+    // Mirror `getSetting`'s resolution exactly: an empty stored value is
+    // "unset" and falls through to ENV/default (`||`, not `??`). The seeded
+    // empty sentinel must not hide an ENV override from the settings view —
+    // otherwise the panel shows 365 while the effective policy is the ENV
+    // value, and a no-op save would persist 365 and shadow it.
     const value = tenantWins
       ? tenantValue!
-      : (dbValue as string | undefined) ?? (hasEnvOverride ? envValue! : (CONFIG_DEFAULTS[key] ?? ""));
+      : (dbValue as string | undefined) || (hasEnvOverride ? envValue! : (CONFIG_DEFAULTS[key] ?? ""));
 
     if (organizationId !== undefined) {
       // Org-scoped entry: source names the tier that won. ALWAYS_READONLY
@@ -234,7 +325,7 @@ export async function getAllSettings(organizationId?: string): Promise<SettingsE
         source = hasEnvOverride ? "env" : "default";
       } else if (tenantWins) {
         source = "tenant";
-      } else if (dbValue !== undefined) {
+      } else if (dbValue !== undefined && dbValue !== "") {
         source = "global";
       } else if (hasEnvOverride) {
         source = "env";
@@ -274,7 +365,13 @@ export async function getAllSettings(organizationId?: string): Promise<SettingsE
     }
   }
 
-  return settings;
+  // Phase 221 (INSTLIC-06): the instance-license slot NEVER lists in the
+  // settings view — the stored value is AES-256-GCM ciphertext whose only
+  // meaningful surfaces are the license resolution chain and the dedicated
+  // admin GET /api/license/instance status route (metadata only). The
+  // SMTP_PASS client-side filter precedent, enforced SERVER-side (single
+  // point, no client can ever see the ciphertext).
+  return settings.filter((s) => s.key !== "INSTANCE_LICENSE");
 }
 
 /**
@@ -523,6 +620,19 @@ export async function getSetting(key: ConfigKey, organizationId?: string): Promi
 }
 
 /**
+ * Phase 252 plan 15 (S-251-06, T-252-33): an updated settings entry carries
+ * the organization that was ACTUALLY written, as reported by the write helper
+ * — `null` for the global row, the tenant id for an org-scoped row. Callers
+ * (the audit block) read this instead of rebuilding the scope from the
+ * request, so a write can never be attributed to a scope it did not touch.
+ * `SettingsEntry` itself is untouched: the field lives on the UPDATE return
+ * shape only.
+ */
+export interface AppliedSettingsEntry extends SettingsEntry {
+  organizationId: string | null;
+}
+
+/**
  * Update multiple settings. Rejects readOnly keys.
  * Returns updated settings and list of rejected keys.
  *
@@ -535,11 +645,25 @@ export async function getSetting(key: ConfigKey, organizationId?: string): Promi
  */
 export async function updateSettings(
   configs: { key: ConfigKey; value: string; organizationId?: string }[],
-): Promise<{ updated: SettingsEntry[]; rejected: string[] }> {
+): Promise<{ updated: AppliedSettingsEntry[]; rejected: string[] }> {
+  // Phase 208 (AUTH-01, D-02): SMTP_PASS is encrypted at the WRITE seam —
+  // the stored value is always the ciphertext; reads never decrypt (the
+  // frontend panel filters it out entirely). Empty values are skipped.
+  const normalized = configs.map((c) =>
+    c.key === "SMTP_PASS" && c.value
+      ? { ...c, value: encrypt(c.value) }
+      : c,
+  );
+  return updateSettingsInner(normalized as { key: ConfigKey; value: string; organizationId?: string }[]);
+}
+
+async function updateSettingsInner(
+  configs: { key: ConfigKey; value: string; organizationId?: string }[],
+): Promise<{ updated: AppliedSettingsEntry[]; rejected: string[] }> {
   const current = await getAllSettings();
   const readOnlyKeys = new Set(current.filter((s) => s.readOnly).map((s) => s.key));
   const rejected: string[] = [];
-  const updated: SettingsEntry[] = [];
+  const updated: AppliedSettingsEntry[] = [];
   const licenseInfo: LicenseInfo = getLicenseInfo();
 
   for (const config of configs) {
@@ -563,6 +687,72 @@ export async function updateSettings(
     // Bulk path MUST reject so the dedicated route is the sole write path.
     if (config.key === "chat_message_retention_days") {
       rejected.push(config.key);
+      continue;
+    }
+
+    // Phase 221 (INSTLIC-05): the instance-license slot has a DEDICATED
+    // write path too (PUT /api/license/instance — verify → encrypt at the
+    // seam → persist). Bulk path MUST reject so the license route is the
+    // sole write path (the chat_message_retention_days D-09 precedent): a
+    // plaintext JWT must never land through the unverified bulk channel,
+    // and the license paste route owns verify-before-persist.
+    if (config.key === "INSTANCE_LICENSE") {
+      rejected.push(config.key);
+      continue;
+    }
+
+    // Phase 255 (LANG-01, D-06/D-08, T-255-06): the two instance UI-language
+    // keys have a DEDICATED write surface (PUT /api/system/settings/languages)
+    // whose strict whole-policy schema owns their validation. The generic
+    // route's bulkSetConfigSchema already rejects these keys at the schema
+    // boundary; this branch is DEFENCE IN DEPTH for any service caller that
+    // bypasses the route schema, so no non-dedicated caller can persist a
+    // value the dedicated contract would refuse (the
+    // chat_message_retention_days / INSTANCE_LICENSE precedent).
+    if (
+      config.key === "UI_LANGUAGES_ENABLED" ||
+      config.key === "UI_DEFAULT_LANGUAGE"
+    ) {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected a language key outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/languages",
+      });
+      continue;
+    }
+
+    // Phase 248 (D-18): the DLP unmask retention key is GLOBAL — one prune job
+    // reads only the global row. Reject an organization-scoped write instead of
+    // persisting a per-tenant value the job would never apply (and the panel
+    // would never show as effective).
+    if (config.key === "DLP_UNMASK_RETENTION_DAYS" && config.organizationId) {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected an organization-scoped write for a global key", {
+        key: config.key,
+      });
+      continue;
+    }
+
+    // Phase 259 (PROF-01): the avatar cap has a DEDICATED write surface
+    // (PUT /api/system/settings/avatar-cap) whose strict whole-value schema,
+    // server-side clamp and cache invalidation own its contract.
+    // bulkSetConfigSchema already rejects the key at the route boundary; this
+    // branch is DEFENCE IN DEPTH for any service caller that bypasses the route
+    // schema, so no non-dedicated caller can persist a value the dedicated
+    // contract would refuse (the UI-language / INSTANCE_LICENSE /
+    // chat_message_retention_days precedent — RESEARCH Pitfall 7).
+    if (config.key === "AVATAR_MAX_SIZE_KB") {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected the avatar cap outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/avatar-cap",
+      });
+      continue;
+    }
+
+    if (configValueRejected(config.key, config.value)) {
+      rejected.push(config.key);
+      logger.warn("[config] Config value rejected", { key: config.key });
       continue;
     }
 
@@ -606,9 +796,14 @@ export async function updateSettings(
     // Phase 183 (SAAS-02, D-04): write through the race-tolerant helper —
     // item.organizationId present → tenant row; absent → global row
     // (pre-183 behavior). Single write helper invariant held for both arms.
+    //
+    // Phase 248 (D-20): the value is normalized BEFORE the write, and the
+    // same `stored` string is what the response echoes below — the operator
+    // can never see a value the job would not apply.
+    const stored = normalizeConfigValue(config.key, config.value);
     await upsertSystemConfigRow(prisma, {
       key: config.key,
-      value: config.value,
+      value: stored,
       organizationId: config.organizationId,
     });
 
@@ -629,11 +824,7 @@ export async function updateSettings(
           await redis.sadd(`config:tenants:${config.key}`, config.organizationId);
           await redis.del(`${CONFIG_CACHE_PREFIX}${config.organizationId}:${config.key}`);
         } else {
-          await redis.del(`${CONFIG_CACHE_PREFIX}${config.key}`);
-          const overriddenOrgs = await redis.smembers(`config:tenants:${config.key}`);
-          for (const orgId of overriddenOrgs) {
-            await redis.del(`${CONFIG_CACHE_PREFIX}${orgId}:${config.key}`);
-          }
+          await invalidateGlobalConfigCache(config.key);
         }
       } catch (err: unknown) {
         logger.warn("[redis] config cache invalidation failed (non-blocking)", {
@@ -643,7 +834,15 @@ export async function updateSettings(
       }
     }
 
-    updated.push({ key: config.key, value: config.value, readOnly: false });
+    updated.push({
+      key: config.key,
+      value: stored,
+      readOnly: false,
+      // Phase 252 plan 15 (T-252-33): the scope upsertSystemConfigRow just
+      // wrote — present = tenant row, absent = global row. The audit block
+      // reads this instead of inferring the scope from the request.
+      organizationId: config.organizationId ?? null,
+    });
   }
 
   return { updated, rejected };
@@ -770,4 +969,30 @@ async function getDbValue(key: ConfigKey): Promise<string> {
     where: { key, organizationId: null },
   });
   return entry?.value ?? CONFIG_DEFAULTS[key] ?? "";
+}
+// ===== Phase 208 (AUTH-02, D-13) — auth policy helpers =====
+// Per-request getSetting reads (no boot-time caching): toggling the DB tier
+// takes effect on the next request without a reboot. Both helpers key the
+// frontend login-page links (GET /api/auth/auth-config — Plan 208-02) and
+// the forgot-password 404 contract (D-15).
+
+/** AUTH-02: the reset-via-email surface is present only when this resolves "true". */
+export async function isResetViaEmailEnabled(): Promise<boolean> {
+  const entry = await getSetting("AUTH_RESET_VIA_EMAIL");
+  return entry.value === "true";
+}
+
+/** CLOUD-05/D-13: self-registration is open only when ALLOW_REGISTRATION resolves "true". */
+export async function isSelfRegistrationEnabled(): Promise<boolean> {
+  const entry = await getSetting("ALLOW_REGISTRATION");
+  return entry.value === "true";
+}
+
+/** D-14: org user ceiling at registration — unset ("") = unlimited (fail-open). */
+export async function getOrgUserCeiling(): Promise<number | null> {
+  const entry = await getSetting("ORG_USER_CEILING");
+  const raw = (entry.value || "").trim();
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : null;
 }

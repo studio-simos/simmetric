@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -13,7 +13,7 @@ import {
   dlpBackfillResponseSchema,
   dlpUnmaskQuerySchema,
 } from "../schemas/dlpDocumentScan.schema";
-import { PERMISSION_NAMES, DEFAULT_ROLES } from "../constants/permissions";
+import { PERMISSION_NAMES, DEFAULT_ROLES, DEFAULT_ROLE_MENU_SECTIONS } from "../constants/permissions";
 
 const validUUID = "550e8400-e29b-41d4-a716-446655440000";
 
@@ -228,19 +228,47 @@ describe("dlp:unmask permission", () => {
     expect(PERMISSION_NAMES).toContain("dlp:unmask");
   });
 
-  it("is the 36th permission entry (37th is Phase 195 mcp:oauth:manage; 38th/39th are Phase 198 connector:manage/connector:view; 40th is Phase 202 plugins:manage; 41st is Phase 206 agency:users:manage)", () => {
+  it("is the 36th permission entry (37th is Phase 195 mcp:oauth:manage; 38th/39th are Phase 198 connector:manage/connector:view; 40th is Phase 202 plugins:manage; 41st is Phase 206 agency:users:manage; 42nd is Phase 209 user:costs:manage; 43rd is Phase 213 eventlog:read)", () => {
     expect(PERMISSION_NAMES[35]).toBe("dlp:unmask");
     // Phase 195 (MCPO-01 D-15): the array grew to 37 with mcp:oauth:manage
     // appended AFTER dlp:unmask — dlp:unmask keeps its index-36 position.
     // Phase 198 (ECCO-01 D-04): 37 → 39 with connector:manage/connector:view.
     // Phase 202 (PLGM-05 D-08): 39 → 40 with plugins:manage appended.
     // Phase 206 (AGENCY-03 D-07): 40 → 41 with agency:users:manage appended.
-    expect(PERMISSION_NAMES.length).toBe(41);
+    // Phase 209 (COSTS-02/03 D-09): 41 → 42 with user:costs:manage appended.
+    // Phase 213 (VIS-01/03 D-01): 42 → 43 with eventlog:read appended (after
+    // user:costs:manage — 0-based index 42).
+    // Phase 214 (VIS-04/05 D-01): 43 → 44 with analytics:read appended (after
+    // eventlog:read — 0-based index 43; append-only keeps every index pin
+    // above stable).
+    // Quick 261005-scn (WOWN-01 D-02): 44 → 45 with widget:manage appended
+    // (after analytics:read — 0-based index 44; same append-only discipline).
+    // Phase 221 (PRIVLOG-03): 45 → 46 with privacy:ledger:read appended —
+    // the count-pin bump was missed by that phase's close; flipped here
+    // (stale-pin precedent, Phase 223 execution; append-only unchanged).
+    // Phase 2 (CORE-04): 46 → 48 with webstudio:read + webstudio:write
+    // appended (0-based 46/47; append-only keeps every index pin above stable).
+    expect(PERMISSION_NAMES.length).toBe(48);
+    expect(PERMISSION_NAMES[46]).toBe("webstudio:read");
+    expect(PERMISSION_NAMES[47]).toBe("webstudio:write");
     expect(PERMISSION_NAMES[36]).toBe("mcp:oauth:manage");
     expect(PERMISSION_NAMES[37]).toBe("connector:manage");
     expect(PERMISSION_NAMES[38]).toBe("connector:view");
     expect(PERMISSION_NAMES[39]).toBe("plugins:manage");
     expect(PERMISSION_NAMES[40]).toBe("agency:users:manage");
+    expect(PERMISSION_NAMES[41]).toBe("user:costs:manage");
+    expect(PERMISSION_NAMES[42]).toBe("eventlog:read");
+    expect(PERMISSION_NAMES[43]).toBe("analytics:read");
+  });
+
+  it("DEFAULT_WEB_AGENCY_ROLE gains eventlog:read and the eventLog menu section (Phase 213 D-01/D-02)", () => {
+    const agency = DEFAULT_ROLES.find((r) => r.name === "Web Agency");
+    expect(agency?.permissions).toContain("eventlog:read");
+    expect(DEFAULT_ROLE_MENU_SECTIONS["Web Agency"]).toContain("eventLog");
+    // Utente Cloud stays out (D-02 least-privilege: the default user role
+    // does NOT gain event-log access).
+    const cloud = DEFAULT_ROLES.find((r) => r.name === "Utente Cloud");
+    expect(cloud?.permissions).not.toContain("eventlog:read");
   });
 
   it("DEFAULT_ADMIN_ROLE auto-gains it via the spread", () => {

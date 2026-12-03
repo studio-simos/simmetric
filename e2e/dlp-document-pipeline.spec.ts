@@ -64,10 +64,11 @@
  */
 
 import { test, expect, type Page, type APIRequestContext } from "./fixtures";
+import { featureEnabled, WIDGET_SKIP_REASON } from "./lib/licenseGate";
 import { makeE2ePrisma } from "./lib/prisma";
+import { SERVER_ORIGIN, WIDGET_HOST } from "./lib/endpoints";
 import type { PrismaClient } from "@prisma/client";
 
-const SERVER_URL = "http://localhost:3000";
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (globalSetup-seeded, admin-owned)
 
 /** Unique-per-run fixture ids (uuid-v4-shaped, e2e-harness-only). The fixed
@@ -86,6 +87,12 @@ function makeFixtureId(seed: string): string {
 }
 
 let prisma: PrismaClient | null = null;
+// Phase 243 CR-02: the skip gate is the SEED result, not the client's
+// existence. Nulling `prisma` on a mid-seed failure used to disable afterAll
+// too, so a seed that died after the workspace toggle flip left
+// `dlpDocumentScanEnabled=true` behind and leaked the rows it had already
+// written. The client stays alive for cleanup; only the fixtures are absent.
+let seedOk = false;
 let docId: string | null = null;
 let chatId: string | null = null;
 const seededChunkIds: string[] = [];
@@ -105,7 +112,7 @@ async function loadDatabaseUrl(): Promise<string | undefined> {
 
 /** Admin bearer token via the real login endpoint (fixtures.ts pattern). */
 async function getAdminToken(request: APIRequestContext): Promise<string> {
-  const auth = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const auth = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -114,11 +121,13 @@ async function getAdminToken(request: APIRequestContext): Promise<string> {
   return token;
 }
 
-/** UI login as admin (chat-flow.spec.ts loginAsAdmin mirror — language=en,
- *  animations disabled, force-change-password branch handled). */
+/** UI login as admin (chat-flow.spec.ts loginAsAdmin mirror — `simmetric-language`
+ *  seeded before first paint, animations disabled, force-change-password
+ *  branch handled). The shipped Input has no `type="text"`, so the labels'
+ *  ids are the stable handles (243). */
 async function loginAsAdminUi(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    localStorage.setItem("language", "en");
+    localStorage.setItem("simmetric-language", "en");
     localStorage.setItem("lastWorkspaceId", "9a334821-b880-411b-affc-805664e7fd66");
     try {
       const style = document.createElement("style");
@@ -127,11 +136,11 @@ async function loginAsAdminUi(page: Page): Promise<void> {
     } catch {}
   });
   await page.goto("/");
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
+  const usernameInput = page.locator("input#username");
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill("admin");
-    await page.locator('input[type="password"]').first().fill("admin123");
+    await page.locator("input#password").fill("admin123");
     await page.locator('button[type="submit"]').click();
     await page
       .locator("header")
@@ -159,6 +168,22 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
       return;
     }
     prisma = makeE2ePrisma(databaseUrl);
+
+    // Phase 243 CR-02: import the SERVER'S OWN encryption service from its
+    // TypeScript source. The previous form required
+    // `packages/server/dist/services/encryptionService.js` — a build artifact
+    // the `test-e2e` CI job never produces (the server runs via `tsx` there).
+    // The require threw, the catch below set `prisma = null`, all five tests
+    // skipped with "fixture unavailable" and the coverage gate accepted the
+    // reasons: the whole DLP suite was a false green in CI (0 executed / 5
+    // skipped in run 42399054403). The module is self-contained (node:crypto +
+    // process.env), so Playwright's TS loader imports the source everywhere.
+    // Deliberately OUTSIDE the try: a broken import must fail the suite, never
+    // degrade back into a silent skip.
+    const { encrypt: encryptWithServerKey } = (await import(
+      "../packages/server/src/services/encryptionService"
+    )) as { encrypt(plaintext: string): string };
+
     try {
       const admin = await prisma.user.findFirst({
         where: { roles: { some: { role: { name: { in: ["admin", "superuser"] } } } } },
@@ -167,7 +192,6 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
       });
       if (!admin) {
         console.warn("[dlp-e2e] No admin user found — skipping seed");
-        prisma = null;
         return;
       }
 
@@ -212,22 +236,15 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
       });
 
       // 4. DlpEntity rows with originals encrypted via the SERVER'S OWN
-      //    encryptionService (createRequire from packages/server — the same
-      //    seam makeE2ePrisma uses; never hand-rolled crypto). JWT_SECRET
-      //    from the root .env is the ENCRYPTION_KEY fallback the service
-      //    derives (scrypt, dev/test path). Absolute path — createRequire
-      //    from a directory does NOT resolve repo-relative specifiers.
+      //    encryptionService (imported from source above — never hand-rolled
+      //    crypto). JWT_SECRET from the root .env is the ENCRYPTION_KEY
+      //    fallback the service derives (scrypt, dev/test path).
       const path = (await import("node:path")).default;
       const serverPkg = path.resolve(process.cwd(), "packages", "server");
       const requireFromServer = (await import("node:module")).createRequire(
         path.join(serverPkg, "package.json"),
       );
-      const encryptionService = requireFromServer(
-        path.join(serverPkg, "dist", "services", "encryptionService.js"),
-      ) as {
-        encrypt(plaintext: string): string;
-      };
-      const encrypt: (pt: string) => string = encryptionService.encrypt;
+      const encrypt: (pt: string) => string = encryptWithServerKey;
 
       const entity1 = makeFixtureId("entity");
       seededEntityIds.push(entity1);
@@ -283,9 +300,9 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
         data: { workspaceId: WORKSPACE_ID, name: "e2e dlp recompose chat" },
       });
       chatId = chat.id;
+      seedOk = true;
     } catch (err) {
       console.warn("[dlp-e2e] seed failed:", err instanceof Error ? err.message : String(err));
-      prisma = null;
     }
   });
 
@@ -313,7 +330,7 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
   });
 
   test("DocumentsPage renders the entities DLP chip beside the status badge", async ({ page, request }) => {
-    test.skip(!prisma, "seed failed — fixture unavailable");
+    test.skip(!seedOk, "seed failed — fixture unavailable");
     const token = await getAdminToken(request);
     // The documents list is a pre-refactor apiGet — intercept at the browser
     // boundary and append the fixture row (the additive DLP fields ride it).
@@ -346,16 +363,18 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
     await loginAsAdminUi(page);
     await page.goto("/documents");
 
-    // Entities chip renders with the i18n pluralization (documents.dlp.entities).
+    // Entities chip renders with the shipped pluralization
+    // (knowledge.documents.dlp.entities → "2 entities").
     await expect(page.getByTestId("dlp-chip")).toBeVisible({ timeout: 15000 });
-    await expect(page.getByTestId("dlp-chip")).toHaveText(/DLP\s*·\s*2/);
-    // Beside, never replacing: the ingest status badge still renders.
-    await expect(page.getByText("completed", { exact: true }).first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("dlp-chip")).toHaveText(/2 entities/);
+    // Beside, never replacing: the ingest status badge still renders (the
+    // shipped completed label is "Ready" — knowledge.status.completed).
+    await expect(page.getByText("Ready", { exact: true }).first()).toBeVisible({ timeout: 10000 });
     void token;
   });
 
   test("DocumentViewerPage loads masked by default with the amber notice (real server)", async ({ page }) => {
-    test.skip(!prisma, "seed failed — fixture unavailable");
+    test.skip(!seedOk, "seed failed — fixture unavailable");
     await loginAsAdminUi(page);
     await page.goto(`/documents/${docId}`);
 
@@ -370,25 +389,27 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
   });
 
   test("unmask toggle present for the admin; Show renders decrypted content (real endpoint)", async ({ page }) => {
-    test.skip(!prisma, "seed failed — fixture unavailable");
+    test.skip(!seedOk, "seed failed — fixture unavailable");
     await loginAsAdminUi(page);
     await page.goto(`/documents/${docId}`);
 
     // The toggle is DOM-present for the dlp:unmask holder on an
-    // entity-carrying document.
-    const toggle = page.getByRole("button", { name: "Show unmasked data" });
+    // entity-carrying document. The shipped control is a label swap:
+    // `Show original` (knowledge.document.dlp.show) → `Hide original`
+    // (…dlp.hide). It carries NO `aria-pressed` (document-viewer-page.tsx
+    // 154-164), so the accessible-name swap is the assertion.
+    const toggle = page.getByRole("button", { name: "Show original" });
     await expect(toggle).toBeVisible({ timeout: 15000 });
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
 
     await toggle.click();
     // The unmasked arm serves the decrypted originals via the REAL
     // permission-gated endpoint (?unmask=true → resolveWorkspaceRole +
     // dlp:unmask → buildRecompositionMap decrypt + re-substitute).
+    const hideToggle = page.getByRole("button", { name: "Hide original" });
+    await expect(hideToggle).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("button", { name: "Show original" })).toHaveCount(0);
     await expect(page.getByTestId("dlp-masked-text")).toContainText("Mario Rossi", { timeout: 15000 });
     await expect(page.getByTestId("dlp-masked-text")).toContainText("Via Roma 1", { timeout: 10000 });
-    // aria-pressed flips + label flips.
-    const hideToggle = page.getByRole("button", { name: "Hide sensitive data" });
-    await expect(hideToggle).toHaveAttribute("aria-pressed", "true");
 
     // Per-view: reload the page → masked default again (never persisted).
     await page.reload();
@@ -397,7 +418,7 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
   });
 
   test("chat streams the placeholder; terminal message re-composes (D-09 done.content through the real frontend)", async ({ page, request }) => {
-    test.skip(!prisma, "seed failed — fixture unavailable");
+    test.skip(!seedOk, "seed failed — fixture unavailable");
     const token = await getAdminToken(request);
     void token;
     // SSE mock: tokens carry the masked placeholder; the done payload carries
@@ -423,7 +444,7 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
 
     await loginAsAdminUi(page);
     await page.goto(`/chat/${chatId}`);
-    const textarea = page.locator('textarea[aria-label="Message input"]');
+    const textarea = page.getByPlaceholder("Send a message...");
     await expect(textarea).toBeVisible({ timeout: 15000 });
     await textarea.fill("Chi è il cliente del contratto?");
     await textarea.press("Enter");
@@ -442,61 +463,87 @@ test.describe("Phase 192 — DLP document pipeline lifecycle", () => {
     ).toBeVisible({ timeout: 15000 });
   });
 
-  test("widget-context chat keeps placeholders in the terminal message (hard-never pin)", async ({ widgetPage }) => {
-    // The widget SSE mock (registered by the widgetPage fixture on
-    // **/api/chat/*/stream) is re-fulfilled here with a done payload that
-    // CARRIES a content field — a buggy relay would hand the re-composed
-    // text to the visitor. The widget done handler never reads data.content
-    // (byte relay of tokens only) — the terminal message must show the
-    // placeholder, never the original.
-    const widgetId = process.env.E2E_WIDGET_ID;
-    test.skip(!widgetId, "E2E_WIDGET_ID not seeded (globalSetup) — widget arm skipped");
-    test.skip(!prisma, "seed failed — fixture unavailable");
+  // The widget session chain is enterprise-gated: on Community the
+  // widgetPage fixture 503s while creating the session, so the skip has to
+  // happen in a beforeAll (a body-level test.skip() runs AFTER fixtures).
+  test.describe("widget-context chat (enterprise)", () => {
+    test.beforeAll(async ({ request }) => {
+      test.skip(!(await featureEnabled(request, "widget_enabled")), WIDGET_SKIP_REASON);
+    });
 
-    const sseBody =
-      `event: token\ndata: ${JSON.stringify("Il cliente ")}\n\n` +
-      `event: token\ndata: ${JSON.stringify("[PERSON_1]")}\n\n` +
-      `event: token\ndata: ${JSON.stringify(" ha una pratica aperta.")}\n\n` +
-      `event: done\ndata: ${JSON.stringify({
-        chatId: "widget-chat-1",
-        messageId: "msg-dlp-w1",
-        content: "Il cliente Mario Rossi ha una pratica aperta.",
-      })}\n\n`;
-    // Re-register the widget chat route with the DLP-shaped payload — the
-    // fixture's earlier mock is superseded by this later registration.
-    await widgetPage.route("**/api/chat/*/stream", (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "text/event-stream",
-        headers: { "Cache-Control": "no-cache", Connection: "keep-alive", "X-Accel-Buffering": "no" },
-        body: sseBody,
-      }),
-    );
+    test("widget-context chat keeps placeholders in the terminal message (hard-never pin)", async ({ widgetPage, request }) => {
+      // EE gate: the widget session chain rides widget_enabled; on Community the
+      // widgetPage fixture's POST /api/sessions 503s before any assertion.
+      test.skip(!(await featureEnabled(request, "widget_enabled")), WIDGET_SKIP_REASON);
+      // The widget SSE mock (registered by the widgetPage fixture on
+      // **/api/chat/*/stream) is re-fulfilled here with a done payload that
+      // CARRIES a content field — a buggy relay would hand the re-composed
+      // text to the visitor. The widget done handler never reads data.content
+      // (byte relay of tokens only) — the terminal message must show the
+      // placeholder, never the original.
+      const widgetId = process.env.E2E_WIDGET_ID;
+      test.skip(!widgetId, "E2E_WIDGET_ID not seeded (globalSetup) — widget arm skipped");
+      test.skip(!seedOk, "seed failed — fixture unavailable");
 
-    const frame = widgetPage.frameLocator('iframe[src*="localhost:3211"]');
-    const hostFab = widgetPage.locator("#simmetric-widget button[aria-expanded]");
-    await expect(hostFab).toBeVisible({ timeout: 10000 });
-    await hostFab.click();
-    await expect(hostFab).toHaveAttribute("aria-expanded", "true");
+      const sseBody =
+        `event: token\ndata: ${JSON.stringify("Il cliente ")}\n\n` +
+        `event: token\ndata: ${JSON.stringify("[PERSON_1]")}\n\n` +
+        `event: token\ndata: ${JSON.stringify(" ha una pratica aperta.")}\n\n` +
+        `event: done\ndata: ${JSON.stringify({
+          chatId: "widget-chat-1",
+          messageId: "msg-dlp-w1",
+          content: "Il cliente Mario Rossi ha una pratica aperta.",
+        })}\n\n`;
+      // Re-register the widget chat route with the DLP-shaped payload — the
+      // fixture's earlier mock is superseded by this later registration.
+      await widgetPage.route("**/api/chat/*/stream", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          headers: { "Cache-Control": "no-cache", Connection: "keep-alive", "X-Accel-Buffering": "no" },
+          body: sseBody,
+        }),
+      );
 
-    const chatInput = frame.locator("textarea").first();
-    await expect(chatInput).toBeVisible({ timeout: 10000 });
-    // PII consent gate (ChatPanel.tsx disabled={!hasConsented}) — the
-    // widget-embed.spec.ts dispatchEvent("focus") pattern.
-    await chatInput.dispatchEvent("focus");
-    const consentBtn = frame.getByRole("button", { name: "I understand" });
-    if (await consentBtn.isVisible().catch(() => false)) {
+      const frame = widgetPage.frameLocator(`iframe[src*="${WIDGET_HOST}"]`);
+      const hostFab = widgetPage.locator("#simmetric-widget button[aria-expanded]");
+      await expect(hostFab).toBeVisible({ timeout: 10000 });
+      await hostFab.click();
+      await expect(hostFab).toHaveAttribute("aria-expanded", "true");
+
+      const chatInput = frame.locator("textarea").first();
+      await expect(chatInput).toBeVisible({ timeout: 10000 });
+      // PII consent gate (ChatPanel disabled={!hasConsented}) — 20261015-pii-open:
+      // the prompt surfaces at panel OPEN (no focus reveal needed anymore). The
+      // isVisible guard stays defensive for widgets where consent is already
+      // stored.
+      // PII consent gate: the widgetPage fixture seeds session + messages but
+      // not consent, so the at-open prompt always renders — the deterministic
+      // wait replaces the racy isVisible guard.
+      const consentBtn = frame.getByRole("button", { name: "I understand" });
+      await expect(consentBtn).toBeVisible({ timeout: 15000 });
       await consentBtn.click();
-      await expect(chatInput).toBeEnabled({ timeout: 5000 });
-    }
-    await chatInput.fill("chi è il cliente?");
-    await chatInput.press("Enter");
+      await expect(consentBtn).toHaveCount(0);
+      // Type real key events: the widget input is controlled Preact state fed
+      // by `onInput`, and the shipped Send button only enables once that state
+      // commits — the deterministic settlement.
+      // Type real key events: the widget input is controlled Preact state fed
+      // by `onInput`, and the shipped Send button only enables once consent is
+      // granted and that state commits — the deterministic settlement.
+      await chatInput.pressSequentially("chi e il cliente?");
+      const sendButton = frame.getByRole("button", { name: "Send message" });
+      await expect(sendButton).toBeEnabled({ timeout: 10000 });
+      await sendButton.click();
 
-    // The streamed tokens render the placeholder inside the iframe…
-    await expect(frame.locator("text=Il cliente [PERSON_1]").first()).toBeVisible({ timeout: 15000 });
-    // …and the terminal message NEVER re-composes (hard-never, T-192-12):
-    // the placeholder stays even though the done payload carried content.
-    await expect(frame.locator("text=Il cliente [PERSON_1]").first()).toBeVisible({ timeout: 10000 });
-    await expect(frame.locator("text=Mario Rossi")).toHaveCount(0);
+      // The user turn lands first — the send was accepted.
+      await expect(frame.locator("text=chi e il cliente?").first()).toBeVisible({ timeout: 15000 });
+
+      // The streamed tokens render the placeholder inside the iframe…
+      await expect(frame.locator("text=Il cliente [PERSON_1]").first()).toBeVisible({ timeout: 15000 });
+      // …and the terminal message NEVER re-composes (hard-never, T-192-12):
+      // the placeholder stays even though the done payload carried content.
+      await expect(frame.locator("text=Il cliente [PERSON_1]").first()).toBeVisible({ timeout: 10000 });
+      await expect(frame.locator("text=Mario Rossi")).toHaveCount(0);
+    });
   });
 });

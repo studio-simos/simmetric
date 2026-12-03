@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -106,6 +106,11 @@ const mockArchive = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Phase 215 (VIS-06): the route's getVisibilityScope runs for its non-admin
+  // callers — the local admin-001 auth mock carries NO admin:settings, so it
+  // resolves as a non-admin under isAdmin (visibleSet [admin-001]); the []
+  // default keeps every 2xx pin byte-green (the D-01 regression floor).
+  (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
 });
 
 describe("POST /api/archives/:archiveId/index", () => {
@@ -119,10 +124,11 @@ describe("POST /api/archives/:archiveId/index", () => {
 
     expect(res.body.message).toBe("Indexing started");
     expect(res.body.archiveId).toBe(ARCHIVE_ID);
-    expect(indexAllWikiPages).toHaveBeenCalledWith(ARCHIVE_ID);
+    // QT-2: the metering principal rides as the 2nd arg (the acting user)
+    expect(indexAllWikiPages).toHaveBeenCalledWith(ARCHIVE_ID, "admin-001");
   });
 
-  it("should return 403 for non-owner non-admin user", async () => {
+  it("should return 404 'Archive not found' for non-owner non-admin user (Phase 215 D-05: the denial flipped 403 'Insufficient permissions' → the file's own 404 shape — non-enumerating; the pre-215 arm was ALSO case-broken — 'Admin' capital-A never matched the real lowercase role, see the route comment)", async () => {
     (prisma.archive.findFirst as jest.Mock).mockResolvedValue({
       ...mockArchive,
       createdBy: "other-user-001",
@@ -131,9 +137,9 @@ describe("POST /api/archives/:archiveId/index", () => {
     const res = await request(app)
       .post(`/api/archives/${ARCHIVE_ID}/index`)
       .set(adminAuth())
-      .expect(403);
+      .expect(404);
 
-    expect(res.body.error).toBe("Insufficient permissions");
+    expect(res.body.error).toBe("Archive not found");
     expect(indexAllWikiPages).not.toHaveBeenCalled();
   });
 

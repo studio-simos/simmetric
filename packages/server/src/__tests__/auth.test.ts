@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -41,11 +41,26 @@ jest.mock("../services/licenseService", () => ({
   initLicense: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
   getLicenseInfo: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
   isFeatureEnabled: jest.fn(() => false),
+  // quick 261001-wgv: register()'s license seat arm — allowed by default so
+  // every pre-existing register test passes through; per-test overrides set
+  // the denial shape (see the seat-limit describe below).
+  checkUserSeatLimit: jest.fn(async () => ({ allowed: true })),
 }));
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
-jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  // Phase 208 (CLOUD-05, D-13): the register flow consults the DB policy tier
+  // (getSetting("ALLOW_REGISTRATION")) for env-absent installs — the tests set
+  // the desired policy per-test (see the closed-registration describe).
+  getSetting: jest.fn(async () => ({ value: "false" })),
+  isSelfRegistrationEnabled: jest.fn(async () => false),
+  // Phase 206 D-14 / 208 D-11: the ORG_USER_CEILING policy read at registration
+  // (admin creation bypasses the ceiling per 206 D-12 — null here = unset).
+  getOrgUserCeiling: jest.fn(async () => null),
+  isResetViaEmailEnabled: jest.fn(async () => false),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 // Health check pings the collector over HTTP — stub it for deterministic "ok"
@@ -54,12 +69,20 @@ jest.mock("../services/hybridSearchService", () => ({
   hybridSearch: jest.fn(),
   multiWorkspaceHybridSearch: jest.fn(),
 }));
+// quick 261116-pe7: the API-key arm's principal is driven directly, so the
+// middleware can be exercised without a real ApiKey row.
+jest.mock("../services/apiKeyService", () => ({
+  ...jest.requireActual("../services/apiKeyService"),
+  validateApiKey: jest.fn(),
+}));
 
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import { createApp } from "../index";
 import { generateTestToken, adminUser, regularUser } from "./helpers/mockAuth";
 import { generateToken, verifyToken } from "../services/authService";
+import { validateApiKey } from "../services/apiKeyService";
+import { apiKeyMiddleware } from "../middleware/auth";
 import prisma from "../utils/prisma";
 
 const app = createApp();
@@ -116,6 +139,32 @@ describe("authMiddleware", () => {
     expect(res.status).toBe(200);
     expect(res.body.username).toBe("admin");
   });
+
+  // quick 261117-jwt-epoch: end-to-end through the REAL jwt.verify path (the
+  // tokensValidAfter.test.ts unit suite mocks verifyToken) so the `iat`
+  // widening cannot regress unnoticed.
+  it("rejects a real JWT whose iat predates user.tokensValidAfter", async () => {
+    const epoch = new Date("2026-11-16T12:00:00.000Z");
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...adminUser, tokensValidAfter: epoch });
+    const token = jwt.sign(
+      { userId: "admin-001", iat: Math.floor(epoch.getTime() / 1000) - 1 },
+      "test-jwt-secret-for-unit-tests-32ch",
+    );
+    const res = await request(app).get("/api/auth/me").set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Token issued before credential rotation");
+  });
+
+  it("accepts a real JWT minted in the same second as the rotation", async () => {
+    const epoch = new Date("2026-11-16T12:00:00.000Z");
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...adminUser, tokensValidAfter: epoch });
+    const token = jwt.sign(
+      { userId: "admin-001", iat: Math.floor(epoch.getTime() / 1000) },
+      "test-jwt-secret-for-unit-tests-32ch",
+    );
+    const res = await request(app).get("/api/auth/me").set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(200);
+  });
 });
 
 // ─── apiKeyMiddleware ─────────────────────────────────────────────
@@ -125,9 +174,53 @@ describe("apiKeyMiddleware", () => {
     jest.clearAllMocks();
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it("returns 401 when X-Api-Key header is missing", async () => {
     const res = await request(app).get("/api/auth/me");
     expect(res.status).toBe(401);
+  });
+
+  // quick 261116-pe7 (security review): the API-key arm was the only auth path
+  // that did not enforce the disabled lifecycle, so a suspended or soft-removed
+  // account kept full access through its keys.
+  const runMiddleware = async (user: unknown) => {
+    (validateApiKey as jest.Mock).mockResolvedValue({
+      createdBy: "u-key-owner",
+      organizationId: "org-1",
+    });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(user);
+    const req = { headers: { "x-api-key": "sk-test-key" } } as never;
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    } as never;
+    const next = jest.fn();
+    await apiKeyMiddleware(req as never, res as never, next);
+    return { res: res as unknown as { status: jest.Mock; json: jest.Mock }, next };
+  };
+
+  it("returns 401 for a valid API key whose owner is disabled", async () => {
+    const { res, next } = await runMiddleware({
+      id: "u-key-owner",
+      username: "sospeso",
+      disabledAt: new Date("2026-11-16T00:00:00.000Z"),
+    });
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: "Account is disabled" });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("lets an enabled owner through", async () => {
+    const { res, next } = await runMiddleware({
+      id: "u-key-owner",
+      username: "attivo",
+      disabledAt: null,
+    });
+    expect(res.status).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -193,6 +286,52 @@ describe("POST /api/auth/login", () => {
     expect(res.status).toBe(401);
   });
 
+  // WR-05: the disabled state must not be an enumeration oracle. A wrong
+  // password on a disabled account is indistinguishable from a wrong password
+  // on an existing account or a non-existent user — the credential check runs
+  // FIRST, so "Account is disabled" is reachable only after a valid compare.
+  it("answers Invalid credentials for a disabled account with a wrong password (no enumeration)", async () => {
+    const bcrypt = require("bcryptjs");
+    const passwordHash = await bcrypt.hash("secret123", 12);
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+      id: "user-001",
+      username: "regular",
+      email: "regular@test.com",
+      passwordHash,
+      disabledAt: new Date(),
+    });
+    const compareSpy = jest.spyOn(bcrypt, "compare");
+    try {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({ username: "regular", password: "wrongpassword" });
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe("Invalid credentials");
+      // Exactly one compare — same cost class as the missing-user dummy path.
+      expect(compareSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      compareSpy.mockRestore();
+    }
+  });
+
+  it("answers Account is disabled only after the valid password on a disabled account", async () => {
+    const bcrypt = require("bcryptjs");
+    const passwordHash = await bcrypt.hash("secret123", 12);
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue({
+      id: "user-001",
+      username: "regular",
+      email: "regular@test.com",
+      passwordHash,
+      disabledAt: new Date(),
+    });
+
+    const res = await request(app)
+      .post("/api/auth/login")
+      .send({ username: "regular", password: "secret123" });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Account is disabled");
+  });
+
   it("includes mustChangePassword in the login response", async () => {
     const bcrypt = require("bcryptjs");
     const passwordHash = await bcrypt.hash("secret123", 12);
@@ -214,6 +353,37 @@ describe("POST /api/auth/login", () => {
     const res = await request(app).post("/api/auth/login").send({ username: "regular", password: "secret123" });
     expect(res.status).toBe(200);
     expect(res.body.user).toHaveProperty("mustChangePassword", true);
+  });
+});
+
+// ─── POST /api/auth/change-password ───────────────────────────────
+
+describe("POST /api/auth/change-password", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("stamps tokensValidAfter in the same update as the new password hash", async () => {
+    const bcrypt = require("bcryptjs");
+    const passwordHash = await bcrypt.hash("currentpass1", 4);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...regularUser, passwordHash });
+    (prisma.user.update as jest.Mock).mockResolvedValue({});
+
+    const token = generateTestToken("user-001");
+    const res = await request(app)
+      .post("/api/auth/change-password")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ currentPassword: "currentpass1", newPassword: "newpass123" });
+
+    expect(res.status).toBe(200);
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: "user-001" },
+      data: expect.objectContaining({
+        passwordHash: expect.any(String),
+        salt: expect.any(String),
+        tokensValidAfter: expect.any(Date),
+      }),
+    });
   });
 });
 
@@ -245,7 +415,7 @@ describe("POST /api/auth/set-initial-password", () => {
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: "user-001" },
-        data: expect.objectContaining({ mustChangePassword: false }),
+        data: expect.objectContaining({ mustChangePassword: false, tokensValidAfter: expect.any(Date) }),
       }),
     );
   });
@@ -284,14 +454,19 @@ describe("GET /api/auth/users", () => {
     jest.clearAllMocks();
   });
 
-  it("returns 403 for non-admin user", async () => {
+  it("scopes the listing to self ∪ sponsored sub-users for a non-admin (213 D-10 — the 403 contract retired)", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
     // Phase 185: the route now runs behind tenantContextMiddleware (D-09) —
     // seed a live membership so org resolution succeeds (D-01).
     (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({ organizationId: "00000000-0000-4000-8000-000000000001" });
+    // Phase 213 (D-10): non-admin → self ∪ depth-1 sponsored sub-users;
+    // empty sponsorship → visibleSet = [self].
+    (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.user.findMany as jest.Mock).mockResolvedValue([regularUser]);
     const token = generateTestToken("user-001");
     const res = await request(app).get("/api/auth/users").set("Authorization", `Bearer ${token}`);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([expect.objectContaining({ id: "user-001", username: "regular" })]);
   });
 
   it("returns 200 for admin user", async () => {
@@ -397,6 +572,7 @@ describe("POST /api/auth/admin-reset-password", () => {
         data: expect.objectContaining({
           passwordHash: expect.any(String),
           salt: expect.any(String),
+          tokensValidAfter: expect.any(Date),
         }),
       }),
     );
@@ -555,6 +731,113 @@ describe("authMiddleware — revoked jti (TEC-03b)", () => {
   });
 });
 
+// ─── I61: POST /api/auth/logout — honest revocation report ──────
+// The route re-verifies the SAME Bearer token to read the caller's own jti and
+// exp (the middleware does not expose them on req), sizes the blacklist entry
+// to the remaining lifetime, and reports the actual write outcome.
+
+describe("POST /api/auth/logout — honest revocation report (I61)", () => {
+  const signLogoutToken = (jti?: string) =>
+    jwt.sign(
+      {
+        userId: "admin-001",
+        exp: Math.floor(Date.now() / 1000) + 1200,
+        ...(jti ? { jti } : {}),
+      },
+      "test-jwt-secret-for-unit-tests-32ch",
+    );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetRedis.mockReturnValue(null);
+  });
+
+  it("writes the caller's jti with its remaining lifetime and answers revoked:true", async () => {
+    // set is revokeToken's write; get is consumed by the middleware check and
+    // the auth cache (miss → DB), setex by the auth cache write.
+    const redis = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue("OK"),
+      setex: jest.fn().mockResolvedValue("OK"),
+    };
+    mockGetRedis.mockReturnValue(redis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    const token = signLogoutToken("logout-jti-1");
+
+    const res = await request(app)
+      .post("/api/auth/logout")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: true });
+    expect(redis.set).toHaveBeenCalledTimes(1);
+    const [key, value, mode, ttl] = redis.set.mock.calls[0];
+    expect(key).toBe("rev:jti:logout-jti-1");
+    expect(value).toBe("1");
+    expect(mode).toBe("EX");
+    // The token's REMAINING lifetime (≈1200s), NOT the 86400s service default.
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(1200);
+    expect(ttl).toBeLessThan(86400);
+  });
+
+  it("answers 200 redis-unavailable (never 500) when Redis is absent", async () => {
+    mockGetRedis.mockReturnValue(null);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    const token = signLogoutToken("logout-jti-2");
+
+    const res = await request(app)
+      .post("/api/auth/logout")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: false, reason: "redis-unavailable" });
+  });
+
+  it("answers 200 redis-error when the revocation write rejects", async () => {
+    mockGetRedis.mockReturnValue({
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockRejectedValue(new Error("conn refused")),
+      setex: jest.fn().mockResolvedValue("OK"),
+    });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    const token = signLogoutToken("logout-jti-3");
+
+    const res = await request(app)
+      .post("/api/auth/logout")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: false, reason: "redis-error" });
+  });
+
+  it("answers 200 no-jti for a legacy token without a jti, without touching the store", async () => {
+    const redis = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue("OK"),
+      setex: jest.fn().mockResolvedValue("OK"),
+    };
+    mockGetRedis.mockReturnValue(redis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    const token = signLogoutToken();
+
+    const res = await request(app)
+      .post("/api/auth/logout")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: false, reason: "no-jti" });
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 from authMiddleware when the Authorization header is missing", async () => {
+    const res = await request(app).post("/api/auth/logout");
+
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Missing or invalid authorization header");
+  });
+});
+
 // ─── TEC-03b: register-with-admin revocation (OQ2, Task 3) ──────
 
 describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b)", () => {
@@ -578,6 +861,44 @@ describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b
     expect(res.status).toBe(401);
     expect(res.body.error).toBe("Token revoked");
     expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("refuses to mint users while the admin still owes a password rotation (403)", async () => {
+    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
+    mockGetRedis.mockReturnValue(null);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      ...adminUser,
+      mustChangePassword: true,
+    });
+    const token = jwt.sign({ userId: "admin-001" }, "test-jwt-secret-for-unit-tests-32ch");
+
+    const res = await request(app)
+      .post("/api/auth/register")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "newuser", email: "new@test.com", password: "testpassword123" });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatchObject({ code: "password_rotation_required" });
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses to mint users from a DISABLED admin token (401, fail closed)", async () => {
+    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
+    mockGetRedis.mockReturnValue(null);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      ...adminUser,
+      disabledAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    const token = jwt.sign({ userId: "admin-001" }, "test-jwt-secret-for-unit-tests-32ch");
+
+    const res = await request(app)
+      .post("/api/auth/register")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "newuser", email: "new@test.com", password: "testpassword123" });
+
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Account is disabled");
+    expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
   it("lets a no-jti admin token pass the revocation gate and complete registration (201)", async () => {
@@ -628,5 +949,152 @@ describe("POST /api/auth/register (closed registration) — revoked jti (TEC-03b
         where: expect.objectContaining({ userId: "new-user-1" }),
       }),
     );
+  });
+});
+
+// quick 261001-wgv — register()'s LICENSE seat arm (checkUserSeatLimit):
+// the denial must surface as 402 with the frozen requireFeatureLimit body
+// vocabulary, on the registration routes, and must prevent user creation.
+// The registration POLICY in this file resolves via isSelfRegistrationEnabled
+// (mocked false in the factory): the self arm is reached by a per-test Once
+// override; the trusted (admin) arm via the no-jti test's closedEnv recipe.
+describe("quick 261001-wgv — max_users license seat limit (register arms)", () => {
+  const licenseMock = jest.requireMock("../services/licenseService") as {
+    checkUserSeatLimit: jest.Mock;
+  };
+  const sysConfigMock = jest.requireMock("../services/systemConfigService") as {
+    isSelfRegistrationEnabled: jest.Mock;
+  };
+
+  const denySeat = () =>
+    ({
+      allowed: false,
+      body: {
+        error: "User limit reached. Your license allows up to 5 users.",
+        feature: "max_users",
+        limit: 5,
+        current: 5,
+        tier: "community",
+      },
+    });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetRedis.mockReturnValue(null);
+  });
+
+  it("POST /auth/register (self arm) → 402 seat body, no user created", async () => {
+    licenseMock.checkUserSeatLimit.mockResolvedValueOnce(denySeat());
+    sysConfigMock.isSelfRegistrationEnabled.mockResolvedValueOnce(true);
+    (prisma.$transaction as jest.Mock).mockImplementationOnce(
+      async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
+    );
+
+    const res = await request(app)
+      .post("/api/auth/register")
+      .send({ username: "seatuser", email: "seat@test.com", password: "testpassword123" });
+
+    expect(res.status).toBe(402);
+    expect(res.body).toMatchObject({
+      error: "User limit reached. Your license allows up to 5 users.",
+      feature: "max_users",
+      limit: 5,
+      current: 5,
+      tier: "community",
+    });
+    // The seat arm sits BEFORE user creation inside the tx — a deny must not create.
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it("POST /auth/register (trusted admin arm) → 402 via the AgencyError mapping, no user created", async () => {
+    licenseMock.checkUserSeatLimit.mockResolvedValueOnce(denySeat());
+    const closedEnv = { ...jest.requireMock("../config/env").getEnv(), ALLOW_REGISTRATION: false };
+    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    (prisma.$transaction as jest.Mock).mockImplementationOnce(
+      async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
+    );
+
+    const token = generateTestToken("admin-001");
+    const res = await request(app)
+      .post("/api/auth/register")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "seatadmin", email: "seatadmin@test.com", password: "testpassword123" });
+
+    expect(res.status).toBe(402);
+    expect(res.body).toMatchObject({ feature: "max_users", limit: 5, current: 5, tier: "community" });
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+});
+
+// ─── quick 261117-jwt-epoch: credential epoch on the closed-registration
+// admin branch (the second enforcement site) ───────────────────────────
+// This branch authenticates a user JWT outside authMiddleware. Before the
+// residual-bypass fix it checked the per-jti blacklist but never
+// User.tokensValidAfter, so an admin token minted under a rotated password
+// could still create users.
+describe("POST /api/auth/register (closed registration) — credential epoch", () => {
+  const closedEnv = { ...jest.requireMock("../config/env").getEnv(), ALLOW_REGISTRATION: false };
+  const epoch = new Date("2026-11-16T12:00:00.000Z");
+  const epochSeconds = Math.floor(epoch.getTime() / 1000);
+  const JWT_SECRET = "test-jwt-secret-for-unit-tests-32ch";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetRedis.mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    // mockResolvedValue persists across jest.clearAllMocks(); reset so this
+    // describe's epoch-bearing user cannot leak into any later describe.
+    (prisma.user.findUnique as jest.Mock).mockReset();
+    (prisma.user.findFirst as jest.Mock).mockReset();
+    (prisma.user.create as jest.Mock).mockReset();
+    (prisma.role.findFirst as jest.Mock).mockReset();
+  });
+
+  it("returns 401 for an admin token minted before the password rotation", async () => {
+    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...adminUser, tokensValidAfter: epoch });
+    const token = jwt.sign({ userId: "admin-001", iat: epochSeconds - 1 }, JWT_SECRET);
+
+    const res = await request(app)
+      .post("/api/auth/register")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "epochuser", email: "epoch@test.com", password: "testpassword123" });
+
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Token issued before credential rotation");
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it("accepts an admin token minted in the SAME second as the rotation (201)", async () => {
+    (jest.requireMock("../config/env").getEnv as jest.Mock).mockReturnValueOnce(closedEnv);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...adminUser, tokensValidAfter: epoch });
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.user.create as jest.Mock).mockResolvedValue({
+      id: "epoch-user-1",
+      username: "epochuser",
+      email: "epoch@test.com",
+      firstName: null,
+      lastName: null,
+      avatar: null,
+      customInstructions: null,
+      textSize: null,
+      mustChangePassword: true,
+    });
+    (prisma.role.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.$transaction as jest.Mock).mockImplementationOnce(
+      async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
+    );
+    const token = jwt.sign({ userId: "admin-001", iat: epochSeconds }, JWT_SECRET);
+
+    const res = await request(app)
+      .post("/api/auth/register")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "epochuser", email: "epoch@test.com", password: "testpassword123" });
+
+    expect(res.status).toBe(201);
+    expect(prisma.user.create).toHaveBeenCalledTimes(1);
   });
 });

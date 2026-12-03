@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -45,6 +45,23 @@ function lineNumberOfFirstMatch(lines: string[], pattern: RegExp): number {
     if (pattern.test(lines[i]!)) return i + 1; // 1-based
   }
   return -1;
+}
+
+// Phase 1 (web-studio risk spike, CORE-01) — scan CODE only.
+//
+// The sources assert on here carry docblocks that name the calls in prose
+// ("`shutdownManagedPlugins()` runs BEFORE `shutdownSaaSPlugin()`"), so a
+// plain first-match scan reads the comment, not the sequence — and a
+// reordering of the real calls would still pass. Blank out block comments
+// (preserving line count) and strip trailing `//` comments before scanning.
+//
+// Phase 2 (CORE-02): promoted from a local in the CORE-01 describe so the
+// webstudio boot-order describe reuses it verbatim instead of duplicating it.
+function codeOnlyLines(src: string): string[] {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ""))
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\/\/.*$/, ""));
 }
 
 describe("index.ts boot order (D-08)", () => {
@@ -331,6 +348,15 @@ describe("index.ts boot order — pg-boss (Phase 164, Q-01/Q-04)", () => {
     lines,
     /await\s+startJobQueue\s*\(\s*\)/,
   );
+  // pgboss-queue-pkey-duplicate: the self-heal's own contract is "run once per
+  // boot BEFORE any pg-boss work". Repairing after `boss.start()` meant the
+  // start had already bootstrapped pg-boss's queues against the corrupted
+  // index, and since the start latch does not retry, the repair landed on a
+  // queue that stayed offline until a restart.
+  const pgbossHealLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+healPgbossQueueDuplicates\s*\(\s*\)/,
+  );
   const schedulerBlockLine = lineNumberOfFirstMatch(
     lines,
     /if\s*\(\s*env\.NODE_ENV\s*===\s*["']production["']\s*\)/,
@@ -367,6 +393,11 @@ describe("index.ts boot order — pg-boss (Phase 164, Q-01/Q-04)", () => {
   test("startJobQueue() runs AFTER await prisma.$connect() (D-03)", () => {
     expect(prismaConnectLine).toBeGreaterThan(0);
     expect(jobQueueStartLine).toBeGreaterThan(prismaConnectLine);
+  });
+
+  test("the pgboss queue self-heal runs BEFORE startJobQueue()", () => {
+    expect(pgbossHealLine).toBeGreaterThan(0);
+    expect(pgbossHealLine).toBeLessThan(jobQueueStartLine);
   });
 
   test("startJobQueue() runs BEFORE the NODE_ENV===production scheduler block (D-03)", () => {
@@ -744,6 +775,96 @@ describe("index.ts boot order — SaaS plugin (Phase 186, SAAS-05 D-10)", () => 
   });
 });
 
+// Phase 2 (CORE-02) — the `webstudio` facade in the REAL boot chain.
+//
+// The facade loads after SaaS and before the managed plugins; the core-owned
+// `'upgrade'` listener stays after the managed load because it aggregates
+// `allLoaders` (which includes the webstudio loader created at module load).
+// Source-string assertion: any reordering that would change which middleware
+// sees which request becomes a red test (T-2-01).
+// Reuses the module-level readIndexTsSource() + lineNumberOfFirstMatch() +
+// codeOnlyLines() helpers (do NOT redefine them).
+describe("webstudio loader boot order (CORE-02)", () => {
+  const src = readIndexTsSource();
+  const rawLines = src.split(/\r?\n/);
+  const lines = codeOnlyLines(src);
+
+  const enterpriseLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+loadEnterprisePlugin\s*\(\s*app\s*\)/,
+  );
+  const saasLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+loadSaaSPlugin\s*\(\s*app\s*\)/,
+  );
+  const webstudioLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+loadWebStudioPlugin\s*\(\s*app\s*\)/,
+  );
+  const managedLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+loadManagedPlugins\s*\(\s*app\s*\)/,
+  );
+  // Statement-start anchors — a plain-name regex would first hit a comment.
+  const attachLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*attachUpgradeDispatcher\s*\(/,
+  );
+  const catchAllsLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*mountCatchAlls\s*\(\s*app\s*\)/,
+  );
+
+  test("loadWebStudioPlugin(app) is present as a direct awaited boot step", () => {
+    expect(webstudioLine).toBeGreaterThan(0);
+    expect(rawLines[webstudioLine - 1]).toMatch(
+      /^\s*await\s+loadWebStudioPlugin\s*\(\s*app\s*\)/,
+    );
+  });
+
+  test("runs AFTER loadSaaSPlugin(app) and BEFORE loadManagedPlugins(app) (CORE-02)", () => {
+    expect(saasLine).toBeGreaterThan(0);
+    expect(managedLine).toBeGreaterThan(0);
+    expect(webstudioLine).toBeGreaterThan(saasLine);
+    expect(webstudioLine).toBeLessThan(managedLine);
+  });
+
+  test("runs AFTER loadEnterprisePlugin(app)", () => {
+    expect(enterpriseLine).toBeGreaterThan(0);
+    expect(webstudioLine).toBeGreaterThan(enterpriseLine);
+  });
+
+  // quick 261026-1yv (decision 3A): loadWebStudioPlugin now reads the tier
+  // flag through `isFeatureEnabled` → `getLicenseInfo()`, which lazily
+  // initializes when the cache is empty. initLicense() still runs FIRST in the
+  // boot block, so the read is a cache hit and cannot throw at boot. Pin the
+  // ordering so a future move of the loader above initLicense turns red.
+  test("initLicense() runs BEFORE loadWebStudioPlugin(app) — the tier-flag read depends on it", () => {
+    const initLicenseLine = lineNumberOfFirstMatch(lines, /initLicense\s*\(\s*\)/);
+    expect(initLicenseLine).toBeGreaterThan(0);
+    expect(webstudioLine).toBeGreaterThan(initLicenseLine);
+  });
+
+  test("runs BEFORE attachUpgradeDispatcher and mountCatchAlls(app)", () => {
+    expect(attachLine).toBeGreaterThan(0);
+    expect(catchAllsLine).toBeGreaterThan(0);
+    expect(webstudioLine).toBeLessThan(attachLine);
+    expect(webstudioLine).toBeLessThan(catchAllsLine);
+  });
+
+  test("attachUpgradeDispatcher stays AFTER loadManagedPlugins (it aggregates allLoaders)", () => {
+    expect(managedLine).toBeGreaterThan(0);
+    expect(attachLine).toBeGreaterThan(managedLine);
+  });
+
+  test("the boot comment names loadWebStudioPlugin and index.ts imports the dedicated facade", () => {
+    // Raw lines: codeOnlyLines() blanks the comment this test is about.
+    const preceding = rawLines.slice(Math.max(0, webstudioLine - 20), webstudioLine - 1);
+    expect(preceding.some((l) => /loadWebStudioPlugin/.test(l))).toBe(true);
+    expect(src).toMatch(/from\s+["']\.\/services\/webstudioLoader["']/);
+  });
+});
+
 // Phase 193 (LDAP-01, D-13): the community composite login route mounts
 // AFTER both plugin loads and BEFORE mountCatchAlls — the defer-then-serve
 // window. The enterprise LDAP route (mounted via the plugin loader) next()s
@@ -802,17 +923,20 @@ describe("index.ts boot order — authLdapComposite mount (Phase 193, D-13)", ()
 });
 
 // Phase 199 (199-03, D-05/Pitfall 5): the DISCORD boot-registry lesson —
-// index.ts must side-effect-import BOTH the adapter (discord.ts, module-load
-// registerAdapter) AND the gateway manager (discordGateway.ts), call
-// initDiscordGateway() in the dev+prod scheduler cluster BESIDE
-// initConnectorPollScheduler(), and closeDiscordGateway() FIRST in the
-// graceful shutdown sequence BEFORE prisma.$disconnect(). Source-string
+// index.ts must NOT side-effect-import the platform adapters or the gateway
+// manager; the community init (Phase 247, D-04) registers them explicitly
+// from the dev+prod scheduler cluster, right AFTER
+// initConnectorPollScheduler(), via call-time require. Source-string
 // assertion — fails the build if the wiring drifts (the 198-04 regression,
 // discord edition).
-describe("index.ts boot order — discord gateway (Phase 199, D-05/Pitfall 5)", () => {
+describe("index.ts boot order — explicit connectors init (Phase 247, D-04)", () => {
   const src = readIndexTsSource();
-  const lines = src.split(/\r?\n/);
+  const lines = codeOnlyLines(src);
 
+  // Phase 247 (D-04): the adapters are back in-tree, but index.ts stays
+  // import-clean — initConnectors() lazy-requires them, so a direct
+  // side-effect import regressing into index.ts would load `ws` (and every
+  // adapter) at import time. The three ABSENT pins below are the guard.
   const telegramImportLine = lineNumberOfFirstMatch(
     lines,
     /import\s+["']\.\/services\/connectors\/telegram["']/,
@@ -829,45 +953,69 @@ describe("index.ts boot order — discord gateway (Phase 199, D-05/Pitfall 5)", 
     lines,
     /^\s*initConnectorPollScheduler\s*\(\s*\)/,
   );
+  const connectorsImportLine = lineNumberOfFirstMatch(
+    lines,
+    /from\s+["']\.\/services\/connectors\/initConnectors["']/,
+  );
+  const connectorsInitLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*initConnectors\s*\(\s*\)\s*;/,
+  );
   const discordInitLine = lineNumberOfFirstMatch(
     lines,
     /^\s*initDiscordGateway\s*\(\s*\)\s*\.catch/,
   );
-  // Phase 202 (D-06): the shutdown body moved to shutdownSequence.ts — the
-  // closeDiscordGateway teardown pin reads THAT source.
+  // Phase 247 (D-05): the shutdown body moved to shutdownSequence.ts — the
+  // stopConnectors() teardown pin reads THAT source (it clears the 10s
+  // reconciler tick and closes every gateway client before $disconnect).
   const seqLines = readShutdownSequenceSource().split(/\r?\n/);
-  const closeGatewayLine = lineNumberOfFirstMatch(
+  const stopConnectorsLine = lineNumberOfFirstMatch(
     seqLines,
-    /closeDiscordGateway\s*\(\s*\)/,
+    /^\s*stopConnectors\s*\(\s*\)\s*;/,
+  );
+  const pollSchedulerStopLine = lineNumberOfFirstMatch(
+    seqLines,
+    /^\s*stopConnectorPollScheduler\s*\(\s*\)\s*;/,
   );
   const prismaDisconnectLine = lineNumberOfFirstMatch(
     seqLines,
     /await\s+prisma\.\$disconnect\s*\(\s*\)/,
   );
+  const enterpriseShutdownLine = lineNumberOfFirstMatch(
+    seqLines,
+    /shutdownEnterprisePlugin\s*\(\s*\)/,
+  );
 
-  test("both discord side-effect imports are present in index.ts", () => {
-    expect(telegramImportLine).toBeGreaterThan(0);
-    expect(discordImportLine).toBeGreaterThan(0);
-    expect(gatewayImportLine).toBeGreaterThan(0);
+  test("NO platform adapter or gateway module is imported directly in index.ts (the init lazy-requires them)", () => {
+    const ABSENT = -1; // lineNumberOfFirstMatch contract: no match → -1
+    expect(telegramImportLine).toBe(ABSENT);
+    expect(discordImportLine).toBe(ABSENT);
+    expect(gatewayImportLine).toBe(ABSENT);
+    expect(discordInitLine).toBe(ABSENT);
   });
 
-  test("initDiscordGateway() is called in the scheduler cluster BESIDE initConnectorPollScheduler()", () => {
+  test("the poll scheduler stays community-side (generic orchestration)", () => {
     expect(pollInitLine).toBeGreaterThan(0);
-    expect(discordInitLine).toBeGreaterThan(0);
-    // Same cluster — the discord init immediately follows the poller init.
-    expect(discordInitLine).toBeGreaterThan(pollInitLine);
-    expect(discordInitLine - pollInitLine).toBeLessThanOrEqual(12);
   });
 
-  test("initDiscordGateway is fire-and-forget with a logged catch (boot must not block)", () => {
-    expect(discordInitLine).toBeGreaterThan(0);
-    expect(lines[discordInitLine - 1]).toMatch(/\.catch/);
+  test("initConnectors() is imported and called AFTER initConnectorPollScheduler() (D-04)", () => {
+    expect(connectorsImportLine).toBeGreaterThan(0);
+    expect(connectorsInitLine).toBeGreaterThan(0);
+    expect(connectorsInitLine).toBeGreaterThan(pollInitLine);
   });
 
-  test("closeDiscordGateway is called in gracefulShutdown BEFORE prisma.$disconnect()", () => {
-    expect(closeGatewayLine).toBeGreaterThan(0);
+  test("the plugin teardown runs BEFORE prisma.$disconnect (gateway close rides the EE teardown chain)", () => {
+    expect(enterpriseShutdownLine).toBeGreaterThan(0);
     expect(prismaDisconnectLine).toBeGreaterThan(0);
-    expect(closeGatewayLine).toBeLessThan(prismaDisconnectLine);
+    expect(enterpriseShutdownLine).toBeLessThan(prismaDisconnectLine);
+  });
+
+  test("stopConnectors() teardown sits BETWEEN the poll-scheduler stop and prisma.$disconnect (Phase 247 D-05)", () => {
+    expect(pollSchedulerStopLine).toBeGreaterThan(0);
+    expect(stopConnectorsLine).toBeGreaterThan(0);
+    expect(prismaDisconnectLine).toBeGreaterThan(0);
+    expect(stopConnectorsLine).toBeGreaterThan(pollSchedulerStopLine);
+    expect(stopConnectorsLine).toBeLessThan(prismaDisconnectLine);
   });
 });
 // Phase 202 (PLGM-02/03/04, D-09/D-06): the plugin-manager boot wiring pins.
@@ -979,5 +1127,184 @@ describe("index.ts boot order — plugin manager (Phase 202, PLGM-02/03/04)", ()
     expect(src).toMatch(/fs\.mkdirSync\(PLUGINS_STORAGE_DIR,\s*\{\s*recursive:\s*true\s*\}\)/);
     expect(src).toMatch(/\.tmp-/);
     expect(src).toMatch(/rmSync/);
+  });
+});
+
+// Phase 1 (web-studio risk spike, CORE-01) — the 'upgrade' listener slot.
+//
+// The core-owned `'upgrade'` listener must be detached in the "webstudio"
+// position of the STRICT reverse load order:
+//   managed → webstudio → saas → enterprise → prisma.$disconnect
+// because webstudio loads after SaaS and before the managed plugins
+// (01-RESEARCH.md § Open Questions 1). The difference from "preview before
+// managed" is observable ONLY through this assertion, so this test is the
+// sole mechanism that preserves "teardown mirrors boot" for the new seam.
+//
+// It must also precede prisma.$disconnect(): a listener that outlives teardown
+// keeps the process alive and keeps accepting upgrades after shutdown began.
+describe("shutdownSequence.ts teardown order — webstudio upgrade seam (CORE-01)", () => {
+  const seqLines = codeOnlyLines(readShutdownSequenceSource());
+
+  const managedLine = lineNumberOfFirstMatch(seqLines, /\bshutdownManagedPlugins\s*\(\s*\)/);
+  // Matches the CALL only: the import line carries no parentheses.
+  const detachLine = lineNumberOfFirstMatch(seqLines, /\bdetachUpgradeDispatcher\s*\(\s*\)/);
+  // Phase 2 (CORE-02, D-05): the regex MUST tolerate an argument —
+  // `\(\s*\)` would not match `shutdownWebStudioPlugin(WEBSTUDIO_TEARDOWN_BUDGET_MS)`.
+  const webstudioLine = lineNumberOfFirstMatch(seqLines, /\bshutdownWebStudioPlugin\s*\(/);
+  const saasLine = lineNumberOfFirstMatch(seqLines, /\bshutdownSaaSPlugin\s*\(\s*\)/);
+  const enterpriseLine = lineNumberOfFirstMatch(seqLines, /\bshutdownEnterprisePlugin\s*\(\s*\)/);
+  const disconnectLine = lineNumberOfFirstMatch(seqLines, /await\s+prisma\.\$disconnect\s*\(\s*\)/);
+
+  test("the scan reads code, not the header docblock", () => {
+    // The header names three of these calls in prose. If comment stripping
+    // regressed, every index would collapse onto those first lines.
+    expect(managedLine).toBeGreaterThan(30);
+  });
+
+  test("detachUpgradeDispatcher() is called in gracefulShutdown", () => {
+    expect(detachLine).toBeGreaterThan(0);
+  });
+
+  test("strict reverse load order: managed → webstudio → saas → enterprise", () => {
+    expect(managedLine).toBeGreaterThan(0);
+    expect(saasLine).toBeGreaterThan(0);
+    expect(enterpriseLine).toBeGreaterThan(0);
+    expect(managedLine).toBeLessThan(detachLine);
+    expect(detachLine).toBeLessThan(saasLine);
+    expect(saasLine).toBeLessThan(enterpriseLine);
+  });
+
+  test("detachUpgradeDispatcher() runs BEFORE prisma.$disconnect()", () => {
+    expect(disconnectLine).toBeGreaterThan(0);
+    expect(detachLine).toBeLessThan(disconnectLine);
+  });
+
+  test("detachUpgradeDispatcher() is called exactly once", () => {
+    const calls = seqLines.filter((l) => /\bdetachUpgradeDispatcher\s*\(\s*\)/.test(l));
+    expect(calls).toHaveLength(1);
+  });
+
+  // Phase 2 (CORE-02, D-04/D-05): the webstudio PLUGIN teardown joins the same
+  // slot, between the dispatcher detach and the SaaS teardown.
+  test("shutdownWebStudioPlugin(...) sits between detachUpgradeDispatcher() and shutdownSaaSPlugin()", () => {
+    expect(webstudioLine).toBeGreaterThan(0);
+    expect(webstudioLine).toBeGreaterThan(detachLine);
+    expect(webstudioLine).toBeLessThan(saasLine);
+  });
+
+  test("the webstudio teardown receives exactly WEBSTUDIO_TEARDOWN_BUDGET_MS (D-05 — no scattered literal)", () => {
+    expect(webstudioLine).toBeGreaterThan(0);
+    expect(seqLines[webstudioLine - 1]).toMatch(
+      /^\s*await\s+shutdownWebStudioPlugin\s*\(\s*WEBSTUDIO_TEARDOWN_BUDGET_MS\s*\)\s*;/,
+    );
+  });
+});
+
+// E2E_RUN production hard-default — E2E_RUN=1 is a harness-only escape hatch
+// that disables the auth / API / password-reset rate limiters (rateLimit.ts).
+// A production process carrying it would run with brute-force protection
+// silently off, so the server must refuse to boot. The real Playwright
+// harness sets E2E_RUN=1 WITHOUT NODE_ENV=production (playwright.config.ts
+// webServer env + the .env.example NODE_ENV=development default), so it is
+// unaffected. Source-string assertion — same convention as the Phase 162
+// ENCRYPTION_KEY block: guard present, before createApp()/app.listen() (no
+// request-serving window), logger.error + process.exit(1) (never logger.warn).
+describe("index.ts boot order — E2E_RUN production hard-default", () => {
+  const src = readIndexTsSource();
+  const lines = src.split(/\r?\n/);
+
+  // `if (env.NODE_ENV === "production" && process.env.E2E_RUN === "1")`
+  const e2eRunGuardLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*if\b.*env\.NODE_ENV\s*===\s*["']production["'].*E2E_RUN/,
+  );
+  const createAppLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+app\s*=\s*createApp\s*\(\s*\)/,
+  );
+  // Anchor at the statement, not the `app.listen()` mention in the createApp
+  // docblock (:713) — a plain regex would read that comment line instead.
+  const listenLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+server\s*=\s*app\.listen\s*\(/,
+  );
+  const portLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+PORT\s*=\s*env\.SERVER_PORT\s*;/,
+  );
+
+  test("E2E_RUN production hard-default guard is present in index.ts", () => {
+    expect(e2eRunGuardLine).toBeGreaterThan(0);
+  });
+
+  test("guard fires BEFORE createApp() and app.listen() (no request-serving window)", () => {
+    expect(e2eRunGuardLine).toBeGreaterThan(0);
+    expect(createAppLine).toBeGreaterThan(0);
+    expect(listenLine).toBeGreaterThan(0);
+    expect(e2eRunGuardLine).toBeLessThan(createAppLine);
+    expect(e2eRunGuardLine).toBeLessThan(listenLine);
+  });
+
+  test("guard is the fail-loud pattern: logger.error + process.exit(1), never logger.warn", () => {
+    // The block runs from the guard line to the PORT assignment right below it.
+    const blockEnd = portLine > 0 ? portLine - 1 : createAppLine - 1;
+    const block = lines.slice(e2eRunGuardLine - 1, blockEnd).join("\n");
+    expect(block).toContain("logger.error");
+    expect(block).toContain("process.exit(1)");
+    expect(block).not.toContain("logger.warn");
+  });
+
+  test("message names E2E_RUN, production, the Playwright harness, and the rate limiters", () => {
+    const blockEnd = portLine > 0 ? portLine - 1 : createAppLine - 1;
+    const block = lines.slice(e2eRunGuardLine - 1, blockEnd).join("\n");
+    expect(block).toMatch(/E2E_RUN/);
+    expect(block).toMatch(/production/);
+    expect(block).toMatch(/Playwright/i);
+    expect(block).toMatch(/rate limit/i);
+    expect(block).toMatch(/Unset E2E_RUN/);
+  });
+
+  test("guard reads E2E_RUN raw (documented raw-read key) and NODE_ENV via the validated env", () => {
+    const guardLine = lines[e2eRunGuardLine - 1]!;
+    expect(guardLine).toContain("process.env.E2E_RUN");
+    expect(guardLine).toContain("env.NODE_ENV");
+  });
+});
+
+// ─── Phase 18 HARDEN-01 (D-03): cost-enforcement posture announcement ──
+//
+// The seam announces its posture ONCE at boot, AFTER loadSaaSPlugin(app) so it
+// sees the final billing-provider slot, and BEFORE mountCatchAlls(app). A
+// reordering that reports the empty slot (and latches the one-shot flag) would
+// hide a commercial degradation — this pin fails the build if that happens.
+describe("index.ts boot order — cost-enforcement posture (HARDEN-01, D-03)", () => {
+  const src = readIndexTsSource();
+  const lines = src.split(/\r?\n/);
+
+  const saasLine = lineNumberOfFirstMatch(lines, /await\s+loadSaaSPlugin\s*\(\s*app\s*\)/);
+  const announceLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*announceCostEnforcementPosture\s*\(\s*\)/,
+  );
+  const catchAllsLine = lineNumberOfFirstMatch(lines, /^\s*mountCatchAlls\s*\(\s*app\s*\)/);
+
+  test("announceCostEnforcementPosture() is present as a boot step", () => {
+    expect(announceLine).toBeGreaterThan(0);
+  });
+
+  test("appears AFTER loadSaaSPlugin(app)", () => {
+    expect(saasLine).toBeGreaterThan(0);
+    expect(announceLine).toBeGreaterThan(saasLine);
+  });
+
+  test("appears BEFORE mountCatchAlls(app)", () => {
+    expect(catchAllsLine).toBeGreaterThan(0);
+    expect(announceLine).toBeLessThan(catchAllsLine);
+  });
+
+  test("is imported from ./services/costEnforcementSeam", () => {
+    expect(src).toMatch(
+      /import\s*\{\s*announceCostEnforcementPosture\s*\}\s*from\s*["']\.\/services\/costEnforcementSeam["']/,
+    );
   });
 });

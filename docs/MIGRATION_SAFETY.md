@@ -51,7 +51,7 @@ key with different `ON DELETE` semantics. Data is unaffected.
 Index metadata only, not data.
 - `ALTER COLUMN ... DROP DEFAULT` — removes a default expression. Column
 and data are unaffected.
-Verified: see `00000000000000_init/migration.sql:791,1176,1179,1182` (the baseline — `"embedding" vector(384) NOT NULL` in `CREATE TABLE "memories"` plus the re-added `memories_*_fkey` constraints; the former `20260728132302_simone` migration was squashed into this baseline) and
+Verified: see `00000000000000_init/migration.sql:725,1188,1191,1194` (the baseline — `"embedding" vector(384) NOT NULL` in `CREATE TABLE "memories"` plus the re-added `memories_*_fkey` constraints; the former `20260728132302_simone` migration was squashed into this baseline) and
 `00000000000000_init/migration.sql:33`.
 
 ### Worked Example: `ADD COLUMN ... NOT NULL` on a Populated Table
@@ -89,7 +89,7 @@ mitigations the SQL does not contain. Recorded here so future operators and
 audit reviewers are not misled by the headers (182-REVIEW.md WR-05, disposition
 2026-09-05: accept as debt, document — do NOT touch the files):
 
-- `20260904130000_m2_add_org_columns/migration.sql` (header lines 6–10) claims
+- `20260904130000_m2_add_org_columns/migration.sql` (header lines 3–5) claims
   per-table "lock-timeout attribution" and that the FK add "defers the
   full-table FK validation scan to M4". Neither is implemented: M1–M4 contain
   NO `SET LOCAL lock_timeout` (or `statement_timeout`) — every `ALTER TABLE` in
@@ -97,7 +97,7 @@ audit reviewers are not misled by the headers (182-REVIEW.md WR-05, disposition
   plain `ADD CONSTRAINT ... FOREIGN KEY`, which validates existing rows
   immediately at M2 time (only `NOT VALID` + a later `VALIDATE CONSTRAINT`
   would defer the scan).
-- `20260904150000_m4_org_not_null_defaults/migration.sql` (header lines 11–15)
+- `20260904150000_m4_org_not_null_defaults/migration.sql` (header lines 9–11)
   describes the 26 `SET NOT NULL` statements as scan-bounded; each does a
   full-table validation scan (no CHECK constraint exists for Postgres to
   short-circuit it).
@@ -105,8 +105,9 @@ audit reviewers are not misled by the headers (182-REVIEW.md WR-05, disposition
 Why the headers are left as-is: M1–M4 are APPLIED on every deployed database —
 editing `migration.sql` post-apply breaks `prisma migrate deploy` via checksum
 drift (precedent: `.planning/debug/migration-checksum-drift.md`). The SQL
-itself is correct and classified additive-only by `pnpm audit:migrations` (5/5
-additive, see `docs/MIGRATION_AUDIT.md`); the single-node, one-time air-gap
+itself is correct and classified additive-only by `pnpm audit:migrations`
+(63/63 additive, with M1–M4 each listed as `additive | none`, see
+`docs/MIGRATION_AUDIT.md`); the single-node, one-time air-gap
 upgrade traffic profile was judged acceptable as-is. Future migrations that
 need bounded locks should set `SET LOCAL lock_timeout` and use
 `NOT VALID`/`VALIDATE CONSTRAINT` for FK additions on populated tables — and
@@ -164,6 +165,18 @@ preferred long-term tool remains the additive-only policy's normal tool:
 restore the file byte-identically and ship a corrective ADDITIVE migration
 (`ALTER TABLE "memories" ALTER COLUMN "embedding" DROP NOT NULL;`) instead of
 editing an applied file at all.
+
+2026-10-31 follow-up: the same generated arm had also been re-emitted AFTER
+the 194-02 fix by `20260924121400_add_plugin_installs/migration.sql`
+(`SET NOT NULL`, with the stock "Made the column ... required" warning header).
+Its removal from 20260922085410 was therefore not sufficient: every fresh
+chain re-tightened the column and `POST /api/memories` 23502'd again on a
+pristine CI database. That file is applied everywhere too, so it was NOT
+edited; the corrective additive migration
+`20261031120000_memory_embedding_nullable_restore_additive` drops the
+constraint once more (classified additive by `pnpm audit:migrations`). When
+touching the memories embedding column, verify the END state of the whole
+chain, not just the single migration you are editing.
 
 ## When Destructive is OK
 
@@ -234,10 +247,10 @@ for what "safe" means. Update it in the same PR as any policy change.
 #### Why these 3 consent values (`yes` / `1` / `true`)
 
 The accepted values mirror the conventions used by Prisma's own tooling
-(verified: `packages/server/jest.globalSetup.js:44-49` sets `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION="yes"` for `prisma migrate deploy` on the template test DB). Adding `1` and `true` covers the common boolean idioms operators paste into CI variable UIs.
+(verified: `packages/server/jest.globalSetup.js:54` sets `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION="yes"` for `prisma migrate deploy` on the template test DB). Adding `1` and `true` covers the common boolean idioms operators paste into CI variable UIs.
 The check is case-insensitive and whitespace-trimmed so accidental
 leading/trailing spaces from the GitHub UI do not silently fail the gate.
-Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:86` and `packages/server/scripts/migrate-reset-guard.ts:41` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:197`) trims via `xargs`, so `"YES "` becomes `"yes"`.
+Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:85` and `packages/server/scripts/migrate-reset-guard.ts:40` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:704`) trims via `xargs`, so `"YES "` becomes `"yes"`.
 
 ## Wrapper Scripts
 
@@ -359,12 +372,13 @@ This inserts a row into `_prisma_migrations` with the correct checksum
 migration SQL** (the schema is already there). Per Prisma's design,
 `migrate resolve` is metadata-only — it does NOT execute migration SQL.
 
-**D-02 AMENDMENT NOTE (REQUIRED manual step follows):** because
-`migrate resolve --applied` by design does NOT execute migration SQL, the
-backfill UPDATE in the baseline `migration.sql`
-(`UPDATE "archive_pages" SET "searchVector" = ... WHERE ...`) does NOT run
-on the deployed DB via this path. The operator MUST perform the manual
-backfill step (Step 3 below). This is an explicit deviation from D-02's
+**D-02 AMENDMENT NOTE (REQUIRED manual step follows):** `migrate resolve
+--applied` by design does NOT execute migration SQL — and the squashed
+baseline `00000000000000_init/migration.sql` is **schema-only** (it contains
+no `UPDATE`/`INSERT`/`DELETE` at all), so there is no backfill statement in it
+to execute in the first place. The deployed DB therefore ends up with the new
+`searchVector` columns but no values. The operator MUST perform the manual
+backfill in Step 3 below. This is an explicit deviation from D-02's
 "gets the backfill in the same migration" wording — surfaced and
 re-acknowledged before execution.
 
@@ -381,9 +395,10 @@ After this, `_prisma_migrations` has exactly 1 row.
 
 ### Step 3 — Backfill searchVector on existing rows (REQUIRED manual step — D-02 amendment)
 
-The squashed baseline's backfill UPDATE only runs on `migrate deploy`
-(fresh DBs — no-op on zero rows). For deployed DBs where
-`migrate resolve --applied` skipped the SQL, run the backfill manually:
+The squashed baseline is schema-only, so it carries no backfill UPDATE for
+either path: a fresh DB gets empty `searchVector` columns that the app fills
+as documents are written or re-indexed. For deployed DBs, run the backfill
+manually:
 
 ```bash
 psql <DATABASE_URL> -c 'UPDATE "archive_pages" SET "searchVector" = to_tsvector(\'english\', "bodyText") WHERE "deletedAt" IS NULL AND "searchVector" IS NULL;'
@@ -453,9 +468,9 @@ the same pipeline as a regular backup.
 - **Mandatory:** if the safety backup fails, the restore is aborted and
 `executeRestore` returns `{ status: "failed", error }` with the underlying
 error message . The failure is caught inside `executeRestore`
-(`restoreService.ts:523-562`), so the route returns the result body as-is
-(`restore.ts:220`) rather than HTTP 500; `restoreService.ts:559` returns
-`status: "failed"`.
+(the enterprise plugin's restore service), so the route returns the result
+body as-is rather than HTTP 500; the service returns `status: "failed"`.
+<!-- VERIFY: restore failure handling lives in the private sibling repo — simmetric-enterprise/src/services/restoreService.ts:585-624 (executeRestore catch) and :615 (status "failed"); simmetric-enterprise/src/routes/restore.ts:224 (res.json(result)). Not verifiable from this repository alone. -->
 
 ### Rollback
 
@@ -486,9 +501,10 @@ Every entry extracted from a restore ZIP is validated against the staging
 directory using:
 
 ```ts
-const resolved = path.resolve(stagingDir, entryPath);
-const stagingNorm = path.resolve(stagingDir) + path.sep;
-if (!resolved.startsWith(stagingNorm) && resolved !== path.resolve(stagingDir)) {
+const realpathStaging = fs.realpathSync(stagingDir);
+const resolved = path.resolve(realpathStaging, entryPath);
+const stagingNorm = realpathStaging + path.sep;
+if (!resolved.startsWith(stagingNorm) && resolved !== realpathStaging) {
 throw new Error(`Path traversal detected: ${entryPath}`);
 }
 ```
@@ -500,8 +516,8 @@ already written to disk — the ZIP is partially extracted, not untouched.
 
 ### Restore from Email
 
-The Email destination's `download()` method is intentionally a
-`NotImplementedError` . The restore routes return:
+The Email destination's `download` method is intentionally a
+`NotImplementedError` . <!-- VERIFY: implemented in the private sibling repo at simmetric-enterprise/src/services/backup/providers/email.ts:66-67 (throw new NotImplementedError("download")) — not verifiable from this repository alone. --> The restore routes return:
 
 ```
 400 { error: "Restore from email destination is not supported. Use a different destination for restore." }

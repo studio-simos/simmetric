@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -17,6 +17,10 @@ jest.mock("../utils/prisma", () => {
       findFirst: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      // quick 261001-wgv: the register/createSubUser license seat arm calls
+      // tx.user.count() via checkUserSeatLimit (real licenseService here —
+      // Community default 5); 0 = under limit so pre-existing 201 paths pass.
+      count: jest.fn(async () => 0),
     },
     userSponsorship: {
       findFirst: jest.fn(),
@@ -36,6 +40,13 @@ jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn(async () => 
 
 let AUTH_USER_PAYLOAD: unknown = null;
 jest.mock("../services/authService", () => ({
+  // quick 261117-jwt-epoch: authMiddleware imports the epoch predicate from
+  // this module — delegate to the REAL one, resolved lazily: an eager
+  // requireActual during factory evaluation re-enters the
+  // authService → agencyUserService → authService cycle and leaves
+  // agencyUserService holding a partially initialized export.
+  isTokenBeforeCredentialEpoch: (user: { tokensValidAfter?: Date | string | null }, iat: unknown) =>
+    jest.requireActual("../services/authService").isTokenBeforeCredentialEpoch(user, iat),
   verifyToken: jest.fn((token: string) => JSON.parse(Buffer.from(token, "base64").toString("utf8"))),
   generateToken: jest.fn((userId: string) => Buffer.from(JSON.stringify({ userId })).toString("base64")),
   getCachedUserWithRoles: jest.fn(async () => AUTH_USER_PAYLOAD),
@@ -119,7 +130,11 @@ describe("GET /api/agency/ceiling (D-11 remaining allowance)", () => {
 describe("ceiling enforcement at create (AGENCY-04 D-12/D-13, Pitfall 9)", () => {
   it("breach inside the transaction → 409 { error, quota: 'users' }", async () => {
     // The in-transaction re-check: count returns 2 with ceiling 2 → breach.
-    (p.user.findUnique as jest.Mock).mockResolvedValue({ id: AGENCY_ID, maxSponsoredUsers: 2 });
+    // The 219 section guard (assertSectionModify) reads the FRESH user with
+    // roles (resolveUserSections re-read via prisma — never the auth-cache
+    // payload); without the roles arm the guard's roles iteration throws and
+    // fail-closes to 403 {section} BEFORE the ceiling 409 can fire.
+    (p.user.findUnique as jest.Mock).mockResolvedValue({ id: AGENCY_ID, maxSponsoredUsers: 2, roles: [{ role: { permissions: [{ permissionName: "agency:users:manage" }] } }] });
     (p.userSponsorship.count as jest.Mock).mockResolvedValue(2);
     const res = await request(makeApp())
       .post("/api/agency/users")
@@ -127,6 +142,31 @@ describe("ceiling enforcement at create (AGENCY-04 D-12/D-13, Pitfall 9)", () =>
       .send({ username: "another.sub", email: "another@example.test" });
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ error: "User ceiling reached", quota: "users" });
+  });
+
+  // quick 261001-wgv: the LICENSE seat limit (max_users) fires BEFORE the
+  // per-sponsor ceiling — real licenseService (no LICENSE_KEY in .env.test →
+  // Community default 5) vs user.count 5 → denial; sponsor count stays 0
+  // because the seat arm never reaches it.
+  it("license seat limit reached → 402 { error, feature: 'max_users', limit, current, tier }", async () => {
+    (p.user.findUnique as jest.Mock).mockResolvedValue({ id: AGENCY_ID, maxSponsoredUsers: 5, roles: [{ role: { permissions: [{ permissionName: "agency:users:manage" }] } }] });
+    (p.userSponsorship.count as jest.Mock).mockResolvedValue(0);
+    (p.user.count as jest.Mock).mockResolvedValue(5);
+    const res = await request(makeApp())
+      .post("/api/agency/users")
+      .set("Authorization", `Bearer ${tokenFor(AGENCY_ID)}`)
+      .send({ username: "seat.sub", email: "seat@example.test" });
+    expect(res.status).toBe(402);
+    expect(res.body).toMatchObject({
+      error: "User limit reached. Your license allows up to 5 users.",
+      feature: "max_users",
+      limit: 5,
+      current: 5,
+      tier: "community",
+    });
+    // The seat arm precedes BOTH the ceiling check and user creation.
+    expect(p.userSponsorship.create).not.toHaveBeenCalled();
+    expect(p.user.create).not.toHaveBeenCalled();
   });
 
   it("admin creation bypasses the ceiling (admin is terminal — isAdmin gate)", async () => {

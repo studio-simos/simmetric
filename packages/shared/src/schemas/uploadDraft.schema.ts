@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -36,18 +36,69 @@ const draftMimeTypeSchema = z.enum([
   "image/tiff",
 ]);
 
+// ─── Upload size limit policy (runtime-configurable) ─────────────────────
+// The 100 MB upload cap is no longer a hardcoded constant: the operator sets it
+// via the MAX_UPLOAD_SIZE_MB env var (server + collector env schemas, default
+// 100; documented in .env.example + docs/CONFIGURATION.md). Shared cannot read
+// the caller's validated env (zero runtime deps beyond zod), so the SERVER
+// pushes the resolved value into this policy holder at boot (config/env.ts
+// getEnv() → setUploadSizeLimit()). Consumers:
+//   - createUploadDraftSchema (below) — the fileSize cap via superRefine, so
+//     the check reads the CURRENT holder value at PARSE time (module-load-time
+//     .max() would snapshot the default and miss the operator value).
+//   - frontend (DEFAULT_UPLOAD_SIZE_MB re-exported for the runtime limit
+//     served by GET /api/auth/auth-config → maxUploadBytes).
+// Default 100 MB byte-identical to the historical D-04 cap (104857600). The
+// holder is process-local state — a server restart re-pins it from env.
+export const DEFAULT_UPLOAD_SIZE_MB = 100;
+
+const uploadSizePolicy = {
+  maxBytes: DEFAULT_UPLOAD_SIZE_MB * 1024 * 1024,
+};
+
+/** Server boot seam: set the policy from MAX_UPLOAD_SIZE_MB (already Zod-validated). */
+export function setUploadSizeLimit(maxBytes: number): void {
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) {
+    throw new Error(`Invalid upload size limit: ${maxBytes}`);
+  }
+  uploadSizePolicy.maxBytes = maxBytes;
+}
+
+function getUploadSizeLimitBytes(): number {
+  return uploadSizePolicy.maxBytes;
+}
+
+const uploadFileSizeTooLargeMessage = (maxBytes: number): string =>
+  `File size exceeds the upload limit of ${maxBytes} bytes`; // mirrors the multer LIMIT_FILE_SIZE gate
+
 // D-06: IDOR defense-in-depth. createUploadDraftSchema validates ONLY the
 // client-controlled multipart metadata. The server sets every other field:
 //   id (uuid default), the owner FK (JWT — never client-controllable), filePath
 //   (multer dest), parseStatus="uploaded" (default), ragEnabled/kbEnabled=false,
 //   assignedArchiveId=null, ragJobId/kbJobId=null, expiresAt=now()+retention,
 //   createdAt/updatedAt. Client cannot control FK/status/expiry.
-export const createUploadDraftSchema = z.object({
-  workspaceId: z.string().uuid("Invalid workspace ID"),
-  originalName: z.string().min(1).max(255), // D-04: 255 chars, OS-safe
-  fileSize: z.number().int().positive().max(104857600), // D-04: 100MB cap
-  mimeType: draftMimeTypeSchema,
-});
+//
+// The fileSize cap used to be the static D-04 `.max(104857600)`; since the
+// MAX_UPLOAD_SIZE_MB env var landed it is a superRefine reading
+// uploadSizePolicy.maxBytes at parse time (the route's multer wall reads the
+// same env value — the two gates stay aligned by construction).
+export const createUploadDraftSchema = z
+  .object({
+    workspaceId: z.string().uuid("Invalid workspace ID"),
+    originalName: z.string().min(1).max(255), // D-04: 255 chars, OS-safe
+    fileSize: z.number().int().positive(), // upper cap = superRefine below (MAX_UPLOAD_SIZE_MB)
+    mimeType: draftMimeTypeSchema,
+  })
+  .superRefine((data, ctx) => {
+    const maxBytes = uploadSizePolicy.maxBytes;
+    if (data.fileSize > maxBytes) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["fileSize"],
+        message: uploadFileSizeTooLargeMessage(maxBytes),
+      });
+    }
+  });
 type CreateUploadDraftInput = z.infer<typeof createUploadDraftSchema>;
 
 // D-03: body of POST /api/uploads/:id/assign (route Fase 69). Booleans drive the

@@ -3,6 +3,11 @@
  */
 
 const { Client } = require("pg");
+const path = require("path");
+// Same main-process rule as jest.globalSetup.js: teardown must drop the
+// template/worker DBs on the SAME server that created them. Non-overriding,
+// so an exported DATABASE_URL still wins.
+require("dotenv").config({ path: path.join(__dirname, ".env.test") });
 
 const BASE_DB_URL =
   process.env.DATABASE_URL ||

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -11,23 +11,47 @@ import { DEFAULT_ORG_ID } from "@simmetric-chat/shared";
 import { logger } from "../utils/logger";
 import prisma from "../utils/prisma";
 import { getStorageProvider } from "./storageProvider";
+// Phase 210 (FILEORG-01, D-05): central user-scoped key builder — resize
+// puts and delete probes route through it (single-producer discipline).
+import { buildUserStorageKey } from "./storage/userStorageKeys";
 
 export const AVATAR_SIZES = [32, 64, 128] as const;
 const AVATAR_DIR = "storage/uploads/avatars";
-export const AVATAR_MAX_SIZE = 512 * 1024; // 512 KB per D-01
+const AVATAR_TMP_DIR = "storage/uploads/avatars/tmp/";
+const AVATAR_ALLOWED_MIME = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
-export const avatarUpload = multer({
-  dest: "storage/uploads/avatars/tmp/",
-  limits: { fileSize: AVATAR_MAX_SIZE },
-  fileFilter: (_req: Express.Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-    const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif"];
-    if (allowed.includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error(`Unsupported file type: ${file.mimetype}`));
-    }
-  },
-});
+/**
+ * Phase 259 (PROF-01): the MIME gate is an exported, standalone filter so the
+ * upload factory and its unit pins share one implementation. The rejection
+ * message is part of the legacy 400 contract — do not reword it.
+ */
+export function avatarFileFilter(
+  _req: Express.Request,
+  file: Express.Multer.File,
+  cb: multer.FileFilterCallback,
+): void {
+  if (AVATAR_ALLOWED_MIME.includes(file.mimetype)) {
+    cb(null, true);
+  } else {
+    cb(new Error(`Unsupported file type: ${file.mimetype}`));
+  }
+}
+
+/**
+ * Per-request multer instance (Phase 259, PROF-01). The byte limit is the
+ * effective avatar cap resolved at request start by `safeGetAvatarMaxBytes`,
+ * never a module-level constant: the route resolves the cap ONCE and builds
+ * the parser with that exact value. Multer hands busboy `maxBytes + 1`, so a
+ * file of exactly `maxBytes` passes and only a strictly larger one trips
+ * `LIMIT_FILE_SIZE` during the stream (before buffering).
+ */
+export function createAvatarUpload(maxBytes: number) {
+  return multer({
+    dest: AVATAR_TMP_DIR,
+    limits: { fileSize: maxBytes },
+    fileFilter: avatarFileFilter,
+  });
+}
 
 /**
  * Resolve the organization id that prefixes avatar provider keys (D-03 row's-org
@@ -62,15 +86,25 @@ async function resolveUserOrgId(userId: string): Promise<string> {
  * legacy name shapes) — callers then skip the provider arm; the fs arm
  * still runs.
  */
-function extractUserIdFromFilename(filename: string): string | null {
+/**
+ * Phase 210 Plan 03: exported for the basename-parsing contract pin —
+ * the leaf shape {userId}-{ts}.webp is unchanged by the v2 prefix, so
+ * the URL-decoding contract must hold with the folder above it.
+ */
+export function extractUserIdFromFilename(filename: string): string | null {
   const match = /^(.+)-(\d+)\.webp$/.exec(filename);
   return match?.[1] ?? null;
 }
-
 /**
- * Best-effort provider delete of the three size variants under
- * {orgId}/avatars/{size}/{filename}.webp. Never throws — cleanup must not
- * mask the primary operation (reaper try/catch-warn shape).
+ * Best-effort provider delete of the three size variants. Phase 210
+ * (FILEORG-01, D-02): the v2 per-user key ({orgId}/users/{folder}/uploads/
+ * avatars/{size}/{filename}) is probed FIRST — the same chain the writer
+ * used — then the 184-era key ({orgId}/avatars/{size}/{filename}) as a
+ * SECOND best-effort delete, so replaced pre-210 avatars' provider bytes
+ * are reclaimed at the existing cleanup point instead of leaking (they are
+ * unreachable through the v2 arm after the prefix shift). Never throws —
+ * cleanup must not mask the primary operation (reaper try/catch-warn
+ * shape).
  */
 async function deleteProviderAvatarKeys(orgId: string, filename: string): Promise<void> {
   let provider;
@@ -85,13 +119,33 @@ async function deleteProviderAvatarKeys(orgId: string, filename: string): Promis
     });
     return;
   }
+  // The v2 arm needs the folder — derived from the basename userId (the
+  // leaf shape {userId}-{ts}.webp is unchanged, so parsing still works).
+  const userId = extractUserIdFromFilename(filename);
   for (const size of AVATAR_SIZES) {
-    const key = `${orgId}/avatars/${size}/${filename}`;
+    if (userId) {
+      try {
+        const v2Key = await buildUserStorageKey({
+          organizationId: orgId,
+          userId,
+          purpose: "uploads",
+          filename: `avatars/${size}/${filename}`,
+        });
+        await provider.delete(v2Key);
+      } catch (err) {
+        logger.debug(`[avatar] provider delete failed for size ${size} (v2 arm, best-effort)`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    // 184-era probe: pre-210 avatar bytes live under the flat org prefix —
+    // unreachable through the v2 arm after the prefix shift.
+    const legacyKey = `${orgId}/avatars/${size}/${filename}`;
     try {
-      await provider.delete(key);
+      await provider.delete(legacyKey);
     } catch (err) {
-      logger.debug(`[avatar] provider delete failed for size ${size} (best-effort)`, {
-        key,
+      logger.debug(`[avatar] provider delete failed for size ${size} (184-arm, best-effort)`, {
+        key: legacyKey,
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -119,11 +173,19 @@ export async function resizeAvatar(inputPath: string, userId: string, organizati
       .webp({ quality: 85 })
       .toFile(dest);
     // D-03: the resized webp rides the local tmp, then lands in the provider
-    // under {orgId}/avatars/{size}/{filename}.webp. provider.put is
-    // overwrite-idempotent; a mid-loop failure leaves prior sizes servable
-    // (user.avatar is only updated after ALL puts succeed — routes/users.ts
-    // ordering invariant).
-    await provider.put(dest, `${orgId}/avatars/${size}/${filename}.webp`);
+    // under the per-user v2 layout {orgId}/users/{folder}/uploads/avatars/
+    // {size}/{filename}.webp (Phase 210, FILEORG-01 — builder-minted, no
+    // inline template). provider.put is overwrite-idempotent; a mid-loop
+    // failure leaves prior sizes servable (user.avatar is only updated
+    // after ALL puts succeed — routes/users.ts ordering invariant). The
+    // PUBLIC URL below stays byte-identical — only the physical key moves.
+    const key = await buildUserStorageKey({
+      organizationId: orgId,
+      userId,
+      purpose: "uploads",
+      filename: `avatars/${size}/${filename}.webp`,
+    });
+    await provider.put(dest, key);
     if (size === 128) {
       primaryPath = `/avatars/128/${filename}.webp`;
     }

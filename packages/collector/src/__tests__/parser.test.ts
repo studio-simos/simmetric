@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { deflateRawSync } from "zlib";
 
 // Mock officeparser — the module under test for the fallback behavior.
 jest.mock("officeparser", () => ({
@@ -35,10 +36,44 @@ jest.mock("../config/env", () => ({
 }));
 
 import { parseOfficeFileAsync } from "officeparser";
-import { parseFile } from "../services/parser";
+import { parseFileCapped as parseFile } from "../services/parserCore";
 import { logger } from "../utils/logger";
 
 const mockedParseOffice = parseOfficeFileAsync as unknown as jest.Mock;
+
+/**
+ * A real one-entry ZIP. Since 252's streaming verification, a `.pptx` upload
+ * must be an actual container: the placeholder bytes used to pass the guard
+ * only because it trusted declared sizes and never inflated anything.
+ */
+function minimalZip(): Buffer {
+  const name = Buffer.from("ppt/slides/slide1.xml", "utf8");
+  const data = deflateRawSync(Buffer.from("<p>slide</p>"));
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(8, 8);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(Buffer.byteLength("<p>slide</p>"), 22);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(data.length, 20);
+  central.writeUInt32LE(Buffer.byteLength("<p>slide</p>"), 24);
+  central.writeUInt16LE(name.length, 28);
+  central.writeUInt32LE(0, 42);
+  const centralDir = Buffer.concat([central, name]);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(30 + name.length + data.length, 16);
+  return Buffer.concat([local, name, data, centralDir, eocd]);
+}
 
 describe("parseOffice PPTX fallback", () => {
   let tmpDir: string;
@@ -48,8 +83,8 @@ describe("parseOffice PPTX fallback", () => {
     mockedParseOffice.mockReset();
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "parser-test-"));
     pptxPath = path.join(tmpDir, "sample.pptx");
-    // Write a placeholder bytes — parseOffice only forwards the path to officeparser.
-    fs.writeFileSync(pptxPath, Buffer.from("placeholder"));
+    // A REAL container: since 252 the ZIP is inflate-verified before parsing.
+    fs.writeFileSync(pptxPath, minimalZip());
   });
 
   afterEach(() => {

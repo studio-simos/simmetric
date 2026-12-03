@@ -25,7 +25,7 @@ works (request ID saved on AuthnRequest, consumed on callback; a replayed assert
 |------|--------|
 | IdP-initiated (unsolicited) SSO | Rejected **by design** once D-01 lands: `validateInResponseTo: always` throws "InResponseTo is missing from response" for assertions without `InResponseTo` (saml.js:642). Documented behavior — do NOT test. |
 | Multi-instance replay protection | `InMemoryCacheProvider` is per-instance; cross-instance replay needs a shared store (TEC-03 Redis is not wired to SAML). See Accepted-Risk Appendix. |
-| SAML SLO (single logout) | Not supported — logout verify callback returns an error by design. |
+| SAML SLO (single logout) verification | SLO **is implemented** (Phase 7, SLO-01 — `POST`/`GET /api/auth/saml/logout` at enterprise `saml.ts:278-279`, `SingleLogoutService` advertised at `samlStrategy.ts:134-163`, real logout verify callback at `samlStrategy.ts:206-238`); not exercised by this runbook. |
 
 ## Pre-requisites
 
@@ -79,11 +79,10 @@ full PEM (`-----BEGIN CERTIFICATE-----…-----END CERTIFICATE-----`). This PEM i
 in the SsoConfig payload (the strategy uses it as `idpCert`).
 
 > **Do NOT use `GET /api/auth/saml/metadata` as the first configuration step.** The route 400s
-> until the strategy exists (enterprise `saml.ts`: login 400 at lines 71-78, metadata 400 at
-> lines 156-160). The strategy is registered only at boot (`initSamlStrategy` — enterprise
-> `index.ts:108-113`), so after the `PUT /api/sso/config` you MUST restart the server. Configure
-> the client manually as above; metadata import is an optional second pass after the config
-> save + restart.
+> until the strategy exists (enterprise `saml.ts`: login route at line 94 with its 400 arm at
+> line 98; metadata route at line 303 with its 400 arm at lines 305-306). Configure the client
+> manually as above; metadata import is an optional second pass after the config save — no
+> restart is needed (see below).
 
 ### OIDC client (Flow B)
 
@@ -91,7 +90,7 @@ Create a client with protocol **OpenID Connect**:
 
 | Setting | Value |
 |---------|-------|
-| Client authentication | **Client id and secret** (basic auth — `token_endpoint_auth_method: "client_secret_basic"` is hardcoded at line 113 of `simmetric-enterprise/src/services/oidcClient.ts` inside `createOIDCClient`; do NOT pick "JWT bearer" or "private key JWT") |
+| Client authentication | **Client id and secret** (basic auth — `token_endpoint_auth_method: "client_secret_basic"` is hardcoded at line 100 of `simmetric-enterprise/src/services/oidcClient.ts` inside `createOIDCClient` (declared at line 93); do NOT pick "JWT bearer" or "private key JWT") |
 | Client ID | `simmetric-chat` |
 | Valid redirect URIs | `http://localhost:3000/api/auth/oidc/callback` |
 | Standard flow | ON (authorization code) |
@@ -105,17 +104,20 @@ Create a client with protocol **OpenID Connect**:
 
 Discovery URL (behind the TLS proxy): `https://localhost:8443/realms/simmetric-chat/.well-known/openid-configuration`.
 
-## Config + Restart (load-bearing step)
+## Config (no restart required)
 
-> **WARNING — load-bearing ordering invariant.** The SAML strategy is initialized ONLY at boot
-> (`initSamlStrategy(ctx)` — `simmetric-enterprise/src/index.ts:108-113`). The SSO routes moved
-> to the enterprise package in Phase 143 (EPA-03; community `packages/server/src/index.ts:406-409`
-> confirms the move). `PUT /api/sso/config` (`simmetric-enterprise/src/routes/sso.ts:66-112`)
-> saves the config but does NOT re-init the strategy — for `saml` + `enabled` it only logs a
-> debug message ("SAML config saved — strategy re-init pending Plan 02"; TODO at sso.ts:82-88).
-> **A server restart IS required after saving a SAML config.**
-> A failed strategy init at boot does not crash the server — if SAML routes still 400 after
-> the restart, check the boot log for `[enterprise] SAML strategy init failed`.
+> **No restart required after a config save.** `PUT /api/sso/config`
+> (`simmetric-enterprise/src/routes/sso.ts`, route at line 75) saves the config and then
+> re-initialises the SAML strategy in-process whenever `provider === "saml"` —
+> `await initSamlStrategy(ctx)` at `sso.ts:78-101`, commented "registers the passport strategy
+> WITHOUT a server restart" (`passport.use` overwrites by name). Switching away from SAML calls
+> `unloadSamlStrategy()` instead. Boot-time init remains as a fallback
+> (`initSamlStrategy(ctx)` — `simmetric-enterprise/src/index.ts:186-188`).
+> The SSO routes moved to the enterprise package in Phase 143 (EPA-03; community
+> `packages/server/src/index.ts:160-163` (further move notes at `:194-197`, `:878-880`, `:978-980`) confirms the move).
+> Lifecycle failures are fail-open: the config IS saved and the failure is logged — check for
+> `[sso] SAML strategy re-init failed after config save (strategy torn down, config saved)` in the server log, or the
+> boot-time `[enterprise] SAML strategy init failed`.
 
 ### SAML config
 
@@ -152,12 +154,10 @@ curl -sS -X PUT http://localhost:3000/api/sso/config \
 
 Expected: 200 with the sanitized config (`clientSecretConfigured: true`).
 
-### Restart the server
+### Verify the strategy
 
-```bash
-# stop the dev server, then start it again (tsx src/index.ts)
-# on boot the log must show: [saml] SAML strategy initialized
-```
+The `PUT` above re-initialised the strategy in-process — no restart is needed. The server log
+must show `[saml] SAML strategy initialized` (the boot-time init logs the same line).
 
 Verify the strategy exists before proceeding:
 
@@ -183,7 +183,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" http://localhost:3000/api/auth/saml/lo
 3. Keycloak redirects to `http://localhost:3000/api/auth/oidc/callback?state=…&iss=…&code=…`.
 4. **Expected:** browser lands on `/oauth/callback?token=<JWT>`.
    - State CSRF: the callback compares the `state` query param against the signed
-      `oidc_state` cookie (state compare — `storedState !== state` — at `simmetric-enterprise/src/routes/oidc.ts:252-258`); a mismatch redirects to
+      `oidc_state` cookie (state compare — `storedState !== state` — at `simmetric-enterprise/src/routes/oidc.ts:258-263`); a mismatch redirects to
      `/login?error=invalid_state`.
    - Nonce: `oidc_nonce` signed cookie + `expectedNonce` in `authorizationCodeGrant`.
 
@@ -228,7 +228,7 @@ redirect_uri` → consent → `302 /oauth/callback?token=JWT`.
 | 2 | Flow B (OIDC) completes: 302 → `/oauth/callback?token=<JWT>` | ☑ |
 | 3 | Replay-Rejection test: 2nd POST of a consumed SAMLResponse → 302 `/login?error=saml_auth_failed` | ☑ |
 | 4 | Server log shows `[saml] SAML authentication succeeded` then `[saml] SAML authentication failed` (replay) | ☑ |
-| 5 | Restart-after-PUT step executed (strategy initialized on boot) | ☑ |
+| 5 | SAML strategy live after the PUT without a restart (in-process re-init at `sso.ts:78-101`) | ☑ |
 | 6 | Throwaway dev credentials used only (no production creds in this runbook) | ☑ |
 
 **Sign-off line (user-filled per D-03):**
@@ -253,16 +253,16 @@ wired into `samlStrategy.ts` — out of scope for this phase.
 
 | Failure | Symptom | Resolution |
 |---------|---------|------------|
-| SAML routes 400 after config | Strategy not initialized | Restart the server — the strategy is initialized only at boot (`simmetric-enterprise/src/index.ts:108-113`); the PUT handler does not re-init it (TODO at `sso.ts:82-88`, only a debug log). If it still 400s after restart, check the boot log for `[enterprise] SAML strategy init failed` |
+| SAML routes 400 after config | Strategy not initialized | The PUT handler re-inits in-process (`sso.ts:78-101`); check the server log for `[sso] SAML strategy re-init failed after config save (strategy torn down, config saved)`. If the failure is at boot, check `[enterprise] SAML strategy init failed` (`simmetric-enterprise/src/index.ts:188`) |
 | IdP-initiated SSO broken | "InResponseTo is missing from response" | **Expected** once D-01 lands — `validateInResponseTo: always` rejects unsolicited assertions by design (Pitfall 2) |
 | Legitimate slow IdP round-trip rejected | "InResponseTo is not valid" on a fresh login | Unlikely within 8h (library default `keyExpirationPeriodMs: 28_800_000`); do NOT lower the expiry — too-short expiry rejects legitimate slow round-trips (Pitfall 1) |
-| Replay accepted | 2nd POST of a consumed assertion succeeds | D-01 options missing or server not restarted; verify `validateInResponseTo: ValidateInResponseTo.always` + `cacheProvider` in `samlStrategy.ts` and restart |
+| Replay accepted | 2nd POST of a consumed assertion succeeds | D-01 options missing, or the running build predates the fix; re-save the SSO config (in-process re-init) and verify `validateInResponseTo: ValidateInResponseTo.always` + `cacheProvider` in `samlStrategy.ts` |
 | OIDC callback → `/login?error=invalid_state` | State mismatch | Cookie expired (10 min) or provider not echoing state; re-run the login flow |
 | Keycloak `400 "Invalid parameter: redirect_uri"` on the authorize request | Server predates the G-123-1 fix — authorization URL built without `redirect_uri` | Pull latest code, restart the server, verify the authorize URL contains `redirect_uri` |
 | OIDC discovery fails with an https-issuer / TLS error | openid-client v6 requires `https://` discovery URLs | Run Keycloak behind a TLS proxy + `NODE_EXTRA_CA_CERTS` (dev-only) or use an HTTPS-terminated IdP |
 
 **Reverting D-01 (rollback):** remove the two constructor options
-(`validateInResponseTo` + `cacheProvider`) from `simmetric-enterprise/src/services/samlStrategy.ts` (lines 88-94)
+(`validateInResponseTo` + `cacheProvider`) from `simmetric-enterprise/src/services/samlStrategy.ts` (lines 171-177)
 and restart the server. Note: this re-opens replay acceptance — only do this temporarily and
 re-apply the fix.
 

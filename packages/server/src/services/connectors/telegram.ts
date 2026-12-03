@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 // Phase 198 (198-03 Tasks 1-2, D-13/D-14/D-16/D-17/D-18) — the Telegram
 // platform adapter: fetch-direct Bot API transport (NO SDK — telegraf /
@@ -31,8 +34,7 @@ import type {
   IncomingMessage,
   PlatformAdapter,
   PollBatch,
-} from "./base";
-import { registerAdapter } from "./registry";
+} from "@simmetric-chat/shared";
 
 // ===== D-14: webhook secret generation =====
 
@@ -40,7 +42,7 @@ import { registerAdapter } from "./registry";
  * Module-level base-URL override (198-04, OQ-1 option (b)): the E2E fake
  * (botApiEndpoint.ts) sets this via the dev-only /api/__tests__ helper so
  * the adapter's botApi calls hit the in-process fake. botApi consults this
- override BEFORE getEnv().TELEGRAM_API_URL; null = production semantics.
+ * override BEFORE getEnv().TELEGRAM_API_URL; null = production semantics.
  */
 let telegramApiBaseOverride: string | null = null;
 
@@ -93,8 +95,8 @@ interface TelegramUpdate {
   [key: string]: unknown;
 }
 
-/** Poll result: the shared PollBatch contract (base.ts — WR-06). */
-export type { PollBatch } from "./base";
+/** Poll result: the shared PollBatch contract (@simmetric-chat/shared — WR-06). */
+export type { PollBatch } from "@simmetric-chat/shared";
 
 // ===== Structured adapter error =====
 
@@ -283,9 +285,10 @@ export function splitMessage(text: string, limit = 4000): string[] {
 /**
  * TelegramAdapter (D-13, spec §2.3.1): fetch-direct Bot API transport. The
  * token is decrypted per call from the connector row (never cached in module
- * state beyond the call — threat register boundary #3). Registered at module
- * load: `registry.isPlatformImplemented("telegram")` flips true, unblocking
- * the 198-01b create/validate/test 400s.
+ * state beyond the call — threat register boundary #3). This file has NO
+ * import side effects: the explicit community init (initConnectors.ts, D-04)
+ * registers the instance, flipping registry.isPlatformImplemented("telegram")
+ * true and unblocking the 198-01b create/validate/test 400s.
  */
 export class TelegramAdapter implements PlatformAdapter {
   /**
@@ -300,15 +303,26 @@ export class TelegramAdapter implements PlatformAdapter {
     payload?: Record<string, unknown>
   ): Promise<BotApiResponse> {
     const base = telegramApiBaseOverride ?? getEnv().TELEGRAM_API_URL; // override wins (OQ-1 (b)); env is the air-gap lever
-    const res = await fetch(`${base}/bot${token}/${method}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload ?? {}),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${base}/bot${token}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload ?? {}),
+      });
+    } catch (err: unknown) {
+      // Transport rejection (DNS/TLS/network): the raw undici error can carry
+      // the request URL — and therefore the bot token — in its message.
+      // Re-throw a sanitized structured failure; log the error CLASS only
+      // (T-198-10 / T-247: the token never reaches a log line or a response).
+      const errName = err instanceof Error ? err.name : "UnknownError";
+      logger.warn("[connectors] Telegram transport failure", { method, errName });
+      throw new TelegramApiError(method, null, "transport failure");
+    }
     let parsed: BotApiResponse;
     try {
       parsed = (await res.json()) as BotApiResponse;
-    } catch (err: unknown) {
+    } catch {
       // Non-JSON body (proxy/error page): surface as a structured failure
       // without any body echo (could carry request material — T-198-10).
       throw new TelegramApiError(method, res.status, `non-JSON response (status ${res.status})`);
@@ -477,7 +491,6 @@ export class TelegramAdapter implements PlatformAdapter {
     text: string
   ): Promise<{ platformMessageId?: string }> {
     const token = this.tokenOf(connector);
-    const html = markdownToTelegramHtml(text);
     const segments = splitMessage(text, 4000);
     let lastMessageId: string | undefined;
 
@@ -606,8 +619,3 @@ export class TelegramAdapter implements PlatformAdapter {
   }
 }
 
-// ===== Registry registration (module load, D-13) =====
-
-// The 198-01b create/validate/test routes' 400 "Platform not implemented yet"
-// flips to the adapter-driven paths automatically once THIS import runs.
-registerAdapter("telegram", new TelegramAdapter());

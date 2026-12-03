@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -28,6 +28,20 @@ export const bulkGrantWorkspaceAccessSchema = z.object({
   userIds: z.array(z.string().uuid()).min(1),
   role: z.enum(["owner", "editor", "viewer"]).default("viewer"),
 });
+
+// ===== Project Access Route Schemas (Phase 215 gap closure, CR-03) =====
+
+/**
+ * Phase 215 gap closure (CR-03): the projects accession body — userId is a
+ * VALIDATED uuid (the malformed-body hazard was deleteMany stripping the
+ * undefined filter key into a mass-revoke). Route-body schema discipline:
+ * declared in shared (the sibling grantWorkspaceAccessRouteSchema idiom),
+ * never per-package.
+ */
+export const projectAccessBodySchema = z.object({
+  userId: z.string().uuid("Invalid user ID"),
+});
+type ProjectAccessBodyInput = z.infer<typeof projectAccessBodySchema>;
 
 /**
  * Phase 189 (D-15): list-entry wire shape for GET /:workspaceId/access —

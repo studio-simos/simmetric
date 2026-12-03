@@ -5,6 +5,9 @@ import { Pool } from "pg";
 import { DEFAULT_ORG_ID, DEFAULT_ROLE_MENU_SECTIONS, PERMISSION_NAMES, PROVIDER_PRESETS } from "@simmetric-chat/shared";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
+import { writeFile, unlink } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
@@ -85,17 +88,24 @@ async function verifyDefaultOrgExists(): Promise<void> {
 // KEEP IN SYNC with PERMISSION_NAMES in @simmetric-chat/shared
 // The seed_rbac() SQL procedure is idempotent (ON CONFLICT DO NOTHING on all
 // INSERTs). Re-running prisma db seed produces no duplicate permissions or
-// role-permission links. The admin role is linked to all 41 PERMISSION_NAMES
+// role-permission links. The admin role is linked to all 46 PERMISSION_NAMES
 // (Phase 190 grew it to 35 with the skill-permission surface; Phase 192 added
 // the 36th, dlp:unmask — admin-only by DEFAULT_USER_ROLE exclusion; Phase 195
 // added the 37th, mcp:oauth:manage — admin-only by DEFAULT_USER_ROLE
 // exclusion; Phase 198 added the 38th/39th, connector:manage + connector:view
 // — admin-only by DEFAULT_USER_ROLE exclusion; Phase 202 added the 40th,
 // plugins:manage — admin-only by DEFAULT_USER_ROLE exclusion; Phase 206 added
-// the 41st, agency:users:manage — non-delegable via DELEGATION_DENYLIST); the user
-// role is linked to the 15 DEFAULT_USER_ROLE.permissions (11 base + 4 skill
-// grants — WR-04: skill:delete rides the user role too, owner-or-admin still
-// enforced server-side).
+// the 41st, agency:users:manage — non-delegable via DELEGATION_DENYLIST;
+// Phase 209 added the 42nd, user:costs:manage — delegable to a Web Agency for
+// its own sub-users); the user role is linked to the 16 DEFAULT_USER_ROLE
+// permissions (11 base + 4 skill grants — WR-04: skill:delete rides the user
+// role too, owner-or-admin still enforced server-side — + the Quick
+// 261005-scn widget:manage own-widget grant, quota-gated fail-closed).
+// Phase 206 fix: the seed ALSO creates the two remaining DEFAULT_ROLES
+// (Utente Cloud = least-privilege cloud landing set; Web Agency = delegation-
+// capable set incl. agency:users:manage) — the constants' contract line
+// ("seeded on first boot via prisma/seed.ts") was unfulfilled for both,
+// leaving a fresh install without a Web Agency role to assign.
 export async function seedRbac(): Promise<void> {
   // Build the permission values list from PERMISSION_NAMES (runtime-derived,
   // not hardcoded). Each entry is ('<name>', '<description>').
@@ -180,6 +190,58 @@ export async function seedRbac(): Promise<void> {
       name: "agency:users:manage",
       description: "Create and manage own web-agency sub-users",
     },
+    // Phase 209 (COSTS-02/03, D-09) — 42nd: per-user model-pricing config.
+    // Regression-gate fix (Phase 211): the dev→main merge bumped PERMISSION_NAMES
+    // to 42 (d5451de7) without this twin entry — seed.ts was out of sync.
+    // Seeded for roles that spread [...PERMISSION_NAMES]; DEFAULT_USER_ROLE
+    // excludes it (delegable to a Web Agency for its own sub-users).
+    {
+      name: "user:costs:manage",
+      description: "Configure per-user cloud-model pricing",
+    },
+    // Phase 213 (VIS-01/03, D-01) — 43rd: event-log read access. Twin-entry
+    // sync fix (Phase 211 precedent, repeated — 215-07 gap-closure runtime
+    // precondition): PERMISSION_NAMES bumped to 43 in 213 without this twin —
+    // seedRbac threw on the invariant and the e2e runtime could not seed.
+    {
+      name: "eventlog:read",
+      description: "Read the immutable event log (audit surface)",
+    },
+    // Phase 214 (VIS-04/05, D-01) — 44th: analytics read access. Same
+    // twin-entry sync fix as eventlog:read (PERMISSION_NAMES bumped in 214).
+    {
+      name: "analytics:read",
+      description: "Read the analytics dashboard (self and own sub-users)",
+    },
+    // Quick 261005-scn (WOWN-01, D-02) — 45th: widget-ownership management.
+    // Twin-entry sync with PERMISSION_NAMES. The USER role links it
+    // (own-widget lifecycle is quota-gated fail-closed, D-03).
+    {
+      name: "widget:manage",
+      description: "Manage owned widgets (create within the assigned ceiling, edit their settings, grant their users)",
+    },
+    // Phase 221 (PRIVLOG-03/04, D-02) — 46th: privacy-ledger read. Twin-entry
+    // sync with PERMISSION_NAMES (missed by 221, surfaced by the v0.29 UAT +
+    // map refresh: seed.test 6/6 red on the invariant — the drift made every
+    // `npx prisma db seed` runtime (Docker entrypoint, e2e globalSetup) throw
+    // mid-seed and skip the steps after seedRbac). Description mirrors the
+    // seedService PERMISSION_DESCRIPTIONS entry verbatim.
+    {
+      name: "privacy:ledger:read",
+      description: "View the privacy ledger (what left the system online vs local)",
+    },
+    // Phase 2 (CORE-04) — 47th and 48th: Web Studio RBAC surface. Twin-entry
+    // sync with PERMISSION_NAMES (both invariants below — length AND exact
+    // order — enforce it); descriptions mirror the seedService
+    // PERMISSION_DESCRIPTIONS entries verbatim.
+    {
+      name: "webstudio:read",
+      description: "View Web Studio projects and the IDE shell",
+    },
+    {
+      name: "webstudio:write",
+      description: "Create and modify Web Studio projects",
+    },
   ];
   // Sanity check: the static list MUST match PERMISSION_NAMES from shared.
   if (allPermissions.length !== PERMISSION_NAMES.length) {
@@ -201,7 +263,9 @@ export async function seedRbac(): Promise<void> {
     .join(", ");
 
   // The user role permissions (DEFAULT_USER_ROLE.permissions — 11 base entries
-  // + the Phase 190 skill grants = 15; mirrors the shared constant, Pitfall 8).
+  // + the Phase 190 skill grants + the Quick 261005-scn widget:manage grant +
+  // the Phase 2 webstudio:read/webstudio:write grants = 18; mirrors the shared
+  // constant, Pitfall 8).
   const userPerms = [
     "workspace:read", "chat:read", "chat:write", "document:read",
     "document:write", "archive:read", "provider:read", "project:create",
@@ -211,14 +275,48 @@ export async function seedRbac(): Promise<void> {
     // server-side by the DELETE route; self-service deletion keeps max_skills
     // escapable without admin intervention).
     "skill:create", "skill:read", "skill:write", "skill:delete",
+    // Quick 261005-scn (WOWN-01 D-02): own-widget lifecycle (POST within the
+    // admin-assigned ceiling — NULL = fail-closed 0; PUT settings; grant
+    // per-widget users).
+    "widget:manage",
+    // Phase 2 (CORE-04): Web Studio — the default user edits their own site.
+    "webstudio:read", "webstudio:write",
   ];
   const userPermList = userPerms.map((p) => `'${p}'`).join(", ");
+
+  // Phase 206 (CLOUD-01 D-18 / AGENCY-01..03 D-19): the two remaining
+  // DEFAULT_ROLES — the constants' contract line says "These are seeded on
+  // first boot via prisma/seed.ts", but seed_rbac() created only admin + user:
+  // a fresh install had NO "Web Agency" role, so the delegation lattice
+  // (validateGrantSet ⊆ sponsor-effective ∖ DELEGATION_DENYLIST) was unreachable
+  // without a manual role build via the Roles CRUD. Mirrored inline (same
+  // layering rule as userPerms — seed.ts cannot import DEFAULT_ROLES bodies
+  // beyond the name/description/isDefault keys it may reference).
+  const cloudPerms = [
+    "workspace:read", "chat:read", "chat:write", "document:read",
+    "document:write", "archive:read", "provider:read", "memory:read",
+    "memory:write", "skill:read",
+  ];
+  const cloudPermList = cloudPerms.map((p) => `'${p}'`).join(", ");
+  const webAgencyPerms = [
+    "workspace:read", "workspace:write", "chat:read", "chat:write",
+    "document:read", "document:write", "archive:read", "archive:write",
+    "provider:read", "project:create", "workspace:create", "memory:read",
+    "memory:write", "skill:create", "skill:read", "skill:write",
+    "skill:delete", "agency:users:manage", "eventlog:read", "analytics:read",
+    // Phase 2 (CORE-04): building and editing client sites IS the agency use
+    // case — both grants ride the role (delegable, not denylisted).
+    "webstudio:read", "webstudio:write",
+  ];
+  const webAgencyPermList = webAgencyPerms.map((p) => `'${p}'`).join(", ");
 
   const procedureSql = `
 CREATE OR REPLACE FUNCTION seed_rbac() RETURNS void AS $$
 DECLARE
   admin_role_id TEXT;
   user_role_id TEXT;
+  cloud_role_id TEXT;
+  web_agency_role_id TEXT;
 BEGIN
   -- Idempotent permission inserts (ON CONFLICT DO NOTHING).
   INSERT INTO "permissions" ("name", "description") VALUES
@@ -233,10 +331,24 @@ BEGIN
   INSERT INTO "roles" ("id", "name", "description", "isDefault", "createdAt", "updatedAt")
     VALUES (gen_random_uuid(), 'user', 'Standard user with limited access', true, now(), now())
   ON CONFLICT ("name") DO NOTHING;
+  -- Phase 206 (CLOUD-01 D-18): least-privilege cloud landing role (mirrors
+  -- DEFAULT_CLOUD_USER_ROLE verbatim — isDefault true is the registration
+  -- landing semantics, NOT uniqueness: both user/cloud carry it).
+  INSERT INTO "roles" ("id", "name", "description", "isDefault", "createdAt", "updatedAt")
+    VALUES (gen_random_uuid(), 'Utente Cloud', 'Cloud user — widget, knowledge/RAG and own memories (least privilege)', true, now(), now())
+  ON CONFLICT ("name") DO NOTHING;
+  -- Phase 206 (AGENCY-01..03 D-19): delegation-capable agency role (mirrors
+  -- DEFAULT_WEB_AGENCY_ROLE — non-admin by construction, agency:users:manage
+  -- possessed but NON-delegable via DELEGATION_DENYLIST).
+  INSERT INTO "roles" ("id", "name", "description", "isDefault", "createdAt", "updatedAt")
+    VALUES (gen_random_uuid(), 'Web Agency', 'Web agency — manages its own sub-users within its permission subset', false, now(), now())
+  ON CONFLICT ("name") DO NOTHING;
 
   -- Resolve the role IDs (the rows may pre-exist from a prior seed).
   SELECT "id" INTO admin_role_id FROM "roles" WHERE "name" = 'admin';
   SELECT "id" INTO user_role_id FROM "roles" WHERE "name" = 'user';
+  SELECT "id" INTO cloud_role_id FROM "roles" WHERE "name" = 'Utente Cloud';
+  SELECT "id" INTO web_agency_role_id FROM "roles" WHERE "name" = 'Web Agency';
 
   -- Link admin to ALL permissions (idempotent).
   INSERT INTO "role_permissions" ("roleId", "permissionName")
@@ -248,12 +360,28 @@ BEGIN
     SELECT user_role_id, "name" FROM "permissions"
     WHERE "name" IN (${userPermList})
   ON CONFLICT ("roleId", "permissionName") DO NOTHING;
+
+  -- Link the cloud landing role to DEFAULT_CLOUD_USER_ROLE.permissions (idempotent).
+  INSERT INTO "role_permissions" ("roleId", "permissionName")
+    SELECT cloud_role_id, "name" FROM "permissions"
+    WHERE "name" IN (${cloudPermList})
+  ON CONFLICT ("roleId", "permissionName") DO NOTHING;
+
+  -- Link the web-agency role to DEFAULT_WEB_AGENCY_ROLE.permissions (idempotent).
+  -- The delegation lattice stays server-side: grants for sub-users are
+  -- validated ⊆ (role defaults ∪ overrides) ∖ DELEGATION_DENYLIST by
+  -- validateGrantSet — the seeded list is the agency's OWN effective set,
+  -- never a permission the role could delegate beyond it.
+  INSERT INTO "role_permissions" ("roleId", "permissionName")
+    SELECT web_agency_role_id, "name" FROM "permissions"
+    WHERE "name" IN (${webAgencyPermList})
+  ON CONFLICT ("roleId", "permissionName") DO NOTHING;
 END;
 $$ LANGUAGE plpgsql;`;
 
   await prisma.$executeRawUnsafe(procedureSql);
   await prisma.$executeRaw`SELECT seed_rbac()`;
-  console.log(`[seed] Seeded RBAC via seed_rbac() procedure (${allPermissions.length} permissions, admin=all, user=${userPerms.length})`);
+  console.log(`[seed] Seeded RBAC via seed_rbac() procedure (${allPermissions.length} permissions, admin=all, user=${userPerms.length}, cloud=${cloudPerms.length}, web-agency=${webAgencyPerms.length})`);
 }
 
 async function seedMenuSections() {
@@ -284,168 +412,25 @@ async function seedMenuSections() {
   }
 }
 
-// D-16 AUGMENT (not replace): the 12 existing placeholder entries are kept
-// unchanged. 15 new curated entries with real URLs (D-15 approved) are appended
-// below. Runtime/admin-owned fields (installCount, healthStatus,
-// consecutiveFailures, lastHealthCheck) are intentionally absent from this
-// array — they are NOT seeded at bootstrap per D-03 (air-gap: no phone-home).
+// D-15 approved curated entries (MCP-06) — real URLs, mixed tiers.
+//
+// quick 261117-mcp-catalog (debug marketplace-dead-mcp-entries): the 12
+// hand-written placeholder entries that D-16 AUGMENT had kept are GONE. They
+// were never validated (11 hostnames DNS NXDOMAIN, mcp.postman.com/sse HTTP
+// 404) and the marketplace presented them as installable/healthy. The
+// corresponding rows are soft-deleted by migration
+// 20261117120100_mcp_catalog_dead_placeholders_soft_delete.
+//
+// Runtime/admin-owned fields (installCount, healthStatus, consecutiveFailures,
+// lastHealthCheck) are intentionally absent from this array — they are NOT
+// seeded at bootstrap per D-03 (air-gap: no phone-home).
+//
+// quick 261117-s7p: seven curated endpoints were re-verified on 2026-11-17
+// (401 = reachable/auth required, 200 = live MCP) and moved from retired
+// `/sse` to `/mcp` + streamable-http. Existing databases pick the change up
+// through the upsert update arm below on the next `prisma db seed` — the
+// Docker entrypoint runs it on every boot.
 export const MCP_CATALOG_ENTRIES = [
-    {
-      id: "b1e3f4a2-0001-4000-8000-000000000001",
-      name: "GitHub MCP Server",
-      url: "https://mcp.github.com/sse",
-      transportType: "sse",
-      description: "Official GitHub MCP server providing repository, issue, and PR tools for AI-assisted development workflows.",
-      category: "Developer Tools",
-      version: "1.2.0",
-      author: "GitHub",
-      verificationTier: "official",
-      lastCommitDate: new Date("2026-04-15T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0002-4000-8000-000000000002",
-      name: "Postman API Tools",
-      url: "https://mcp.postman.com/sse",
-      transportType: "sse",
-      description: "Community-maintained MCP server for Postman API collections and testing. Widely used and well-maintained.",
-      category: "API Tools",
-      version: "2.0.1",
-      author: "Postman Community",
-      verificationTier: "verified_community",
-      lastCommitDate: new Date("2026-03-20T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0003-4000-8000-000000000003",
-      name: "Filesystem Navigator",
-      url: "https://mcp.filesystem.dev/sse",
-      transportType: "sse",
-      description: "Community-verified MCP server for filesystem operations with safety sandboxing.",
-      category: "System Tools",
-      version: "0.9.5",
-      author: "FSDev Collective",
-      verificationTier: "verified_community",
-      lastCommitDate: new Date("2025-09-10T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0004-4000-8000-000000000004",
-      name: "Weather Data Provider",
-      url: "https://mcp.weather.example.com/sse",
-      transportType: "sse",
-      description: "Unverified community weather data MCP server. Provides current conditions and forecasts via Open-Meteo API.",
-      category: "Data Providers",
-      version: "1.0.0",
-      author: "WeatherFan",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2026-05-01T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0005-4000-8000-000000000005",
-      name: "SQL Database Explorer",
-      url: "https://mcp.sql-explorer.io/sse",
-      transportType: "sse",
-      description: "Community MCP server for exploring SQL databases with read-only queries. Supports PostgreSQL, MySQL, and SQLite.",
-      category: "Database",
-      version: "1.1.0",
-      author: "DBTools",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2026-02-28T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0006-4000-8000-000000000006",
-      name: "Docker Container Manager",
-      url: "https://mcp.docker-tools.dev/sse",
-      transportType: "sse",
-      description: "Manage Docker containers, images, and compose stacks via MCP. Requires Docker socket access.",
-      category: "DevOps",
-      version: "0.8.0",
-      author: "ContainerGuru",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-12-15T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0007-4000-8000-000000000007",
-      name: "Email Assistant",
-      url: "https://mcp.email-tools.com/sse",
-      transportType: "sse",
-      description: "Read, search, and compose emails via IMAP/SMTP. Supports Gmail, Outlook, and custom mail servers.",
-      category: "Productivity",
-      version: "1.3.0",
-      author: "MailBot",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-07-01T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0008-4000-8000-000000000008",
-      name: "Jira Integration",
-      url: "https://mcp.jira-connect.io/sse",
-      transportType: "sse",
-      description: "Create, update, and search Jira issues. Supports custom fields and sprint management.",
-      category: "Project Management",
-      version: "2.1.0",
-      author: "AgileTools",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-11-20T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0009-4000-8000-000000000009",
-      name: "Slack Notifier",
-      url: "https://mcp.slack-bridge.dev/sse",
-      transportType: "sse",
-      description: "Send messages and notifications to Slack channels. Read channel history with proper scoping.",
-      category: "Communication",
-      version: "1.0.1",
-      author: "ChatBridge",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2025-10-05T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0010-4000-8000-000000000010",
-      name: "Web Scraper",
-      url: "https://mcp.scraper-tools.org/sse",
-      transportType: "sse",
-      description: "Extract structured data from web pages with CSS selectors and XPath. Respects robots.txt.",
-      category: "Data Tools",
-      version: "0.7.2",
-      author: "DataMiner",
-      verificationTier: "unverified",
-      lastCommitDate: new Date("2026-01-10T00:00:00.000Z"),
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0011-4000-8000-000000000011",
-      name: "Obsidian Notes Sync",
-      url: "https://mcp.obsidian-bridge.com/sse",
-      transportType: "sse",
-      description: "Read and create Obsidian notes. Search vault contents with full-text and tag filtering.",
-      category: "Knowledge Management",
-      version: "1.0.0",
-      author: "NoteSync",
-      verificationTier: "unverified",
-      lastCommitDate: null,
-      headers: "{}",
-    },
-    {
-      id: "b1e3f4a2-0012-4000-8000-000000000012",
-      name: "Calendar Scheduler",
-      url: "https://mcp.calendar-tools.dev/sse",
-      transportType: "sse",
-      description: "Create and manage calendar events across Google Calendar, Outlook, and CalDAV providers.",
-      category: "Productivity",
-      version: "0.5.0",
-      author: "TimeWizard",
-      verificationTier: "unverified",
-      lastCommitDate: null,
-      headers: "{}",
-    },
     // ─── D-15 approved curated entries (MCP-06) — real URLs, mixed tiers ───
     {
       id: "b1e3f4a2-0013-4000-8000-000000000013",
@@ -476,8 +461,8 @@ export const MCP_CATALOG_ENTRIES = [
     {
       id: "b1e3f4a2-0015-4000-8000-000000000015",
       name: "Cloudflare Workers",
-      url: "https://bindings.mcp.cloudflare.com/sse",
-      transportType: "sse",
+      url: "https://bindings.mcp.cloudflare.com/mcp",
+      transportType: "streamable-http",
       description: "Official Cloudflare MCP server for managing Workers, KV stores, R2 buckets, D1 databases, and edge deployments.",
       category: "Software Development",
       version: "1.0.0",
@@ -489,8 +474,8 @@ export const MCP_CATALOG_ENTRIES = [
     {
       id: "b1e3f4a2-0016-4000-8000-000000000016",
       name: "Cloudflare Observability",
-      url: "https://observability.mcp.cloudflare.com/sse",
-      transportType: "sse",
+      url: "https://observability.mcp.cloudflare.com/mcp",
+      transportType: "streamable-http",
       description: "Official Cloudflare observability MCP server for querying analytics, logs, traffic metrics, and security events across Cloudflare services.",
       category: "Observability",
       version: "1.0.0",
@@ -515,8 +500,8 @@ export const MCP_CATALOG_ENTRIES = [
     {
       id: "b1e3f4a2-0018-4000-8000-000000000018",
       name: "Linear",
-      url: "https://mcp.linear.app/sse",
-      transportType: "sse",
+      url: "https://mcp.linear.app/mcp",
+      transportType: "streamable-http",
       description: "Official Linear MCP server for managing issues, projects, cycles, and labels. Supports search, creation, and status updates for agile workflows.",
       category: "Project Management",
       version: "1.0.0",
@@ -528,8 +513,8 @@ export const MCP_CATALOG_ENTRIES = [
     {
       id: "b1e3f4a2-0019-4000-8000-000000000019",
       name: "Sentry",
-      url: "https://mcp.sentry.dev/sse",
-      transportType: "sse",
+      url: "https://mcp.sentry.dev/mcp",
+      transportType: "streamable-http",
       description: "Official Sentry MCP server for retrieving error events, stack traces, release information, and performance metrics from Sentry projects.",
       category: "Software Development",
       version: "1.0.0",
@@ -606,8 +591,8 @@ export const MCP_CATALOG_ENTRIES = [
     {
       id: "b1e3f4a2-0025-4000-8000-000000000025",
       name: "DeepWiki",
-      url: "https://mcp.deepwiki.com/sse",
-      transportType: "sse",
+      url: "https://mcp.deepwiki.com/mcp",
+      transportType: "streamable-http",
       description: "Verified community MCP server for DeepWiki documentation RAG. Queries wiki-style documentation across open-source repositories with semantic search.",
       category: "Documentation / RAG",
       version: "1.0.0",
@@ -619,8 +604,8 @@ export const MCP_CATALOG_ENTRIES = [
     {
       id: "b1e3f4a2-0026-4000-8000-000000000026",
       name: "Cloudflare Docs",
-      url: "https://docs.mcp.cloudflare.com/sse",
-      transportType: "sse",
+      url: "https://docs.mcp.cloudflare.com/mcp",
+      transportType: "streamable-http",
       description: "Verified community MCP server for Cloudflare documentation. Provides searchable access to Cloudflare product docs, API references, and integration guides.",
       category: "Documentation",
       version: "1.0.0",
@@ -632,8 +617,8 @@ export const MCP_CATALOG_ENTRIES = [
     {
       id: "b1e3f4a2-0027-4000-8000-000000000027",
       name: "Semgrep",
-      url: "https://mcp.semgrep.ai/sse",
-      transportType: "sse",
+      url: "https://mcp.semgrep.ai/mcp",
+      transportType: "streamable-http",
       description: "Verified community MCP server for Semgrep static analysis (SAST). Scans code for security vulnerabilities, code quality issues, and compliance violations.",
       category: "Security / SAST",
       version: "1.0.0",
@@ -820,7 +805,15 @@ async function seedServiceAccount() {
   console.log(`[seed] Created service account: ${user.email}`);
 }
 
-async function seedAdminUser() {
+/**
+ * Published bootstrap admin credential. Like the demo credential it must never
+ * be a standing account: the admin is created for development convenience only,
+ * and a production install must never keep the published literal.
+ */
+const ADMIN_DEFAULT_PASSWORD = "admin123";
+
+export async function seedAdminUser(): Promise<void> {
+  const isProduction = process.env.NODE_ENV === "production";
   const existing = await prisma.user.findFirst({
     where: {
       OR: [
@@ -840,6 +833,59 @@ async function seedAdminUser() {
       where: { userId: existing.id, role: { name: "admin" } },
     });
     await ensureDefaultOrgMembership(prisma, existing.id, holdsAdminRole ? "admin" : "member");
+
+    // A production install that still authenticates admin/admin123 is a
+    // published-credential hole. Unlike the demo row this account may be the
+    // operator's only way in, so it is NOT disabled: it is rotated to a random
+    // one-time password (logged once) and flagged for rotation. The published
+    // literal stops working immediately; the operator stays recoverable.
+    const carriesPublishedPassword =
+      Boolean(existing.passwordHash) &&
+      (await bcrypt.compare(ADMIN_DEFAULT_PASSWORD, existing.passwordHash));
+    // No role gate: a 7-character password cannot be set through the API (min
+    // 8), so an admin123 hash can only have come from this seed. Rotating it
+    // is always safe and closes the published credential even if the account
+    // was later demoted.
+    if (carriesPublishedPassword && isProduction) {
+      const salt = await bcrypt.genSalt(SALT_ROUNDS);
+      const newPassword = crypto.randomBytes(12).toString("base64url");
+      const passwordHash = await bcrypt.hash(newPassword, salt);
+      // The one-time password must not go to the log sink. Write it to a
+      // 0600 file: cwd first, then a tmpdir fallback. If neither works, do NOT
+      // rotate — the entrypoint ignores a failed seed, so aborting would not
+      // fail closed either, and an unrecoverable random password would lock
+      // the operator out. The skip is loud and actionable.
+      const passwordFile = await writeBootstrapPassword(newPassword);
+      if (!passwordFile) {
+        console.error(
+          "[seed] Could not persist the one-time admin password to any location — refusing to rotate " +
+            "(the account would be unrecoverable). Fix the directory permissions and restart.",
+        );
+        return;
+      }
+      const { count } = await prisma.user.updateMany({
+        where: {
+          id: existing.id,
+          passwordHash: existing.passwordHash,
+          disabledAt: existing.disabledAt ?? null,
+        },
+        data: { passwordHash, salt, mustChangePassword: true, tokensValidAfter: new Date() },
+      });
+      if (count === 0) {
+        await unlink(passwordFile).catch(() => undefined);
+        console.log("[seed] Admin user changed concurrently — left untouched");
+        return;
+      }
+      await invalidateAuthCacheInSeed(existing.id);
+      console.warn(
+        `[seed] Production install — the admin account still used the published default password. ` +
+          `It was rotated to a random one-time password written to ${passwordFile} (mode 0600). ` +
+          `Read it, change it at first login (mustChangePassword=true), then delete the file. ` +
+          `Any JWT issued under the published default password is now revoked (tokensValidAfter).`,
+      );
+      return;
+    }
+
     console.log("[seed] Admin user already exists, skipping");
     return;
   }
@@ -850,9 +896,18 @@ async function seedAdminUser() {
     return;
   }
 
-  const SALT_ROUNDS = 12;
+  // Production installs must be provisioned by the setup wizard or by
+  // seedService's bootstrap admin (SEED_ADMIN_PASSWORD). Never create the
+  // published literal on a production boot.
+  if (isProduction) {
+    console.log(
+      '[seed] Production install — skipping the hardcoded admin seed (the setup wizard or SEED_ADMIN_PASSWORD owns admin creation)',
+    );
+    return;
+  }
+
   const salt = await bcrypt.genSalt(SALT_ROUNDS);
-  const passwordHash = await bcrypt.hash("admin123", salt);
+  const passwordHash = await bcrypt.hash(ADMIN_DEFAULT_PASSWORD, salt);
 
   const user = await prisma.user.create({
     data: {
@@ -876,11 +931,101 @@ async function seedAdminUser() {
   await ensureDefaultOrgMembership(prisma, user.id, "admin");
 
   console.log(
-    '[seed] Created admin user (username: "admin", password: "admin123") — mustChangePassword=true, rotation forced at first login',
+    `[seed] Created admin user (username: "admin", password: "${ADMIN_DEFAULT_PASSWORD}") — mustChangePassword=true, rotation forced at first login`,
   );
 }
 
-async function seedUserUser() {
+/**
+ * Published demo credential (development convenience). It must never become a
+ * standing account: the demo user is created with mustChangePassword=true so
+ * the first login forces a rotation, and it is never created on a production
+ * install — docker/entrypoint-server.sh runs `npx prisma db seed` on every
+ * boot, and a known password is reachable even when the rotation flag is set
+ * (POST /api/auth/set-initial-password requires no current password).
+ *
+ * `mustChangePassword` is advisory: authMiddleware enforces `disabledAt`, not
+ * the rotation flag. A pre-fix production row that still carries this literal
+ * is therefore DISABLED and rehashed with a random secret, not merely flagged.
+ */
+const DEMO_USER_PASSWORD = "user123";
+const SALT_ROUNDS = 12;
+
+/**
+ * Drop any cached auth context for a user. seed.ts is a standalone process that
+ * cannot import src/services (repo layering), so this mirrors authService's
+ * `auth:user:{id}` key directly. Without it a server that is already running
+ * when `db:seed` executes would keep serving the pre-disable cached user for up
+ * to SESSION_EXPIRY. Non-blocking: an unreachable Redis must not fail the seed.
+ */
+async function invalidateAuthCacheInSeed(userId: string): Promise<void> {
+  if (!process.env.REDIS_URL) return;
+  const { default: Redis } = await import("ioredis");
+  const client = new Redis(process.env.REDIS_URL, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+  });
+  const key = `auth:user:${userId}`;
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const delWithRetry = async (attempts: number): Promise<boolean> => {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        await client.del(key);
+        return true;
+      } catch {
+        await sleep(100 * 2 ** attempt);
+      }
+    }
+    return false;
+  };
+  try {
+    await client.connect();
+    const cleared = await delWithRetry(3);
+    if (!cleared) {
+      // The DB row is already neutralized; only the cached auth context is
+      // stale. Failing the seed here would block a container boot over a
+      // cache that self-heals at SESSION_EXPIRY, so this is loud, not fatal.
+      console.error(
+        `[seed] Could not clear the auth cache entry ${key} after 3 attempts — ` +
+          `a process already serving requests may accept the pre-neutralization user until the cache TTL expires.`,
+      );
+      return;
+    }
+    // Read-through repopulation window: a request that loaded the row BEFORE
+    // the update can write it back after our first DEL. One delayed second
+    // DEL closes that window (the row now carries the neutralized state).
+    await sleep(150);
+    await delWithRetry(1);
+    console.log("[seed] Cleared the auth cache entry for the neutralized user");
+  } catch (err: unknown) {
+    console.error(
+      "[seed] Auth cache invalidation failed (non-blocking):",
+      err instanceof Error ? err.message : String(err),
+    );
+  } finally {
+    client.disconnect();
+  }
+}
+
+/**
+ * Persist a one-time password for the operator, never to the log sink.
+ * Tries the working directory first, then the OS temp dir (a container may
+ * mount the workdir read-only). Returns the path actually written, or null.
+ */
+async function writeBootstrapPassword(password: string): Promise<string | null> {
+  for (const dir of [process.cwd(), os.tmpdir()]) {
+    const file = path.join(dir, ".bootstrap-admin-password");
+    try {
+      await writeFile(file, `${password}\n`, { mode: 0o600 });
+      return file;
+    } catch {
+      // try the next location
+    }
+  }
+  return null;
+}
+
+export async function seedUserUser(): Promise<void> {
+  const isProduction = process.env.NODE_ENV === "production";
   const existing = await prisma.user.findFirst({
     where: {
       OR: [
@@ -892,7 +1037,74 @@ async function seedUserUser() {
   if (existing) {
     // WR-01/G-182-01 self-heal: idempotent — repairs a crashed create→membership window.
     await ensureDefaultOrgMembership(prisma, existing.id, "member");
-    console.log("[seed] Demo user already exists, skipping");
+    // The stored hash still matches the published literal. An account whose
+    // password changed belongs to a real user and is left untouched.
+    const carriesPublishedPassword =
+      Boolean(existing.passwordHash) &&
+      (await bcrypt.compare(DEMO_USER_PASSWORD, existing.passwordHash));
+
+    if (carriesPublishedPassword && isProduction) {
+      // Neutralize — never merely flag. A rotated-but-unused flag would still
+      // leave the published password authenticating over the API, so replace
+      // the hash with a random secret. Rehash even when the row is already
+      // disabled: a later re-enable must not restore the known literal.
+      const salt = await bcrypt.genSalt(SALT_ROUNDS);
+      const passwordHash = await bcrypt.hash(
+        crypto.randomBytes(32).toString("hex"),
+        salt,
+      );
+      // Compare-and-swap: rewrite only the row the compare actually saw. If a
+      // concurrent password change moved the hash, count is 0 and the row is
+      // left alone instead of clobbering a real user's credential.
+      const { count } = await prisma.user.updateMany({
+        where: {
+          id: existing.id,
+          passwordHash: existing.passwordHash,
+          disabledAt: existing.disabledAt ?? null,
+        },
+        data: {
+          passwordHash,
+          salt,
+          mustChangePassword: true,
+          // Credential epoch stamped with the hash: any JWT minted under the
+          // published default is dead even if the row is later re-enabled.
+          tokensValidAfter: new Date(),
+          ...(existing.disabledAt ? {} : { disabledAt: new Date() }),
+        },
+      });
+      if (count === 0) {
+        console.log("[seed] Demo user changed concurrently — left untouched");
+        return;
+      }
+      await invalidateAuthCacheInSeed(existing.id);
+      console.log(
+        '[seed] Production install — neutralized the demo user (username: "user") whose password was still the published default',
+      );
+      return;
+    }
+
+    if (carriesPublishedPassword && !existing.mustChangePassword) {
+      // Non-production self-heal for installs seeded before the rotation flag
+      // existed: force the first-login rotation.
+      await prisma.user.update({
+        where: { id: existing.id },
+        data: { mustChangePassword: true },
+      });
+      console.log(
+        "[seed] Existing demo user still carries the published default password — mustChangePassword=true, rotation forced at first login",
+      );
+    } else {
+      console.log("[seed] Demo user already exists, skipping");
+    }
+    return;
+  }
+
+  // Never create the published demo credential on a production install. The
+  // production image sets NODE_ENV=production and its entrypoint seeds on
+  // every container boot; any other value (development/test, or unset for a
+  // local `pnpm db:seed`) keeps the demo account available.
+  if (isProduction) {
+    console.log('[seed] Production install — skipping demo user (username: "user") seed');
     return;
   }
 
@@ -902,9 +1114,8 @@ async function seedUserUser() {
     return;
   }
 
-  const SALT_ROUNDS = 12;
   const salt = await bcrypt.genSalt(SALT_ROUNDS);
-  const passwordHash = await bcrypt.hash("user123", salt);
+  const passwordHash = await bcrypt.hash(DEMO_USER_PASSWORD, salt);
 
   const user = await prisma.user.create({
     data: {
@@ -912,6 +1123,7 @@ async function seedUserUser() {
       email: "user@simmetric-chat.local",
       passwordHash,
       salt,
+      mustChangePassword: true,
     },
   });
 
@@ -925,7 +1137,9 @@ async function seedUserUser() {
   // Phase 182 (Pitfall 4b): demo user gets default-org membership at creation.
   await ensureDefaultOrgMembership(prisma, user.id, "member");
 
-  console.log('[seed] Created demo user (username: "user", password: "user123")');
+  console.log(
+    '[seed] Created demo user (username: "user", password: "user123") — mustChangePassword=true, rotation forced at first login',
+  );
 }
 
 /**

@@ -114,7 +114,7 @@ function main() {
   return 1
 }
 
-module.exports = { main, FILES, normalize }
+module.exports = { main }
 
 // CLI entrypoint — only runs when invoked directly, not when required by tests.
 if (require.main === module) {

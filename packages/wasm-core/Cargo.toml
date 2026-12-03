@@ -1,0 +1,45 @@
+# Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# This file is part of the Simmetric Chat community build.
+# See LICENSE and NOTICE at the repository root for full terms.
+
+[package]
+name = "simmetric-wasm-core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Rust->WASM core for Simmetric Chat (client-side DLP pre-filter and normalizers)"
+
+[lib]
+# `rlib` is required by the native napi binding crate (packages/wasm-core-node),
+# which links the pure `rrf` core as a regular Rust dependency. `cdylib` remains
+# for the wasm-pack build consumed by the frontend.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pin minor (0.2): wasm-bindgen is dual-licensed MIT OR Apache-2.0,
+# so the effective license is MIT (allowlisted by scripts/license-policy-check.cjs).
+wasm-bindgen = "0.2"
+# regex is dual-licensed MIT OR Apache-2.0 (effective MIT). The `regex` crate
+# is linear-time (DFA-based) and therefore ReDoS-immune, unlike JS RegExp.
+regex = "1"
+# serde / serde-wasm-bindgen are dual-licensed MIT OR Apache-2.0 (effective MIT).
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+js-sys = "0.3.107"
+# indexmap: Apache-2.0 OR MIT. Provides the insertion-ordered map behind the
+# local JSON value model (serde_json is avoided: recent versions pull ryu/foldhash,
+# whose license expressions the cargo gate does not allowlist).
+indexmap = "2"
+
+[profile.release]
+opt-level = "z"
+
+# wasm-pack downloads a wasm-opt binary (binaryen) to post-process the release
+# artifact. On CI runners that binary is not reliably available, and the
+# failed fetch surfaces as "Optimizing wasm binaries with wasm-opt... Error:
+# No such file or directory (os error 2)". Disabling the step is the documented
+# wasm-pack escape hatch; the unoptimized release artifact is already built
+# with `opt-level = "z"`.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

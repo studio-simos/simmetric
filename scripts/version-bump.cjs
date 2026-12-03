@@ -142,7 +142,7 @@ function main(argv) {
   return 0
 }
 
-module.exports = { main, FILES, CHANGELOG, SEMVER_RE }
+module.exports = { main }
 
 // CLI entrypoint — only runs when invoked directly, not when required by tests.
 if (require.main === module) {

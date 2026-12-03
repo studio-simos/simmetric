@@ -71,16 +71,18 @@ async function main(): Promise<void> {
   // --- Vector top-k via collector HTTP (HTTP-only boundary — no LanceDB import) ---
   const setting = await getSetting("EMBEDDING_MODEL");
   const embeddingModel = setting.value || undefined;
+  const env = getEnv();
   try {
     const vResp = await axios.post(
-      `${getEnv().COLLECTOR_URL}/api/ingest/query`,
+      `${env.COLLECTOR_URL}/api/ingest/query`,
       {
         query: queryArg,
         workspaceId: workspaceIdArg,
         limit,
         embeddingModel,
       },
-      { timeout: 30000 },
+      // quick 261027-kfn: /ingest/query is secret-gated; read config once.
+      { timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } },
     );
     const rawResults: VectorResultRow[] = (vResp.data?.results || []) as VectorResultRow[];
     console.log("\n[inspect-rag] Vector top-k (collector /api/ingest/query):");

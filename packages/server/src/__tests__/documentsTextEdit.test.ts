@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -19,7 +19,9 @@
  *     collector's IngestUploadBodySchema depends on).
  *   - 400 invalid body (z.string().min(1)) — archivePages.ts:205 shape.
  *   - 404 unknown / soft-deleted document.
- *   - 403 access triple-check (admin does NOT bypass — T-78-01 posture).
+ *   - 404 access triple-check (admin does NOT bypass — T-78-01 posture; the
+ *     id-scoped denial arm flipped 403 → 404 non-enumerating in Phase 215
+ *     D-05 — indistinguishable from the missing-document arm).
  *   - 409 status !== "completed".
  *
  * Mock scaffold mirrors documentUpload.test.ts + forwardToCollectorCleanup
@@ -280,8 +282,8 @@ describe("PUT /api/documents/:documentId/text — 404 arm", () => {
   });
 });
 
-describe("PUT /api/documents/:documentId/text — 403 IDOR arm (access triple-check)", () => {
-  it("returns 403 Access denied when the user has no owner/workspace/project access", async () => {
+describe("PUT /api/documents/:documentId/text — 404 IDOR arm (access triple-check, Phase 215 D-05 flip)", () => {
+  it("returns 404 Document not found when the user has no owner/workspace/project access (id-scoped denial — non-enumerating)", async () => {
     (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
     (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
@@ -291,12 +293,13 @@ describe("PUT /api/documents/:documentId/text — 403 IDOR arm (access triple-ch
       .set("Authorization", `Bearer ${token}`)
       .send({ body: "new text" });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toBe("Access denied to this document");
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
+    expect(res.body.error.code).toBe("document_not_found");
     expect(mockProviderPut).not.toHaveBeenCalled();
   });
 
-  it("returns 403 for an ADMIN without workspace access (T-78-01: admin does NOT bypass)", async () => {
+  it("returns 404 for an ADMIN without workspace access (T-78-01: admin does NOT bypass — Phase 215 D-05 flips the denial shape only)", async () => {
     (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
     (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
@@ -306,8 +309,8 @@ describe("PUT /api/documents/:documentId/text — 403 IDOR arm (access triple-ch
       .set("Authorization", `Bearer ${token}`)
       .send({ body: "new text" });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toBe("Access denied to this document");
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
   });
 
   it("returns 202 for a project owner (createdBy === userId) even without access rows", async () => {
@@ -512,10 +515,14 @@ describe("PUT /api/documents/:documentId/text — binary-type pdf→txt swap arm
     expect(res.status).toBe(202);
     await waitFor(() => mockProviderPut.mock.calls.length > 0);
 
-    // NEW <org>/uploads/<uuid>-<safeName>.txt key (T-204-07: server-side composition only)
+    // V2 user-scoped key (Phase 210, D-01/D-05): {org}/users/{slug}-{code6}/
+    // uploads/{uuid}-{safeName}.txt (T-204-07: server-side composition only).
+    // The actor (user-ws-001) yields a non-hex code6, so the folder segment
+    // is pinned loosely; the strict {slug}-{hex6} shape is pinned by the
+    // uuid-actor case below.
     expect(mockProviderPut).toHaveBeenCalledTimes(1);
     const newKey = mockProviderPut.mock.calls[0][1] as string;
-    expect(newKey).toMatch(new RegExp(`^${ORG_ID}/uploads/[0-9a-f-]{36}-scan\\.txt$`));
+    expect(newKey).toMatch(new RegExp(`^${ORG_ID}/users/[a-z0-9._-]+/uploads/[0-9a-f-]{36}-scan\\.txt$`));
     expect(newKey).not.toBe(doc.storageKey);
 
     // Row swap persisted BEFORE dispatch (the status callback never updates type)
@@ -566,6 +573,77 @@ describe("PUT /api/documents/:documentId/text — binary-type pdf→txt swap arm
     );
     expect(prisma.dlpEntity.deleteMany).toHaveBeenCalledWith({ where: { documentId: DOC_ID } });
   });
+
+  it("pdf row with a uuid actor: provider.put with a NEW v2 user-scoped .txt key (Phase 210, D-03 actor-folder)", async () => {
+    // Phase 210 (FILEORG-01): a uuid-shaped actor so the {slug}-{code6}
+    // folder segment carries a HEX code6 (the default "user-ws-001" id would
+    // yield the non-hex code6 "user-ws" — the /-[0-9a-f]{6}/ pin needs uuid
+    // shape). The builder lookup is primed with a username-carrying row;
+    // workspace access is granted to the same uuid actor (D-03: the
+    // REPLACING user's folder, not the original uploader's).
+    const UUID_USER = "a1b2c3d4-1111-4111-8111-111111111111";
+    (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
+      const id = args?.where?.id;
+      if (id === UUID_USER) {
+        return Promise.resolve({ ...regularUserWithWorkspaceAccess, id: UUID_USER, username: "editor" });
+      }
+      if (id === regularUser.id) return Promise.resolve(regularUser);
+      if (id === regularUserWithWorkspaceAccess.id) return Promise.resolve(regularUserWithWorkspaceAccess);
+      if (id === regularUserWithoutWorkspaceAccess.id) return Promise.resolve(regularUserWithoutWorkspaceAccess);
+      if (id === adminUser.id) return Promise.resolve(adminUser);
+      if (id === adminWithoutWorkspaceAccess.id) return Promise.resolve(adminWithoutWorkspaceAccess);
+      return Promise.resolve(null);
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      if (args?.where?.userId === UUID_USER && args?.where?.workspaceId === WS_ID) {
+        return Promise.resolve({ userId: UUID_USER, workspaceId: WS_ID, role: "editor" });
+      }
+      if (args?.where?.userId === regularUserWithWorkspaceAccess.id && args?.where?.workspaceId === WS_ID) {
+        return Promise.resolve({ userId: regularUserWithWorkspaceAccess.id, workspaceId: WS_ID, role: "editor" });
+      }
+      return Promise.resolve(null);
+    });
+
+    const doc = textDocFixture({
+      type: "pdf",
+      name: "scan.pdf",
+      storageKey: `${ORG_ID}/uploads/44444444-4444-4444-8444-444444444444-scan.pdf`,
+    });
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(doc);
+    const token = generateTestToken(UUID_USER);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "the edited text" });
+
+    expect(res.status).toBe(202);
+    await waitFor(() => mockProviderPut.mock.calls.length > 0);
+
+    // V2 key shape (D-01/D-03/D-05): org prefix from the row, the ACTOR's
+    // {slug}-{hex6} folder from the builder, uploads purpose, uuid-.txt leaf.
+    expect(mockProviderPut).toHaveBeenCalledTimes(1);
+    const newKey = mockProviderPut.mock.calls[0][1] as string;
+    expect(newKey).toMatch(
+      new RegExp(`^${ORG_ID}/users/[a-z0-9._-]+-[0-9a-f]{6}/uploads/[0-9a-f-]{36}-.+\\.txt$`),
+    );
+    // Actor-folder pin: the folder carries the REPLACING user's username.
+    expect(newKey).toContain(`${ORG_ID}/users/editor-a1b2c3/uploads/`);
+    expect(newKey).not.toBe(doc.storageKey);
+
+    // Row swap persisted with the v2 key + the mirrored LocalFS filePath.
+    const updateCalls = (prisma.document.update as jest.Mock).mock.calls;
+    const swapUpdate = updateCalls.find((c: any) => c[0]?.data?.type === "txt");
+    expect(swapUpdate).toBeDefined();
+    expect(swapUpdate[0].where.id).toBe(DOC_ID);
+    expect(swapUpdate[0].data).toEqual(
+      expect.objectContaining({
+        type: "txt",
+        storageKey: newKey,
+        filePath: `storage/uploads/${newKey}`,
+        status: "pending",
+      }),
+    );
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════
@@ -590,7 +668,7 @@ describe("PUT /api/documents/:documentId/text — WR-02 role-graded access arm",
     });
   }
 
-  it("returns 403 when the workspaceAccess row carries the default viewer role (no editor/owner grant)", async () => {
+  it("returns 404 when the workspaceAccess row carries the default viewer role (no editor/owner grant — the role grading still DENIES the write; Phase 215 D-05 flips the denial shape)", async () => {
     (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
     mockWorkspaceAccessRow("viewer");
     const token = generateTestToken(regularUserWithWorkspaceAccess.id);
@@ -599,8 +677,8 @@ describe("PUT /api/documents/:documentId/text — WR-02 role-graded access arm",
       .set("Authorization", `Bearer ${token}`)
       .send({ body: "attacker-supplied text" });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toBe("Access denied to this document");
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
     expect(mockProviderPut).not.toHaveBeenCalled();
     expect(prisma.document.update).not.toHaveBeenCalled();
   });

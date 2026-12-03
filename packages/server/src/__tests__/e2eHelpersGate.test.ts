@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -63,7 +63,7 @@ jest.mock("../services/hybridSearchService", () => ({
 }));
 
 import request from "supertest";
-import { createApp, mountCatchAlls } from "../index";
+import { createApp, mountCatchAlls, isE2eHelpersMounted } from "../index";
 
 const app = createApp();
 // The 404 catch-all is mounted by the boot sequence after the enterprise
@@ -84,5 +84,27 @@ describe("G-1: /api/__tests__ is not mounted in production (T-DRD-01)", () => {
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("not_found");
     expect(res.body.error.message).toBe("Not found");
+  });
+});
+
+describe("isE2eHelpersMounted — explicit opt-in, not opt-out (T-DRD-01)", () => {
+  it("never mounts in production, even with E2E_RUN=1", () => {
+    expect(isE2eHelpersMounted({ NODE_ENV: "production", E2E_RUN: "1" })).toBe(false);
+    expect(isE2eHelpersMounted({ NODE_ENV: "production" })).toBe(false);
+  });
+
+  it("mounts for the Playwright harness (E2E_RUN=1 with default NODE_ENV)", () => {
+    expect(isE2eHelpersMounted({ NODE_ENV: "development", E2E_RUN: "1" })).toBe(true);
+  });
+
+  it("mounts under NODE_ENV=test (unit/integration harnesses)", () => {
+    expect(isE2eHelpersMounted({ NODE_ENV: "test" })).toBe(true);
+    expect(isE2eHelpersMounted({ NODE_ENV: "test", E2E_RUN: "0" })).toBe(true);
+  });
+
+  it("does NOT mount in a plain development deployment (no harness signal)", () => {
+    expect(isE2eHelpersMounted({ NODE_ENV: "development" })).toBe(false);
+    expect(isE2eHelpersMounted({ NODE_ENV: "development", E2E_RUN: "0" })).toBe(false);
+    expect(isE2eHelpersMounted({})).toBe(false);
   });
 });

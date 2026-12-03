@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -45,7 +45,11 @@ export function fireWidgetCacheBust(widgetId: string): void {
       },
     )
     .then(() => logger.info("[widgetCacheBust] ok", { widgetId }))
-    .catch(() =>
-      logger.warn("[widgetCacheBust] failed (non-blocking)", { widgetId }),
-    );
+    .catch((err: unknown) => {
+      // 20261014-wrl: log the failure REASON, not just the fact — an
+      // unreachable WIDGET_SERVICE_URL (wrong env / compose network) otherwise
+      // stays invisible and the config cache is then left to the 5-min TTL.
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn("[widgetCacheBust] failed (non-blocking)", { widgetId, error: message });
+    });
 }

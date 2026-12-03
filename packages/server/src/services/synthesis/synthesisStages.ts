@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -212,7 +212,10 @@ export async function callSynthesisLLMStage(
         model?.value || undefined,
       );
       if (resolved) {
-        const result = await callNonStreamingLLM(resolved, messages);
+        // Phase 222 (D-09, PRIVLOG D-04 caller-declared tag): the synthesis
+        // surface badge needs its rows — tag the stage calls so the ledger
+        // rows carry pipeline="synthesis" instead of the silent "other".
+        const result = await callNonStreamingLLM(resolved, messages, undefined, { pipeline: "synthesis" });
         return result;
       }
     }
@@ -236,7 +239,7 @@ export async function callSynthesisLLMStage(
     isLocal: true,
   };
 
-  return callNonStreamingLLM(fallbackConfig, messages);
+  return callNonStreamingLLM(fallbackConfig, messages, undefined, { pipeline: "synthesis" });
 }
 
 // ============================================================================
@@ -724,6 +727,12 @@ async function runSynthesisCollectionStage(setup: SetupCtx): Promise<CollectionR
 // Stage 3 — Decision (Pass 4)
 // ============================================================================
 
+// Pass 4 wikilink guidance: hard-cap the list so a large archive cannot bloat
+// the prompt, and truncate titles so untrusted archive content stays a short
+// plain-text fragment rather than free-form instruction text.
+const RELATED_PAGES_PROMPT_LIMIT = 40;
+const RELATED_PAGE_TITLE_MAX = 80;
+
 async function runSynthesisDecisionStage(
   setup: SetupCtx,
   collection: CollectionResult,
@@ -733,6 +742,30 @@ async function runSynthesisDecisionStage(
 
   const { archiveId, PASS_NAMES, tracker, recordLlmFailure, synthConfig } = setup;
   const { allPages, summaries, candidateSlugs } = collection;
+
+  // Built once, outside the per-candidate loop: it depends only on the
+  // collection. Sorted because candidateSlugs comes from a $queryRaw in no
+  // guaranteed order — a stable prompt keeps the synthesis output reproducible.
+  // Titles are truncated to stay plain text (prompt-injection hygiene) and the
+  // list is capped so prompt size cannot grow without bound.
+  const pagesBySlug = new Map<string, SynthesisArchivePage>(
+    allPages.map((p) => [p.slug, p] as const),
+  );
+  const relatedPages = [...candidateSlugs]
+    .sort()
+    .slice(0, RELATED_PAGES_PROMPT_LIMIT)
+    .map((slug) => {
+      const title = (pagesBySlug.get(slug)?.title ?? "").slice(0, RELATED_PAGE_TITLE_MAX).trim();
+      return title ? `${slug} (${title})` : slug;
+    })
+    .join("; ");
+
+  // Appended, never prepended: synthesisAbort.test.ts routes Pass-4 calls by
+  // the "Given this new content" prefix. Empty when there are no candidates,
+  // so the prompt is byte-identical for archives without any.
+  const relatedPagesPrompt = relatedPages
+    ? ` Related existing pages (reference them by exact slug in double brackets, e.g. [[slug]]; only slugs from this list): ${relatedPages}.`
+    : "";
 
   // ====================================================================
   // Pass 4 — LLM Decision
@@ -773,7 +806,7 @@ async function runSynthesisDecisionStage(
             : " Be balanced: update when new content meaningfully improves the page.";
 
       const prompt =
-        `Given this new content: "${newContentSummary}", and this existing page content: "${page.bodyText.slice(0, 1500)}", decide: CREATE (new page needed), UPDATE (enhance existing), SKIP (no changes needed), or FLAG_CONTRADICTION (conflict detected).${personaPrompt} Return JSON: { decision: string, reason: string, suggestedContent?: string, confidence?: string }`;
+        `Given this new content: "${newContentSummary}", and this existing page content: "${page.bodyText.slice(0, 1500)}", decide: CREATE (new page needed), UPDATE (enhance existing), SKIP (no changes needed), or FLAG_CONTRADICTION (conflict detected).${personaPrompt}${relatedPagesPrompt} Return JSON: { decision: string, reason: string, suggestedContent?: string, confidence?: string }`;
 
       // Phase 187 (WIKS-01/D-03 verdict): schemaPrompt rides the SYSTEM role in
       // Pass 4 ONLY — the personaPrompt stays inline in the user prompt and the

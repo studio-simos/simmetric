@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -90,21 +90,12 @@ describe("Token aggregation endpoints", () => {
   });
 
   describe("GET /api/workspaces/:workspaceId/chats/:chatId/tokens", () => {
-    it("aggregates token usage from message metadata", async () => {
+    it("aggregates token usage FROM THE LEDGER (Phase 232 COST-01 — 1 usage row per run)", async () => {
       (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID });
-      (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
-        {
-          id: "msg-1",
-          role: "assistant",
-          metadata: JSON.stringify({ tokenUsage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 } }),
-        },
-        {
-          id: "msg-2",
-          role: "assistant",
-          metadata: JSON.stringify({ tokenUsage: { promptTokens: 50, completionTokens: 30, totalTokens: 80 } }),
-        },
-        { id: "msg-3", role: "user", metadata: null },
-      ]);
+      (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([
+        { id: "usage-1", promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+        { id: "usage-2", promptTokens: 50, completionTokens: 30, totalTokens: 80 },
+      ] as never);
 
       const res = await request(app)
         .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
@@ -115,7 +106,16 @@ describe("Token aggregation endpoints", () => {
       expect(res.body.totalOutput).toBe(110);
       expect(res.body.total).toBe(280);
       expect(res.body.perMessage).toHaveLength(2);
-      expect(res.body.perMessage[0]).toEqual({ id: "msg-1", role: "assistant", input: 120, output: 80, total: 200 });
+      expect(res.body.perMessage[0]).toEqual({ id: "usage-1", role: "assistant", input: 120, output: 80, total: 200 });
+      // Phase 232: the source pins — the ledger query (chatId attributed; workspace scoped)
+      expect(prisma.workspaceTokenUsage.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { workspaceId: WORKSPACE_ID, chatId: CHAT_ID },
+          orderBy: { createdAt: "asc" },
+        }),
+      );
+      // NO metadata fallback: the messages table is NOT read anymore (COST-01).
+      expect(prisma.chatMessage.findMany).not.toHaveBeenCalled();
     });
 
     it("returns 404 when chat does not exist", async () => {
@@ -129,11 +129,9 @@ describe("Token aggregation endpoints", () => {
       expect(res.body.error).toBe("Chat not found");
     });
 
-    it("returns zero totals when no messages carry token usage", async () => {
+    it("returns zero totals when the ledger has NO attributed rows (203 honesty — never invented)", async () => {
       (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID });
-      (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
-        { id: "msg-1", role: "user", metadata: null },
-      ]);
+      (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([] as never);
 
       const res = await request(app)
         .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
@@ -146,16 +144,12 @@ describe("Token aggregation endpoints", () => {
       expect(res.body.perMessage).toEqual([]);
     });
 
-    it("skips messages with corrupt metadata JSON without crashing", async () => {
+    it("omits rows with all-zero tokens from perMessage but counts nothing silently-fake", async () => {
       (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID });
-      (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
-        { id: "bad", role: "assistant", metadata: "{not valid json" },
-        {
-          id: "good",
-          role: "assistant",
-          metadata: JSON.stringify({ tokenUsage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } }),
-        },
-      ]);
+      (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([
+        { id: "usage-zero", promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        { id: "usage-real", promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      ] as never);
 
       const res = await request(app)
         .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
@@ -164,6 +158,7 @@ describe("Token aggregation endpoints", () => {
       expect(res.status).toBe(200);
       expect(res.body.total).toBe(15);
       expect(res.body.perMessage).toHaveLength(1);
+      expect(res.body.perMessage[0].id).toBe("usage-real");
     });
 
     it("requires authentication", async () => {
@@ -173,7 +168,7 @@ describe("Token aggregation endpoints", () => {
   });
 
   describe("GET /api/workspaces/:workspaceId/tokens/today", () => {
-    it("aggregates today's workspace token usage for the authenticated user", async () => {
+    it("aggregates the WORKSPACE's day consumption (Phase 232 D-03/A: user filter removed)", async () => {
       (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
         _sum: { promptTokens: 500, completionTokens: 300, totalTokens: 800 },
       });
@@ -189,8 +184,9 @@ describe("Token aggregation endpoints", () => {
       expect(res.body.since).toBeDefined();
       const call = (prisma.workspaceTokenUsage.aggregate as jest.Mock).mock.calls[0][0];
       expect(call.where.workspaceId).toBe(WORKSPACE_ID);
-      expect(call.where.userId).toBe("admin-001");
       expect(call.where.createdAt.gte).toBeInstanceOf(Date);
+      // The whole workspace's day: NO userId filter (chat+widget+connector+OCR/ingest).
+      expect(call.where.userId).toBeUndefined();
     });
 
     it("returns zeros when no usage recorded today", async () => {

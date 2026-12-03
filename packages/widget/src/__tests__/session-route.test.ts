@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -44,7 +44,28 @@ describe("POST /api/sessions", () => {
     expect(res.status).toBe(201);
     expect(res.body).toHaveProperty("sessionToken", "st-abc123");
     expect(res.body).toHaveProperty("expiresAt");
-    expect(mockedCreateSession).toHaveBeenCalledWith("widget-1", expect.any(String));
+    // Quick 261117-fqz: no Referer/Origin on the request → the visitor origin
+    // cannot be decided, so it is forwarded as null (server admits it).
+    expect(mockedCreateSession).toHaveBeenCalledWith("widget-1", expect.any(String), null);
+  });
+
+  it("forwards the echoed X-Widget-Origin to the server (quick 261117-fqz)", async () => {
+    mockedCreateSession.mockResolvedValue({
+      sessionToken: "st-abc123",
+      expiresAt: "2026-04-19T23:59:59Z",
+    });
+
+    const res = await request(app)
+      .post("/api/sessions")
+      .set("X-Widget-Origin", "https://customer.example")
+      .send({ widgetId: "widget-1" });
+
+    expect(res.status).toBe(201);
+    expect(mockedCreateSession).toHaveBeenCalledWith(
+      "widget-1",
+      expect.any(String),
+      "https://customer.example",
+    );
   });
 
   it("returns 404 if widget not found", async () => {
@@ -72,6 +93,21 @@ describe("POST /api/sessions", () => {
 
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ error: "Widget disabled" });
+  });
+
+  // 261117-fqz: upstream 403 = the origin allowlist refused the embed. The
+  // service must mirror it as a policy denial, never a generic 500.
+  it("returns 403 'Origin not allowed' when the server refuses the embed origin", async () => {
+    const err = new Error("Origin not allowed");
+    (err as any).response = { status: 403, data: { error: "Origin not allowed" } };
+    mockedCreateSession.mockRejectedValue(err);
+
+    const res = await request(app)
+      .post("/api/sessions")
+      .send({ widgetId: "widget-1" });
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "Origin not allowed" });
   });
 });
 

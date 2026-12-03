@@ -31,6 +31,18 @@ echo "[entrypoint-server] Generating Prisma client..."
 cd /app/packages/server
 npx prisma generate
 node scripts/fix-prisma-pnpm.cjs
+# Masked-DSN diagnostic (deploy incident 2026-10-07/08): P1000/P1013 come
+# mismatch/password-hostile — see the coordinates WITHOUT ever logging the
+# password (everything after the last ':' up to '@' is the secret).
+dsn_host=$(node -e '
+  try {
+    const u = new URL(process.env.DATABASE_URL || "");
+    console.log(u.hostname + ":" + (u.port || "5432") + " db=" + u.pathname.slice(1) + " user=" + u.username);
+  } catch {
+    console.log("unparsed");
+  }
+' 2>/dev/null || true)
+echo "[entrypoint-server] DSN (masked) → ${dsn_host}"
 echo "[entrypoint-server] Running Prisma migrations..."
 npx prisma migrate deploy
 echo "[entrypoint-server] Seeding default data..."

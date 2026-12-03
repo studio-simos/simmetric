@@ -217,7 +217,11 @@ model BackupLog {
   destinationId  String
   jobId          String?
   fileName       String?
-  fileSize       Int?
+  /// BIGINT: a backup archive can exceed the 2 GiB int4 ceiling (Phase 10
+  /// live UAT found a 2,147,483,796-byte archive rejected with "integer out
+  /// of range", which marked a successful run failed). Reads must convert
+  /// the bigint to a JS number before JSON serialisation.
+  fileSize       BigInt?
   checksum       String?
   status         String    // "running" | "success" | "failed" | "restored"
   errorMessage   String?   @db.Text

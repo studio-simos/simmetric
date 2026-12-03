@@ -11,8 +11,8 @@
  * `--onlyAllow` does EXACT string matching, not SPDX expression parsing:
  * "MIT" does NOT match "MIT-0", "(MIT OR CC0-1.0)", or "MIT*" (Pitfall 2,
  * VERIFIED). Every distinct license string present in the tree is listed
- * below; each non-standard addition is documented in docs/COPY_VERDICTS.md
- * (D-05: no silent passes).
+ * below; each non-standard addition is documented in the internal
+ * COPY_VERDICTS record (D-05: no silent passes).
  *
  * Exit code: 0 = all 5 packages pass; 1 = at least one package has a
  * disallowed license (the offending package + license is printed).
@@ -30,7 +30,7 @@ const PACKAGES = ['server', 'frontend', 'collector', 'widget', 'shared']
 //
 // The 8 core allowlist licenses (D-02) are listed first; the extended entries
 // are permissive-compatible or weak-copyleft licenses actually present in
-// the tree, each justified in docs/COPY_VERDICTS.md § License Justifications.
+// the tree, each justified in the internal COPY_VERDICTS record § License Justifications.
 const ALLOWLIST = [
   // Core allowlist (D-02)
   'MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC',
@@ -47,14 +47,15 @@ const ALLOWLIST = [
   '(MIT AND Zlib)',           // pako
   '(MPL-2.0 OR Apache-2.0)',  // dompurify (Apache-2.0 branch is permissive)
   'BlueOak-1.0.0',            // isaacs npm packages (glob, lru-cache, etc.)
-  'Python-2.0',               // argparse (PSF, permissive)
+  'Python-2.0',               // argparse@2.0.1 (PSF, permissive); argparse@1.x is MIT
+  'PSF-2.0',                  // argparse 3.x — markdown-it 15's parser dep; same PSF license, current SPDX id
   'OFL-1.1',                  // fontsource fonts (SIL Open Font License)
   'CC-BY-4.0',                // caniuse-lite (data license, attribution required)
   'EPL-2.0',                  // elkjs (Eclipse Public License, weak copyleft, file-level)
   'MPL-2.0',                  // web-push (Mozilla Public License, weak copyleft, file-level)
   // Defensive: present on Linux CI runners where the platform-specific
   // sharp-libvips binary is installed; not present on this dev machine but
-  // the gate must pass in CI. See COPY_VERDICTS.md § system library exception.
+  // the gate must pass in CI. See the internal COPY_VERDICTS record § system library exception.
   'LGPL-3.0-or-later',        // @img/sharp-libvips-* (system library exception)
   'Custom: LICENSE.txt',      // flatbuffers (Apache-2.0 in LICENSE.txt, misdetected)
 ].join(';')
@@ -100,7 +101,7 @@ function main() {
 
   if (failed) {
     console.error('\nLicense policy gate: FAIL')
-    console.error('See docs/COPY_VERDICTS.md for license justifications.')
+    console.error('See the internal COPY_VERDICTS record for license justifications.')
     process.exit(1)
   }
   console.log('\nLicense policy gate: PASS (all 5 packages)')

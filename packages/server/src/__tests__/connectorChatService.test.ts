@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -127,6 +127,8 @@ beforeEach(() => {
     tokenUsage: { promptTokens: 1, completionTokens: 1, totalTokens: 2, model: "m" },
     resolvedModel: "model-pin",
     providerType: "ollama",
+    // G-235-1 follow-up: the priced snapshot the assistant metadata carries.
+    cost: { billedCost: "0.001234", originalCost: "0.0011", currency: "USD" },
   });
   (runInlet as jest.Mock).mockImplementation((ctx: { message: string }) =>
     Promise.resolve({ ...ctx, message: ctx.message })
@@ -147,6 +149,17 @@ describe("runConnectorChatTurn — happy path (D-07)", () => {
     expect(runAgent).toHaveBeenCalledTimes(1);
     expect(runOutlet).toHaveBeenCalledTimes(1);
     expect(prisma.chatMessage.create).toHaveBeenCalledTimes(2); // user + assistant
+  });
+
+  it("assistant metadata carries the cost snapshot (G-235-1 follow-up: ChatCostBadge on connector replies, every platform)", async () => {
+    await runConnectorChatTurn(connectorRow(), sessionRow(), "hi");
+
+    const calls = (prisma.chatMessage.create as jest.Mock).mock.calls;
+    const assistantCall = calls.map((c) => c[0]).find((a) => a.data.role === "assistant");
+    const metadata = JSON.parse(assistantCall.data.metadata);
+    // Same shape chat.ts:566 carries — { billedCost, ... } when priced.
+    expect(metadata.cost).toBeTruthy();
+    expect(metadata.cost.billedCost).toBe("0.001234");
   });
 
   it("runInlet is called with source 'chat' and the service-account userId (D-21/T-198-08)", async () => {

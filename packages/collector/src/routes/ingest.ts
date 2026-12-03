@@ -1,9 +1,9 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { Router } from "express";
+import express, { Router } from "express";
 import multer from "multer";
 import fs from "fs";
 import path from "path";
@@ -14,10 +14,14 @@ import { logger } from "../utils/logger";
 import { getUniqueFilePath } from "../utils/fileUtils";
 import { parseFile, parseYoutubeUrl } from "../services/parser";
 import { chunkText } from "../services/chunker";
-import { getEmbeddingProvider, checkEmbeddingModelAvailability } from "../services/embeddings";
+import {
+  getEmbeddingProvider,
+  checkEmbeddingModelAvailability,
+  getLastEmbeddingConfig,
+} from "../services/embeddings";
 import { getVectorStore, type VectorDocument } from "../services/vectorStore";
 import { getReranker } from "../services/reranker";
-import { IngestResponseSchema, ReembedRequestSchema, WikiPagesIngestSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, sanitizeFileName } from "@simmetric-chat/shared";
+import { IngestResponseSchema, ReembedRequestSchema, WikiPagesIngestSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, sanitizeFileName, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
 
 /**
  * Notify the server of document processing status.
@@ -26,7 +30,20 @@ import { IngestResponseSchema, ReembedRequestSchema, WikiPagesIngestSchema, Inge
  * reports boundary %s (25 parse / 40 chunk / per-embed-slice / 95 stored) on
  * its "processing" notifies; terminal notifies omit it.
  */
-async function notifyServerStatus(documentId: string, status: string, chunkCount?: number, statusMessage?: string, progress?: number) {
+async function notifyServerStatus(
+  documentId: string,
+  status: string,
+  chunkCount?: number,
+  statusMessage?: string,
+  progress?: number,
+  /** Phase 216 (COST-01/03, D-02): cloud-embedding metering usage — rides
+   * ONLY the completion terminal notify (the settle arm keys on the hold by
+   * documentId). Additive/optional: local/ollama arms omit (never metered). */
+  usage?: { embeddingTokens: number; model: string; providerId: string },
+  /** Phase 221 (D-05): the collector's own remote-call receipt — emitted
+   * only for REMOTE arms; the server persists one origin="collector" row. */
+  privacy?: { online: boolean; provider?: string; model?: string; bytes?: number },
+) {
   const env = getEnv();
   try {
     await axios.put(`${env.SERVER_URL}/api/documents/${documentId}/status`, {
@@ -34,6 +51,8 @@ async function notifyServerStatus(documentId: string, status: string, chunkCount
       ...(chunkCount !== undefined && { chunkCount }),
       ...(statusMessage && { statusMessage }),
       ...(progress !== undefined && { progress }),
+      ...(usage && { usage }),
+      ...(privacy && { privacy }),
     }, {
       timeout: 5000,
       headers: {
@@ -108,7 +127,12 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB
+  // MAX_UPLOAD_SIZE_MB (default 100) — mirrors the server's env schema (same
+  // key, same semantics; see collector/src/config/env.ts). The ?? fallback
+  // follows the consumption convention documented there (unreachable in prod
+  // via the Zod default; tolerates partial env mocks — multer 2.4 validates
+  // limits at construction).
+  limits: { fileSize: (getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024 },
   fileFilter(_req, file, cb) {
     const ext = path.extname(file.originalname).toLowerCase();
     const allowedExts = [".pdf", ".md", ".txt", ".csv", ".docx", ".xlsx", ".pptx"];
@@ -127,6 +151,28 @@ const upload = multer({
 // shares one IP). The secret check is the real authz boundary.
 
 const router = Router();
+
+/**
+ * S-251-02 (Phase 252): per-route JSON body parsers.
+ *
+ * These are mounted on each route that reads `req.body`, ALWAYS as the second
+ * entry in the chain — after `requireCollectorSecret`. Mounting them at the
+ * application or router level would parse the body before the secret is
+ * checked, which is exactly the defect being fixed (RESEARCH Pitfall 7: moving
+ * `express.json` to `router.use` without reordering changes nothing).
+ *
+ * Two limits sized to the payload:
+ *   - small (2 MB): `/ingest/query`, `/ingest/rerank`, `/ingest/youtube` —
+ *     a query string, a candidate list, a URL;
+ *   - large (50 MB): `/ingest/reembed`, `/ingest/wiki-pages` — they carry
+ *     whole document / wiki-page text.
+ *
+ * `/ingest` and `/ingest/archive-page` are multipart and stay on multer;
+ * `GET /ingest/chunks/:documentId`, `GET /health` and the DELETE routes take
+ * no body and therefore no parser.
+ */
+const jsonBodySmall = express.json({ limit: "2mb" });
+const jsonBodyLarge = express.json({ limit: "50mb" });
 
 /**
  * Build a human-readable collection/table name for Qdrant/LanceDB.
@@ -198,18 +244,33 @@ function secretEquals(a: string, b: string): boolean {
 
 /**
  * Express middleware that enforces a valid X-Collector-Secret header (WR-05).
+ *
  * The collector is an internal service reached over HTTP from the server; any
  * client that can reach port 3210 could otherwise read, write, or delete
- * vectors. The reembed endpoint already enforced this — phase 60 extends the
- * same boundary to the other mutating routes (POST /ingest, DELETE
- * /ingest/:documentId, POST /ingest/youtube, POST/DELETE /ingest/wiki-pages).
- * Read-only routes (/health, /ingest/query, /ingest/chunks/:documentId,
- * /ingest/rerank) are left open to avoid breaking existing server call sites
- * that do not yet send the secret; they remain protected at the network layer
- * (trusted internal network only). Uses `secretEquals` (constant-time) per
- * WR-04. D-02 (Phase 93): /ingest/rerank is a read-only pure function over
- * {query, candidates} — the server's rerankCandidates does NOT send
- * X-Collector-Secret, mirroring /ingest/query.
+ * vectors. The secret therefore gates every route on this router — `POST
+ * /ingest`, `POST /ingest/query`, `GET /ingest/chunks/:documentId`, `POST
+ * /ingest/rerank`, `POST /ingest/reembed`, `POST /ingest/youtube`, `POST
+ * /ingest/wiki-pages`, `POST /ingest/archive-page`, `DELETE
+ * /ingest/:documentId`, `DELETE /ingest/wiki-pages/:pageId`. Uses
+ * `secretEquals` (constant-time) per WR-04.
+ *
+ * `GET /health` is the single deliberate exception: a liveness probe that
+ * requires a credential breaks orchestrator probes and any Compose
+ * `healthcheck` added later, and the handler returns no data beyond a status
+ * line. At runtime the effective `/api/health` handler is the one registered
+ * in `src/index.ts` before this router.
+ *
+ * quick 261027-kfn retired the earlier "read-only routes are protected at the
+ * network layer" argument. `docker/docker-compose.yml` publishes no collector
+ * port, but any container on the same Docker network could still read vectors
+ * for any `workspaceId` it named with no credential, while the same caller was
+ * refused the moment it tried to mutate: the `expose`-only port topology is
+ * defence in depth, not an authorisation boundary. Every in-tree caller now
+ * sends the header — `services/hybridSearchService.ts`,
+ * `services/rerankService.ts`, `agent/mcpServer.ts`, `routes/system.ts`,
+ * `agent/memoryService.ts`, `agent/builtinSkills.ts`,
+ * `agent/memoryRetrieval.ts`, plus the `scripts/inspect-rag.ts` and
+ * `scripts/inspect-embeddings.ts` maintenance tools.
  */
 function requireCollectorSecret(req: any, res: any, next: any): void {
   const env = getEnv();
@@ -227,7 +288,7 @@ router.get("/health", (_req, res) => {
 });
 
 // GET /api/ingest/chunks/:documentId — retrieve all chunks for a document from the vector store
-router.get("/ingest/chunks/:documentId", async (req, res) => {
+router.get("/ingest/chunks/:documentId", requireCollectorSecret, async (req, res) => {
   try {
     const { documentId } = req.params;
     const workspaceId = String(req.query.workspaceId || "global");
@@ -337,13 +398,20 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
     // NO reordering.
     const embeddingProvider = await getEmbeddingProvider(embeddingModel);
     const texts = chunks.map((c) => c.text);
+    // Phase 216 (D-02): per-CALL usage capture — the provider cache may share
+    // one instance across concurrent ingests, so per-call attribution is the
+    // race-free shape. Local/ollama providers omit it (never metered).
+    let embeddingUsagePromptTokens = 0;
     const EMBED_SLICE_SIZE = 64;
-    const embeddings: Awaited<ReturnType<typeof embeddingProvider.embed>> = [];
+    const embeddings: number[][] = [];
+    const collect = (call: Awaited<ReturnType<typeof embeddingProvider.embed>>) => {
+      if (call.usage?.promptTokens) embeddingUsagePromptTokens += call.usage.promptTokens;
+      embeddings.push(...call.embeddings);
+    };
     if (texts.length === 0) {
       // Zero-chunk documents (image-only PDFs, empty files) — keep the old
       // single-call shape so the provider contract is exercised identically.
-      const all = await embeddingProvider.embed(texts);
-      embeddings.push(...all);
+      collect(await embeddingProvider.embed(texts));
     } else {
       let done = 0;
       for (let i = 0; i < texts.length; i += EMBED_SLICE_SIZE) {
@@ -352,8 +420,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
           throw new IngestCancelledError(`Ingest cancelled during embed slice ${i / EMBED_SLICE_SIZE} for ${documentId}`);
         }
         const slice = texts.slice(i, i + EMBED_SLICE_SIZE);
-        const sliceEmbeddings = await embeddingProvider.embed(slice);
-        embeddings.push(...sliceEmbeddings);
+        collect(await embeddingProvider.embed(slice));
         done += slice.length;
         await notifyServerStatus(
           documentId,
@@ -371,8 +438,13 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
     // the parsed docType form field), documentCreatedAt (full UTC ISO string,
     // the server's canonical form) and its epoch-ms mirror used by Qdrant's
     // numeric range DSL. All chunks share the same stamp (document-level fact).
-    const documentCreatedAt = new Date().toISOString();
-    const documentCreatedAtMs = Date.now();
+    // ONE instant for both fields: two independent calls (new Date() +
+    // Date.now()) can straddle a millisecond boundary, and the pair then
+    // describes two different moments — the ingest suite caught it as a 1 ms
+    // mismatch (Expected …084, Received …085, run 40126418522).
+    const documentCreatedNow = new Date();
+    const documentCreatedAt = documentCreatedNow.toISOString();
+    const documentCreatedAtMs = documentCreatedNow.getTime();
     const vectorStore = await getVectorStore();
     const tableName = buildCollectionName(workspaceId || "global", workspaceName);
 
@@ -385,9 +457,15 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
         metadata: {
           documentId,
           workspaceId: workspaceId || "global",
-          // quick 260808-vzm: sanitize so RAG citations show the same name
-          // the server stored (spaces -> dashes, no traversal/control chars).
-          documentName: sanitizeFileName(req.file!.originalname),
+          // Phase 211 (DOCS-01, D-09): the server-sent documentName field is
+          // the row's exact display name — pass it through (re-validated by
+          // the seam: single-line + control chars stripped + 255 cap), so RAG
+          // citations match the stored Document.name verbatim. Fallback for
+          // callers that do not send it: the legacy sanitized originalname
+          // (quick 260808-vzm byte-identical).
+          documentName: parsedBody.data.documentName
+            ? deriveDocumentName({ fileName: parsedBody.data.documentName }, "upload")
+            : sanitizeFileName(req.file!.originalname),
           chunkIndex: i,
           chunkText: chunk.text,
           paragraph: chunk.metadata.paragraph,
@@ -432,7 +510,33 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
     // set it) as the statusMessage so the server can surface the skip reason
     // to the user instead of silently completing with 0 chunks (CR-01 fix).
     const ocrSkipped = parsed.metadata?.ocrSkipped;
-    await notifyServerStatus(documentId, "completed", chunks.length, ocrSkipped);
+    // Phase 216 (COST-01/03, D-02): the usage rides the COMPLETION notify —
+    // the server settles the dispatch principal's hold with the REAL billing
+    // tokens (one WorkspaceTokenUsage row, D-01). Local/ollama configs carry
+    // no usage field at all (local-first: $0 real, never a fallback row).
+    const embeddingConfig = getLastEmbeddingConfig();
+    const completionUsage =
+      embeddingUsagePromptTokens > 0 && embeddingConfig
+        ? {
+            embeddingTokens: embeddingUsagePromptTokens,
+            model: embeddingProvider.getModelName(),
+            providerId: embeddingConfig.providerId,
+          }
+        : undefined;
+    // Phase 221 (D-05): the collector's privacy receipt — emitted ONLY for
+    // REMOTE embedding arms (openai/anthropic config types); local ollama/
+    // HF-local arms emit nothing (no invented rows server-side). Metadata
+    // only — the collector never sends chunk text to the server for the
+    // ledger (the payload lives server-side at the chat choke-points).
+    const embeddingReceipt =
+      embeddingConfig && (embeddingConfig.type === "openai" || embeddingConfig.type === "anthropic")
+        ? {
+            online: true,
+            provider: embeddingConfig.providerId,
+            model: embeddingProvider.getModelName(),
+          }
+        : undefined;
+    await notifyServerStatus(documentId, "completed", chunks.length, ocrSkipped, undefined, completionUsage, embeddingReceipt);
 
     // Include chunk text so the server can populate PostgreSQL FTS (document_chunks.searchVector)
     const responseChunks = chunks.map((chunk, i) => ({
@@ -505,7 +609,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
 });
 
 // POST /api/ingest/query — search vectors in a workspace
-router.post("/ingest/query", async (req, res) => {
+router.post("/ingest/query", requireCollectorSecret, jsonBodySmall, async (req, res) => {
   try {
     // WR-06: validate the full body (was: ad-hoc presence checks only).
     // `workspaceId` allowlist matches the CR-01 route-layer boundary; `limit`
@@ -522,8 +626,8 @@ router.post("/ingest/query", async (req, res) => {
     // Use the explicit embedding model if provided (ensures query uses the
     // same model as document ingestion), otherwise fall back to provider config.
     const embeddingProvider = await getEmbeddingProvider(embeddingModel || undefined);
-    const embeddings = await embeddingProvider.embed([query]);
-    const queryVector = embeddings[0];
+    const queryEmbeds = await embeddingProvider.embed([query]);
+    const queryVector = queryEmbeds.embeddings[0];
     if (!queryVector) throw new Error("Embedding returned empty result for query");
 
     const vectorStore = await getVectorStore();
@@ -559,12 +663,16 @@ router.post("/ingest/query", async (req, res) => {
 // POST /api/ingest/rerank — CrossEncoder reranking of RRF-fused candidates
 // (Phase 93 / RER-01). Read-only pure function over {query, candidates}:
 // scores each {query, candidate.chunkText} pair through the CrossEncoder and
-// returns sigmoid probabilities (D-05), sorted DESC by score. D-02: mirrors
-// /ingest/query — NO requireCollectorSecret (the server's rerankCandidates
-// does not send X-Collector-Secret). The reranker is lazy-loaded on first
-// call via getReranker() (default-OFF is a server-side SystemConfig gate,
-// planned in 93-02; the collector endpoint is always available).
-router.post("/ingest/rerank", async (req, res) => {
+// returns sigmoid probabilities (D-05), sorted DESC by score. D-02 (Phase 93)
+// exempted this route as a pure function whose server caller did not send the
+// secret; that caller now does (packages/server/src/services/rerankService.ts),
+// so quick 261027-kfn retires the exemption. A pure function is still an
+// unauthenticated compute and candidate-text oracle for anything that can
+// reach port 3210, and the same caller being trusted for a write but not for a
+// read was the defect. The reranker is lazy-loaded on first call via
+// getReranker() (default-OFF is a server-side SystemConfig gate; the collector
+// endpoint itself is always available).
+router.post("/ingest/rerank", requireCollectorSecret, jsonBodySmall, async (req, res) => {
   try {
     const parsed = RerankRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -636,7 +744,7 @@ router.delete("/ingest/:documentId", requireCollectorSecret, async (req, res) =>
 // (getEmbeddingProvider with EMBEDDING_PROVIDER=local default). No external API
 // calls. The endpoint does NOT accept arbitrary vectors — it re-embeds from
 // `chunkText`, so a caller cannot inject crafted vectors (T-60-07b mitigation).
-router.post("/ingest/reembed", requireCollectorSecret, async (req, res) => {
+router.post("/ingest/reembed", requireCollectorSecret, jsonBodyLarge, async (req, res) => {
   try {
     const parsed = ReembedRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -671,7 +779,7 @@ router.post("/ingest/reembed", requireCollectorSecret, async (req, res) => {
     // providers (embeddings.ts:96-106) — no parallel batch embedding, per
     // RESEARCH.md Anti-Pattern (avoids OOM on large batches).
     const texts = chunks.map((c) => c.chunkText);
-    const embeddings = await embeddingProvider.embed(texts);
+    const { embeddings } = await embeddingProvider.embed(texts);
 
     // Re-write vectors with the shared chunk id `${documentId}-${chunkIndex}`
     // (D-06/ING-01 alignment). `documentName` is empty here because the reembed
@@ -722,7 +830,7 @@ router.post("/ingest/reembed", requireCollectorSecret, async (req, res) => {
 });
 
 // POST /api/ingest/youtube — extract and ingest a YouTube transcript
-router.post("/ingest/youtube", requireCollectorSecret, async (req, res) => {
+router.post("/ingest/youtube", requireCollectorSecret, jsonBodySmall, async (req, res) => {
   try {
     const { url, documentId, workspaceId, workspaceName, embeddingModel } = req.body;
 
@@ -764,14 +872,19 @@ router.post("/ingest/youtube", requireCollectorSecret, async (req, res) => {
     // Step 3: Generate embeddings
     const embeddingProvider = await getEmbeddingProvider(model);
     const texts = chunks.map((c) => c.text);
-    const embeddings = await embeddingProvider.embed(texts);
+    const { embeddings } = await embeddingProvider.embed(texts);
 
     // Step 4: Store in vector DB.
     // 260830-ur9: documentType "youtube" is acceptable at write side — the
     // query filter enum stays the 6 FILE document types; youtube content is
     // simply never matched by a documentTypes filter (documented in the plan).
-    const documentCreatedAt = new Date().toISOString();
-    const documentCreatedAtMs = Date.now();
+    // ONE instant for both fields: two independent calls (new Date() +
+    // Date.now()) can straddle a millisecond boundary, and the pair then
+    // describes two different moments — the ingest suite caught it as a 1 ms
+    // mismatch (Expected …084, Received …085, run 40126418522).
+    const documentCreatedNow = new Date();
+    const documentCreatedAt = documentCreatedNow.toISOString();
+    const documentCreatedAtMs = documentCreatedNow.getTime();
     const vectorStore = await getVectorStore();
     const tableName = buildCollectionName(wsId || "global", workspaceName);
 
@@ -784,7 +897,14 @@ router.post("/ingest/youtube", requireCollectorSecret, async (req, res) => {
         metadata: {
           documentId,
           workspaceId: wsId || "global",
-          documentName: `YouTube: ${parsed.metadata.youtubeVideoId}`,
+          // Phase 211 (DOCS-02, D-06): the transcript's first sentence /
+          // truncation becomes the citation name through the locked seam —
+          // the YouTube: <id> literal is gone. The endpoint stays DORMANT
+          // (no server caller; naming contract only).
+          documentName: deriveDocumentName(
+            { content: parsed.text.slice(0, 2000) },
+            "url",
+          ),
           chunkIndex: i,
           chunkText: chunk.text,
           paragraph: chunk.metadata.paragraph,
@@ -838,7 +958,7 @@ router.post("/ingest/youtube", requireCollectorSecret, async (req, res) => {
 });
 
 // POST /api/ingest/wiki-pages — chunk, embed, and store wiki page vectors (route: /ingest/wiki-pages mounted on /api)
-router.post("/ingest/wiki-pages", requireCollectorSecret, async (req, res) => {
+router.post("/ingest/wiki-pages", requireCollectorSecret, jsonBodyLarge, async (req, res) => {
   try {
     const parsed = WikiPagesIngestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -880,7 +1000,14 @@ router.post("/ingest/wiki-pages", requireCollectorSecret, async (req, res) => {
     // route at :262 and the query route at :377). Missing embeddingModel →
     // getEmbeddingProvider(undefined) → collector default (backward-compat).
     const embeddingProvider = await getEmbeddingProvider(embeddingModel);
-    const embeddings = await embeddingProvider.embed(chunks.map((c) => c.text));
+    // quick FT-2 (20261006-ocr-pricing): the usage rides the RESPONSE (the
+    // wiki/archive-page embed's cloud tokens — the server settles the hold
+    // EXACTLY through the ledger; local arms omit — never metered). The
+    // collector's D-02 capture idiom: per-call, race-free.
+    let wikiUsagePromptTokens = 0;
+    const wikiEmbed = await embeddingProvider.embed(chunks.map((c) => c.text));
+    if (wikiEmbed.usage?.promptTokens) wikiUsagePromptTokens = wikiEmbed.usage.promptTokens;
+    const { embeddings } = wikiEmbed;
 
     // Store vectors
     const documents: VectorDocument[] = chunks.map((chunk, i) => {
@@ -907,9 +1034,14 @@ router.post("/ingest/wiki-pages", requireCollectorSecret, async (req, res) => {
 
     await vectorStore.addDocuments(table, documents);
 
+    // quick FT-2: the usage rides the response ADDITIVELY (the local arms
+    // omit — the server falls back to its estimate-grade settle)
     return res.json({
       status: "completed",
       chunkCount: documents.length,
+      ...(wikiUsagePromptTokens > 0
+        ? { usage: { embeddingTokens: wikiUsagePromptTokens, model: embeddingProvider.getModelName() } }
+        : {}),
     });
   } catch (err: any) {
     logger.error("[ingest] wiki-pages failed", { error: err.message });

@@ -1,32 +1,43 @@
 import { test, expect, mockCollector, type Page, type APIRequestContext } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 
 /**
- * Feature 4.10.4 — Chat flow E2E (Playwright).
+ * Feature 4.10.4 — Chat flow E2E (Playwright), rewritten on the shipped
+ * TanStack Start DOM (Phase 243, wave 4).
  *
- * Critical path: login → workspace → send message → streaming visual → response
- * → citations → rename chat → switch model via Cmd+K.
+ * Critical path: login → workspace → open a chat from the sidebar → rename →
+ * model popover → send message → streaming visual → citations.
+ *
+ * Locator contract (243-UI-SPEC C-1/C-5, 243-RESEARCH §3):
+ *  - chat rows are `SidebarMenuButton` links (no `[role="option"]`);
+ *  - the row action is the `Conversation options` button, whose menu carries
+ *    the shipped `Rename` item (no `Chat actions` badge menu);
+ *  - the model picker is the `Choose the model` popover trigger whose Command
+ *    input placeholder is `Search a model` (there is no Cmd+K palette);
+ *  - the composer is addressed by its placeholder `Send a message...` (no
+ *    `aria-label="Message input"`);
+ *  - messages are plain divs, asserted by text (no `[role="article"]`);
+ *  - citations are the `Sources (N)` toggle from `chat.citations.toggle`.
  *
  * Environment notes:
- *  - Live dev stack (server :3000, frontend :5173) via playwright.config.ts
- *    webServer (reuseExistingServer: true). Bootstrap admin: admin / admin123.
- *  - `lastWorkspaceId` pre-seeded so ChatPanel has a workspace on first paint.
- *  - `language=en` forced → deterministic aria-labels/title values.
- *  - Rename + Cmd+K (test 1) are LLM-INDEPENDENT: a chat is created via the
- *    API (POST /api/workspaces/:id/chat always persists the chat row before the
- *    agent runs), its id recovered from the chat list, then the page navigates
- *    to it. This decouples the deterministic UI assertions from LLM availability.
- *  - Send + streaming (test 2) and citations (test 3) register the SSE mock
- *    (mockCollector, D-04) BEFORE page.goto so the chat/stream request is
- *    intercepted at the browser boundary with deterministic token/citations/done
- *    events. No live LLM dependency — the stream returns "Hello world!" (and
- *    one citation source for test 3).
+ *  - `simmetric-language=en` is seeded before first paint, so the English copy
+ *    above is the contract (and the placeholder proves it).
+ *  - Tests 1-3 are LLM-independent: a chat is created via the API (POST
+ *    /api/workspaces/:id/chat always persists the chat row before the agent
+ *    runs) and the SSE is mocked at the browser boundary with deterministic
+ *    token/citations/done events.
+ *  - Tests 4-5 exercise the archive-knowledge composer, which SHIPS as of
+ *    Phase 245 (D-05/D-06, 245-UI-SPEC): the `Attach knowledge` trigger opens
+ *    the single-level picker, selected archives render as removable chips in
+ *    `[data-testid="archive-attach-picker"]`, and the ids ride the request
+ *    body as `attachedArchiveIds` — never the message text. Both execute.
  */
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (admin-owned, dev DB)
 
 async function loginAsAdmin(page: Page) {
   await page.addInitScript(() => {
-    localStorage.setItem("language", "en");
+    localStorage.setItem("simmetric-language", "en");
     localStorage.setItem("lastWorkspaceId", "9a334821-b880-411b-affc-805664e7fd66");
     try {
       const style = document.createElement("style");
@@ -35,32 +46,23 @@ async function loginAsAdmin(page: Page) {
     } catch {}
   });
   await page.goto("/");
-  // 169-03 (PATTERNS finding #4): wait for the login form to mount (cold vite
-  // preview can take >3s). Mirrors the shared loginAsAdmin in fixtures.ts:50
-  // + the adminPage fixture — the previous 3000ms isVisible race let a cold
-  // mount skip the login branch → navigated to /chat unauthenticated.
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  // The shipped Input renders no `type` attribute for a text field (243), so
+  // the stable handle is the label's `htmlFor` id (`login-form.tsx`).
+  await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
+  const usernameInput = page.locator("input#username");
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill("admin");
-    await page.locator('input[type="password"]').first().fill("admin123");
+    await page.locator("input#password").fill("admin123");
     await page.locator('button[type="submit"]').click();
-    // Deterministic wait for auth settlement: either the authenticated app
-    // shell (TopBar renders <header>) or the force-change-password screen
-    // ("Set a new password") appears. Replaces a fixed 1500ms sleep that
-    // raced downstream assertions under a cold/slow dev stack.
+    // Deterministic auth settlement: the app shell (<header>) or the
+    // force-change-password screen ("Set a new password").
     await page
       .locator("header")
       .or(page.getByText("Set a new password"))
       .first()
       .waitFor({ state: "visible", timeout: 10000 });
   }
-  // 169-03 (PATTERNS finding #4): the seeded admin has mustChangePassword=true
-  // (bootstrap-admin-seed); complete the force-change once so the chat UI loads.
-  // Without this branch the admin lands on ForcePasswordChange and the chat
-  // textarea never renders → tests 1-3 flake. Mirrors fixtures.ts:66-79 + the
-  // adminPage fixture (lines 198-207). New password "admin123" keeps the login
-  // valid; the DB flag flips so subsequent runs skip this branch.
+  // First-login force-change screen — clear once (the POST flips the DB flag).
   const forceChangeTitle = page.getByText("Set a new password");
   if (await forceChangeTitle.isVisible().catch(() => false)) {
     const pwInputs = page.locator('input[type="password"]');
@@ -75,19 +77,19 @@ async function loginAsAdmin(page: Page) {
  *  The route persists the Chat row (chat.ts:79) before invoking the agent, so
  *  the chat exists even if the LLM errors. We then read the id from the list. */
 async function createChatId(request: APIRequestContext): Promise<string> {
-  const auth = await request.post("http://localhost:3000/api/auth/login", {
+  const auth = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
   expect(auth.ok()).toBeTruthy();
-  const { token } = await auth.json();
+  const { token } = (await auth.json()) as { token: string };
   const headers = { Authorization: `Bearer ${token}` };
-  await request.post(`http://localhost:3000/api/workspaces/${WORKSPACE_ID}/chat`, {
+  await request.post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
     headers,
     data: { message: "e2e setup message" },
     timeout: 8000,
   }).catch(() => {});
-  const res = await request.get(`http://localhost:3000/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
+  const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
   expect(res.ok()).toBeTruthy();
   const chats = await res.json();
   const list = Array.isArray(chats) ? chats : chats.chats;
@@ -96,120 +98,115 @@ async function createChatId(request: APIRequestContext): Promise<string> {
 }
 
 test.describe("Feature 4.10.4 — Chat flow E2E", () => {
-  // CI load note: the full login+create+rename+palette chain sits close to the
-  // default 30s budget under degraded CI (Ollama unreachable → slower page
-  // loads); the 30s wall was hit at the final press() twice on 2026-09-01
-  // (33523476596). 90s removes the cumulative-budget flake.
+  // CI load note: the full login+create+rename+model chain sits close to the
+  // default 30s budget under degraded CI. 90s removes the cumulative-budget
+  // flake.
   test.setTimeout(90_000);
-  test("rename chat + Cmd+K model palette (deterministic, LLM-independent)", async ({ page, request }) => {
+
+  test("rename chat + model popover (deterministic, LLM-independent)", async ({ page, request }) => {
     await createChatId(request); // ensures ≥1 chat exists in the workspace
     await loginAsAdmin(page);
     await page.goto("/");
 
-    // Open the chat via the sidebar. The created chat is named "e2e setup
-    // message" (message.substring(0,50) server-side). If the POST failed
-    // before the chat row was persisted, fall back to any visible chat row.
-    let chatRow = page.locator('text=e2e setup message').first();
-    const chatRowVisible = await chatRow.isVisible({ timeout: 5000 }).catch(() => false);
-    if (!chatRowVisible) {
-      chatRow = page.locator('[role="option"]').first();
-    }
-    await expect(chatRow).toBeVisible({ timeout: 15000 });
-    await chatRow.click();
+    // Open the created chat through the sidebar. The created chat is named
+    // "e2e setup message" (message.substring(0,50) server-side) and sorts
+    // first (updatedAt DESC). Repeated runs leave rows with the same name,
+    // hence `.first()`.
+    const chatLink = page.getByRole("link", { name: "e2e setup message" }).first();
+    await expect(chatLink).toBeVisible({ timeout: 15000 });
+    await chatLink.click();
 
-    // Rename moved into ChatBadgeMenu (Feature: chat-list/console layout
-    // unification). The row is a [role="option"]; when active it carries
-    // aria-selected="true". Scope the badge-menu trigger to the active row so
-    // we don't open another row's menu. EN aria-label = sidebar.badgeMenu =
-    // "Chat actions" (language=en forced by the init script).
-    const activeRow = page.locator('[role="option"][aria-selected="true"]');
-    await expect(activeRow).toHaveAttribute("aria-selected", "true", { timeout: 10000 });
-    const badgeMenuBtn = activeRow.locator('button[aria-label="Chat actions"]');
-    await expect(badgeMenuBtn).toBeVisible({ timeout: 10000 });
-    await badgeMenuBtn.click();
+    // The row is the shipped `SidebarMenuButton` inside its `SidebarMenuItem`.
+    // The action is `Conversation options` (sidebar.thread.options) and the
+    // rename item is the shipped `Rename` (sidebar.thread.rename).
+    const row = page
+      .locator('li[data-sidebar="menu-item"]')
+      .filter({ hasText: "e2e setup message" })
+      .first();
+    await expect(row).toBeVisible({ timeout: 10000 });
+    await row.getByRole("button", { name: "Conversation options" }).click();
 
-    // The dropdown content renders in a Radix portal. Click the "Rename" item
-    // (EN sidebar.menuRename = "Rename"). Use exact match so we don't collide
-    // with the TopBar's "Rename project" button (topbar.renameProject).
-    const renameItem = page.getByText("Rename", { exact: true });
+    const renameItem = page.getByRole("menuitem", { name: "Rename" });
     await expect(renameItem).toBeVisible({ timeout: 5000 });
     await renameItem.click();
 
-    // Selecting "Rename" sets renaming(chat.id) → an inline <Input type="text">
-    // renders inside the active row (no "Save" button; submits on Enter/onBlur).
-    const nameField = activeRow.locator('input[type="text"]');
+    // Selecting "Rename" swaps the row content for the inline editor, which
+    // commits on Enter. The editor is its own `SidebarMenuItem` carrying only
+    // the input, so it is addressed from the list rather than from the link
+    // row (`hasText` reads text content, not an input's value).
+    const nameField = page.locator('li[data-sidebar="menu-item"] input').first();
     await expect(nameField).toBeVisible({ timeout: 5000 });
+    await expect(nameField).toHaveValue("e2e setup message");
     await nameField.fill("E2E Renamed Chat");
     await nameField.press("Enter");
-    // Rename applied → the new name renders (header span and/or sidebar row).
-    await expect(page.locator("text=E2E Renamed Chat").first())
-      .toBeVisible({ timeout: 8000 });
+    await expect(page.getByText("E2E Renamed Chat").first()).toBeVisible({ timeout: 10000 });
 
-    // Open ModelPalette via Ctrl/Cmd+K. Blur the focused input first: the
-    // keyboard-shortcuts hook is disabled while an input is focused.
-    await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
-    await page.keyboard.press("Control+k");
-    const paletteSearch = page.getByPlaceholder("Search model...");
-    await expect(paletteSearch).toBeVisible({ timeout: 5000 });
-    await expect(page.locator('[role="option"]').first()).toBeVisible({ timeout: 5000 });
+    // The model picker is the shipped ModelSelector popover (a cmdk list).
+    // The trigger's accessible name starts with `Choose the model`
+    // (chat.model.select); the Command input placeholder is `Search a model`.
+    const modelTrigger = page.getByRole("button", { name: /^Choose the model/ }).first();
+    await expect(modelTrigger).toBeVisible({ timeout: 10000 });
+    await modelTrigger.click();
+
+    const modelSearch = page.getByPlaceholder("Search a model");
+    await expect(modelSearch).toBeVisible({ timeout: 5000 });
+    // Filtering is the shipped behaviour: the input is the cmdk search box.
+    await modelSearch.fill("e2e");
+    await expect(modelSearch).toHaveValue("e2e");
     await page.keyboard.press("Escape");
-    await expect(paletteSearch).not.toBeVisible({ timeout: 3000 });
+    await expect(modelSearch).not.toBeVisible({ timeout: 5000 });
   });
 
-  test("send message → streaming visual → stream settles", async ({ page }) => {
+  test("send message → streaming visual → stream settles", async ({ page, request }) => {
+    // A real chat is opened so the done event does not navigate to a chat id
+    // the seeded workspace does not contain (the shipped reconciler treats a
+    // chat missing from the list as not-found).
+    const chatId = await createChatId(request);
     await loginAsAdmin(page);
-    // D-04: register the SSE mock BEFORE page.goto so the chat/stream request
+    // D-04: register the SSE mock BEFORE navigation so the chat/stream request
     // is intercepted at the browser boundary on first paint. The mock emits
-    // deterministic tokens "Hello", " world", "!" + done — no live LLM dependency.
+    // deterministic tokens "Hello", " world", "!" + done — no live LLM.
     await mockCollector(page);
-    await page.goto("/");
+    await page.goto("/chat/" + chatId);
 
-    const textarea = page.locator('textarea[aria-label="Message input"]');
+    const textarea = page.getByPlaceholder("Send a message...");
     await expect(textarea).toBeVisible({ timeout: 15000 });
 
     const prompt = `E2E probe ${Date.now()}: what is 2 plus 2?`;
     await textarea.fill(prompt);
     await textarea.press("Enter");
 
-    // Optimistic user message renders (Feature 4.9.1: role=article, aria-label
-    // "User message"). Deterministic signal that send → ChatMessageList rendered.
-    const userArticle = page.locator('[role="article"][aria-label="User message"]').first();
-    await expect(userArticle).toBeVisible({ timeout: 8000 });
+    // The optimistic user turn renders immediately as plain text.
+    await expect(page.getByText(prompt).first()).toBeVisible({ timeout: 8000 });
 
     // The mock SSE stream emits "Hello world!" (tokens: "Hello", " world", "!").
-    // Assert the mocked assistant response renders — deterministic, no LLM.
-    await expect(page.locator("text=Hello world!").first())
-      .toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("Hello world!").first()).toBeVisible({ timeout: 15000 });
   });
 
   test("citations render when RAG sources are present", async ({ page, request }) => {
-    await loginAsAdmin(page);
-    // Pre-create a chat via the API and navigate to /chat/:chatId (the proven
-    // chatWithRagPage fixture pattern — see fixtures.ts:179-188 and the
-    // passing upload-chat-rag.spec.ts test 2). On /chat/:chatId the ChatPanel
-    // loads with currentChatId set so the SSE stream request carries the
-    // chatId and the frontend processes the citations event correctly.
-    // Navigating to "/" (root) without a pre-created chat caused the citations
-    // toggle to never render (regression from Plan 103-02).
+    // A pre-created chat: on /chat/:chatId the stream request carries the
+    // chatId and the frontend processes the citations event.
     const chatId = await createChatId(request);
-    // D-04: register the SSE mock WITH citations BEFORE page.goto. The mock
+    // D-04: register the SSE mock WITH citations BEFORE navigation. The mock
     // emits one citation source (withCitations: true) so "Sources (1)" appears.
     await mockCollector(page, "**/api/workspaces/*/chat/stream", { withCitations: true });
+    await loginAsAdmin(page);
     await page.goto("/chat/" + chatId);
 
-    const textarea = page.locator('textarea[aria-label="Message input"]');
+    const textarea = page.getByPlaceholder("Send a message...");
     await expect(textarea).toBeVisible({ timeout: 15000 });
     await textarea.fill("Summarize the documents in this workspace");
     await textarea.press("Enter");
 
-    // The mock emits exactly 1 citation source — assert "Sources (1)" appears
-    // and the citation list renders on click. Deterministic, no indexed docs
-    // needed (the mock supplies the citation, not the RAG pipeline).
-    const sourcesToggle = page.locator('text=/^Sources\\s*\\(1\\)$/').first();
+    // The mock emits exactly 1 citation source — the shipped toggle is a
+    // button whose accessible name is `Sources (1)` (chat.citations.toggle).
+    const sourcesToggle = page.getByRole("button", { name: /^Sources \(1\)$/ }).first();
     await expect(sourcesToggle).toBeVisible({ timeout: 10000 });
     await sourcesToggle.click();
-    await expect(page.locator(".chat-citation-list").first())
-      .toBeVisible({ timeout: 5000 });
+    // Expanding renders the citation list (`chat.citations.label` = "Sources")
+    // with the mock's document name.
+    await expect(page.getByRole("list", { name: "Sources" }).first()).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText("doc.md").first()).toBeVisible({ timeout: 5000 });
   });
 
   // ── Phase 191 (D-11e, SC-1/SC-2): attach archive knowledge lifecycle ──
@@ -221,7 +218,11 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
     const chatId = await createChatId(request);
     const fixtureArchiveId = "11111111-2222-3333-4444-555555555555";
 
-    // (1) Archive list fixture — the picker reads GET /api/archives.
+    // (1) Archive list fixture — the picker reads GET /api/archives. The row
+    // is WIRE-shaped: `normalizeArchive` derives `pageCount` only from
+    // `record["_count"]["pages"]` (archive-normalize.ts:48-51), so a flat
+    // `pageCount` would normalize to 0 and the page-count assertion below
+    // could not pin 4.
     await page.route("**/api/archives*", (route) =>
       route.fulfill({
         status: 200,
@@ -234,6 +235,7 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
             description: null,
             createdBy: "admin",
             deletedAt: null,
+            autoIndex: true,
             createdAt: "2026-01-01T00:00:00.000Z",
             updatedAt: "2026-01-01T00:00:00.000Z",
             _count: { pages: 4 },
@@ -244,8 +246,20 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
 
     // (2) Chat-list route — initially without the field; re-fulfilled later
     // with the chat row carrying attachedArchiveIds for the restore half.
-    let chatsList: unknown[] = [{ id: chatId, name: "e2e setup message", workspaceId: WORKSPACE_ID, updatedAt: new Date().toISOString(), createdAt: new Date().toISOString() }];
-    await page.route("**/api/workspaces/*/chats", (route) =>
+    let chatsList: unknown[] = [
+      {
+        id: chatId,
+        name: "e2e setup message",
+        workspaceId: WORKSPACE_ID,
+        updatedAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    // The trailing `*` is load-bearing: `useChats` always requests
+    // `/workspaces/:id/chats?limit=100` and Playwright globs are anchored, so a
+    // pattern ending at `/chats` would never intercept (the real server would
+    // answer, and its row carries no attachedArchiveIds for this fixture).
+    await page.route("**/api/workspaces/*/chats*", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(chatsList) }),
     );
 
@@ -284,53 +298,56 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
     });
 
     await page.goto("/chat/" + chatId);
-    const textarea = page.locator('textarea[aria-label="Message input"]');
+    const textarea = page.getByPlaceholder("Send a message...");
     await expect(textarea).toBeVisible({ timeout: 15000 });
 
-    // (4) Open the Plus popover, click the Knowledge item, wait for the
-    // submenu to render INSIDE the popover (quick 260919-qjg), select the
-    // fixture archive, assert the chip renders.
-    await page.locator('button[aria-label="More actions"]').click();
-    const knowledgeItem = page.getByRole("button", { name: "Knowledge" });
-    await expect(knowledgeItem).toBeVisible({ timeout: 5000 });
-    await knowledgeItem.click();
+    // (4) Open the knowledge popover (245-UI-SPEC: single-level trigger named
+    // `Attach knowledge`; the old `+` → submenu is gone), wait for the fixture
+    // row inside the picker panel, select it, assert the chip renders in the
+    // chips row. The page-count copy is the normalized `archive.pageCount`.
+    await page.getByRole("button", { name: "Attach knowledge" }).click();
+    const panel = page.locator('[data-testid="archive-attach-picker-panel"]');
+    await expect(panel).toBeVisible({ timeout: 5000 });
+    await expect(panel.getByText("4 pages")).toBeVisible({ timeout: 5000 });
 
-    // The submenu panel appears inside the popover — the picker row is
-    // visible while the popover stays open.
-    const pickerRow = page.getByRole("button", { name: /E2E Fixture Archive/ });
+    const pickerRow = panel.getByRole("button", { name: /E2E Fixture Archive/ });
     await expect(pickerRow).toBeVisible({ timeout: 5000 });
     await pickerRow.click();
-    const chip = page.locator("text=E2E Fixture Archive").first();
-    await expect(chip).toBeVisible({ timeout: 5000 });
+
+    const chipsRow = page.locator('[data-testid="archive-attach-picker"]');
+    await expect(chipsRow.getByText("E2E Fixture Archive")).toBeVisible({ timeout: 5000 });
 
     // Close the popover (Escape) before sending.
     await page.keyboard.press("Escape");
-    await textarea.fill("What does the archive say?");
+    await expect(panel).not.toBeVisible({ timeout: 5000 });
+
+    const question = "What does the archive say?";
+    await textarea.fill(question);
     await textarea.press("Enter");
 
-    await expect
-      .poll(() => capturedBodies.length, { timeout: 10000 })
-      .toBeGreaterThan(0);
+    // D-06: the ids are question context — `attachedArchiveIds` rides the body
+    // while `message` stays byte-identical to the typed text.
+    await expect.poll(() => capturedBodies.length, { timeout: 10000 }).toBeGreaterThan(0);
     const sentBody = capturedBodies[0]!;
-    expect(sentBody.attachedArchiveIds).toEqual([fixtureArchiveId]);
+    expect(sentBody["attachedArchiveIds"]).toEqual([fixtureArchiveId]);
+    expect(sentBody["message"]).toBe(question);
 
-    const sourcesToggle = page.locator('text=/^Sources\\s*\\(1\\)$/').first();
+    const sourcesToggle = page.getByRole("button", { name: /^Sources \(1\)$/ }).first();
     await expect(sourcesToggle).toBeVisible({ timeout: 10000 });
     await sourcesToggle.click();
-    await expect(page.locator(".chat-citation-list").first()).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole("list", { name: "Sources" }).first()).toBeVisible({ timeout: 5000 });
 
     // (6) In-chat persistence: the chip still renders after the send
     // (KNOW-02 — selection is NOT cleared on send).
-    await expect(chip).toBeVisible({ timeout: 5000 });
+    await expect(chipsRow.getByText("E2E Fixture Archive")).toBeVisible({ timeout: 5000 });
 
     // (7) KNOW-02 restore: re-navigate with the chats list now carrying
     // attachedArchiveIds — the chip restores from the server record.
-    // IN-03 (191 review fix): purge the localStorage drafts first — the
-    // write effect already persisted `attachedArchives:<ws>:<chatId>` during
-    // step (4), and the read effect would re-seed the chips from that draft
-    // even if the setRestoredArchiveIds seam were broken (masking the seam
-    // this step exists to pin). Clearing the keys forces the chip to come
-    // from the chats-list fixture only.
+    // Purge the localStorage drafts first: the write effect already persisted
+    // `attachedArchives:<ws>:<chatId>` during step (4), and the read effect
+    // would re-seed the chips from that draft, masking the server seam this
+    // step exists to pin. Clearing the keys forces the chip to come from the
+    // chats-list fixture only.
     await page.evaluate(() => {
       for (const key of Object.keys(localStorage)) {
         if (key.startsWith("attachedArchives:")) localStorage.removeItem(key);
@@ -347,8 +364,9 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
       },
     ];
     await page.goto("/chat/" + chatId);
-    const restoredChip = page.locator("text=E2E Fixture Archive").first();
-    await expect(restoredChip).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.locator('[data-testid="archive-attach-picker"]').getByText("E2E Fixture Archive"),
+    ).toBeVisible({ timeout: 10000 });
   });
 
   // ── Phase 191 UAT Test 3 (deterministic portion) — composer UX mechanics ──
@@ -360,8 +378,11 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
     await loginAsAdmin(page);
     const chatId = await createChatId(request);
 
-    // 6 org archives — selecting a 6th must trip the max-5 notice.
-    const ids = ["aaaaaaaa-0000-0000-0000-00000000000n", "aaaaaaaa-0000-0000-0000-000000000002", "aaaaaaaa-0000-0000-0000-000000000003", "aaaaaaaa-0000-0000-0000-000000000004", "aaaaaaaa-0000-0000-0000-000000000005", "aaaaaaaa-0000-0000-0000-000000000006"].map((s, i) => {
+    // 6 org archives — selecting a 6th must trip the max-5 notice. Rows are
+    // WIRE-shaped: `normalizeArchive` derives `pageCount` only from
+    // `record["_count"]["pages"]` (archive-normalize.ts:48-51), so this is the
+    // only fixture shape that makes the per-row page-count copy render N.
+    const ids = Array.from({ length: 6 }, (_, i) => {
       const hex = (i + 1).toString(16).padStart(2, "0");
       return `aaaaaaaa-0000-0000-0000-0000000000${hex}`;
     });
@@ -377,6 +398,7 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
           description: null,
           createdBy: "admin",
           deletedAt: null,
+          autoIndex: true,
           createdAt: "2026-01-01T00:00:00.000Z",
           updatedAt: "2026-01-01T00:00:00.000Z",
           _count: { pages: i + 1 },
@@ -384,8 +406,17 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
       }),
     );
 
-    let chatsList: unknown[] = [{ id: chatId, name: "e2e setup message", workspaceId: WORKSPACE_ID, updatedAt: new Date().toISOString(), createdAt: new Date().toISOString() }];
-    await page.route("**/api/workspaces/*/chats", (route) =>
+    let chatsList: unknown[] = [
+      {
+        id: chatId,
+        name: "e2e setup message",
+        workspaceId: WORKSPACE_ID,
+        updatedAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    // Same anchored-glob caveat as the lifecycle test above: cover `?limit=100`.
+    await page.route("**/api/workspaces/*/chats*", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(chatsList) }),
     );
 
@@ -412,62 +443,59 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
     });
 
     await page.goto("/chat/" + chatId);
-    const textarea = page.locator('textarea[aria-label="Message input"]');
+    const textarea = page.getByPlaceholder("Send a message...");
     await expect(textarea).toBeVisible({ timeout: 15000 });
 
-    // (1) Menu → picker flow: "More actions" popover → Knowledge item →
-    // picker panel listing org archives INSIDE the popover.
-    await page.locator('button[aria-label="More actions"]').click();
-    const knowledgeItem = page.getByRole("button", { name: "Knowledge" });
-    await expect(knowledgeItem).toBeVisible({ timeout: 5000 });
-    await knowledgeItem.click();
+    // (1) The knowledge trigger opens the single-level panel (245-UI-SPEC:
+    // the old `+` → submenu is gone). The page-count copy renders per row.
+    const knowledgeTrigger = page.getByRole("button", { name: "Attach knowledge" });
     const panel = page.locator('[data-testid="archive-attach-picker-panel"]');
+    const chipsRow = page.locator('[data-testid="archive-attach-picker"]');
+    await knowledgeTrigger.click();
     await expect(panel).toBeVisible({ timeout: 5000 });
-
-    // Page counts render per row.
-    await expect(page.getByText("1 pages").or(page.getByText(/^1 page/))).toBeVisible({ timeout: 5000 });
+    await expect(panel.getByText("1 page", { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(panel.getByText("6 pages", { exact: true })).toBeVisible({ timeout: 5000 });
 
     // (2) Multi-select 5 archives — each click toggles a chip.
     for (let i = 0; i < 5; i++) {
-      await page.getByRole("button", { name: new RegExp(names[i]!) }).click();
-      await expect(page.locator('[data-testid="archive-attach-picker"] span', { hasText: names[i]! }).first())
-        .toBeVisible({ timeout: 5000 });
+      await panel.getByRole("button", { name: new RegExp(names[i]!) }).click();
+      await expect(chipsRow.getByText(names[i]!, { exact: true })).toBeVisible({ timeout: 5000 });
     }
 
-    // (3) 6th attempt → max-5 notice + row disabled.
-    const sixth = page.getByRole("button", { name: new RegExp(names[5]!) });
+    // (3) 6th attempt → row disabled + max-5 notice.
+    const sixth = panel.getByRole("button", { name: new RegExp(names[5]!) });
     await expect(sixth).toBeDisabled({ timeout: 5000 });
-    await expect(page.getByText("You can attach up to 5 archives.")).toBeVisible({ timeout: 5000 });
+    await expect(panel.getByText("You can attach up to 5 archives.")).toBeVisible({ timeout: 5000 });
 
-    // (4) Remove one chip via its X → chip disappears. The chips row lives
-    // OUTSIDE the popover, so the X click is an outside-click and closes it —
-    // reopen the menu (More actions → Knowledge) before re-selecting.
-    const removeBtn = page.locator('button[aria-label="Remove attached archive"]').first();
+    // (4) Remove one chip via its X → chip disappears. Five chips render five
+    // identically-named buttons, so `.first()` is required (strict mode would
+    // throw otherwise). The chips row lives OUTSIDE the popover, so the click
+    // is an outside-click and closes it — reopen the trigger before
+    // re-selecting.
+    const removeBtn = chipsRow.getByRole("button", { name: "Remove attached archive" }).first();
     await removeBtn.click();
-    await expect(page.locator('[data-testid="archive-attach-picker"] span', { hasText: names[0]! }).first())
-      .toHaveCount(0, { timeout: 5000 });
+    await expect(chipsRow.getByText(names[0]!, { exact: true })).toHaveCount(0, { timeout: 5000 });
     // Re-select Alpha so exactly 5 remain selected for the send assertions.
-    await page.locator('button[aria-label="More actions"]').click();
-    await expect(knowledgeItem).toBeVisible({ timeout: 5000 });
-    await knowledgeItem.click();
+    await knowledgeTrigger.click();
     await expect(panel).toBeVisible({ timeout: 5000 });
-    await page.getByRole("button", { name: new RegExp(names[0]!) }).click();
+    await panel.getByRole("button", { name: new RegExp(names[0]!) }).click();
+    await expect(chipsRow.getByText(names[0]!, { exact: true })).toBeVisible({ timeout: 5000 });
     await expect(sixth).toBeDisabled({ timeout: 5000 });
 
     // (5) Close the popover and send THREE messages — chips persist across
     // every send (KNOW-02: selection NOT cleared on send) and each body
     // carries all 5 ids.
     await page.keyboard.press("Escape");
+    await expect(panel).not.toBeVisible({ timeout: 5000 });
     for (let i = 0; i < 3; i++) {
       await textarea.fill(`message ${i + 1}`);
       await textarea.press("Enter");
-      await expect(page.locator(`text=Turn ${i + 1}`).first()).toBeVisible({ timeout: 10000 });
-      await expect(page.locator('[data-testid="archive-attach-picker"] span', { hasText: names[0]! }).first())
-        .toBeVisible({ timeout: 5000 });
+      await expect(page.getByText(`Turn ${i + 1}`, { exact: true }).first()).toBeVisible({ timeout: 10000 });
+      await expect(chipsRow.getByText(names[0]!, { exact: true })).toBeVisible({ timeout: 5000 });
     }
     expect(capturedBodies.length).toBe(3);
     for (const body of capturedBodies) {
-      expect([...(body.attachedArchiveIds as string[])].sort()).toEqual([...ids.slice(0, 5)].sort());
+      expect([...(body["attachedArchiveIds"] as string[])].sort()).toEqual([...ids.slice(0, 5)].sort());
     }
 
     // (6) Restore-after-reload: purge localStorage drafts, serve the chats
@@ -488,7 +516,10 @@ test.describe("Feature 4.10.4 — Chat flow E2E", () => {
       },
     ];
     await page.goto("/chat/" + chatId);
-    const restored = page.locator('button[aria-label="Remove attached archive"]');
-    await expect(restored).toHaveCount(5, { timeout: 10000 });
+    await expect(
+      page
+        .locator('[data-testid="archive-attach-picker"]')
+        .getByRole("button", { name: "Remove attached archive" }),
+    ).toHaveCount(5, { timeout: 10000 });
   });
 });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -52,9 +52,38 @@ export default function ContactOptionsCard({ contactConfig, leadAvailable, onOpe
 
   return (
     <div
-      className="mx-3 mb-2 rounded-lg border border-[#d1d5db] bg-white p-4"
+      className="mx-3 mb-2 rounded-lg border border-[var(--widget-border)] bg-card p-4"
       style={{ animation: "slideUp 300ms ease-out" }}
     >
+      {/* Phase 212 (WIDGET-03, D-03): the operator's free-text warning mounts
+          as the FIRST element inside the card — above the heading and every
+          contact entry (UI-SPEC covered item 2). Admin per-widget content,
+          never i18n'd; rendered as an escaped text node (SEC-04: no
+          dangerouslySetInnerHTML anywhere — T-212-04 injection pin). The
+          visually-hidden contact.warningLabel gives screen readers the
+          context sighted users get through placement (widget CSS has no
+          .sr-only utility, so the standard tailwind recipe is inlined). */}
+      {contactConfig?.warning && (
+        <p className="text-xs text-muted-foreground m-0 mb-2">
+          <span
+            style={{
+              position: "absolute",
+              width: "1px",
+              height: "1px",
+              padding: "0",
+              margin: "-1px",
+              overflow: "hidden",
+              clip: "rect(0, 0, 0, 0)",
+              whiteSpace: "nowrap",
+              border: "0",
+            }}
+          >
+            {t("contact.warningLabel")}
+          </span>
+          {contactConfig.warning}
+        </p>
+      )}
+
       <p className="text-sm font-medium text-foreground m-0 mb-2">
         {t("contact.heading")}
       </p>
@@ -65,7 +94,7 @@ export default function ContactOptionsCard({ contactConfig, leadAvailable, onOpe
             key={entry.key}
             href={entry.url}
             onClick={(e) => handleOpen(entry.url, e)}
-            className="block px-3 py-2 rounded text-sm text-foreground no-underline border border-[#e5e7eb] hover:border-[var(--widget-primary)] min-h-[44px] inline-flex items-center"
+            className="block px-3 py-2 rounded text-sm text-foreground no-underline border border-[var(--widget-border)] hover:border-[var(--widget-primary)] min-h-[44px] inline-flex items-center"
           >
             <span className="line-clamp-2">{entry.label}</span>
           </a>

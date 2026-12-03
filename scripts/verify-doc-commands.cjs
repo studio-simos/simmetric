@@ -2,8 +2,14 @@
 /**
  * scripts/verify-doc-commands.cjs
  *
- * Phase 136 (PUB-05-01, D-01) — CI-runnable verification gate for shell commands
+ * Phase 136 (PUB-05-01, D-01) — verification gate for shell commands
  * embedded in the 9 canonical docs + INDEX + WIDGET.
+ *
+ * CI runs this with `--dry-run` (parse + denylist only): several documented
+ * commands clone repos, build images, run migrations and write `.env`, so
+ * executing them on a runner is not safe. The full run is a manual local
+ * check; the Docs Guard workflow (.github/workflows/docs-guard.yml) owns the
+ * automated arm.
  *
  * What it does:
  *   1. Extracts fenced ```bash and ```sh code blocks from each doc via regex.

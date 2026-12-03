@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -69,5 +69,13 @@ describe("mcpHeadersSchema", () => {
   it("infers McpHeaders type as Record<string, string>", () => {
     const headers: McpHeaders = { Authorization: "Bearer token" };
     expect(headers.Authorization).toBe("Bearer token");
+  });
+
+  // quick 261117-stu (security review): header values must never carry CR/LF/NUL.
+  it("rejects control characters in a header value", () => {
+    for (const value of ["a\r\nb", "a\nb", "a\0b"]) {
+      expect(mcpHeadersSchema.safeParse({ "X-Test": value }).success).toBe(false);
+    }
+    expect(mcpHeadersSchema.safeParse({ "X-Test": "Bearer ok\tvalue" }).success).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -7,6 +7,10 @@ import type { Request, Response, NextFunction } from "express";
 import type { PermissionName } from "@simmetric-chat/shared";
 import prisma, { withSoftDelete } from "../utils/prisma";
 import { getEffectivePermissions, isAdmin } from "../utils/auth";
+import {
+  getVisibilityScope,
+  isCreatorInScope,
+} from "../services/visibilityScopeService";
 import { logger } from "../utils/logger";
 import { getSetting } from "../services/systemConfigService";
 
@@ -93,6 +97,7 @@ export async function requireProjectAccess(req: Request, res: Response, next: Ne
     return next();
   }
 
+  // scope-gate: allow — existence fetch inside requireProjectAccess; the access decision rides the widened isCreatorInScope/grant arms below (Phase 215 D-02)
   const project = await prisma.project.findFirst({
     where: withSoftDelete({ id: projectId as string, deletedAt: null }),
   });
@@ -102,7 +107,12 @@ export async function requireProjectAccess(req: Request, res: Response, next: Ne
     return;
   }
 
-  if (project.createdBy === req.userId) {
+  // Phase 215 (D-02): the owner arm widens to the visibleSet lattice — the
+  // agency passes on projects CREATED BY its sub-users (SC-3 rollup); the
+  // admin terminal scope (null) keeps today's literal self-comparison
+  // byte-invariant via the helper's null-fallback (D-06).
+  const scope = await getVisibilityScope(req.userId!, req.user);
+  if (isCreatorInScope(scope, req.userId!, project.createdBy)) {
     return next();
   }
 
@@ -111,7 +121,10 @@ export async function requireProjectAccess(req: Request, res: Response, next: Ne
   });
 
   if (!access) {
-    res.status(403).json({ error: "Access denied to this project" });
+    // Phase 215 (D-05): the binary no-access arm flips to the surface's
+    // not-found shape verbatim — indistinguishable from the missing-id 404
+    // right above (403 on a known id enumerates existence).
+    res.status(404).json({ error: "Project not found" });
     return;
   }
 
@@ -133,8 +146,9 @@ export type WorkspaceRole = "admin" | "owner" | "editor" | "viewer";
  *
  *   1. admin bypass tier → "admin" (skippable via opts.skipAdminBypass, D-09 —
  *      the D-04 upload path resolves the admin's underlying grant)
- *   2. project.createdBy === userId → "owner" (D-08 implicit owner, evaluated
- *      BEFORE reading any row — outranks every row role)
+ *   2. project.createdBy ∈ visibleSet (D-08 implicit owner, Phase 215 D-02
+ *      widening) — evaluated BEFORE reading any row — outranks every row
+ *      role
  *   3. WorkspaceAccess row role "owner" → "owner" (external promoted users)
  *   4. WorkspaceAccess row role → "editor" | "viewer" (persisted grading)
  *   5. ProjectAccess exists → "editor" (D-10 implied editor, NEVER owner, no
@@ -158,6 +172,7 @@ export async function resolveWorkspaceRole(
   }
 
   // (b) Workspace existence — soft-delete scoped; null → caller maps to 404
+  // scope-gate: allow — existence fetch inside resolveWorkspaceRole; the role decision rides the widened arm (c) isCreatorInScope (Phase 215 D-02)
   const workspace = await prisma.workspace.findFirst({
     where: withSoftDelete({ id: workspaceId, deletedAt: null }),
     include: { project: { select: { id: true, createdBy: true } } },
@@ -167,7 +182,14 @@ export async function resolveWorkspaceRole(
   }
 
   // (c) Implicit owner (D-08) — project.createdBy ALWAYS outranks any row role
-  if (workspace.project?.createdBy === userId) {
+  // Phase 215 (D-02): the implicit-owner arm widens to the visibleSet lattice
+  // — the AGENCY holds owner-grade on sub-user-created workspaces/projects
+  // (SC-3 rollup; Pitfall-10: the grade elevation is INTENDED, matrix-pinned).
+  // The helper's admin null-fallback keeps the skipAdminBypass admin
+  // semantics byte-identical (D-06) — the D-04 upload path is untouched.
+  // ONE resolution per invocation, never cached (Pitfall-4).
+  const scope = await getVisibilityScope(userId, user);
+  if (isCreatorInScope(scope, userId, workspace.project?.createdBy)) {
     return "owner";
   }
 
@@ -397,6 +419,7 @@ export async function requireWorkspaceAccess(req: Request, res: Response, next: 
     return next();
   }
 
+  // scope-gate: allow — existence fetch inside requireWorkspaceAccess; the access decision rides the widened isCreatorInScope/grant arms below (Phase 215 D-02)
   const workspace = await prisma.workspace.findFirst({
     where: withSoftDelete({ id: workspaceId as string, deletedAt: null }),
     include: { project: true },
@@ -407,8 +430,12 @@ export async function requireWorkspaceAccess(req: Request, res: Response, next: 
     return;
   }
 
-  // Check if user owns the parent project
-  if (workspace.project?.createdBy === req.userId) {
+  // Phase 215 (D-02): the owner arm widens to creator ∈ visibleSet — the
+  // agency passes on sub-user-created workspaces (SC-3); admin terminal
+  // scope (null) keeps today's literal self-comparison byte-invariant
+  // (D-06). ONE resolution per request, never cached (Pitfall-4).
+  const scope = await getVisibilityScope(req.userId!, req.user);
+  if (isCreatorInScope(scope, req.userId!, workspace.project?.createdBy)) {
     return next();
   }
 
@@ -424,7 +451,10 @@ export async function requireWorkspaceAccess(req: Request, res: Response, next: 
     });
 
     if (!projectAccess) {
-      res.status(403).json({ error: "Access denied to this workspace" });
+      // Phase 215 (D-05): the binary no-access arm flips to the surface's
+      // not-found shape verbatim — indistinguishable from the missing-id
+      // 404 right above (403 on a known id enumerates existence).
+      res.status(404).json({ error: "Workspace not found" });
       return;
     }
   }

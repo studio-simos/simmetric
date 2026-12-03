@@ -48,18 +48,18 @@
  */
 
 import { test, expect, type APIRequestContext } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (globalSetup-seeded, admin-owned)
-const SERVER_URL = "http://localhost:3000";
-const HELPER_BASE = `${SERVER_URL}/api/__tests__/telegram-fake`;
+const HELPER_BASE = `${SERVER_ORIGIN}/api/__tests__/telegram-fake`;
 /** The canned reply the agent-seam stub returns for every turn (D-03 analog). */
 const CANNED_REPLY = "Canned E2E reply 198-04";
 const LIMIT_TEXT = "You've reached the message limit for now. Please try again a bit later.";
-const WEBHOOK_URL = `${SERVER_URL}/api/connectors/telegram`;
+const WEBHOOK_URL = `${SERVER_ORIGIN}/api/connectors/telegram`;
 
 /** Admin login via API → JWT (mcp-pin-use pattern). */
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -103,7 +103,7 @@ async function createConnector(
   token: string,
   overrides: Record<string, unknown> = {}
 ): Promise<Record<string, unknown>> {
-  const res = await request.post(`${SERVER_URL}/api/connectors`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/connectors`, {
     headers: { Authorization: `Bearer ${token}` },
     data: {
       platform: "telegram",
@@ -125,7 +125,7 @@ async function runWebhookSetup(
   token: string,
   connectorId: string
 ): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/connectors/${connectorId}/webhook-setup`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/connectors/${connectorId}/webhook-setup`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { url: `${WEBHOOK_URL}/${connectorId}/webhook` },
     timeout: 8000,
@@ -222,8 +222,13 @@ test.describe("198-04 — Telegram connector E2E full-mock (D-21)", () => {
     // Teardown: clear overrides FIRST (module reset — must not survive other
     // tests), then delete the connector rows created by this run.
     await request.post(`${HELPER_BASE}/stop`, { timeout: 8000 }).catch(() => {});
+    // EE move (260930-l4q): the plugin-side stop clears only ITS state
+    // (base-URL overrides + fakes) — the community agent-seam is cleared
+    // explicitly (the cross-package write no longer rides the stop route).
+    await request.post(`${HELPER_BASE}/agent-stub`, { data: { reply: null }, timeout: 8000 }).catch(() => {});
+
     if (setupConnector?.adminToken) {
-      await request.delete(`${SERVER_URL}/api/connectors/${setupConnector.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/connectors/${setupConnector.id}`, {
         headers: { Authorization: `Bearer ${setupConnector.adminToken}` },
         timeout: 8000,
       }).catch(() => {});
@@ -363,7 +368,7 @@ test.describe("198-04 — Telegram connector E2E full-mock (D-21)", () => {
 
     // webhook → polling switch: the route calls removeWebhook (fake ok)
     // BEFORE persisting (P-7).
-    const put = await request.put(`${SERVER_URL}/api/connectors/${id}`, {
+    const put = await request.put(`${SERVER_ORIGIN}/api/connectors/${id}`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: { pollMode: "polling" },
       timeout: 8000,

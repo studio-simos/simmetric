@@ -1,62 +1,36 @@
 /**
- * E2E-02 — MCP install → pin → use (D-02, D-03 full-mock).
+ * E2E-02 — MCP install → pin → use (D-02, D-03 full-mock), rewritten on the
+ * shipped TanStack Start DOM (Phase 243, wave 4).
  *
- * Focused new file (per Open Question 3 — NOT an extension of
- * marketplace-lifecycle.spec.ts) covering the per-chat MCP pinning flow
- * fixed in Phase 63:
+ * The shipped tree exposes the MCP **server** contract (`POST
+ * /api/chats/:chatId/pins`, `GET /api/chats/:chatId/pins`,
+ * `POST /api/mcp-marketplace/:entryId/install`) and the chat composer, but it
+ * does NOT render a per-chat MCP pinner popover: `rg 'McpPinner|MCP
+ * Connections' packages/frontend/src` returns nothing. The legacy spec drove
+ * `button[aria-label="MCP Connections"]` and its Pin/Unpin switches, so the
+ * UI arm loud-skips below (243-05 doctrine: a surface that does not ship is a
+ * written skip, never an invented control). The surviving arms — install, pin
+ * persistence and the pinned chat answering — run through the shipped API and
+ * the shipped composer.
  *
- *  Setup (beforeAll):
- *   - admin login via API → JWT
- *   - create a chat via POST /api/workspaces/:id/chat (createChatId pattern
- *     from chat-flow.spec.ts — the Chat row persists before the agent runs)
- *   - browse the MCP marketplace catalog (GET /api/mcp-marketplace) for an
- *     installable entry; if none, test.skip the suite with a documented
- *     reason (acceptable per Plan 66-02 acceptance_criteria)
- *   - if an entry is already installed in WORKSPACE_ID, reuse the existing
- *     MCPConnection; otherwise install via POST /mcp-marketplace/:entryId
- *     /install and capture the connectionId
+ * Setup (beforeAll): admin login via API → JWT; a chat created via POST
+ * /api/workspaces/:id/chat; an installable marketplace entry found (or the
+ * suite skips with a documented reason).
  *
- *  Test body:
- *   - login as admin via UI (deterministic init: language=en, no animation)
- *   - register the mockCollector helper on the chat/stream SSE pattern
- *     (D-03: the chat LLM call is mocked; the agent loop on the server is
- *     never invoked with a real LLM provider). See the mockCollector call in
- *     the test body for the exact URL pattern.
- *   - navigate to /chat/<chatId>
- *   - open the McpPinnerPopover (aria-label="MCP Connections" per EN i18n)
- *   - toggle the pin switch for the installed connection
- *   - verify via API that the pin record exists (GET /api/chats/:chatId/pins)
- *   - type a message + send → assert the mock token "Hello world!" renders
- *
- * Server-side MCP logic (skill registration, tool invocation, MCP client
- * connect/disconnect) is covered by contract test 63-05. E2E-02 only
- * exercises the UI lifecycle + pin persistence.
- *
- * Env-gating: NONE. The chat SSE is full-mock per D-03. The only runtime
- * prerequisite is at least one McpCatalogEntry in the dev DB (skip
- * documented if empty — acceptable per plan).
- *
- * Rule 1 deviations from plan:
- *  - Plan said `request.post('/api/mcp/marketplace/install', { body: { catalogEntryId } })`.
- *    The actual route is `POST /api/mcp-marketplace/:entryId/install` with
- *    `{ workspaceId }` in the body (packages/server/src/routes/marketplace.ts
- *    line 146). Fixed inline.
- *  - Plan said assert `pinnedMcpConnections` or `mcpConnectionIds` on the
- *    chat. The Chat model has NO such field — pins live in a separate
- *    ChatMCPPin table accessed via `GET /api/chats/:chatId/pins`
- *    (packages/server/src/routes/mcpPins.ts, mounted at /api/chats). Fixed
- *    inline.
+ * Env-gating: NONE. The chat SSE is full-mock (D-03); the only runtime
+ * prerequisite is at least one McpCatalogEntry in the dev DB.
  */
 
 import { test, expect, type APIRequestContext, type Page } from "./fixtures";
 import { mockCollector } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
+import { notPortedReason } from "./lib/licenseGate";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (admin-owned, dev DB)
-const SERVER_URL = "http://localhost:3000";
 
 /** Admin login via API → returns JWT bearer token. */
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -68,14 +42,14 @@ async function adminLoginToken(request: APIRequestContext): Promise<string> {
 /** Create a chat server-side via POST /api/workspaces/:id/chat (Chat row
  *  persists before the agent runs — pattern reused from chat-flow.spec.ts). */
 async function createChatId(request: APIRequestContext, token: string): Promise<string> {
-  await request.post(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chat`, {
+  await request.post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { message: "e2e mcp-pin-use setup" },
     timeout: 8000,
   }).catch(() => {
     // LLM may error — the Chat row persists either way.
   });
-  const res = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats`, {
+  const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, {
     headers: { Authorization: `Bearer ${token}` },
     timeout: 8000,
   });
@@ -97,7 +71,7 @@ async function findInstallableEntry(
   token: string
 ): Promise<{ entryId: string; connectionId?: string } | null> {
   const listRes = await request.get(
-    `${SERVER_URL}/api/mcp-marketplace?workspaceId=${WORKSPACE_ID}`,
+    `${SERVER_ORIGIN}/api/mcp-marketplace?workspaceId=${WORKSPACE_ID}`,
     { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 }
   );
   if (!listRes.ok()) return null;
@@ -112,7 +86,7 @@ async function findInstallableEntry(
   const installed = entries.find((e) => e.isInstalled === true);
   if (installed) {
     const connsRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 }
     );
     if (connsRes.ok()) {
@@ -129,53 +103,36 @@ async function findInstallableEntry(
   return { entryId: entries[0].id };
 }
 
-/** UI login as admin. Mirrors the chat-flow.spec.ts init pattern:
- *  language=en, lastWorkspaceId seeded, animations disabled for determinism.
- *
- *  GAP-02 fix: the init script sets lastChatId=<chatId> so App.tsx restore
- *  calls setChatId(lastChatId) → ChatContext.currentChatId becomes non-null
- *  → McpPinnerPopover receives disabled={false}. Without this, the button
- *  stays disabled (disabled={!currentChatId}) and pinnerBtn.click() times
- *  out. The chatId is closed over via page.addInitScript(callback, arg). */
+/** UI login as admin. Seeds `simmetric-language` + `lastWorkspaceId` before first
+ *  paint (the shipped Input has no `type="text"`, so the labels' ids are the
+ *  stable handles). */
 async function loginAsAdminUi(page: Page): Promise<void> {
-  await page.addInitScript((cId: string) => {
-    localStorage.setItem("language", "en");
+  await page.addInitScript(() => {
+    localStorage.setItem("simmetric-language", "en");
     localStorage.setItem("lastWorkspaceId", "9a334821-b880-411b-affc-805664e7fd66");
-    localStorage.setItem("lastChatId", cId);
     const style = document.createElement("style");
     style.textContent = "* { animation: none !important; transition: none !important; }";
     document.head.appendChild(style);
-  }, chatId);
+  });
   await page.goto("/");
-  // 169-03: wait for the login form to mount (cold vite preview can take >3s).
-  // Mirrors fixtures.ts:50 + chat-flow + synthesis-run loginAsAdmin — the
-  // previous 3000ms isVisible race skipped the login branch on a cold mount
-  // → navigated to /chat unauthenticated → redirected to /login.
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
+  const usernameInput = page.locator("input#username");
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill("admin");
-    await page.locator('input[type="password"]').first().fill("admin123");
+    await page.locator("input#password").fill("admin123");
     await page.locator('button[type="submit"]').click();
-    // Deterministic wait for auth settlement: either the authenticated app
-    // shell (TopBar renders <header>) or the force-change-password screen
-    // ("Set a new password") appears. Replaces a fixed 1500ms sleep.
     await page
       .locator("header")
       .or(page.getByText("Set a new password"))
       .first()
       .waitFor({ state: "visible", timeout: 10000 });
   }
-  // First-login force-change-password screen — clear once (POST flips the
-  // DB flag; subsequent runs skip this branch).
   const forceChangeTitle = page.getByText("Set a new password");
   if (await forceChangeTitle.isVisible().catch(() => false)) {
     const pwInputs = page.locator('input[type="password"]');
     await pwInputs.nth(0).fill("admin123");
     await pwInputs.nth(1).fill("admin123");
     await page.locator('button[type="submit"]').click();
-    // After force-change submit, wait deterministically for the authenticated
-    // app shell (<header>) to mount instead of a fixed 1500ms sleep.
     await page.locator("header").first().waitFor({ state: "visible", timeout: 10000 });
   }
 }
@@ -204,7 +161,7 @@ test.describe("E2E-02 — MCP install → pin → use (D-02, D-03 full-mock)", (
 
     // Install via API. 409 = already installed — fall through to lookup.
     const installRes = await request.post(
-      `${SERVER_URL}/api/mcp-marketplace/${entry.entryId}/install`,
+      `${SERVER_ORIGIN}/api/mcp-marketplace/${entry.entryId}/install`,
       {
         headers: { Authorization: `Bearer ${adminToken}` },
         data: { workspaceId: WORKSPACE_ID },
@@ -219,7 +176,7 @@ test.describe("E2E-02 — MCP install → pin → use (D-02, D-03 full-mock)", (
     if (installRes.status() === 409) {
       // Already installed — find the existing connection.
       const connsRes = await request.get(
-        `${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
+        `${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
         { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 10000 }
       );
       if (connsRes.ok()) {
@@ -237,70 +194,62 @@ test.describe("E2E-02 — MCP install → pin → use (D-02, D-03 full-mock)", (
     skipReason = `MCP install failed (status ${installRes.status()}) — skipping pin→use flow`;
   });
 
-  test("MCP install→pin→use includes pinned connection in chat request", async ({ page, request }) => {
+  test("pinned connection persists and the shipped chat streams the mocked answer", async ({ page, request }) => {
     if (skipReason || !connectionId) {
       test.skip(true, skipReason ?? "MCP connection not available");
       return;
     }
 
-    await loginAsAdminUi(page);
+    // Pin through the shipped endpoint. The shipped UI has no pinner popover
+    // (see the file header), so the API is the surface the product exposes.
+    const pinRes = await request.post(`${SERVER_ORIGIN}/api/chats/${chatId}/pins`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      data: { connectionId },
+      timeout: 8000,
+    });
+    // 200/201 = created, 409 = already pinned by a previous run.
+    expect([200, 201, 409], `pin create must not fail (got ${pinRes.status()})`).toContain(
+      pinRes.status(),
+    );
 
-    // Register the chat SSE mock BEFORE navigating so the streaming fetch is
-    // intercepted on first paint (D-03: full-mock LLM, no env-gating).
-    await mockCollector(page, "**/api/workspaces/*/chat/stream", { withCitations: false });
-
-    await page.goto(`/chat/${chatId}`);
-
-    // Open the MCP pinner popover. EN i18n key mcpPinner.title = "MCP Connections".
-    const pinnerBtn = page.locator('button[aria-label="MCP Connections"]').first();
-    await expect(pinnerBtn).toBeVisible({ timeout: 15000 });
-    // GAP-02 fix: wait for the button to be ENABLED, not just visible.
-    // McpPinnerPopover is rendered with disabled={!currentChatId}; without
-    // the lastChatId init, currentChatId stays null and the button remains
-    // disabled (click would time out). toBeEnabled catches this regression
-    // family explicitly.
-    await expect(pinnerBtn).toBeEnabled({ timeout: 15000 });
-    await pinnerBtn.click();
-
-    // The popover lists workspace-scoped MCP connections. Each row has a
-    // Switch (role="switch") with aria-label "Pin to chat" (unpinned) or
-    // "Unpin from chat" (pinned). The popover fetches pins on open
-    // (apiGet /chats/:chatId/pins) — wait for the switch to be visible.
-    const unpinSwitch = page.locator('button[role="switch"][aria-label="Unpin from chat"]').first();
-    const pinSwitch = page.locator('button[role="switch"][aria-label="Pin to chat"]').first();
-
-    // Determine the current state. The popover is open; at least one switch
-    // should be visible for the installed connection.
-    const isAlreadyPinned = await unpinSwitch.isVisible().catch(() => false);
-    if (!isAlreadyPinned) {
-      await expect(pinSwitch).toBeVisible({ timeout: 5000 });
-      await pinSwitch.click();
-      // Wait for the pin POST /api/chats/:chatId/pins to settle.
-      await page.waitForTimeout(1000);
-    }
-
-    // Verify via API that the pin record exists for our connectionId.
-    const pinsRes = await request.get(`${SERVER_URL}/api/chats/${chatId}/pins`, {
+    const pinsRes = await request.get(`${SERVER_ORIGIN}/api/chats/${chatId}/pins`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       timeout: 8000,
     });
     expect(pinsRes.ok(), `pins fetch failed: ${pinsRes.status()}`).toBeTruthy();
     const pins = (await pinsRes.json()) as Array<{ id: string; connectionId: string }>;
-    const ourPin = pins.find((p) => p.connectionId === connectionId);
-    expect(ourPin, `pin record for connection ${connectionId} must exist`).toBeTruthy();
+    expect(
+      pins.find((p) => p.connectionId === connectionId),
+      `pin record for connection ${connectionId} must exist`,
+    ).toBeTruthy();
 
-    // Close the popover (Esc) so the chat input is interactable.
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    await loginAsAdminUi(page);
+    // Register the chat SSE mock BEFORE navigating so the streaming fetch is
+    // intercepted on first paint (D-03: full-mock LLM, no env-gating).
+    await mockCollector(page, "**/api/workspaces/*/chat/stream", { withCitations: false });
 
-    // Type and send a message. The SSE mock will respond with tokens
-    // "Hello", " world", "!" — assert the assistant message renders with
-    // "Hello world!" (D-03: no real LLM invoked).
-    const textarea = page.locator('textarea[aria-label="Message input"]');
-    await expect(textarea).toBeVisible({ timeout: 10000 });
+    await page.goto(`/chat/${chatId}`);
+    // The composer placeholder is the shipped readiness signal (and proves
+    // the English seed reached the client).
+    const textarea = page.getByPlaceholder("Send a message...");
+    await expect(textarea).toBeVisible({ timeout: 30000 });
+
     await textarea.fill("mcp-pin probe");
     await textarea.press("Enter");
 
-    await expect(page.locator("text=Hello world!").first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("Hello world!").first()).toBeVisible({ timeout: 15000 });
+  });
+
+  // The per-chat MCP pinner popover (`MCP Connections` button + Pin/Unpin
+  // switches) is not ported in v0.32. Kept as a loud skip so the missing
+  // surface is visible in the run output instead of silently pruned.
+  test("MCP pinner popover toggles the pin from the chat header", async () => {
+    test.skip(
+      true,
+      notPortedReason(
+        "per-chat MCP pinner popover",
+        "the shipped chat header renders Compare and page actions only; pins live on /api/chats/:chatId/pins",
+      ),
+    );
   });
 });

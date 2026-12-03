@@ -1,10 +1,12 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import type { WidgetConfig } from "../hooks/useWidgetConfig";
-import { shouldShowCredits, shouldShowLinks, shouldShowContactOptions } from "../hooks/useWidgetConfig";
+// Phase 212 (WIDGET-02): shouldShowCredits is gone — the credits footer gate
+// is the server-derived creditsVisible flag (single decision point).
+import { shouldShowLinks, shouldShowContactOptions } from "../hooks/useWidgetConfig";
 import type { UseWidgetChatReturn } from "../hooks/useWidgetChat";
 import { readStoredValue, writeStoredValue } from "../hooks/useWidgetChat";
 import ChatHeader from "./ChatHeader";
@@ -16,6 +18,7 @@ import InputBar from "./InputBar";
 import WelcomeScreen from "./WelcomeScreen";
 import ErrorBar from "./ErrorBar";
 import RateLimitNotice from "./RateLimitNotice";
+import ContactHtmlFrame from "./ContactHtmlFrame";
 import PIIWarningPrompt from "./PIIWarningPrompt";
 import LeadCaptureCard from "./LeadCaptureCard";
 import { useState, useCallback, useEffect, useRef } from "preact/hooks";
@@ -39,6 +42,13 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
   // Initial state is false; the mount effect restores it from the loader.
   const [hasConsented, setHasConsented] = useState(false);
   const [showPIIPrompt, setShowPIIPrompt] = useState(false);
+  // 20261015-pii-open: true once the stored-consent restore has RESOLVED (the
+  // readStoredValue handshake always settles — its timeout resolves null on a
+  // silent parent, so this cannot hang). The at-open prompt waits for this
+  // flag instead of showing unconditionally at mount: a returning visitor
+  // (consent "1" in the parent page) must never see the prompt flash before
+  // the restored state hides it.
+  const [consentRestored, setConsentRestored] = useState(false);
   const hasConsentedRef = useRef(hasConsented);
   useEffect(() => {
     // ref-mirror: sync hasConsentedRef to state for async callbacks
@@ -49,13 +59,30 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
     hasConsentedRef.current = hasConsented;
   }, [hasConsented]);
 
+  // 20261015-pii-open: once the stored-consent restore resolved WITHOUT
+  // consent, surface the PIIWarningPrompt immediately — the prompt belongs at
+  // panel OPEN, not on the first textarea touch (the old first-focus reveal
+  // is gone; handleInputFocus/handleSend keep theirs only as pre-restore
+  // fallbacks). Once settled, this effect cannot re-fire spuriously: after
+  // handleConsent flips hasConsented the condition is false forever.
+  useEffect(() => {
+    if (consentRestored && !hasConsented) {
+      setShowPIIPrompt(true);
+    }
+  }, [consentRestored, hasConsented]);
+
   // 260809-uxk: restore consent + lead-submitted state from the loader on
   // mount. Both keys were lost on reload before (sessionStorage no-ops in the
   // sandbox) — consent is now sticky across reloads.
   useEffect(() => {
     let cancelled = false;
     void readStoredValue(config.widgetId, "consent").then((v) => {
-      if (!cancelled && v === "1") setHasConsented(true);
+      if (cancelled) return;
+      if (v === "1") setHasConsented(true);
+      // 20261015-pii-open: mark the restore settled REGARDLESS of the stored
+      // value — a null read (fresh visitor OR silent parent) still authorizes
+      // the at-open prompt.
+      setConsentRestored(true);
     });
     void readStoredValue(config.widgetId, "leadSubmitted").then((v) => {
       if (!cancelled && v === "1") setLeadSubmitted(true);
@@ -92,6 +119,9 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
     writeStoredValue(config.widgetId, "consent", "1");
   }, [config.widgetId]);
 
+  // 20261015-pii-open: fallback-only reveals now — the prompt already shows
+  // at panel open (the restore-resolved effect); these keep covering the
+  // pre-restore window (visitor focuses/sends before the handshake settles).
   const handleInputFocus = useCallback(() => {
     if (!hasConsentedRef.current) {
       setShowPIIPrompt(true);
@@ -110,6 +140,15 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
     void sendMessage(message);
   }, [sendMessage]);
 
+  // Quick 261020-v7b (BOOKING-TIMING): the "question" mode arms at the FIRST
+  // suggested-question click (WelcomeScreen chips → onQuestionClick) — the
+  // frame then renders once the answer stream closes (never mid-stream).
+  const [bookingArmed, setBookingArmed] = useState(false);
+  const handleSuggestedQuestion = useCallback((question: string) => {
+    setBookingArmed(true);
+    handleSend(question);
+  }, [handleSend]);
+
   // Lead submission handler — calls widget service endpoint directly
   const handleLeadSubmit = useCallback(async (email: string, name?: string) => {
     const transcript = messages.map(m => ({
@@ -121,6 +160,9 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
       headers: {
         "Content-Type": "application/json",
         ...(sessionToken ? { "X-Session-Token": sessionToken } : {}),
+        // Quick 261117-fqz: echo the server-injected embedder origin so the
+        // widget service forwards it on the lead POST.
+        ...(config.embedOrigin ? { "X-Widget-Origin": config.embedOrigin } : {}),
       },
       // 260917-qoh: the shared schema requires privacyConsented:true — the
       // card only invokes onSubmit after the checkbox gate, and the server
@@ -132,7 +174,7 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
     setLeadSubmitted(true);
     writeStoredValue(config.widgetId, "leadSubmitted", "1");
     setShowLeadCard(false);
-  }, [config.widgetId, messages, sessionToken]);
+  }, [config.widgetId, config.embedOrigin, messages, sessionToken]);
 
   const handleLeadDismiss = useCallback(() => {
     setShowLeadCard(false);
@@ -204,6 +246,34 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
     return () => clearTimeout(timer);
   }, [error, clearError]);
 
+  // Limit-funnel scroll (20261020-limit-scroll): when the question limit
+  // is reached, the rate-limit notice and the final contact options render
+  // BELOW the last messages — off-screen unless the pane itself scrolls.
+  // On the surfaced transition the chat pane scrolls to its BOTTOM so the
+  // buttons are visible; MessageArea's own messages scroll also clamps to
+  // the bottom, so both scrolls agree. Latched: one scroll per surfaced
+  // transition (no scroll-loop on unrelated re-renders); the latch re-arms
+  // when the surfaced state clears, so a fresh trip scrolls again.
+  const scrollPaneRef = useRef<HTMLDivElement>(null);
+  const limitScrollDoneRef = useRef(false);
+  useEffect(() => {
+    const surfaced = sessionLimitReached || rateLimit !== null;
+    if (!surfaced) {
+      limitScrollDoneRef.current = false;
+      return;
+    }
+    if (limitScrollDoneRef.current) return;
+    limitScrollDoneRef.current = true;
+    // The funnel renders in this same commit; the frame lets layout settle
+    // before the scrollHeight read (streaming heights may still move).
+    requestAnimationFrame(() => {
+      scrollPaneRef.current?.scrollTo({
+        top: scrollPaneRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    });
+  }, [rateLimit, sessionLimitReached]);
+
   const panelPositionClasses = position === "left"
     ? "left-5"
     : "right-5";
@@ -217,15 +287,14 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
         w-[376px] h-[600px]
         max-w-[calc(100vw-40px)] max-h-[calc(100vh-120px)]
         flex flex-col
-        bg-white
-        rounded-t-[12px]
-        shadow-[0_8px_32px_rgba(0,0,0,0.12)]
+        bg-card
+        rounded-t-[var(--widget-radius)]
+        shadow-[var(--widget-shadow-lift)]
+        animate-in fade-in zoom-in-95 duration-200
+        max-md:rounded-b-none
         overflow-hidden
         z-[999998]
       `}
-      style={{
-        animation: "panelOpen 250ms cubic-bezier(0.34, 1.56, 0.64, 1)",
-      }}
     >
       <ChatHeader
         name={config.name}
@@ -252,11 +321,11 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
 
       {error && <ErrorBar error={error} onDismiss={clearError} />}
 
-      <div className="flex-1 overflow-y-auto relative">
+      <div ref={scrollPaneRef} className="flex-1 overflow-y-auto relative">
         {messages.length === 0 && !isStreaming ? (
           <WelcomeScreen
             config={config}
-            onQuestionClick={handleSend}
+            onQuestionClick={handleSuggestedQuestion}
             onInputFocus={handleInputFocus}
           />
         ) : (
@@ -267,11 +336,15 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
             avatarUrl={config.avatarUrl}
           />
         )}
-        {/* 260917-mz6: the limit-reached contact options card — the
-            configured form/booking/email/custom entries + the lead-capture
-            arm, gated by the single shouldShowContactOptions predicate.
-            Renders ABOVE RateLimitNotice so the contact funnel sits in
-            front of the notice copy. */}
+        {/* Phase 212 (WIDGET-04, D-04): the compact limit notice mounts
+            ABOVE the contact options card — the deliberate reversal of the
+            260917-mz6 order. The notice is the funnel: a quiet single banner
+            ("you can still reach us") steering the visitor down into the
+            contact choices below. The gating predicate and the lead-capture
+            arm are untouched. */}
+        {rateLimit && (
+          <RateLimitNotice rateLimit={rateLimit} sessionLimitReached={sessionLimitReached} />
+        )}
         {shouldShowContactOptions(sessionLimitReached, config.contactConfig, config.leadCaptureEnabled, leadSubmitted) && (
           <ContactOptionsCard
             contactConfig={config.contactConfig}
@@ -282,9 +355,26 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
             }}
           />
         )}
-        {rateLimit && (
-          <RateLimitNotice rateLimit={rateLimit} sessionLimitReached={sessionLimitReached} />
-        )}
+        {/* Phase 212 (WIDGET-05, D-05): the sanitized HTML booking frame —
+            inside the contact funnel, AFTER the entries card (the frame is
+            part of the limit/contact region, never an always-on surface —
+            T-212-11). Renders NOTHING when contactHtml is not configured
+            (the no-empty-frame pin). The frame carries the payload bytes
+            verbatim inside the origin-isolated sandbox — no client-side
+            mutation, no raw-HTML escape (SEC-04 discipline). */}
+        {/* Quick 261020-v7b (BOOKING-TIMING): the booking HTML frame's
+            display mode — "inline" (default): unconditional-in-config (the
+            pre-v7b behavior); "end": after the conversation (≥1 message,
+            stream closed); "question": after a suggested-question click.
+            The frame always sits at the bottom of the scroll pane; the
+            no-empty-frame contract lives in ContactHtmlFrame. */}
+        {(config.contactHtml || null) && (
+          (config.bookingShowMode === "end"
+            ? messages.length > 0 && !isStreaming
+            : config.bookingShowMode === "question"
+              ? bookingArmed && !isStreaming
+              : true)
+        ) && <ContactHtmlFrame html={config.contactHtml ?? ""} />}
       </div>
 
       {showLeadCard && config.leadCaptureEnabled && !leadSubmitted && (
@@ -332,7 +422,7 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
               e.preventDefault();
               notifyCreditsOpen("https://www.studiosimos.it");
             }}
-            className="w-1/2 text-xs text-[#6b7280] underline underline-offset-2 hover:text-[var(--widget-primary)] min-h-[44px] inline-flex items-center justify-start text-left"
+            className="w-1/2 text-xs text-muted-foreground underline underline-offset-2 hover:text-[var(--widget-primary)] min-h-[44px] inline-flex items-center justify-start text-left"
           >
             <span className="line-clamp-2">studiosimos.it</span>
           </a>
@@ -342,7 +432,7 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
               e.preventDefault();
               notifyCreditsOpen("https://www.simmetricchat.com");
             }}
-            className="w-1/2 text-xs text-[#6b7280] underline underline-offset-2 hover:text-[var(--widget-primary)] min-h-[44px] inline-flex items-center justify-end text-right"
+            className="w-1/2 text-xs text-muted-foreground underline underline-offset-2 hover:text-[var(--widget-primary)] min-h-[44px] inline-flex items-center justify-end text-right"
           >
             <span className="line-clamp-2">Simmetric Chat</span>
           </a>
@@ -362,16 +452,16 @@ export default function ChatPanel({ config, chat, onClose }: ChatPanelProps) {
           "generato con IA" (left, text-left) + credits link (right,
           text-right) — with justify-between + lateral padding (px-4), per the
           user's reported defect #4/#5. */}
-      {shouldShowCredits(config.whiteLabel, config.credits) && (
+      {config.creditsVisible && (
         <div className="flex items-center justify-between px-4 pb-2">
-          <span className="w-1/2 text-xs text-[#6b7280] text-left">{t("credits.aiGenerated")}</span>
+          <span className="w-1/2 text-xs text-muted-foreground text-left">{t("credits.aiGenerated")}</span>
           <a
             href={config.credits?.url || "https://simmetric.chat"}
             onClick={(e) => {
               e.preventDefault();
               notifyCreditsOpen(config.credits?.url || "https://simmetric.chat");
             }}
-            className="w-1/2 text-xs text-[#6b7280] underline underline-offset-2 hover:text-[var(--widget-primary)] min-h-[44px] inline-flex items-center justify-end text-right"
+            className="w-1/2 text-xs text-muted-foreground underline underline-offset-2 hover:text-[var(--widget-primary)] min-h-[44px] inline-flex items-center justify-end text-right"
           >
             <span className="line-clamp-2">{config.credits?.label || t("credits.poweredBy")}</span>
           </a>

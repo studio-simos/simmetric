@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -32,8 +32,8 @@ import {
   markdownToTelegramHtml,
   splitMessage,
 } from "../services/connectors/telegram";
-import { getAdapter, isPlatformImplemented } from "../services/connectors/registry";
-import type { ConnectorPipelineRow } from "../services/connectors/base";
+import { getAdapter, isPlatformImplemented, clearAdapters, registerAdapter } from "../services/connectors/registry";
+import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
 
 const BOT_TOKEN = "123456:TEST-TOKEN-not-a-real-token";
 
@@ -512,10 +512,18 @@ describe("generateWebhookSecret (D-14)", () => {
   });
 });
 
-// ─── Registry registration (module load) ───────────────────────────────
+// ─── Explicit registration (D-04: no module-load side effect) ──────────
 
-describe("registry registration", () => {
-  it("telegram is registered at module load — isPlatformImplemented flips true", () => {
+describe("explicit adapter registration", () => {
+  it("is NOT registered by importing the module — the init must register it (D-04)", () => {
+    clearAdapters();
+    expect(isPlatformImplemented("telegram")).toBe(false);
+    expect(getAdapter("telegram")).toBeUndefined();
+  });
+
+  it("registers after an explicit registerAdapter — isPlatformImplemented flips true", () => {
+    clearAdapters();
+    registerAdapter("telegram", new TelegramAdapter());
     expect(isPlatformImplemented("telegram")).toBe(true);
     expect(getAdapter("telegram")).toBeInstanceOf(TelegramAdapter);
   });

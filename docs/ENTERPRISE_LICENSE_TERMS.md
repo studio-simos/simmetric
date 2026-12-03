@@ -12,42 +12,51 @@ enterprise plugin (`@simmetric-chat/enterprise`). It complements:
 
 - `docs/ENTERPRISE_PLUGIN.md` — the technical plugin architecture, air-gap
  install runbook, and `PluginContext` contract.
-- `docs/LICENSE_DECISION.md` — the license-model analysis for the dual
- distribution (community + enterprise).
-- `docs/LICENSE_KEY_ROTATION.md` — the license signing key rotation runbook.
+- License-model analysis and the signing-key rotation runbook are available
+ from the Licensor on request.
 
 ---
 
 ## 1. What the enterprise license entitles
 
 The enterprise license is a **commercial license** that unlocks the
-`@simmetric-chat/enterprise` plugin package. The plugin is delivered as a
-private tarball (air-gap compatible — no npm install, no phone-home). When
-the server boots and `require.resolve("@simmetric-chat/enterprise")` finds
-the package, it calls `plugin.register(ctx)` which mounts the enterprise
-routes, registers schedulers, and raises numeric limits via
+`@simmetric-chat/enterprise` plugin package under a valid, unexpired
+Enterprise License JWT. The plugin is delivered as a private tarball
+(air-gap compatible — no npm install, no phone-home). Under that entitlement,
+`require.resolve("@simmetric-chat/enterprise")` finds the package at boot and
+the server calls `plugin.register(ctx)`, which mounts the enterprise routes,
+registers schedulers, and raises the numeric limits via
 `ctx.overrideFeatureLimit`.
 
 ### 1.1 Feature modules
 
-| Module | What it does | Phase shipped |
-|--------|--------------|---------------|
-| **SSO** | SAML 2.0 + OIDC + SCIM 2.0 — IdP-initiated and SP-initiated flows, user provisioning/deprovisioning via SCIM | 143 |
-| **Audit log** | Immutable `event_log` table + INSERT-only DB role (`simmetric_audit_writer`) + admin viewer UI — tamper-evident compliance audit trail | 144 |
-| **White-label branding** | Config-key validator rejects `BRANDING_*` keys in community; enterprise unlocks branding-icon routes + `BRANDING_*` config keys | 145 |
-| **Backup** | Local + remote (S3-compatible) backup destinations, daily/weekly/monthly scheduler, point-in-time restore, ~3394 LOC | 146 |
+| Module | JWT `features` flag | What it does | Phase shipped |
+|--------|---------------------|--------------|---------------|
+| **SSO** | `"sso_enabled"` | SAML 2.0 + OIDC + SCIM 2.0 — IdP-initiated and SP-initiated flows, user provisioning/deprovisioning via SCIM | 143 |
+| **Audit log** | `"audit_log_immutable"` | Immutable `event_logs` table + INSERT-only DB role (`simmetric_audit_writer`) + admin viewer UI — tamper-evident compliance audit trail | 144 |
+| **White-label branding** | `"white_label"` | Config-key validator rejects `BRANDING_*` keys in community; enterprise unlocks branding-icon routes + `BRANDING_*` config keys | 145 |
+| **Backup** | `"backup_enabled"` | Local + remote (S3-compatible) backup destinations, daily/weekly/monthly scheduler, point-in-time restore, ~3394 LOC | 146 |
+| **DLP history** | `"audit_log_immutable"` | Admin DLP audit page — per-entity aggregates, workspace facets, bounded recent failures, CSV export; reads the core DLP tables through `ctx.prisma` (no schema duplication) | 10 (enterprise) |
+
+Chat-platform connectors (Telegram, Discord, Slack, WhatsApp) are **community
+code** since Phase 247 and are **not** part of the enterprise license.
 
 ### 1.2 Numeric limit overrides
 
-The community build enforces numeric limits on freemium resources. The
-enterprise plugin raises these via `ctx.overrideFeatureLimit` at boot:
+The community build enforces numeric limits on freemium resources; the
+enterprise tier raises them to `Infinity`. The plugin additionally re-applies
+four overrides at boot — only when `ctx.licenseInfo.tier === "enterprise"`
+(`applyEnterpriseLimitOverrides`, LICENSE_EE.md §2.4) — so enterprise JWTs
+minted before a limit key existed still resolve to unlimited:
 
-| Limit flag | Community | Enterprise |
-|------------|-----------|------------|
-| `max_workspaces` | 3 | `Infinity` |
-| `max_projects` | 3 | `Infinity` |
-| `max_widgets` | 1 | `Infinity` |
-| `custom_agents` | 3 | `Infinity` |
+| Limit flag | Community | Enterprise | Source |
+|------------|-----------|------------|--------|
+| `max_workspaces` | 3 | `Infinity` | tier table + boot override |
+| `max_projects` | 3 | `Infinity` | tier table + boot override |
+| `max_widgets` | 1 | `Infinity` | tier table + boot override |
+| `max_users` | 5 | `Infinity` | tier table + boot override |
+| `custom_agents` | 3 | `Infinity` | tier table only |
+| `max_skills` | 3 | `Infinity` | tier table only |
 
 Reactive revocation: `clearLimitOverrides()` runs at the start of
 `initLicense()` and in `getLicenseInfo()`'s runtime-expiry branch — a
@@ -85,9 +94,12 @@ issuer). The JWT payload is defined by `licensePayloadSchema` in
 | Field | Type | Purpose |
 |-------|------|---------|
 | `tier` | `"community" \| "enterprise"` | License tier |
-| `exp` | `number` | Expiration (Unix timestamp) — `initLicense()` warns on expiry |
-| `iat` | `number` | Issued at |
 | `iss` | `string` | Issuer (Simmetric Chat) |
+| `sub` | `string` | Licensee (organisation name or domain) |
+| `iat` | `number` | Issued at (Unix timestamp) |
+| `exp` | `number` | Expiration (Unix timestamp); an expired JWT falls back to Community mode |
+| `features` | `Record<string, boolean \| number>` (optional) | Per-flag overrides — the module flags in §1.1 and the numeric limits in §1.2 |
+| `plugin` | `string` (optional) | Plugin-package binding for per-plugin licenses (`@simmetric-chat/enterprise`, `@simmetric-chat/saas`) |
 
 **Verification:** `licenseService.initLicense()` validates the JWT signature
 against the embedded public key, checks expiration, and builds `tierFeatures`
@@ -223,9 +235,8 @@ enforced by `packages/server/src/services/enterpriseLoader.ts` and tested by
 
 - `docs/ENTERPRISE_PLUGIN.md` — technical plugin architecture + air-gap
  install runbook
-- `docs/LICENSE_DECISION.md` — license-model analysis (AGPL-3.0 vs
- Sustainable Use vs SSPL vs Apache-2.0)
-- `docs/LICENSE_KEY_ROTATION.md` — license signing key rotation runbook
+- License-model analysis and the signing-key rotation runbook are available
+ from the Licensor on request.
 - `docs/SCALING.md` — multi-instance deployment guide (enterprise customers
  typically run multi-instance)
 - `packages/shared/src/schemas/license.schema.ts` — the JWT schema (source of

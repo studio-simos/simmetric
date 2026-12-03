@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -22,32 +22,66 @@ import { EventEmitter } from "events";
 import type { Readable } from "stream";
 
 // Mock env so getEnv() returns deterministic values for the streaming layer.
-jest.mock("../config/env", () => ({
-  getEnv: jest.fn().mockReturnValue({
-    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
-    NODE_ENV: "test",
-    SERVER_PORT: 3000,
-    COLLECTOR_PORT: 3210,
-    SERVER_URL: "http://localhost:3000",
-    COLLECTOR_URL: "http://localhost:3210",
-    LLM_PROVIDER: "ollama",
-    LLM_MODEL: "gemma:latest",
-    OLLAMA_BASE_URL: "http://ollama:11434",
-    OLLAMA_MODEL: "gemma:latest",
-    OPENAI_API_KEY: "sk-test",
-    ANTHROPIC_API_KEY: "sk-test",
-    LLM_API_KEY: "",
-    LLM_TIMEOUT: 5000,
-    OLLAMA_KEEP_ALIVE: "10m",
-    AGENT_WALLCLOCK_TIMEOUT_MS: 5000,
-    AGENT_MAX_TOTAL_TOKENS: 1000,
-    AGENT_MAX_CONTEXT_BYTES: 500000,
-    AGENT_MAX_TOOL_OUTPUT_LENGTH: 5000,
-    AGENT_MAX_SKILL_EXECUTION_MS: 1000,
-    AGENT_LOOP_DETECTION_WINDOW: 3,
-    CHAT_MAX_CONCURRENT_PER_USER: 5,
-  }),
-}));
+// Phase 235 (HARD-01, belt-consistent treatment of the 4th observed stack-up
+// crasher — plan 235-01 Task 3 step 3: extend the list ONLY with UP-run
+// evidence, never speculatively; llmStreaming surfaced over the treated 3 in
+// the full-battery UP arm). Same connectors.test.ts canon: requireActual-
+// partial + the suite's deterministic literal overrides, PLUS DATABASE_URL —
+// the wholesale literal sent prisma's createAdapter() a passwordless pool and
+// the fire-and-forget ledger write reached SASL (→ pgpass consult — the
+// post-teardown `pgPass is not a function` crash class).
+jest.mock("../config/env", () => {
+  const actual = jest.requireActual("../config/env") as {
+    getEnv: () => Record<string, unknown>;
+    clearEnvCache: () => void;
+  };
+  return {
+    __esModule: true,
+    getEnv: () => ({
+      ...actual.getEnv(),
+      JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+      NODE_ENV: "test",
+      SERVER_PORT: 3000,
+      COLLECTOR_PORT: 3210,
+      SERVER_URL: "http://localhost:3000",
+      COLLECTOR_URL: "http://localhost:3210",
+      LLM_PROVIDER: "ollama",
+      LLM_MODEL: "gemma:latest",
+      OLLAMA_BASE_URL: "http://ollama:11434",
+      OLLAMA_MODEL: "gemma:latest",
+      OPENAI_API_KEY: "sk-test",
+      ANTHROPIC_API_KEY: "sk-test",
+      LLM_API_KEY: "",
+      LLM_TIMEOUT: 5000,
+      OLLAMA_KEEP_ALIVE: "10m",
+      AGENT_WALLCLOCK_TIMEOUT_MS: 5000,
+      AGENT_MAX_TOTAL_TOKENS: 1000,
+      AGENT_MAX_CONTEXT_BYTES: 500000,
+      AGENT_MAX_TOOL_OUTPUT_LENGTH: 5000,
+      AGENT_MAX_SKILL_EXECUTION_MS: 1000,
+      AGENT_LOOP_DETECTION_WINDOW: 3,
+      CHAT_MAX_CONCURRENT_PER_USER: 5,
+      // The belt param — SASL receives the password, pgpass is never consulted.
+      DATABASE_URL: "postgresql://simmetricchat:simmetricchat@localhost:5434/simmetricchat_test",
+    }),
+    clearEnvCache: actual.clearEnvCache,
+  };
+});
+
+// Phase 235 (HARD-01 arm a, connectors.test.ts canon): the streaming chain
+// pulls privacyLedgerService → utils/prisma → a REAL pg Pool — mock the
+// singleton (AGENTS canon: unit tests never open real pools).
+jest.mock("../utils/prisma", () => {
+  const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  // withSoftDelete named export: no-op filter alias — the mock has no
+  // soft-delete semantics; without it route/middleware modules importing
+  // `{ withSoftDelete }` resolve undefined (IN-01, review Phase 235).
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    withSoftDelete: (where: object) => where,
+  };
+});
 
 jest.mock("../utils/logger", () => ({
   logger: {
@@ -79,7 +113,11 @@ jest.mock("ollama", () => {
   const chat = jest.fn();
   return {
     __esModule: true,
-    Ollama: jest.fn(() => ({ chat })),
+    // generate/embed MUST exist on the instance: the Phase-221 privacy-ledger
+    // wrapper (services/ollamaClient.ts:168-170) binds client.generate/embed —
+    // a chat-only instance crashed getOllamaClient (caught by streamOllama's
+    // wrap as "Cannot read properties of undefined (reading 'bind')").
+    Ollama: jest.fn(() => ({ chat, generate: jest.fn(), embed: jest.fn() })),
     default: { chat },
     __mockChat: chat,
   };
@@ -572,5 +610,153 @@ describe("Anthropic doneReason mapping (D-04)", () => {
     stream.emit("end");
     const result = await promise;
     expect(result.doneReason).toBe("stop");
+  });
+});
+// ============================================================================
+// Phase 218 — keyless streaming for local OpenAI-compat servers (D-04).
+// The LM Studio preset installs with NO key: streamOpenAI must send NO
+// Authorization header and NOT throw pre-call; keyless cloud attempts keep
+// the legacy fail-fast message via the 401/403 mapping (RESEARCH §3/P2).
+// ============================================================================
+describe("Phase 218 — keyless openai stream (D-04)", () => {
+  beforeEach(() => {
+    mockAxiosPost.mockReset();
+  });
+
+  const llmsterContext: ChatMessageEntry[] = [
+    { role: "user", content: "Say hi" },
+  ];
+  const llmsterConfig = {
+    type: "openai",
+    baseUrl: "http://llmster:1234/v1",
+    model: "qwen3-4b",
+    apiKey: null,
+    temperature: 0.7,
+  } as unknown as ProviderConfig;
+
+  it("streams KEYLESS: no Authorization header, no pre-call throw", async () => {
+    const stream = makeFakeStream();
+    mockAxiosPost.mockResolvedValue({ data: stream });
+
+    const tokens: string[] = [];
+    const onToken: OnTokenCallback = (t) => tokens.push(t);
+
+    const promise = streamLLM(llmsterContext, llmsterConfig, onToken);
+    await tick();
+    stream.emit("data", Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hey" } }] })}\n\n`));
+    stream.emit("data", Buffer.from("data: [DONE]\n\n"));
+    stream.emit("end");
+
+    const result = await promise;
+    expect(result.content).toBe("Hey");
+    expect(tokens.join("")).toBe("Hey");
+
+    const [url, , opts] = mockAxiosPost.mock.calls[0]!;
+    expect(url).toBe("http://llmster:1234/v1/chat/completions");
+    const headers = (opts as { headers: Record<string, string> }).headers;
+    expect(headers.Authorization).toBeUndefined();
+    expect(headers["Content-Type"]).toBe("application/json");
+  });
+
+  it("keyed stream keeps the Bearer header (parity with pre-218)", async () => {
+    const stream = makeFakeStream();
+    mockAxiosPost.mockResolvedValue({ data: stream });
+
+    const promise = streamLLM(
+      llmsterContext,
+      { ...llmsterConfig, apiKey: "sk-token" } as unknown as ProviderConfig,
+      () => {},
+    );
+    await tick();
+    stream.emit("data", Buffer.from("data: [DONE]\n\n"));
+    stream.emit("end");
+    await promise;
+
+    const [, , opts] = mockAxiosPost.mock.calls[0]!;
+    expect((opts as { headers: Record<string, string> }).headers.Authorization).toBe("Bearer sk-token");
+  });
+
+  it("keyless + remote 401 maps to the legacy cloud message", async () => {
+    mockAxiosPost.mockRejectedValue({ response: { status: 401 } });
+
+    await expect(streamLLM(llmsterContext, llmsterConfig, () => {})).rejects.toThrow(
+      "OpenAI API key not configured",
+    );
+  });
+});
+
+// ============================================================================
+// Phase 258 — streaming URL composition (PROV-05, D-04).
+// The three streaming parsers compose through buildProviderUrl: a base that
+// already ends in a version segment is not doubled, and a non-version prefix
+// is preserved. Body, headers and SSE parsing are out of scope here — the
+// existing assertions above keep guarding them.
+// ============================================================================
+describe("Phase 258 — streaming URL composition (D-04)", () => {
+  beforeEach(() => {
+    mockAxiosPost.mockReset();
+  });
+
+  const context: ChatMessageEntry[] = [{ role: "user", content: "ping" }];
+
+  function configFor(
+    type: "openai" | "anthropic" | "gemini",
+    baseUrl: string,
+  ): ProviderConfig {
+    return {
+      type,
+      baseUrl,
+      model: type === "gemini" ? "gemini-1.5-pro" : "gpt-4o",
+      apiKey: "sk-test",
+      temperature: 0.7,
+      maxTokens: 512,
+    } as unknown as ProviderConfig;
+  }
+
+  async function capturedUrl(type: "openai" | "anthropic" | "gemini", baseUrl: string): Promise<string> {
+    const stream = makeFakeStream();
+    mockAxiosPost.mockResolvedValue({ data: stream });
+    const promise = streamLLM(context, configFor(type, baseUrl), () => {});
+    await tick();
+    stream.emit("data", Buffer.from("data: [DONE]\n\n"));
+    stream.emit("end");
+    await promise;
+    return mockAxiosPost.mock.calls[0]![0] as string;
+  }
+
+  it("OpenAI base ending in /v1 calls a single /v1/chat/completions", async () => {
+    expect(await capturedUrl("openai", "https://opencode.ai/inference/openai/v1")).toBe(
+      "https://opencode.ai/inference/openai/v1/chat/completions",
+    );
+  });
+
+  it("OpenAI base with a non-version prefix keeps it", async () => {
+    expect(await capturedUrl("openai", "https://opencode.ai/inference/openai")).toBe(
+      "https://opencode.ai/inference/openai/v1/chat/completions",
+    );
+  });
+
+  it("OpenAI base ending in another version segment is not doubled", async () => {
+    expect(await capturedUrl("openai", "https://open.bigmodel.cn/api/paas/v4")).toBe(
+      "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+    );
+  });
+
+  it("Anthropic base without a version calls <root>/v1/messages", async () => {
+    expect(await capturedUrl("anthropic", "https://api.anthropic.com")).toBe(
+      "https://api.anthropic.com/v1/messages",
+    );
+  });
+
+  it("Anthropic base ending in /v1 does not double the version", async () => {
+    expect(await capturedUrl("anthropic", "https://api.anthropic.com/v1")).toBe(
+      "https://api.anthropic.com/v1/messages",
+    );
+  });
+
+  it("Gemini base ending in /v1beta does not double the version", async () => {
+    expect(await capturedUrl("gemini", "https://generativelanguage.googleapis.com/v1beta")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:streamGenerateContent?alt=sse",
+    );
   });
 });

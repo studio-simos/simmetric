@@ -1,14 +1,19 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { useMemo } from "preact/hooks";
 import { initWidgetI18n } from "../i18n";
-import type { WidgetCredits, WidgetContactOptions } from "@simmetric-chat/shared";
+import type { WidgetCredits, WidgetContactOptions, ChatMemoryMode } from "@simmetric-chat/shared";
+import { parseWidgetBlock, resolveChatMemoryValue, toWidgetClientPosition } from "@simmetric-chat/shared";
 
 export interface WidgetConfig {
   widgetId: string;
+  /** Quick 261117-fqz: the server-derived embedder origin (from the browser-set
+   *  Referer on the iframe document GET). Echoed only on API calls
+   *  (X-Widget-Origin) — never rendered. Null = cannot decide. */
+  embedOrigin: string | null;
   name: string;
   primaryColor: string;
   botName: string;
@@ -38,20 +43,43 @@ export interface WidgetConfig {
   // client-supplied) + the admin-configured credits blob (raw pass-through).
   whiteLabel: boolean;
   credits: WidgetCredits | null;
+  // Phase 212 (WIDGET-02, D-02): server-derived credits-visibility flag —
+  // the pre-212 client heuristic (shouldShowCredits) moved server-side. The
+  // widget renders the footer iff this is true; the blob stays as render
+  // data (label/url). Absent-field mapping defaults to true (pre-212
+  // behavior for stale blocks: community always showed credits).
+  creditsVisible: boolean;
   // 260917-mz6: contact options shown at the daily limit + the lead-capture
   // timing moment. Raw pass-through mapping — the client owns defaulting.
   contactConfig: WidgetContactOptions | null;
   leadCaptureTiming: "start" | "end" | "timeout";
   leadCaptureTimeoutSeconds: number | null;
+  // Quick 261116-prz: the client-side chat-memory window. The pair is always
+  // coherent here (hours/days carry a positive count; never/session carry null).
+  chatMemoryMode: ChatMemoryMode;
+  chatMemoryValue: number | null;
   // 260917-qoh: per-widget privacy policy URL (renders as the link beside
   // the lead-capture consent checkbox; null = not configured → no link).
   privacyUrl: string | null;
+  // Phase 212 (WIDGET-05, D-05): the sanitized HTML booking surface from the
+  // config payload. Null = not configured → the frame renders nothing. The
+  // widget NEVER re-sanitizes or mutates the bytes (the sandbox is isolation,
+  // not sanitation).
+  contactHtml: string | null;
+  // Quick 261020-v7b (BOOKING-TIMING): when the booking frame shows —
+  // "inline" (default; the frame at the bottom of the scroll pane), "end"
+  // (after the conversation: ≥1 message and no stream in flight),
+  // "question" (after the visitor clicks one of the suggested questions).
+  bookingShowMode: "inline" | "end" | "question";
 }
 
 // 129-01: exported so the node tests can assert the tri-state mapping
 // (null → DEFAULT_CONFIG.suggestedQuestions) against the actual defaults.
 export const DEFAULT_CONFIG: WidgetConfig = {
   widgetId: "",
+  // Quick 261117-fqz: pre-fetch/pre-block renders cannot know the embedder
+  // origin; null means the API calls omit the header ("cannot decide").
+  embedOrigin: null,
   name: "AI Assistant",
   primaryColor: "#4c6ef5",
   botName: "AI Assistant",
@@ -62,7 +90,7 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   welcomeMessage: "Hi! How can I help?",
   fallbackMessage: "I don't have an answer for that. Please contact us for more help.",
   placeholder: "Type a message...",
-  piiConsent: "Before you begin: Your messages may be processed by AI. Do not share personal information.",
+  piiConsent: "Before you begin: Your messages are processed by AI. Do not share personal information.",
   suggestedQuestions: [
     "What is this product?",
     "How does it work?",
@@ -81,14 +109,24 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   // credits null = neutral, credits always visible under Community.
   whiteLabel: false,
   credits: null,
+  // 212 (WIDGET-02): pre-fetch default renders the footer as pre-212 did
+  // (community always-visible behavior).
+  creditsVisible: true,
   // 260917-mz6: neutral defaults — no contact options configured, lead
   // timing "end" (pre-feature behavior), no timeout.
   contactConfig: null,
   leadCaptureTiming: "end",
   leadCaptureTimeoutSeconds: null,
+  // Quick 261116-prz (D-04): pre-fetch default = the 24h window an unconfigured
+  // widget resolves to.
+  chatMemoryMode: "days",
+  chatMemoryValue: 1,
   // 260917-qoh: no privacy URL configured by default (the consent checkbox
   // renders without a link).
   privacyUrl: null,
+  // 212 (WIDGET-05): no HTML booking surface by default (no empty frame).
+  contactHtml: null,
+  bookingShowMode: "inline",
 };
 
 // Validate URL scheme before setting CSS custom properties (defense-in-depth)
@@ -108,91 +146,91 @@ const isValidUrl = (url: string | null): url is string =>
 // (admin disabled — defaults never resurrect, Phase 125 OQ1 pin).
 export function parseWidgetConfigBlock(textContent: string | null): WidgetConfig | null {
   if (!textContent) return null;
-  let raw: Record<string, any>;
+  let raw: unknown;
   try {
     raw = JSON.parse(textContent);
   } catch {
     return null; // malformed/tampered block — caller falls back to DEFAULT_CONFIG
   }
-  if (typeof raw !== "object" || raw === null) return null;
+  // 2026-10-25: the shape is owned by the shared block schema (one contract for
+  // the loader that emits it and the client that reads it). Each field degrades
+  // to its default instead of rejecting the block, so a block emitted by an
+  // older loader keeps rendering on somebody else's site.
+  const block = parseWidgetBlock(raw);
+  if (!block) return null;
 
-  // Pitfall 5: API shape "bottom-right"/"bottom-left" → client "right"/"left"
-  const position: "left" | "right" = raw.position === "bottom-left" ? "left" : "right";
-
-  // Pitfall 7: autoOpenUrlPatterns stays the raw JSON-encoded string —
-  // matchUrlPattern JSON.parses it itself.
-  const autoOpenUrlPatterns = typeof raw.autoOpenUrlPatterns === "string" ? raw.autoOpenUrlPatterns : null;
-
-  // Numeric fields keep parseInt-with-NaN-guard semantics (block carries
-  // numbers; coerce defensively).
-  const autoOpenDelay = raw.autoOpenDelay != null ? parseInt(String(raw.autoOpenDelay), 10) : null;
-  const exitIntentCooldownMs = raw.exitIntentCooldownMs != null
-    ? parseInt(String(raw.exitIntentCooldownMs), 10)
-    : 1800000;
+  // The two pass-through blobs stay mapped field-by-field: an absent blob means
+  // "not configured" (null), never "disabled" — the optional-key shape below.
+  const credits = typeof block.credits === "object" && block.credits !== null
+    ? (block.credits as Record<string, unknown>)
+    : null;
+  const contact = typeof block.contactConfig === "object" && block.contactConfig !== null
+    ? (block.contactConfig as Record<string, unknown>)
+    : null;
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
   return {
-    widgetId: typeof raw.widgetId === "string" ? raw.widgetId : "",
-    name: typeof raw.name === "string" ? raw.name : "",
-    primaryColor: typeof raw.primaryColor === "string" ? raw.primaryColor : "",
-    botName: typeof raw.botName === "string" ? raw.botName : "",
-    logoUrl: typeof raw.logoUrl === "string" ? raw.logoUrl : null,
-    avatarUrl: typeof raw.avatarUrl === "string" ? raw.avatarUrl : null,
-    position,
-    locale: typeof raw.locale === "string" ? raw.locale : "",
-    welcomeMessage: typeof raw.welcomeMessage === "string" ? raw.welcomeMessage : "",
-    fallbackMessage: typeof raw.fallbackMessage === "string" ? raw.fallbackMessage : "",
-    placeholder: typeof raw.placeholder === "string" ? raw.placeholder : "",
-    piiConsent: typeof raw.piiConsent === "string" ? raw.piiConsent : "",
+    widgetId: block.widgetId,
+    // Quick 261117-fqz: the shared schema types the field `string | null`
+    // (absent → null), so no further coercion is needed here.
+    embedOrigin: block.embedOrigin,
+    name: block.name,
+    primaryColor: block.primaryColor,
+    botName: block.botName,
+    logoUrl: block.logoUrl,
+    avatarUrl: block.avatarUrl,
+    // Pitfall 5: the API vocabulary ("bottom-right"/"bottom-left") becomes the
+    // client's ("right"/"left") in ONE named place — toWidgetClientPosition.
+    position: toWidgetClientPosition(block.position),
+    locale: block.locale,
+    welcomeMessage: block.welcomeMessage,
+    fallbackMessage: block.fallbackMessage,
+    placeholder: block.placeholder,
+    piiConsent: block.piiConsent,
     // 129-01 tri-state (QST-01 SC1): array → filtered strings; null/absent →
     // the 3 client defaults ("not configured"); [] → [] (admin disabled —
     // defaults never resurrect, Phase 125 OQ1 pin).
-    suggestedQuestions: Array.isArray(raw.suggestedQuestions)
-      ? raw.suggestedQuestions.filter((q: unknown): q is string => typeof q === "string")
+    suggestedQuestions: Array.isArray(block.suggestedQuestions)
+      ? block.suggestedQuestions.filter((q): q is string => typeof q === "string")
       : DEFAULT_CONFIG.suggestedQuestions,
-    autoOpenDelay: isNaN(autoOpenDelay as number) ? null : autoOpenDelay,
-    autoOpenUrlPatterns,
-    exitIntentEnabled: raw.exitIntentEnabled === true,
-    exitIntentCooldownMs: isNaN(exitIntentCooldownMs) ? 1800000 : exitIntentCooldownMs,
-    leadCaptureEnabled: raw.leadCaptureEnabled === true,
-    leadCapturePrompt: typeof raw.leadCapturePrompt === "string" ? raw.leadCapturePrompt : null,
-    hostFab: raw.hostFab === true,
-    // 130-01 (D-03): mechanical mapping with the per-field typeof defensive
-    // guards convention. Missing fields map to neutral values (whiteLabel
-    // false, credits null) — no DEFAULT_CONFIG injection (the no-injection
-    // test contract). The credits blob is a raw pass-through; the client owns
-    // defaulting (D-02).
-    whiteLabel: raw.whiteLabel === true,
-    credits: typeof raw.credits === "object" && raw.credits !== null
+    autoOpenDelay: block.autoOpenDelay,
+    // Pitfall 7: autoOpen UrlPatterns stays the raw JSON-encoded string —
+    // matchUrlPattern JSON.parses it itself.
+    autoOpenUrlPatterns: block.autoOpenUrlPatterns,
+    exitIntentEnabled: block.exitIntentEnabled,
+    exitIntentCooldownMs: block.exitIntentCooldownMs,
+    leadCaptureEnabled: block.leadCaptureEnabled,
+    leadCapturePrompt: block.leadCapturePrompt,
+    hostFab: block.hostFab,
+    whiteLabel: block.whiteLabel,
+    creditsVisible: block.creditsVisible,
+    credits: credits
+      ? { enabled: credits.enabled === true, label: str(credits.label) ?? "", url: str(credits.url) ?? "" }
+      : null,
+    // 260917-mz6: contact options — per-field typeof guards, unknown/absent
+    // fields map to undefined (the optional-key shape).
+    contactConfig: contact
       ? {
-          enabled: raw.credits.enabled === true,
-          label: typeof raw.credits.label === "string" ? raw.credits.label : "",
-          url: typeof raw.credits.url === "string" ? raw.credits.url : "",
+          ...(str(contact.formUrl) ? { formUrl: str(contact.formUrl)! } : {}),
+          ...(str(contact.bookingUrl) ? { bookingUrl: str(contact.bookingUrl)! } : {}),
+          ...(str(contact.email) ? { email: str(contact.email)! } : {}),
+          ...(str(contact.customUrl) ? { customUrl: str(contact.customUrl)! } : {}),
+          ...(str(contact.customLabel) ? { customLabel: str(contact.customLabel)! } : {}),
+          ...(str(contact.warning) ? { warning: str(contact.warning)! } : {}),
         }
       : null,
-    // 260917-mz6: contact options — object-or-null pass-through with per-field
-    // typeof guards (mechanical mapping convention, no defaults injected).
-    // Unknown/absent fields map to undefined (the optional-key shape).
-    contactConfig: typeof raw.contactConfig === "object" && raw.contactConfig !== null
-      ? {
-          ...(typeof raw.contactConfig.formUrl === "string" ? { formUrl: raw.contactConfig.formUrl } : {}),
-          ...(typeof raw.contactConfig.bookingUrl === "string" ? { bookingUrl: raw.contactConfig.bookingUrl } : {}),
-          ...(typeof raw.contactConfig.email === "string" ? { email: raw.contactConfig.email } : {}),
-          ...(typeof raw.contactConfig.customUrl === "string" ? { customUrl: raw.contactConfig.customUrl } : {}),
-          ...(typeof raw.contactConfig.customLabel === "string" ? { customLabel: raw.contactConfig.customLabel } : {}),
-        }
-      : null,
-    // Timing accepted ONLY when exactly one of the three enum strings — else
-    // "end" (pre-feature behavior; the block may carry a tampered value).
-    leadCaptureTiming: raw.leadCaptureTiming === "start" || raw.leadCaptureTiming === "end" || raw.leadCaptureTiming === "timeout"
-      ? raw.leadCaptureTiming
-      : "end",
-    leadCaptureTimeoutSeconds: (() => {
-      const parsed = raw.leadCaptureTimeoutSeconds != null ? parseInt(String(raw.leadCaptureTimeoutSeconds), 10) : null;
-      return parsed != null && !isNaN(parsed) ? parsed : null;
-    })(),
-    // 260917-qoh: per-widget privacy URL — mechanical mapping with the
-    // typeof guard convention (missing → null, no defaults injected).
-    privacyUrl: typeof raw.privacyUrl === "string" ? raw.privacyUrl : null,
+    leadCaptureTiming: block.leadCaptureTiming,
+    leadCaptureTimeoutSeconds: block.leadCaptureTimeoutSeconds,
+    // Quick 261116-prz: the block schema has already normalized the mode
+    // (unknown → days) and the count (non-integer → null); the shared resolver
+    // makes the pair coherent — hours/days resolve a null count to 1, while
+    // never/session force null.
+    chatMemoryMode: block.chatMemoryMode,
+    chatMemoryValue: resolveChatMemoryValue(block.chatMemoryMode, block.chatMemoryValue),
+    privacyUrl: block.privacyUrl,
+    // Phase 212 (WIDGET-05, D-05): byte-verbatim pass-through; empty → null.
+    contactHtml: block.contactHtml ? block.contactHtml : null,
+    bookingShowMode: block.bookingShowMode,
   };
 }
 
@@ -207,15 +245,10 @@ export function shouldRenderFab(hostFab: boolean): boolean {
   return !hostFab;
 }
 
-// 130-01 (D-03, RESEARCH Pitfall 5): the single visibility predicate for the
-// credits footer line. Hiding requires BOTH the license-derived whiteLabel
-// flag AND the admin's credits.enabled === false. Community (whiteLabel
-// false) ALWAYS shows — even with enabled:false the credits stay visible.
-// Exported from the hook file (NOT the component) so jest node env can test
-// it — same rationale as shouldRenderFab.
-export function shouldShowCredits(whiteLabel: boolean, credits: WidgetCredits | null): boolean {
-  return !(whiteLabel === true && credits?.enabled === false);
-}
+// 212 (WIDGET-02): creditsVisible is the single footer-visibility predicate
+// (server-decided). shouldShowCredits — the pre-212 client recomputation —
+// was REMOVED when the flag landed (D-02: the decision is server-side, the
+// client renders).
 
 // 188-03 (D-12): single-flag visibility predicate for the attribution links row.
 // Mirrors the shouldShowCredits byte-idiom but with NO second input — there is
@@ -233,9 +266,13 @@ export function shouldShowLinks(whiteLabel: boolean): boolean {
 // options card. True only when the daily session limit is reached AND at
 // least one option is usable: any contactConfig field configured (the blob
 // carries at least one non-empty field) OR lead capture available and not
-// yet submitted (the "leave your email" arm). Exported from the hook file
-// (NOT the component) so jest node env can test it — same rationale as
-// shouldRenderFab/shouldShowCredits.
+// yet submitted (the "leave your email" arm). WIDGET-03 (D-03): a
+// warning-only blob counts as configured — the schema's superRefine accepts
+// it as a valid card, so the predicate must render it too (an operator
+// publishing just the "telefono non disponibile 22-7" arm would otherwise
+// be silently swallowed here — predicate/schema desync fix). Exported from
+// the hook file (NOT the component) so jest node env can test it — same
+// rationale as shouldRenderFab/shouldShowCredits.
 export function shouldShowContactOptions(
   sessionLimitReached: boolean,
   contactConfig: WidgetContactOptions | null,
@@ -248,7 +285,8 @@ export function shouldShowContactOptions(
     (contactConfig.bookingUrl !== undefined && contactConfig.bookingUrl !== "") ||
     (contactConfig.email !== undefined && contactConfig.email !== "") ||
     (contactConfig.customUrl !== undefined && contactConfig.customUrl !== "") ||
-    (contactConfig.customLabel !== undefined && contactConfig.customLabel !== "")
+    (contactConfig.customLabel !== undefined && contactConfig.customLabel !== "") ||
+    (contactConfig.warning !== undefined && contactConfig.warning !== "")
   );
   const leadArm = leadCaptureEnabled && !leadSubmitted;
   return hasContactOption || leadArm;

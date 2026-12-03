@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -42,19 +42,76 @@ import { logger } from "../utils/logger";
 // ride the Plan 01 services — decrypt the blob, build the Bearer SERVER-SIDE,
 // refresh through the provider registry. Never user input.
 import { decryptTokenBlob } from "../services/oauthTokenLifecycle";
+// quick 261117-stu: the static credential is a plain-string AES-256-GCM blob
+// (encryptionService), not the OAuth JSON blob handled by decryptTokenBlob.
+import { decrypt } from "../services/encryptionService";
 import { resolveProvider, hasClientConfigured, resolveScopes } from "../services/oauthProviderRegistry";
 import { encryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
+// Type-only: the probe path's pinned fetch (quick 261117-smc). The live
+// connection path never receives one — no runtime dependency is created.
+import type { McpProbeFetch } from "../services/mcpProbe";
+import {
+  isAccessTokenFresh,
+  isRefreshBusy,
+  readStoredCredentials,
+  withMcpRefreshLock,
+} from "../services/mcpRefreshCoordination";
 import { getEnv } from "../config/env";
+// Phase 10 (D-135.a): the core is the ONLY signer of the per-call actor claim.
+// `X-WS-Actor` is a custom header because the MCP client SDK reserves and
+// silently drops a per-call `Authorization`.
+import { buildActorClaim } from "./actorClaim";
 
 export interface DiscoveredTool {
   name: string;
   description: string;
+  // Phase 10 fix (2026-10-31): the connection this tool was discovered on.
+  // Optional so existing test fixtures that only carry name/description/
+  // inputSchema keep compiling; every tool produced by `connectMCPServer`
+  // sets it. `unionWorkspaceMcpSkills` matches on the (connectionId, name)
+  // pair so two connections exposing the same tool names cannot shadow each
+  // other (the live symptom was `ws_agent_forbidden` on every tool).
+  connectionId?: string;
   // D-08: opaque JSON-schema payload from the MCP server. Narrowed at the
   // registration boundary (registerSkill) where it flows into the skill input
   // shape; the discovered-tool surface itself only carries the raw schema
   // object verbatim. `Record<string, unknown>` matches the downstream cast
   // at line ~266 (`tool.inputSchema as Record<string, unknown>`).
   inputSchema: Record<string, unknown>;
+}
+
+/**
+ * Phase 10 (D-135.a) — per-call options for `client.callTool`.
+ *
+ * For `source === "plugin"` connections the core signs a short-lived actor
+ * claim and sends it on `X-WS-Actor`; `Authorization` is never sent per-call
+ * (the SDK reserves it and drops it silently). When the secret or the runId is
+ * absent, NO header is invented — the plugin's MCP server answers
+ * `ws_agent_unavailable` rather than authorizing on a weaker signal.
+ *
+ * The signal is always forwarded when present so stopping a generation aborts
+ * an in-flight tool call (AGNT-05), regardless of the connection source.
+ */
+function buildCallToolOptions(
+  connection: { source?: string | null },
+  params: SkillParams,
+): { headers?: Record<string, string>; signal?: AbortSignal } {
+  const options: { headers?: Record<string, string>; signal?: AbortSignal } = {};
+  if (params.signal) options.signal = params.signal;
+  if (connection.source === "plugin" && params.runId) {
+    const secret = getEnv().WEBSTUDIO_AGENT_CLAIM_SECRET;
+    if (secret) {
+      options.headers = {
+        "X-WS-Actor": buildActorClaim(secret, {
+          userId: params.userId,
+          workspaceId: params.workspaceId,
+          chatId: params.chatId ?? "",
+          runId: params.runId,
+        }),
+      };
+    }
+  }
+  return options;
 }
 
 type EffectiveTransport = "sse" | "streamable-http";
@@ -74,6 +131,9 @@ interface MCPConnectionState {
   // Used by getMCPToolsForWorkspace to filter activeConnections by workspaceId
   // (globals — both null — are included for any workspace). Prevents T-63-idor.
   scope: { workspaceId: string | null; projectId: string | null };
+  // Phase 10 fix: the row's `source`, cached so `abortPluginRun` can target the
+  // plugin connection without a second DB read.
+  source: string | null;
 }
 
 export interface ConnectionRuntimeStatus {
@@ -112,22 +172,30 @@ export async function withConnectionLock<T>(
   connectionId: string,
   fn: () => Promise<T>
 ): Promise<T> {
+  // WINDOWS #36/#37 idiom fix (same chain-tail re-arm gap as the connectors
+  // withSessionLock — see the full rationale there): arm the gate BEFORE
+  // awaiting the prior tail, and delete only an entry still holding OUR gate
+  // (a successor overwrote it = don't drop their pending chain). Without
+  // this, N concurrent same-connection callers resumed from the same
+  // resolved gate and raced their re-arms — overlapped bodies.
   const existing = connectionLocks.get(connectionId);
-  if (existing) {
-    await existing.catch(() => {
-      // Swallow — we only need the ordering guarantee, not the prior result.
-    });
-  }
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   connectionLocks.set(connectionId, gate);
+  if (existing) {
+    await existing.catch(() => {
+      // Swallow — we only need the ordering guarantee, not the prior result.
+    });
+  }
   try {
     return await fn();
   } finally {
     release();
-    connectionLocks.delete(connectionId);
+    if (connectionLocks.get(connectionId) === gate) {
+      connectionLocks.delete(connectionId);
+    }
   }
 }
 
@@ -164,18 +232,32 @@ type TransportKind = "sse" | "streamable-http";
 
 /**
  * D-09/D-10/D-11: Build a transport of the requested kind with optional requestInit headers.
+ *
+ * `fetchImpl` is supplied ONLY by the SSRF-pinned probe path (quick
+ * 261117-smc); the live connection path leaves it undefined and keeps the
+ * global fetch. Both transports take it as a top-level option — in the
+ * installed SDK (2.3.1) it covers the SSE stream and its recurring POSTs as
+ * well, so `eventSourceInit` is not needed. `redirectPolicy` is left at its
+ * default; the probe fetch itself forces `redirect: "error"`.
  */
 function buildTransport(
   kind: TransportKind,
   url: URL,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  fetchImpl?: McpProbeFetch
 ): SSEClientTransport | StreamableHTTPClientTransport {
-  const requestInit = Object.keys(headers).length > 0
-    ? { requestInit: { headers: new Headers(headers) } }
+  const hasHeaders = Object.keys(headers).length > 0;
+  // Keep `undefined` when there is neither headers nor a fetch: the live-path
+  // tests pin that exact shape.
+  const options = hasHeaders || fetchImpl
+    ? {
+        ...(hasHeaders ? { requestInit: { headers: new Headers(headers) } } : {}),
+        ...(fetchImpl ? { fetch: fetchImpl } : {}),
+      }
     : undefined;
   return kind === "streamable-http"
-    ? new StreamableHTTPClientTransport(url, requestInit)
-    : new SSEClientTransport(url, requestInit);
+    ? new StreamableHTTPClientTransport(url, options)
+    : new SSEClientTransport(url, options);
 }
 
 interface FallbackResult {
@@ -197,7 +279,8 @@ interface FallbackResult {
 async function connectWithFallback(
   url: URL,
   headers: Record<string, string>,
-  declared: TransportKind
+  declared: TransportKind,
+  fetchImpl?: McpProbeFetch
 ): Promise<FallbackResult> {
   const tryOrder: TransportKind[] =
     declared === "streamable-http" ? ["streamable-http", "sse"] : ["sse"];
@@ -205,7 +288,7 @@ async function connectWithFallback(
   for (let i = 0; i < tryOrder.length; i++) {
     const kind = tryOrder[i];
     if (!kind) continue;
-    const transport = buildTransport(kind, url, headers);
+    const transport = buildTransport(kind, url, headers, fetchImpl);
     const client = new Client(
       { name: "simmetric-chat-mcp-client", version: "0.1.0" },
       { capabilities: {} }
@@ -255,12 +338,51 @@ function parseAndValidateHeaders(
 }
 
 /**
+ * Merge a server-built credential header over caller-supplied static headers.
+ *
+ * HTTP header names are case-insensitive: a static `authorization` must not
+ * survive alongside the injected `Authorization`. The credential wins, and the
+ * FINAL record passes the same `mcpHeadersSchema` trust boundary as every other
+ * header set (hop-by-hop, name syntax, count, length, control chars). The error
+ * is fixed and generic — it never echoes the value (quick 261117-stu security
+ * review: header injection, hop-by-hop parity, case-insensitive collision).
+ */
+function mergeHeadersCredentialWins(
+  base: Record<string, string>,
+  headerName: string,
+  headerValue: string
+): { ok: true; headers: Record<string, string> } | { ok: false; error: string } {
+  const lowerName = headerName.toLowerCase();
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (key.toLowerCase() === lowerName) continue;
+    merged[key] = value;
+  }
+  merged[headerName] = headerValue;
+  const validation = mcpHeadersSchema.safeParse(merged);
+  if (!validation.success) {
+    return {
+      ok: false,
+      error: "Credential header failed validation — check the header name and prefix",
+    };
+  }
+  return { ok: true, headers: validation.data };
+}
+
+/**
  * Phase 195 (MCPO-01 D-11/D-15a): resolve the request headers for a
  * connection, switching on authType.
  *
- * - "none"/"static" (and any legacy null/undefined): the EXISTING
+ * - "none" (and any legacy null/undefined): the EXISTING
  *   parseAndValidateHeaders path verbatim — byte-identical behavior for
  *   non-oauth rows (D-02).
+ * - "static" with a stored blob (quick 261117-stu): decrypts the write-only
+ *   credential and injects it server-side under `authHeaderName` with
+ *   `authValuePrefix` (defaults "Authorization" / "Bearer "), merging the row's
+ *   static headers UNDER the credential (the credential wins on a same-name
+ *   collision). Fail-closed: a decrypt throw surfaces a fixed generic message
+ *   and never includes the ciphertext, the plaintext or the thrown text.
+ *   A static row with NO blob keeps the headers-only path (legacy rows).
  * - "oauth": oauthStatus !== "authorized" → refuses to start with a clear
  *   error (mirrors the parseAndValidateHeaders error posture: connectionErrors
  *   + activeConnections.delete, never swallowed — T-63-swallow). Otherwise
@@ -285,10 +407,49 @@ export function resolveConnectionHeaders(connection: {
   oauthProvider?: string | null;
   oauthScopes?: string | null;
   credentialsEncrypted?: string | null;
+  authHeaderName?: string | null;
+  authValuePrefix?: string | null;
   headers: string | null | undefined;
   name: string;
   id: string;
 }): { ok: true; headers: Record<string, string> } | { ok: false; error: string } {
+  // quick 261117-stu: the static credential arm runs BEFORE the oauth arm's
+  // non-oauth fallthrough, but AFTER oauth is excluded — an oauth row never
+  // takes this path. Fail-closed: any decrypt failure stops the connection
+  // with a fixed message that discloses nothing about the blob.
+  if (
+    connection.authType === "static" &&
+    typeof connection.credentialsEncrypted === "string" &&
+    connection.credentialsEncrypted.length > 0
+  ) {
+    let secret: string;
+    try {
+      secret = decrypt(connection.credentialsEncrypted);
+    } catch {
+      const msg = "Static credential could not be decrypted — re-enter it";
+      connectionErrors.set(connection.id, msg);
+      activeConnections.delete(connection.id);
+      return { ok: false, error: msg };
+    }
+    // Static headers still pass mcpHeadersSchema (hop-by-hop blocklist).
+    const staticResult = parseAndValidateHeaders(connection.headers, connection.id, connection.name);
+    if (!staticResult.ok) {
+      return staticResult; // error posture already applied by the helper
+    }
+    // The credential is merged LAST so it wins on a same-name collision — it is
+    // server-constructed, never overridable by user static headers.
+    const headerName = connection.authHeaderName?.trim() || "Authorization";
+    // An empty prefix is meaningful; only a non-string falls back to "Bearer ".
+    const prefix = typeof connection.authValuePrefix === "string" ? connection.authValuePrefix : "Bearer ";
+    const merged = mergeHeadersCredentialWins(staticResult.headers, headerName, `${prefix}${secret}`);
+    if (!merged.ok) {
+      connectionErrors.set(connection.id, merged.error);
+      activeConnections.delete(connection.id);
+      return { ok: false, error: merged.error };
+    }
+    return { ok: true, headers: merged.headers };
+  }
+
   // D-02: non-oauth rows keep the static path byte-identical (legacy null
   // authType = "none" semantics — no header semantics change).
   if (connection.authType !== "oauth") {
@@ -327,9 +488,19 @@ export function resolveConnectionHeaders(connection: {
   }
 
   // Merge: the server-built Bearer WINS on collision (never overridable by
-  // user static headers — T-195-11).
-  const headers: Record<string, string> = { ...staticResult.headers, Authorization: `Bearer ${decoded.blob.accessToken}` };
-  return { ok: true, headers };
+  // user static headers — T-195-11). Case-insensitive, so a static
+  // `authorization` cannot coexist with it.
+  const merged = mergeHeadersCredentialWins(
+    staticResult.headers,
+    "Authorization",
+    `Bearer ${decoded.blob.accessToken}`
+  );
+  if (!merged.ok) {
+    connectionErrors.set(connection.id, merged.error);
+    activeConnections.delete(connection.id);
+    return { ok: false, error: merged.error };
+  }
+  return { ok: true, headers: merged.headers };
 }
 
 /**
@@ -343,22 +514,84 @@ export function resolveConnectionHeaders(connection: {
 async function refreshConnectionToken(
   connection: { id: string; oauthProvider?: string | null; oauthScopes?: string | null; credentialsEncrypted?: string | null }
 ): Promise<string | null> {
+  // Scaling step 5: the CR-02 in-process mutex is taken by the caller; this
+  // lease adds the CROSS-REPLICA half, fails CLOSED on contention (two
+  // refreshes destroy a rotating credential rather than merely duplicating
+  // work), and the row is re-read inside it.
+  try {
+    return await withMcpRefreshLock(connection.id, () =>
+      refreshConnectionTokenLocked(connection),
+    );
+  } catch (err: unknown) {
+    if (isRefreshBusy(err)) {
+      // A peer is refreshing this connection right now: stand down. The tool
+      // call surfaces the original 401; the reconnect that the peer's refresh
+      // triggers will deliver a working transport.
+      logger.warn("[mcp-client] token refresh already in flight on another replica — skipping", {
+        connectionId: connection.id,
+      });
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function refreshConnectionTokenLocked(
+  connection: { id: string; oauthProvider?: string | null; oauthScopes?: string | null; credentialsEncrypted?: string | null }
+): Promise<string | null> {
   const providerId = connection.oauthProvider ?? "";
-  if (!connection.credentialsEncrypted || !providerId) return null;
-  const def = resolveProvider(providerId);
-  if (!def || !hasClientConfigured(providerId)) {
-    await prisma.mCPConnection.update({
-      where: { id: connection.id },
-      data: { oauthStatus: "error", oauthError: "provider client not configured" },
+  if (!providerId) return null;
+
+  // The row as it stands NOW, not what this replica captured at connect time.
+  const stored = await readStoredCredentials(connection.id);
+
+  // A provider change since connect means the connection was re-authorized
+  // elsewhere. Refreshing the stored blob with THIS provider's client would
+  // post the new provider's refresh token to the old provider's token endpoint
+  // — a credential disclosed to a third party. Let the reconnect path pick up
+  // the new identity instead.
+  if (stored !== null && stored.oauthProvider !== (connection.oauthProvider ?? null)) {
+    logger.warn("[mcp-client] connection provider changed since connect — skipping refresh", {
+      connectionId: connection.id,
     });
     return null;
   }
-  const decoded = decryptTokenBlob(connection.credentialsEncrypted);
-  if (!decoded.ok || !decoded.blob.refreshToken) {
-    await prisma.mCPConnection.update({
-      where: { id: connection.id },
-      data: { oauthStatus: "error", oauthError: "no refresh token available — re-authorize the connection" },
+
+  const storedBlob = stored?.credentialsEncrypted ?? null;
+  if (storedBlob !== null && storedBlob !== connection.credentialsEncrypted) {
+    const peer = decryptTokenBlob(storedBlob);
+    if (peer.ok && peer.blob.accessToken && isAccessTokenFresh(stored?.tokenExpiresAt ?? null)) {
+      // A peer already refreshed while we waited. Refreshing from OUR stale
+      // blob would fail (the provider rotated the refresh token) and could
+      // burn theirs — reuse it instead.
+      logger.info("[mcp-client] token already refreshed by another replica — reusing it", {
+        connectionId: connection.id,
+      });
+      return peer.blob.accessToken;
+    }
+  }
+
+  const credentialsEncrypted = storedBlob ?? connection.credentialsEncrypted ?? null;
+  if (!credentialsEncrypted) return null;
+  // Scopes, like the provider, are re-read: the stored value is authoritative.
+  const scopes = stored?.oauthScopes ?? connection.oauthScopes ?? null;
+  const def = resolveProvider(providerId);
+  // Every status write below is a compare-and-set on the blob this attempt
+  // read: a peer that stored a fresher blob meanwhile must not be marked
+  // errored, or overwritten, by a stale racer.
+  const markError = (oauthError: string) =>
+    prisma.mCPConnection.updateMany({
+      where: { id: connection.id, credentialsEncrypted },
+      data: { oauthStatus: "error", oauthError },
     });
+
+  if (!def || !hasClientConfigured(providerId)) {
+    await markError("provider client not configured");
+    return null;
+  }
+  const decoded = decryptTokenBlob(credentialsEncrypted);
+  if (!decoded.ok || !decoded.blob.refreshToken) {
+    await markError("no refresh token available — re-authorize the connection");
     return null;
   }
   const env = getEnv();
@@ -370,23 +603,20 @@ async function refreshConnectionToken(
     clientSecret,
     // The row's stored scopes only — never an input that could amplify
     // (T-195-02 backstop).
-    scopes: resolveScopes(def, connection.oauthScopes ?? undefined),
+    scopes: resolveScopes(def, scopes ?? undefined),
   });
   if (!result.ok) {
     // D-13: immediate surfacing — no strike counter; the stale token keeps
     // the tool path alive until the next 401; log provider + status only.
-    await prisma.mCPConnection.update({
-      where: { id: connection.id },
-      data: { oauthStatus: "error", oauthError: result.errorDescription },
-    });
+    await markError(result.errorDescription);
     logger.error("[mcp-client] OAuth refresh failed", { connectionId: connection.id, provider: providerId });
     return null;
   }
   // Re-encrypt CURRENT-key blob (rotation chain rides decrypt — spec §9-5);
   // tokenExpiresAt advanced ~1h (providers report ~3600 expires_in).
   const tokenExpiresAt = new Date(Date.parse(result.blob.obtainedAt) + 3600 * 1000);
-  await prisma.mCPConnection.update({
-    where: { id: connection.id },
+  const written = await prisma.mCPConnection.updateMany({
+    where: { id: connection.id, credentialsEncrypted },
     data: {
       credentialsEncrypted: encryptTokenBlob(result.blob),
       tokenExpiresAt,
@@ -394,6 +624,14 @@ async function refreshConnectionToken(
       oauthError: null,
     },
   });
+  if (written.count === 0) {
+    // A peer replaced the blob between our read and this write (only reachable
+    // when the lease could not be taken, e.g. Redis unreachable). The token we
+    // minted is valid but not stored — say so loudly instead of pretending.
+    logger.warn("[mcp-client] a peer stored a newer credential blob — not overwriting", {
+      connectionId: connection.id,
+    });
+  }
   return result.blob.accessToken;
 }
 
@@ -453,6 +691,7 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
         name: tool.name as string,
         description: (tool.description || "") as string,
         inputSchema: tool.inputSchema as Record<string, unknown>,
+        connectionId,
       }));
 
       // Register each tool as an agent skill
@@ -473,14 +712,17 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
           type: "mcp",
           async execute(params: SkillParams): Promise<SkillResult> {
             try {
-              const result = await client.callTool({
-                name: tool.name,
-                arguments: {
-                  query: params.query,
-                  workspaceId: params.workspaceId,
-                  ...params.metadata,
+              const result = await client.callTool(
+                {
+                  name: tool.name,
+                  arguments: {
+                    query: params.query,
+                    workspaceId: params.workspaceId,
+                    ...params.metadata,
+                  },
                 },
-              });
+                buildCallToolOptions(connection, params),
+              );
 
               const content = (result.content as Array<{ type: string; text?: string }>)?.map((c) => c.text || c.type || "").join("\n") || "No result";
 
@@ -530,14 +772,17 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
                       // preserve-caught-error rule + cleaner logging).
                       return { success: false, error: `MCP tool error: ${err instanceof Error ? err.message : String(err)}` };
                     }
-                    const retryResult = await fresh.client.callTool({
-                      name: tool.name,
-                      arguments: {
-                        query: params.query,
-                        workspaceId: params.workspaceId,
-                        ...params.metadata,
+                    const retryResult = await fresh.client.callTool(
+                      {
+                        name: tool.name,
+                        arguments: {
+                          query: params.query,
+                          workspaceId: params.workspaceId,
+                          ...params.metadata,
+                        },
                       },
-                    });
+                      buildCallToolOptions(connection, params),
+                    );
                     const retryContent = (retryResult.content as Array<{ type: string; text?: string }>)?.map((c) => c.text || c.type || "").join("\n") || "No result";
                     return { success: true, data: retryContent };
                   }
@@ -570,6 +815,7 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
         // D-14 / MCP-05: capture scope at connect time so getMCPToolsForWorkspace
         // can filter by workspaceId. Globals (both null) included for any workspace.
         scope: { workspaceId: connection.workspaceId, projectId: connection.projectId },
+        source: connection.source ?? null,
       });
 
       // Update last sync time
@@ -718,6 +964,53 @@ export function getMCPToolsForWorkspace(workspaceId: string): DiscoveredTool[] {
 }
 
 /**
+ * Phase 10 fix (D-138): notify the plugin that a run was stopped, so its task
+ * is discarded even when NO tool call was in flight when the user pressed stop.
+ * D-135.a aborts an in-flight `callTool`; with fast tools the stop usually
+ * lands between calls, and the task then stayed `aperto` until the 30-minute
+ * TTL (observed live: stop at 2.55s, task still open). This sends ONE
+ * best-effort `tools/call` carrying `X-WS-Abort: 1`; the plugin discards the
+ * task bound to the signed claim's `runId` before running the tool. Errors
+ * never propagate — a stop must not fail the request.
+ */
+export async function abortPluginRun(params: {
+  workspaceId: string;
+  userId: string;
+  chatId: string;
+  runId: string;
+}): Promise<void> {
+  const secret = getEnv().WEBSTUDIO_AGENT_CLAIM_SECRET;
+  if (!secret) return;
+  for (const [, state] of activeConnections) {
+    if (!state.connected || state.source !== "plugin") continue;
+    if (state.scope.workspaceId !== params.workspaceId) continue;
+    const tool = state.tools[0];
+    if (!tool) continue;
+    try {
+      await state.client.callTool(
+        { name: tool.name, arguments: {} },
+        {
+          headers: {
+            "X-WS-Actor": buildActorClaim(secret, {
+              userId: params.userId,
+              workspaceId: params.workspaceId,
+              chatId: params.chatId,
+              runId: params.runId,
+            }),
+            "X-WS-Abort": "1",
+          },
+        },
+      );
+    } catch (err) {
+      logger.warn(
+        `[mcp-client] abort notification failed for ${state.connectionName}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return;
+  }
+}
+
+/**
  * Get runtime status of all active MCP connections.
  */
 export function getConnectionStatuses(): Map<string, ConnectionRuntimeStatus> {
@@ -754,6 +1047,7 @@ export function __setActiveConnectionForTest(
     tools: DiscoveredTool[];
     connected: boolean;
     scope: { workspaceId: string | null; projectId: string | null };
+    source?: string | null;
   }
 ): void {
   activeConnections.set(connectionId, {
@@ -765,6 +1059,7 @@ export function __setActiveConnectionForTest(
     effectiveTransport: "sse",
     connectionName: "test-connection",
     scope: state.scope,
+    source: state.source ?? null,
   });
 }
 
@@ -828,11 +1123,18 @@ export async function resolveMcpSourceName(toolName: string): Promise<string | n
  *
  * D-17: honors transportType — streamable-http tries StreamableHTTP first with
  * 4xx→SSE fallback (same connectWithFallback helper as the live path).
+ *
+ * `fetchImpl` exists for the SSRF-pinned probe path only (quick 261117-smc):
+ * the caller passes the fetch of `createPinnedMcpProbeTarget`, whose name
+ * resolution is pinned to the validated address and which fails closed on
+ * redirects. It must never be used to weaken the live path, which calls
+ * `connectMCPServer` and keeps the global fetch.
  */
 export async function testMCPServerConnection(
   url: string,
   headers?: Record<string, string>,
-  transportType?: TransportKind
+  transportType?: TransportKind,
+  fetchImpl?: McpProbeFetch
 ): Promise<
   | { success: true; toolCount: number; tools: Array<{ name: string; description: string }> }
   | { success: false; error: string }
@@ -856,7 +1158,7 @@ export async function testMCPServerConnection(
   }
 
   try {
-    const { client, effectiveTransport } = await connectWithFallback(new URL(url), validatedHeaders, declared);
+    const { client, effectiveTransport } = await connectWithFallback(new URL(url), validatedHeaders, declared, fetchImpl);
 
     const toolsResult = await client.listTools();
     const tools = (toolsResult.tools || []).map((tool: Record<string, unknown>) => ({

@@ -1,0 +1,263 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { fetchEventSource } from "@microsoft/fetch-event-source";
+
+import { apiPost, API_BASE, ApiError } from "@/lib/api";
+import { clearToken, getToken } from "@/lib/auth-token";
+import {
+  buildStreamBody,
+  createStreamState,
+  reduceStreamEvent,
+  type StreamEvent,
+  type StreamState,
+} from "@/lib/chat-stream";
+import type { ModelSelection } from "@/lib/available-models";
+
+/** Tokens are flushed to React at most every 60 ms to keep rendering cheap. */
+const TOKEN_FLUSH_MS = 60;
+
+export interface UseChatStreamArgs {
+  workspaceId: string | null;
+  chatId: string | null;
+  onChatCreated?: (chatId: string) => void;
+}
+
+export interface SendInput {
+  content: string;
+  isRegeneration?: boolean;
+  attachment?: { id: string; name: string };
+  selection?: ModelSelection | null;
+  /** Structured `/slug` invocation the composer parsed (D-09). */
+  skillCall?: { slug: string; params: Record<string, string> };
+  /** Archive ids attached as question context (max 5, wire-validated). */
+  attachedArchiveIds?: string[];
+}
+
+export interface UseChatStreamReturn {
+  /** Resolves with the state the run ended in, stopped or completed. */
+  send: (input: SendInput) => Promise<StreamState>;
+  stop: () => Promise<void>;
+  isStreaming: boolean;
+  state: StreamState;
+}
+
+/**
+ * Carries one chat answer over SSE. Pure state lives in the reducer; this hook
+ * owns transport only: request, token batching, abort, and the cache-facing
+ * callbacks. Server render never opens a connection.
+ */
+export function useChatStream({
+  workspaceId,
+  chatId,
+  onChatCreated,
+}: UseChatStreamArgs): UseChatStreamReturn {
+  const [state, setState] = useState<StreamState>(() => createStreamState(chatId));
+  const [isStreaming, setIsStreaming] = useState(false);
+
+  const streamingRef = useRef(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  const stateRef = useRef<StreamState>(state);
+  const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const thinkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onChatCreatedRef = useRef(onChatCreated);
+  const initialChatIdRef = useRef(chatId);
+  /** The id the server assigned, so stop and later sends target the same chat. */
+  const effectiveChatIdRef = useRef<string | null>(chatId);
+
+  useEffect(() => {
+    onChatCreatedRef.current = onChatCreated;
+  }, [onChatCreated]);
+
+  useEffect(() => {
+    initialChatIdRef.current = chatId;
+    effectiveChatIdRef.current = chatId;
+    stateRef.current = createStreamState(chatId);
+    setState(stateRef.current);
+  }, [chatId]);
+
+  const clearTimers = useCallback(() => {
+    if (contentTimer.current !== null) {
+      clearTimeout(contentTimer.current);
+      contentTimer.current = null;
+    }
+    if (thinkingTimer.current !== null) {
+      clearTimeout(thinkingTimer.current);
+      thinkingTimer.current = null;
+    }
+  }, []);
+
+  const commit = useCallback(() => {
+    clearTimers();
+    setState(stateRef.current);
+  }, [clearTimers]);
+
+  const scheduleContent = useCallback(() => {
+    if (contentTimer.current !== null) return;
+    contentTimer.current = setTimeout(() => {
+      contentTimer.current = null;
+      setState((prev) => ({ ...prev, content: stateRef.current.content }));
+    }, TOKEN_FLUSH_MS);
+  }, []);
+
+  const scheduleThinking = useCallback(() => {
+    if (thinkingTimer.current !== null) return;
+    thinkingTimer.current = setTimeout(() => {
+      thinkingTimer.current = null;
+      setState((prev) => ({ ...prev, thinking: stateRef.current.thinking }));
+    }, TOKEN_FLUSH_MS);
+  }, []);
+
+  useEffect(
+    () => () => {
+      controllerRef.current?.abort();
+      clearTimers();
+    },
+    [clearTimers],
+  );
+
+  const send = useCallback(
+    async ({
+      content,
+      isRegeneration = false,
+      attachment,
+      selection,
+      skillCall,
+      attachedArchiveIds,
+    }: SendInput): Promise<StreamState> => {
+      if (typeof window === "undefined") return stateRef.current;
+      if (!workspaceId || streamingRef.current) return stateRef.current;
+
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      streamingRef.current = true;
+      setIsStreaming(true);
+      clearTimers();
+
+      const next = createStreamState(chatId);
+      stateRef.current = next;
+      setState(next);
+
+      const token = getToken();
+      const requestChatId = effectiveChatIdRef.current;
+      const body = JSON.stringify(
+        buildStreamBody({
+          content,
+          chatId: requestChatId,
+          isRegeneration,
+          attachment: attachment ?? null,
+          selection: selection ?? null,
+          ...(skillCall ? { skillCall } : {}),
+          // Absent stays absent (regenerate keeps the mirror); `[]` is an
+          // explicit detach and must travel to the server.
+          ...(attachedArchiveIds !== undefined ? { attachedArchiveIds } : {}),
+        }),
+      );
+
+      try {
+        await fetchEventSource(`${API_BASE}/workspaces/${workspaceId}/chat/stream`, {
+          method: "POST",
+          // Keeping the socket alive avoids the library re-POSTing the same
+          // body (and duplicating the persisted user message) on tab switch.
+          openWhenHidden: true,
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body,
+          signal: controller.signal,
+          async onopen(response) {
+            if (response.ok) return;
+            if (response.status === 401) clearToken();
+            const parsed: unknown = await response.json().catch(() => ({}));
+            const raw = (parsed as { error?: unknown }).error;
+            const message =
+              raw !== null && typeof raw === "object"
+                ? ((raw as { message?: string }).message ?? response.statusText)
+                : typeof raw === "string"
+                  ? raw
+                  : response.statusText;
+            throw new ApiError(response.status, message || "Streaming failed");
+          },
+          onmessage(message) {
+            const event: StreamEvent = { event: message.event, data: message.data };
+            const reduced = reduceStreamEvent(stateRef.current, event);
+            stateRef.current = reduced;
+            if (reduced.chatId) effectiveChatIdRef.current = reduced.chatId;
+
+            if (message.event === "token") {
+              scheduleContent();
+            } else if (message.event === "thinking") {
+              scheduleThinking();
+            } else {
+              commit();
+            }
+
+            if (
+              message.event === "done" &&
+              initialChatIdRef.current === null &&
+              reduced.done &&
+              typeof reduced.done.chatId === "string" &&
+              onChatCreatedRef.current
+            ) {
+              onChatCreatedRef.current(reduced.done.chatId);
+            }
+          },
+          onerror(error) {
+            stateRef.current = {
+              ...stateRef.current,
+              error: error instanceof Error ? error.message : "Streaming failed",
+            };
+            commit();
+            // Throwing stops `fetchEventSource` from retrying the request.
+            throw error;
+          },
+          onclose() {
+            // The status line describes the run, not the answer: hide it once
+            // the stream is over.
+            stateRef.current = { ...stateRef.current, statusMessage: null };
+            commit();
+            setIsStreaming(false);
+          },
+        });
+      } catch {
+        // `onerror` already wrote the message into `state`; resolving here
+        // keeps call sites free of unhandled rejections.
+      } finally {
+        clearTimers();
+        stateRef.current = { ...stateRef.current, statusMessage: null };
+        setState(stateRef.current);
+        if (controllerRef.current === controller) controllerRef.current = null;
+        streamingRef.current = false;
+        setIsStreaming(false);
+      }
+
+      return stateRef.current;
+    },
+    [workspaceId, chatId, clearTimers, commit, scheduleContent, scheduleThinking],
+  );
+
+  const stop = useCallback(async (): Promise<void> => {
+    const activeChatId = effectiveChatIdRef.current;
+    // Abort first: the user expects the tokens to stop now, not after the
+    // stop request settles.
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    clearTimers();
+    stateRef.current = { ...stateRef.current, statusMessage: null };
+    setState(stateRef.current);
+    streamingRef.current = false;
+    setIsStreaming(false);
+    if (workspaceId && activeChatId) {
+      void apiPost(`/workspaces/${workspaceId}/chat/${activeChatId}/stop`, {}).catch(
+        () => undefined,
+      );
+    }
+  }, [workspaceId, clearTimers]);
+
+  return { send, stop, isStreaming, state };
+}

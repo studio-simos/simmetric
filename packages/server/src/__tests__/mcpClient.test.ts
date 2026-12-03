@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -89,6 +89,7 @@ import {
 import { registerSkill, unregisterSkillsForConnection, getAllBuiltinSkills } from "../agent/skills";
 import { decryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
 import { resolveProvider, hasClientConfigured } from "../services/oauthProviderRegistry";
+import { encrypt } from "../services/encryptionService";
 
 const mockedDecryptTokenBlob = decryptTokenBlob as jest.Mock;
 const mockedRefreshAccessToken = refreshAccessToken as jest.Mock;
@@ -401,6 +402,56 @@ describe("testMCPServerConnection honors transportType (D-17)", () => {
     );
 
     expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(expect.any(URL), undefined);
+  });
+});
+
+// ─── quick 261117-smc: the probe path threads a pinned fetch ───────────
+
+describe("testMCPServerConnection pinned fetch (quick 261117-smc)", () => {
+  const pinnedFetch = jest.fn();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("passes the pinned fetch to SSEClientTransport without headers", async () => {
+    await testMCPServerConnection(
+      "https://mcp.example.com/sse",
+      undefined,
+      "sse",
+      pinnedFetch
+    );
+
+    expect(SSEClientTransport).toHaveBeenCalledWith(expect.any(URL), {
+      fetch: pinnedFetch,
+    });
+  });
+
+  it("keeps requestInit and adds the pinned fetch when headers exist", async () => {
+    await testMCPServerConnection(
+      "https://mcp.example.com/sse",
+      { "X-Api-Key": "k" },
+      "sse",
+      pinnedFetch
+    );
+
+    expect(SSEClientTransport).toHaveBeenCalledWith(expect.any(URL), {
+      requestInit: { headers: expect.any(Headers) },
+      fetch: pinnedFetch,
+    });
+  });
+
+  it("passes the pinned fetch to StreamableHTTPClientTransport", async () => {
+    await testMCPServerConnection(
+      "https://mcp.example.com/mcp",
+      {},
+      "streamable-http",
+      pinnedFetch
+    );
+
+    expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(expect.any(URL), {
+      fetch: pinnedFetch,
+    });
   });
 });
 
@@ -854,6 +905,103 @@ describe("resolveConnectionHeaders — authType switch (D-11, D-02 byte-identica
   });
 });
 
+describe("resolveConnectionHeaders — static credential arm (quick 261117-stu)", () => {
+  const row = (overrides: Record<string, unknown> = {}) => ({
+    id: "conn-static-cred",
+    name: "Static Credential MCP",
+    authType: "static",
+    credentialsEncrypted: encrypt("s3cr3t"),
+    headers: JSON.stringify({ "X-Project": "proj-1" }),
+    ...overrides,
+  });
+
+  it("injects the decrypted credential as Authorization: Bearer <secret> and never exposes the blob", () => {
+    const encrypted = encrypt("s3cr3t");
+    const result = resolveConnectionHeaders(
+      row({ credentialsEncrypted: encrypted }) as unknown as Parameters<typeof resolveConnectionHeaders>[0],
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.headers.Authorization).toBe("Bearer s3cr3t");
+      expect(result.headers["X-Project"]).toBe("proj-1");
+      expect(JSON.stringify(result.headers)).not.toContain(encrypted);
+    }
+  });
+
+  it("honors a custom header name and an empty value prefix", () => {
+    const result = resolveConnectionHeaders(
+      row({ authHeaderName: "X-Api-Key", authValuePrefix: "" }) as unknown as Parameters<typeof resolveConnectionHeaders>[0],
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.headers["X-Api-Key"]).toBe("s3cr3t");
+      expect(result.headers.Authorization).toBeUndefined();
+    }
+  });
+
+  it("overrides a same-named static header with the credential", () => {
+    const result = resolveConnectionHeaders(
+      row({ headers: JSON.stringify({ Authorization: "Bearer user-supplied" }) }) as unknown as Parameters<typeof resolveConnectionHeaders>[0],
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.headers.Authorization).toBe("Bearer s3cr3t");
+  });
+
+  // quick 261117-stu (security review): HTTP header names are case-insensitive,
+  // so a static `authorization` must not survive next to the injected one.
+  it("collapses a case-variant static header so the credential is the only key", () => {
+    const result = resolveConnectionHeaders(
+      row({ headers: JSON.stringify({ authorization: "Bearer user-supplied" }) }) as unknown as Parameters<typeof resolveConnectionHeaders>[0],
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.headers.Authorization).toBe("Bearer s3cr3t");
+      expect(result.headers.authorization).toBeUndefined();
+      expect(
+        Object.keys(result.headers).filter((key) => key.toLowerCase() === "authorization"),
+      ).toHaveLength(1);
+    }
+  });
+
+  // quick 261117-stu (security review): write-time validation blocks this, but
+  // a legacy row could still carry it — the merge site must fail closed.
+  it("fails closed on a legacy row that injects a hop-by-hop header name", () => {
+    const result = resolveConnectionHeaders(
+      row({ authHeaderName: "Connection", authValuePrefix: "" }) as unknown as Parameters<typeof resolveConnectionHeaders>[0],
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBe(
+        "Credential header failed validation — check the header name and prefix",
+      );
+      expect(result.error).not.toContain("s3cr3t");
+    }
+  });
+
+  it("fails closed on a malformed blob with a generic message and no secret", () => {
+    const result = resolveConnectionHeaders(
+      row({ credentialsEncrypted: "not-a-valid-blob" }) as unknown as Parameters<typeof resolveConnectionHeaders>[0],
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBe("Static credential could not be decrypted — re-enter it");
+      expect(result.error).not.toContain("s3cr3t");
+      expect(result.error).not.toContain("not-a-valid-blob");
+    }
+  });
+
+  it("keeps the headers-only path when a static row has no blob", () => {
+    const result = resolveConnectionHeaders(
+      row({ credentialsEncrypted: null, headers: JSON.stringify({ "X-Api-Key": "k" }) }) as unknown as Parameters<typeof resolveConnectionHeaders>[0],
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.headers["X-Api-Key"]).toBe("k");
+      expect(result.headers.Authorization).toBeUndefined();
+    }
+  });
+});
+
 describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
   let CONN_401: string;
   let capturedExecute: ((params: { query: string }) => Promise<{ success: boolean; data?: string; error?: string }>) | null;
@@ -1071,5 +1219,52 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
 
     expect(result.success).toBe(false);
     expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
+  });
+});
+
+// ─── withConnectionLock — re-arm-before-await chain-tail (WINDOWS #36/#37 idiom) ───
+
+describe("withConnectionLock (WINDOWS #36/#37 chain-tail re-arm)", () => {
+  it("N overlapping same-key operations stay strictly serial even when each body yields", async () => {
+    // Same idiom defect the connectors' withSessionLock carried (full
+    // rationale there): arm the gate BEFORE awaiting the prior tail so
+    // concurrent same-connection callers stay chained, and delete only an
+    // entry still holding the finisher's gate. Peaks above 1 = overlapped
+    // bodies (the OLD await-then-set lock deterministically reached >=2 with
+    // 3+ same-tick arrivals).
+    let inFlight = 0;
+    let peak = 0;
+    const order: string[] = [];
+    const run = (id: number) =>
+      withConnectionLock("conn-3637", async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        order.push(`start:${id}`);
+        await new Promise((r) => setTimeout(r, 10));
+        order.push(`end:${id}`);
+        inFlight -= 1;
+      });
+    await Promise.all([run(1), run(2), run(3), run(4)]);
+    expect(peak).toBe(1);
+    expect(order).toEqual([
+      "start:1", "end:1",
+      "start:2", "end:2",
+      "start:3", "end:3",
+      "start:4", "end:4",
+    ]);
+  });
+
+  it("the map self-heals: after the last body completes no gate leaks for the key", async () => {
+    await Promise.all([
+      withConnectionLock("conn-3637-leak", async () => undefined),
+      withConnectionLock("conn-3637-leak", async () => undefined),
+    ]);
+    // Subsequent call runs immediately — no stuck gate (identity-guarded
+    // delete keeps the map honest; no await of a dead promise here — if a
+    // gate leaked the timeout below would fire).
+    await Promise.race([
+      withConnectionLock("conn-3637-leak", async () => "ok"),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("gate leaked")), 250)),
+    ]);
   });
 });

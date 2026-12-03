@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -76,7 +76,10 @@ export const sftpConfigSchema = z
     privateKey: z.string().min(1).optional(),
   })
   .refine(
-    (data: { password?: string; privateKey?: string }) => data.password !== undefined || data.privateKey !== undefined,
+    // Inferred from the schema above: `password?/privateKey?` are
+    // `string | undefined` under `exactOptionalPropertyTypes`. A narrower
+    // hand-written annotation would make the callback unassignable.
+    (data) => data.password !== undefined || data.privateKey !== undefined,
     {
       message: "Either password or privateKey is required for SFTP",
     },

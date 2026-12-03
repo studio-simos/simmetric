@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -45,7 +45,16 @@
  */
 
 import { Router, type Request, type Response, type NextFunction } from "express";
-import { login as localLogin } from "../services/authService";
+import {
+  login as localLogin,
+  // Phase 12 (A-04 / Pitfall 1): the typed MFA arms MUST be mapped before the
+  // uniform 401 — the enterprise client renders no plugin challenge, so the
+  // challenge arm is a loud non-2xx typed error, never a success-shaped body.
+  MfaChallengeRequiredError,
+  MfaLockedError,
+  MfaUnavailableError,
+  MFA_SSO_DEFERRED_CODE,
+} from "../services/authService";
 import { authRateLimiter } from "../middleware/rateLimit";
 import { logEvent } from "../services/eventLogService";
 import prisma from "../utils/prisma";
@@ -126,7 +135,61 @@ export function createAuthLdapCompositeRouter(): Router {
         // enterprise route's 200 — no servedBy/fallback marker, ever.
         res.json({ user: result.user, token: result.token });
         return;
-      } catch {
+      } catch (err: unknown) {
+        // Phase 12 (A-04, RESEARCH Pitfall 1): map the three typed MFA arms
+        // BEFORE the uniform 401. The enterprise LDAP client cannot render a
+        // plugin challenge, so an MFA-enrolled user is REFUSED loudly here
+        // instead of seeing a silent "Invalid credentials" (or, worse, a
+        // password-only success). Fixed literals only — never an interpolated
+        // server error, no token, no challenge body, no asset cookie.
+        // Security review (2026-11-19): a typed MFA refusal is NOT a failed
+        // login (the password was valid), so it must never be audited as
+        // `ldap.login.failed` — but it MUST still be alertable. Each arm emits
+        // a DISTINCT `ldap.login.mfa_blocked` event with the typed code, so a
+        // lockout or a guard outage is observable server-side. Fire-and-forget,
+        // exactly like the generic failure arm below.
+        if (err instanceof MfaChallengeRequiredError) {
+          logEvent("user", username, "ldap.login.mfa_blocked", null, {
+            code: MFA_SSO_DEFERRED_CODE,
+            servedBy: "local",
+          }).catch(() => {
+            // log-only failure arm — never blocks the response
+          });
+          res.status(403).json({
+            error:
+              "Multi-factor authentication is required for this account and cannot be completed on the LDAP/SSO sign-in path",
+            code: MFA_SSO_DEFERRED_CODE,
+          });
+          return;
+        }
+        if (err instanceof MfaLockedError) {
+          logEvent("user", username, "ldap.login.mfa_blocked", null, {
+            code: "mfa_locked",
+            retryAfterSeconds: err.retryAfterSeconds,
+            servedBy: "local",
+          }).catch(() => {
+            // log-only failure arm — never blocks the response
+          });
+          res.status(403).json({
+            error: "Sign-in is temporarily locked after too many failed attempts",
+            code: "mfa_locked",
+            retryAfterSeconds: err.retryAfterSeconds,
+          });
+          return;
+        }
+        if (err instanceof MfaUnavailableError) {
+          logEvent("user", username, "ldap.login.mfa_blocked", null, {
+            code: "mfa_unavailable",
+            servedBy: "local",
+          }).catch(() => {
+            // log-only failure arm — never blocks the response
+          });
+          res.status(503).json({
+            error: "The sign-in security check could not be completed",
+            code: "mfa_unavailable",
+          });
+          return;
+        }
         // Local auth failed: audit server-side ONLY (the body is the same
         // uniform 401 for every failure arm — D-15). Metadata names the
         // stage + the serving path for the audit trail; the response never

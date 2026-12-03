@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -35,9 +35,21 @@ beforeAll(async () => {
 
   await prisma.$connect();
 
-  // Seed real users with bcrypt-hashed passwords
+  // Seed real users with bcrypt-hashed passwords.
+  // The template DB is seeded by `prisma db seed`, which creates the `admin`
+  // and `user` roles. A missing role is a template-setup fault — never a case
+  // to skip silently: an un-roled actor would make the assertions below pass
+  // or fail for the wrong reason.
   const adminRole = await prisma.role.findUnique({ where: { name: "admin" } });
   const userRole = await prisma.role.findUnique({ where: { name: "user" } });
+  if (!adminRole || !userRole) {
+    throw new Error(
+      "[auth.integration] template DB is missing a seed role " +
+        `(admin: ${adminRole ? "ok" : "MISSING"}, user: ${userRole ? "ok" : "MISSING"}). ` +
+        "Roles come from `prisma db seed` on the template database — delete " +
+        "`simmetricchat_test_template` and re-run so globalSetup rebuilds it.",
+    );
+  }
 
   const salt = await bcrypt.genSalt(12);
 
@@ -51,11 +63,9 @@ beforeAll(async () => {
   });
   adminUserId = admin.id;
 
-  if (adminRole) {
-    await prisma.userRole.create({
-      data: { userId: admin.id, roleId: adminRole.id },
-    });
-  }
+  await prisma.userRole.create({
+    data: { userId: admin.id, roleId: adminRole.id },
+  });
   await ensureOrgMembership(prisma, admin.id);
 
   const regular = await prisma.user.create({
@@ -68,11 +78,9 @@ beforeAll(async () => {
   });
   regularUserId = regular.id;
 
-  if (userRole) {
-    await prisma.userRole.create({
-      data: { userId: regular.id, roleId: userRole.id },
-    });
-  }
+  await prisma.userRole.create({
+    data: { userId: regular.id, roleId: userRole.id },
+  });
   await ensureOrgMembership(prisma, regular.id);
 });
 
@@ -169,22 +177,37 @@ describe("POST /api/auth/login", () => {
 // ─── GET /api/auth/users ──────────────────────────────────────────
 
 describe("GET /api/auth/users", () => {
-  it("returns 403 for non-admin user", async () => {
+  // Phase 213 D-10: this route is visibility-scoped, NOT admin-gated.
+  // `getVisibilityScope` returns `visibleUserIds: null` for an admin (whole
+  // org) and `[self, ...subUsers]` for everyone else — so a non-admin gets
+  // 200 with exactly itself, and a 403 expectation could never hold on any
+  // database. `prisma db seed` already puts the `admin` and demo `user`
+  // accounts in the template, so both tests key on THIS suite's actor
+  // usernames, never on registration order or an exact user count.
+  it("returns 200 with only the caller for a non-admin user (visibility scope)", async () => {
     const token = generateToken(regularUserId);
     const res = await request(app)
       .get("/api/auth/users")
       .set("Authorization", `Bearer ${token}`);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(
+      res.body.map((u: { username: string }) => u.username),
+    ).toEqual(["integration_user"]);
   });
 
-  it("returns 200 for admin user", async () => {
+  it("returns 200 containing both actors for an admin user", async () => {
     const token = generateToken(adminUserId);
     const res = await request(app)
       .get("/api/auth/users")
       .set("Authorization", `Bearer ${token}`);
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body)).toBe(true);
-    expect(res.body.length).toBeGreaterThanOrEqual(2); // admin + regular
+    const usernames = res.body.map((u: { username: string }) => u.username);
+    // arrayContaining, never an exact total: the seeded accounts appear too.
+    expect(usernames).toEqual(
+      expect.arrayContaining(["integration_admin", "integration_user"]),
+    );
+    expect(res.body.length).toBeGreaterThanOrEqual(2);
   });
 });
 

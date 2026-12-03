@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -94,7 +94,9 @@ export async function rerankCandidates(
           ...(c.metadata !== undefined ? { metadata: c.metadata } : {}),
         })),
       },
-      { timeout: 30000 },
+      // quick 261027-kfn: /ingest/rerank is now secret-gated like every other
+      // collector route.
+      { timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } },
     );
 
     // The collector returns { results: HybridSearchResult[] } sorted DESC by
@@ -105,6 +107,8 @@ export async function rerankCandidates(
     // D-07 graceful fallback: log the error message (NOT candidate/query text,
     // per T-93-06) and return the original RRF-ordered candidates. The live
     // RAG path still gets usable results — rerank is a soft layer above RRF.
+    // A 401 from a rotated secret takes the same path as an outage: warn,
+    // return the original RRF candidates, never throw.
     const message = err instanceof Error ? err.message : String(err);
     logger.warn(`[rerank] collector rerank failed, returning RRF order: ${message}`);
     return candidates;

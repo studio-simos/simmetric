@@ -1,0 +1,220 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { settingsValueMap } from "@/lib/system-settings-normalize";
+import { resolveSearchProvider, type SearchProvider } from "@/lib/web-search";
+import { useMe } from "@/queries/use-auth";
+import { useSystemSettings, useUpdateSystemSettings } from "@/queries/use-system-settings";
+
+const PROVIDER_KEY = "web_search_provider";
+const URL_KEY = "searxng_url";
+const ADMIN_PERMISSION = "admin:settings";
+
+const PROVIDER_LABEL: Record<SearchProvider, string> = {
+  searxng: "SearXNG",
+  tavily: "Tavily",
+};
+
+export function WebSearchPanel() {
+  const { t } = useTranslation();
+  const me = useMe();
+  const isAdmin = (me.data?.permissions ?? []).includes(ADMIN_PERMISSION);
+  const settingsQuery = useSystemSettings(isAdmin);
+  const update = useUpdateSystemSettings();
+
+  const entries = useMemo(() => settingsQuery.data ?? [], [settingsQuery.data]);
+  const map = useMemo(() => settingsValueMap(entries), [entries]);
+
+  const providerEntry = map.get(PROVIDER_KEY);
+  const urlEntry = map.get(URL_KEY);
+  const storedProvider = providerEntry?.value ?? "";
+  const storedUrl = urlEntry?.value ?? "";
+  const providerReadOnly = providerEntry?.readOnly ?? false;
+  const urlReadOnly = urlEntry?.readOnly ?? false;
+  const resolved = resolveSearchProvider(storedProvider);
+  const resolvedStored = resolved.kind === "known" ? resolved.provider : "searxng";
+
+  // The form holds a draft only once the reader has touched it: until then it
+  // mirrors the server, so a refetch re-seeds it and typing is never wiped.
+  const [draft, setDraft] = useState<{ provider: string; url: string } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const provider =
+    draft?.provider ?? (resolved.kind === "known" ? resolved.provider : resolved.value);
+  const url = draft?.url ?? storedUrl;
+  const setProvider = (next: string) => setDraft({ provider: next, url });
+  const setUrl = (next: string) => setDraft({ provider, url: next });
+
+  if (me.isLoading || (isAdmin && settingsQuery.isLoading)) {
+    return (
+      <div role="status" aria-label={t("common.loading")} className="space-y-2">
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
+  }
+
+  if (me.isError) {
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <p className="text-sm text-muted-foreground">{t("settings.webSearch.sessionError")}</p>
+        <Button type="button" size="sm" onClick={() => void me.refetch()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return <p className="text-sm text-muted-foreground">{t("settings.adminOnly")}</p>;
+  }
+
+  if (settingsQuery.isError && settingsQuery.data === undefined) {
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <p className="text-sm text-muted-foreground">{t("settings.webSearch.loadError")}</p>
+        <Button type="button" size="sm" onClick={() => void settingsQuery.refetch()}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+
+  const unknown = resolveSearchProvider(provider);
+  const providerIsUnknown = unknown.kind === "unknown";
+  const searchProvider: SearchProvider = unknown.kind === "known" ? unknown.provider : "searxng";
+
+  const dirty: { key: string; value: string }[] = [];
+  // Compare like with like: an empty stored value already means SearXNG, so it
+  // must not read as "the reader changed something" the moment the panel opens.
+  if (!providerReadOnly && searchProvider !== resolvedStored) {
+    dirty.push({ key: PROVIDER_KEY, value: searchProvider });
+  }
+  // An emptied field is a value too: it means "use the environment's URL".
+  if (!urlReadOnly && searchProvider === "searxng" && url.trim() !== storedUrl) {
+    dirty.push({ key: URL_KEY, value: url.trim() });
+  }
+
+  const save = async () => {
+    setProblem(null);
+    if (dirty.length === 0) {
+      setProblem(t("settings.webSearch.nothingToSave"));
+      return;
+    }
+    try {
+      const result = await update.mutateAsync({ configs: dirty });
+      const notWritten = dirty.filter((config) => !result.updated.includes(config.key));
+      if (result.rejected.length > 0) {
+        setProblem(
+          result.rejected.length === dirty.length
+            ? t("settings.webSearch.rejected", { keys: result.rejected.join(", ") })
+            : t("settings.webSearch.partiallyRejected", {
+                keys: result.rejected.join(", "),
+                count: result.updated.length,
+              }),
+        );
+        return;
+      }
+      if (notWritten.length > 0) {
+        // A 200 that wrote nothing is not a success.
+        setProblem(
+          t("settings.webSearch.notApplied", {
+            keys: notWritten.map((config) => config.key).join(", "),
+          }),
+        );
+        return;
+      }
+      // Back to following the server: the next read is the truth again.
+      setDraft(null);
+      toast.success(t("settings.webSearch.saved"));
+    } catch {
+      setProblem(t("settings.webSearch.saveError"));
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="space-y-1.5">
+        <Label htmlFor="web-search-provider">{t("settings.webSearch.provider")}</Label>
+        <Select value={provider} onValueChange={setProvider} disabled={providerReadOnly}>
+          <SelectTrigger id="web-search-provider" aria-label={t("settings.webSearch.provider")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(Object.keys(PROVIDER_LABEL) as SearchProvider[]).map((key) => (
+              <SelectItem key={key} value={key}>
+                {PROVIDER_LABEL[key]}
+              </SelectItem>
+            ))}
+            {/* Never hide a configured value behind a blank trigger. */}
+            {providerIsUnknown ? (
+              <SelectItem value={provider}>
+                {t("settings.webSearch.unknownProvider", { value: provider })}
+              </SelectItem>
+            ) : null}
+          </SelectContent>
+        </Select>
+        {providerIsUnknown ? (
+          <p role="status" className="text-xs text-destructive">
+            {t("settings.webSearch.unknownProviderHint")}
+          </p>
+        ) : null}
+        {providerReadOnly ? (
+          <p className="text-xs text-muted-foreground">{t("settings.webSearch.readOnly")}</p>
+        ) : null}
+      </div>
+
+      {searchProvider === "searxng" ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="searxng-url">{t("settings.webSearch.url")}</Label>
+          <Input
+            id="searxng-url"
+            aria-label={t("settings.webSearch.url")}
+            value={url}
+            disabled={urlReadOnly}
+            onChange={(event) => {
+              setUrl(event.target.value);
+              setProblem(null);
+            }}
+          />
+          <p className="text-xs text-muted-foreground">{t("settings.webSearch.urlHint")}</p>
+          {urlReadOnly ? (
+            <p className="text-xs text-muted-foreground">{t("settings.webSearch.readOnly")}</p>
+          ) : null}
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">{t("settings.webSearch.tavilyHint")}</p>
+      )}
+
+      <p className="text-xs text-muted-foreground">{t("settings.webSearch.envGate")}</p>
+
+      {problem ? (
+        <p role="alert" className="text-xs text-destructive">
+          {problem}
+        </p>
+      ) : null}
+
+      <div className="flex justify-end">
+        <Button type="button" size="sm" onClick={() => void save()} disabled={update.isPending}>
+          {t("settings.webSearch.save")}
+        </Button>
+      </div>
+    </div>
+  );
+}

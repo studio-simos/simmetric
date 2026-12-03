@@ -12,12 +12,143 @@ packages:
 # peer dep from the local source. No other workspace package declares
 # peerDependencies, so this setting has no impact on existing behavior.
 autoInstallPeers: false
-minimumReleaseAge: 0
+# Phase 238 (WS-07): the Bun config this replaced held 86400 s (24 h). Keep the
+# policy on pnpm instead of letting it fall back to 0. The exclusions are the
+# packages whose publish cadence is the point (the Milestone's exact pins):
+# Nitro's release-candidate channel, the TanStack Start/Router/router-plugin
+# trio (a pinned deliberate downgrade), and the Vite 8 bundler pair. Enumerate
+# the trio instead of `@tanstack/*`: the rest of the scope (react-query,
+# charts, devtools-vite) stays under the 1440-minute quarantine.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - "nitro"
+  - "@tanstack/react-start"
+  - "@tanstack/react-router"
+  - "@tanstack/router-plugin"
+  - "rolldown"
+  - "@rolldown/*"
+  # Exact-version exemptions for the four entries this plan's own lockfile
+  # resolution picked minutes before the 1440-minute policy was switched on.
+  # Version-pinned on purpose: a later (possibly compromised) release of the
+  # same package still has to clear the window. Re-resolving instead would
+  # rewrite ~1900 lockfile entries, which is far outside this phase.
+  - "i18next@26.7.2"
+  - "react-i18next@17.1.13"
+  - "mdast-util-gfm-autolink-literal@2.1.0"
+  - "mdast-util-gfm-task-list-item@2.0.1"
 overrides:
+  # Phase 238 (WS-04): @tanstack/react-start 1.168.60 pulls its own
+  # @tanstack/react-router 1.170.41 alongside the direct 1.170.46 declaration.
+  # Two copies in one client graph split the router context and break
+  # hydration; these root overrides are the only place pnpm reads them (the
+  # package-level `overrides` field is ignored). `scripts/check-router-dedup.mjs`
+  # fails the build if a second version ever resolves again.
+  "@tanstack/react-router": "1.170.46"
+  "@tanstack/router-plugin": "1.168.48"
   protobufjs@6.11.6: 7.6.6
+  # SECURITY (52a5dac16): onnxruntime-node <= 1.24.1 has an OOB read
+  # (ArrayFeatureExtractor negative index, AIKIDO-2026-10293, fixed 1.24.2).
+  # INVARIANT (debug session collector-tensor-location, 2026-10-13): with this
+  # override active, NO code may run inference through @xenova/transformers v2
+  # — its ort-web@1.14 Tensor layer has no `location`, and the 1.2x binding
+  # validates tensor.location on every session.run() feed →
+  # "Tensor.location must be a string." on every call. The collector's local
+  # embedding + reranker arms run @huggingface/transformers v4 (matched ort
+  # pins internally). If any @xenova consumer ever returns, it MUST pair with
+  # a location-aware Tensor layer in the same fix.
   onnxruntime-node@1.14.0: 1.24.3
-  xlsx@https://cdn.sheetjs.com/xlsx-0.20.2/xlsx-0.20.2.tgz: npm:xlsx@0.18.5
-  sharp@0.32.6: 0.34.5
+  # pnpm 12 rejects a `pkg@URL` override selector (ERR_PNPM_INVALID_SELECTOR).
+  # Match the dependency by name instead: any transitive `xlsx` (including the
+  # sheetjs CDN tarball) resolves to the npm-registry 0.18.5 release, which is
+  # the same intent as the original `xlsx@https://cdn.sheetjs.com/...` key.
+  xlsx: 0.18.5
+  # quick 261031-rvn (SECURITY): every sharp copy must be at least 0.35.5.
+  # Closes the libvips advisories CVE-2026-33327/33328/35590/35591 (1124066,
+  # <0.35.0), GHSA-g89c-p67h-r497 / GHSA-2jg2-4ch7-h545 (1193725, <0.35.4) and
+  # the librsvg CVE-2026-96889 advisory (1241331, <0.35.5). Consumers: server
+  # (direct), transformers (^0.35.4) and lancedb's nested transformers (0.33.5).
+  sharp: 0.35.5
+  # quick 261031-rvn (SECURITY): adm-zip copy pulled by onnxruntime-node.
+  # Closes 1123686, 1239030, 1240032, 1240034 and 1240066 (all fixed 0.6.1).
+  adm-zip@0.5.18: 0.6.1
+  # quick 261031-rvn (SECURITY): officeparser's exact pin; 1138116
+  # (arbitrary JS execution on a malicious PDF) is fixed at 6.2.108.
+  pdfjs-dist@6.1.200: 6.3.289
+  # quick 261031-rvn (SECURITY): axios' redirect layer; 1242604, 1242605 and
+  # 1244003 are fixed at 1.16.2.
+  follow-redirects@1.16.0: 1.16.2
+  # quick 261031-rvn (SECURITY): ajv's URI parser; 1239943 and 1239946.
+  fast-uri@3.1.6: 3.1.9
+  # quick 261031-rvn (SECURITY): css-tree under jsdom; 1241209.
+  source-map-js@1.2.1: 1.2.2
+  # quick 261031-rvn (SECURITY): glob/minimatch recursion DoS; 1240107 and
+  # 1240111. Both keys name the versions the tree actually requests.
+  brace-expansion@5.0.9: 5.0.12
+  brace-expansion@2.1.4: 2.1.7
+  # quick 261031-rvn (SECURITY): dev-path fixes named by the plan (no
+  # production finding at audit time); keep the tree below the advisory ranges.
+  handlebars@4.7.9: 4.7.10
+  undici@6.28.0: 6.29.1
+  postcss-selector-parser@6.0.10: 6.1.5
+  # SECURITY (GHSA-rj75-hqrm-r3gf): quadratic CPU complexity in flat selector
+  # parsing, fixed 7.1.6. Transitive via @npmcli/query (dev tooling).
+  postcss-selector-parser@7.1.5: 7.1.6
+  # EXPERIMENT (branch chore/dependabot-overrides): force the dev toolchain
+  # above GHSA-3g3m-2fjr-6pw4 (glob <= 14.0.1) and
+  # GHSA-g3hv-75wg-m249 (minimatch < 11.0.1). Consumers: jest-config/
+  # jest-runtime/@jest/reporters, babel-plugin-istanbul -> test-exclude,
+  # license-checker-rseidelsohn -> @npmcli/arborist. Revert if the suite fails.
+  glob@10.5.0: 14.0.3
+  glob@13.0.6: 14.0.3
+  minimatch@9.0.9: 11.0.9
+  test-exclude@7.0.2: 8.0.0
+  # quick 261031-rvn (SECURITY): express 5.3.0 asks for ^2.3.0 but the pinned
+  # resolution stays below the fix for 1243074 (DoS via trailing bytes after a
+  # compressed body, fixed 2.4.0).
+  body-parser@2.3.0: 2.4.0
+  # quick 261031-rvn (SECURITY): express-rate-limit's address matcher.
+  # Closes 1240097, 1240098 and 1242883 (fixed 10.7.4, same major).
+  ip-address@10.7.0: 10.7.4
+  # quick 261031-rvn (SECURITY): qs.stringify DoS via non-callable toString
+  # (1243687, fixed 6.16.1, same major).
+  qs@6.16.0: 6.16.1
+  # quick 261031-rvn (SECURITY): hono under @modelcontextprotocol/node.
+  # Closes 1240640 (fixed 4.13.7) and 1242595 (fixed 4.13.11); the parent
+  # declares ^4.11.4, so the fix stays inside its range.
+  # 2026-11-13 (SECURITY): 4.13.11 is still below the 4.13.16 batch —
+  # GHSA-46wx-v44x-9hh2 (csrf text/ping), GHSA-4h7h-rv7c-7m2v
+  # (validator form), GHSA-4m76-xfj5-7975 (mount middleware bypass),
+  # GHSA-h7mg-cq63-vhpq (RegExpRouter wildcard) and GHSA-3gg2-335m-rxc6
+  # (css helper HTML injection).
+  hono@4.13.5: 4.13.16
+  # quick 261031-rvn (SECURITY): 1243661 (serveStatic double-decode). The MCP
+  # node package declares "^1.19.9 || ^2.1.3", so moving inside that range is
+  # a supported resolution, not an unauthorised major bump.
+  # 2026-11-13 (SECURITY): 2.1.3 is still below the fixes for
+  # GHSA-jpvv-r467-5p4w (backslash path-separator bypass) and
+  # GHSA-qv5m-9pm6-hqp3 (ECONNRESET crash on async WebSocket upgrade), both
+  # fixed in 2.1.6 (peer `hono: ^4 || ^5.0.0-0`, satisfied by hono 4.13.11).
+  '@hono/node-server@1.19.17': 2.1.6
+  # quick 261031-rvn (SECURITY): dev-only path behind shadcn -> @dotenvx/dotenvx.
+  # Closes the Windows command injection in services() (1243663, fixed 5.33.16)
+  # together with the networkStats() prototype-pollution (1243617) and path
+  # traversal (1243616) advisories; same major, inside dotenvx's ^5.22.11.
+  systeminformation@5.33.6: 5.33.19
+  # quick 261031-rvn (SECURITY): zod 3 and zod 4 copies below the memory
+  # exhaustion fix (1243066, fixed 4.6.6). The pinned key is the nested zod 4
+  # copy in the dev tree; zod 3 under chromium-bidi moves with puppeteer.
+  zod@4.5.4: 4.6.7
+  # quick 261031-rvn (SECURITY follow-up): the last two production moderates.
+  # glob >=9.0.0 <=14.0.1 (1244013) is fixed at 14.0.2. swagger-jsdoc's exact
+  # 11.1.0 pin is the only PRODUCTION instance (the 10.5.0 and 13.0.6 copies
+  # are dev/jest chains outside the --prod audit); glob 14 still ships the CJS
+  # build and the legacy `glob.sync` alias that swagger-jsdoc's
+  # convertGlobPaths calls, so the major is safe for that one consumer.
+  glob@11.1.0: 14.0.3
+  # minimatch <11.0.1 (1244012) is fixed at 11.0.1. The 10.2.6 instance is the
+  # one under glob (swagger-jsdoc) and readdir-glob (archiver); 11 keeps the
+  # `Minimatch` class both consumers instantiate with `new`.
+  minimatch@10.2.6: 11.0.9
   '@simmetric-chat/enterprise': link:../simmetric-enterprise
   # Parte II SaaS plugin (private fork sibling) — resolved by saasLoader
   '@simmetric-chat/saas': link:../simmetric-saas
@@ -29,6 +160,22 @@ overrides:
   # 2.2.24 is the last known-good selector engine; remove this override once
   # nwsapi fixes the regression upstream (see .planning/WINDOWS.md #2).
   nwsapi: 2.2.24
+  # GHSA-7589-6fvf-x4pw (ReDoS in Schema.TemplateLiteral, fixed 3.22.1).
+  # @prisma/config 7.10.1 pinna effect esattamente a 3.20.0; 3.22.1 ha la
+  # stessa forma di dipendenze (fast-check ^3.23.1, @standard-schema/spec
+  # ^1.0.0), quindi la risoluzione resta supportata dal parent.
+  effect@3.20.0: 3.22.1
+  # CI audit gate (2026-12-02): production advisories flagged by
+  # `pnpm audit --prod --audit-level high`. Overrides are scoped to the
+  # vulnerable parents or version ranges: a global `ws` override would
+  # downgrade the server's direct ws@8.x, and a global minimatch pin would
+  # downgrade the already-fixed 11.0.9 copy.
+  cross-spawn@>=7.0.0 <7.1.0: 7.1.0
+  "minimatch@>=11.0.0 <11.0.7": 11.0.9
+  ws@>=5.0.0 <5.2.8: 5.2.8
+  onnxruntime-node>tar: 8.0.4
+  pacote>tar: 8.0.4
+  node-gyp>tar: 8.0.4
 allowBuilds:
   '@parcel/watcher': true
   '@prisma/client': true
@@ -50,3 +197,11 @@ allowBuilds:
 # Phase 146 (EPA-06): the @mintplex-labs/bree patch moved to the enterprise
 # package (the dep moved with the backup scheduler — D-15). The community
 # repo no longer patches @mintplex-labs/bree.
+#
+# NOTE: do NOT add a `permissions:` block here. pnpm 12 reads it as "link the
+# approved agent skills of these packages into a skills directory"; when that
+# directory is absent — every Docker build, where `.claude/` is not copied —
+# `pnpm install` aborts with ERR_PNPM_NO_AGENT_SKILLS_DIR before installing
+# anything (observed 2026-11-07: widget/server/frontend images all failed).
+# Agent-skill approvals belong to the developer's checkout, not to the
+# workspace manifest that the images consume.

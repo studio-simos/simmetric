@@ -1,6 +1,7 @@
+<!-- generated-by: gsd-doc-writer -->
 # MCP Marketplace User Guide
 
-This guide covers the complete MCP Marketplace workflow, from discovering servers in the catalog to managing installed connections and controlling which tools are available in your chats. The marketplace is available to users with the **admin** role.
+This guide covers the MCP Marketplace workflow, from discovering servers in the catalog to managing installed connections and controlling which tools are available in your chats. Any authenticated user can browse the catalog; installing, uninstalling, creating, and deleting entries are **admin** actions (the `admin:settings` permission), and the page never offers management controls to other roles.
 
 ---
 
@@ -21,7 +22,7 @@ The catalog is your starting point for discovering MCP servers that extend your 
 
 ### Opening the Marketplace
 
-Click **Marketplace** in the sidebar navigation. This menu item is visible only to admin role. The page loads at `/mcp-marketplace` and displays a grid of available MCP server cards.
+Open **Tools → Platform → MCP Marketplace** (`/mcp-marketplace`). The menu item has no permission requirement, so every authenticated user can open it; the page displays a grid of available MCP server cards, and management actions appear only for administrators.
 
 ### Searching for Servers
 
@@ -40,10 +41,10 @@ Each server appears as a card showing:
 | **Server name** | The MCP server's display name |
 | **Description** | A brief summary of what the server does |
 | **Category badge** | The server's domain category |
-| **Verification badge** | Trust tier: burnt orange check (`official`, `variant="default"`, `bg-primary` #973C00 with cream `text-primary-foreground` icon) or beige check (`verified_community`, `variant="secondary"`); `unverified` entries show no badge |
-| **Health badge** | Live status: burnt orange badge with cream dot (`healthy`, `variant="default"` — `bg-primary` #973C00 with `bg-primary-foreground` #FDFAF4 dot), beige badge with brown dot (`stale`, `variant="secondary"`), or cream dot on a light red-tinted badge (`down`, `variant="destructive"` — `bg-destructive/10` with `bg-destructive-foreground` #FDFAF4 dot) |
-| **Tools label** | A static "Tools" label — no count number is shown on the card |
-| **Install button** | Shows "Install" if not installed, or a three-dots menu with the Uninstall option if already installed |
+| **Verification badge** | Always rendered, text only. `official` uses `variant="default"` (`bg-primary` with `text-primary-foreground`; `--primary` resolves to `var(--brand)`, whose default is `oklch(0.62 0.13 165)` green), `verified_community` uses `variant="secondary"`, and `unverified` uses `variant="outline"` (foreground text on a bordered badge). No icon is rendered. |
+| **Health badge** | The status label only, with no dot. `healthy` uses `variant="secondary"` (light neutral `bg-secondary`), `down` uses `variant="destructive"` (`bg-destructive`), and `stale`/`unknown` use `variant="outline"`. `unknown` ("not verified") means no probe has measured the entry yet — it is not a failure and never implies the server is healthy. |
+| **Footer metadata** | Version (`v{version}`) and author, joined by `·` when both exist. The card shows no Tools label and no tool count. |
+| **Install button** | Shows **Install** if not installed (only for an administrator with a workspace selected). If already installed, shows a visible **Uninstall** button (it opens a confirmation dialog) plus an icon-only trash button whose `aria-label`/`title` is **Delete entry** — there is no dropdown menu. Deleting a catalog entry is rejected with a 409 while the server is still installed in any workspace. |
 
 ---
 
@@ -55,13 +56,30 @@ Click any server card to open its detail page at `/mcp-marketplace/:entryId`. Th
 
 - **Full description**: A detailed explanation of the server's purpose and capabilities.
 - **Author and version**: Who maintains the server and the current version number.
-- **Verification tier**: A badge with a label and icon indicating the trust level. `official` servers are published by recognized maintainers. `verified_community` servers have been reviewed. `unverified` servers are listed but not yet vetted.
-- **Health status**: A badge showing the last time the server's endpoint was successfully contacted. The status can be `healthy`, `stale`, or `down`.
-- **Last commit date**: Indicates how recently the server has been updated, helping you assess whether it is actively maintained.
+- **Verification tier**: An `outline` badge with a text label indicating the trust level — no icon is rendered. `official` servers are published by recognized maintainers. `verified_community` servers have been reviewed. `unverified` servers are listed but not yet vetted.
+- **Health status**: An `outline` badge showing only the translated health status (`unknown` = "not verified", `healthy`, `stale`, or, for the `down` status, "unreachable" in English); the `lastHealthCheck` timestamp is not displayed. `unknown` is the state of an entry that has never been probed — the scheduled health-check job measures installed connections only, so a catalog entry nobody installed is not automatically "healthy". When the last check produced an error, a separate **Last health error** block shows the message.
+- **No maintenance badge**: the detail page does not read or display the server's `lastCommitDate`, and there is no maintained/stale indicator.
 
 ### Tool List
 
-The detail page displays every tool the server exposes, with the tool name in bold followed by its description. No tool count is shown in the page header — the tools section lists each tool's name and description only. Review the tool descriptions to understand what capabilities the server will add to your AI assistant.
+The detail page does not list a server's tools: catalog entries carry no tool list, and the page never renders discovered tools. Administrators can run the pre-install probe from the detail page with the **Test** button; a success toast reports the number of tools and a failure toast reports the server's error message, and it never renders the tool list. To see a connection's tool count, use the **MCP connections** page; the Test action there asks the server to discover its tools. No tool count is shown in the detail-page header.
+
+### Testing an Entry Before Installing
+
+Administrators can probe a catalog entry without installing it, directly from the detail page: click **Test** (the button shows a progress label while the probe runs) and read the result in the toast — the tool count on success, the server's error message on failure. The page then re-reads the entry, so the health badge reflects the measurement.
+
+The same probe is available over the API:
+
+```bash
+curl -X POST https://<your-instance>/api/mcp-marketplace/<entryId>/test \
+  -H "Authorization: Bearer <admin-jwt>"
+```
+
+The endpoint reuses the same probe as the MCP Connections **Test** action (URL + stored headers + `transportType`, 10-second timeout) and creates no connection record. A success returns `{ "success": true, "toolCount": …, "tools": […] }`; a failure returns `{ "success": false, "error": "…" }`. The result is recorded on the catalog entry (a success resets it to `healthy`; repeated failures move it through `stale` to `down` at the same three-strike threshold the scheduled job uses), so the badge reflects the last real measurement. Entries whose `authType` is `oauth` are refused: their health signal is the OAuth token refresh, not an anonymous transport ping — install and authorize them first.
+
+#### Probing Private or Loopback Servers
+
+By default the probe rejects loopback (`127.0.0.0/8`, `::1`) and RFC1918 private targets (`10/8`, `172.16/12`, `192.168/16`), so a self-hosted MCP server reachable only on `localhost` or the LAN cannot be tested before install. An operator running a trusted network can set `MCP_PROBE_ALLOW_PRIVATE=true` in the repo-root `.env` (the single runtime config file) and restart. The flag affects **only** the two MCP probe routes — `POST /api/mcp-connections/:connectionId/test` and `POST /api/mcp-marketplace/:entryId/test` — and never widens install or live connections. Link-local (`169.254/16`, `fe80::/10`), IPv6 unique-local (`fc00::/7`) and cloud-metadata targets (`169.254.169.254`, `100.100.100.200`, `fd00:ec2::254`) stay blocked in every configuration. Leaving it unset or `false` keeps the default posture.
 
 ### Install Button
 
@@ -75,14 +93,16 @@ Installing a server creates a workspace-scoped MCP connection so your AI assista
 
 ### Prerequisites
 
-You must have a workspace selected before installing. Use the workspace switcher in the sidebar to pick an active workspace. If no workspace is selected, the Install button shows a tooltip: "Select a workspace to install".
+You must have a workspace selected before installing. Use the workspace switcher in the sidebar to pick an active workspace. With no workspace selected, the detail page's Install button is disabled and the text "No workspace selected: installs are unavailable until you pick one." appears beside it; on catalog cards no Install or Uninstall button is rendered at all.
 
 ### Installation Steps
 
 1. **Select a workspace** from the sidebar workspace switcher.
 2. **Navigate to a server's detail page** by clicking its card in the catalog, or use the Install button directly on a catalog card.
-3. **Click the Install button**. The system creates a workspace-scoped MCP connection with the server's default name and attempts to connect immediately. A loading indicator appears while the operation is in progress.
-4. **Wait for confirmation**: Once installed, the button changes to a burnt orange "Installed" label (`text-primary`, which resolves to `--primary: #973C00` in the light and dark themes) with a checkmark. A context menu (three dots) appears next to it with an Uninstall option. The connection's tools are registered and become available to the AI assistant.
+3. **Click the Install button**. A static-auth entry (`authType: "static"`) opens an install dialog that asks for its API key/token: the value is required in that dialog and stored encrypted, and the entry's header name and value prefix are copied onto the connection. Entries without static auth install immediately with the server's default name; the request body carries only the workspace id (plus an optional name). Custom non-auth headers cannot be set from the marketplace and must be edited later from MCP Connections, where the connection form also exposes the authentication selector (none / static API key). The button is disabled while the request is in flight, and the system attempts to connect immediately; OAuth entries skip that automatic connect until authorization is completed.
+4. **Wait for confirmation**: Once installed, an `installed` badge (`variant="secondary"`) appears above the title and the detail page replaces the Install button with a single **Uninstall** button (`variant="outline"`); there is no checkmark or extra menu. A success toast confirms the install, and the connection's tools are registered for the workspace once the server connects.
+
+The detail page resolves the installed state for the active workspace, so after an install the same page offers **Uninstall**.
 
 ### What Happens Behind the Scenes
 
@@ -90,29 +110,30 @@ A new MCP connection record is created for your workspace with `source` set to `
 
 ### If the Connection Fails
 
-If the server cannot be reached, the connection record is still created but marked as `disconnected`. No warning indicator is shown on the button. You can troubleshoot the connection from the MCP Connections settings tab -- see the [Enable/Disable Management](#enabledisable-management) section for details on testing and editing connections.
+If the server cannot be reached, the connection record is still created but marked as `disconnected`. No warning indicator is shown on the button. You can troubleshoot the connection from the MCP Connections page -- see the [Enable/Disable Management](#enabledisable-management) section for details on testing and editing connections.
 
 ### Uninstalling
 
-To remove a marketplace-installed server, click the three-dots menu and select **Uninstall**. This deletes the connection record, closes the runtime connection, and unregisters all its tools. This action is **destructive** -- the configuration is permanently removed, not soft-deleted.
+To remove a marketplace-installed server, use the visible **Uninstall** button. On a catalog card it opens a confirmation dialog, and the removal runs only after you confirm. On the detail page it has no confirmation step: clicking **Uninstall** sends the uninstall request immediately. Either path deletes the connection record, closes the runtime connection, and unregisters all its tools. This action is **destructive** -- the configuration is permanently removed, not soft-deleted.
 
 ---
 
 ## Enable/Disable Management
 
-Manage all your installed MCP connections from the Settings page.
+Manage all your installed MCP connections from the MCP connections page.
 
 ### Finding Your Connections
 
-Navigate to **Settings > MCP Connections** — the MCP Connections sub-section of the Settings page (`/settings?section=mcpConnections`, on the Advanced tab). It shows all MCP connections in the system (the `GET /mcp-connections/statuses` endpoint applies no workspace filter), including both marketplace-installed and manually created ones.
+Navigate to **Tools → Platform → MCP connections** — the standalone route `/mcp-connections`. It is not a Settings sub-section in this build: the legacy `/settings/connessioni-mcp` path redirects to `/mcp-connections`, and the Settings rail has no MCP entry. The `GET /mcp-connections/statuses` endpoint applies no workspace filter, but the page shows only the connections of the active workspace (plus those carrying that workspace's project id) by default; the **Show all workspaces** switch reveals every connection in the system, and all are listed when no workspace is active. This covers both marketplace-installed and manually created ones.
 
 ### Connection Table
 
 | Column | Description |
 |--------|-------------|
 | **Name** | The connection's display name |
-| **URL / Transport** | The server URL for SSE (`sse`) or streamable HTTP (`streamable-http`) transport — these are the only two transport types offered in the UI (stdio is excluded from the UI) |
-| **Status** | Live indicator: green dot (connected), gray dot (disconnected), red dot (error) |
+| **URL** | The server URL |
+| **Transport** | Transport type: SSE (`sse`) or streamable HTTP (`streamable-http`) — these are the only two transport types offered in the UI (stdio is excluded from the UI) |
+| **Status** | A text badge showing the translated live status (`Connected`, `Connecting…`, `Disconnected`, `Error`), using `variant="default"` when connected and `variant="outline"` otherwise. When the connection reports one, a `Last error: ...` line in destructive text appears beneath the row. |
 | **Enabled** | Toggle switch to enable or disable the connection |
 | **Actions** | Test, Edit, Delete buttons |
 
@@ -124,16 +145,16 @@ Toggle the switch next to a connection to enable or disable it:
 
 ### Live Status
 
-Connection status updates automatically every 30 seconds (the table polls on a 30-second interval). Status meanings:
-- **Green (connected)**: Connection is active and tools are available.
-- **Gray (disconnected)**: Connection is disabled or never successfully connected.
-- **Red (error)**: Connection attempt failed. The indicator has no tooltip — run the Test action to see the specific error details.
+Connection status is not polled on a timer: the shared query has a 15-second `staleTime` and re-reads when the page mounts. Status meanings:
+- **Connected**: Connection is active and tools are available.
+- **Disconnected**: Connection is disabled or never successfully connected.
+- **Error**: Connection attempt failed; the badge reads "Error" like any other status (there is no red dot and no tooltip). When the API reports one, the row's `Last error: ...` line carries the specific message; otherwise run the Test action.
 
 ### Testing a Connection
 
 Click the **Test** text link button next to a connection. The system disconnects, reconnects, and reports the result:
-- **Success**: A gray badge (`text-secondary-foreground`) appears with the number of tools discovered.
-- **Failure**: A red badge appears with the error message. The test has a 10-second timeout.
+- **Success**: A toast reports "{{count}} tools available" (or "Connection succeeded" when the server does not report a count).
+- **Failure**: A toast shows the server's error message, or "Connection failed" when none is returned. The test has a 10-second timeout.
 
 Testing is useful for verifying that a server is reachable and has the expected tools.
 
@@ -149,49 +170,32 @@ Click the **Delete** text link button and confirm in the dialog. This deletes th
 
 ## Per-Chat Pinning
 
-Pinning lets you control which MCP tools are available in a specific chat session, overriding the workspace-wide defaults.
+Pinning records which MCP connections a specific chat is meant to rely on. It is a per-chat preference marker, not a restrictive filter — pins never remove another connection's tools from the chat.
 
 ### Why Use Pinning
 
-By default, all enabled MCP connections in your workspace make their tools available to every chat. Pinning restricts a specific chat to only use certain connections' tools. This is useful for:
-- Focused conversations where you do not want the AI using unnecessary tools.
-- Limiting tool access for sensitive or narrow-scope discussions.
-- Testing how the AI behaves with a specific subset of tools.
+By default, all enabled MCP connections in your workspace make their tools available to every chat. When at least one connection is pinned, the chat's tool set is assembled as a strict union: the pinned (and enabled) connections' tools are included, and every other active, connected, in-scope workspace MCP tool is unioned in as well. Pins are useful for:
+- Marking which connections a chat is meant to rely on.
+- Keeping that per-chat preference across reloads, restarts, and browser sessions.
+- Making the intended tool focus explicit for the people using the chat.
 
-### Opening the Pinner
+### Managing Pins
 
-Click the MCP icon (lightning bolt) in the right console panel (RightPanel), next to the chat area. A dropdown popover opens, listing all MCP connections installed in the current workspace.
+This build ships no pinning control in the web interface. Pins are stored per chat in the database and are managed through the server API: `GET /chats/:chatId/pins` lists them, `POST /chats/:chatId/pins` adds one, and `DELETE /chats/:chatId/pins/:pinId` removes one. Any member with access to the chat's workspace can manage pins.
 
-### The Pinner Interface
+### Chat-Side MCP List
 
-Each connection shows:
-- **Connection name** -- the display name of the MCP server.
-- **Status dot** -- burnt orange (connected, `variant="default"`, `bg-primary` #973C00), beige (disconnected, `variant="secondary"`, `bg-secondary` #EDE6DB in the light theme; dark gray in the dark theme), or red (error).
-- **Toggle switch** -- slide to pin or unpin.
+The closest chat-side view is the Console panel's **Skills & MCP** tab, opened with the panel icon in the chat header. Its **MCP connections** section is visible only to administrators with `admin:settings`; it lists the connections of the current workspace and the current project, each with a status dot and its tool count. Global connections — those with neither a workspace nor a project — are not listed there. The section has no pin toggle.
 
-### Pinning a Connection
-
-Toggle the switch **ON** to pin a connection for this chat. When at least one connection is pinned, the pinned (and enabled) connections' tools are included — but unpinned connections that are active and connected still provide their tools as well, because the workspace-scoped MCP tool union is strictly additive and never removes them.
-
-### Unpinning a Connection
-
-Toggle the switch **OFF** to unpin. Unpinning does not remove the connection's tools from this chat: the workspace-scoped MCP tool union re-adds registry skills for any active+connected connection, so the unpinned connection's tools remain available in the chat.
-
-### Removing All Pins
-
-If you unpin every connection, the system reverts to the default behavior: all workspace-enabled connections provide tools. This is equivalent to having no pinner restrictions.
+The status dot uses literal Tailwind utilities rather than Badge variants: green for `connected` (`bg-brand` — the brand token, a green in both themes), a pulsing translucent green for `connecting` (`bg-brand/50`), gray for `disconnected` (`bg-muted-foreground/50`), and red for `error` (`bg-destructive`).
 
 ### Persistence
 
-Pins survive page reloads, server restarts, and browser sessions. They are stored per-chat in the database and persist indefinitely until you change them.
-
-### Optimistic UI
-
-The toggle updates immediately for a snappy experience. The API call to persist your change runs in the background. If the API call fails, the toggle reverts to its previous state and an error toast appears.
+Pins survive page reloads, server restarts, and browser sessions. They are stored per-chat in the database and persist indefinitely until you change them. Pins are removed explicitly by `DELETE /chats/:chatId/pins/:pinId` (a single pin), by deleting the connection from the MCP connections page (`DELETE /api/mcp-connections/:connectionId`, which removes the pins before the hard delete), by the shared uninstall service (`services/mcpUninstallService.ts`, `uninstallMcpServer`), and by the tenant data purger when an organization is purged (`services/tenantDataPurger.ts`, the `chat_mcp_pins` step). Uninstalling the same server from the marketplace does not delete its pins. <!-- VERIFY: the marketplace uninstall route (POST /api/mcp-marketplace/:entryId/uninstall) inlines its own flow instead of calling uninstallMcpServer, hard-deletes the MCPConnection without deleting chat_mcp_pins, and chat_mcp_pins_connectionId_fkey is ON DELETE NO ACTION, so uninstalling a pinned connection can fail with P2003 instead of deleting its pins (suspect code defect, docs fact-check 2026-11-25) -->
 
 ### Empty State
 
-If your workspace has no installed MCP connections, the pinner shows: "No MCP connections installed in this workspace" with a link to open the marketplace.
+When the workspace has no connection in scope, the Console section shows "No connections in scope"; the MCP connections page shows "No MCP connections yet."
 
 ---
 
@@ -201,15 +205,15 @@ Below are common problems you may encounter and how to resolve them. Each entry 
 
 | Symptom | Probable Cause | Fix |
 |---------|---------------|-----|
-| **"Test failed" error** -- A red error dot appears on a connection, or the Test button returns "Test failed: {{error}}" (i18n key `settings.mcpConnections.testFailed`). | The MCP server URL is incorrect, the server is not running, a network or firewall blocks the connection, or the server requires authentication headers that are not provided. | Verify the URL is correct (check for typos, missing `/sse` path). Ensure the MCP server is running and reachable from your Simmetric Chat server. If the server requires authentication headers, add them via the Edit form. Use the Test button to get the specific error message — the server test route returns error strings such as "Connection test timed out after 10 seconds". |
-| **Server marked as "stale" or "down"** -- A catalog entry shows a beige "stale" or red "down" health badge, or the "last verified" timestamp is old. The "stale" badge uses `variant="secondary"` (beige `bg-secondary` #EDE6DB with a brown `bg-secondary-foreground` #5C4A3D dot in the light theme; dark gray in the dark theme). | The MCP server's public endpoint is temporarily unreachable, the server has been decommissioned, or there are network connectivity issues. | Wait for the next health-check cycle (every 30 minutes) -- the status updates automatically. Note that the Test button in MCP Connections verifies connection reachability but does NOT update the catalog health badge. If the server stays "down" through multiple cycles, its URL may have changed or it may have been shut down. |
-| **Install button is disabled** -- The Install button is grayed out and shows a tooltip: "Select a workspace to install". | No workspace is currently selected in the workspace switcher. | Use the workspace switcher in the sidebar to select an active workspace. If you do not have a workspace, create one via **Create Workspace** in the sidebar. The marketplace requires a workspace context to install connections. |
-| **Tools not appearing in chat** -- You installed an MCP connection and it shows as "connected" (green), but the AI does not use or suggest its tools when you send a message. | The connection's tools may be disabled in settings, the chat may have active pins that exclude this connection, the connection may be connected but discovered zero tools, the AI model may not need tools for your specific query, or the connection may be installed in a different workspace. | Check the MCP Connections settings tab: verify the connection is enabled and has a tool count greater than zero. Open the pinner popover in the right console panel and verify this connection is pinned (if other connections are pinned, unpinned ones are excluded). Use the Test button to confirm tool discovery. Ensure you are in the correct workspace. Try asking a question that would explicitly require those tools. |
+| **"Connection failed" toast** -- The Test button shows a red toast with the server's error message, or "Connection failed" (toast copy `settings.mcp.testFailed`) when no message is returned. | The MCP server URL is incorrect, the server is not running, a network or firewall blocks the connection, or the server requires authentication headers that are not provided. | Verify the URL is correct (check for typos, missing `/sse` path). Ensure the MCP server is running and reachable from your Simmetric Chat server. If the server requires authentication headers, add them via the Edit form. Use the Test button to get the specific error message — the server test route returns error strings such as "Connection test timed out after 10 seconds". |
+| **Server marked as "unknown", "stale" or "down"** -- A catalog entry shows an "unknown"/"not verified" badge (`variant="outline"`), a "stale" badge (`variant="outline"`), or a red-tinted "down" badge (`variant="destructive"`, light theme `bg-destructive` `oklch(0.577 0.245 27.325)`). | `unknown` is not a failure: nothing has probed the entry yet. `stale`/`down` mean the MCP server's public endpoint is temporarily unreachable, the server has been decommissioned, or there are network connectivity issues. | Run the catalog test endpoint (see [Testing an Entry Before Installing](#testing-an-entry-before-installing)); its result updates the badge. The **Test** button on the marketplace detail page also updates the catalog badge, while the Test button in MCP Connections verifies connection reachability but does NOT update the catalog health badge. Otherwise wait for the next health-check cycle (every 30 minutes) once the entry is installed. If the server stays "down" through multiple cycles, its URL may have changed or it may have been shut down. |
+| **Install button is disabled** -- On the server detail page the Install button is grayed out and the text "No workspace selected: installs are unavailable until you pick one." appears beside it; on catalog cards no Install button is rendered. | No workspace is currently selected in the workspace switcher. | Use the workspace switcher in the sidebar to select an active workspace. If you do not have a workspace, create one from the **Workspaces** page (`/workspaces`) using the **New workspace** button. The marketplace requires a workspace context to install connections. |
+| **Tools not appearing in chat** -- You installed an MCP connection and it shows as connected, but the AI does not use or suggest its tools when you send a message. | The connection's tools may be disabled in settings, the connection may be connected but discovered zero tools, the AI model may not need tools for your specific query, or the connection may be installed in a different workspace. | Check the MCP connections page: verify the connection is enabled and has a tool count greater than zero. Per-chat pins do not filter tools — a pinned or unpinned state never excludes an active, connected connection's tools, so pins are not the cause. Use the Test button to confirm tool discovery. Ensure you are in the correct workspace. Try asking a question that would explicitly require those tools. |
 
 ---
 
 ## Further Help
 
-For technical documentation, see [DEVELOPMENT.md](DEVELOPMENT.md) and [ARCHITECTURE.md](ARCHITECTURE.md). For API-level details, visit the interactive Swagger documentation at `/api-docs` when the server is running or browse [API.md](API.md). For the first-party Google Drive / M365 Graph connector tools (builtin skills, not marketplace entries), see [CONNECTORS.md](CONNECTORS.md).
+For technical documentation, see [DEVELOPMENT.md](DEVELOPMENT.md) and [ARCHITECTURE.md](ARCHITECTURE.md). For API-level details, visit the interactive Swagger documentation at `/api-docs` when the server is running or browse [API.md](API.md). The first-party Google Drive / M365 Graph connector tools are builtin skills, not marketplace entries: they become available to a chat only when the workspace has an authorized OAuth connection for the `google` or `microsoft` provider (install an OAuth catalog entry, then start authorization with `POST /api/mcp-connections/:connectionId/oauth/start`, which requires the `mcp:oauth:manage` permission). The **Connectors** sub-section of **Settings > Advanced** has no enable control — in this build it only shows the notice that connectors are configured through the admin API. Their endpoint overrides are documented in [CONFIGURATION.md](CONFIGURATION.md).
 
 Return to the [documentation index](INDEX.md) or the [main README](../README.md) for an overview of all Simmetric Chat features.

@@ -1,19 +1,29 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 // Phase 199 (199-03 Task 1, D-05/D-06/D-04, OQ-1(b)/OQ-3, Pitfalls 1/2/4/9,
 // T-199-07..T-199-11) — the Discord Gateway WS inbound path.
 //
-// Singleton manager: a module-level Map<connectorId, GatewayClient> — at
-// boot (initDiscordGateway) it connects ONE raw-ws client per ENABLED
-// discord connector; admin create/update/delete mutations re-sync via
-// syncDiscordConnector (routes/connectors.ts arms); graceful shutdown closes
-// every client BEFORE prisma.$disconnect (index.ts closeDiscordGateway —
-// D-05). NO discord.js anywhere (D-02): the client is a ~150-line raw `ws`
-// client hand-declaring the docs-verified Gateway payload types (the
+// Singleton manager: a module-level Map<connectorId, GatewayClient> —
+// reconcileDiscordGateway() is the declarative full-state drive (an immediate
+// call from initConnectors() + the 10s scheduler tick there: connects one
+// client per ENABLED discord connector, evicts clients for disabled/tombstoned
+// rows; NO route-side sync-on-mutation hooks — D-05 of Phase 247 restored the
+// EE design without the enterprise plugin lifecycle); graceful shutdown closes
+// every client from stopConnectors() in shutdownSequence, BEFORE
+// prisma.$disconnect() (D-05). NO discord.js anywhere (D-02): the client is a
+// raw `ws` client hand-declaring the docs-verified Gateway payload types (the
 // telegram.ts Bot-API-interfaces precedent).
+//
+// Phase 247 (D-03): restored in community with DIRECT core imports — the
+// enterprise runtime indirection is gone (logger, getEnv, decrypt, prisma and
+// handleIncomingMessage are imported from their core modules; no enterprise
+// prisma-cast helper).
 //
 // PROTOCOL (docs-verified, 199-RESEARCH Pattern 1):
 //   connect `${gatewayUrl}/?v=10&encoding=json` → HELLO(10) schedules
@@ -36,7 +46,7 @@
 // are dropped SILENTLY before ANY DB write; author.bot echoes are dropped
 // before the pipeline (the bot's own REST sends fire MESSAGE_CREATE back —
 // dedup alone cannot prevent the self-loop). MESSAGE_CREATE dispatches are
-// normalized into the base.ts IncomingMessage (platformMessageId = bare
+// normalized into the shared IncomingMessage (platformMessageId = bare
 // snowflake, platformUserId = the DM channel id, platformUserName =
 // global_name ?? username, chatType "private") and handed to
 // messageRouter.handleIncomingMessage — the SAME pipeline Telegram feeds
@@ -51,12 +61,13 @@
 // gateway host anywhere outside env.ts defaults.
 
 import WebSocket from "ws";
+import { getEnv } from "../../config/env";
 import prisma from "../../utils/prisma";
 import { logger } from "../../utils/logger";
-import { getEnv } from "../../config/env";
 import { decrypt } from "../encryptionService";
+import { acquireConnectorLease } from "./connectorLease";
 import { handleIncomingMessage } from "./messageRouter";
-import type { IncomingMessage } from "./base";
+import type { ConnectorPipelineRow, IncomingMessage } from "@simmetric-chat/shared";
 
 // ===== Gateway payload types (hand-declared, D-02 — no SDK types) =====
 
@@ -473,12 +484,14 @@ export class GatewayClient {
    * LOAD-BEARING: group DMs also lack guild_id) are dropped SILENTLY before
    * ANY DB write; the bot's own outbound echo (author.bot) is dropped before
    * the pipeline (T-199-08: dedup alone cannot prevent the self-loop).
-   * Everything else normalizes into the base.ts IncomingMessage and feeds
+   * Everything else normalizes into the shared IncomingMessage and feeds
    * handleIncomingMessage — no platform payload leaks downstream (D-01).
    */
   private dispatchMessageCreate(d: MessageCreateData): void {
-    // UAT live-smoke probe (temporary, info-level): prove MESSAGE_CREATE delivery.
-    logger.info("[connectors] discord gateway MESSAGE_CREATE received", {
+    // Every MESSAGE_CREATE on every connected client: keep this at debug —
+    // an info-level line here is firehose noise in production, and the
+    // fields are the same ones the guards below classify.
+    logger.debug("[connectors] discord gateway MESSAGE_CREATE received", {
       connectorId: this.connectorId,
       guildId: d.guild_id ?? null,
       channelType: d.channel_type ?? "(absent)",
@@ -507,7 +520,7 @@ export class GatewayClient {
       platformUserName: d.author.global_name ?? d.author.username,
       text: typeof d.content === "string" && d.content.trim() !== "" ? d.content : null,
       chatType: "private",
-      // no updateId — gateway inbound is webhook-analogous (base.ts comment)
+      // no updateId — gateway inbound is webhook-analogous
     };
     this.onDispatch(msg);
   }
@@ -639,17 +652,40 @@ export class GatewayClient {
     }
 
     // Transient close — schedule the reconnect and double the ladder.
+    this.armReconnect(code);
+  }
+
+  /**
+   * Arm ONE backoff reconnect (the ladder doubles per attempt, cap 60s).
+   *
+   * Exception safety (T-247-13, code review WR-04): `connect()` builds a URL
+   * and a socket synchronously, and both can throw (malformed
+   * `DISCORD_GATEWAY_URL`, a factory failure). A throw inside the timer
+   * callback is an UNCAUGHT exception — Node terminates the process, which
+   * turns one bad row into a whole-server outage. It is caught here, the dead
+   * socket handle is cleared, and the ladder re-arms so the row recovers on
+   * the next attempt instead of leaving an entry whose socket never opened.
+   */
+  private armReconnect(closeCode?: number): void {
     const delay = this.backoffMs;
     this.backoffMs = Math.min(this.backoffMs * 2, BACKOFF_CAP_MS);
     logger.info("[connectors] discord gateway closed — reconnect scheduled", {
       connectorId: this.connectorId,
-      closeCode: code,
+      closeCode,
       reconnectInMs: delay,
     });
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.closing) {
+      if (this.closing) return;
+      try {
         this.connect();
+      } catch (err: unknown) {
+        this.ws = null;
+        logger.error("[connectors] discord gateway reconnect failed — retrying after backoff", {
+          connectorId: this.connectorId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        this.armReconnect();
       }
     }, delay);
   }
@@ -658,7 +694,7 @@ export class GatewayClient {
 // ===== The normalizer (199-RESEARCH Pattern 3 — exported for tests) =====
 
 /**
- * Normalize a raw MESSAGE_CREATE payload `d` into the base.ts IncomingMessage
+ * Normalize a raw MESSAGE_CREATE payload `d` into the shared IncomingMessage
  * (or null when the payload is not a processable DM). Exported for unit pins
  * + the Plan 199-05 injection seam; the GatewayClient calls it via
  * dispatchMessageCreate.
@@ -701,6 +737,22 @@ interface GatewayClientEntry {
  * the 1000-identifies/24h budget). mcpClient/connectorPoller Map precedent.
  */
 const gatewayClients = new Map<string, GatewayClientEntry>();
+
+/**
+ * Scaling step 4 — single-owner gateway sessions.
+ *
+ * A second IDENTIFY for the same bot opens a second session and Discord then
+ * delivers every event to both, so each DM is answered twice and the
+ * identify-rate budget is spent twice over. The reconcile loop takes a
+ * per-connector lease from the same primitive the poller uses; a replica that
+ * does not own the connector keeps no client for it.
+ *
+ * The lease is renewed by every 10s reconcile tick, so a TTL of 30s tolerates
+ * two missed ticks before a peer may take over. The takeover is observable one
+ * tick later at worst: the new owner connects, and the old owner's next
+ * reconcile finds it owns nothing and closes its client.
+ */
+const GATEWAY_LEASE_TTL_MS = 30_000;
 
 /** Reset module state (tests only — mirrors resetConnectorPollState). */
 export function resetGatewayState(): void {
@@ -771,10 +823,27 @@ function connectConnector(row: GatewayConnectorRow): void {
       // D-01: hand the normalized DM message to the SAME pipeline Telegram
       // feeds. A per-message failure is owned INSIDE handleIncomingMessage
       // (D-12 single error owner) — the gateway must never crash on it.
-      void handleIncomingMessage(
-        row as unknown as Parameters<typeof handleIncomingMessage>[0],
-        msg
-      ).catch((err: unknown) => {
+      //
+      // The client is long-lived, so the row captured at connect time can be
+      // stale: re-read it and re-assert the dispatch-time invariants
+      // (platform/enabled/tombstone) before the pipeline sees it. A row
+      // disabled or deleted between boot and dispatch must NOT process
+      // (199-03 design (g)); a workspace/archive/provider change must win
+      // over the snapshot the client was built with.
+      void (async () => {
+        const fresh = (await prisma.chatConnector.findUnique({
+          where: { id: row.id },
+        })) as unknown as GatewayConnectorRow | null;
+        if (
+          !fresh ||
+          fresh.platform !== "discord" ||
+          fresh.isEnabled !== true ||
+          fresh.deletedAt !== null
+        ) {
+          return;
+        }
+        await handleIncomingMessage(fresh as ConnectorPipelineRow, msg);
+      })().catch((err: unknown) => {
         logger.error("[connectors] discord gateway dispatch pipeline failed", {
           connectorId: row.id,
           error: err instanceof Error ? err.message : String(err),
@@ -792,15 +861,26 @@ function connectConnector(row: GatewayConnectorRow): void {
 }
 
 /**
- * D-05: connect every ENABLED discord connector at boot (the
- * connectorPoller init shape). Idempotent (a second init is a logged no-op —
- * index.ts calls it once; tests/boot-reloads must not stack clients).
+ * Full-state DECLARATIVE reconcile (D-05) — the community replacement of the
+ * old boot-batch init plus the removed sync-on-mutation route hooks. Every
+ * invocation:
+ *   0. takes OR renews the per-connector gateway lease and stands down for any
+ *      connector another replica owns (scaling step 4 — closing its own client
+ *      for it if one is still running),
+ *   1. reads ALL enabled, non-tombstoned discord rows,
+ *   2. ensures a client exists for every ENABLED row (existing clients are
+ *      LEFT RUNNING unless their stored token drifted — a periodic reconnect
+ *      is WS churn, never done here),
+ *   3. evicts clients whose row is now disabled/tombstoned (the deleted
+ *      arm's close semantics, driven by state rather than by a call).
+ * Safe to call on an interval (the 10s tick armed by initConnectors) and once
+ * at boot — an idempotent function of the DB state + the client map.
  */
-export async function initDiscordGateway(): Promise<void> {
-  if (gatewayClients.size > 0) {
-    logger.debug("[connectors] discord gateway already initialized — skipping");
-    return;
-  }
+export async function reconcileDiscordGateway(): Promise<void> {
+  // Enabled-only fetch (the historical init where-clause byte-identical —
+  // the gateway suite pins it): eviction needs NO disabled-row read — a
+  // tracked client whose row is no longer in the enabled set IS the
+  // disabled/tombstoned state.
   const rows = (await prisma.chatConnector.findMany({
     where: {
       platform: "discord",
@@ -809,9 +889,73 @@ export async function initDiscordGateway(): Promise<void> {
     },
   })) as unknown as GatewayConnectorRow[];
 
+  const enabledIds = new Set<string>();
   for (const row of rows) {
+    enabledIds.add(row.id);
+
+    // Owner election BEFORE any token work: a replica that does not own the
+    // connector must not hold a socket for it, and closing a stale one is part
+    // of losing the lease.
+    if (!(await acquireConnectorLease("gateway", row.id, GATEWAY_LEASE_TTL_MS))) {
+      const owned = gatewayClients.get(row.id);
+      if (owned) {
+        owned.client.close();
+        gatewayClients.delete(row.id);
+        logger.info("[connectors] discord gateway client closed (another replica owns it)", {
+          connectorId: row.id,
+        });
+      }
+      continue;
+    }
+
+    const existing = gatewayClients.get(row.id);
+    if (existing) {
+      // A row whose token was cleared can no longer authenticate. Evict the
+      // live client FIRST — comparing against a token we cannot derive would
+      // throw here, outside the per-row try/catch, aborting the whole
+      // reconcile (and leaving the stale client running with the old token).
+      if (typeof row.botTokenEncrypted !== "string" || row.botTokenEncrypted === "") {
+        existing.client.close();
+        gatewayClients.delete(row.id);
+        logger.warn("[connectors] discord gateway client evicted (token cleared)", {
+          connectorId: row.id,
+        });
+        continue;
+      }
+      // Derive the current token INSIDE a guard: `tokenOf` throws on an
+      // undecryptable ciphertext too, and an uncaught throw here aborts the
+      // whole reconcile — later rows are never connected/evicted and the
+      // stale client keeps running (a revocation bypass). An underivable
+      // token is treated exactly like a cleared one: evict.
+      let currentToken: string;
+      try {
+        currentToken = tokenOf(row);
+      } catch (err: unknown) {
+        existing.client.close();
+        gatewayClients.delete(row.id);
+        logger.warn("[connectors] discord gateway client evicted (token unreadable)", {
+          connectorId: row.id,
+          errName: err instanceof Error ? err.name : "UnknownError",
+        });
+        continue;
+      }
+      // Live client: reconnect ONLY when the stored token drifted (a
+      // re-validated/updated row must reconnect with the fresh value — the
+      // sync-on-mutation replacement semantics, driven by state diffing
+      // instead of a cross-module call). A match-and-leave avoids the
+      // otherwise-per-tick WS churn.
+      if (existing.token === currentToken) continue;
+      existing.client.close();
+      gatewayClients.delete(row.id);
+      logger.info("[connectors] discord gateway client reconnected (token rotated)", {
+        connectorId: row.id,
+      });
+    }
     try {
       connectConnector(row);
+      logger.info("[connectors] discord gateway client connected", {
+        connectorId: row.id,
+      });
     } catch (err: unknown) {
       // A single failing row (missing token) must not abort the batch.
       logger.error("[connectors] discord gateway connect failed", {
@@ -820,16 +964,23 @@ export async function initDiscordGateway(): Promise<void> {
       });
     }
   }
-  logger.info("[connectors] discord gateway initialized", {
-    clients: gatewayClients.size,
-  });
+  for (const [id, entry] of gatewayClients) {
+    if (!enabledIds.has(id)) {
+      entry.client.close();
+      gatewayClients.delete(id);
+      logger.info("[connectors] discord gateway client closed (disabled/deleted)", {
+        connectorId: id,
+      });
+    }
+  }
 }
 
 /**
- * D-05 sync-on-mutation: reconcile ONE connector row's client with its
- * current state — enabled discord row → connect (fresh, replacing any
- * stale client); disabled/tombstoned/non-discord row → close + evict.
- * Throws nothing (the route arms wrap it best-effort).
+ * D-05 sync-on-mutation (kept as the fake-kit / test seam): reconcile ONE
+ * connector row's client with its current state — enabled discord row →
+ * connect (fresh, replacing any stale client); disabled/tombstoned/non-discord
+ * row → close + evict. The community CRUD routes do NOT call this (D-05: the
+ * 10s reconciler owns state convergence). Throws nothing.
  */
 export function syncDiscordConnector(row: GatewayConnectorRow): void {
   const enabled = row.platform === "discord" && row.isEnabled && row.deletedAt === null;
@@ -851,8 +1002,8 @@ export function syncDiscordConnector(row: GatewayConnectorRow): void {
 }
 
 /**
- * D-05: close every client (graceful shutdown — index.ts calls this FIRST in
- * the shutdown sequence, BEFORE prisma.$disconnect).
+ * D-05: close every client (graceful shutdown — stopConnectors() in
+ * shutdownSequence.ts calls this BEFORE prisma.$disconnect()).
  */
 export function closeDiscordGateway(): void {
   for (const [id, entry] of gatewayClients) {
@@ -898,5 +1049,5 @@ export async function injectDiscordConnectorMessage(
     return;
   }
   void entry; // (the client's existence is the seam's gate — pipeline parity below)
-  await handleIncomingMessage(row as unknown as Parameters<typeof handleIncomingMessage>[0], msg);
+  await handleIncomingMessage(row as ConnectorPipelineRow, msg);
 }

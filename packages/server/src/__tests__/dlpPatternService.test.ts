@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -31,6 +31,10 @@ jest.mock("../utils/prisma", () => ({
   },
 }));
 
+// Default null = single-instance mode. The cross-instance cases install a fake
+// client; a mocked-null default keeps the original cases hermetic.
+jest.mock("../services/redisService", () => ({ getRedis: jest.fn(() => null) }));
+
 import prisma from "../utils/prisma";
 import {
   compileRegex,
@@ -44,6 +48,61 @@ import {
   expireCacheForTest,
   listPatterns,
 } from "../services/dlpPatternService";
+import {
+  __resetCacheInvalidationBusForTest,
+  ensureCacheInvalidationSubscriber,
+} from "../services/cacheInvalidationBus";
+
+const { getRedis: mockGetRedis } = jest.requireMock("../services/redisService") as {
+  getRedis: jest.Mock;
+};
+
+type MessageHandler = (channel: string, message: string) => void;
+
+interface FakeSubscriber {
+  handlers: Map<string, MessageHandler>;
+  subscribe: jest.Mock;
+  disconnect: jest.Mock;
+}
+
+const subscribers: FakeSubscriber[] = [];
+const publish = jest.fn();
+
+function latestSubscriber(): FakeSubscriber {
+  const subscriber = subscribers.at(-1);
+  if (!subscriber) throw new Error("no subscriber was created");
+  return subscriber;
+}
+
+function relay(topic: string): void {
+  const handler = latestSubscriber().handlers.get("message");
+  if (!handler) throw new Error("no message handler");
+  handler("cache:invalidate", JSON.stringify({ topic }));
+}
+
+function fakeRedis(present: boolean) {
+  if (!present) return null;
+  return {
+    publish,
+    duplicate: () => {
+      const handlers = new Map<string, MessageHandler>();
+      const subscriber = {
+        on: (event: string, handler: MessageHandler) => {
+          handlers.set(event, handler);
+          return subscriber;
+        },
+        subscribe: jest.fn(async () => 1),
+        disconnect: jest.fn(),
+      };
+      subscribers.push({
+        handlers,
+        subscribe: subscriber.subscribe,
+        disconnect: subscriber.disconnect,
+      });
+      return subscriber;
+    },
+  };
+}
 
 const findMany = prisma.dlpPattern.findMany as jest.Mock;
 const count = prisma.dlpPattern.count as jest.Mock;
@@ -64,6 +123,11 @@ const row = (over: Partial<Record<string, unknown>> = {}) => ({
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockGetRedis.mockReturnValue(null);
+  __resetCacheInvalidationBusForTest();
+  subscribers.length = 0;
+  publish.mockReset();
+  publish.mockResolvedValue(1);
   invalidateCache();
 });
 
@@ -240,5 +304,65 @@ describe("listPatterns", () => {
         orderBy: [{ createdAt: "asc" }, { name: "asc" }],
       }),
     );
+  });
+});
+
+describe("cross-instance invalidation", () => {
+  it("clears locally and publishes one dlp-patterns topic on a write", async () => {
+    findMany.mockResolvedValue([row()]);
+    await getActivePatterns();
+    expect(isCacheWarmForTest()).toBe(true);
+
+    mockGetRedis.mockReturnValue(fakeRedis(true));
+    invalidateCache();
+
+    expect(isCacheWarmForTest()).toBe(false);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const call = publish.mock.calls[0] as [string, string];
+    expect(call[0]).toBe("cache:invalidate");
+    expect(JSON.parse(call[1])).toEqual({ topic: "dlp-patterns" });
+  });
+
+  it("clears on a relayed message without republishing", async () => {
+    __resetCacheInvalidationBusForTest();
+    mockGetRedis.mockReturnValue(fakeRedis(true));
+    ensureCacheInvalidationSubscriber();
+    findMany.mockResolvedValue([row()]);
+    const first = await getActiveCompiledPatterns();
+    expect(isCacheWarmForTest()).toBe(true);
+
+    publish.mockClear();
+    relay("dlp-patterns");
+
+    expect(isCacheWarmForTest()).toBe(false);
+    const second = await getActiveCompiledPatterns();
+    expect(second[0]!.regex).not.toBe(first[0]!.regex);
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("clears locally and publishes nothing without Redis", async () => {
+    findMany.mockResolvedValue([row()]);
+    await getActivePatterns();
+    expect(isCacheWarmForTest()).toBe(true);
+
+    mockGetRedis.mockReturnValue(null);
+    expect(() => invalidateCache()).not.toThrow();
+
+    expect(isCacheWarmForTest()).toBe(false);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("installs the subscriber on the first cache miss, exactly once", async () => {
+    __resetCacheInvalidationBusForTest();
+    mockGetRedis.mockReturnValue(fakeRedis(true));
+    findMany.mockResolvedValue([row()]);
+
+    await getActivePatterns();
+    await getActivePatterns();
+
+    expect(subscribers).toHaveLength(1);
+    expect(latestSubscriber().subscribe).toHaveBeenCalledTimes(1);
+    expect(latestSubscriber().subscribe).toHaveBeenCalledWith("cache:invalidate");
   });
 });

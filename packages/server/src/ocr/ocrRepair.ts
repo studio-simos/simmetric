@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -211,9 +211,11 @@ export async function repairOcrPages(
     data: { result: newResult as Prisma.InputJsonValue },
   });
 
-  // Rewrite concatenated.md with the same builder the finalize stage uses.
+  // Rewrite the job-scoped concatenated.md with the same builder the finalize
+  // stage uses (the flat shared raw_sources/concatenated.md was cross-job
+  // overwritten; the job's own dir is the write scope now).
   const archiveBase = path.resolve(ARCHIVES_BASE, job.archiveId);
-  const concatRelPath = "raw_sources/concatenated.md";
+  const concatRelPath = `raw_sources/${jobId}/concatenated.md`;
   validateArchivePath(archiveBase, concatRelPath);
   await fs.writeFile(
     path.resolve(archiveBase, concatRelPath),
@@ -290,7 +292,16 @@ async function repairSinglePage(
 
   if (target.imagePath) {
     try {
-      const relImagePath = `raw_sources/${path.basename(target.imagePath)}`;
+      // The stored imagePath is the page file's ARCHIVE-RELATIVE path since
+      // the job-scoped raw layout (raw_sources/<jobId>/page-NNNN.png) — use
+      // it VERBATIM (legacy flat + job-scoped both carry the prefix); only
+      // pre-fileorg absolute/foreign-shaped entries fall back to the
+      // basename rebuild.
+      const rawIdx = target.imagePath.indexOf("raw_sources/");
+      const relImagePath =
+        rawIdx >= 0
+          ? target.imagePath.slice(rawIdx)
+          : `raw_sources/${path.basename(target.imagePath)}`;
       validateArchivePath(archiveBase, relImagePath);
       pngBuffer = await fs.readFile(path.resolve(archiveBase, relImagePath));
     } catch (imgErr: unknown) {
@@ -405,9 +416,20 @@ async function repairSinglePage(
     };
   }
 
-  // Overwrite raw_sources/page-NNNN.md on disk.
+  // Overwrite the page .md in the JOB-SCOPED dir: the stored image path's
+  // dirname when the entry is job-scoped, else the job's own dir — the
+  // legacy flat raw_sources/page-NNNN.* namespace is cross-job shared (a
+  // foreign job may own that file now, and writing the flat .md beside it
+  // would re-contaminate another document's page).
   const paddedPage = String(pageNumber).padStart(4, "0");
-  const markdownRelPath = `raw_sources/page-${paddedPage}.md`;
+  const rawIdx = target.imagePath ? target.imagePath.indexOf("raw_sources/") : -1;
+  const storedDirPart =
+    target.imagePath && rawIdx >= 0 ? path.posix.dirname(target.imagePath.slice(rawIdx)) : null;
+  const jobRawDirRel =
+    storedDirPart && storedDirPart.startsWith("raw_sources/") && storedDirPart !== "raw_sources"
+      ? storedDirPart
+      : `raw_sources/${jobId}`;
+  const markdownRelPath = `${jobRawDirRel}/page-${paddedPage}.md`;
   validateArchivePath(archiveBase, markdownRelPath);
   await fs.writeFile(
     path.resolve(archiveBase, markdownRelPath),

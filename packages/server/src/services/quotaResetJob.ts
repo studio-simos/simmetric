@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -29,6 +29,13 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
 import { resolveTokenQuota, resetTokenQuota, windowStart } from "./quotaService";
+import { buildTokensBalance } from "./costQuotaService";
+import {
+  COST_KIND,
+  resolveCostQuota,
+  resetCostQuota,
+  voidExpiredHolds,
+} from "./costQuotaService";
 
 // Phase 207 (D-11): queue name underscores-only — assertValidQueueName
 // (jobQueue.ts:117-125) rejects ":". Hourly cadence (0 * * * *) — a 30-day
@@ -52,22 +59,35 @@ function dueInstant(start: Date, now: Date): Date | null {
 /**
  * Run one sweep: users with a reset anchor date + an ACTIVE token quota
  * (override set, or preset configured — resolved via quotaService) get one
- * cron anchor at their due instant. Users WITHOUT resetAnchorDate are never
- * touched (manual reset only — D-09/D-11). tokenQuotaUnlimited users are
- * skipped (nothing to reset).
+ * cron anchor at their due instant; USERS WITH A CONFIGURED COST QUOTA get
+ * the same arm for kind "cost" (Phase 216 D-10 — same 30-day cadence, same
+ * anchor math, same idempotency contract). Users WITHOUT resetAnchorDate
+ * are never touched (manual reset only — D-09/D-11). tokenQuotaUnlimited /
+ * costQuotaUnlimited users are skipped for their kind (nothing to reset).
+ * The cost arm ALSO runs the hold reaper (expired pending holds voided —
+ * D-03's leak protection).
  */
 export async function runQuotaResetSweep(now = new Date()): Promise<{ reset: number; skipped: number; errors: number }> {
   let reset = 0;
   let skipped = 0;
   let errors = 0;
 
+  // D-03 reaper: expired PENDING cost holds → voided + refunded (a crashed
+  // run's reservation must not leak its spend room). Before the per-user
+  // sweep — the voided estimates re-surface in the balance rebuild below.
+  try {
+    await voidExpiredHolds(now);
+  } catch (err: unknown) {
+    logger.error("[quota-reset] Hold reaper failed", { error: err instanceof Error ? err.message : String(err) });
+  }
+
   // Org is resolved FROM THE ROW (185 D-09) — quota fields ride the User row.
   // Note: User has NO deletedAt column (206 D-05 uses disabledAt for the
   // disable lifecycle) — disabled users keep their quota state coherent with
   // usage and stay in the sweep.
   const users = await prisma.user.findMany({
-    where: { resetAnchorDate: { not: null }, tokenQuotaUnlimited: false },
-    select: { id: true, resetAnchorDate: true },
+    where: { resetAnchorDate: { not: null } },
+    select: { id: true, resetAnchorDate: true, tokenQuotaUnlimited: true, costQuotaUnlimited: true },
   });
 
   for (const user of users) {
@@ -92,6 +112,10 @@ export async function runQuotaResetSweep(now = new Date()): Promise<{ reset: num
       const result = await resetTokenQuota(user.id, "tokens", "cron", { notBefore: due });
       if (result.inserted) {
         reset++;
+        // quick QT-4 (20261006-token-wall): the TOKEN WALL's balance row
+        // reconciles on reset like the cost wall does (buildTokensBalance —
+        // dropped for unlimited, limit/refreshed otherwise).
+        await buildTokensBalance(user.id).catch(() => undefined);
         logger.info("[quota-reset] Recurring token reset", {
           userId: user.id,
           due: due.toISOString(),
@@ -99,6 +123,25 @@ export async function runQuotaResetSweep(now = new Date()): Promise<{ reset: num
         });
       } else {
         skipped++; // another tick/instance already handled this user
+      }
+      // Phase 216 (D-10/COST-05): the COST kind rides the SAME 30-day
+      // cadence (one shared resetAnchorDate clock) — an hour-late user with
+      // a configured € quota gets its anchor via resetCostQuota (anchor +
+      // balance rebuild). Unlimited users skip (nothing to reset).
+      const costResolution = user.costQuotaUnlimited ? { limitCents: null, source: "unlimited" as const } : await resolveCostQuota(user.id);
+      if (costResolution.limitCents != null) {
+        const costResult = await resetCostQuota(user.id, "cron", { notBefore: due });
+        if (costResult.inserted) {
+          reset++;
+          logger.info("[quota-reset] Recurring COST reset", {
+            userId: user.id,
+            kind: COST_KIND,
+            due: due.toISOString(),
+            windowStart: (await windowStart(user.id, "cost")).toISOString(),
+          });
+        } else {
+          skipped++; // another tick/instance already handled this user
+        }
       }
     } catch (err: unknown) {
       // Per-row try/catch: one failing user does not abort the sweep

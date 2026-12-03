@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -11,23 +11,27 @@
  * The reranker is a pure function over `{ query, candidates }` (D-08 / SC3);
  * latency target ~50ms warm +1 hop is a design target, NOT a CI gate.
  *
- * Strategy: mock @huggingface/transformers so the pipeline factory returns a
- * controllable spy. The spy never touches the real ONNX runtime or HF hub.
- * Additionally monkeypatch https.request and global.fetch to throw an assertion
+ * Strategy: mock @huggingface/transformers so AutoTokenizer/AutoModelForSequenceClassification
+ * return controllable spies. The spies never touch the real ONNX runtime or HF
+ * hub. Additionally monkeypatch https.request and global.fetch to throw an assertion
  * error if anything in the import graph attempts a network call. This makes
  * the test fully hermetic — it does NOT require a real model to be staged and
  * does NOT require network to pass (mirrors hfLocalEmbedding.airgap.test.ts).
  *
- * The 6 tests:
+ * The 7 tests:
  *   1. no-network rerank from staged (mocked) cache returns sigmoid scores
- *   2. cache-miss (pipeline factory throws) → rerank() throws HARD error,
+ *   2. cache-miss (model load throws) → rerank() throws HARD error,
  *      no network attempt
  *   3. sigmoid arithmetic: logits [-2, 0, 2] → [~0.119, 0.5, ~~0.881]
  *   4. initialize() sets env.allowLocalModels=true; allowRemoteModels follows
  *      HF_ALLOW_REMOTE_MODELS (0b0e4b8a configurable stance)
- *   5. quantized:true + task 'text-classification' (Xenova v2 API since
- *      5ef3c568 — NOT dtype:'q8', NOT 'feature-extraction');
+ *   5. AutoModelForSequenceClassification.from_pretrained(model, {dtype:'q8'})
+ *      + AutoTokenizer.from_pretrained(model) (collector-tensor-location v4
+ *      API — NOT quantized:true, NOT the v2 text-classification pipeline)
  *   6. DESC sort: candidates A/B/C with logits [1.0, 3.0, 2.0] → B, C, A
+ *   7. pair batching: (query, candidates[i]) pairs → one logit row per
+ *      candidate, aligned 1:1 in order (collector-tensor-location repair —
+ *      the old positional pipeline call scored the query alone)
  *
  * (The former test 7 exercised checkRerankerAvailability() — removed with
  * the Phase 180 dead-code sweep: no production caller existed.)
@@ -37,21 +41,21 @@
  */
 
 // ─── Mock the transformers package the reranker actually imports ───────────
-// 260829-xxx fix: 5ef3c568 switched reranker.ts's dynamic import from
-// @huggingface/transformers (v4) to @xenova/transformers (v2, bge-reranker-base
-// Tensor.location fix) but this mock kept the old package name — the mock
-// never intercepted the import, Jest fell through to the real @xenova
-// package (pure ESM, "type":"module"), and SWC does not transform
-// node_modules → "SyntaxError: Unexpected token 'export'" on every test in
-// the suite since that commit. Mock the name the code imports.
-const mockPipelineFactory = jest.fn();
+// collector-tensor-location (2026-10-13): reranker.ts imports
+// @huggingface/transformers v4 — AutoTokenizer + AutoModelForSequenceClassification
+// (NOT the v2 text-classification pipeline, which ignores text_pair and would
+// score the query alone; NOT @xenova/transformers — its ort-web@1.14 Tensor
+// layer fails the 1.2x onnxruntime-node location validation).
+const mockTokenizerFromPretrained = jest.fn();
+const mockModelFromPretrained = jest.fn();
 const mockEnv = {
-  allowRemoteModels: true, // pre-state; reranker.initialize() must flip to false
+  allowRemoteModels: true, // pre-state; reranker.initialize() flips per HF_ALLOW_REMOTE_MODELS
   allowLocalModels: false, // pre-state; reranker.initialize() must flip to true
   cacheDir: "/tmp/reranker-default-cache",
 };
-jest.mock("@xenova/transformers", () => ({
-  pipeline: mockPipelineFactory,
+jest.mock("@huggingface/transformers", () => ({
+  AutoTokenizer: { from_pretrained: mockTokenizerFromPretrained },
+  AutoModelForSequenceClassification: { from_pretrained: mockModelFromPretrained },
   env: mockEnv,
 }));
 
@@ -111,13 +115,21 @@ beforeEach(() => {
   mockEnv.allowRemoteModels = true;
   mockEnv.allowLocalModels = false;
   mockEnv.cacheDir = "/tmp/reranker-default-cache";
-  // Default: pipeline factory returns a spy that yields a deterministic
-  // text-classification output (array of { label, score } per text_pair).
-  mockPipelineFactory.mockImplementation(() => {
-    return async (_input: { text: string; text_pair: string[] }) => [
-      { label: "LABEL_0", score: 2.5 },
-    ];
-  });
+  // Default: AutoTokenizer echoes the (texts, options) call shape so tests can
+  // assert the pair batching; AutoModel returns one logit row per pair.
+  mockTokenizerFromPretrained.mockReset();
+  mockModelFromPretrained.mockReset();
+  mockTokenizerFromPretrained.mockResolvedValue(
+    // SYNC fn — the real v4 tokenizer call is synchronous; an async mock here
+    // would feed a Promise into the model call (unfaithful to production).
+    jest.fn((texts: unknown[], options: Record<string, unknown>) => ({
+      texts,
+      options,
+    })),
+  );
+  mockModelFromPretrained.mockResolvedValue(
+    jest.fn(async () => ({ logits: { tolist: () => [[2.5]] } })),
+  );
 });
 
 // Helper: import the reranker fresh so the module-level singleton cache does
@@ -125,9 +137,11 @@ beforeEach(() => {
 async function freshReranker() {
   jest.resetModules();
   // Re-apply the same mock factories after resetModules. NOTE: the mock name
-  // is @xenova/transformers — the package reranker.ts imports since 5ef3c568.
-  jest.doMock("@xenova/transformers", () => ({
-    pipeline: mockPipelineFactory,
+  // is @huggingface/transformers — the package reranker.ts imports since
+  // collector-tensor-location (2026-10-13).
+  jest.doMock("@huggingface/transformers", () => ({
+    AutoTokenizer: { from_pretrained: mockTokenizerFromPretrained },
+    AutoModelForSequenceClassification: { from_pretrained: mockModelFromPretrained },
     env: mockEnv,
   }));
   jest.doMock("../config/env", () => ({ getEnv: mockedGetEnv, clearEnvCache: jest.fn() }));
@@ -154,8 +168,8 @@ describe("CrossEncoderReranker (RER-01 / DEP-06 air-gap)", () => {
     expect((global as any).fetch).not.toHaveBeenCalled();
   });
 
-  test("2. cache-miss (pipeline factory throws) → rerank() throws HARD error, NO network attempt", async () => {
-    mockPipelineFactory.mockImplementation(() => {
+  test("2. cache-miss (model load throws) → rerank() throws HARD error, NO network attempt", async () => {
+    mockModelFromPretrained.mockImplementation(() => {
       throw new Error("Model file not found in cache (air-gap: allowRemoteModels=false)");
     });
     const { getReranker } = await freshReranker();
@@ -172,13 +186,9 @@ describe("CrossEncoderReranker (RER-01 / DEP-06 air-gap)", () => {
   });
 
   test("3. sigmoid arithmetic: logits [-2, 0, 2] → probabilities [~0.119, 0.5, ~0.881]", async () => {
-    mockPipelineFactory.mockImplementation(() => {
-      return async (_input: { text: string; text_pair: string[] }) => [
-        { label: "LABEL_0", score: -2 },
-        { label: "LABEL_0", score: 0 },
-        { label: "LABEL_0", score: 2 },
-      ];
-    });
+    mockModelFromPretrained.mockResolvedValue(
+      jest.fn(async () => ({ logits: { tolist: () => [[-2], [0], [2]] } })),
+    );
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     const results = await reranker.rerank("q", [
@@ -210,34 +220,31 @@ describe("CrossEncoderReranker (RER-01 / DEP-06 air-gap)", () => {
     expect(mockEnv.allowLocalModels).toBe(true);
   });
 
-  test("5. quantized:true + task 'text-classification' (5ef3c568 Xenova v2 API — NOT dtype:'q8', NOT feature-extraction)", async () => {
-    mockPipelineFactory.mockClear();
+  test("5. AutoModelForSequenceClassification.from_pretrained(model, {dtype:'q8'}) + AutoTokenizer — collector-tensor-location v4 API (NOT quantized:true, NOT the v2 pipeline)", async () => {
+    mockTokenizerFromPretrained.mockClear();
+    mockModelFromPretrained.mockClear();
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     await reranker.rerank("trigger initialize", [{ chunkText: "c" }]);
 
-    expect(mockPipelineFactory).toHaveBeenCalledTimes(1);
-    const call = mockPipelineFactory.mock.calls[0];
-    // call signature: pipeline("text-classification", modelName, options)
-    expect(call[0]).toBe("text-classification");
-    expect(call[1]).toBe("Xenova/bge-reranker-base");
-    const options = call[2] as Record<string, unknown>;
-    // 5ef3c568 switched back to the Xenova v2 API: quantized:true is the
-    // correct option there (the code comment: "quantized: true works
-    // identically in Xenova v2"). The old dtype:'q8' assert pinned the
-    // transient @huggingface/transformers v4 API that was reverted.
-    expect(options.quantized).toBe(true);
-    expect(options.dtype).toBeUndefined();
+    // Loading path: AutoTokenizer.from_pretrained(modelName) for the pair-encoding
+    // tokenizer, AutoModelForSequenceClassification.from_pretrained(modelName,
+    // {dtype:'q8'}) for the cross-encoder head. v4 API: dtype 'q8' is the quantized
+    // path (quantized:true is v2-only and silently loads fp32 under v4).
+    expect(mockTokenizerFromPretrained).toHaveBeenCalledTimes(1);
+    expect(mockTokenizerFromPretrained).toHaveBeenCalledWith("Xenova/bge-reranker-base");
+    expect(mockModelFromPretrained).toHaveBeenCalledTimes(1);
+    const modelCall = mockModelFromPretrained.mock.calls[0];
+    expect(modelCall[0]).toBe("Xenova/bge-reranker-base");
+    const options = modelCall[1] as Record<string, unknown>;
+    expect(options.dtype).toBe("q8");
+    expect(options.quantized).toBeUndefined();
   });
 
   test("6. DESC sort: candidates A/B/C with logits [1.0, 3.0, 2.0] → B, C, A by score descending", async () => {
-    mockPipelineFactory.mockImplementation(() => {
-      return async (_input: { text: string; text_pair: string[] }) => [
-        { label: "LABEL_0", score: 1.0 },
-        { label: "LABEL_0", score: 3.0 },
-        { label: "LABEL_0", score: 2.0 },
-      ];
-    });
+    mockModelFromPretrained.mockResolvedValue(
+      jest.fn(async () => ({ logits: { tolist: () => [[1], [3], [2]] } })),
+    );
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     const candidates = [
@@ -257,5 +264,40 @@ describe("CrossEncoderReranker (RER-01 / DEP-06 air-gap)", () => {
     expect(sorted[0]?.score).toBeCloseTo(0.9526, 3);
     expect(sorted[1]?.score).toBeCloseTo(0.8808, 3);
     expect(sorted[2]?.score).toBeCloseTo(0.7311, 3);
+  });
+
+  test("7. pair batching: (query, candidates[i]) pairs → one logit row per candidate, aligned 1:1 in order", async () => {
+    // Two distinct rows — proves rows map 1:1 onto the candidate order.
+    mockModelFromPretrained.mockResolvedValue(
+      jest.fn(async () => ({ logits: { tolist: () => [[0.5], [4]] } })),
+    );
+    const { getReranker } = await freshReranker();
+    const reranker = await getReranker();
+    const candidates = [
+      { chunkText: "passage one" },
+      { chunkText: "passage two" },
+    ];
+    const results = await reranker.rerank("the query", candidates);
+
+    // The tokenizer received the query replicated once per candidate, with the
+    // passages as the batched text_pair — the (query, passage_i) pair encoding.
+    const tokenizerFn = await (mockTokenizerFromPretrained.mock.results[0] as any).value;
+    expect(tokenizerFn).toHaveBeenCalledTimes(1);
+    const tokCall = tokenizerFn.mock.calls[0];
+    expect(tokCall[0]).toEqual(["the query", "the query"]);
+    expect(tokCall[1]).toEqual({
+      text_pair: ["passage one", "passage two"],
+      padding: true,
+      truncation: true,
+    });
+    // The model received EXACTLY the tokenizer's output object (wiring intact).
+    const inputsObj = await (tokenizerFn.mock.results[0] as any).value;
+    const modelFn = await (mockModelFromPretrained.mock.results[0] as any).value;
+    expect(modelFn).toHaveBeenCalledWith(inputsObj);
+    // Scores aligned 1:1 with the candidate order: candidate 0 ← row 0
+    // (sigmoid(0.5) ≈ 0.6225), candidate 1 ← row 1 (sigmoid(4) ≈ 0.9820).
+    expect(results.length).toBe(2);
+    expect(results[0]?.score).toBeCloseTo(0.6225, 3);
+    expect(results[1]?.score).toBeCloseTo(0.982, 3);
   });
 });

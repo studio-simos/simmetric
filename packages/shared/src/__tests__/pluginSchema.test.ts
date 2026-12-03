@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -125,20 +125,56 @@ describe("Phase 186 — contract v2 (SAAS-05, D-01/D-03/D-04/D-07)", () => {
     expect(provisioner).toBeDefined();
   });
 
-  it("structural zero-dep guard: plugin.schema.ts imports NOTHING beyond the existing shared type imports", () => {
-    // The shared kernel's zero-runtime-dep rule (only zod) — plugin.schema.ts
-    // is structural interfaces; it must never import express or @prisma/client
-    // (or anything else beyond ../types + ./config.schema).
+  it("structural zero-dep guard: plugin.schema.ts imports only zod, type-only node: builtins and kernel-safe internal modules", () => {
+    // The shared kernel allows ONLY `zod` at runtime. The four internal
+    // modules below are in-package pure TypeScript constants / zod schemas
+    // with no external runtime dependency — that is why `permissionNameSchema`
+    // and `FEATURE_FLAGS` are kernel-safe. Node builtins are allowed only as
+    // `import type` (erased at compile time, no runtime dependency added).
+    //
+    // Contract: an import line is ALLOWED if and only if
+    //   (a) it is a value-or-type import from the literal module "zod";
+    //   (b) it is `import type { … } from "node:<builtin>"`;
+    //   (c) it is a value-or-type import from one of the four kernel-safe
+    //       in-package modules.
+    // Anything else — express, @prisma/client, a new third-party value import
+    // — fails the guard with the offending line in the message.
     const fs = require("fs");
     const path = require("path");
     const src = fs.readFileSync(
       path.resolve(__dirname, "../schemas/plugin.schema.ts"),
       "utf8",
     );
+
+    const KERNEL_SAFE_INTERNALS = [
+      '"../types"',
+      '"./config.schema"',
+      '"../constants/permissions"',
+      '"../constants/license"',
+    ];
+
+    // Positive arms — guard against a vacuous pass on an empty/unread file.
+    expect(src).toContain('from "zod"');
+    expect(src).toMatch(
+      /from "(\.\.\/types|\.\/config\.schema|\.\.\/constants\/(permissions|license))"/,
+    );
+
     const importLines = src.split(/\r?\n/).filter((l: string) => /^import /.test(l));
-    expect(importLines.length).toBe(2);
-    expect(importLines[0]).toContain('from "../types"');
-    expect(importLines[1]).toContain('from "./config.schema"');
+    for (const line of importLines) {
+      const allowed =
+        /^import (type )?\{[^}]+\} from "zod";$/.test(line) ||
+        /^import type \{[^}]+\} from "node:[a-z/]+";$/.test(line) ||
+        KERNEL_SAFE_INTERNALS.some((spec) => line.endsWith(` from ${spec};`));
+      if (!allowed) {
+        throw new Error(
+          `shared zero-dep boundary violated — plugin.schema.ts must not import this module:\n` +
+            `  ${line}\n` +
+            `Allowed: value/type import from "zod", \`import type { … } from "node:<builtin>"\`, ` +
+            `or one of ${KERNEL_SAFE_INTERNALS.join(", ")}`,
+        );
+      }
+    }
+
     expect(src).not.toMatch(/from ["'](express|@prisma\/client)["']/);
   });
 });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -14,7 +14,9 @@ jest.mock("ollama", () => {
   const list = jest.fn();
   return {
     __esModule: true,
-    Ollama: jest.fn(() => ({ list })),
+    // Phase-221 wrapper binds chat/generate/embed (ollamaClient.ts:168-170) —
+    // list-only instances crashed getOllamaClient → detection failed.
+    Ollama: jest.fn(() => ({ list, chat: jest.fn(), generate: jest.fn(), embed: jest.fn() })),
     default: { list },
     __mockList: list,
   };

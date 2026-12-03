@@ -1,0 +1,11 @@
+{
+  "name": "@simmetric-chat/wasm-core-node",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "description": "Native napi binding for the Simmetric Chat Rust RRF core. Build output lands in native/rrf.node via cargo build --release.",
+  "scripts": {
+    "build": "node build.mjs",
+    "native:build": "node build.mjs"
+  }
+}

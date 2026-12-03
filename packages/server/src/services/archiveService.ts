@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -147,10 +147,28 @@ export async function createArchive(
 /**
  * Retrieve a single Archive by ID.
  * Throws if the archive does not exist or has been soft-deleted.
+ *
+ * Phase 215 (VIS-06, D-04/D-04b): optional per-user scope — a non-null
+ * array ANDs the createdBy in-set arm (creator ∈ visibleSet) so a foreign
+ * archiveId is indistinguishable from a missing one (the "Archive
+ * not found" throw → the caller's 404 mapping, non-enumerating). Admin
+ * callers pass nothing/undefined — the where stays byte-invariant (D-06).
+ * Archive IS in TENANT_READ_MODELS: the org dimension stays automatic via
+ * the tenantScope — the per-user arm rides ABOVE it, never replaces it.
  */
-export async function getArchive(archiveId: string) {
+export async function getArchive(
+  archiveId: string,
+  visibleUserIds?: string[] | null,
+) {
+  // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
   const archive = await prisma.archive.findFirst({
-    where: { id: archiveId, deletedAt: null },
+    where: {
+      id: archiveId,
+      deletedAt: null,
+      ...(Array.isArray(visibleUserIds)
+        ? { createdBy: { in: visibleUserIds } }
+        : {}),
+    },
     include: {
       creator: {
         select: { id: true, username: true },
@@ -165,15 +183,25 @@ export async function getArchive(archiveId: string) {
 
 /**
  * List all non-deleted archives, ordered by most recently updated.
- * Per D-02, global visibility — no workspace filter.
+ *
+ * Phase 215 (VIS-06, D-04): per-user scoping — non-admins list only their
+ * own + sub-users' archives (createdBy ∈ visibleUserIds); admin (null
+ * param) lists the org unfiltered (byte-invariant). The Phase-70 D-02
+ * global-visibility decision is superseded.
  *
  * Includes a filtered `_count.pages` reflecting only non-deleted pages
  * (ArchivePage rows where deletedAt is null). Excludes soft-deleted pages
  * via Prisma's typed filtered relation count — no raw SQL, no N+1 query.
  */
-export async function getArchives() {
+export async function getArchives(visibleUserIds?: string[] | null) {
+  // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
   return prisma.archive.findMany({
-    where: { deletedAt: null },
+    where: {
+      deletedAt: null,
+      ...(Array.isArray(visibleUserIds)
+        ? { createdBy: { in: visibleUserIds } }
+        : {}),
+    },
     orderBy: { updatedAt: "desc" },
     include: {
       creator: {
@@ -196,6 +224,7 @@ export async function updateArchive(
   archiveId: string,
   input: UpdateArchiveInput,
 ) {
+  // scope-gate: allow — existence fetch behind the route's scoped getArchive guard (Phase 215 D-04b — archives.ts resolves the scope before mutating)
   const archive = await prisma.archive.findFirst({
     where: { id: archiveId, deletedAt: null },
   });
@@ -232,6 +261,7 @@ export async function updateArchive(
  * The filesystem directory and .md files are preserved for git history.
  */
 export async function deleteArchive(archiveId: string) {
+  // scope-gate: allow — existence fetch behind the route's scoped getArchive guard (Phase 215 D-04b — archives.ts resolves the scope before mutating)
   const archive = await prisma.archive.findFirst({
     where: { id: archiveId, deletedAt: null },
   });

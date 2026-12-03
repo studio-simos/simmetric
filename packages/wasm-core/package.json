@@ -1,0 +1,12 @@
+{
+  "name": "@simmetric-chat/wasm-core",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "description": "Rust->WASM core for Simmetric Chat (client-side DLP pre-filter and normalizers). Build output lands in pkg/ via wasm-pack.",
+  "scripts": {
+    "wasm:build": "wasm-pack build --target web --out-dir pkg",
+    "build": "pnpm run wasm:build",
+    "test": "cargo test"
+  }
+}

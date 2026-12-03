@@ -43,6 +43,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { makeE2ePrisma } from "./lib/prisma";
+import { FRONTEND_ORIGIN, SERVER_ORIGIN } from "./lib/endpoints";
 import type { PrismaClient } from "@prisma/client";
 import {
   ORG_B_ID,
@@ -58,7 +59,10 @@ import {
 // resolve at runtime. Same resolution seam as makeE2ePrisma (createRequire
 // from packages/server). Keeps ONE definition of DEFAULT_ORG_ID (shared) —
 // the literal-UUID fixture allowance applies only to ORG_B_* constants.
-const requireFromServer = createRequire(path.resolve("packages/server"));
+// `createRequire` takes a FILENAME: a bare directory path makes Node look in
+// its PARENT (`packages/node_modules`), not `packages/server/node_modules`
+// (pnpm strict isolation keeps bcryptjs there). Anchor on the manifest.
+const requireFromServer = createRequire(path.resolve("packages/server/package.json"));
 const bcrypt = requireFromServer("bcryptjs") as typeof import("bcryptjs");
 const { DEFAULT_ORG_ID } = requireFromServer("@simmetric-chat/shared") as typeof import("@simmetric-chat/shared");
 
@@ -72,8 +76,6 @@ if (ORG_B_ID === DEFAULT_ORG_ID) {
 }
 
 const E2E_WIDGET_NAME = "E2E Test Widget";
-const SERVER_URL = process.env.E2E_SERVER_URL ?? "http://localhost:3000";
-const ALLOWED_ORIGIN = "http://localhost:5173";
 
 // Phase 103 D-01: the workspace ID hardcoded across all E2E specs
 // (e2e/fixtures.ts:24 WORKSPACE_ID). globalSetup ensures this workspace exists.
@@ -187,21 +189,31 @@ async function seedViaPrisma(): Promise<string | null> {
         console.error("[globalSetup] Prisma fallback aborted — no admin user found");
         return null;
       }
+      // v0.24 multi-tenant: the widget row carries organizationId (SaaS-01 FK).
+      const widgetOrgRow = await prisma.organization.findFirst({ orderBy: { createdAt: "asc" }, select: { id: true } });
+      const widgetOrgId = widgetOrgRow?.id ?? "00000000-0000-0000-0000-000000000000";
       // Reuse an existing E2E widget (idempotency).
       const existing = await prisma.widget.findFirst({
         where: { name: E2E_WIDGET_NAME, deletedAt: null },
         select: { id: true },
       });
       if (existing) {
+        // Phase 252 code review WR-01: same precondition as the create arm —
+        // reuse must not inherit a pre-allowlist (or inactive) widget.
+        await prisma.widget.update({
+          where: { id: existing.id },
+          data: { allowedOrigins: JSON.stringify([FRONTEND_ORIGIN]), isActive: true },
+        });
         console.log(`[globalSetup] Reused existing E2E widget via Prisma id=${existing.id}`);
         return existing.id;
       }
       const created = await prisma.widget.create({
         data: {
           name: E2E_WIDGET_NAME,
-          allowedOrigins: JSON.stringify([ALLOWED_ORIGIN]),
+          allowedOrigins: JSON.stringify([FRONTEND_ORIGIN]),
           isActive: true,
           createdBy: admin.id,
+          organizationId: widgetOrgId,
         },
         select: { id: true },
       });
@@ -235,6 +247,11 @@ async function seedViaPrisma(): Promise<string | null> {
  * Idempotent: check-then-create at every step (same pattern as widget seeding).
  */
 async function seedWorkspaceAndChat(prisma: PrismaClient, adminId: string): Promise<void> {
+  // v0.24 multi-tenant anchor (SaaS-01): seedE2eFixtures threads the Default
+  // org id into every tenant-scoped fixture row; resolve it here too (the
+  // boot-seeded nil-uuid "Default" org is the fallback).
+  const orgRow = await prisma.organization.findFirst({ orderBy: { createdAt: "asc" }, select: { id: true } });
+  const orgId = orgRow?.id ?? "00000000-0000-0000-0000-000000000000";
   // 1. Find or create a Project for the admin. Tombstone-aware (Rule 3,
   //    182-04 execution): projects_createdBy_name_key is a PLAIN unique
   //    (D-06 kept it non-partial), so a soft-deleted "E2E Test Project"
@@ -265,7 +282,7 @@ async function seedWorkspaceAndChat(prisma: PrismaClient, adminId: string): Prom
   if (!project) {
     try {
       project = await prisma.project.create({
-        data: { name: "E2E Test Project", createdBy: adminId },
+        data: { name: "E2E Test Project", createdBy: adminId, organizationId: orgId },
         select: { id: true },
       });
       console.log(`[globalSetup] Seeded E2E Test Project id=${project.id}`);
@@ -295,7 +312,7 @@ async function seedWorkspaceAndChat(prisma: PrismaClient, adminId: string): Prom
   const existingWs = await prisma.workspace.findUnique({ where: { id: WORKSPACE_ID } });
   if (!existingWs) {
     await prisma.workspace.create({
-      data: { id: WORKSPACE_ID, projectId: project.id, name: "Elegregio" },
+      data: { id: WORKSPACE_ID, projectId: project.id, name: "Elegregio", organizationId: orgId },
     });
     console.log(`[globalSetup] Seeded workspace ${WORKSPACE_ID} ("Elegregio")`);
   } else if (existingWs.deletedAt !== null) {
@@ -320,6 +337,21 @@ async function seedWorkspaceAndChat(prisma: PrismaClient, adminId: string): Prom
     console.log(`[globalSetup] Seeded WorkspaceAccess for admin on workspace ${WORKSPACE_ID}`);
   }
 
+  // 3b. Ensure the workspace agent config exists. The product creates this
+  //     row lazily at the first chat (orchestrator.ts), so a fresh E2E DB has
+  //     none and GET /api/workspaces/:id/agent-config 404s before any chat
+  //     runs. Specs that read/merge enabledSkills (Gmail, MCP connector
+  //     tools) assume the row is there, exactly as it is on the dev DB.
+  const existingAgentConfig = await prisma.workspaceAgentConfig.findUnique({
+    where: { workspaceId: WORKSPACE_ID },
+  });
+  if (!existingAgentConfig) {
+    await prisma.workspaceAgentConfig.create({
+      data: { workspaceId: WORKSPACE_ID, organizationId: orgId },
+    });
+    console.log(`[globalSetup] Seeded WorkspaceAgentConfig for workspace ${WORKSPACE_ID}`);
+  }
+
   // 4. Ensure at least one Chat exists in the workspace (so createChatId
   //    always finds >=1 chat even if the POST /chat fails).
   const existingChat = await prisma.chat.findFirst({
@@ -328,16 +360,26 @@ async function seedWorkspaceAndChat(prisma: PrismaClient, adminId: string): Prom
   });
   if (!existingChat) {
     await prisma.chat.create({
-      data: { workspaceId: WORKSPACE_ID, name: "E2E Seeded Chat" },
+      data: { workspaceId: WORKSPACE_ID, name: "E2E Seeded Chat", organizationId: orgId },
     });
     console.log(`[globalSetup] Seeded chat in workspace ${WORKSPACE_ID}`);
   }
 
   // 5. Seed a chat with user + assistant messages for edit/regenerate tests.
-  //    The chat-edit-regenerate.spec.ts test needs both a user message (with
-  //    an Edit button) and an assistant message (with a Regenerate button).
-  //    We seed these directly via Prisma because the /chat endpoint triggers
-  //    an LLM call which may not be available in CI.
+  //    The chat-edit-regenerate.spec.ts test needs both a user message and an
+  //    assistant message, and the UI attaches "Regenerate" to the LAST turn
+  //    only — which must therefore be an assistant turn.
+  //
+  //    The timestamps are explicit and increasing: one multi-row INSERT makes
+  //    Postgres evaluate now() once, so all four rows share createdAt and
+  //    chatList.ts (createdAt desc, id desc → reversed) breaks the ties by
+  //    random UUID, sometimes rendering a user turn last (no Regenerate
+  //    button anywhere). Delete-then-create makes the seed re-runnable: a
+  //    previously seeded DB is realigned on every run instead of keeping the
+  //    old identical timestamps.
+  //
+  //    Seeded directly via Prisma because the /chat endpoint triggers an LLM
+  //    call which may not be available in CI.
   const EDIT_TEST_CHAT_NAME = "E2E Edit Test Chat";
   let editChat = await prisma.chat.findFirst({
     where: { workspaceId: WORKSPACE_ID, name: EDIT_TEST_CHAT_NAME, deletedAt: null },
@@ -345,37 +387,39 @@ async function seedWorkspaceAndChat(prisma: PrismaClient, adminId: string): Prom
   });
   if (!editChat) {
     editChat = await prisma.chat.create({
-      data: { workspaceId: WORKSPACE_ID, name: EDIT_TEST_CHAT_NAME },
+      data: { workspaceId: WORKSPACE_ID, name: EDIT_TEST_CHAT_NAME, organizationId: orgId },
       select: { id: true },
     });
-    await prisma.chatMessage.createMany({
-      data: [
-        {
-          chatId: editChat.id,
-          role: "user",
-          content: "What is the capital of Italy?",
-        },
-        {
-          chatId: editChat.id,
-          role: "assistant",
-          content: "The capital of Italy is Rome.",
-          metadata: JSON.stringify({ modelUsed: "e2e-test-model", providerUsed: "e2e" }),
-        },
-        {
-          chatId: editChat.id,
-          role: "user",
-          content: "And what about France?",
-        },
-        {
-          chatId: editChat.id,
-          role: "assistant",
-          content: "The capital of France is Paris.",
-          metadata: JSON.stringify({ modelUsed: "e2e-test-model", providerUsed: "e2e" }),
-        },
-      ],
-    });
-    console.log(`[globalSetup] Seeded edit test chat ${editChat.id} with 4 messages`);
   }
+  const editChatId = editChat.id;
+  const BASE = Date.now() - 60_000;
+  const editMessages = [
+    {
+      role: "user",
+      content: "What is the capital of Italy?",
+    },
+    {
+      role: "assistant",
+      content: "The capital of Italy is Rome.",
+      metadata: JSON.stringify({ modelUsed: "e2e-test-model", providerUsed: "e2e" }),
+    },
+    {
+      role: "user",
+      content: "And what about France?",
+    },
+    {
+      role: "assistant",
+      content: "The capital of France is Paris.",
+      metadata: JSON.stringify({ modelUsed: "e2e-test-model", providerUsed: "e2e" }),
+    },
+  ].map((message, i) => ({
+    ...message,
+    chatId: editChatId,
+    createdAt: new Date(BASE + i * 1000),
+  }));
+  await prisma.chatMessage.deleteMany({ where: { chatId: editChatId } });
+  await prisma.chatMessage.createMany({ data: editMessages });
+  console.log(`[globalSetup] Seeded edit test chat ${editChatId} with 4 messages`);
 }
 
 /**
@@ -692,7 +736,27 @@ async function seedE2eFixtures(prisma: PrismaClient): Promise<void> {
     console.error("[globalSetup] No admin user found — skipping E2E fixture seeding");
     return;
   }
-  // Wizard-mode heal (Rule 1, 182-04 Task 2): the frontend renders the Setup
+  // v0.24 multi-tenant (SaaS-01): every tenant-scoped row carries organizationId
+  // (non-null FK) — the legacy fixture creates predate that invariant and only
+  // worked against the backfilled shared dev DB. Anchor every fixture row to
+  // the boot-seeded "Default" org (nil-uuid); resolved dynamically first so a
+  // future re-seed with a real org id stays correct.
+  const orgRow = await prisma.organization.findFirst({ orderBy: { createdAt: "asc" }, select: { id: true } });
+  const orgId = orgRow?.id ?? "00000000-0000-0000-0000-000000000000";
+  // The sibling SaaS plugin registers a QuotaEnforcer that resolves
+  // Organization.plan at request time (free: 0 widgets, 1 skill, 2 seats) and
+  // 402s the feature specs. The E2E org is a feature fixture, not a Free-plan
+  // test: pin a paid tier (team: 10 projects, 5 widgets, 10 skills, 20 seats)
+  // so the plugin's limits do not masquerade as core regressions. CI has no
+  // plugin, so this is a no-op there. updateMany is idempotent and does not
+  // throw when the default org is absent on an unmigrated DB.
+  const planResult = await prisma.organization.updateMany({
+    where: { id: orgId },
+    data: { plan: "team" },
+  });
+  if (planResult.count > 0) {
+    console.log(`[globalSetup] E2E org ${orgId} pinned to plan=team (sibling QuotaEnforcer fixture)`);
+  }
   // Wizard INSTEAD of the login page whenever
   // /api/system/is-initialized returns setupWizardMode="active" (App.tsx
   // wizard-vs-login gate) — even when an admin user exists. The shared dev
@@ -717,6 +781,8 @@ async function seedE2eFixtures(prisma: PrismaClient): Promise<void> {
   await seedWorkspaceAndChat(prisma, admin.id);
   await seedApiKey(prisma, admin.id);
   await seedWidgetWhitelist(prisma);
+  // Model-resolution fixtures — MUST run before the specs that chat.
+  await seedE2eProvider(prisma);
   // Phase 182 (182-PLAN-04 Task 1): org-b fixture — additive second-tenant
   // seed for the Phase 185 leak-detector suites (Pitfall 12 half-b). Runs on
   // all three REST-path branches via seedE2eFixturesViaFreshClient.
@@ -724,10 +790,78 @@ async function seedE2eFixtures(prisma: PrismaClient): Promise<void> {
   await clearMustChangePassword(prisma);
 }
 
+/**
+ * Deterministic provider + model rows for the model-resolving specs.
+ *
+ * Several specs pin CONCRETE coordinates that only ever existed in the
+ * owner's live dev DB (where a real ollama daemon answered /api/tags):
+ *   - workspace-access.spec.ts pins PROVIDER_ID f0e5783e-… with
+ *     "deepseek-v4.1-flash:cloud";
+ *   - mcp-connector-tools / gmail-marketplace-oauth PATCH chats to
+ *     "deepseek-v4-flash:cloud";
+ *   - the Chat.model column default is "qwen2.5:3b".
+ * `resolveProviderConfigStrict()` rejects any model without a matching
+ * ProviderModel row (`MODEL_NOT_AVAILABLE`), so on a fresh CI database every
+ * one of those chat turns answered 500 while the suite was not running.
+ * Seeded idempotently here so the harness is environment-independent — the
+ * scripted fake ollama serves the requests regardless of the model name.
+ *
+ * `isLocal` mirrors the product derivation (`!:cloud`): the :cloud names are
+ * ollama-cloud relays served THROUGH the local daemon, so the baseUrl stays
+ * the daemon (OLLAMA_BASE_URL, which playwright.config points at the fake).
+ */
+const E2E_PROVIDER_ID = "f0e5783e-d83a-4577-b86a-1f0aebd69abf";
+const E2E_PROVIDER_MODELS: Array<{ name: string; isLocal: boolean }> = [
+  { name: "deepseek-v4.1-flash:cloud", isLocal: false },
+  { name: "deepseek-v4-flash:cloud", isLocal: false },
+  { name: "qwen2.5:3b", isLocal: true },
+  { name: "e2e-fake-model", isLocal: true },
+];
+
+async function seedE2eProvider(prisma: PrismaClient): Promise<void> {
+  // HARDCODED to the in-spec fake ollama (playwright.config.ts:75 documents the
+  // fixed port trio 45913/45914/45915). Reading OLLAMA_BASE_URL here would pick
+  // up the owner's root .env (http://localhost:11434) and the seeded row would
+  // win over the fake — the request then reaches the REAL daemon and comes back
+  // with a live upstream error ("deepseek-v4-flash:0731 was retired…"), which is
+  // exactly what happened on the first run of this fixture.
+  const baseUrl = "http://127.0.0.1:45915";
+  await prisma.provider.upsert({
+    where: { id: E2E_PROVIDER_ID },
+    update: { isEnabled: true, isDefault: true, baseUrl },
+    create: {
+      id: E2E_PROVIDER_ID,
+      name: "E2E Ollama",
+      type: "ollama",
+      baseUrl,
+      isEnabled: true,
+      isDefault: true,
+    },
+  });
+  for (const model of E2E_PROVIDER_MODELS) {
+    await prisma.providerModel.upsert({
+      where: { providerId_name: { providerId: E2E_PROVIDER_ID, name: model.name } },
+      update: { isEnabled: true, isAvailable: true, isLocal: model.isLocal },
+      create: {
+        providerId: E2E_PROVIDER_ID,
+        name: model.name,
+        displayName: model.name,
+        isLocal: model.isLocal,
+        isEnabled: true,
+        isAvailable: true,
+        isDefault: model.name === "deepseek-v4.1-flash:cloud",
+      },
+    });
+  }
+  console.log(
+    `[globalSetup] Seeded E2E provider ${E2E_PROVIDER_ID} with ${E2E_PROVIDER_MODELS.length} models (baseUrl ${baseUrl})`,
+  );
+}
+
 export default async function globalSetup(): Promise<void> {
   let ctx: APIRequestContext | undefined;
   try {
-    ctx = await pwRequest.newContext({ baseURL: SERVER_URL });
+    ctx = await pwRequest.newContext({ baseURL: SERVER_ORIGIN });
 
     // 0. Fresh-install path (CI: quick 260831-sqr): on an empty DB the boot
     //    derives setup_wizard_mode="active" and the bootstrap-admin seed
@@ -772,6 +906,21 @@ export default async function globalSetup(): Promise<void> {
       const existing = widgets.find(w => w.name === E2E_WIDGET_NAME);
       if (existing) {
         process.env.E2E_WIDGET_ID = existing.id;
+        // Phase 252 code review WR-01: the reuse arm must satisfy the same
+        // precondition the create arm does. A widget seeded before the
+        // per-widget origin allowlist (or deactivated elsewhere) would make
+        // widget-origin-allowlist.spec.ts assert a `frame-ancestors *` document
+        // and never observe the 403. Pin the allowlist on reuse too.
+        const pinRes = await ctx.put(`/api/widgets/${existing.id}`, {
+          headers,
+          data: { allowedOrigins: JSON.stringify([FRONTEND_ORIGIN]), isActive: true },
+          timeout: 10000,
+        });
+        if (!pinRes.ok()) {
+          console.warn(
+            `[globalSetup] could not pin the reused widget's allowlist (${pinRes.status()}) — widget-origin-allowlist will fail`,
+          );
+        }
         console.log(`[globalSetup] Reused existing E2E widget id=${existing.id}`);
         // Phase 103: seed E2E fixtures even when reusing the widget.
         await seedE2eFixturesViaFreshClient();
@@ -785,7 +934,7 @@ export default async function globalSetup(): Promise<void> {
       headers,
       data: {
         name: E2E_WIDGET_NAME,
-        allowedOrigins: JSON.stringify([ALLOWED_ORIGIN]),
+        allowedOrigins: JSON.stringify([FRONTEND_ORIGIN]),
       },
       timeout: 10000,
     });

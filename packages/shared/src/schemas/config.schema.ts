@@ -1,11 +1,30 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { z } from "zod";
+import { vectorDbProviderSchema } from "./env.schema";
+import { UI_LANGUAGE_CODES } from "../constants/uiLanguages";
 
 // ===== System Config Schemas =====
+
+/**
+ * Phase 252 (S-251-14): org target for the settings routes (moved verbatim
+ * from `routes/settings.ts`).
+ */
+export const orgIdQuerySchema = z.object({ organizationId: z.string().uuid() });
+
+/**
+ * Phase 252 (S-251-14): body of POST /api/system/settings/vector-db-test
+ * (moved verbatim from `routes/settings.ts`). The provider vocabulary is the
+ * shared one; url/apiKey are optional.
+ */
+export const vectorDbTestSchema = z.object({
+  provider: vectorDbProviderSchema,
+  url: z.string().optional(),
+  apiKey: z.string().optional(),
+});
 
 export const configKeySchema = z.enum([
   // LLM Configuration
@@ -90,6 +109,29 @@ export const configKeySchema = z.enum([
   // members bypass DLP redaction. Admin-editable via PUT /api/system/settings
   // (NOT ALWAYS_READONLY). String VALUE carries a JSON array of role names.
   "DLP_BYPASS_ROLES",
+  // Phase 248 (CORE-02, D-18/D-20) — DLP unmask-history retention (days).
+  // Global scope, cascade DB > ENV > default via getSetting; the uppercase
+  // name keeps the free `process.env[key]` override for air-gapped deploys
+  // that configure without a UI. CONFIG_DEFAULTS seeds "" (the
+  // chat_message_retention_days precedent): the empty sentinel lets the ENV
+  // tier through, while resolveUnmaskRetentionDays applies the effective
+  // 365-day default (floor 90, no off-switch — 0 is NOT "never prune").
+  "DLP_UNMASK_RETENTION_DAYS",
+  // Phase 255 (LANG-01/LANG-03, D-04/D-06) — instance UI-language policy.
+  // Global-only: both keys live on the global row and have no per-organization
+  // override. CONFIG_DEFAULTS seeds "" (the chat_message_retention_days
+  // sentinel): the empty default keeps the ENV tier alive (DB > ENV > default)
+  // until an admin writes a non-empty row. The SOLE write path is the dedicated
+  // route PUT /api/system/settings/languages — the generic bulk PUT rejects
+  // both keys at the schema boundary (bulkSetConfigSchema).
+  "UI_LANGUAGES_ENABLED",
+  "UI_DEFAULT_LANGUAGE",
+  // Phase 259 (PROF-01) — profile-image size cap (KB). Global-only config key
+  // resolved DB > ENV > default via getSetting; CONFIG_DEFAULTS seeds "" so the
+  // ENV tier stays live. The SOLE write path is the dedicated route
+  // PUT /api/system/settings/avatar-cap — the generic bulk PUT rejects the key
+  // at the schema boundary (bulkSetConfigSchema).
+  "AVATAR_MAX_SIZE_KB",
   // Phase 189 (WSIS-04, D-13): workspace role-graded enforcement kill-switch.
   // FLIPPED "false"→"true" on 2026-09-16 (Plan 189-04 Task 2) after the
   // checkpoint approved it on the three parity-evidence classes: Plan 02
@@ -176,7 +218,132 @@ export const configKeySchema = z.enum([
   // per-user override > preset > unlimited (fail-open).
   "QUOTA_TOKEN_DEFAULT",
   "QUOTA_STORAGE_GB_DEFAULT",
+
+  // Phase 216 (COST-01/02, D-06/D-08) — COST quota preset (EUR decimal
+  // string, ""/"0" sentinel = unset → unlimited fail-open) + unpriced-model
+  // fallback rates in integer cents per 1M tokens (SC-4: a model without
+  // pricing NEVER bypasses the quota — non-zero built-in floor, warning log).
+  // Admin-editable via PUT /api/system/settings (NOT ALWAYS_READONLY).
+  // Phase 217 (OCR-01/02/03, D-03/D-04): OCR engine + runtime language set.
+  //   OCR_ENGINE  "tesseract" | "ollama"  (unset/"tesseract" = air-gapped
+  //               default per D-02; "ollama" = the quality opt-in; invalid →
+  //               tesseract + warn, fail-open).
+  //   OCR_LANGS   "+"-joined tesseract codes of the BUNDLE set (deu eng fra
+  //               ita por rus spa); default "eng"; missing entries skipped
+  //               with a warning (never a CDN fetch).
+  "OCR_ENGINE",
+  "OCR_LANGS",
+  "QUOTA_COST_EUR_DEFAULT",
+  "QUOTA_COST_FALLBACK_INPUT_CENTS_PER_1M",
+  "QUOTA_COST_FALLBACK_OUTPUT_CENTS_PER_1M",
+  // quick 20261006-quota-tiers (QT-3) — the named-plan catalog. A JSON object
+  // string: { "tier-name": { "limitEur": N } } (1..50 tiers, name
+  // [a-z0-9-]{1,30}, limitEur ≤2-fraction positive ≤ 1M€). "" = NO catalog
+  // (no tier arm in the resolve chain). Admin-editable like the other preset
+  // keys (NOT ALWAYS_READONLY); validated by quotaTierCatalogSchema —
+  // resolveCostQuota resolves a user's costQuotaTier THROUGH it (source
+  // "tier"), the quota dialog assigns a tier per user (admin-only), broken
+  // JSON at READ time fails the TIER ARM only (fail-open to the preset,
+  // D-08 doctrine).
+  "QUOTA_COST_TIERS",
+
+  // Phase 208 (AUTH-01/02, D-02) — SMTP mail config. "" default = NOT
+  // configured: the mailer degrades to the operator WARN-log carrier (D-03)
+  // and forgot-password keeps its uniform non-enumerating contract. SMTP_PASS
+  // is stored encrypted (encryptionService, per-call decrypt — D-02). NOT
+  // ALWAYS_READONLY: admin-editable via the Settings → Security panel (Plan
+  // 208-04), with logEvent audit on every toggle/config write (D-16).
+  "SMTP_HOST",
+  "SMTP_PORT",
+  "SMTP_SECURE",
+  "SMTP_USER",
+  "SMTP_PASS",
+  "SMTP_FROM",
+
+  // Phase 208 (AUTH-02, D-13) — policy toggles (admin-settable, DB-overridable;
+  // see CONFIG_DEFAULTS comment for the sentinel semantics).
+  "AUTH_RESET_VIA_EMAIL",
+  "ORG_USER_CEILING",
+
+  // Phase 221 (INSTLIC-02) — instance license slot (no-.env enterprise
+  // paste). Value = AES-256-GCM ciphertext of the license JWT
+  // (encryptionService, write-seam — SMTP_PASS discipline); consumption
+  // decrypts per resolution call. "" / missing row = unset → resolution
+  // falls to the ENV LICENSE_KEY / verified-plugin-row fallback / Community
+  // (boot + runtime parity via resolveInstanceLicenseFromDB). SOLE write
+  // path is the dedicated admin route PUT /api/license/instance — bulk
+  // updateSettings REJECTS the key (the chat_message_retention_days D-09
+  // precedent: a plaintext JWT must never land unverified) and
+  // getAllSettings NEVER lists the row (ciphertext discipline: its metadata
+  // rides the admin GET /api/license/instance status route). NOT in
+  // ALWAYS_READONLY by intent: DB wins over ENV, so a UI paste takes
+  // precedence over a stale env LICENSE_KEY (the plugin-row fallback
+  // already overrides the env-derived cached license at boot — the same
+  // DB>ENV precedence doctrine).
+  "INSTANCE_LICENSE",
 ]);
+
+/**
+ * Phase 255 (LANG-01, D-07/D-08) — the whole instance language policy body of
+ * the dedicated admin route PUT /api/system/settings/languages.
+ *
+ * `strictObject` rejects unknown keys instead of silently stripping them, so an
+ * `organizationId` in the body is an explicit 400 (the two keys are global-only)
+ * and never a 200 with a `rejected[]` item. The superRefine rejects a duplicate
+ * code and a default outside the enabled set — the write-time half of D-07; the
+ * read-time resolver still clamps garbage fail-open as defence in depth.
+ */
+export const languagePolicySchema = z
+  .strictObject({
+    enabledLanguages: z
+      .array(z.enum(UI_LANGUAGE_CODES))
+      .min(1, "At least one language is required")
+      .max(UI_LANGUAGE_CODES.length),
+    defaultUiLanguage: z.enum(UI_LANGUAGE_CODES),
+  })
+  .superRefine((value, ctx) => {
+    if (new Set(value.enabledLanguages).size !== value.enabledLanguages.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["enabledLanguages"],
+        message: "Duplicate language code",
+      });
+    }
+    if (!value.enabledLanguages.includes(value.defaultUiLanguage)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["defaultUiLanguage"],
+        message: "Default language must be in the enabled set",
+      });
+    }
+  });
+
+export type LanguagePolicyInput = z.infer<typeof languagePolicySchema>;
+
+/**
+ * Phase 259 (PROF-01) — the whole instance profile-image size-cap body of the
+ * dedicated admin route PUT /api/system/settings/avatar-cap.
+ *
+ * `maxSizeKb: null` is the RESET convention: the service writes the empty
+ * sentinel (never deletes a row) and the next read falls back to ENV and then
+ * the 512 KB default. A number is clamped by the SERVER into the
+ * `[64, 5120]` KB window before it is persisted — the schema only guarantees
+ * an integer within the safe-integer range, so a `0` or `999999` is a legal
+ * request that the write seam bounds (the echo reports the stored bound).
+ *
+ * `strictObject` rejects unknown keys instead of silently stripping them, so an
+ * `organizationId` in the body is an explicit 400 (the key is global-only).
+ */
+export const avatarCapSchema = z.strictObject({
+  maxSizeKb: z
+    .number()
+    .int()
+    .min(-Number.MAX_SAFE_INTEGER)
+    .max(Number.MAX_SAFE_INTEGER)
+    .nullable(),
+});
+
+export type AvatarCapInput = z.infer<typeof avatarCapSchema>;
 
 export const setConfigSchema = z.object({
   key: configKeySchema,
@@ -189,9 +356,60 @@ export const setConfigSchema = z.object({
   organizationId: z.string().uuid().optional(),
 });
 
-export const bulkSetConfigSchema = z.object({
-  configs: z.array(setConfigSchema),
-});
+export const bulkSetConfigSchema = z
+  .object({
+    configs: z.array(setConfigSchema),
+  })
+  // Phase 252 plan 15 (S-251-06, T-252-33): the SAME key may not appear twice
+  // in one request, whichever scope each item names. The route's audit block
+  // used to resolve an entry's organization from a key→org map built on the
+  // request, where the last duplicate won — a write could be attributed to a
+  // scope that was never written. Rejecting the duplicate at the schema closes
+  // the ambiguity before any write or audit row.
+  .superRefine((data, ctx) => {
+    const seen = new Set<string>();
+    data.configs.forEach((config, index) => {
+      // Phase 255 (LANG-01, D-06/D-08) — the two language keys have a DEDICATED
+      // write surface (PUT /api/system/settings/languages). The generic bulk
+      // path must reject them at the schema boundary, so an org-targeted or
+      // malformed write can never be absorbed into a 200 `rejected[]` item
+      // (the chat_message_retention_days / INSTANCE_LICENSE precedent).
+      if (
+        config.key === "UI_LANGUAGES_ENABLED" ||
+        config.key === "UI_DEFAULT_LANGUAGE"
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index, "key"],
+          message:
+            "UI language keys are written only through PUT /api/system/settings/languages",
+        });
+      }
+      // Phase 259 (PROF-01) — the profile-image size cap has a DEDICATED write
+      // surface (PUT /api/system/settings/avatar-cap) whose strict schema and
+      // server-side clamp own its contract. The generic bulk path must reject
+      // the key at the schema boundary, so an org-targeted or unclamped write
+      // can never be absorbed into a 200 `rejected[]` item (the
+      // chat_message_retention_days / INSTANCE_LICENSE / UI-language precedent).
+      if (config.key === "AVATAR_MAX_SIZE_KB") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index, "key"],
+          message:
+            "AVATAR_MAX_SIZE_KB is written only through PUT /api/system/settings/avatar-cap",
+        });
+      }
+      if (seen.has(config.key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index],
+          message: `Duplicate config key: ${config.key}`,
+        });
+        return;
+      }
+      seen.add(config.key);
+    });
+  });
 
 export type ConfigKey = z.infer<typeof configKeySchema>;
 export type SetConfigInput = z.infer<typeof setConfigSchema>;

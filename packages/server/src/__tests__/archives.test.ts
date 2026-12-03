@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -63,6 +63,12 @@ jest.mock("../middleware/auth", () => ({
             { permissionName: "archive:read" },
             { permissionName: "archive:write" },
             { permissionName: "archive:delete" },
+            // Phase 215 (VIS-06, D-04/Pitfall-5): aligned with mockAuth.ts's
+            // adminUser — admin-001 carries admin:settings so isAdmin()
+            // short-circuits getVisibilityScope to visibleUserIds null and
+            // the list where-pin stays byte-green (the D-06
+            // admin-byte-invariance proof for the scoped list arm).
+            { permissionName: "admin:settings" },
           ],
         },
       }],

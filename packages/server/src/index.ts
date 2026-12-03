@@ -1,8 +1,9 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
+import { createHash } from "node:crypto";
 import path from "path";
 import fs from "fs";
 import express, { json, type Express, type Request, type Response } from "express";
@@ -12,27 +13,56 @@ import cookieParser from "cookie-parser";
 import swaggerUi from "swagger-ui-express";
 import { AVATAR_SIZES } from "./services/avatarService";
 import { getStorageProvider } from "./services/storageProvider";
+// Phase 210 (FILEORG-01): serving-reader parity — the avatar handler probes
+// the v2 per-user key (builder-minted, same chain the writer used) before
+// the 184-era key and the legacy fs arm.
+import { buildUserStorageKey } from "./services/storage/userStorageKeys";
 import { DEFAULT_ORG_ID } from "@simmetric-chat/shared";
 import { apiRateLimiter } from "./middleware/rateLimit";
 import { getEnv } from "./config/env";
+import { DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
 import { swaggerSpec } from "./config/swagger";
 import { logger } from "./utils/logger";
 import { requestIdMiddleware, sendError } from "./utils/httpError";
+// Phase 249 (LOCK-03, D-04): the two lock-coordination error classes the
+// catch-all maps to 409/503. The mapping exists HERE and nowhere else — every
+// route only rethrows them (isLockCoordinationError).
+import { DistributedLockBusyError, LockUnavailableError } from "./services/distributedLock";
 import prisma from "./utils/prisma";
 
 // Phase 140 (EPA-01) — enterprise plugin loader + shutdown seam.
 import { loadEnterprisePlugin } from "./services/enterpriseLoader";// Phase 186 (SAAS-05, D-08): SaaS plugin loader + shutdown seam — shares the
 // pluginLoaderCore machinery (fail-loud semantics verbatim, D-09).
 import { loadSaaSPlugin } from "./services/saasLoader";
+// Phase 18 (HARDEN-01, D-03): declare the cost-enforcement posture ONCE after
+// the SaaS plugin has had its chance to register a billing provider.
+import { announceCostEnforcementPosture } from "./services/costEnforcementSeam";
+// Phase 2 (CORE-02): the v3 Web Studio native facade — the fourth loader.
+// Boot order is loadEnterprisePlugin → loadSaaSPlugin → loadWebStudioPlugin →
+// loadManagedPlugins, so the reverse (teardown) order is
+// managed → webstudio → saas → enterprise (D-04).
+import { loadWebStudioPlugin } from "./services/webstudioLoader";
 // Phase 202 (PLGM-02): the managed plugin loader wired into REAL boot
 // (the 202-01 tracer skeleton now runs in the actual boot sequence).
 import { loadManagedPlugins } from "./services/managedLoader";
+// Phase 1 (web-studio risk spike, CORE-01): the core-owned WebSocket upgrade
+// seam. `collectUpgradeRoutes` aggregates the per-loader registries;
+// `attachUpgradeDispatcher` installs the single `'upgrade'` listener ONLY when
+// that aggregate is non-empty. The detacher lives in the dispatcher module and
+// is invoked from `shutdownSequence`.
+import { collectUpgradeRoutes } from "./services/pluginLoaderCore";
+import { attachUpgradeDispatcher } from "./services/upgradeDispatcher";
 import pluginsRoutes from "./routes/plugins";
+// quick 261026-27y (TB-05): installs one authenticated same-origin route per
+// asset mount a plugin registered. An empty registry mounts nothing, so a
+// community build is byte-identical.
+import { installPluginAssetRoutes } from "./routes/pluginAssets";
 // Phase 202 (PLGM-03, D-07/Pitfall 1): the enterprise DB→env instance-license
 // fallback — an additive ASYNC boot step between initLicense() and the
 // enterprise plugin load. NEVER re-declared here — the service is owned
 // by 202-05.
 import { resolveInstanceLicenseFromDB } from "./services/pluginLicenseService";
+import { startLicenseConvergence } from "./services/licenseConvergence";
 // Phase 202 (PLGM-04, D-06): the ONE graceful-shutdown path — extracted to
 // shutdownSequence.ts; SIGTERM/SIGINT AND the restart route all call the
 // same import (never a second restart-specific variant, T-202-10).
@@ -63,6 +93,10 @@ import authRoutes from "./routes/auth";
 // plugin loads (see the boot-sequence mount for the defer-then-serve contract).
 import { createAuthLdapCompositeRouter } from "./routes/authLdapComposite";
 import userRoutes from "./routes/users";
+// Phase 209 (CLOUD-02, COSTS-01/02/03): per-user model-layer routes — mounted
+// BEFORE the generic /:userId patterns in users routes (more-specific paths).
+import userModelRoutes from "./routes/userModels";
+import { meProviderKeysRouter } from "./routes/userModels";
 import roleRoutes from "./routes/roles";
 import agencyRoutes from "./routes/agency";
 import quotaRoutes from "./routes/quota";
@@ -79,11 +113,22 @@ import chatAgentConfigRoutes from "./routes/chatAgentConfig";
 import chatExportRoutes from "./routes/chatExport";
 import chatImportRoutes from "./routes/chatImport";
 import chatTokenRoutes from "./routes/chatTokens";
+// quick 261015-gou: the member-facing per-chat/today cost endpoints, wired
+// for the FIRST time here (the 203-03 file was never mounted; billedByCurrency
+// = the client dashboard's expense dimension).
+import chatCostRoutes from "./routes/chatCost";
 import skillsRoutes from "./routes/skills";
 // Phase 190 (SKIL-01, Pitfall 2): the CRUD + test-preview surface rides its
 // own /api/skills mount; GET /api/agent/skills stays byte-identical.
 import { skillsCrudRouter } from "./routes/skills";
 import mcpRoutes from "./routes/mcp";
+// Phase 221 (PRIVLOG-03): the privacy ledger admin read surface — its OWN
+// community mount (router-level privacy:ledger:read; NOT the EE event-logs).
+import privacyLedgerRoutes from "./routes/privacyLedger";
+// Phase 222 (PRIVIND-03, D-06): the SCOPED privacy-ledger reads for the
+// request panel — chat arm (workspace-scoped chatCrud posture) + document arm
+// (document read-arm guard). Community routes, mounted pre-catch-all.
+import { chatPrivacyLedgerRoutes, documentPrivacyLedgerRoutes, ocrJobPrivacyLedgerRoutes, synthesisRunPrivacyLedgerRoutes } from "./routes/chatPrivacyLedger";
 // Phase 195 (MCPO-01 D-07): the PUBLIC OAuth callback router — mounted at the
 // same path BEFORE mcpRoutes (Pitfall 2 mount-order landmine: inside
 // mcpRoutes the router-level requireAdmin would 401 the IdP browser redirect
@@ -128,12 +173,20 @@ import chatRetentionRoutes from "./routes/chatRetention";
 import dlpPatternsRoutes from "./routes/dlpPatterns";
 import internalWidgetRoutes from "./routes/internalWidget";
 import widgetRoutes from "./routes/widgets";
+import htmlSnippetRoutes from "./routes/htmlSnippets";
 import memoryRoutes from "./routes/memories";
 import providerRoutes from "./routes/providers";
 import wikiChatRoutes from "./routes/wikiChat";
 import wikilinkRoutes from "./routes/wikilinks";
 import filtersRoutes from "./routes/filters";
 import { widgetCors } from "./middleware/widgetCors";
+// TB-04 part 2: the SaaS pricing fallback router (see mountCatchAlls) keeps
+// the surface's historical middleware chain, so Community keeps the frozen
+// license answer byte-for-byte.
+import { authMiddleware } from "./middleware/auth";
+import { tenantContextMiddleware } from "./middleware/tenantContext";
+import { requireAdmin } from "./middleware/rbac";
+import { requireFeature } from "./middleware/license";
 
 // Agent
 import "./agent/builtinSkills";
@@ -161,6 +214,10 @@ import { initMCPReaperScheduler } from "./services/mcpReaperJob";
 // Phase 195 (MCPO-01 D-12): proactive OAuth token refresh — 5-min pg-boss
 // cron, mcpReaperJob idiom, every refresh wrapped in withConnectionLock.
 import { initMCPOAuthRefreshScheduler } from "./services/mcpOAuthRefreshJob";
+// Phase 221 (PRIVLOG-03): hourly ledger retention prune (pg-boss cron).
+import { initPrivacyLedgerPruneScheduler } from "./services/privacyLedgerPruneJob";
+// Phase 248 (CORE-02 / UNMASK-05, D-20): hourly DLP unmask-event retention prune.
+import { initDlpUnmaskPruneScheduler } from "./services/dlpUnmaskPruneJob";
 // D-14: synthesis reaper (pg-boss cron, mirrors mcpReaperJob)
 import { initSynthesisReaperScheduler } from "./services/synthesisReaperJob";
 // Phase 69 (DST-05, D-69-07): UploadDraft reaper — daily 03:00 soft-delete + best-effort unlink
@@ -189,30 +246,16 @@ import { initWikiConsistencyScheduler } from "./services/archiveConsistencyServi
 // pg-boss block); the stop handle rides graceful shutdown (25s long-poll
 // safety).
 import { initConnectorPollScheduler } from "./services/connectors/connectorPoller";
-// Phase 198 (198-04, Rule 3 blocking fix): side-effect import that registers
-// the TelegramAdapter in the platform registry at boot — 198-03 shipped the
-// module-load registerAdapter("telegram") but NO production module imported
-// the file, so the boot registry stayed EMPTY (create/validate/test all
-// 400'd "Platform not implemented yet"; the webhook/polling pipelines failed
-// closed on getAdapter). The import runs for its registration side effect —
-// no symbols are consumed here.
-import "./services/connectors/telegram";
-// Phase 199 (199-03, Pitfall 5 / D-05): the DISCORD side of the 198-04
-// boot-registry lesson — BOTH side-effect imports. discord.ts registers
-// the DiscordAdapter (REST outbound) at module load; discordGateway.ts is
-// the WS inbound manager whose initDiscordGateway()/closeDiscordGateway()
-// are wired in the scheduler cluster + graceful shutdown below.
-import "./services/connectors/discord";
-// Phase 200 (200-01, Pitfall 5 doctrine — the 198-04 boot-registry lesson
-// applies to every adapter): slack.ts registers the SlackAdapter at module
-// load; the import runs for its registration side effect — no symbols
-// consumed here.
-import "./services/connectors/slack";
-// Phase 200 (200-02, same doctrine): whatsapp.ts registers the
-// WhatsappAdapter at module load — the GET/POST /whatsapp/:connectorId/
-// webhook subpaths + the admin create/validate/test routes flip live.
-import "./services/connectors/whatsapp";
-import { initDiscordGateway } from "./services/connectors/discordGateway";
+// Phase 247 (D-04): the platform adapters live in-tree again, but index.ts
+// does NOT import them. initConnectors() (called below in the dev+prod
+// scheduler cluster, AFTER initConnectorPollScheduler) lazy-requires each
+// adapter and registers it in the fail-closed registry. Until that init runs
+// the registry is empty, so every platform route keeps failing closed on
+// isPlatformImplemented (the 198-01b arms). The same init also arms the
+// Discord gateway lifecycle (an immediate reconcile plus the 10s tick), and
+// stopConnectors() tears it down from shutdownSequence BEFORE the Prisma
+// disconnect.
+import { initConnectors } from "./services/connectors/initConnectors";
 
 // Phase 192 (DLP-01/D-12, D-01/D-12): document PII scan + legacy backfill —
 // the first one-shot send/work pg-boss consumers in the repo (plan 02).
@@ -234,10 +277,13 @@ import { autoDetectOllama } from "./services/ollamaAutoDetectService";
 import { refreshModels } from "./services/providerService";
 
 // Config defaults
-import { seedConfigDefaults, ensureSetupWizardMode } from "./services/systemConfigService";
+import { seedConfigDefaults, ensureSetupWizardMode, getSetting } from "./services/systemConfigService";
+// Phase 252 plan 04 (S-251-08, D-03): pure boot advisor for the workspace
+// role-grading flag — advisory only, never a hard fail.
+import { workspaceRoleEnforcementWarning } from "./services/bootGuards";
 
 // Auto-seed (roles, permissions, menu sections, catalog entries, service account)
-import { seedDatabase, seedCatalogEntries, seedServiceAccount, seedWidgetApiKey, seedBootstrapAdmin } from "./services/seedService";
+import { seedDatabase, seedServiceAccount, seedWidgetApiKey, seedBootstrapAdmin } from "./services/seedService";
 // D-11: idempotent backfill of UUID/placeholder ArchivePage titles
 import { backfillArchivePageTitles } from "./services/archivePageTitleBackfill";
 // D-15: idempotent backfill of ArchiveConfig.config.localLLMOnly from
@@ -483,8 +529,26 @@ async function avatarDownloadHandler(req: Request, res: Response): Promise<void>
           select: { organizationId: true },
         });
         const orgId = membership?.organizationId ?? DEFAULT_ORG_ID;
-        const key = `${orgId}/avatars/${size}/${file}`;
         const provider = await getStorageProvider(orgId);
+        // Phase 210 (FILEORG-01): v2 per-user arm FIRST — the SAME chain the
+        // writer used (folder via resolveUserFolder inside the builder,
+        // sanitized + code6-suffixed). Restores S3-configured multi-node
+        // serving parity for post-210 avatars: without this probe the v2
+        // provider bytes are write-only on S3 orgs and 404 on non-upload
+        // nodes. On a probe miss the 184-era key is tried next (pre-210
+        // avatars keep serving from the provider), then the legacy fs arm.
+        const v2Key = await buildUserStorageKey({
+          organizationId: orgId,
+          userId,
+          purpose: "uploads",
+          filename: `avatars/${size}/${file}`,
+        });
+        if (await provider.exists(v2Key)) {
+          const bytes = await provider.get(v2Key);
+          sendAvatarBytes(res, bytes, v2Key);
+          return;
+        }
+        const key = `${orgId}/avatars/${size}/${file}`;
         if (await provider.exists(key)) {
           const bytes = await provider.get(key);
           sendAvatarBytes(res, bytes, key);
@@ -538,6 +602,25 @@ function brandingContentType(file: string): string {
 }
 
 /**
+ * quick 261116-qyj: a CONTENT-addressed validator for the branding icon.
+ *
+ * The uploaded filename is stable across replacements (`app-icon.png`), so the
+ * previous key-based ETag never changed: every revalidation answered 304 and
+ * the browser kept the OLD bytes — the operator re-uploaded an icon and saw no
+ * change ("uploaded, no error, icon unchanged"). Hashing the bytes makes the
+ * validator move exactly when the file does; `no-cache` forces the revalidation
+ * that discovers it. `nosniff` is the serving-side counterpart of the upload
+ * route's header (a response header on the POST cannot protect the GET).
+ */
+function brandingHeaders(bytes: Buffer): Record<string, string> {
+  return {
+    ETag: `"${createHash("sha256").update(bytes).digest("hex")}"`,
+    "Cache-Control": "no-cache",
+    "X-Content-Type-Options": "nosniff",
+  };
+}
+
+/**
  * Phase 184 (D-04) — GET /branding/:file
  *
  * Same shape as the avatar handler: key {orgId}/branding/{file} (org from
@@ -579,7 +662,10 @@ async function brandingDownloadHandler(req: Request, res: Response): Promise<voi
       if (await provider.exists(key)) {
         const bytes = await provider.get(key);
         res.status(200);
-        res.setHeader("ETag", `"${key}"`);
+        // quick 261116-qyj: content-addressed ETag + no-cache (stable filename).
+        for (const [name, value] of Object.entries(brandingHeaders(bytes))) {
+          res.setHeader(name, value);
+        }
         res.setHeader("Content-Type", brandingContentType(file));
         res.send(bytes);
         return;
@@ -597,7 +683,10 @@ async function brandingDownloadHandler(req: Request, res: Response): Promise<voi
     const legacy = readLegacyFile("storage/branding", file);
     if (legacy) {
       res.status(200);
-      res.setHeader("ETag", `"legacy-branding-${file}"`);
+      // quick 261116-qyj: same content-addressed validator as the provider arm.
+      for (const [name, value] of Object.entries(brandingHeaders(legacy))) {
+        res.setHeader(name, value);
+      }
       res.setHeader("Content-Type", brandingContentType(file));
       res.send(legacy);
       return;
@@ -609,6 +698,27 @@ async function brandingDownloadHandler(req: Request, res: Response): Promise<voi
     });
     sendNotFound(res);
   }
+}
+
+/**
+ * T-DRD-01 mount predicate for `/api/__tests__` (the e2eHelpers router).
+ *
+ * Non-production is necessary but NOT sufficient: the router is an
+ * unauthenticated injection/process-spawn surface, so it mounts only when an
+ * explicit harness signal is present — `E2E_RUN=1` (set by
+ * playwright.config.ts's webServer env) or `NODE_ENV=test`. Exported pure so
+ * the gate is unit-testable without booting the app.
+ */
+export function isE2eHelpersMounted(env: {
+  NODE_ENV?: string;
+  E2E_RUN?: string;
+}): boolean {
+  // Written through a local (and never as an inline guard) so this predicate
+  // is not mistaken for the canonical production scheduler block that
+  // bootOrder.test.ts locates by regex.
+  const isProduction = env.NODE_ENV === "production";
+  if (isProduction) return false;
+  return env.E2E_RUN === "1" || env.NODE_ENV === "test";
 }
 
 /**
@@ -676,9 +786,23 @@ export function createApp(): Express {
     }
     next();
   });
-  // D-09 — aligned to 100mb for coherence with multer (100MB) and nginx (100m).
+  // D-09 — the JSON body limit tracks the multer wall: MAX_UPLOAD_SIZE_MB
+  // (default 100mb) keeps the historical coherence with multer (100MB) and
+  // nginx (100m) while letting operators raise BOTH without a code edit.
   // NOTE: express.json does NOT gate multipart uploads (multer does) — Pitfall 7.
-  app.use(express.json({ limit: "100mb" }));
+  //
+  // Phase 15 UAT (2026-11-20) — the SaaS billing webhook verifies its
+  // HMAC-SHA256 signature over the RAW body bytes. Body parsers are skip-once
+  // (`req._body`), so the global JSON parser below would consume the payload
+  // first and the plugin's router-local `express.raw` could never see a
+  // Buffer: every LemonSqueezy delivery answered 500 (the signature check
+  // threw on a parsed object). Capture the raw bytes for that ONE path before
+  // the global parser; the plugin router's own `express.raw` then no-ops.
+  app.use(
+    "/api/saas/webhooks",
+    express.raw({ type: "application/json", limit: "1mb" }),
+  );
+  app.use(express.json({ limit: `${(getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB)}mb` }));
   app.use(cookieParser(getEnv().JWT_SECRET));
   app.use(apiRateLimiter);
 
@@ -722,7 +846,7 @@ export function createApp(): Express {
   //     PUT /api/archives/import/:jobId/callback) — X-Collector-Secret
   //     service-to-service, NO principal; run with the bypass sentinel
   //     set (req.tenantBypass, D-05 — citeable in the org-b suite).
-  //  7. MCP SSE stream + message (agent/mcpServer.ts mountMCPServer) —
+  //  7. MCP Streamable HTTP (agent/mcpServer.ts mountMCPServer) —
   //     admin/loopback platform surface (D-05 bypass, citeable in the
   //     org-b suite). The /api/mcp-connections CRUD router DOES get the
   //     tenant slot (MCPConnection is Tier-A).
@@ -757,6 +881,11 @@ export function createApp(): Express {
   // Phase 143 (EPA-03) Plan 02: samlRoutes + oidcRoutes moved to the
   // enterprise plugin — mounted via ctx.mountPublic("/api/auth", ...) in
   // register(ctx). scimRoutes moved too (ctx.mountPublic("/scim/v2", ...)).
+  // Phase 209 (CLOUD-02, COSTS-01/02/03): per-user model-layer routes —
+  // mounted BEFORE users routes so the more-specific /:userId/models/...
+  // patterns match first.
+  app.use("/api/users", userModelRoutes);
+  app.use("/api/me", meProviderKeysRouter); // Phase 209 (COSTS-01): own-key family
   app.use("/api/users", userRoutes);
   app.use("/api/roles", roleRoutes);
   // Phase 206 (AGENCY-01, D-07): web-agency sub-user management — gated on
@@ -774,7 +903,16 @@ export function createApp(): Express {
   app.use("/api/workspaces", chatExportRoutes);
   app.use("/api/workspaces", chatImportRoutes);
   app.use("/api/workspaces", chatTokenRoutes);
+  // quick 261015-gou: the member cost endpoints (per-chat + today) — the
+  // client expense dashboard's data source, mounted BELOW the token routes
+  // (Express matches in registration order; paths are distinct so the
+  // order is a read-order convention only).
+  app.use("/api/workspaces", chatCostRoutes);
   app.use("/api/workspaces", chatCrudRoutes);
+  app.use("/api/workspaces", chatPrivacyLedgerRoutes);
+  app.use("/api", documentPrivacyLedgerRoutes);
+  app.use("/api", ocrJobPrivacyLedgerRoutes);
+  app.use("/api", synthesisRunPrivacyLedgerRoutes);
   app.use("/api/workspaces", chatAgentConfigRoutes);
   app.use("/api/agent", skillsRoutes);
   // Phase 190 (SKIL-01 D-21): the custom-skill CRUD + test-preview mount.
@@ -791,6 +929,9 @@ export function createApp(): Express {
   app.use("/api/plugins", pluginsRoutes);
   app.use("/api/mcp-connections", mcpOAuthCallbackRouter);
   app.use("/api/mcp-connections", mcpRoutes);
+  // Phase 221 (PRIVLOG-03): the privacy ledger — admin read route, mounted
+  // BEFORE the catch-alls with the other routers.
+  app.use("/api/privacy-ledger", privacyLedgerRoutes);
   app.use("/api/mcp-marketplace", marketplaceRoutes);
   // Phase 198 (198-01b, D-06): chat-connector surface — the PUBLIC webhook
   // mini-router mounts FIRST (platform signature is its only auth, NO RBAC),
@@ -805,11 +946,16 @@ export function createApp(): Express {
   app.use("/api/connectors", connectorsWebhookRouter);
   app.use("/api/connectors", connectorsRoutes);
   // T-DRD-01: the e2eHelpers router is an unauthenticated process-spawn
-  // surface (start/stop echo MCP server) — its own doc comment promises
-  // dev/test-only, and this gate enforces it. Production boots 404 here.
-  // E2E is unaffected: playwright.config.ts boots the server with default
-  // NODE_ENV (development); E2E_RUN=1 does not set NODE_ENV.
-  if (getEnv().NODE_ENV !== "production") {
+  // surface (start/stop echo MCP server, connector fake-kit injection) — its
+  // own doc comment promises dev/test-only, and this gate enforces it.
+  // Production boots 404 here.
+  //
+  // Opt-in, not opt-out: non-production is necessary but NOT sufficient. The
+  // router mounts only when an explicit harness signal is present —
+  // `E2E_RUN=1` (playwright.config.ts webServer env) or NODE_ENV=test. A
+  // staging/dev deployment that happens to run with NODE_ENV=development no
+  // longer exposes an unauthenticated injection surface by default.
+  if (isE2eHelpersMounted({ NODE_ENV: getEnv().NODE_ENV, E2E_RUN: process.env.E2E_RUN })) {
     app.use("/api/__tests__", e2eHelperRoutes);
   }
   app.use("/api/chats", mcpPinRoutes);
@@ -846,6 +992,8 @@ export function createApp(): Express {
   app.use("/api/system", chatRetentionRoutes);
   app.use("/api/internal/widget", internalWidgetRoutes);
   app.use("/api/widgets", widgetRoutes);
+  // Phase 212 (WIDGET-06, D-06): org-scoped admin-curated snippet library.
+  app.use("/api/html-snippets", htmlSnippetRoutes);
   // Phase 97 (MEM-01 D-03): per-user-per-workspace Memory CRUD + GDPR export/erase.
   app.use("/api/memories", memoryRoutes);
   app.use("/api/providers", providerRoutes);
@@ -858,7 +1006,7 @@ export function createApp(): Express {
   // Phase 143 (EPA-03) Plan 02: SCIM routes moved to the enterprise plugin —
   // mounted via ctx.mountPublic("/scim/v2", scimFactory(ctx)) in register(ctx).
 
-  // Mount MCP server (SSE + message endpoints)
+  // Mount the MCP server: POST /api/mcp/mcp, stateless Streamable HTTP
   mountMCPServer(app);
 
   // NOTE: The 404 + error catch-all handlers are NOT mounted here. They are
@@ -872,12 +1020,49 @@ export function createApp(): Express {
 }
 
 /**
- * Mount the 404 + error catch-all handlers on the app. MUST be called AFTER
- * the enterprise plugin loader so enterprise routes are registered before the
+ * Mount the plugin-owned-surface fallback (SaaS pricing, TB-04 part 2) and the
+ * 404 + error catch-all handlers on the app. MUST be called AFTER the plugin
+ * loaders so plugin routes are registered before the fallback and the
  * catch-all. Exported for tests that use createApp() + the plugin loader and
  * need the catch-all (e.g. the enterprise integration test).
  */
 export function mountCatchAlls(app: Express): void {
+  // TB-04 part 2 — the SaaS pricing surface is PLUGIN-OWNED.
+  //
+  // This fallback is mounted HERE, in the catch-all layer, and nowhere else.
+  // The boot sequence calls mountCatchAlls AFTER every plugin loader, so a
+  // plugin that mounts at /api/system/saas-pricing registers its routes
+  // FIRST and shadows this router. Mounting it in createApp() instead would
+  // invert the order and reproduce the very shadowing this change removes.
+  //
+  // With no plugin installed the fallback still answers the prefix:
+  //  - Community keeps the FROZEN license answer. The chain below is the
+  //    surface's historical order (auth → tenant → feature → admin) and it
+  //    reuses requireFeature itself, so the 402 payload cannot drift.
+  //  - When the feature IS licensed but the plugin is absent, the path-less
+  //    handler answers an explicit 501 plugin_required rather than a mute
+  //    404. A request reaches it only after auth, tenant resolution, the
+  //    license check and the admin check have all passed.
+  //
+  // Path-less router.use (never a bare "*" route: Express 5 / path-to-regexp
+  // v8 rejects it) covers every method and every sub-path the plugin did not
+  // claim.
+  const saasPricingFallback = express.Router();
+  saasPricingFallback.use(
+    authMiddleware,
+    tenantContextMiddleware,
+    requireFeature("saas_pricing_markup"),
+    requireAdmin,
+  );
+  saasPricingFallback.use((_req, res) => {
+    res.status(501).json({
+      error: "SaaS pricing is provided by the plugin",
+      feature: "saas_pricing_markup",
+      code: "plugin_required",
+    });
+  });
+  app.use("/api/system/saas-pricing", saasPricingFallback);
+
   // 404 handler — canonical envelope (utils/httpError.ts contract).
   app.use((_req, res) => {
     sendError(res, 404, "not_found", "Not found");
@@ -887,6 +1072,40 @@ export function mountCatchAlls(app: Express): void {
   // returns the generic envelope; internal err.message never reaches clients
   // (api-design sweep: never 500-with-leak, never prose-only).
   app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    // body-parser (express.json) CLIENT errors must not surface as 500s: a
+    // malformed JSON body is a 400 and an oversized body is a 413. Before this
+    // arm both fell through to the catch-all below (`internal_error`), which
+    // mislabeled a caller mistake as a server fault (reproduced live:
+    // POST /api/auth/login with a truncated body → 500).
+    const bodyErr = err as Error & { status?: number; type?: string };
+    if (bodyErr.type === "entity.parse.failed") {
+      sendError(res, 400, "invalid_json", "Invalid JSON body");
+      return;
+    }
+    if (bodyErr.type === "entity.too.large") {
+      sendError(res, bodyErr.status ?? 413, "payload_too_large", "Request body too large");
+      return;
+    }
+    // Phase 249 (LOCK-03, D-04/D-05): the ONE lock-coordination mapping. Proven
+    // contention is a 409 and a configured-but-unusable lock service is a 503;
+    // both carry the call site's bounded integer `Retry-After` (1..30). The
+    // routes only rethrow these errors — no router duplicates the status or the
+    // header (grep gate). `sendError` sets the canonical envelope + requestId
+    // but not headers, hence the explicit setHeader. The generic 500 below is
+    // untouched and never carries these codes.
+    if (err instanceof DistributedLockBusyError || err instanceof LockUnavailableError) {
+      const busy = err instanceof DistributedLockBusyError;
+      res.setHeader("Retry-After", String(err.retryAfterSeconds));
+      sendError(
+        res,
+        busy ? 409 : 503,
+        busy ? "lock_busy" : "lock_unavailable",
+        busy
+          ? "Another instance is writing this resource — retry shortly."
+          : "The distributed lock service is unavailable — retry shortly.",
+      );
+      return;
+    }
     const requestId = req.requestId;
     logger.error("Unhandled error", { requestId, error: err.message, stack: err.stack });
     res.status(500).json({
@@ -903,10 +1122,36 @@ export function mountCatchAlls(app: Express): void {
 const isMainModule = typeof require !== "undefined" && require.main === module;
 if (isMainModule) {
   const env = getEnv();
+
+  // E2E_RUN production hard-default: E2E_RUN=1 is a harness-only escape hatch
+  // that disables the auth / API / password-reset rate limiters in
+  // middleware/rateLimit.ts. The real Playwright harness sets it WITHOUT
+  // NODE_ENV=production (playwright.config.ts webServer env; the .env.example
+  // default is NODE_ENV=development), so the harness is unaffected. A
+  // production process carrying the leaked variable must fail loudly instead
+  // of serving traffic with brute-force protection silently off. Placed
+  // BEFORE createApp()/listen() so no request-serving window exists; mirrors
+  // the Phase 162 ENCRYPTION_KEY fail-loud convention (logger.error +
+  // process.exit(1), never a warning-only path).
+  if (env.NODE_ENV === "production" && process.env.E2E_RUN === "1") {
+    logger.error(
+      `[server] E2E_RUN=1 is set with NODE_ENV=production — refusing to boot. ` +
+        `E2E_RUN disables the auth and API rate limiters and exists ONLY for ` +
+        `the local Playwright harness, which never runs with NODE_ENV=production. ` +
+        `Unset E2E_RUN in this environment (compose file, container env, or ` +
+        `the root .env) and restart.`,
+    );
+    process.exit(1);
+  }
+
   const PORT = env.SERVER_PORT;
   const app = createApp();
 
-  app.listen(PORT, async () => {
+  // Phase 1 (web-studio risk spike, CORE-01): the handle is captured (not
+  // discarded) so the upgrade dispatcher can be attached to the SAME server
+  // Express listens on. The plugin loader needs it before the listener can
+  // exist; see the attach call after `loadManagedPlugins`.
+  const server = app.listen(PORT, async () => {
     logger.info(`[server] Listening on port ${PORT}`);
 
     // Phase 162 (ENC-01, D-01): ENCRYPTION_KEY is REQUIRED in production.
@@ -970,6 +1215,11 @@ if (isMainModule) {
       // env fallback, T-202-08).
       await resolveInstanceLicenseFromDB();
 
+      // Scaling step 6: peers re-derive their own cached license when an admin
+      // writes one on another replica. The read API stays synchronous; only the
+      // invalidation crosses the bus.
+      startLicenseConvergence();
+
       // Seed built-in workspace templates
       await seedTemplates();
 
@@ -981,6 +1231,26 @@ if (isMainModule) {
       // seedBootstrapAdmin() (the skip guard reads the derived value).
       // Reordering reopens the seed-vs-wizard race (RESEARCH Pitfall 1).
       await ensureSetupWizardMode();
+
+      // Phase 252 plan 04 (S-251-08, D-03, T-252-11): surface a disabled
+      // workspace role-grading flag. Runs AFTER seedConfigDefaults() (the row
+      // must exist) and after the wizard-mode derivation. Advisory only: a
+      // hard fail would break the documented rollback
+      // (`scripts/set-workspace-role-enforcement.cjs --value false`), so this
+      // never exits. The pure helper names the key and its state; the log line
+      // carries no configuration value. Its own try/catch keeps a transient
+      // config-read failure from turning the advisor into a boot stopper.
+      try {
+        const enforcementWarning = workspaceRoleEnforcementWarning(
+          (await getSetting("WORKSPACE_ROLE_ENFORCEMENT")).value,
+        );
+        if (enforcementWarning) logger.warn(enforcementWarning);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        logger.warn("[server] workspace role enforcement flag could not be read (non-fatal)", {
+          error: message,
+        });
+      }
 
       // Ensure branding assets directory exists (idempotent)
       try {
@@ -1015,8 +1285,11 @@ if (isMainModule) {
         // ignore — same fs-arm idiom as the branding mkdir above
       }
 
-      // Seed MCP marketplace catalog entries
-      await seedCatalogEntries();
+      // MCP marketplace catalog entries are owned by `prisma db seed`
+      // (prisma/seed.ts, MCP_CATALOG_ENTRIES). The former boot-time clone here
+      // seeded only 12 hand-written placeholder URLs that never resolved
+      // (debug marketplace-dead-mcp-entries) — removed so the catalog has a
+      // single source of truth.
 
       // Seed widget service account
       await seedServiceAccount();
@@ -1073,23 +1346,30 @@ if (isMainModule) {
       process.exit(1);
     }
 
+    // pgboss-queue-pkey-duplicate (2026-09-16): self-heal the queue table BEFORE
+    // pg-boss touches it (the service's own contract: "run once per boot BEFORE
+    // any pg-boss work"). On a healthy table this is a single aggregate query
+    // (no-op). When the queue_pkey index/heap divergence produced duplicate
+    // queue rows (its failure signature: constant `duplicate key value violates
+    // unique constraint "queue_pkey"` warns), it dedups, re-creates the affected
+    // queues and REINDEXes the unique index. Never throws (see service contract)
+    // — safe to call unguarded here.
+    //
+    // ORDER IS LOAD-BEARING: `boss.start()` bootstraps pg-boss's own queues
+    // against this table. Repairing AFTER the start would mean the start ran on
+    // the corrupted index — it can fail, and `startJobQueue` does not retry, so
+    // the repair would land on a queue that stays offline until a restart. The
+    // heal is a no-op when the schema does not exist yet (first boot).
+    await healPgbossQueueDuplicates();
+
     // Phase 164 (SCALE-04, Q-01, D-03/D-05): start pg-boss AFTER
     // prisma.$connect() (line 464) and BEFORE loadEnterprisePlugin + the
     // NODE_ENV==="production" scheduler block. startJobQueue has its OWN
-    // internal try/catch (D-05: PG-unavailable degrades to null, never throws,
-    // never process.exit) — it is deliberately placed OUTSIDE the prisma
+    // internal try/catch (D-05: a queue-specific failure degrades to null, never
+    // throws, never process.exit) — it is deliberately placed OUTSIDE the prisma
     // try/catch above (which calls process.exit(1) on failure). Boot-order
     // invariant enforced by src/__tests__/bootOrder.test.ts.
     await startJobQueue();
-
-    // pgboss-queue-pkey-duplicate (2026-09-16): self-heal the queue table BEFORE
-    // any scheduler registers. On a healthy table this is a single aggregate
-    // query (no-op). When the queue_pkey index/heap divergence produced
-    // duplicate queue rows (its failure signature: constant `duplicate key value
-    // violates unique constraint "queue_pkey"` warns), it dedups, re-creates the
-    // affected queues and REINDEXes the unique index. Never throws (see service
-    // contract) — safe to call unguarded here.
-    await healPgbossQueueDuplicates();
 
     // Phase 140 (EPA-01, D-08): load the enterprise plugin AFTER
     // prisma.$connect() + initLicense() and BEFORE the NODE_ENV==="production"
@@ -1107,6 +1387,29 @@ if (isMainModule) {
     // info-level no-op and continue (SC-4).
     await loadSaaSPlugin(app);
 
+    // Phase 18 (HARDEN-01, D-03): the cost-enforcement posture is announced
+    // ONCE here — after the SaaS plugin registered its billing provider and
+    // before the catch-all mount. Under a commercial licence with degraded
+    // enforcement this is a logger.error; boot NEVER exits (the degradation
+    // stays observable at /ready and doctor). Order pinned by bootOrder.test.ts.
+    announceCostEnforcementPosture();
+
+    // Phase 2 (CORE-02, D-04): `loadWebStudioPlugin(app)` runs AFTER SaaS and
+    // BEFORE the managed plugins. That position is what makes the strict
+    // reverse teardown order — managed → webstudio → saas → enterprise —
+    // mirror the boot order (pinned by bootOrder.test.ts).
+    //
+    // `attachUpgradeDispatcher` below deliberately stays AFTER
+    // `loadManagedPlugins`: it must run after EVERY loader has had the chance
+    // to register a route, and `collectUpgradeRoutes()` aggregates
+    // `allLoaders` (which includes this facade because its loader is created
+    // at module load).
+    //
+    // An installation without the package logs an info-level no-op and boot
+    // continues; a broken install is fail-loud (process.exit(1)) inside the
+    // awaited step, so it can never fall through to the catch-all mount.
+    await loadWebStudioPlugin(app);
+
     // Phase 202 (PLGM-02, D-09): managed plugins load AFTER SaaS — the
     // pinned chain is loadEnterprisePlugin → loadSaaSPlugin →
     // loadManagedPlugins → authLdapComposite → mountCatchAlls (research
@@ -1117,6 +1420,34 @@ if (isMainModule) {
     // never consult the license service, D6); a platform row without a
     // verified license stays status=installed (never loaded, D4).
     await loadManagedPlugins(app);
+
+    // quick 261026-27y (TB-05): plugin asset routes are installed AFTER every
+    // loader has had the chance to register a mount and BEFORE the catch-alls,
+    // so a plugin chunk is reachable. With no mount registered this is a
+    // no-op — a community build gains no route, no middleware and no extra
+    // request.
+    installPluginAssetRoutes(app);
+
+    // Phase 1 (web-studio risk spike, CORE-01): attach the SINGLE core-owned
+    // `'upgrade'` listener, after every loader has had its chance to register
+    // a route and before the mounts that follow.
+    //
+    // Conditional attach is the whole point: with NO route registered, NO
+    // listener is installed, so a community build keeps its exact current
+    // behaviour. That matters because Node accepts EVERY upgrade request as
+    // soon as a listener exists, and there is no fallback to Express — an
+    // unconditional listener would silently change how every client sending
+    // `Upgrade` is treated.
+    //
+    // An upgrade never traverses Express, so `mountCatchAlls(app)` below can
+    // never intercept one; an upgrade no route claims is closed by the
+    // dispatcher with a deterministic 404. The detacher is already recorded in
+    // the dispatcher module — `detachUpgradeDispatcher()` invokes it during
+    // teardown, which is why the return value is ignored here.
+    // WR-04: pass the RESOLVER, never a snapshot — `collectUpgradeRoutes()`
+    // builds a new array, so a plugin disposer mutating the loader registry
+    // would otherwise be invisible to the already-attached dispatcher.
+    attachUpgradeDispatcher(server, () => collectUpgradeRoutes(), logger);
 
     // Phase 193 (LDAP-01, D-13): the community composite login route — the
     // SOLE local-auth fallback arm. Mounted AFTER both plugin loads and
@@ -1192,6 +1523,15 @@ if (isMainModule) {
       // pinned by bootOrder.test.ts). Every refresh is withConnectionLock-
       // wrapped; pg-boss unavailable → warn + no fallback timer (D-12).
       await initMCPOAuthRefreshScheduler();
+      // Phase 221 (PRIVLOG-03/D-08): hourly ledger retention prune — pg-boss
+      // unavailable → warn + no fallback timer (reaper contract); the ledger
+      // keeps recording while retention is merely deferred.
+      await initPrivacyLedgerPruneScheduler();
+      // Phase 248 (CORE-02 / UNMASK-05, D-20): hourly DLP unmask-event
+      // retention prune, appended AFTER the ledger prune (never reordering
+      // the existing registrations). pg-boss unavailable → warn + no
+      // fallback timer (same reaper contract).
+      await initDlpUnmaskPruneScheduler();
       // Phase 200 (ECCO-06, D-09): the connector health-check cron — daily
       // sweep of all four platforms (health flip only, NO auto-disable).
       // Awaits inside the PRODUCTION-ONLY block (mcpHealthCheck precedent).
@@ -1220,16 +1560,11 @@ if (isMainModule) {
     // (P-10: the poller must be alive in dev too — outside the pg-boss block
     // above). Long-polls run behind per-connector isRunning guards.
     initConnectorPollScheduler();
-    // Phase 199 (199-03, D-05): connect the Discord Gateway clients for every
-    // enabled discord connector — dev+prod cluster (beside the poller).
-    // FIRE-AND-FORGET with a logged catch: a failing external gateway (or a
-    // DB hiccup) must not block server boot — the reconnect ladder owns
-    // recovery (the initializeMCPConnections shape above).
-    initDiscordGateway().catch((err: unknown) => {
-      logger.warn("[server] Discord gateway init failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    });
+    // Phase 247 (D-04): explicit community connector init — registers the
+    // four in-tree platform adapters and arms the Discord gateway lifecycle
+    // (immediate reconcile + the 10s tick). No module-load side effects:
+    // this call is the ONLY registration path.
+    initConnectors();
 
     // Graceful shutdown — stop backup jobs before disconnecting.
     // Phase 202 (PLGM-04, D-06): the body lives in services/shutdownSequence.ts

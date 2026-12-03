@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -131,6 +131,85 @@ describe("assertSafeProbeUrl — RFC1918 block", () => {
       allowLoopback: false,
     });
     expect(u.hostname).toBe("172.32.0.1");
+  });
+});
+
+describe("assertSafeProbeUrl — allowPrivate (UAT F6-A, admin-gated vector-db test)", () => {
+  it("RFC1918 stays BLOCKED without the opt-in (default posture unchanged)", async () => {
+    await expect(
+      assertSafeProbeUrl("http://10.0.0.1/", { allowLoopback: false }),
+    ).rejects.toThrow();
+    await expect(
+      assertSafeProbeUrl("http://192.168.1.5/", { allowLoopback: false }),
+    ).rejects.toThrow();
+  });
+
+  it("allowPrivate:true opens the RFC1918 ranges (settings milvus test — local/LAN topology)", async () => {
+    for (const ip of ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.5"]) {
+      __setLookup({
+        [ip]: [{ address: ip, family: 4 }],
+      });
+      const u = await assertSafeProbeUrl(`http://${ip}:19530/`, {
+        allowLoopback: false,
+        allowPrivate: true,
+      });
+      expect(u.hostname).toBe(ip);
+    }
+  });
+
+  it("allowPrivate NEVER opens loopback (127/8, ::1) — allowLoopback alone governs it", async () => {
+    await expect(
+      assertSafeProbeUrl("http://127.0.0.1:19530/", { allowLoopback: false, allowPrivate: true }),
+    ).rejects.toThrow();
+    __setLookup({
+      "::1": [{ address: "::1", family: 6 }],
+    });
+    await expect(
+      assertSafeProbeUrl("http://[::1]:19530/", { allowLoopback: false, allowPrivate: true }),
+    ).rejects.toThrow();
+    // sanity: the same URL passes once allowLoopback is also true
+    const u = await assertSafeProbeUrl("http://127.0.0.1:19530/", {
+      allowLoopback: true,
+      allowPrivate: true,
+    });
+    expect(u.hostname).toBe("127.0.0.1"); // pinned literal
+  });
+
+  it("allowPrivate NEVER opens link-local / loopback-v6-blocked shapes / cloud metadata", async () => {
+    __setLookup({
+      "169.254.169.254": [{ address: "169.254.169.254", family: 4 }],
+    });
+    await expect(
+      assertSafeProbeUrl("http://169.254.169.254/latest/meta-data/", {
+        allowLoopback: false,
+        allowPrivate: true,
+      }),
+    ).rejects.toThrow();
+    await expect(
+      assertSafeProbeUrl("http://169.254.10.5/", {
+        allowLoopback: false,
+        allowPrivate: true,
+      }),
+    ).rejects.toThrow();
+    __setLookup({
+      "fd00:ec2::254": [{ address: "fd00:ec2::254", family: 6 }],
+    });
+    await expect(
+      assertSafeProbeUrl("http://[fd00:ec2::254]/", {
+        allowLoopback: false,
+        allowPrivate: true,
+      }),
+    ).rejects.toThrow();
+  });
+
+  // quick 261117-stu: the documented contract says allowPrivate NEVER opens
+  // IPv6 ULA — this pins the restored unconditional fc00::/7 block.
+  it("allowPrivate NEVER opens IPv6 ULA (fd00::/8, fc00::/8)", async () => {
+    for (const url of ["http://[fd00::1]/", "http://[fc00::1]/"]) {
+      await expect(
+        assertSafeProbeUrl(url, { allowLoopback: false, allowPrivate: true }),
+      ).rejects.toThrow();
+    }
   });
 });
 

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -68,7 +68,7 @@ export default function LeadCaptureCard({ onSubmit, onDismiss, promptText, priva
 
   return (
     <div
-      className="mx-3 mb-2 rounded-lg border border-[#d1d5db] bg-white p-4"
+      className="mx-3 mb-2 rounded-lg border border-[var(--widget-border)] bg-card p-4"
       style={{ animation: "slideUp 300ms ease-out" }}
     >
       <div className="flex items-start justify-between mb-2">
@@ -86,7 +86,7 @@ export default function LeadCaptureCard({ onSubmit, onDismiss, promptText, priva
             height="16"
             viewBox="0 0 16 16"
             fill="none"
-            stroke="#6b7280"
+            style={{ stroke: "var(--widget-cursor)" }}
             strokeWidth="2"
             aria-hidden="true"
             xmlns="http://www.w3.org/2000/svg"
@@ -104,7 +104,7 @@ export default function LeadCaptureCard({ onSubmit, onDismiss, promptText, priva
           value={email}
           onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
           required
-          className="border border-[#d1d5db] rounded px-3 py-2 text-sm bg-white text-foreground focus:ring-1 focus:ring-[var(--widget-primary)] outline-none"
+          className="border border-[var(--widget-border)] rounded px-3 py-2 text-sm bg-card text-foreground focus:ring-1 focus:ring-[var(--widget-primary)] outline-none"
           disabled={submitting}
         />
         <input
@@ -112,7 +112,7 @@ export default function LeadCaptureCard({ onSubmit, onDismiss, promptText, priva
           placeholder={t("lead.namePlaceholder")}
           value={name}
           onInput={(e) => setName((e.target as HTMLInputElement).value)}
-          className="border border-[#d1d5db] rounded px-3 py-2 text-sm bg-white text-foreground focus:ring-1 focus:ring-[var(--widget-primary)] outline-none"
+          className="border border-[var(--widget-border)] rounded px-3 py-2 text-sm bg-card text-foreground focus:ring-1 focus:ring-[var(--widget-primary)] outline-none"
           disabled={submitting}
         />
 
@@ -147,7 +147,7 @@ export default function LeadCaptureCard({ onSubmit, onDismiss, promptText, priva
         )}
 
         {error && (
-          <p className="text-xs m-0" style={{ color: "#dc2626" }}>{error}</p>
+          <p className="text-xs m-0" style={{ color: "var(--widget-destructive)" }}>{error}</p>
         )}
 
         {/* 260917-qoh: the visual disabled state matches the consent gate. */}

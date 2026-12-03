@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 /**
  * Phase 199 (199-01 Task 2) — DiscordAdapter unit pins. Postgres-free:
@@ -9,6 +12,12 @@
  * (NETWORK_EGRESS_BLOCKED discipline — no test may touch the network);
  * prisma mocked; encryptionService REAL (roundtrip via encrypt — the same
  * real-crypto pattern the telegram suite pins).
+ *
+ * Phase 247 (D-03/D-04/D-15): restored from v0.25.0 with two adaptations —
+ * the shared-contract types come from @simmetric-chat/shared, and the
+ * historical "registered at module load" arm became the explicit
+ * clearAdapters() + registerAdapter() arm (initConnectors() owns the real
+ * registration).
  */
 // @ts-nocheck
 import "./helpers/setupEnv";
@@ -22,7 +31,6 @@ jest.mock("../utils/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
-import crypto from "crypto";
 import { logger } from "../utils/logger";
 import { encrypt } from "../services/encryptionService";
 import {
@@ -32,8 +40,13 @@ import {
   setDiscordApiBaseOverride,
 } from "../services/connectors/discord";
 import { splitMessage } from "../services/connectors/telegram";
-import { getAdapter, isPlatformImplemented } from "../services/connectors/registry";
-import type { ConnectorPipelineRow } from "../services/connectors/base";
+import {
+  clearAdapters,
+  getAdapter,
+  isPlatformImplemented,
+  registerAdapter,
+} from "../services/connectors/registry";
+import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
 
 const BOT_TOKEN = "1234567890.abcdef.DISCORD-TEST-TOKEN-not-real";
 const DEFAULT_API_URL = "https://discord.com/api/v10";
@@ -92,11 +105,15 @@ beforeEach(() => {
   });
   fetchCalls.length = 0;
   globalThis.fetch = mockFetch as unknown as typeof fetch;
+  // Phase 247 (D-04): the registry is module-level state — each test owns a
+  // fresh one (importing an adapter registers NOTHING).
+  clearAdapters();
 });
 
 afterEach(() => {
   // The override seam must not survive into other tests/suites.
   setDiscordApiBaseOverride(null);
+  clearAdapters();
 });
 
 afterAll(() => {
@@ -358,6 +375,25 @@ describe("error shape (T-199-01)", () => {
       expect((err as DiscordApiError).description).toBe("Cannot send messages to this user");
     }
   });
+
+  it("a transport rejection is sanitized — the undici error never escapes, the token never reaches a log line (T-247)", async () => {
+    mockFetch.mockImplementationOnce(async () => {
+      throw new TypeError(`fetch failed: https://discord.com/api/v10/channels/1/messages (Bot ${BOT_TOKEN})`);
+    });
+
+    const adapter = new DiscordAdapter();
+    await expect(adapter.sendTypingIndicator(connectorRow(), "dm-channel-77")).rejects.toMatchObject({
+      name: "DiscordApiError",
+      method: "POST",
+      status: null,
+      description: "transport failure",
+    });
+
+    const allLogArgs = JSON.stringify(
+      (logger.warn as jest.Mock).mock.calls.concat((logger.error as jest.Mock).mock.calls)
+    );
+    expect(allLogArgs).not.toContain(BOT_TOKEN);
+  });
 });
 
 // ─── D-01: no inbound surface ─────────────────────────────────────────
@@ -388,10 +424,17 @@ describe("D-01 surface stubs", () => {
   });
 });
 
-// ─── Pitfall 5: registry flip at module load ──────────────────────────
+// ─── Phase 247 D-04: explicit registration, never at module load ──────
 
-describe("registry registration (Pitfall 5)", () => {
-  it("discord is registered at module load — isPlatformImplemented flips true and getAdapter returns the instance", () => {
+describe("registry registration (Phase 247 D-04)", () => {
+  it("importing the adapter module registers nothing (no import side effects)", () => {
+    expect(isPlatformImplemented("discord")).toBe(false);
+    expect(getAdapter("discord")).toBeUndefined();
+  });
+
+  it("an explicit registerAdapter('discord', new DiscordAdapter()) flips isPlatformImplemented and getAdapter returns the instance", () => {
+    registerAdapter("discord", new DiscordAdapter());
+
     expect(isPlatformImplemented("discord")).toBe(true);
     expect(getAdapter("discord")).toBeInstanceOf(DiscordAdapter);
   });

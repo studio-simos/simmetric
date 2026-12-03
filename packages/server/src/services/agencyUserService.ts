@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -13,26 +13,20 @@
 import bcrypt from "bcryptjs";
 import { randomBytes } from "crypto";
 import type { CreateSubUserInput, PermissionName } from "@simmetric-chat/shared";
-import { DELEGATION_DENYLIST, isDelegatable, PERMISSION_NAMES } from "@simmetric-chat/shared";
+import { isDelegatable, PERMISSION_NAMES, quotaBreach } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getEffectivePermissions } from "../utils/auth";
 import { invalidateAuthCache } from "./authService";
+import { checkUserSeatLimit } from "./licenseService";
+import { AgencyError } from "./agencyError";
 
 const SALT_ROUNDS = 12;
 
-/** Typed service error — the route maps status+payload 1:1 (roles.ts 500
- * catch-all stays the fallback for unexpected throws). */
-export class AgencyError extends Error {
-  status: number;
-  payload: Record<string, unknown>;
-
-  constructor(status: number, payload: Record<string, unknown>) {
-    super(String(payload.error ?? "Agency error"));
-    this.status = status;
-    this.payload = payload;
-  }
-}
+/** Typed service error — declared in `agencyError.ts` so importing it does
+ * not pull this module (and its `authService` dependency) into `authService`
+ * itself. Re-exported here to keep the existing import surface unchanged. */
+export { AgencyError } from "./agencyError";
 
 /**
  * Phase 206 (AGENCY-01/AGENCY-04): create a sub-user for the actor.
@@ -69,7 +63,13 @@ export async function createSubUser(
       },
       permissionOverrides: { select: { permissionName: true } },
     },
-  })) as { id: string; maxSponsoredUsers: number | null } | null;
+  })) as {
+    id: string;
+    maxSponsoredUsers: number | null;
+    cloudModelMode: string | null;
+    costQuotaLimitCents: number | null;
+    costQuotaUnlimited: boolean | null;
+  } | null;
   if (!actor) {
     throw new AgencyError(404, { error: "User not found" });
   }
@@ -94,6 +94,14 @@ export async function createSubUser(
   }
 
   const subUser = await prisma.$transaction(async (tx) => {
+    // quick 261001-wgv: LICENSE seat limit (max_users) — instance-wide,
+    // actor-INDEPENDENT: the D-12 admin bypass covers only the per-sponsor
+    // ceiling below, not the license (the license caps the whole install).
+    const seat = await checkUserSeatLimit(tx);
+    if (!seat.allowed) {
+      throw new AgencyError(402, seat.body);
+    }
+
     // D-11/D-13 (Pitfall 9): ceiling re-check INSIDE the transaction — two
     // parallel creates cannot both pass count+insert (TOCTOU arm; the
     // tombstone partial-unique is the belt-and-braces backstop). Admins
@@ -103,10 +111,7 @@ export async function createSubUser(
         where: { sponsorId: actorId, deletedAt: null },
       });
       if (inTxCount >= ceiling) {
-        throw new AgencyError(409, {
-          error: "User ceiling reached",
-          quota: "users",
-        });
+        throw new AgencyError(409, quotaBreach("users", "User ceiling reached"));
       }
     }
 
@@ -126,7 +131,41 @@ export async function createSubUser(
         salt,
         // D-06: the sub-user rotates the agency-set password on first login.
         mustChangePassword: true,
+        // quick-7 follow-up (surface lattice D-09): a sub-user is BORN inside
+        // its sponsor's surface — a custom-mode (bounded) sponsor's sub-users
+        // start custom+empty (local-only view; the sponsor then grants rows
+        // surface-checked ⊆ its own), never the default 'all' which would
+        // bypass the sponsor's own limits from birth. Admin-side creation
+        // (D-12 bypass) keeps the bare default.
+        cloudModelMode: isAdminActor ? undefined : (actor.cloudModelMode ?? undefined),
+        // quick 20261006-plan-at-birth (QT-1): the sponsor's PAID PLAN flows
+        // down to its sub-users — a BOUNDED sponsor (limit present on its own
+        // account, unlimited-flag false) births each sub with the SAME
+        // costQuotaLimitCents (each user keeps an OWN balance; the lattice
+        // invariant is "sub plan ≤ sponsor plan", never infinity delegation).
+        // An UNLIMITED sponsor births the bare default: the resolve chain
+        // governs at read time (preset QUOTA_COST_EUR_DEFAULT when set, else
+        // unset until the admin assigns the plan) — pushing a plan value onto
+        // unlimited-sponsor subs would fabricate a limit the sponsor itself
+        // does not have. Admin-side creation (D-12) stays bare-default (the
+        // admin assigns plans explicitly). NOTE: the cost-plan CHANGE stays
+        // admin-only (ADMIN_ONLY_KEYS) — the sponsor inherits the plan DOWN,
+        // it cannot re-price it.
+        costQuotaLimitCents:
+          !isAdminActor && !actor.costQuotaUnlimited && actor.costQuotaLimitCents != null
+            ? actor.costQuotaLimitCents
+            : undefined,
       },
+    }).catch((err: unknown) => {
+      // Phase 19 (HARDEN-04): `users_email_lower_key` on lower(email) makes the
+      // database the case-insensitive guarantee; the duplicate guard above is
+      // case-sensitive, so a case-variant duplicate reaches this insert and
+      // raises Prisma P2002. Map it to the same typed 409 payload — the raw
+      // Prisma text names the index and must never reach a client.
+      if ((err as { code?: string } | null)?.code === "P2002") {
+        throw new AgencyError(409, { error: "Username or email already in use" });
+      }
+      throw err;
     });
 
     // D-02: membership in the SPONSOR's active org — tenant context resolves
@@ -340,6 +379,46 @@ export async function setSubUserDisabled(
 }
 
 /**
+ * quick 261116-pe7: SOFT removal of a sub-user from the actor's team.
+ * One transaction does exactly two writes: it tombstones the sponsorship
+ * (`deletedAt`, keyed on the fetched row's PK) and disables the account
+ * (`disabledAt`). The tombstone is what frees the `maxSponsoredUsers` seat —
+ * `getSponsorCeiling` and `listSubUsers` both read `deletedAt: null`; the
+ * `disabledAt` write is the existing fail-closed login/middleware gate.
+ *
+ * NO data is deleted: not the account, not its artifacts, not its personal
+ * workspace. The username and email therefore stay taken, so re-inviting the
+ * same person answers 409 from `createSubUser`'s duplicate guard until an
+ * administrator runs the hard delete in `routes/users.ts` — which remains the
+ * ONLY destructive path. Side effect: the tombstone drops the user out of the
+ * sponsor's `getVisibilityScope` set, so sponsor-scoped lists no longer show
+ * that person's past or future events (an admin still sees everything).
+ */
+export async function removeSubUser(actorId: string, subUserId: string) {
+  const ownership = await prisma.userSponsorship.findFirst({
+    where: { subUserId, sponsorId: actorId, deletedAt: null },
+  });
+  if (!ownership) throw new AgencyError(404, { error: "User not found" });
+
+  const removedAt = new Date();
+  await prisma.$transaction(async (tx) => {
+    // `ownership.id` (not subUserId) targets exactly the row the scoped
+    // lookup resolved, so a filter surprise cannot reach another sponsor's row.
+    await tx.userSponsorship.update({
+      where: { id: ownership.id },
+      data: { deletedAt: removedAt },
+    });
+    await tx.user.update({
+      where: { id: subUserId },
+      data: { disabledAt: removedAt },
+    });
+  });
+
+  await invalidateAuthCache(subUserId).catch(() => {});
+  return { id: subUserId, removed: true as const };
+}
+
+/**
  * Phase 206 (AGENCY-02, D-06): agency password reset — temp password +
  * mustChangePassword; returned EXACTLY ONCE, never logged.
  */
@@ -354,15 +433,14 @@ export async function resetSubUserPassword(actorId: string, subUserId: string) {
   const passwordHash = await bcrypt.hash(plainPassword, salt);
   await prisma.user.update({
     where: { id: subUserId },
-    data: { passwordHash, salt, mustChangePassword: true },
+    // Credential epoch stamped with the hash — the sub-user's pre-reset
+    // sessions die immediately (cache invalidation below makes it visible).
+    data: { passwordHash, salt, mustChangePassword: true, tokensValidAfter: new Date() },
   });
   await invalidateAuthCache(subUserId).catch(() => {});
   return { tempPassword: plainPassword };
 }
 
-/** @latentByDesign — plan 04 wires GET /api/agency/ceiling (AGENCY-04).
- * Ceiling read for the agency (D-11 display contract: max/active/remaining).
- * Latent only in plan 02 — the route consumer lands in plan 04 (AGENCY-04). */
 export async function getSponsorCeiling(actorId: string) {
   const actor = await prisma.user.findUnique({
     where: { id: actorId },

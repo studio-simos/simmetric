@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -155,6 +155,64 @@ describe("classifyTopic", () => {
     expect(mockLogger.warn).toHaveBeenCalledWith(
       "[topicClassification] Classification failed, falling back to general",
       expect.any(Object),
+    );
+  });
+});
+
+/**
+ * Phase 258 (PROV-05, D-04) — the OpenAI-compat classification URL.
+ *
+ * The default env base is `https://api.openai.com` (no version), so the single
+ * helper must add `/v1`; a base that already ends in `/v1` must not double it.
+ */
+describe("classifyWithOpenAI outbound URL (PROV-05, D-04)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockAxiosPost.mockResolvedValue({
+      data: { choices: [{ message: { content: "pricing" } }] },
+    });
+  });
+
+  test("default base (no LLM_API_BASE_URL) → api.openai.com/v1/chat/completions", async () => {
+    mockGetEnv.mockReturnValue(baseEnv({ LLM_PROVIDER: "openai", LLM_API_KEY: "sk-test" }));
+
+    await classifyTopic("how much");
+
+    expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+    expect(mockAxiosPost.mock.calls[0]![0]).toBe(
+      "https://api.openai.com/v1/chat/completions",
+    );
+  });
+
+  test("base ending in /v1 → the version is not doubled", async () => {
+    mockGetEnv.mockReturnValue(
+      baseEnv({
+        LLM_PROVIDER: "openai",
+        LLM_API_KEY: "sk-test",
+        LLM_API_BASE_URL: "https://api.deepseek.com/v1",
+      }),
+    );
+
+    await classifyTopic("how much");
+
+    expect(mockAxiosPost.mock.calls[0]![0]).toBe(
+      "https://api.deepseek.com/v1/chat/completions",
+    );
+  });
+
+  test("base without a version → the protocol default is added once", async () => {
+    mockGetEnv.mockReturnValue(
+      baseEnv({
+        LLM_PROVIDER: "openai",
+        LLM_API_KEY: "sk-test",
+        LLM_API_BASE_URL: "https://api.deepseek.com",
+      }),
+    );
+
+    await classifyTopic("how much");
+
+    expect(mockAxiosPost.mock.calls[0]![0]).toBe(
+      "https://api.deepseek.com/v1/chat/completions",
     );
   });
 });

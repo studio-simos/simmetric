@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -237,9 +237,12 @@ describe("chat/stream — assistant message persistence (truncation regression)"
       (c) => c[0] === "dlp" && c[2] === "dlp.output_match",
     );
     expect(dlpEvents).toHaveLength(1);
-    const meta = dlpEvents[0][4] as { matchTypes: string[]; matches?: Array<{ type: string; text: string }> };
+    // SEC-05 (252-01, D-04): aggregated counts only — the matched text never
+    // reaches the event log.
+    const meta = dlpEvents[0][4] as { matchTypes: string[]; matchCounts?: Array<{ type: string; count: number }> };
     expect(meta.matchTypes).toEqual(["email"]);
-    expect(meta.matches).toEqual([{ type: "email", text: "ops@example.com" }]);
+    expect(meta.matchCounts).toEqual([{ type: "email", count: 1 }]);
+    expect(JSON.stringify(dlpEvents)).not.toContain("ops@example.com");
   });
 
   it("does NOT write dlp.output_match when no chunk matched (DLP enabled, clean stream)", async () => {
@@ -264,5 +267,110 @@ describe("chat/stream — assistant message persistence (truncation regression)"
       (c) => c[0] === "dlp" && c[2] === "dlp.output_match",
     );
     expect(dlpEvents).toHaveLength(0);
+  });
+});
+
+describe("chat/stream — early chat event (Q3-quick: one message must not open N chats)", () => {
+  const token = generateTestToken("admin-001");
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    seedPrismaForStream();
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken("answer text ");
+        return {
+          response: "answer text", sources: [], toolCalls: [], iterations: 1,
+          tokenUsage: null, providerType: "ollama", resolvedModel: "gemma:latest",
+        };
+      },
+    );
+  });
+
+  it("emits the additive `chat` event with the chatId at turn START — before any token", async () => {
+    const text = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, { message: "hello" });
+
+    const chatEventIdx = text.indexOf("event: chat\n");
+    expect(chatEventIdx).toBeGreaterThanOrEqual(0);
+
+    // The early event must precede the first token AND the done event — the
+    // client adopts the chatId from it before the turn produces any output
+    // (the adoption window this event exists to close).
+    const firstTokenIdx = text.indexOf("event: token\n");
+    const doneIdx = text.indexOf("event: done\n");
+    expect(firstTokenIdx).toBeGreaterThan(chatEventIdx);
+    expect(doneIdx).toBeGreaterThan(chatEventIdx);
+
+    // The payload carries the created chat's id (seedPrismaForStream's row).
+    const dataLine = text.slice(chatEventIdx).split("\n")[1] ?? "";
+    expect(dataLine).toContain(String(CHAT_ID));
+  });
+
+  it("emits the chat event for a CONTINUING chat too (same id, adoption stays idempotent client-side)", async () => {
+    // Zod v4 .uuid() enforces RFC 9562 version/variant nibbles — the all-zero
+    // fixture CHAT_ID parses as version 0 and 400s. A real v4 for the
+    // continuing arm (the seeded findFirst returns it).
+    const V4 = "123e4567-e89b-42d3-a456-426614174000";
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: V4, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    });
+    const text = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: "follow up",
+      chatId: V4,
+    });
+    const chatEventIdx = text.indexOf("event: chat\n");
+    expect(chatEventIdx).toBeGreaterThanOrEqual(0);
+    const dataLine = text.slice(chatEventIdx).split("\n")[1] ?? "";
+    expect(dataLine).toContain(V4);
+  });
+});
+
+describe("chat/stream — Q4-quick model-pin regression (no hardcoded default)", () => {
+  const token = generateTestToken("admin-001");
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    seedPrismaForStream();
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken("ok ");
+        return {
+          response: "ok", sources: [], toolCalls: [], iterations: 1,
+          tokenUsage: null, providerType: "ollama", resolvedModel: "deepseek-v4.1-flash:cloud",
+        };
+      },
+    );
+  });
+
+  it("a model-less first message creates the chat with NO model pin and serves the workspace chain", async () => {
+    // Pre-Q4: the prisma schema default pinned every unmodeled chat row onto
+    // "qwen2.5:3b" (the four-chats incident's slow turns). The Q4 sentinel
+    // default "" + the falsy resolution chain mean a model-less request
+    // threads NOTHING to the orchestrator — the workspace agent-config chain
+    // decides. The route must add no pin of its own.
+    const text = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: "hello",
+    });
+
+    // The create call carries no model/providerId key (the Prisma "" default
+    // owns the sentinel — the route never writes a model here).
+    const createCall = (prisma.chat.create as jest.Mock).mock.calls[0]?.[0] as
+      | { data: Record<string, unknown> }
+      | undefined;
+    expect(createCall).toBeDefined();
+    expect(createCall!.data.model).toBeUndefined();
+    expect(createCall!.data.providerId).toBeUndefined();
+
+    // The turn threads NO model/providerId — the orchestrator resolves the
+    // workspace agent-config chain (the Q4 "" sentinel is falsy in the
+    // `effectiveModel || chat.model || undefined` chain).
+    const agentParams = (runAgentStreaming as jest.Mock).mock.calls[0]?.[0] as
+      | { model?: unknown; providerId?: unknown }
+      | undefined;
+    expect(agentParams).toBeDefined();
+    expect(agentParams!.model).toBeUndefined();
+    expect(agentParams!.providerId).toBeUndefined();
+
+    expect(text).toContain("event: done");
   });
 });

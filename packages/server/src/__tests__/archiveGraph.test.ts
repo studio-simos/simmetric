@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -121,6 +121,18 @@ const mockPages = [
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Phase 215 (VIS-06, D-04b): the graph route's NEW scoped archive resolve
+  // queries prisma.archive.findFirst — the shared factory's bare jest.fn()
+  // returns undefined → 404 → every 2xx pin red without this stub. The
+  // settings-less admin-001 caller is a non-admin under isAdmin (visibleSet
+  // [admin-001], matching the fixture's createdBy); the where-respecting
+  // foreign-404 cases live in contentVisibilityMatrix.test.ts.
+  (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.archive.findFirst as jest.Mock).mockResolvedValue({
+    id: ARCHIVE_ID,
+    createdBy: "admin-001",
+    deletedAt: null,
+  });
 });
 
 describe("GET /api/archives/:archiveId/graph", () => {
@@ -175,6 +187,17 @@ describe("GET /api/archives/:archiveId/graph", () => {
 
     expect(res.body.nodes).toEqual([]);
     expect(res.body.edges).toEqual([]);
+  });
+
+  it("should return 404 for a missing/foreign archiveId (Phase 215 D-04b: the scoped resolve denies before the graph builds — the file's first 404 shape)", async () => {
+    (prisma.archive.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await request(app)
+      .get("/api/archives/550e8400-0000-4000-8000-000000000099/graph")
+      .set(adminAuth())
+      .expect(404);
+
+    expect(res.body).toEqual({ error: "Archive not found" });
   });
 
   it("should deduplicate bidirectional edges", async () => {

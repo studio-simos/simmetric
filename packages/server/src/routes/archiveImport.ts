@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -13,10 +13,12 @@ import {
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requirePermission } from "../middleware/rbac";
+import { getVisibilityScope, isCreatorInScope } from "../services/visibilityScopeService";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { isAdmin } from "../utils/auth";
 import prisma from "../utils/prisma";
+import { isLockCoordinationError } from "../services/distributedLock";
 import {
   dispatchCopyDocToArchive,
   handleArchiveImportCallback,
@@ -68,6 +70,30 @@ router.post(
         return;
       }
 
+      // Phase 215 (VIS-06, D-04b): the start route's archive arm — the route
+      // had NO archive resolve before 215 (the archiveId was UUID-validated
+      // then used directly). A foreign (or missing/tombstoned) archiveId is
+      // 404 "Archive not found" (non-enumerating) BEFORE any per-document
+      // access check runs. The scope is resolved ONCE here and reused for
+      // the per-document assertDocumentReadAccess threading below
+      // (Pitfall-4 — one resolution per request).
+      // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      const archive = await prisma.archive.findFirst({
+        where: {
+          id: archiveId,
+          deletedAt: null,
+          ...(scope.visibleUserIds !== null
+            ? { createdBy: { in: scope.visibleUserIds } }
+            : {}),
+        },
+        select: { id: true },
+      });
+      if (!archive) {
+        res.status(404).json({ error: "Archive not found" });
+        return;
+      }
+
       // Detect single vs batch by the presence of `documentIds` array.
       const isBatch = Array.isArray(req.body?.documentIds);
       let documentIds: string[];
@@ -95,25 +121,31 @@ router.post(
 
       // B1 IDOR fix (D-04, T-64-18): verify document:read on EVERY source
       // document BEFORE any dispatch. Fail-closed — if ANY documentId is
-      // inaccessible, 403 the whole request with no partial dispatch. This
+      // inaccessible, the whole request is denied with no partial dispatch. This
       // mirrors the Phase 61 DOC-01 pattern (documents.ts:380-393) and
       // applies to ALL users including admins.
+      // Phase 215 (D-01/D-02 threading): the visibleSet is resolved ONCE
+      // above the per-document loop (Pitfall-4 — never resolve inside a
+      // loop) and threaded as assertDocumentReadAccess's third argument.
+      // Phase 215 (D-05): the catch mapping below now flips the access-denied
+      // arms to 404 non-enumerating with the file's own not-found body shape
+      // ("Document not found: <id>") — foreign/missing indistinguishable;
+      // the pre-215 403 mapped the denial for admins and non-admins alike
+      // (the check applies to ALL users — role-blind, mcpPins posture).
       for (const docId of documentIds) {
         try {
-          await assertDocumentReadAccess(docId, req.userId!);
+          await assertDocumentReadAccess(docId, req.userId!, scope.visibleUserIds);
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           if (message.startsWith("Document not found")) {
             res.status(404).json({ error: message });
             return;
           }
-          if (isBatch) {
-            res
-              .status(403)
-              .json({ error: "Access denied to document " + docId });
-            return;
-          }
-          res.status(403).json({ error: "Access denied to this document" });
+          // Phase 215 (D-05): access-denied re-anchors to the missing-document
+          // 404 shape — never a 403 that confirms the foreign doc exists.
+          res
+            .status(404)
+            .json({ error: "Document not found: " + docId });
           return;
         }
       }
@@ -184,10 +216,17 @@ router.get(
         return;
       }
 
-      const isOwner = job.createdBy === req.userId;
+      // Phase 215 (VIS-06, D-01/D-05): the owner arm widens to the visibleSet
+      // lattice (the agency reads its sub-users' job status, SC-3); the admin
+      // arm stays (D-06) and the binary denial flips 403 "Insufficient
+      // permissions" → the file's own not-found shape ("Import job not
+      // found" — the arm above's body), so a foreign job id is
+      // indistinguishable from a missing one (non-enumerating).
+      const statusScope = await getVisibilityScope(req.userId!, req.user);
+      const isOwner = isCreatorInScope(statusScope, req.userId!, job.createdBy);
       const admin = isAdmin(req.user);
       if (!isOwner && !admin) {
-        res.status(403).json({ error: "Insufficient permissions" });
+        res.status(404).json({ error: "Import job not found" });
         return;
       }
 
@@ -260,6 +299,10 @@ router.put(
       await handleArchiveImportCallback(jobId, parsed.data);
       res.json({ ok: true });
     } catch (err: unknown) {
+      // Phase 249 (LOCK-03): the callback's page write takes the per-page lock,
+      // so a proven contention or an unusable lock service must reach the
+      // centralized 409/503 + Retry-After map rather than this route's 500.
+      if (isLockCoordinationError(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
       logger.error("[archiveImport] callback error", { error: message });
       res.status(500).json({ error: "Internal server error" });

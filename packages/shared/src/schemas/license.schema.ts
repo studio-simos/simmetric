@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -20,3 +20,22 @@ export const licensePayloadSchema = z.object({
 });
 
 export type LicensePayload = z.infer<typeof licensePayloadSchema>;
+
+/**
+ * Phase 221 (INSTLIC-01) — paste-instance-license request body.
+ *
+ * The dedicate admin route PUT /api/license/instance consumes this body: the
+ * raw vendor-issued RS256 license JWT. Bearer-secret discipline (the
+ * plugin-license paste idiom, PluginPage A-5/A-6): the value is verified
+ * BEFORE persisting, stored only as AES-256-GCM ciphertext (write-seam
+ * encryption), and NEVER echoed back in any response — the only persisted
+ * license state surfacing is metadata (tier/licensee/expiresAt).
+ *
+ * 16 KiB ceiling: RS256 license JWTs are ~0.6-1.8 KiB — the bound is a
+ * defensive input-size cap, not a real size class.
+ */
+export const setInstanceLicenseSchema = z.object({
+  licenseKey: z.string().trim().min(1).max(16384),
+});
+
+type SetInstanceLicenseInput = z.infer<typeof setInstanceLicenseSchema>;

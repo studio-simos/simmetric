@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -79,6 +79,18 @@ const ARCHIVE_ID = "550e8400-e29b-41d4-a716-446655440100";
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Phase 215 (VIS-06, D-04b "templates"): the apply route's NEW scoped
+  // archive resolve queries prisma.archive.findFirst — the shared factory's
+  // bare jest.fn() returns undefined → 404 → the 2xx apply pin red without
+  // this stub. This suite's admin-001 carries admin:settings (a REAL admin
+  // under isAdmin), so the terminal scope skips the sponsorship query — no
+  // userSponsorship stub needed here; the where-respecting foreign-404 cases
+  // live in contentVisibilityMatrix.test.ts.
+  (prisma.archive.findFirst as jest.Mock).mockResolvedValue({
+    id: ARCHIVE_ID,
+    createdBy: "admin-001",
+    deletedAt: null,
+  });
 });
 
 describe("GET /api/archive-schema-templates", () => {
@@ -164,5 +176,18 @@ describe("POST /api/archive-schema-templates/:id/apply", () => {
       .expect(400);
 
     expect(res.body.error).toBe("archiveId is required");
+  });
+
+  it("should return 404 for a missing/foreign archiveId (Phase 215 D-04b: the scoped archive resolve runs BEFORE the template apply — the file's own not-found idiom names the TEMPLATE, so the archive denial uses the surface's canonical 'Archive not found' body)", async () => {
+    (prisma.archive.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await request(app)
+      .post(`/api/archive-schema-templates/${TEMPLATE_ID}/apply`)
+      .set(adminAuth())
+      .send({ archiveId: "550e8400-0000-4000-8000-000000000099" })
+      .expect(404);
+
+    expect(res.body).toEqual({ error: "Archive not found" });
+    expect(prisma.archiveConfig.upsert).not.toHaveBeenCalled();
   });
 });

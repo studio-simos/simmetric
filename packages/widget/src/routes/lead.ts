@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -7,6 +7,7 @@ import { Router, type Request, type Response } from "express";
 import { sessionMiddleware } from "../middleware/session";
 import { submitLead } from "../services/widgetApi";
 import { widgetLeadSubmitSchema } from "@simmetric-chat/shared";
+import { forwardedVisitorOrigin } from "../utils/visitorOrigin";
 import { logger } from "../utils/logger";
 
 const router: Router = Router();
@@ -46,7 +47,8 @@ router.post("/:widgetId", sessionMiddleware, async (req: Request, res: Response)
       email,
       name || undefined,
       transcript,
-      sessionId
+      sessionId,
+      forwardedVisitorOrigin(req),
     );
 
     res.status(201).json(result);

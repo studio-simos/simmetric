@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,8 @@ import type { ProviderConfig } from "@simmetric-chat/shared";
 import { getEnv } from "../../config/env";
 import type { OnThinkingCallback, OnTokenCallback, StreamingLLMResult } from "./types";
 import { parseSSEStream } from "./openaiParser";
+// Phase 258 (PROV-05, D-04): one URL-building rule for every outbound call.
+import { buildProviderUrl } from "../../services/providerUrl";
 
 /**
  * Anthropic streaming — POST /v1/messages with stream: true
@@ -40,7 +42,8 @@ export async function streamAnthropic(
   const nonSystemMessages = messages.filter((m) => m.role !== "system");
 
   const response = await axios.post(
-    `${providerConfig.baseUrl}/v1/messages`,
+    // Phase 258 (PROV-05, D-04): a base ending in /v1 stays /v1/messages.
+    buildProviderUrl(providerConfig.baseUrl, "anthropic", "/messages"),
     {
       model: providerConfig.model,
       max_tokens: providerConfig.maxTokens ?? 4096,

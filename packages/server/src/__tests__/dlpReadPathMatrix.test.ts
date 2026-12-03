@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -58,6 +58,12 @@ jest.mock("../services/dlpEntityService", () => ({
   buildRecompositionMap: (...args: unknown[]) => mockBuildRecompositionMap(...(args as [])),
   buildPlaceholderRegex:
     jest.requireActual("../services/dlpEntityService").buildPlaceholderRegex,
+  // Phase 248 plan 04: recomposeForUserWithReport reaches both helpers on a
+  // successful re-composition — the wholesale mock must re-export the real
+  // implementations or that path calls `undefined`.
+  entityClassesOf: jest.requireActual("../services/dlpEntityService").entityClassesOf,
+  hasResidualPlaceholder:
+    jest.requireActual("../services/dlpEntityService").hasResidualPlaceholder,
   writeEntityMap: jest.fn(),
 }));
 
@@ -297,8 +303,8 @@ describe("Row 5 — Citations SSE (chat.ts sendSSE(\"citations\"))", () => {
     expect(citationsSite).toBeGreaterThan(0);
     // The recompose call sites (2) operate on the ANSWER text only — their
     // result never flows into the citations payload.
-    const streamRecompose = src.indexOf("recomposeForUser(fullResponse");
-    const nsRecompose = src.indexOf("recomposeForUser(finalResponse");
+    const streamRecompose = src.indexOf("recomposeForUserWithReport(fullResponse");
+    const nsRecompose = src.indexOf("recomposeForUserWithReport(finalResponse");
     expect(streamRecompose).toBeGreaterThan(0);
     expect(nsRecompose).toBeGreaterThan(0);
     // Behavioral pin at the data layer: citation-shaped sources built from
@@ -481,38 +487,55 @@ describe("Row 8 — MCP rag_query (agent/mcpServer.ts → collector /api/ingest/
     const express = require("express");
     const http = require("node:http");
     const app = express();
+    // The Streamable transport reads `req.body` (production mounts
+    // express.json at index.ts:799).
+    app.use(express.json());
     mountMCPServer(app);
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address();
     const url = `http://127.0.0.1:${addr.port}`;
 
-    // Open SSE (proves the loopback-mount handshake works unmocked; the
-    // mcpServer.test.ts harness pins the full JSON-RPC shape) — then pin
-    // the tool behavior at the formatter layer.
-    await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
-      const req = http.get(`${url}/api/mcp/sse`, (r: import("node:http").IncomingMessage) => {
-        let buf = "";
-        r.setEncoding("utf8");
-        r.on("data", (c: string) => {
-          buf += c;
-          if (buf.includes("event: endpoint")) resolve(r);
-        });
-      });
+    // Real Streamable HTTP round-trip (proves the loopback mount works
+    // unmocked; the mcpServer.test.ts harness pins the full JSON-RPC shape).
+    // A single POST tools/call is self-contained — no initialize handshake —
+    // and the pin below is on what the tool actually serves.
+    const payload = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "rag_query", arguments: { workspaceId: WS_ID, query: "contratto" } },
+    });
+    const body = await new Promise<Record<string, any>>((resolve, reject) => {
+      const req = http.request(
+        `${url}/api/mcp/mcp`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Accept: "application/json, text/event-stream",
+          },
+        },
+        (r: import("node:http").IncomingMessage) => {
+          let buf = "";
+          r.setEncoding("utf8");
+          r.on("data", (c: string) => {
+            buf += c;
+          });
+          r.on("end", () => resolve(buf ? JSON.parse(buf) : {}));
+        },
+      );
       req.on("error", reject);
-    }).then((sseRes) => sseRes.destroy());
+      req.write(payload);
+      req.end();
+    });
 
-    // Direct formatter pin — the handler's exact mapping expression over
-    // meta.chunkText (mcpServer.ts:171-174): verbatim interpolation, no
-    // decrypt/recompose call. Feeding a masked value yields a masked tool
-    // result; the negative (no buildRecompositionMap call) is the SC-4 pin.
-    const results = collectorResponse.data.results as Array<Record<string, unknown>>;
-    const text = results
-      .map((r: Record<string, unknown>) => {
-        const meta = (r.metadata || {}) as Record<string, unknown>;
-        return `[Source: ${meta.documentName || "Unknown"}${meta.pageNumber ? `, p.${meta.pageNumber}` : ""}]\n${meta.chunkText || ""}`;
-      })
-      .join("\n\n---\n\n");
+    // The served artifact is the handler's own output — verbatim interpolation
+    // of meta.chunkText, no decrypt/recompose call. Feeding a masked value
+    // yields a masked tool result; the negative (no buildRecompositionMap
+    // call) is the SC-4 pin.
+    const text = body.result.content[0].text as string;
     expectMaskedArtifact(text);
     expect(text).toContain("[Source: contratto]");
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();

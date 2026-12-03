@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,9 +8,39 @@ import crypto from "crypto";
 import { z } from "zod";
 import { apiKeyMiddleware } from "../middleware/auth";
 import { requireFeature } from "../middleware/license";
-import { widgetSessionCreateSchema, widgetSessionIncrementSchema, widgetSearchRequestSchema, widgetLeadSubmitSchema, widgetChatRequestSchema, WIDGET_LOCALES } from "@simmetric-chat/shared";
+import { widgetSessionCreateSchema, widgetSessionIncrementSchema, widgetSearchRequestSchema, widgetLeadSubmitSchema, widgetChatRequestSchema, widgetLinkArchiveBodySchema, WIDGET_LOCALES, normalizeChatMemoryMode, resolveChatMemoryValue } from "@simmetric-chat/shared";
+import type { WidgetConfigResponseInput, WidgetCredits, WidgetSuggestedQuestions, WidgetLocalizedTexts } from "@simmetric-chat/shared";
 import { widgetLeadLimiter } from "../middleware/rateLimit";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
+import { sanitizeFreeWidgetHtml, sanitizeApprovedWidgetHtml } from "../services/htmlSanitizeService";
+import { decideOrigin, parseAllowedOrigins, type OriginPolicy } from "../services/widgetOriginMatch";
+
+/** Quick 261020-x8b follow-up: the payload spread helper for the per-locale
+ *  booking HTML serve-time sanitize. Returns { localizedTexts: copy } with
+ *  every locale's contactBookingHtml re-sanitized through the FREE profile
+ *  (a value that sanitizes to empty is dropped, mirroring the PUT's
+ *  write-side loop). Absent/null blob → {} (no key — byte-identical shape). */
+function sanitizeLocalizedBookingHtml(
+  blob: unknown,
+): { localizedTexts?: WidgetLocalizedTexts | null } {
+  // null blob → null verbatim (the Phase 126 pin: "passes null blobs through
+  // as null, not omitted").
+  if (blob === null || blob === undefined) return { localizedTexts: null };
+  if (typeof blob !== "object" || Array.isArray(blob)) return {}; // defensive: unexpected shape passes untouched by the spread omission
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [locale, fields] of Object.entries(blob as Record<string, unknown>)) {
+    if (!fields || typeof fields !== "object") { out[locale] = fields as Record<string, unknown>; continue; }
+    const copy: Record<string, unknown> = { ...(fields as Record<string, unknown>) };
+    const booking = copy["contactBookingHtml"];
+    if (typeof booking === "string" && booking) {
+      const clean = sanitizeFreeWidgetHtml(booking);
+      if (clean) copy["contactBookingHtml"] = clean;
+      else delete copy["contactBookingHtml"];
+    }
+    out[locale] = copy;
+  }
+  return { localizedTexts: out };
+}
 import { linkArchive } from "../services/chatArchiveService";
 import { isFeatureEnabled } from "../services/licenseService";
 import prisma from "../utils/prisma";
@@ -19,15 +49,8 @@ import { logger } from "../utils/logger";
 import { handleChatStream } from "./chat";
 import { resolveWidgetSystemPrompt } from "../services/widgetChatPrompt";
 
-// Widget-side body schema for PATCH /session/:token/chat/archive (D-10).
-// The JWT route (80-02) takes chatId from the path; the widget route takes it
-// from the body because the session token occupies the path. We compose the
-// shared linkArchiveSchema (archiveId: uuid|null) with an extra chatId field
-// rather than mutating the shared schema.
-const widgetLinkArchiveBody = z.object({
-  chatId: z.string().uuid("Invalid chat ID"),
-  archiveId: z.string().uuid("Invalid archive ID").nullable(),
-});
+// Phase 252 (S-251-14): the body contract lives in the shared barrel
+// (widgetLinkArchiveBodySchema) and inherits archiveId from linkArchiveSchema.
 
 const router = Router();
 
@@ -91,15 +114,69 @@ interface WidgetWithWhitelist {
   // 260917-mz6: grounding prompt + contact options + lead timing columns.
   systemPrompt: string | null;
   contactConfig: unknown;
-  leadCaptureTiming: string | null;
+  leadCaptureTiming: "start" | "end" | "timeout" | null;
   leadCaptureTimeoutSeconds: number | null;
   // 260917-qoh: per-widget privacy URL for the lead-card consent link.
   privacyUrl: string | null;
+  // Quick 261020-gf5: the per-widget cost-attribution override — threaded to
+  // the chat stream's principal resolution (never client-influenced).
+  costAttributionUserId: string | null;
+  // Phase 212 (WIDGET-05/06, D-05/D-06): the HTML booking lane columns.
+  contactHtml: string | null;
+  snippetId: string | null;
+  // Quick 261020-v7b (BOOKING-TIMING): the booking-frame display mode.
+  bookingShowMode: "inline" | "end" | "question" | null;
+  // 182 org point (snippet resolution is org-scoped by the WIDGET's org).
+  organizationId: string;
   workspaces: Array<{ workspaceId: string }>;
-  // The config handler passes ~20 further columns through to res.json
-  // verbatim (branding/triggers/localization) — index signature keeps the
-  // stash structurally compatible with the full Prisma row + test mocks.
+  // 2026-10-25: the columns the config handler passes through to res.json were
+  // falling back to the index signature's `unknown` — the payload could drift
+  // from the shared wire contract with nothing to notice. Declared here so the
+  // `WidgetConfigResponse` annotation on the payload actually checks something.
+  name: string;
+  welcomeMessage: string | null;
+  fallbackMessage: string | null;
+  position: "bottom-right" | "bottom-left";
+  primaryColor: string | null;
+  botName: string | null;
+  logoUrl: string | null;
+  avatarUrl: string | null;
+  autoOpenDelay: number | null;
+  autoOpenUrlPatterns: string | null;
+  exitIntentEnabled: boolean | null;
+  exitIntentCooldownMs: number | null;
+  leadCapturePrompt: string | null;
+  rateLimitPerMinute: number | null;
+  sessionLimitPerDay: number | null;
+  // Quick 261116-prz: the client-side chat-memory window columns.
+  chatMemoryMode: string | null;
+  chatMemoryValue: number | null;
+  fallbackLocale: string | null;
+  suggestedQuestions: WidgetSuggestedQuestions | null;
+  credits: WidgetCredits | null;
+  localizedTexts: WidgetLocalizedTexts | null;
+  // Quick 261117-fqz: the JSON-encoded per-widget origin allowlist.
+  // `null` / blank / `"[]"` mean unrestricted; a malformed blob denies on the
+  // session path (see decideOrigin in services/widgetOriginMatch.ts). Declared
+  // here because the index signature would otherwise type the read as `unknown`.
+  allowedOrigins: string | null;
+  // The remaining columns pass through verbatim (branding/triggers) — the
+  // index signature keeps the stash structurally compatible with the full
+  // Prisma row + test mocks.
   [key: string]: unknown;
+}
+
+/**
+ * Phase 252 (S-251-12): the client-facing allowlist, derived through the one
+ * server parser. `unconfigured` stays `null` (unrestricted, byte-parity with
+ * the legacy embed); `malformed` becomes `[]` so the widget's frame-ancestors
+ * fails CLOSED instead of widening to `*`; configured origins pass through.
+ */
+function allowedOriginsForClient(blob: unknown): string[] | null {
+  const parsed = parseAllowedOrigins(blob);
+  if (parsed.kind === "configured") return [...parsed.origins];
+  if (parsed.kind === "malformed") return [];
+  return null;
 }
 
 declare global {
@@ -114,41 +191,59 @@ declare global {
 
 /**
  * Identity source per endpoint (CR-01): returns the field that SELECTS the
- * widget row for this request's route, or null when the endpoint's natural
- * identity is absent (handler-owned 400/401 arms stay byte-identical).
- * Mirrors the router's registration order (/:id/config before /session/:token).
+ * widget row for this request's route, its origin policy, or null when the
+ * endpoint's natural identity is absent (handler-owned 400/401 arms stay
+ * byte-identical). Mirrors the router's registration order (/:id/config before
+ * /session/:token).
+ *
+ * Quick 261117-fqz: the fixed path operands are compared case-insensitively,
+ * mirroring Express's default case-insensitive routing. Without this a
+ * non-canonical casing (`POST /SESSION`) would reach a route handler while
+ * this resolver returned null — i.e. outside the tenant context and therefore
+ * outside the origin check. Only the comparison operands are lowercased; the
+ * widget id and the session token keep their original casing.
  */
-function resolveWidgetIdentity(req: Request): { widgetId: string } | { sessionToken: string } | null {
+function resolveWidgetIdentity(
+  req: Request,
+): {
+  identity: { widgetId: string } | { sessionToken: string };
+  originPolicy: OriginPolicy;
+} | null {
   const method = req.method.toUpperCase();
-  const path = req.path;
-  const segs = path.split("/").filter(Boolean);
+  const p = req.path.toLowerCase();
+  const segs = req.path.split("/").filter(Boolean);
 
   // (1) POST /chat/stream — the one endpoint whose identity rides the header.
-  if (method === "POST" && path === "/chat/stream") {
+  if (method === "POST" && p === "/chat/stream") {
     const widgetId = req.headers["x-widget-id"] as string | undefined;
-    return widgetId ? { widgetId } : null;
+    // Session policy: the stream persists chat rows and runs the agent.
+    return widgetId ? { identity: { widgetId }, originPolicy: "session" } : null;
   }
   // (2) POST /search | /session | /lead — body.widgetId (express.json has
   // run before routing, so the parsed body is readable here).
   if (
     method === "POST" &&
-    (path === "/search" || path === "/session" || path === "/lead")
+    (p === "/search" || p === "/session" || p === "/lead")
   ) {
     const widgetId = (req.body as Record<string, unknown> | undefined)?.widgetId;
-    return typeof widgetId === "string" && widgetId.length > 0 ? { widgetId } : null;
+    return typeof widgetId === "string" && widgetId.length > 0
+      ? { identity: { widgetId }, originPolicy: "session" }
+      : null;
   }
   // (3) GET /:id/config — path-param identity (registration order: this
-  // pattern matches before /session/:token, so it is checked first).
-  if (method === "GET" && segs.length === 2 && segs[1] === "config") {
-    return { widgetId: segs[0]! };
+  // pattern matches before /session/:token, so it is checked first). This is
+  // the iframe DOCUMENT render path: it creates no session and serves no
+  // tenant data, so it keeps the permissive "render" policy.
+  if (method === "GET" && segs.length === 2 && segs[1]!.toLowerCase() === "config") {
+    return { identity: { widgetId: segs[0]! }, originPolicy: "render" };
   }
   // (4) Session-token routes — the WidgetSession row (by token) carries the
   // widgetId. GET /session/:token (2 segs) + both PATCH arms (3-4 segs).
-  if (method === "GET" && segs.length === 2 && segs[0] === "session") {
-    return { sessionToken: segs[1]! };
+  if (method === "GET" && segs.length === 2 && segs[0]!.toLowerCase() === "session") {
+    return { identity: { sessionToken: segs[1]! }, originPolicy: "session" };
   }
-  if (method === "PATCH" && segs[0] === "session" && segs.length >= 2) {
-    return { sessionToken: segs[1]! };
+  if (method === "PATCH" && segs.length >= 2 && segs[0]!.toLowerCase() === "session") {
+    return { identity: { sessionToken: segs[1]! }, originPolicy: "session" };
   }
   // No matching route on this router → no resolvable identity; the request
   // falls through to whatever mounts after this router.
@@ -157,9 +252,9 @@ function resolveWidgetIdentity(req: Request): { widgetId: string } | { sessionTo
 
 async function widgetTenantContext(req: Request, res: Response, next: NextFunction) {
   try {
-    const identity = resolveWidgetIdentity(req);
-    if (!identity) {
-      if (req.method.toUpperCase() === "POST" && req.path === "/chat/stream") {
+    const resolved = resolveWidgetIdentity(req);
+    if (!resolved) {
+      if (req.method.toUpperCase() === "POST" && req.path.toLowerCase() === "/chat/stream") {
         // The header IS this endpoint's identity source — a missing one keeps
         // the byte-identical 400 shape (CR-01 contract).
         res.status(400).json({ error: "X-Widget-Id header is required" });
@@ -171,6 +266,8 @@ async function widgetTenantContext(req: Request, res: Response, next: NextFuncti
       next();
       return;
     }
+
+    const { identity, originPolicy } = resolved;
 
     // Session-token arm: the WidgetSession row carries the widgetId (the
     // session is the principal's proof-of-widget). Missing session → the
@@ -194,13 +291,81 @@ async function widgetTenantContext(req: Request, res: Response, next: NextFuncti
 
     // Same findFirst shape the per-route sites ran (IDOR-safe: the
     // whitelist is the ONLY source of truth for the target workspace).
-    const widget = await prisma.widget.findFirst({
+    // Quick 261020-x8b: on MISS, the id is retried as a WORKSPACE id — the
+    // pre-CRUD embed page (SettingsEmbed) pasted data-widget-id="<workspaceId>"
+    // snippets for years; a genuine workspace id resolves to the (oldest)
+    // ACTIVE widget bound to it so the retro embeds keep config + chat.
+    let widget = await prisma.widget.findFirst({
       where: { id: widgetId, deletedAt: null, isActive: true },
       include: { workspaces: { select: { workspaceId: true } } },
     });
+    if (!widget) {
+      // 261020-x8b: workspace-keyed embed fallback (see the comment above).
+      // The ??[] armor keeps the resolution total: a mocked/absent table must
+      // not turn the fallback into a TypeError-driven 404-catch (the honest
+      // "Widget not found or inactive" arm owns the 404, not the catch).
+      const bound = ((await prisma.widgetWorkspace.findMany({
+        where: { workspaceId: widgetId },
+        select: { widget: { select: { id: true, createdAt: true } } },
+      })) ?? []) as Array<{ widget: { id: string; createdAt: Date } }>;
+      const live = bound
+        .map((b) => b.widget)
+        .filter((w) => w)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      if (live.length > 1) {
+        logger.warn(
+          `[internalWidget] workspace-keyed embed resolved to multiple widgets — using the oldest (id ${live[0]!.id})`,
+        );
+      }
+      if (live[0]) {
+        widget = (await prisma.widget.findFirst({
+          where: { id: live[0].id, deletedAt: null, isActive: true },
+          include: { workspaces: { select: { workspaceId: true } } },
+        })) as typeof widget;
+      }
+    }
 
     if (!widget) {
       res.status(404).json({ error: "Widget not found or inactive" });
+      return;
+    }
+
+    // Quick 261117-fqz: THE single enforcement point for the per-widget
+    // allowedOrigins allowlist, policy-aware by route family.
+    //
+    // The widget service derives the visitor origin from the browser-set
+    // Referer on the iframe document GET and forwards it as X-Widget-Origin
+    // on every internal call. The policy split is deliberate:
+    //  - GET /:id/config is the iframe DOCUMENT render path ("render"): it
+    //    creates no session and serves no tenant data, so an undecidable
+    //    origin (suppressed referrer, opaque "null", admin preview) is
+    //    admitted — failing closed there would break legitimate embedders.
+    //  - every session-creating and tenant-data route ("session") DENIES an
+    //    undecided origin when the widget is restricted, because a restricted
+    //    widget must not mint a session from an unattributable request. A
+    //    malformed allowlist blob also denies here (and only here) rather than
+    //    silently widening access.
+    //
+    // This is not an authentication boundary against a script that talks to
+    // the widget service directly: such a script can forge the Referer it
+    // sends to the loader. That is why the control is scoped to embeds that
+    // use the shipped loader, and why an HMAC-signed origin proof would add
+    // nothing — the ticket would be minted by the same unauthenticated
+    // loader GET the script can already call.
+    //
+    // The flat `{ error }` shape is this router's established contract (every
+    // arm, including widgetCors) — deliberately NOT the canonical sendError
+    // envelope; the widget service maps by HTTP status only.
+    const forwardedOrigin = req.headers["x-widget-origin"];
+    const decision = decideOrigin(widget.allowedOrigins, forwardedOrigin, originPolicy);
+    if (!decision.allowed) {
+      // Never log the allowlist (or the candidate): the widget id and the
+      // reason are enough to diagnose a denied embed.
+      logger.warn("[internalWidget] widget origin denied", {
+        widgetId: widget.id,
+        reason: decision.reason,
+      });
+      res.status(403).json({ error: "Origin not allowed" });
       return;
     }
 
@@ -341,11 +506,27 @@ router.post("/chat/stream", async (req: Request, res: Response) => {
     // exported global default exists anymore), so unpinned unprompted
     // widgets stay grounded; the reply-language directive is composed
     // DOWNSTREAM in the orchestrator from the visitor locale.
+    // 20261014-wtc: title per le chat del WIDGET —
+    // "[nome-widget-data-messaggio(gg-mm-aaaa-hh:mm)]" (data/ora del MESSAGGIO
+    // che crea la chat; per-le-chat-riusate il titolo resta quello del primo
+    // messaggio). Fuso = quello del runtime (il contenitore rispetta TZ —
+    // imposta TZ=Europe/Rome per l'ora italiana nei titoli).
+    const now = new Date();
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    const widgetChatTitle = `[${widget.name ?? "Widget"}-${pad2(now.getDate())}-${pad2(now.getMonth() + 1)}-${now.getFullYear()}-${pad2(now.getHours())}:${pad2(now.getMinutes())}]`;
+
     await handleChatStream(req, res, targetWorkspaceId, widget.archiveId ?? null, parsed.data.locale, {
       providerId: widget.responseProviderId ?? null,
       model: widget.responseModel ?? null,
       systemPrompt: resolveWidgetSystemPrompt(widget.systemPrompt),
-    });
+      // quick 261116-q9e follow-up: distinguish an admin-authored prompt from
+      // the module-private grounding floor, so the workspace
+      // allowGeneralKnowledge flag cannot silently supersede explicit
+      // per-widget grounding instructions.
+      systemPromptIsCustom:
+        typeof widget.systemPrompt === "string" && widget.systemPrompt.trim().length > 0,
+    }, widgetChatTitle, // 261020-gf5: the attribution override rides the same DB-resolved row (never client body).
+    widget.costAttributionUserId ?? null);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[internalWidget] Error in chat stream", { error: message });
@@ -476,14 +657,46 @@ router.get("/:id/config", async (req: Request, res: Response) => {
     const widget = req.tenantWidget!;
 
     const workspaceIds = widget.workspaces.map(w => w.workspaceId);
-    const primaryWorkspaceId = workspaceIds.length > 0 ? workspaceIds[0] : null;
 
     if (workspaceIds.length === 0) {
       res.status(404).json({ error: "Widget has no linked workspaces" });
       return;
     }
+    // Derived AFTER the guard: the schema declares workspaceId as a non-empty
+    // string, so the emission must not carry a nullable it can never be.
+    const primaryWorkspaceId = workspaceIds[0]!;
 
-    res.json({
+    // Phase 212 (WIDGET-05/06, D-05): the HTML booking lane — resolve then
+    // strip. The snippet lane (admin-curated) wins when snippetId is set:
+    // org-scoped lookup by WIDGET.organizationId (never the caller's);
+    // a missing/deleted snippet degrades to null with status 200 (Pitfall 7
+    // — graceful, no cross-org leak, no 500). Otherwise the stored free
+    // HTML. The serve-time strip ALWAYS runs — the payload never carries
+    // unsanitized bytes, even for legacy/foreign-written rows (belt-and-
+    // braces on top of store-clean).
+    let contactHtmlOut: string | null = null;
+    if (widget.snippetId) {
+      const snippet = await prisma.htmlSnippet.findFirst({
+        where: { id: widget.snippetId, organizationId: widget.organizationId },
+      });
+      if (snippet) {
+        contactHtmlOut = sanitizeApprovedWidgetHtml(String(snippet.html)) || null;
+      }
+    } else if (widget.contactHtml) {
+      contactHtmlOut = sanitizeFreeWidgetHtml(String(widget.contactHtml)) || null;
+    }
+
+    // Quick 261116-prz (D-04): the chat-memory pair the widget client restores
+    // by. The leadCaptureTiming default-arm precedent — a stale row or fixture
+    // that predates the columns resolves to days/1 (a 24h window), and
+    // never/session resolve to a null count.
+    const chatMemoryMode = normalizeChatMemoryMode(widget.chatMemoryMode);
+    const chatMemoryValue = resolveChatMemoryValue(chatMemoryMode, widget.chatMemoryValue);
+
+    // Typed against the shared wire contract (2026-10-25): a field this route
+    // stops emitting — or one the schema does not declare — is a compile
+    // error, not a drift nobody notices until the loader drops it.
+    const payload: WidgetConfigResponseInput = {
       id: widget.id,
       name: widget.name,
       welcomeMessage: widget.welcomeMessage,
@@ -497,6 +710,12 @@ router.get("/:id/config", async (req: Request, res: Response) => {
       botName: widget.botName || "AI Assistant",
       logoUrl: widget.logoUrl || null,
       avatarUrl: widget.avatarUrl || null,
+      // Phase 252 (S-251-12): the per-widget allowlist the widget service uses
+      // for frame-ancestors and its CORS predicate. `null` = unconfigured (the
+      // embed stays unrestricted); `[]` = a malformed blob (deny, never widen);
+      // a list = the normalized configured origins. Parsed by the ONE server
+      // parser (parseAllowedOrigins), not re-parsed in the widget.
+      allowedOrigins: allowedOriginsForClient(widget.allowedOrigins),
       // Display trigger fields (CUST-03)
       autoOpenDelay: widget.autoOpenDelay,
       autoOpenUrlPatterns: widget.autoOpenUrlPatterns,
@@ -511,11 +730,30 @@ router.get("/:id/config", async (req: Request, res: Response) => {
       // default. Raw pass-through — the widget service's
       // widgetDailyMessageLimiter reads it from the Redis config cache.
       sessionLimitPerDay: widget.sessionLimitPerDay,
+      // Quick 261116-prz: the resolved chat-memory window (client-side restore
+      // window only — server chat rows are never deleted, D-03).
+      chatMemoryMode,
+      chatMemoryValue,
       // Localization blobs + fallbackLocale (D-01, Phase 126) — raw pass-through,
       // visitor-agnostic, NOT locale-resolved (no cache fragmentation).
-      localizedTexts: widget.localizedTexts,
+      // Quick 261020-x8b follow-up: serve-time belt-and-braces on the
+      // per-locale booking HTML (the PUT sanitizes at write, but a row written
+      // by a future profile change or a legacy writer must not serve raw —
+      // the "Both lanes are stripped AGAIN at config-payload serve time"
+      // doctrine, htmlSanitizeService.ts). Sanitized COPY, never re-rendered.
+      ...sanitizeLocalizedBookingHtml(widget.localizedTexts),
       suggestedQuestions: widget.suggestedQuestions,
       credits: widget.credits,
+      // Phase 212 (WIDGET-02, D-02): server-derived credits-visibility flag —
+      // the EXACT truth table of the pre-212 client heuristic (!whiteLabel ||
+      // credits.enabled !== false) formalized server-side (130-01 D-03
+      // doctrine: server decision, never client-computed). Community
+      // (white_label false) ⇒ ALWAYS true — byte-identical to the pre-212
+      // "credits always visible under Community" behavior.
+      creditsVisible: !(
+        isFeatureEnabled("white_label") &&
+        ((widget.credits as unknown as { enabled?: unknown } | null)?.enabled === false)
+      ),
       fallbackLocale: widget.fallbackLocale || "en",
       // 130-01 (D-03): server-derived, license-owned — never client-supplied.
       // Inline isFeatureEnabled on the read path (requireFeature middleware is
@@ -536,7 +774,15 @@ router.get("/:id/config", async (req: Request, res: Response) => {
       // link — raw pass-through from the DB row, never client-derived (same
       // IDOR philosophy as contactConfig). null = not configured.
       privacyUrl: widget.privacyUrl ?? null,
-    });
+      // Phase 212 (WIDGET-05/06, D-05): the resolved, sanitized HTML booking
+      // surface (snippet-resolved or free) — see the lane resolution above.
+      contactHtml: contactHtmlOut,
+      // Quick 261020-v7b (BOOKING-TIMING): the client renders the frame by
+      // this field (absent/null → "inline" client-side default — the
+      // leadCaptureTiming passthrough precedent).
+      bookingShowMode: widget.bookingShowMode ?? null,
+    };
+    res.json(payload);
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[internalWidget] Error fetching config", { error: message });
@@ -565,8 +811,13 @@ router.get("/session/:token", async (req: Request, res: Response) => {
       return;
     }
 
-    const hourlyRemaining = Math.max(0, 20 - session.messageCount);
-    const dailyRemaining = Math.max(0, 5 - session.conversationCount);
+    // widget-limits-latch: the session-status read mirrors the increment
+    // handler's cap resolution (the widget's OWN limits; unlimited → the
+    // remaining fields are OMITTED — the widget-service chat pre-check passes
+    // on undefined and the client shows no remaining-budget hint).
+    const { unlimited, messageCap } = await resolveWidgetSessionCaps(session.widgetId);
+    const hourlyRemaining = unlimited ? undefined : Math.max(0, messageCap - session.messageCount);
+    const dailyRemaining = unlimited ? undefined : Math.max(0, 5 - session.conversationCount);
 
     res.json({
       id: session.id,
@@ -600,11 +851,40 @@ router.post("/session", async (req: Request, res: Response) => {
     }
     const { widgetId } = parsed.data;
 
-    const widget = await prisma.widget.findFirst({
-      where: { id: widgetId, deletedAt: null, isActive: true },
-    });
+    // Quick 261020-x8b: the SAME workspace→widget fallback arm the slot rides
+    // (widgetTenantContext) — the pre-CRUD embed passes a workspace id; the
+    // session (the chat's entry point) must resolve it too. Oldest ACTIVE
+    // bound widget; zero → the honest 404.
+    let resolvedWidgetId: string | null =
+      (
+        await prisma.widget.findFirst({
+          where: { id: widgetId, deletedAt: null, isActive: true },
+          select: { id: true },
+        })
+      )?.id ?? null;
+    if (!resolvedWidgetId) {
+      const bound = ((await prisma.widgetWorkspace.findMany({
+        where: { workspaceId: widgetId },
+        select: { widget: { select: { id: true, createdAt: true } } },
+      })) ?? []) as Array<{ widget: { id: string; createdAt: Date } }>;
+      const live = bound
+        .map((b) => b.widget)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      if (live[0]) {
+        const rebound = await prisma.widget.findFirst({
+          where: { id: live[0].id, deletedAt: null, isActive: true },
+          select: { id: true },
+        });
+        if (rebound) {
+          resolvedWidgetId = rebound.id;
+          logger.warn(
+            `[internalWidget] session keyed by workspace id resolved to widget ${rebound.id} (legacy embed)`,
+          );
+        }
+      }
+    }
 
-    if (!widget) {
+    if (!resolvedWidgetId) {
       res.status(404).json({ error: "Widget not found" });
       return;
     }
@@ -614,7 +894,7 @@ router.post("/session", async (req: Request, res: Response) => {
 
     const session = await prisma.widgetSession.create({
       data: {
-        widgetId,
+        widgetId: resolvedWidgetId,
         sessionToken,
         ipAddress: (req.body as Record<string, unknown>).ipAddress as string || null,
         expiresAt,
@@ -636,6 +916,43 @@ router.post("/session", async (req: Request, res: Response) => {
 
 // PATCH /api/internal/widget/session/:token/increment
 // Increments message_count or conversation_count (D-10)
+
+/**
+ * widget-limits-latch (2026-10-13): resolve the SESSION caps from the WIDGET'S
+ * OWN configured limits. The 151-02 hardcoded caps (20 messages / session,
+ * "hourly" — the widget-session counters have NO hourly reset, they are
+ * LIFETIME per the session's 24h-TTL row) were the DEFAULTS for widgets
+ * without configured limits. With widget limits configurable (151-02), the
+ * operator's choice MUST govern its sessions or a "no limits" widget stays
+ * hard-blocked for its session lifetime:
+ *   - sessionLimitPerDay === 0 OR rateLimitPerMinute === 0 → UNLIMITED
+ *     (the explicit opt-out — mirrors the Redis limiters' bypass);
+ *   - sessionLimitPerDay > 0 → the configured daily MESSAGE budget is the
+ *     per-session message cap (the session row's TTL is 24h — the same
+ *     window; null-config widgets keep the 151-02 default 20).
+ *
+ * The conversation-cap check below is LEFT UNTOUCHED: conversationCount is
+ * incremented by NO live caller (inert counter — its threshold is
+ * unreachable in practice).
+ */
+const SESSION_MESSAGE_CAP_DEFAULT = 20;
+
+async function resolveWidgetSessionCaps(
+  widgetId: string,
+): Promise<{ unlimited: boolean; messageCap: number }> {
+  const widget = await prisma.widget.findUnique({
+    where: { id: widgetId },
+    select: { sessionLimitPerDay: true, rateLimitPerMinute: true },
+  });
+  const unlimited =
+    widget?.sessionLimitPerDay === 0 || widget?.rateLimitPerMinute === 0;
+  const messageCap =
+    typeof widget?.sessionLimitPerDay === "number" && widget.sessionLimitPerDay > 0
+      ? widget.sessionLimitPerDay
+      : SESSION_MESSAGE_CAP_DEFAULT;
+  return { unlimited, messageCap };
+}
+
 router.patch("/session/:token/increment", async (req: Request, res: Response) => {
   try {
     const token = req.params.token as string;
@@ -662,13 +979,19 @@ router.patch("/session/:token/increment", async (req: Request, res: Response) =>
       return;
     }
 
-    // Check rate limits before incrementing (D-10, SEC-02)
-    if (field === "messageCount" && session.messageCount >= 20) {
+    // Check rate limits before incrementing (D-10, SEC-02) —
+    // widget-limits-latch: the caps now read the WIDGET'S OWN config (the
+    // 151-02 hardcoded 20/5 were only the null-config defaults).
+    const { unlimited, messageCap } = await resolveWidgetSessionCaps(session.widgetId);
+    if (!unlimited && field === "messageCount" && session.messageCount >= messageCap) {
       res.set("Retry-After", "3600");
       res.status(429).json({ error: "Hourly message limit exceeded", retryAfter: "3600" });
       return;
     }
-    if (field === "conversationCount" && session.conversationCount >= 5) {
+    // The conversation cap (151-02 default; inert counter — NO live caller
+    // increments conversationCount, the threshold is unreachable today — kept
+    // byte-identical for the default path, skipped only when unlimited).
+    if (!unlimited && field === "conversationCount" && session.conversationCount >= 5) {
       res.set("Retry-After", "86400");
       res.status(429).json({ error: "Daily conversation limit exceeded", retryAfter: "86400" });
       return;
@@ -682,8 +1005,8 @@ router.patch("/session/:token/increment", async (req: Request, res: Response) =>
       },
     });
 
-    const hourlyRemaining = Math.max(0, 20 - updated.messageCount);
-    const dailyRemaining = Math.max(0, 5 - updated.conversationCount);
+    const hourlyRemaining = unlimited ? undefined : Math.max(0, messageCap - updated.messageCount);
+    const dailyRemaining = unlimited ? undefined : Math.max(0, 5 - updated.conversationCount);
 
     res.json({
       id: updated.id,
@@ -714,7 +1037,7 @@ router.patch("/session/:token/increment", async (req: Request, res: Response) =>
 // widget session). The route passes null; the service owns the audit row.
 router.patch("/session/:token/chat/archive", async (req: Request, res: Response) => {
   try {
-    const parsed = widgetLinkArchiveBody.safeParse(req.body);
+    const parsed = widgetLinkArchiveBodySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
       return;

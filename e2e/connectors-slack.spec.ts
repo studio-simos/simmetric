@@ -49,11 +49,11 @@
  */
 
 import { test, expect, type APIRequestContext } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 import crypto from "crypto";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (globalSetup-seeded, admin-owned)
-const SERVER_URL = "http://localhost:3000";
-const HELPER_BASE = `${SERVER_URL}/api/__tests__/slack-fake`;
+const HELPER_BASE = `${SERVER_ORIGIN}/api/__tests__/slack-fake`;
 /** The canned reply the agent-seam stub returns for every turn (D-03 analog). */
 const CANNED_REPLY = "Canned E2E reply 200-05";
 const LIMIT_TEXT = "You've reached the message limit for now. Please try again a bit later.";
@@ -69,7 +69,7 @@ function slackSig(secret: string, body: string, ts: string): string {
 
 /** Admin login via API → JWT (mcp-pin-use pattern). */
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -115,7 +115,7 @@ async function createConnector(
   token: string,
   overrides: Record<string, unknown> = {}
 ): Promise<Record<string, unknown>> {
-  const res = await request.post(`${SERVER_URL}/api/connectors`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/connectors`, {
     headers: { Authorization: `Bearer ${token}` },
     data: {
       platform: "slack",
@@ -143,7 +143,7 @@ async function postSlackEvent(
   const payload = JSON.stringify(body);
   const ts = String(Math.floor(Date.now() / 1000));
   const res = await request.post(
-    `${SERVER_URL}/api/connectors/slack/${connectorId}/webhook`,
+    `${SERVER_ORIGIN}/api/connectors/slack/${connectorId}/webhook`,
     {
       headers: {
         "Content-Type": "application/json",
@@ -230,8 +230,11 @@ test.describe("200-05 — Slack connector E2E full-mock (D-15)", () => {
     // tests; one stop = full teardown incl. the agent seam), then delete the
     // connector row created by this run.
     await request.post(`${HELPER_BASE}/stop`, { timeout: 8000 }).catch(() => {});
+    // EE move (260930-l4q): agent-seam explicit clear (see telegram spec).
+    await request.post(`${HELPER_BASE}/agent-stub`, { data: { reply: null }, timeout: 8000 }).catch(() => {});
+
     if (setupConnector?.adminToken) {
-      await request.delete(`${SERVER_URL}/api/connectors/${setupConnector.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/connectors/${setupConnector.id}`, {
         headers: { Authorization: `Bearer ${setupConnector.adminToken}` },
         timeout: 8000,
       }).catch(() => {});
@@ -240,7 +243,7 @@ test.describe("200-05 — Slack connector E2E full-mock (D-15)", () => {
 
   test("(a) create → 201 with hasBotToken + hasSigningSecret and NO secret material", async ({ request }) => {
     test.skip(!setupConnector, skipReason ?? "setup incomplete");
-    const res = await request.get(`${SERVER_URL}/api/connectors/${setupConnector!.id}`, {
+    const res = await request.get(`${SERVER_ORIGIN}/api/connectors/${setupConnector!.id}`, {
       headers: { Authorization: `Bearer ${setupConnector!.adminToken}` },
       timeout: 8000,
     });
@@ -278,7 +281,7 @@ test.describe("200-05 — Slack connector E2E full-mock (D-15)", () => {
     const validSig = slackSig(SIGNING_SECRET, innocentPayload, ts);
     const tampered = { ...innocent, event: { ...(innocent.event as Record<string, unknown>), text: "TAMPERED" } };
     const res = await request.post(
-      `${SERVER_URL}/api/connectors/slack/${setupConnector!.id}/webhook`,
+      `${SERVER_ORIGIN}/api/connectors/slack/${setupConnector!.id}/webhook`,
       {
         headers: {
           "Content-Type": "application/json",
@@ -297,7 +300,7 @@ test.describe("200-05 — Slack connector E2E full-mock (D-15)", () => {
     const payload = JSON.stringify(imEnvelope(`evt-stale-${Date.now()}`, "D_stale", "stale probe"));
     const staleTs = String(Math.floor(Date.now() / 1000) - 400);
     const res = await request.post(
-      `${SERVER_URL}/api/connectors/slack/${setupConnector!.id}/webhook`,
+      `${SERVER_ORIGIN}/api/connectors/slack/${setupConnector!.id}/webhook`,
       {
         headers: {
           "Content-Type": "application/json",
@@ -423,7 +426,7 @@ test.describe("200-05 — Slack connector E2E full-mock (D-15)", () => {
     const payload = JSON.stringify(imEnvelope(`evt-404-${Date.now()}`, "D_404", "should 404"));
     const ts = String(Math.floor(Date.now() / 1000));
     const res = await request.post(
-      `${SERVER_URL}/api/connectors/slack/${unknownId}/webhook`,
+      `${SERVER_ORIGIN}/api/connectors/slack/${unknownId}/webhook`,
       {
         headers: {
           "Content-Type": "application/json",

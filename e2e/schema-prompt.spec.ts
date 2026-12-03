@@ -4,26 +4,22 @@
  * Four tests covering the full chain through real browser + server + filesystem:
  *
  *  Test 1 "admin sets schemaPrompt in the UI → survives reload (SC-1)":
- *   loginAsAdminUi → /archives/:id → "Config" tab → "Editorial Guidelines
- *   (Schema Prompt)" section visible → type a distinctive marker string into
- *   the textarea → click the header Save button ("Save Configuration",
- *   archives.schemaPrompt.save) → expect the success toast ("Configuration
- *   saved", config.saved) → reload the page → expect the textarea value to
- *   still contain the marker (ROADMAP SC-1 end-to-end). Then clear the
- *   textarea and save again → expect the placeholder + "Use template" button
- *   to re-render (valid empty state, no confirmation — UI-SPEC
- *   destructive-actions row).
+ *   loginAsAdminUi → /archives/:id → the shipped "Configuration" tab
+ *   (`knowledge.wiki.tabs.config`) → the "Configuration" panel heading
+ *   (`knowledge.wiki.config.title`) → type a distinctive marker string into
+ *   the "Schema prompt" textarea (`#archive-config-schema-prompt`) → click the
+ *   panel's "Save" button (`knowledge.wiki.config.save`) → expect the success
+ *   toast ("Configuration saved", `knowledge.wiki.config.saved`) → reload the
+ *   page → expect the textarea value to still contain the marker (ROADMAP SC-1
+ *   end-to-end). Then clear the textarea and save again → expect an empty value
+ *   and the zero-count limit (`knowledge.wiki.config.limit`).
  *
- *  Test 2 "Use template + Edit/Preview toggle (UI-SPEC long-text path, lightly)":
- *   with an empty textarea click "Use template" (archives.schemaPrompt.useTemplate)
- *   → expect the textarea to contain the template body including
- *   "raw_sources/ is immutable — never modify original source files."
- *   (DEFAULT_TEMPLATE_BODY verbatim line) → click Preview
- *   (archives.schemaPrompt.tabPreview) → expect rendered markdown (heading
- *   text visible, no raw # in the preview pane) → switch back to Edit → save
- *   → reload → persisted. (The 10000-char rendering stays a held-out visual
- *   test per UI-SPEC — asserted only lightly here.)
+ *  Test 2 "clear + save → empty value and the zero-character limit": the
+ *   shipped empty state is the empty textarea plus the zero counter. (The
+ *   template / Edit / Preview arms are NOT ported: the shipped panel is a
+ *   single plain textarea — 243-05 disposition — and that test skips loudly.)
  *
+ *  Tests 3-4 below are unchanged from the shipped KBPG/filesystem contract.
  *  Test 3 "KBPG-02/03 non-regression with schemaPrompt PRESENT (SC-3 / D-07)":
  *   with the marker schemaPrompt saved on the archive, create a page via the
  *   API route (POST /api/archives/:id/pages with an admin bearer token) →
@@ -71,6 +67,8 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import { makeE2ePrisma } from "./lib/prisma";
+import { FRONTEND_ORIGIN, SERVER_ORIGIN } from "./lib/endpoints";
+import { notPortedReason } from "./lib/licenseGate";
 
 /** Resolve simple-git from packages/server/node_modules (pnpm strict
  *  isolation does not hoist it to the root — the established e2e idiom,
@@ -82,7 +80,6 @@ const requireFromServer = createRequire(new URL("../packages/server/package.json
 const simpleGit: (dir: string) => { init(): Promise<unknown>; addConfig(key: string, value: string): Promise<unknown>; add(paths: string | string[]): Promise<unknown>; commit(message: string): Promise<unknown> } =
   requireFromServer("simple-git").simpleGit;
 
-const SERVER_URL = "http://localhost:3000";
 const TEST_ARCHIVE_SLUG_PREFIX = "e2e-schema-prompt-";
 
 /** The server resolves ARCHIVES_BASE = path.resolve(process.cwd(),
@@ -118,7 +115,7 @@ async function getPrismaClient() {
 
 /** Admin bearer token via the real login endpoint (fixtures.ts pattern). */
 async function getAdminToken(request: import("@playwright/test").APIRequestContext): Promise<string> {
-  const auth = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const auth = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -128,10 +125,11 @@ async function getAdminToken(request: import("@playwright/test").APIRequestConte
 }
 
 /** UI login as admin. Mirrors the synthesis-run.spec.ts init pattern:
- *  language=en, lastWorkspaceId seeded, animations disabled for determinism. */
+ *  simmetric-language=en, lastWorkspaceId seeded, animations disabled for
+ *  determinism. */
 async function loginAsAdminUi(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    localStorage.setItem("language", "en");
+    localStorage.setItem("simmetric-language", "en");
     localStorage.setItem("lastWorkspaceId", "9a334821-b880-411b-affc-805664e7fd66");
     try {
       const style = document.createElement("style");
@@ -139,13 +137,15 @@ async function loginAsAdminUi(page: Page): Promise<void> {
       (document.head || document.documentElement || document.body || document.documentElement)?.appendChild(style);
     } catch {}
   });
-  await page.goto("/");
+  await page.goto(`${FRONTEND_ORIGIN}/`);
   // 169-03: wait for the login form to mount (cold vite preview can take >3s).
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  // The shipped Input renders no `type="text"` attribute (243): use the
+  // label's htmlFor id, which is locale-independent.
+  await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
+  const usernameInput = page.locator("input#username");
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill("admin");
-    await page.locator('input[type="password"]').first().fill("admin123");
+    await page.locator("input#password").fill("admin123");
     await page.locator('button[type="submit"]').click();
     // Deterministic wait for auth settlement: either the authenticated app
     // shell (<header>) or the force-change-password screen appears.
@@ -165,15 +165,17 @@ async function loginAsAdminUi(page: Page): Promise<void> {
   }
 }
 
-/** i18n keys rendered by Plan 02 (en locale — the test runs in en). */
-const LABEL = "Editorial Guidelines (Schema Prompt)";
-const SAVE_BTN = "Save Configuration";
-const SAVING_BTN = "Saving Configuration…";
+/** Shipped copy (en locale — the test runs in en). Source keys:
+ *  `knowledge.wiki.tabs.config`, `knowledge.wiki.config.{title,schemaPrompt,save,saved,limit}`.
+ *  The template/placeholder/Edit-Preview controls are NOT shipped: the
+ *  ArchiveConfigPanel is a single plain textarea (243-05 disposition). */
+const TAB_CONFIG = "Configuration";
+const PANEL_TITLE = "Configuration";
+const LABEL = "Schema prompt";
+const SAVE_BTN = "Save";
 const SAVED_TOAST = "Configuration saved";
-const USE_TEMPLATE = "Use template";
-const TAB_EDIT = "Edit";
-const TAB_PREVIEW = "Preview";
-const PLACEHOLDER_PREFIX = "No schema prompt set";
+/** `knowledge.wiki.config.limit` — i18next locale-formats the max (10,000). */
+const LIMIT_AT_ZERO = /^0 \/ 10,?000 characters$/;
 
 /** Recursive snapshot of a directory subtree: relative path → mtimeMs + size.
  *  Used for the raw_sources/ non-write assertion (set-compare before/after). */
@@ -303,32 +305,35 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
     }
   });
 
-  /** Navigate to the test archive's Config tab and wait for the panel. */
+  /** Navigate to the test archive's Configuration tab and wait for the panel. */
   async function openConfigPanel(page: Page): Promise<void> {
     await page.goto(`/archives/${testArchiveId}`);
-    // The detail page renders a 4-tab TabsList (pages/jobs/graph/config).
-    // Click the Config tab (archiveDetail.tabs.config = "Config").
-    await page.locator('button[role="tab"]:has-text("Config")').first().click();
-    // Wait for the config panel's header title (config.title = "Archive Configuration").
-    await expect(page.getByRole("heading", { name: "Archive Configuration" })).toBeVisible({ timeout: 15000 });
-    // Wait for the section heading (archives.schemaPrompt.label).
-    await expect(page.getByRole("heading", { name: LABEL }).first()).toBeVisible({ timeout: 15000 });
+    // The detail page renders a 4-tab TabsList (pages/jobs/graph/config); the
+    // shipped tab label is `knowledge.wiki.tabs.config` = "Configuration".
+    await page.getByRole("tab", { name: TAB_CONFIG }).click();
+    // The panel heading is `knowledge.wiki.config.title` = "Configuration"
+    // (the section carries the same accessible name).
+    await expect(page.getByRole("heading", { name: PANEL_TITLE })).toBeVisible({ timeout: 15000 });
   }
 
-  /** The schema-prompt textarea is the one labeled with the section label
-   *  (AppTextarea renders <Label htmlFor> + <Textarea id>). Scope by the
-   *  labeled association so we never match the purpose/scope textareas. */
+  /** The schema-prompt textarea is the one labeled with the shipped section
+   *  label (`knowledge.wiki.config.schemaPrompt` → htmlFor/id association on
+   *  `#archive-config-schema-prompt`). */
   async function getSchemaTextarea(page: Page) {
-    // The section renders TWO elements with the label text (h4 heading +
-    // AppTextarea Label). Use getByLabel which resolves via htmlFor/id.
     return page.getByLabel(LABEL).first();
   }
 
+  /** The config panel `<section aria-label="Configuration">` is a region. */
+  function configPanel(page: Page) {
+    return page.getByRole("region", { name: PANEL_TITLE });
+  }
+
   async function saveConfig(page: Page): Promise<void> {
-    // The header Save button (archives.schemaPrompt.save = "Save Configuration").
-    const saveBtn = page.locator(`button:has-text("${SAVE_BTN}")`).first();
+    // The control is `knowledge.wiki.config.save` = "Save", scoped to the
+    // Configuration region so the page's other buttons cannot match.
+    const saveBtn = configPanel(page).getByRole("button", { name: SAVE_BTN });
     await expect(saveBtn).toBeVisible({ timeout: 10000 });
-    // Wait for the save POST to settle (PUT /api/archives/:id/config).
+    // Wait for the save PUT to settle (PUT /api/archives/:id/config).
     const savePromise = page.waitForResponse(
       (resp) => resp.url().includes(`/api/archives/${testArchiveId}/config`) && resp.request().method() === "PUT",
       { timeout: 15000 }
@@ -337,21 +342,17 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
     const resp = await savePromise;
     expect(resp.status(), `config PUT must be 2xx, got ${resp.status()}`).toBeGreaterThanOrEqual(200);
     expect(resp.status()).toBeLessThan(300);
-    // Success toast (config.saved = "Configuration saved").
+    // Success toast (`knowledge.wiki.config.saved` = "Configuration saved").
     await expect(page.getByText(SAVED_TOAST).first()).toBeVisible({ timeout: 10000 });
   }
 
-  test("SC-1: admin sets schemaPrompt in the UI → survives reload; clear + save → valid empty state", async ({ page }) => {
+  test("SC-1: admin sets schemaPrompt in the UI → survives reload; clear + save → empty value at the limit", async ({ page }) => {
     test.skip(!testArchiveId, "Seed failed (DATABASE_URL or admin user missing) — skipping");
     await loginAsAdminUi(page);
     await openConfigPanel(page);
 
     const textarea = await getSchemaTextarea(page);
     await expect(textarea).toBeVisible({ timeout: 10000 });
-
-    // Empty state: placeholder visible + "Use template" button present.
-    await expect(textarea).toHaveAttribute("placeholder", new RegExp(PLACEHOLDER_PREFIX));
-    await expect(page.locator(`button:has-text("${USE_TEMPLATE}")`).first()).toBeVisible();
 
     // Type the marker prompt (distinctive string per the plan's action spec).
     const marker = `E2E-SCHEMA-PROMPT-MARKER-${Date.now().toString(36)} — Every page must start with a one-paragraph summary.`;
@@ -367,17 +368,17 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
     await expect(textareaAfterReload).toBeVisible({ timeout: 15000 });
     await expect(textareaAfterReload).toHaveValue(new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 
-    // Clear the textarea and save again → valid empty state (UI-SPEC
-    // destructive-actions row: no confirmation required). The placeholder +
-    // "Use template" button must re-render once the invalidated config query
-    // refetches (useUpdateArchiveConfig onSuccess invalidates the config key).
+    // Clear the textarea and save again → the shipped empty state is an empty
+    // value at the zero-count limit (`knowledge.wiki.config.limit`). No
+    // confirmation is required (UI-SPEC destructive-actions row); the shipped
+    // panel has no placeholder and no "Use template" control.
     await textareaAfterReload.fill("");
     await saveConfig(page);
-    await expect(page.locator(`button:has-text("${USE_TEMPLATE}")`).first()).toBeVisible({ timeout: 15000 });
-    await expect(page.getByLabel(LABEL).first()).toHaveAttribute("placeholder", new RegExp(PLACEHOLDER_PREFIX));
+    await expect(page.getByLabel(LABEL).first()).toHaveValue("");
+    await expect(configPanel(page).getByText(LIMIT_AT_ZERO)).toBeVisible({ timeout: 15000 });
   });
 
-  test("SC-1b: clear + save → placeholder and Use template re-render (valid empty state)", async ({ page }) => {
+  test("SC-1b: clear + save → empty value and the zero-character limit (valid empty state)", async ({ page }) => {
     test.skip(!testArchiveId, "Seed failed — skipping empty-state test");
     await loginAsAdminUi(page);
     await openConfigPanel(page);
@@ -395,62 +396,25 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
       await openConfigPanel(page);
     }
 
-    // Clear + save → the empty state re-renders (placeholder + Use template)
-    // once the config refetch lands.
+    // Clear + save → the value is empty and the limit counter reads zero.
     await textarea.fill("");
     await saveConfig(page);
-    // Wait for the refetch: the "Use template" button (rendered only while
-    // schemaPrompt.length === 0) reappears.
-    await expect(page.locator(`button:has-text("${USE_TEMPLATE}")`).first()).toBeVisible({ timeout: 15000 });
-    await expect(page.getByLabel(LABEL).first()).toHaveAttribute("placeholder", new RegExp(PLACEHOLDER_PREFIX));
+    await expect(page.getByLabel(LABEL).first()).toHaveValue("");
+    await expect(configPanel(page).getByText(LIMIT_AT_ZERO)).toBeVisible({ timeout: 15000 });
   });
 
-  test("Use template + Edit/Preview toggle → save → persists (UI-SPEC light pass)", async ({ page }) => {
-    test.skip(!testArchiveId, "Seed failed — skipping template test");
-    await loginAsAdminUi(page);
-    await openConfigPanel(page);
-
-    const textarea = await getSchemaTextarea(page);
-    await expect(textarea).toBeVisible({ timeout: 10000 });
-
-    // Start empty (idempotent): if a prior test left content, clear + save.
-    if ((await textarea.inputValue()).length > 0) {
-      await textarea.fill("");
-      await saveConfig(page);
-      await page.reload();
-      await openConfigPanel(page);
-    }
-
-    // "Use template" (visible only while empty — Plan 02's inverted-condition fix).
-    const templateBtn = page.locator(`button:has-text("${USE_TEMPLATE}")`).first();
-    await expect(templateBtn).toBeVisible({ timeout: 10000 });
-    await templateBtn.click();
-    // The textarea now carries the template body including the verbatim
-    // raw_sources immutability line (DEFAULT_TEMPLATE_BODY).
-    await expect(textarea).toHaveValue(/raw_sources\/ is immutable — never modify original source files\./);
-    // Template button disappears once non-empty.
-    await expect(templateBtn).toHaveCount(0);
-
-    // Edit/Preview toggle: Preview renders markdown (heading text visible in
-    // the preview pane, no raw # prefix).
-    await page.locator(`button:has-text("${TAB_PREVIEW}")`).first().click();
-    const previewPane = page.locator('[data-testid="schema-preview"]');
-    await expect(previewPane).toBeVisible({ timeout: 10000 });
-    // The h1 "Wiki Editorial Guidelines" renders as an element (not raw "# ").
-    await expect(previewPane.locator("h1, h2").first()).toBeVisible();
-    const previewText = (await previewPane.innerText()).trim();
-    expect(previewText.startsWith("#")).toBe(false);
-    expect(previewText).toContain("Page Structure");
-
-    // Back to Edit → save → reload → persisted.
-    await page.locator(`button:has-text("${TAB_EDIT}")`).first().click();
-    await expect(previewPane).toHaveCount(0);
-    await saveConfig(page);
-    await page.reload();
-    await openConfigPanel(page);
-    const textareaAfterReload = await getSchemaTextarea(page);
-    await expect(textareaAfterReload).toBeVisible({ timeout: 15000 });
-    await expect(textareaAfterReload).toHaveValue(/raw_sources\/ is immutable — never modify original source files\./);
+  test("Use template + Edit/Preview toggle → save → persists (UI-SPEC light pass)", async () => {
+    // 243-05 disposition: the shipped ArchiveConfigPanel is a single plain
+    // textarea — no Use-template control, no placeholder, no Edit/Preview
+    // toggle and no preview pane. No node exists to assert against, and this
+    // phase forbids adding a product feature to make the assertion pass.
+    test.skip(
+      true,
+      notPortedReason(
+        "schema prompt template and edit/preview pane",
+        "the shipped ArchiveConfigPanel is a single plain textarea: no Use-template control, placeholder, Edit/Preview toggle or preview pane",
+      ),
+    );
   });
 
   test("D-07: KBPG page create/text-edit/rename with schemaPrompt PRESENT + raw_sources non-write (SC-3, WIKS-02)", async ({ request }) => {
@@ -463,14 +427,14 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
     // present, not absent.
     const token = await getAdminToken(request);
     const headers = { Authorization: `Bearer ${token}` };
-    const putConfig = await request.put(`${SERVER_URL}/api/archives/${testArchiveId}/config`, {
+    const putConfig = await request.put(`${SERVER_ORIGIN}/api/archives/${testArchiveId}/config`, {
       headers,
       data: { agentPersona: "balanced", purpose: "", scope: "", schemaPrompt: MARKER_PROMPT },
       timeout: 10000,
     });
     expect(putConfig.status(), "config PUT with marker schemaPrompt must be 2xx").toBeLessThan(300);
     // Verify the saved config carries the marker (SC-1 server-side half).
-    const getConfig = await request.get(`${SERVER_URL}/api/archives/${testArchiveId}/config`, { headers });
+    const getConfig = await request.get(`${SERVER_ORIGIN}/api/archives/${testArchiveId}/config`, { headers });
     expect(getConfig.ok()).toBeTruthy();
     const storedConfig = (await getConfig.json()) as { schemaPrompt?: string };
     expect(storedConfig.schemaPrompt).toContain("E2E-SCHEMA-PROMPT-MARKER");
@@ -482,7 +446,7 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
 
     // ── KBPG page CREATE (POST /:archiveId/pages) ──────────────────────────
     const createSlug = `e2e-schema-prompt-page-${Date.now().toString(36)}`;
-    const createResp = await request.post(`${SERVER_URL}/api/archives/${testArchiveId}/pages`, {
+    const createResp = await request.post(`${SERVER_ORIGIN}/api/archives/${testArchiveId}/pages`, {
       headers,
       data: {
         title: "E2E Schema Prompt Page",
@@ -496,7 +460,7 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
     const createdPage = (await createResp.json()) as { slug: string };
 
     // ── KBPG-03 TEXT EDIT (PUT /:archiveId/pages/:slug — body edit path) ───
-    const editResp = await request.put(`${SERVER_URL}/api/archives/${testArchiveId}/pages/${createdPage.slug}`, {
+    const editResp = await request.put(`${SERVER_ORIGIN}/api/archives/${testArchiveId}/pages/${createdPage.slug}`, {
       headers,
       data: {
         body: "# E2E Schema Prompt Page\n\nEdited body text — KBPG-02 text-edit flow with schemaPrompt present.",
@@ -508,7 +472,7 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
 
     // ── KBPG-03 RENAME (PUT with new slug + title — rename path) ──────────
     const renamedSlug = `${createdPage.slug}-renamed`;
-    const renameResp = await request.put(`${SERVER_URL}/api/archives/${testArchiveId}/pages/${createdPage.slug}`, {
+    const renameResp = await request.put(`${SERVER_ORIGIN}/api/archives/${testArchiveId}/pages/${createdPage.slug}`, {
       headers,
       data: { slug: renamedSlug, title: "E2E Schema Prompt Page (Renamed)" },
       timeout: 15000,
@@ -529,7 +493,7 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
     // ── WIKS-02 (b): no page row carries a raw_sources category — every page
     // lives in wiki/ categories (GET /:archiveId/pages observation, not a
     // write-attempt probe — the traversal rejection is pinned at unit level).
-    const pagesResp = await request.get(`${SERVER_URL}/api/archives/${testArchiveId}/pages`, { headers });
+    const pagesResp = await request.get(`${SERVER_ORIGIN}/api/archives/${testArchiveId}/pages`, { headers });
     expect(pagesResp.ok()).toBeTruthy();
     const pages = (await pagesResp.json()) as Array<{ slug: string; category: string; filePath?: string }>;
     expect(pages.length).toBeGreaterThanOrEqual(1);
@@ -544,5 +508,5 @@ test.describe("E2E — schemaPrompt persistence + KBPG non-regression + raw_sour
   });
 });
 
-// The Save button's pending label is asserted implicitly by saveConfig's
+// The save control's pending state is asserted implicitly by saveConfig's
 // response wait; the marker constant is used by the D-07 test's config seed.

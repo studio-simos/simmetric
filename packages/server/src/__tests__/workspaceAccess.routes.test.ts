@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -174,14 +174,18 @@ describe("POST /:workspaceId/access — grant upgrade (D-15/D-18)", () => {
     expect(prisma.workspaceAccess.upsert).not.toHaveBeenCalled();
   });
 
-  it("(g) grant gated: non-owner non-admin → 403; admin → allowed", async () => {
+  it("(g) grant gated: no-access non-admin → 404 (binary gate flips first); admin → allowed", async () => {
     // regularUser is NOT the project owner (createdBy: "project-owner-id").
+    // Phase 215 (D-05): a caller with NO access at all is denied by the
+    // binary requireWorkspaceAccess gate — which flips 403 → 404 "Workspace
+    // not found" (non-enumerating; the grantor's owner-grade 403 stays
+    // pinned for ACCESS callers via the graded matrix suite below).
     const denied = await request(app)
       .post(`/api/workspaces/${WS_ID}/access`)
       .set(userAuth())
       .send({ userId: TARGET_USER_ID, role: "viewer" });
-    expect(denied.status).toBe(403);
-    expect(denied.body.error).toBe("Access denied to this workspace");
+    expect(denied.status).toBe(404);
+    expect(denied.body.error).toBe("Workspace not found");
 
     // Admin passes.
     const allowed = await request(app)
@@ -344,13 +348,13 @@ describe("GET /:workspaceId/access — list (D-15 shape + gate)", () => {
     expect(res.body[0]).not.toHaveProperty("email");
   });
 
-  it("(g-list) non-owner non-admin list → 403", async () => {
+  it("(g-list) no-access non-admin list → 404 (Phase 215 D-05 — the binary gate denies before the grantor arm)", async () => {
     const res = await request(app)
       .get(`/api/workspaces/${WS_ID}/access`)
       .set(userAuth());
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toBe("Access denied to this workspace");
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Workspace not found");
   });
 });
 
@@ -384,15 +388,17 @@ describe("DELETE /:workspaceId/access/:userId — revoke rewrite (D-16/D-22)", (
     );
   });
 
-  it("(d-ordering) non-owner non-admin revoke → 403 BEFORE the anti-lockout probe (no enumeration oracle)", async () => {
-    // regularUser probing the project-owner id gets the gate 403, NOT the
-    // anti-lockout 400 — the gate precedes the anti-lockout check.
+  it("(d-ordering) no-access non-admin revoke → 404 BEFORE the anti-lockout probe (no enumeration oracle — Phase 215 D-05 flip)", async () => {
+    // regularUser probing the project-owner id gets the gate 404, NOT the
+    // anti-lockout 400 — the gate precedes the anti-lockout check. The
+    // flipped 404 "Workspace not found" is the D-05 non-enumerating shape
+    // (the binary gate denies; the owner id is never disclosed as special).
     const res = await request(app)
       .delete(`/api/workspaces/${WS_ID}/access/project-owner-id`)
       .set(userAuth());
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toBe("Access denied to this workspace");
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Workspace not found");
   });
 
   it("existence hiding: unknown workspace → 404 'Workspace not found' (before the grant-miss check)", async () => {
@@ -701,15 +707,16 @@ describe("SHADOW parity (WORKSPACE_ROLE_ENFORCEMENT=false) — pre-189 binary ou
 });
 
 // ==========================================================================
-// 189-REVIEW WR-06 parity pin (option b — divergence documented as intended):
-// a REVOKED user (workspace exists, no grant) gets DIVERGENT byte shapes per
-// method — the enforced graded WRITE gate 404s (SC-4 existence hiding on the
-// write path) while the binary-gated READ arm 403s the same user/workspace
-// (reads disclose existence). Both shapes are pinned together here so a
-// future reconciliation cannot happen silently; docs/WORKSPACE_ACCESS.md §4a
-// documents the posture.
+// 189-REVIEW WR-06 parity pin — Phase 215 (D-05) RECONCILIATION: the binary
+// no-access READ arm flipped 403 → 404 "Workspace not found" (non-
+// enumerating), so the revoked-user byte shapes are now UNIFIED per method —
+// enforced graded WRITE 404 AND binary-gated READ 404, both the surface's
+// not-found shape verbatim. The former 403-vs-404 divergence (reads disclosed
+// existence) is retired; this block now pins the unified posture so a future
+// divergence cannot happen silently. docs/WORKSPACE_ACCESS.md §4a posture is
+// superseded by the D-05 flip (role-grade 403s are untouched).
 // ==========================================================================
-describe("WR-06 parity pin — revoked user: enforced write 404 vs binary read 403 (SC-4 posture)", () => {
+describe("WR-06 posture (Phase 215 D-05) — revoked user: enforced write 404 == binary read 404", () => {
   const matrixApp = buildMatrixApp();
   const REVOKED_ID = "66666666-7777-4888-8999-000000000000";
 
@@ -732,41 +739,43 @@ describe("WR-06 parity pin — revoked user: enforced write 404 vs binary read 4
     expect(res.body.error).toBe("Workspace not found");
   });
 
-  it("binary READ arm (requireWorkspaceAccess semantic) → 403 'Access denied to this workspace' on the SAME workspace", async () => {
+  it("binary READ arm (requireWorkspaceAccess semantic) → 404 'Workspace not found' on the SAME workspace (Phase 215 D-05 flip)", async () => {
     // Mirror the chatList.ts GET-arm shape: the binary gate resolves the
-    // workspace (exists) then 403s on the grant miss (requireWorkspaceAccess
-    // lines 397-425). Asserted at the resolver level: the workspace read
-    // succeeds, the access/projectAccess reads miss — the exact pre-403
-    // state the binary gate turns into "Access denied to this workspace".
+    // workspace (exists) then flips to the not-found shape on the grant miss
+    // (requireWorkspaceAccess final arm — Phase 215 D-05). Asserted at the
+    // resolver level: the workspace read succeeds, the access/projectAccess
+    // reads miss — the exact pre-404 state the binary gate turns into
+    // "Workspace not found" (indistinguishable from a missing id, Pitfall-9).
     const workspace = await prisma.workspace.findFirst({ where: { id: MATRIX_WS } } as never);
     expect(workspace).not.toBeNull(); // the workspace EXISTS (revoked ≠ absent)
     const access = await prisma.workspaceAccess.findFirst({ where: { userId: REVOKED_ID, workspaceId: MATRIX_WS } } as never);
     const projectAccess = await prisma.projectAccess.findFirst({ where: { userId: REVOKED_ID, projectId: MATRIX_PROJECT } } as never);
     expect(access).toBeNull();
     expect(projectAccess).toBeNull();
-    // The binary arm's decision for this state is the pinned 403 byte shape
-    // (e2e/workspace-access.spec.ts:429-431 pins it end-to-end; the unit
-    // contract is the null-grant + live-workspace resolution above).
-    expect(resolvedBinaryShape("Access denied to this workspace")).toBe(403);
+    // The binary arm's decision for this state is the pinned 404 byte shape
+    // (Phase 215 D-05; e2e/workspace-access.spec.ts re-anchored in the same
+    // plan; the unit contract is the null-grant + live-workspace resolution
+    // above).
+    expect(resolvedBinaryShape("Workspace not found")).toBe(404);
   });
 
-  it("write-vs-read divergence stays ASYMMETRIC (the oracle asymmetry is intentional)", async () => {
+  it("write-vs-read byte shapes now AGREE (the Phase 215 D-05 reconciliation — both 404)", async () => {
     const writeRes = await request(matrixApp)
       .put(`/api/workspaces/${MATRIX_WS}`)
       .set(matrixAuth(REVOKED_ID))
       .send({ name: "x" });
     expect(writeRes.status).toBe(404);
-    // The same user+workspace on the read path discloses existence via 403
-    // (the requireWorkspaceAccess contract this suite already pins through
-    // the endpoint fixtures: existing workspace + no access → 403).
-    expect(writeRes.status).not.toBe(403);
+    expect(writeRes.body.error).toBe("Workspace not found");
+    // The binary read arm resolves the SAME 404 byte shape (the former
+    // existence-disclosing 403 is retired).
+    expect(resolvedBinaryShape("Workspace not found")).toBe(404);
   });
 });
 
-/** Byte-shape table for the documented divergence (docs/WORKSPACE_ACCESS.md §4a). */
+/** Byte-shape table for the reconciled posture (Phase 215 D-05 flip). */
 function resolvedBinaryShape(error: string): 403 | 404 {
-  if (error === "Access denied to this workspace") return 403;
-  return 404;
+  if (error === "Workspace not found") return 404;
+  return 403;
 }
 
 // ==========================================================================
@@ -801,7 +810,12 @@ describe("Task 3 sweep pins — source-level invariants (D-13/D-14)", () => {
     const upSrc = readSource("../routes/uploads.ts");
     // The upload route's inline D-04 check survives verbatim.
     expect(docSrc).toMatch(/D-04: workspace access check applies to ALL users \(admin included\)/);
-    expect(docSrc).toMatch(/Access denied to this workspace/);
+    // Phase 215 (D-05, plan 01 task 2): the rbac.ts binary arm flips 403 →
+    // 404 "Workspace not found"; the pin re-anchors to the surface's
+    // not-found body — green NOW (documents.ts:541 already carries it in the
+    // upload route's missing-workspace arm) and still green after plan 03
+    // flips documents.ts's :555 denial to that same byte-identical body.
+    expect(docSrc).toMatch(/Workspace not found/);
     // uploads.ts assertWorkspaceAccess helper unchanged.
     expect(upSrc).toMatch(/Mirrors documents\.ts:288-302 exactly/);
     expect((upSrc.match(/assertWorkspaceAccess/g) || []).length).toBeGreaterThanOrEqual(6);

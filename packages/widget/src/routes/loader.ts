@@ -1,15 +1,19 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { Router, type Request, type Response } from "express";
 import { getWidgetConfig } from "../services/widgetApi";
+import { deriveVisitorOrigin } from "../utils/visitorOrigin";
 import { logger } from "../utils/logger";
+import { buildWidgetCsp, widgetRequestOrigin } from "../csp";
+import { isOriginAllowed, resolveWidgetAllowedOrigins } from "../cors";
 // Runtime import is fine here: this is widget *server* code (tsx/node), not the
 // Vite client IIFE — the no-runtime-shared-in-IIFE rule applies only to the
 // client bundle (widgetApi.ts already imports shared at the top of this package).
-import { resolveWidgetTexts, resolveSuggestedQuestions, WIDGET_LOCALES } from "@simmetric-chat/shared";
+import type { WidgetBlock } from "@simmetric-chat/shared";
+import { resolveWidgetTexts, resolveSuggestedQuestions, WIDGET_LOCALES, normalizeChatMemoryMode, resolveChatMemoryValue } from "@simmetric-chat/shared";
 
 const router: Router = Router();
 
@@ -76,6 +80,34 @@ const LOADER_JS = `
     console.warn("[SimmetricChatWidget] Embed container is missing the data-widget-id attribute. Add data-widget-id='<your widget id>' to the container element.");
     return;
   }
+
+  // widget-mobile-viewport (D-02): defensive RESPONSIVE container sizing.
+  // The canonical snippet taught a FIXED 400x600 container (inline style);
+  // on mobile viewports (320-430px) that box overflows the page and the chat
+  // panel — which adapts only to the IFRAME viewport (= the container) — can
+  // never follow the page width. This rule gives EXISTING embeds (whose
+  // inline 400x600 lives in pages we cannot edit) adaptive sizing with NO
+  // snippet change: a stylesheet !important rule beats the container's
+  // inline style. New embeds also get the responsive snippet (widgetSnippet/
+  // SettingsEmbed/README/test-widget) — this rule is the backstop for the
+  // old ones. position:fixed makes width/height % resolve against the
+  // viewport, so inset 0 + 100% = full bleed on phones; on desktop the media
+  // query does not match and the client's own sizing rules untouched.
+  // Selector = the CLASS added below — NEVER the client-supplied id
+  // interpolated into CSS (SEC-04: no interpolation into style text).
+  try {
+    container.classList.add("simmetric-widget-embed");
+  } catch (e) {
+    /* exotic container (SVG etc.) — leave sizing exactly as-is */
+  }
+  var responsiveStyle = document.createElement("style");
+  // The CSS text is a SINGLE-LINE string on purpose: LOADER_JS is a template
+  // literal, so a backslash-n sequence inside this nested string would become
+  // an ACTUAL newline in the served JS — breaking the JS string across lines
+  // (SyntaxError in the browser, widget never boots). Guarded by the
+  // new Function() parse assertion in loader.test.ts.
+  responsiveStyle.textContent = "/* SimmetricChatWidget: responsive embed container (widget-mobile-viewport) */ @media (max-width: 480px) { .simmetric-widget-embed { position: fixed !important; right: 0 !important; left: 0 !important; top: 0 !important; bottom: 0 !important; width: 100% !important; height: 100% !important; } }";
+  document.head.appendChild(responsiveStyle);
 
   // G-128-1 (Pitfall 3): NO hardcoded defaults — an absent data-primary-color /
   // data-position must leave the variables null so the route treats the missing
@@ -229,9 +261,11 @@ const LOADER_JS = `
   // container (outside the iframe) and is ALWAYS pointer-events:auto, so the
   // widget can always be reopened. Styling mirrors ChatFab.tsx: fixed at the
   // config position, primaryColor background (container data-primary-color or
-  // the baked default), logoUrl image (optional data-logo-url) else the botName
-  // initial (optional data-bot-name), botName as aria-label. Click TOGGLES the
-  // widget (260809-ipv): open posts simmetric:widgetOpen to the iframe and lifts
+  // the baked default), and the generic chat glyph when closed / the close
+  // glyph when open. Quick 261116-mdw: no branding logo and no bot-name
+  // initial on the FAB — botName is used only for the aria-label (optional
+  // data-bot-name). Click TOGGLES the widget (260809-ipv): open posts
+  // simmetric:widgetOpen to the iframe and lifts
   // the container's pointer-events; close posts simmetric:widgetClose, restores
   // pointer-events:none and resets the FAB icon + aria-expanded. The iframe's
   // simmetric:widgetClose bridge (below) also resets the FAB when the panel closes
@@ -241,7 +275,6 @@ const LOADER_JS = `
     var iframeEl = container.querySelector('iframe');
     if (!iframeEl) return;
 
-    var logoUrl = container.getAttribute("data-logo-url");
     var botName = container.getAttribute("data-bot-name");
 
     function setFabContent(fab, open) {
@@ -266,19 +299,9 @@ const LOADER_JS = `
         line.setAttribute("x2", "4"); line.setAttribute("y2", "16");
         svg.appendChild(line);
         fab.appendChild(svg);
-      } else if (logoUrl) {
-        var img = document.createElement("img");
-        img.src = logoUrl;
-        img.alt = "";
-        img.style.cssText = "width:28px;height:28px;border-radius:50%;object-fit:contain;";
-        fab.appendChild(img);
-      } else if (botName) {
-        var span = document.createElement("span");
-        span.textContent = botName.charAt(0).toUpperCase();
-        span.style.cssText = "color:#fff;font-size:18px;font-weight:600;line-height:1;";
-        fab.appendChild(span);
       } else {
-        // chat icon (mirrors ChatFab ChatIcon)
+        // chat icon (mirrors ChatFab ChatIcon) — quick 261116-mdw: the closed
+        // FAB always shows the generic chat glyph (no logo, no initial letter)
         svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("width", "24");
         svg.setAttribute("height", "24");
@@ -385,11 +408,14 @@ const LOADER_JS = `
 
   // WID-03 D-05/D-06: storage handshake. The sandboxed iframe cannot reliably use
   // its own sessionStorage (opaque origin + sandbox may block it). It asks the
-  // loader (parent page, stable origin) to read/write namespaced sessionStorage
-  // keys on its behalf via postMessage. The iframe validates event.source ===
-  // window.parent before accepting storage-data (defense-in-depth; server still
-  // validates the token on every chat request). Persistence happens only on
-  // done/error/unmount (D-05 — not per-token) to avoid postMessage flooding.
+  // loader (parent page, stable origin) to read/write namespaced persisted keys
+  // on its behalf via postMessage — 261020-jaf: the backing store is
+  // localStorage-FIRST (per-origin, survives leaving the page) with a
+  // sessionStorage fallback; see readPersisted/writePersisted below. The iframe
+  // validates event.source === window.parent before accepting storage-data
+  // (defense-in-depth; server still validates the token on every chat request).
+  // Persistence happens only on done/error/unmount (D-05 — not per-token) to
+  // avoid postMessage flooding.
   //
   // WR-01 fix (inbound hardening): the loader MUST validate that the storage
   // request came from OUR iframe (event.source === iframeEl.contentWindow).
@@ -411,18 +437,124 @@ const LOADER_JS = `
     // 131-05 (G-131-16): the contact-banner dismiss flag persists via the same
     // handshake (sc-widget-{id}-contact-banner-dismissed).
     function contactBannerDismissedKey(widgetId) { return 'sc-widget-' + widgetId + '-contact-banner-dismissed'; }
+    // Quick 261027-jsr: the iframe's "chat" SSE handler persists
+    // { token, chatId } here, so a reload inside the SAME session re-arms the
+    // same conversation row. This helper was missing from the map below: the
+    // write and the restore read were both skipped and every reload abandoned
+    // the server-assigned chat row.
+    function chatKey(widgetId) { return 'sc-widget-' + widgetId + '-chat'; }
+    // Quick 261116-prz: the sliding-window timestamp written in the SAME breath
+    // as "messages" (D-01), so the restore can tell an aged conversation from a
+    // live one. Stored beside the transcript, never instead of it.
+    function messagesAtKey(widgetId) { return 'sc-widget-' + widgetId + '-messages-at'; }
 
-    // 260809-uxk: single key map for ALL storage keys (session/messages/
-    // consent/leadSubmitted). Both the storage-get loop and the storage-set
-    // branch consult this map, so no key is silently dropped. Unknown keys
-    // map to null and are skipped.
+    // 260809-uxk, corrected by 261027-jsr (D-05): this map is the SINGLE
+    // inventory for the storage handshake. Both the storage-get loop and the
+    // storage-set branch consult it, and a logical key ABSENT from it returns
+    // null and is skipped by BOTH call sites — the read and the write are
+    // silently discarded, with no error and no warning. Every key the iframe
+    // sends MUST be listed here. That inventory is defined by the iframe
+    // sources (useWidgetChat.ts: requestStorageFromLoader / postStorageToLoader;
+    // ChatPanel.tsx: readStoredValue / writeStoredValue) and is guarded by
+    // src/__tests__/storageKeyRoundTrip.test.ts, which discovers those keys
+    // from the sources and round-trips each through this function. The original
+    // comment claimed the opposite guarantee; 261027-jsr is the bug that claim
+    // hid (the "chat" entry was missing).
+    // Quick 261116-prz: "messagesAt" is the sliding-window timestamp written
+    // beside "messages" (same persistence moment) — an unlisted key would drop
+    // both the write and the restore read silently.
     function storageKey(widgetId, k) {
       if (k === 'session') return sessionKey(widgetId);
       if (k === 'messages') return messagesKey(widgetId);
+      if (k === 'chat') return chatKey(widgetId);
+      if (k === 'messagesAt') return messagesAtKey(widgetId);
       if (k === 'consent') return consentKey(widgetId);
       if (k === 'leadSubmitted') return leadSubmittedKey(widgetId);
       if (k === 'contactBannerDismissed') return contactBannerDismissedKey(widgetId);
       return null;
+    }
+
+    // 261020-jaf: the conversation must SURVIVE leaving the page — the
+    // previous session-scoped backing store (parent page's sessionStorage)
+    // is TAB-lifetime: closing the tab / navigating away and coming back
+    // wiped sc-widget-{id}-session|messages → brand-new session + blank
+    // chat on every visit. localStorage is per-origin per-browser — same
+    // namespaced keys, durable backing. sessionStorage stays as the
+    // best-effort fallback (private modes that block storage entirely).
+    // The iframe-side protocol (simmetric:storage-*, requestId echo,
+    // event.source validation) is untouched — only where the loader KEEPS
+    // the bytes moved.
+    function readPersisted(fullKey) {
+      try {
+        return localStorage.getItem(fullKey);
+      } catch (e1) {
+        try {
+          return sessionStorage.getItem(fullKey);
+        } catch (e2) {
+          return null; // storage blocked (private mode etc.) — surface null
+        }
+      }
+    }
+    function writePersisted(fullKey, value) {
+      try {
+        localStorage.setItem(fullKey, value);
+      } catch (e1) {
+        try {
+          sessionStorage.setItem(fullKey, value);
+        } catch (e2) {
+          // storage blocked — best-effort, iframe falls back to fresh session
+        }
+      }
+    }
+    // 261027-jsr: the delete form of the handshake. Both backing stores are
+    // cleared because readPersisted falls back to sessionStorage — leaving a
+    // fallback copy would resurrect a key the iframe just deleted (a cleared
+    // chatId would come back on the next reload).
+    function removePersisted(fullKey) {
+      try {
+        localStorage.removeItem(fullKey);
+      } catch (e1) {
+        // storage blocked — nothing to clear in localStorage
+      }
+      try {
+        sessionStorage.removeItem(fullKey);
+      } catch (e2) {
+        // storage blocked — nothing to clear in the fallback either
+      }
+    }
+    // Quick 261116-prz (D-02): "Fine sessione" keeps the conversation in the
+    // parent page's sessionStorage ONLY. These thin wrappers leave readPersisted
+    // and writePersisted byte-identical (their localStorage-first behavior is
+    // pinned by the existing tests); they only SELECT the backing store.
+    function readPersistedScoped(fullKey, scope) {
+      if (scope === 'session') {
+        // Session scope must never fall back to localStorage — a fallback copy
+        // would resurrect the conversation after the tab closes.
+        try {
+          return sessionStorage.getItem(fullKey);
+        } catch (e) {
+          return null; // storage blocked — surface null, never the durable store
+        }
+      }
+      return readPersisted(fullKey);
+    }
+    function writePersistedScoped(fullKey, value, scope) {
+      if (scope === 'session') {
+        try {
+          sessionStorage.setItem(fullKey, value);
+        } catch (e1) {
+          // storage blocked — best-effort, the iframe falls back to a fresh session
+        }
+        // A durable copy from an earlier local-mode visit must not outlive the
+        // tab: every session-scope write purges it.
+        try {
+          localStorage.removeItem(fullKey);
+        } catch (e2) {
+          // storage blocked — nothing to purge
+        }
+        return;
+      }
+      writePersisted(fullKey, value);
     }
 
     window.addEventListener('message', function(event) {
@@ -433,6 +565,11 @@ const LOADER_JS = `
       // session-fixation via crafted simmetric:storage-* messages.
       if (!iframeEl || event.source !== iframeEl.contentWindow) return;
 
+      // Quick 261116-prz (D-02): the iframe selects the backing store per
+      // message. A missing scope takes the LEGACY local arm — byte-equivalent
+      // to today for an old cached iframe that never sends the field.
+      var scope = msg.scope === 'session' ? 'session' : 'local';
+
       if (msg.type === 'simmetric:storage-get') {
         var data = {};
         var keys = msg.keys || [];
@@ -440,12 +577,7 @@ const LOADER_JS = `
           var k = keys[i];
           var fullKey = storageKey(msg.widgetId, k);
           if (!fullKey) continue;
-          try {
-            data[k] = sessionStorage.getItem(fullKey);
-          } catch (e) {
-            // sessionStorage blocked (private mode etc.) — surface null
-            data[k] = null;
-          }
+          data[k] = readPersistedScoped(fullKey, scope);
         }
         if (iframeEl && iframeEl.contentWindow) {
           // 131-05 (G-131-18): echo the request's requestId so the iframe can
@@ -457,11 +589,15 @@ const LOADER_JS = `
       } else if (msg.type === 'simmetric:storage-set') {
         var fullKey = storageKey(msg.widgetId, msg.key);
         if (!fullKey) return;
-        try {
-          sessionStorage.setItem(fullKey, msg.value);
-        } catch (e) {
-          // sessionStorage blocked — best-effort, iframe falls back to fresh session
+        // 261027-jsr: null is the DELETE form, sent by the iframe when it
+        // creates or rotates a visitor session (a fresh session must not
+        // inherit the previous chatId) and when a restored chat pair fails
+        // its token check. Remove from both stores instead of writing.
+        if (msg.value === null) {
+          removePersisted(fullKey);
+          return;
         }
+        writePersistedScoped(fullKey, msg.value, scope);
       }
     });
   })();
@@ -481,7 +617,6 @@ const LOADER_JS = `
     if (!iframeEl) return;
 
     var fab = container.querySelector('button[aria-label]');
-    var logoUrl = container.getAttribute("data-logo-url");
     var botName = container.getAttribute("data-bot-name");
 
     function setFabContent(fab, open) {
@@ -506,21 +641,9 @@ const LOADER_JS = `
         line.setAttribute("x2", "4"); line.setAttribute("y2", "16");
         svg.appendChild(line);
         fab.appendChild(svg);
-      } else if (logoUrl) {
-        // closed state restores the logo (mirrors the creation-time content)
-        var img = document.createElement("img");
-        img.src = logoUrl;
-        img.alt = "";
-        img.style.cssText = "width:28px;height:28px;border-radius:50%;object-fit:contain;";
-        fab.appendChild(img);
-      } else if (botName) {
-        // closed state restores the botName initial (mirrors creation-time)
-        var span = document.createElement("span");
-        span.textContent = botName.charAt(0).toUpperCase();
-        span.style.cssText = "color:#fff;font-size:18px;font-weight:600;line-height:1;";
-        fab.appendChild(span);
       } else {
-        // chat icon (mirrors ChatFab ChatIcon)
+        // chat icon (mirrors ChatFab ChatIcon) — quick 261116-mdw: the closed
+        // FAB always shows the generic chat glyph (no logo, no initial letter)
         svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("width", "24");
         svg.setAttribute("height", "24");
@@ -570,6 +693,17 @@ const LOADER_JS = `
         if (fab && /^#[0-9a-f]{6}$/i.test(msg.primaryColor)) {
           fab.style.backgroundColor = msg.primaryColor;
         }
+        // Quick 261020-x8b: the same post carries the widget's botName — the
+        // DYNAMIC branding tier (the data attribute stays the static one).
+        // Re-validated across the iframe->host trust boundary: botName =
+        // non-empty string ≤200 (textContent only, never innerHTML). Quick
+        // 261116-mdw: the post now carries colour and name only — the FAB no
+        // longer renders a logo, so the closed content is static and a botName
+        // change only updates the aria-label (no redraw needed).
+        if (msg.botName && typeof msg.botName === 'string' && msg.botName.length <= 200) {
+          botName = msg.botName;
+          if (fab) fab.setAttribute('aria-label', botName);
+        }
       } else if (msg.type === 'simmetric:creditsOpen') {
     // 130-01 (D-02, CRD-03): the credits link opens in a new tab via the
     // postMessage bridge — the sandboxed iframe (allow-scripts allow-forms,
@@ -586,7 +720,23 @@ const LOADER_JS = `
     // mailto cannot execute script; javascript:/data:/ftp: stay rejected.
     var u = msg.url;
     if (typeof u === 'string' && (u.indexOf('http://') === 0 || u.indexOf('https://') === 0 || u.indexOf('mailto:') === 0)) {
-      window.open(u, '_blank', 'noopener');
+      // 261019-mailto-bridge: mailto dispatches via a programmatic anchor
+      // click INSTEAD of window.open — window.open('mailto:...', '_blank',
+      // features) opens an empty popup whose external-protocol handoff is
+      // popup-blocker/transient-activation dependent (the message arrives
+      // async from the iframe, outside the visitor's click gesture); an
+      // anchor click routes straight through the browser's external-protocol
+      // path and leaves NO blank window behind. http/https keep the
+      // openerless window.open.
+      if (u.indexOf('mailto:') === 0) {
+        var mailAnchor = document.createElement('a');
+        mailAnchor.href = u;
+        document.body.appendChild(mailAnchor);
+        mailAnchor.click();
+        document.body.removeChild(mailAnchor);
+      } else {
+        window.open(u, '_blank', 'noopener');
+      }
     }
       }
     });
@@ -599,10 +749,21 @@ window.SimmetricChatWidget = {
 `.trim();
 
 // GET /:widgetId.js — serve static loader JS
-router.get("/:widgetId.js", (req: Request<{ widgetId: string }>, res: Response) => {
+router.get("/:widgetId.js", async (req: Request<{ widgetId: string }>, res: Response) => {
   res.setHeader("Content-Type", "application/javascript");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  // Phase 252 (D-07): the script is widget-agnostic and carries no tenant data,
+  // but the service no longer reflects ANY origin. Reflect only an allowlisted
+  // one (script tags send no Origin, so the lookup is skipped for the normal
+  // embed path).
+  const origin = req.headers.origin;
+  if (origin) {
+    const allowed = await resolveWidgetAllowedOrigins(req.params.widgetId);
+    if (isOriginAllowed(origin, allowed)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+    }
+  }
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.send(LOADER_JS);
 });
@@ -611,11 +772,28 @@ router.get("/:widgetId.js", (req: Request<{ widgetId: string }>, res: Response) 
 router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Response) => {
   const widgetId = req.params.widgetId;
 
+  // Quick 261117-fqz: the visitor origin comes from the browser-set `Referer`
+  // on THIS iframe document GET — the only trustworthy embedder signal (the
+  // sandboxed iframe's own API calls are opaque). It rides the config fetch
+  // (the server-side boot gate) and is injected into the block for the client
+  // to echo on its API calls.
+  const visitorOrigin = deriveVisitorOrigin(req);
+
   // Fetch full widget config from main server API (includes trigger and lead capture fields)
   let config: Record<string, any> = {};
   try {
-    config = await getWidgetConfig(widgetId);
+    config =
+      visitorOrigin === null
+        ? await getWidgetConfig(widgetId)
+        : await getWidgetConfig(widgetId, visitorOrigin);
   } catch (err: any) {
+    // Quick 261117-fqz: a 403 means the server denied this embedder origin —
+    // answer with an empty body so the iframe never boots. No user-facing
+    // string is invented; the denial is a loader-level gate.
+    if (err?.response?.status === 403) {
+      res.status(403).end();
+      return;
+    }
     logger.error("[widget/loader] Failed to fetch widget config for iframe", { error: err.message });
   }
 
@@ -644,6 +822,19 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
   // fallback chain here.
   const texts = resolveWidgetTexts(config, resolvedLocale);
   const suggestedQuestions = resolveSuggestedQuestions(config, resolvedLocale);
+
+  // 20261014-wlx: per-locale contact overrides over the Settings-tab globals
+  // (resolveWidgetTexts already picked the winning tier per field — exact
+  // locale > fallbackLocale > legacy scalar/blob).
+  const localizedContact = {
+    ...(config.contactConfig ?? {}),
+    ...(texts.contactFormUrl ? { formUrl: texts.contactFormUrl } : {}),
+    ...(texts.contactBookingUrl ? { bookingUrl: texts.contactBookingUrl } : {}),
+    ...(texts.contactEmail ? { email: texts.contactEmail } : {}),
+    ...(texts.contactCustomUrl ? { customUrl: texts.contactCustomUrl } : {}),
+    ...(texts.contactCustomLabel ? { customLabel: texts.contactCustomLabel } : {}),
+    ...(texts.contactWarning ? { warning: texts.contactWarning } : {}),
+  };
 
   // Trigger and lead capture config from API (not passed as query params -- comes from DB)
   const name = config.name || "AI Assistant";
@@ -691,16 +882,28 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
   const leadCaptureEnabled = config.leadCaptureEnabled === true;
   const leadCapturePrompt = config.leadCapturePrompt || "";
 
+  // Quick 261116-prz: the per-widget chat-memory window, resolved once with the
+  // shared helpers so the block always carries a coherent pair — a stale API
+  // response that predates the columns yields days/1 (the D-04 24h default).
+  const chatMemoryMode = normalizeChatMemoryMode(config.chatMemoryMode);
+  const chatMemoryValue = resolveChatMemoryValue(chatMemoryMode, config.chatMemoryValue);
+
   // D-01: the block IS the fully-resolved flat client-shaped config (OQ1). Keyed
   // exactly like the client WidgetConfig interface. autoOpenUrlPatterns is
   // emitted AS-IS (raw JSON-encoded string — Pitfall 7: matchUrlPattern does its
   // own JSON.parse). Defensive `|| default` fallbacks keep the existing mocked
   // getWidgetConfig fixture (which lacks the Phase 125 fields) yielding a valid block.
-  const blockConfig = {
+  // Typed against the shared block contract (2026-10-25): a field this loader
+  // stops emitting is a compile error, not a blank panel on a third-party site.
+  const blockConfig: WidgetBlock = {
     widgetId,
+    // Quick 261117-fqz: the server-normalized embedder origin (null when the
+    // request carried no usable referrer). The client echoes it to the widget
+    // service only — it is never rendered.
+    embedOrigin: visitorOrigin,
     name,
     primaryColor,
-    botName,
+    botName: texts.botName || botName,
     logoUrl,
     avatarUrl,
     position, // API shape "bottom-right"/"bottom-left" — the client maps (Pitfall 5)
@@ -726,15 +929,30 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
     // 260917-mz6: contact options + lead timing — raw pass-through with
     // defensive fallbacks (block-convention precedent). The client owns
     // defaulting/validation (parseWidgetConfigBlock).
-    contactConfig: config.contactConfig ?? null,
+    contactConfig: Object.keys(localizedContact).length > 0 ? localizedContact : null,
     leadCaptureTiming: config.leadCaptureTiming || "end",
     leadCaptureTimeoutSeconds: config.leadCaptureTimeoutSeconds != null ? config.leadCaptureTimeoutSeconds : null,
+    // Quick 261116-prz: the client-side chat-memory window (resolved above).
+    chatMemoryMode,
+    chatMemoryValue,
     // 260917-qoh: per-widget privacy URL — raw pass-through with the same
     // defensive fallback convention (the block already carries
     // contactConfig/leadCaptureTiming this way). The consent link opens
     // host-side via the existing creditsOpen bridge (http/https allowlist —
     // the client owns defaulting).
-    privacyUrl: config.privacyUrl || null,
+    privacyUrl: texts.privacyUrl || config.privacyUrl || null,
+    // Phase 212 (WIDGET-02, D-02): the server-derived credits-visibility flag
+    // rides the block the same way (absent → true — pre-212 behavior, stale
+    // fixtures included). The client maps raw.creditsVisible verbatim.
+    creditsVisible: config.creditsVisible !== false,
+    // Phase 212 (WIDGET-05, D-05): the resolved, sanitized HTML booking
+    // surface — raw pass-through with the same defensive fallback convention
+    // (null = not configured → the client renders no frame).
+    contactHtml: texts.contactBookingHtml || config.contactHtml || null,
+    // Quick 261020-v7b (BOOKING-TIMING): the booking-frame display mode the
+    // client renders by. Defensive fallback "inline" (stale fixtures). The
+    // loader does NOT derive the moment — the client owns the timing.
+    bookingShowMode: config.bookingShowMode || "inline",
   };
 
   // Pitfall 1 (T-127-01): escape every `<` as \u003c so an admin string containing
@@ -768,7 +986,23 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
 
   res.setHeader("Content-Type", "text/html");
   res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  // Phase 252 (D-07/D-11): scoped CSP with the request's explicit origin (the
+  // framed document has an OPAQUE origin, so `self` would match nothing). A
+  // Host header that is not a plain origin fails closed to a deny-all policy.
+  const widgetOrigin = widgetRequestOrigin(req.protocol, req.get("host"));
+  res.setHeader(
+    "Content-Security-Policy",
+    widgetOrigin
+      ? buildWidgetCsp(widgetOrigin, config.allowedOrigins)
+      : "default-src 'none'; frame-ancestors 'none'",
+  );
+  // No wildcard CORS: the document embeds config data, so only an allowlisted
+  // embedder may read it cross-origin. Iframe navigation sends no Origin.
+  const requestOrigin = req.headers.origin;
+  if (isOriginAllowed(requestOrigin, config.allowedOrigins)) {
+    res.setHeader("Access-Control-Allow-Origin", requestOrigin!);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.send(html);
 });

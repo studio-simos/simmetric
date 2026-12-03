@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -15,7 +15,12 @@ import {
   type LicensePayload,
 } from "@simmetric-chat/shared";
 import type { LicenseInfo } from "@simmetric-chat/shared";
-import { LICENSE_PUBLIC_KEY_PEM } from "./license-public-key";
+import { LICENSE_PUBLIC_KEY_PEM, LICENSE_PUBLIC_KEY_RING } from "./license-public-key";
+// Phase 18 (HARDEN-01, D-09): the leaf licence-posture registry the cost seam
+// reads. `licenseService` owns the truth; this module writes it at every
+// `cachedLicense` mutation point so a DB override or a runtime expiry cannot
+// leave the seam on a stale posture.
+import { setCommercialLicense } from "./licensePostureRegistry";
 
 let cachedLicense: LicenseInfo | null = null;
 
@@ -111,6 +116,20 @@ export function verifyLicenseKey(
     return { ok: false, reason: "missing" };
   }
 
+  // ── Il pick-by-kid (il Ring di Fase 02): il badge deciderà quale chiave utilizzeremo ──
+  let pemToUse = publicKey; // (il parametro esplicito di successo per i test)
+  if (pemToUse === LICENSE_PUBLIC_KEY_PEM) {
+    const header = jwt.decode(key, { complete: true }) as {
+      header?: { kid?: string };
+    } | null;
+    const kid =
+      typeof header?.header?.kid === "string" ? header.header.kid : undefined;
+    pemToUse =
+      kid && LICENSE_PUBLIC_KEY_RING[kid]
+        ? LICENSE_PUBLIC_KEY_RING[kid]
+        : LICENSE_PUBLIC_KEY;
+  }
+
   // Structural pre-check: `jwt.decode` returns null for a syntactically
   // invalid JWT (no 3-part dot-separated structure, or non-base64url parts).
   // This routes "not-a-jwt" and "a.b.c" to `malformed` (structural) rather
@@ -127,12 +146,16 @@ export function verifyLicenseKey(
 
   try {
     // 2. jwt.verify with RS256 — `algorithms` MUST stay (alg:none guard).
-    const decoded = jwt.verify(key, publicKey, { algorithms: ["RS256"] });
+    const decoded = jwt.verify(key, pemToUse, { algorithms: ["RS256"] });
 
     // 3. non-object / null / array decoded → malformed (defensive: the
     //    structural pre-check above already filters this, but a verified
     //    payload that decodes to a primitive would still slip through here).
-    if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) {
+    if (
+      typeof decoded !== "object" ||
+      decoded === null ||
+      Array.isArray(decoded)
+    ) {
       return { ok: false, reason: "malformed" };
     }
 
@@ -183,6 +206,23 @@ export function initLicense(): LicenseInfo {
   // enterprise plugin re-injects overrides at register(ctx) boot (which
   // runs AFTER initLicense per bootOrder.test.ts).
   clearLimitOverrides();
+  return rebuildLicenseFromEnv();
+}
+
+/**
+ * Phase 221 (INSTLIC-03): the env arm of `initLicense` WITHOUT the
+ * overrides-clear — rebuilds `cachedLicense` from the ENV LICENSE_KEY
+ * (Community fallback on any failure) and returns it.
+ *
+ * WHY it must exist separately: the overrides clear is BOOT-scoped (the
+ * enterprise loader re-injects at register(ctx) AFTER initLicense). The
+ * Phase 221 runtime paste/clear routes need an env-arm rebuild that preserves
+ * the loader-injected map — a full `initLicense()` call at runtime would WIPE
+ * the boot-injected Infinity overrides and nothing would re-inject them
+ * (register already ran), silently downgrading numeric limits. Boot behavior
+ * is byte-identical: initLicense() = clearLimitOverrides() + this function.
+ */
+export function rebuildLicenseFromEnv(): LicenseInfo {
   const env = getEnv();
   const result = verifyLicenseKey(env.LICENSE_KEY);
 
@@ -198,6 +238,7 @@ export function initLicense(): LicenseInfo {
       logger.warn("[license] fallback to Community", { reason: result.reason });
     }
     cachedLicense = buildCommunityLicense();
+    setCommercialLicense(false);
     return cachedLicense;
   }
 
@@ -223,6 +264,7 @@ export function initLicense(): LicenseInfo {
     features: tierFeatures,
     valid: true,
   };
+  setCommercialLicense(payload.tier !== "community");
 
   // D-02: message-first winston form. Meta object fields are EXCLUSIVELY
   // tier / licensee / expiresAt on success — never the key, secret, decoded
@@ -249,6 +291,7 @@ export function initLicense(): LicenseInfo {
  */
 export function setCachedLicense(info: LicenseInfo): void {
   cachedLicense = info;
+  setCommercialLicense(info.tier !== "community");
 }
 
 function buildCommunityLicense(): LicenseInfo {
@@ -275,6 +318,7 @@ export function getLicenseInfo(): LicenseInfo {
     // overrides in the map while tierFeatures shows Community defaults.
     clearLimitOverrides();
     cachedLicense = buildCommunityLicense();
+    setCommercialLicense(false);
   }
 
   return cachedLicense;
@@ -303,4 +347,55 @@ export function getFeatureLimit(flag: FeatureFlag): number {
   const info = getLicenseInfo();
   const value = info.features[flag];
   return typeof value === "number" ? value : 0;
+}
+
+/**
+ * quick 261001-wgv: per-license USER SEAT check (max_users) for user-creation
+ * paths. The org-scoped `requireFeatureLimit` middleware cannot serve these
+ * routes: /auth/register SELF-registration runs without auth/tenant context
+ * (the middleware's req.organizationId fail-closed arm would 404 it), so the
+ * limit is service-level and INSTANCE-WIDE — one license per installation.
+ *
+ * Called INSIDE the caller's $transaction (TOCTOU idiom — two parallel
+ * creates cannot both pass count+insert, same arm as the Phase 206/208 org
+ * ceiling it precedes in the register tx). Consumers: authService.register
+ * (self + admin arms) and agencyUserService.createSubUser. Bootstrap
+ * seeding (seedService prisma.user.create) is deliberately NOT gated — it
+ * runs at system bootstrap, before any operator interaction.
+ *
+ * Seat semantics: User has no deletedAt (only disabledAt) and the agency
+ * ceiling precedent counts disabled rows until delete — so EVERY account
+ * consumes a seat (tx.user.count() over all users).
+ *
+ * The denial body mirrors requireFeatureLimit's frozen 402 vocabulary
+ * (error/feature/limit/current/tier) so the frontend keys on the same shape.
+ * The caller throws AgencyError(402, body).
+ */
+export async function checkUserSeatLimit(
+  tx: { user: { count: () => Promise<number> } },
+): Promise<
+  | { allowed: true }
+  | { allowed: false; body: { error: string; feature: string; limit: number; current: number; tier: string } }
+> {
+  const limit = getFeatureLimit("max_users");
+  // Infinity = no limit (enterprise boot override, or in-memory enterprise
+  // default). The 999999 serialized form a JWT carries is NOT skipped — same
+  // as requireFeatureLimit, the 402 arm simply never fires before that count.
+  if (limit === Infinity) {
+    return { allowed: true };
+  }
+  const current = await tx.user.count();
+  if (current >= limit) {
+    return {
+      allowed: false,
+      body: {
+        error: `User limit reached. Your license allows up to ${limit} users.`,
+        feature: "max_users",
+        limit,
+        current,
+        tier: getLicenseInfo().tier,
+      },
+    };
+  }
+  return { allowed: true };
 }

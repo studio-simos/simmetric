@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -66,6 +66,30 @@ export const IngestStatusCallbackSchema = z.object({
   statusMessage: z.string().optional(),
   ocrSkipped: z.string().optional(),
   progress: z.number().int().min(0).max(100).optional(),
+  // Phase 216 (COST-01/03, D-02): cloud-embedding METERING capture — the
+  // OpenAI provider arm records the response's usage.prompt_tokens (the
+  // server holds it in the settle arm: one WorkspaceTokenUsage row + the
+  // hold settlement). Additive + optional: local/ollama arms omit it (local
+  // embeddings are $0 real — never a fallback row). Bounded ints (DoS).
+  usage: z
+    .object({
+      promptTokens: z.number().int().min(0).max(1_000_000_000),
+      model: z.string().min(1),
+      providerId: z.string().min(1),
+    })
+    .optional(),
+  // Phase 221 (PRIVLOG-01/D-05): the collector's own remote-call receipt —
+  // rides the SAME completion notify. ONLY remote embedding/naming arms emit
+  // it (local arms omit → the server persists NOTHING: no invented rows); the
+  // server turns it into ONE origin="collector" ledger row (metadata only).
+  privacy: z
+    .object({
+      online: z.boolean(),
+      provider: z.string().min(1).max(64).optional(),
+      model: z.string().min(1).max(255).optional(),
+      bytes: z.number().int().min(0).max(1_000_000_000).optional(),
+    })
+    .optional(),
 });
 export type IngestStatusCallback = z.infer<typeof IngestStatusCallbackSchema>;
 
@@ -262,6 +286,11 @@ export const IngestUploadBodySchema = z.object({
   ocrModel: z.string().optional(),
   ocrMode: z.enum(["auto", "vision", "skip"]).default("auto"),
   ocrSkipped: z.string().optional(),
+  // Phase 211 (DOCS-01, D-09): the row's exact display name — the collector
+  // stamps chunk metadata documentName from it (pass-through). Absent → the
+  // legacy sanitizeFileName(originalname) fallback (byte-identical for old
+  // callers). Cap mirrors the seam's 255 display cap.
+  documentName: z.string().min(1).max(255).optional(),
 });
 type IngestUploadBody = z.infer<typeof IngestUploadBodySchema>;
 

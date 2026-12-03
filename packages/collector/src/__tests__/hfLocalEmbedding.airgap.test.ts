@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -138,9 +138,9 @@ describe("HuggingFaceLocalEmbeddingProvider (D-04 v4 air-gap)", () => {
     const provider = await getEmbeddingProvider("Xenova/all-MiniLM-L6-v2");
     const result = await provider.embed(["test text"]);
 
-    expect(Array.isArray(result)).toBe(true);
-    expect(result.length).toBe(1);
-    expect(result[0]?.length).toBe(384);
+    expect(Array.isArray(result.embeddings)).toBe(true);
+    expect(result.embeddings.length).toBe(1);
+    expect(result.embeddings[0]?.length).toBe(384);
     // Air-gap invariant: NO network call attempted during embed.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((https as any).request).not.toHaveBeenCalled();
@@ -167,9 +167,9 @@ describe("HuggingFaceLocalEmbeddingProvider (D-04 v4 air-gap)", () => {
     const { getEmbeddingProvider } = await freshEmbeddings();
     const provider = await getEmbeddingProvider("Xenova/all-MiniLM-L6-v2");
     const result = await provider.embed(["test text", "second text"]);
-    expect(result.length).toBe(2);
-    expect(result[0]?.length).toBe(384);
-    expect(result[1]?.length).toBe(384);
+    expect(result.embeddings.length).toBe(2);
+    expect(result.embeddings[0]?.length).toBe(384);
+    expect(result.embeddings[1]?.length).toBe(384);
     expect(provider.getDimension()).toBe(384);
   });
 

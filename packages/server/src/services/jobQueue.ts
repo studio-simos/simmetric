@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -33,6 +33,10 @@ import { logger } from "../utils/logger";
 
 let bossInstance: PgBoss | null = null;
 let initAttempted = false;
+/** Set when `boss.start()` threw. The start latch does not retry, so this is
+ *  the one state an operator must be able to see: the queue stays offline for
+ *  the lifetime of the process. Surfaced by `getJobQueueState()` (/api/health). */
+let startFailed = false;
 
 /**
  * Start the pg-boss job queue. Constructs `new PgBoss(getEnv().DATABASE_URL)`,
@@ -64,13 +68,35 @@ export async function startJobQueue(): Promise<void> {
     });
     await boss.start(); // auto-creates + auto-migrates the pgboss schema
     bossInstance = boss;
+    startFailed = false;
     logger.info("[jobQueue] pg-boss started");
   } catch (err: unknown) {
     logger.error("[jobQueue] pg-boss start failed — job scheduling unavailable", {
       error: err instanceof Error ? err.message : String(err),
     });
     bossInstance = null;
+    startFailed = true;
   }
+}
+
+/** Lifecycle state of the job queue, for observability. */
+export type JobQueueState = "not-started" | "started" | "failed";
+
+/**
+ * The queue's state, as `/api/health` reports it.
+ *
+ * `"failed"` is load-bearing: a start failure is latched (see `startJobQueue`)
+ * and never retried, so the queue is offline until the process restarts and
+ * the schedulers never registered. Before this getter the only signal was one
+ * boot-log line; the health payload now carries it.
+ *
+ * `"not-started"` is NOT a failure — it is the state of any process that has
+ * not run the boot sequence (tests, one-off scripts importing the app), and it
+ * must not turn the health endpoint degraded.
+ */
+export function getJobQueueState(): JobQueueState {
+  if (bossInstance) return "started";
+  return startFailed ? "failed" : "not-started";
 }
 
 /**

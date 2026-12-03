@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -6,7 +6,15 @@
 /**
  * Embedding Service — Strategy Pattern
  *
- * Default: Local embedding using @xenova/transformers (air-gapped compatible)
+ * Default: Local embedding using @huggingface/transformers v4 (air-gapped
+ * compatible). @xenova/transformers v2 is BANNED at runtime (debug session
+ * collector-tensor-location, 2026-10-13): the security override in
+ * pnpm-workspace.yaml (onnxruntime-node@1.14.0 → 1.24.3, OOB-read
+ * AIKIDO-2026-10293 fixed in 1.24.2) makes the 1.2x native binding validate
+ * `tensor.location` on every session.run() feed, and transformers.js v2's
+ * ort-web@1.14 Tensor has no `location` — v2 inference throws
+ * "Tensor.location must be a string." on every call. v4 pins its own matched
+ * ort-node@1.24.3 + ort-web tensor layer (location getter present).
  * Extensible: OpenAI embedding provider for cloud deployments
  *
  * The user selects the embedding model at upload time, and the appropriate
@@ -18,8 +26,18 @@ import { logger } from "../utils/logger";
 import axios from "axios";
 import { getOllamaClient } from "./ollamaClient";
 
+interface EmbedCallResult {
+  embeddings: number[][];
+  /** Phase 216 (COST-01/03, D-02): cloud-embedding metering — the API
+   * response's usage.prompt_tokens when the provider exposes one (openai);
+   * local/ollama arms omit it (local = $0 real — never a fallback row).
+   * Per-CALL capture: the provider cache may share one instance across
+   * concurrent ingests, so per-call attribution is the race-free shape. */
+  usage?: { promptTokens: number };
+}
+
 export interface EmbeddingProvider {
-  embed(texts: string[]): Promise<number[][]>;
+  embed(texts: string[]): Promise<EmbedCallResult>;
   getDimension(): number;
   getModelName(): string;
 }
@@ -35,7 +53,14 @@ interface EmbeddingConfig {
 async function fetchEmbeddingConfig(): Promise<EmbeddingConfig | null> {
   try {
     const serverUrl = process.env.SERVER_URL || "http://localhost:3000";
-    const response = await axios.get(`${serverUrl}/api/system/settings/embedding-config`, { timeout: 5000 });
+    const response = await axios.get(`${serverUrl}/api/system/settings/embedding-config`, {
+      timeout: 5000,
+      // Code review CR-01: the endpoint returns a decrypted provider key, so it
+      // is gated by the shared collector secret, like every internal call.
+      // Read from process.env alongside SERVER_URL above so a partial env mock
+      // (tests) cannot make this fetch throw.
+      headers: { "X-Collector-Secret": process.env.COLLECTOR_SECRET ?? "" },
+    });
     return response.data as EmbeddingConfig;
   } catch (err: any) {
     // A 404 is the server's intentional signal that no external embedding
@@ -52,8 +77,10 @@ async function fetchEmbeddingConfig(): Promise<EmbeddingConfig | null> {
 }
 
 // ─── Shared dimension map (D-05: shared, NOT duplicated) ────────────────────
-// Used by both LocalEmbeddingProvider (Xenova 2.x) and HuggingFaceLocalEmbeddingProvider
-// (HF v4). Same model IDs → same dims → NO re-index when switching local→hf-local.
+// Used by both LocalEmbeddingProvider and HuggingFaceLocalEmbeddingProvider
+// (both run @huggingface/transformers v4 now — LocalEmbeddingProvider moved off
+// @xenova v2 for collector-tensor-location). Same model IDs → same dims →
+// NO re-index when switching local→hf-local.
 const LOCAL_EMBEDDING_DIMENSION_MAP: Record<string, number> = {
   "Xenova/all-MiniLM-L6-v2": 384,
   "Xenova/all-MiniLM-L12-v2": 384,
@@ -63,9 +90,14 @@ const LOCAL_EMBEDDING_DIMENSION_MAP: Record<string, number> = {
 };
 
 /**
- * Local embedding provider using @xenova/transformers.
+ * Local embedding provider using @huggingface/transformers v4.
  * Runs models entirely in the browser/Node.js — no external API calls.
  * Default for air-gapped deployments.
+ *
+ * collector-tensor-location (2026-10-13): moved from @xenova/transformers v2.
+ * Same Xenova model IDs/dims (D-05) and the SAME q8 seed filenames
+ * (v4's q8 dtype maps to the "_quantized" suffix → model_quantized.onnx),
+ * so existing XENOVA_CACHE_DIR seeds work unchanged (validated live).
  */
 class LocalEmbeddingProvider implements EmbeddingProvider {
   private pipeline: any = null;
@@ -86,13 +118,20 @@ class LocalEmbeddingProvider implements EmbeddingProvider {
     this.initializing = (async () => {
       logger.info(`[embeddings] Loading local model: ${this.modelName}`);
       logger.info(`[embeddings] warming embedding model (cold start may take 5-30s)`);
-      const { pipeline, env } = await import("@xenova/transformers");
+      // collector-tensor-location: import the HF v4 package, NOT @xenova v2
+      // (v2's ort-web@1.14 Tensor layer fails the 1.2x binding's location
+      // validation — "Tensor.location must be a string." on every feed).
+      const { pipeline, env } = await import("@huggingface/transformers");
       // Air-gap safety: prevent remote model downloads once the cache is seeded.
       // allowRemoteModels=false keeps the runtime off the public HF hub; the
       // cacheDir points at the on-disk cache so air-gapped nodes serve from disk.
       // HF_ALLOW_REMOTE_MODELS=true (docker-compose default) allows first-use
       // download when the cache is empty; set to false for air-gapped deployments.
       env.allowRemoteModels = process.env.HF_ALLOW_REMOTE_MODELS !== "false";
+      env.allowLocalModels = true;
+      // XENOVA_CACHE_DIR env-var name kept for deployment compatibility: v4's
+      // q8 dtype resolves the same "_quantized" filenames the Xenova v2 seeds
+      // used, so pointing at an existing seed dir needs no cache migration.
       env.cacheDir = process.env.XENOVA_CACHE_DIR || env.cacheDir;
       const progress_callback = (progress: { status?: string; file?: string; progress?: number }) => {
         const parts = [
@@ -102,8 +141,10 @@ class LocalEmbeddingProvider implements EmbeddingProvider {
         ].filter(Boolean);
         logger.info(parts.join(" ").trimEnd());
       };
+      // v4 API: dtype 'q8' (NOT quantized — v2-only and silently loads fp32,
+      // 5x larger/slower, under v4).
       this.pipeline = await pipeline("feature-extraction", this.modelName, {
-        quantized: true, // Use quantized models for smaller size
+        dtype: "q8",
         progress_callback,
       });
       logger.info(`[embeddings] Local model loaded: ${this.modelName}`);
@@ -112,7 +153,7 @@ class LocalEmbeddingProvider implements EmbeddingProvider {
     await this.initializing;
   }
 
-  async embed(texts: string[]): Promise<number[][]> {
+  async embed(texts: string[]): Promise<EmbedCallResult> {
     await this.initialize();
 
     const results: number[][] = [];
@@ -121,7 +162,8 @@ class LocalEmbeddingProvider implements EmbeddingProvider {
       results.push(Array.from(output.data as Float32Array));
     }
 
-    return results;
+    // Phase 216 (D-02): local = $0 real — NO usage field (never a fallback row).
+    return { embeddings: results };
   }
 
   getDimension(): number {
@@ -153,7 +195,10 @@ class LocalEmbeddingProvider implements EmbeddingProvider {
  *     work identically in v4.
  *
  * The provider is registered behind `EMBEDDING_PROVIDER=hf-local` (additive enum
- * branch in getEmbeddingProvider). `=local` keeps Xenova 2.x as the unchanged default.
+ * branch in getEmbeddingProvider). `=local` also runs the HF v4 package since
+ * collector-tensor-location (2026-10-13) — the two arms differ only in env
+ * stance (strict no-remote here vs the HF_ALLOW_REMOTE_MODELS-configured
+ * default) and cache-dir resolution (HF_CACHE_DIR vs XENOVA_CACHE_DIR).
  */
 class HuggingFaceLocalEmbeddingProvider implements EmbeddingProvider {
   private pipeline: any = null;
@@ -201,7 +246,7 @@ class HuggingFaceLocalEmbeddingProvider implements EmbeddingProvider {
     await this.initializing;
   }
 
-  async embed(texts: string[]): Promise<number[][]> {
+  async embed(texts: string[]): Promise<EmbedCallResult> {
     await this.initialize();
 
     const results: number[][] = [];
@@ -210,7 +255,8 @@ class HuggingFaceLocalEmbeddingProvider implements EmbeddingProvider {
       results.push(Array.from(output.data as Float32Array));
     }
 
-    return results;
+    // Phase 216 (D-02): local = $0 real — NO usage field (never a fallback row).
+    return { embeddings: results };
   }
 
   getDimension(): number {
@@ -230,19 +276,60 @@ class HuggingFaceLocalEmbeddingProvider implements EmbeddingProvider {
 class OpenAIEmbeddingProvider implements EmbeddingProvider {
   private apiKey: string;
   private model: string;
+  private baseUrl: string;
+  // Phase 218 (D-06, RESEARCH §5): LM Studio embedding models come in
+  // arbitrary dimensions — once the first REAL vector lands, it DEFINES the
+  // dimension (pgVector per-dim tables key on this). The static map / 1536
+  // fallback stay the PRE-embed default (dimensionMap is keyed to the three
+  // documented OpenAI models only).
+  private actualDimension: number | null = null;
 
-  constructor(apiKey: string, model: string = "text-embedding-3-small") {
+  constructor(
+    apiKey: string,
+    model: string = "text-embedding-3-small",
+    // Phase 218 (D-06a): the provider record's baseUrl (llmster on the compose
+    // network) rides the OPENAI-COMPAT contract; the default keeps the
+    // historical cloud endpoint byte-identical (env-arm + legacy callers).
+    baseUrl: string = "https://api.openai.com",
+  ) {
     this.apiKey = apiKey;
     this.model = model;
+    this.baseUrl = baseUrl;
   }
 
-  async embed(texts: string[]): Promise<number[][]> {
-    const response = await fetch("https://api.openai.com/v1/embeddings", {
+  private get embeddingUrl(): string {
+    // providerService idiom: strip ONE trailing /v1 so the final URL is
+    // `${root}/v1/embeddings`, never `${root}/v1/v1/embeddings`. Accepts
+    // both `http://llmster:1234/v1` and `https://api.openai.com`.
+    return `${this.baseUrl.replace(/\/v1\/?$/, "")}/v1/embeddings`;
+  }
+
+  private get isCloudHost(): boolean {
+    try {
+      return new URL(this.embeddingUrl).host === "api.openai.com";
+    } catch {
+      // Unparseable URL: treat as cloud (fail-loud on the keyless path rather
+      // than silently sending a keyless request to an unknown host).
+      return true;
+    }
+  }
+
+  async embed(texts: string[]): Promise<EmbedCallResult> {
+    // Phase 218 (D-06c): the key requirement is CLOUD-scoped — llmster (auth
+    // OFF, the default) is keyless-by-default and sends NO Authorization
+    // header; the Bearer header rides along ONLY when a key is stored
+    // (opt-in Bearer contract). api.openai.com keeps the fail-loud key
+    // requirement (the legacy env-arm contract).
+    if (!this.apiKey && this.isCloudHost) {
+      throw new Error("OpenAI embedding provider requires an API key");
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+    };
+    const response = await fetch(this.embeddingUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${this.apiKey}`,
-      },
+      headers,
       body: JSON.stringify({
         model: this.model,
         input: texts,
@@ -255,16 +342,35 @@ class OpenAIEmbeddingProvider implements EmbeddingProvider {
     }
 
     const data: any = await response.json();
-    return data.data.sort((a: any, b: any) => a.index - b.index).map((item: any) => item.embedding);
+    // Phase 218 (dimension memoize): the first real vector length defines
+    // the dimension for getDimension() — pgVector per-dim tables derive from
+    // it (arbitrary LM Studio embedding dims, not just the OpenAI three).
+    const firstLen = Number(data?.data?.[0]?.embedding?.length);
+    if (Number.isFinite(firstLen) && firstLen > 0) {
+      this.actualDimension = firstLen;
+    }
+    // Phase 216 (D-02/COST-01): capture the REAL usage (tokens actually
+    // billed) — the server prices it through the 203/209 pricing resolution
+    // and settles the ingest hold with it. Optional-chain: a response without
+    // usage degrades to no metering (the gate still held the estimate —
+    // conservative).
+    const promptTokens = Number(data?.usage?.prompt_tokens ?? 0);
+    return {
+      embeddings: data.data.sort((a: any, b: any) => a.index - b.index).map((item: any) => item.embedding),
+      ...(Number.isFinite(promptTokens) && promptTokens > 0 ? { usage: { promptTokens } } : {}),
+    };
   }
 
   getDimension(): number {
+    // Phase 218 (D-06/RESEARCH §5): once REAL vectors have flowed through
+    // embed(), the actual length defines the dimension (pre-embed default:
+    // the static map, else 1536).
     const dimensionMap: Record<string, number> = {
       "text-embedding-3-small": 1536,
       "text-embedding-3-large": 3072,
       "text-embedding-ada-002": 1536,
     };
-    return dimensionMap[this.model] || 1536;
+    return this.actualDimension ?? (dimensionMap[this.model] || 1536);
   }
 
   getModelName(): string {
@@ -290,7 +396,7 @@ class OllamaEmbeddingProvider implements EmbeddingProvider {
     this.model = model;
   }
 
-  async embed(texts: string[]): Promise<number[][]> {
+  async embed(texts: string[]): Promise<EmbedCallResult> {
     // No timeout option (Pitfall 1): the pre-migration fetch plumbing had no
     // timeout (call-site inventory #12), and the factory's no-timeout default
     // preserves that semantics exactly — adding one here would be an
@@ -306,9 +412,9 @@ class OllamaEmbeddingProvider implements EmbeddingProvider {
         throw new Error("Ollama embedding response missing embeddings array");
       }
       // D-09: batch pass-through — EmbedResponse.embeddings is number[][], the
-      // exact shape the EmbeddingProvider interface returns. The embeddings[0]
-      // unwrap clause is vacuous at this call site (no single-text caller).
-      return response.embeddings;
+      // exact shape EmbedCallResult.embeddings wraps. The embeddings[0] unwrap
+      // clause is vacuous at this call site (no single-text caller).
+      return { embeddings: response.embeddings };
     } catch (err: unknown) {
       // Duck-typed ResponseError (Pitfall 3): ResponseError is thrown by
       // ollama-js but NOT exported — importing it fails typecheck. Normalize
@@ -362,9 +468,19 @@ const providerCache = new Map<string, EmbeddingProvider>();
  * Uses a cache to avoid re-initializing models on each request.
  * Prefers Provider system config; falls back to environment variables.
  */
+/** Phase 216 (D-02): last-resolved embedding config — the ingest route reads
+ * it for the usage payload's providerId (a per-request config fetch, cache
+ * beside the provider cache). null = env-fallback/local arm. */
+let lastEmbeddingConfig: EmbeddingConfig | null = null;
+
+export function getLastEmbeddingConfig(): EmbeddingConfig | null {
+  return lastEmbeddingConfig;
+}
+
 export async function getEmbeddingProvider(model?: string): Promise<EmbeddingProvider> {
   // 1. Try Provider system
   const config = await fetchEmbeddingConfig();
+  lastEmbeddingConfig = config;
   if (config) {
     // Cache key MUST match the model the provider is actually constructed
     // with. The provider uses `model || config.model` (per-request override
@@ -382,10 +498,15 @@ export async function getEmbeddingProvider(model?: string): Promise<EmbeddingPro
 
     let provider: EmbeddingProvider;
     if (config.type === "openai") {
-      if (!config.apiKey) {
-        throw new Error("OpenAI embedding provider requires an API key");
-      }
-      provider = new OpenAIEmbeddingProvider(config.apiKey, effectiveModel);
+      // Phase 218 (D-06b/c): the provider record's baseUrl feeds the embed
+      // URL (llmster on the compose network) and a missing apiKey is
+      // tolerated for NON-cloud hosts — the class throws for api.openai.com
+      // itself (cloud keeps the fail-loud key contract; env-arm unchanged).
+      provider = new OpenAIEmbeddingProvider(
+        config.apiKey ?? "",
+        effectiveModel,
+        config.baseUrl || "https://api.openai.com",
+      );
     } else if (config.type === "ollama") {
       provider = new OllamaEmbeddingProvider(config.baseUrl || "", effectiveModel);
     } else if (config.type === "local") {
@@ -564,11 +685,12 @@ export async function checkEmbeddingModelAvailability(
     return { available: true, model: effectiveModel, provider: "hf-local" };
   }
 
-  // 3. Local Xenova provider: file-presence check on the cache directory.
-  //    cacheDir resolution mirrors LocalEmbeddingProvider.initialize:
-  //    XENOVA_CACHE_DIR env var wins, else the transformers default.
-  const { env: xenovaEnv } = await import("@xenova/transformers");
-  const cacheDir = process.env.XENOVA_CACHE_DIR || xenovaEnv.cacheDir;
+  // 3. Local provider (HF v4 since collector-tensor-location): file-presence
+  //    check on the cache directory. cacheDir resolution mirrors
+  //    LocalEmbeddingProvider.initialize: XENOVA_CACHE_DIR env var wins, else
+  //    the transformers default.
+  const { env: localEnv } = await import("@huggingface/transformers");
+  const cacheDir = process.env.XENOVA_CACHE_DIR || localEnv.cacheDir;
   const modelDir = `${cacheDir}/${effectiveModel}`;
 
   // 260721-np3 Task 1 — the 4 files the quantized pipeline loads (verified
@@ -592,7 +714,7 @@ export async function checkEmbeddingModelAvailability(
         provider: "local",
         error:
           `Model file not found at ${filePath}. ` +
-          `Restore the Xenova cache (place all 4 files: config.json, tokenizer_config.json, tokenizer.json, onnx/model_quantized.onnx under ${modelDir}) ` +
+          `Restore the local model cache (place all 4 files: config.json, tokenizer_config.json, tokenizer.json, onnx/model_quantized.onnx under ${modelDir}) ` +
           `or change EMBEDDING_MODEL. Air-gap stance (allowRemoteModels=false) prevents auto-download.`,
       };
     }

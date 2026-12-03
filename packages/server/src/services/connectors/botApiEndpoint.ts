@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 // Phase 198 (198-04 Task 2, OQ-1 option (b), A8) — the in-process fake Bot
 // API endpoint: a TEST FIXTURE serving the five Bot API method shapes the
@@ -11,15 +14,26 @@
 //  - the listener binds 127.0.0.1 ONLY (loopback; no real network egress is
 //    possible from or through the fake);
 //  - tokens are compared ONLY to recognize the /bot<token>/<method> path —
-//    the fake NEVER persists or validates real tokens, and log entries MASK
-//    the token fragment;
+//    the fake NEVER persists or validates real tokens, and the bot token is
+//    masked out of the request URL before it can reach the call log;
 //  - callers are the dev-only /api/__tests__ helper routes (index.ts mount
 //    gate — production 404). This module is never imported by production
 //    runtime paths outside that mount.
+//
+// ACCEPTED RISK (code review WR-06, Phase 247): the `setWebhook` REQUEST BODY
+// carries the webhook `secret_token`, and the call log serves that payload
+// verbatim. Masking it here is not possible without deleting the only source
+// of truth the correct-secret E2E arm has — the connector route never returns
+// the stored secret (D-14), so `e2e/connectors-telegram.spec.ts` reads it from
+// this log to post an authentic webhook. The exposure is confined to the
+// loopback-bound, opt-in (E2E_RUN=1 or NODE_ENV=test) test fixture above; no
+// production path serves this log. Re-evaluate only if this log is ever
+// persisted, forwarded off-box, or mounted outside the E2E gate.
 
 import http from "http";
-import type { IncomingMessage, ServerResponse } from "http";
 import { logger } from "../../utils/logger";
+import type { IncomingMessage, ServerResponse } from "http";
+
 
 // ===== Fake Bot API log + update queue (module memory, test fixture only) =====
 
@@ -149,15 +163,18 @@ function serveBotMethod(
 }
 
 /**
- * Token masking in the log: payloads never contain the token (the adapter
- * puts it in the URL), but sendMessage texts and chat ids are payload shapes
- * the spec asserts on — keep them verbatim. The URL token is masked at
- * request time (never enters the log).
+ * Payload masking hook. The bot token never appears in a payload — the
+ * adapter puts it in the request URL, and `maskTokenPath` strips it before
+ * the log entry is built. `sendMessage` texts and chat ids are payload shapes
+ * the spec asserts on, so they stay verbatim.
+ *
+ * NOT masked, by design: `setWebhook.secret_token` (see the ACCEPTED RISK note
+ * in the module header — it is the E2E spec's only way to learn the stored
+ * secret, because the route never returns it).
  */
 function maskPayload(method: string, payload: Record<string, unknown>): Record<string, unknown> {
-  // No token-shaped fields in any adapter payload — verbatim is safe. The
-  // explicit method-keyed hook documents the discipline for future payload
-  // shapes that might carry credential material.
+  // Method-keyed hook: the place to redact a future payload shape that would
+  // carry credential material the spec does not need.
   void method;
   return payload;
 }

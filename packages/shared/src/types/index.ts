@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -8,7 +8,7 @@
 // and re-exported from constants/index.ts to avoid duplication.
 
 import type { PermissionName } from "../constants/permissions";
-import type { WidgetLocalizedTexts, WidgetSuggestedQuestions, WidgetCredits, WidgetContactOptions as ContactOptions } from "../schemas/widget.schema";
+import type { WidgetLocalizedTexts, WidgetSuggestedQuestions, WidgetCredits, WidgetContactOptions as ContactOptions, WidgetCustomLocale } from "../schemas/widget.schema";
 
 interface Role {
   id: string;
@@ -97,8 +97,12 @@ interface ChatMessageMetadata {
   tokensUsed?: number;
   model?: string;
   durationMs?: number;
-  /** Phase 115: DLP match data for UI reconstruction — type + original matched text */
-  dlpMatches?: Array<{ type: string; text: string }>;
+  /**
+   * SEC-05 (252-01, D-04): DLP match data for UI reconstruction — one entry
+   * per detected type with its occurrence count. Never the matched text and
+   * never a hash of it (a low-entropy hash is reversible by dictionary).
+   */
+  dlpMatches?: Array<{ type: string; count: number }>;
 }
 
 export interface SourceCitation {
@@ -247,7 +251,12 @@ export interface SettingsEntry {
 // instrument). Underscore convention matches "mcp_connection".
 // Phase 206 (VIS-01 D-16): "role" joins the event-log entity vocabulary
 // (visibility.updated audit entries).
-export type EntityType = "chat" | "project" | "workspace" | "document" | "user" | "role" | "mcp_connection" | "mcp_catalog_entry" | "dlp" | "archive" | "archive_page" | "archive_import" | "ocr_job" | "synthesis_run" | "wiki_edit" | "backup_destination" | "backup_job" | "provider" | "memory" | "skill" | "upload_draft" | "chat_connector" | "quota";
+// Phase 252 plan 04 (S-251-06, D-03): "system_config" joins the event-log
+// entity vocabulary for the per-key `config.updated` audit rows written by the
+// settings PUT. Additive: `event_logs.entityType` is a plain `String` column
+// (schema-enterprise.prisma), so no migration is required — an unknown member
+// previously surfaced only as a missing type, never as a DB constraint error.
+export type EntityType = "chat" | "project" | "workspace" | "document" | "user" | "role" | "mcp_connection" | "mcp_catalog_entry" | "dlp" | "archive" | "archive_page" | "archive_import" | "ocr_job" | "synthesis_run" | "wiki_edit" | "backup_destination" | "backup_job" | "provider" | "memory" | "skill" | "upload_draft" | "chat_connector" | "widget" | "quota" | "system_config";
 
 interface EventLog {
   id: string;
@@ -268,6 +277,11 @@ export interface LicenseInfo {
   features: Record<string, boolean | number>;
   valid: boolean;
 }
+
+// The instance-license contract (runtime arrays, server-facing status and the
+// client-derived normalized view) lives in its own module so values and types
+// have exactly one declaration site.
+export * from "./license";
 
 // ===== API Key Types =====
 
@@ -299,8 +313,9 @@ export interface Widget {
   autoOpenDelay: number | null;
   // Wire format is the RAW JSON-encoded string (widget.schema.ts:311-313);
   // admin GET routes pass it through unparsed. The admin form parses it
-  // defensively (WidgetForm.parsePatternList).
-  autoOpenUrlPatterns: string[] | null;
+  // defensively (WidgetForm.parsePatternList). The TYPE says string because
+  // the wire says string — it used to claim string[] and contradicted both.
+  autoOpenUrlPatterns: string | null;
   exitIntentEnabled: boolean;
   exitIntentCooldownMs: number;
   leadCaptureEnabled: boolean;
@@ -315,6 +330,10 @@ export interface Widget {
   suggestedQuestions: WidgetSuggestedQuestions | null;
   credits: WidgetCredits | null;
   fallbackLocale: string | null;
+  // 20261014-wlx: lingue personalizzate (oltre agli 8 built-in) — l'admin le
+  // aggiunge nella tab Localizzazione; optional-for-fixture-compat come le
+  // vicine. Null = nessuna custom.
+  customLocales?: WidgetCustomLocale[] | null;
   // 260809-uxk T3: bound knowledge archive (D-08 wiki_query). Optional so
   // existing fixtures/tests constructing Widget objects keep compiling.
   archiveId?: string | null;
@@ -328,11 +347,23 @@ export interface Widget {
   // and timeout seconds. Optional-for-fixture-compat like the neighbors.
   systemPrompt?: string | null;
   contactConfig?: ContactOptions | null;
+  // Phase 212 (WIDGET-05/06, D-05/D-06): the HTML booking lane. Optional-
+  // for-fixture-compat like the neighbors above; null = not configured.
+  contactHtml?: string | null;
+  snippetId?: string | null;
   leadCaptureTiming?: string;
   leadCaptureTimeoutSeconds?: number | null;
   // 260917-qoh: per-widget privacy policy URL (shown beside the lead-capture
   // consent checkbox; null = not configured). Optional-for-fixture-compat.
   privacyUrl?: string | null;
+  // Quick 261020-gf5: per-widget cost-attribution override (the ledger userId
+  // + quota principal of visitor runs). Optional-for-fixture-compat like the
+  // neighbors; null = the DEFAULT resolution arm (first org admin / project
+  // creator). Admin-only write (server-gated).
+  costAttributionUserId?: string | null;
+  // Quick 261020-v7b (BOOKING-TIMING): when the booking HTML frame shows.
+  // Optional-for-fixture-compat; null/absent = "inline" (pre-v7b behavior).
+  bookingShowMode?: "inline" | "end" | "question" | null;
   // 151-02 (G-151-1b): per-widget daily MESSAGE limit (null = global default
   // of 5/day prod, 50/day dev). Optional so existing fixtures keep compiling.
   sessionLimitPerDay?: number | null;
@@ -340,6 +371,32 @@ export interface Widget {
   // 0 = unlimited ("no limits"), positive int = custom limit. Optional so
   // existing fixtures/tests constructing Widget objects keep compiling.
   rateLimitPerMinute?: number | null;
+}
+
+// Quick 261005-scn (WOWN-01): the per-widget USER grant row (the widget's
+// "utenti") — served by GET /api/widgets/:id/users. Identity-pick fields
+// only (the grant surface never exposes emails — privacy doctrine).
+export interface WidgetUserGrant {
+  userId: string;
+  username: string;
+  firstName: string | null;
+  lastName: string | null;
+  avatar: string | null;
+  grantedBy: string | null;
+  grantedAt: string;
+}
+
+// Quick 261005-scn (WOWN-01, D-03): the ADMIN quota-table row (GET
+// /api/widgets/quotas — per-user { identity, owned count, ceiling }).
+// ceiling null = unassigned (fail-closed 0 at the create arm).
+export interface WidgetQuotaRow {
+  id: string;
+  username: string;
+  firstName: string | null;
+  lastName: string | null;
+  avatar: string | null;
+  ceiling: number | null;
+  owned: number;
 }
 
 interface WidgetWorkspace {

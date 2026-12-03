@@ -1,32 +1,68 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
-import { register, login, invalidateAuthCache, verifyToken, getCachedUserWithRoles } from "../services/authService";
-import { isTokenRevoked } from "../services/tokenRevocation";
-import { authMiddleware } from "../middleware/auth";
+import {
+  register,
+  login,
+  invalidateAuthCache,
+  verifyToken,
+  getCachedUserWithRoles,
+  isTokenBeforeCredentialEpoch,
+  // Phase 12 (AUTH-04/06 — D-02/D-03/D-04): the typed MFA arms.
+  MfaChallengeRequiredError,
+  MfaLockedError,
+  MfaUnavailableError,
+  MFA_UNAVAILABLE_UI_URL,
+} from "../services/authService";
+import { isTokenRevoked, revokeToken } from "../services/tokenRevocation";
+import { AgencyError } from "../services/agencyUserService";
+import { RequestValidationError } from "../utils/requestValidation";
+import { authMiddleware, sendAccountDisabled, sendPasswordRotationRequired } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
 import { authRateLimiter } from "../middleware/rateLimit";
+// Phase 208 (AUTH-01, D-08): dedicated reset limiter + policy helpers
+import { resetLimiter } from "../middleware/rateLimit";
+import {
+  isResetViaEmailEnabled,
+  isSelfRegistrationEnabled,
+} from "../services/systemConfigService";
+// Phase 255 (LANG-03, D-14): the public auth-config seam adds the resolved
+// instance language policy, fail-open and per-request.
+import { safeGetUiLanguagePolicy } from "../services/uiLanguagePolicyService";
+// Phase 259 (PROF-01): the public auth-config seam adds the effective avatar
+// byte cap, fail-open and per-request (DB > ENV > 512 KB).
+import { safeGetAvatarMaxBytes } from "../services/avatarPolicyService";
+import { requestPasswordReset, confirmPasswordReset } from "../services/authService";
 import { getEnv } from "../config/env";
 import {
   adminRegisterSchema,
   adminResetPasswordSchema,
   changePasswordSchema,
+  forgotPasswordSchema,
   loginSchema,
+  resetPasswordSchema,
   setInitialPasswordSchema,
   getOidcProviderFromDiscoveryUrl,
+  DEFAULT_UPLOAD_SIZE_MB,
+  // Phase 12 (R1): the shared asset-credential spelling — core mint sites and
+  // the plugin's verification redirect must never drift.
+  PLUGIN_ASSET_COOKIE_NAME,
+  PLUGIN_ASSET_COOKIE_PATH,
 } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
+import { getVisibilityScope } from "../services/visibilityScopeService";
 
 // Phase 185 (T-185-10, Pitfall-2 grep-gate): the findUnique site(s) in this
 // file target User — a GLOBAL identity model per Phase-182 D-01 (identity-
 // pure, no org column). Not in TENANT_READ_MODELS — exempt from the
 // org-assertion gate by design.
 import { isAdmin } from "../utils/auth";
+import { sendInternalServerError } from "../utils/httpError";
 // Phase 143 (EPA-03): `services/ssoService.ts` + `services/oidcClient.ts`
 // moved to the enterprise package (Plans 01 + 02). The community
 // `/api/auth/sso/status` endpoint stays in community (public, no auth — the
@@ -38,6 +74,30 @@ import { isAdmin } from "../utils/auth";
 // `normalizeSource()` in types/index.ts).
 
 const router = Router();
+
+// ─── Phase 12 (R1): sign-in asset credential ────────────────────────────────
+// The public login page cannot load a plugin chunk from /api/plugin-assets:
+// that route accepts only a signed `plugin_assets` cookie or a Bearer, and the
+// manifest that normally mints the cookie is protected. Mint a SHORT-LIVED,
+// signed, HttpOnly, path-scoped credential on the challenge/deny/unavailable
+// arms only (T-12-02). `u` is null — the caller has not authenticated — and is
+// informational: pluginAssets.ts authorizes on `e` alone.
+const MFA_ASSET_TTL_MS = 10 * 60 * 1000;
+
+function mintMfaAssetCredential(req: Request, res: Response): void {
+  res.cookie(
+    PLUGIN_ASSET_COOKIE_NAME,
+    JSON.stringify({ u: null, e: Date.now() + MFA_ASSET_TTL_MS }),
+    {
+      signed: true,
+      httpOnly: true,
+      sameSite: "strict",
+      path: PLUGIN_ASSET_COOKIE_PATH,
+      maxAge: MFA_ASSET_TTL_MS,
+      secure: req.secure,
+    },
+  );
+}
 
 // ─── Phase 143 inlined helper (ssoService moved to enterprise) ──
 
@@ -129,8 +189,16 @@ async function getSsoConfigInlined(): Promise<{
 // POST /api/auth/register — open when ALLOW_REGISTRATION=true, admin-only otherwise
 router.post("/register", authRateLimiter, async (req, res) => {
   const env = getEnv();
+  // Phase 208 (CLOUD-05, D-13): policy read — DB tier via getSetting, with
+  // the EXPLICIT ENV tier preserved for existing installs (a Zod env value
+  // stays authoritative; only env-absent installs gain the DB tier). The
+  // informative 403 contract below is byte-identical to pre-208.
+  const selfRegistrationOpen =
+    process.env.ALLOW_REGISTRATION !== undefined
+      ? Boolean(env.ALLOW_REGISTRATION)
+      : await isSelfRegistrationEnabled();
 
-  if (!env.ALLOW_REGISTRATION) {
+  if (!selfRegistrationOpen) {
     // Registration is closed — require admin auth. The 403-not-401 for a
     // missing header is deliberate UX: it tells the frontend "registration
     // is disabled" instead of "your token is bad" (informative contract).
@@ -156,6 +224,28 @@ router.post("/register", authRateLimiter, async (req, res) => {
         return;
       }
 
+      // Fail-closed disabled gate: this branch authenticates outside
+      // authMiddleware, so it must refuse a disabled admin itself.
+      if (user.disabledAt) {
+        sendAccountDisabled(res);
+        return;
+      }
+
+      // quick 261117-jwt-epoch: this admin branch authenticates a user JWT
+      // outside authMiddleware, so it must enforce the credential epoch too —
+      // otherwise a token minted under a rotated password still creates users.
+      if (isTokenBeforeCredentialEpoch(user, payload.iat)) {
+        res.status(401).json({ error: "Token issued before credential rotation" });
+        return;
+      }
+
+      // Forced rotation applies here too: an admin still holding the temporary
+      // password may not mint users. Same refusal as authMiddleware.
+      if (user.mustChangePassword) {
+        sendPasswordRotationRequired(res);
+        return;
+      }
+
       if (!isAdmin(user)) {
         res.status(403).json({ error: "Only admins can create users when registration is disabled" });
         return;
@@ -167,10 +257,26 @@ router.post("/register", authRateLimiter, async (req, res) => {
   }
 
   try {
-    const result = await register(req.body);
+    // Phase 208 (CLOUD-05, D-11/D-12): open policy → self-registration
+    // (Utente Cloud landing, mustChangePassword=false); closed policy +
+    // admin token → trusted creation (legacy contract, admin bypasses the
+    // ceiling per 206 D-12).
+    const result = await register(req.body, { selfRegistration: selfRegistrationOpen });
     res.status(201).json(result);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
+    // Phase 252 (S-251-15): a body that fails registerSchema is a CLIENT error
+    // with field details — never a 500 with a stack in the logs.
+    if (err instanceof RequestValidationError) {
+      res.status(400).json({ error: "Invalid request body", details: err.details });
+      return;
+    }
+    // Phase 208 (CLOUD-05, D-14): ceiling breach carries the structured 409
+    // family — map it by type, everything else stays the 400 catch-all.
+    if (err instanceof AgencyError) {
+      res.status(err.status).json(err.payload);
+      return;
+    }
+    const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });
   }
 });
@@ -206,6 +312,14 @@ router.post("/admin-register", authMiddleware, tenantContextMiddleware, requireA
 
     res.status(201).json(result);
   } catch (err: unknown) {
+    // quick 261001-wgv: AgencyError (the license seat-limit 402 register()
+    // throws via checkUserSeatLimit) maps by type — byte-identical contract
+    // to the /register route's Phase 208 mapping; without this arm the 402
+    // would degrade to the 400 catch-all below.
+    if (err instanceof AgencyError) {
+      res.status(err.status).json(err.payload);
+      return;
+    }
   const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });
   }
@@ -255,9 +369,94 @@ router.post("/login", authRateLimiter, async (req, res) => {
     const result = await login(parsed.data);
     res.json(result);
   } catch (err: unknown) {
+    // Phase 12 (AUTH-04/06 — D-02/D-03/D-04): the typed MFA arms map BEFORE
+    // the generic 401. The challenge body is a 200 with NO token (the
+    // password was accepted; a second factor is owed). Every arm mints the
+    // short-lived asset credential so the plugin gate chunk can load.
+    if (err instanceof MfaChallengeRequiredError) {
+      mintMfaAssetCredential(req, res);
+      res.status(200).json({
+        mfaRequired: true,
+        challengeId: err.challengeId,
+        expiresAt: err.expiresAt,
+        uiUrl: err.uiUrl,
+      });
+      return;
+    }
+    if (err instanceof MfaLockedError) {
+      mintMfaAssetCredential(req, res);
+      res.status(403).json({
+        code: "mfa_locked",
+        retryAfterSeconds: err.retryAfterSeconds,
+        uiUrl: err.uiUrl,
+      });
+      return;
+    }
+    if (err instanceof MfaUnavailableError) {
+      mintMfaAssetCredential(req, res);
+      res.status(503).json({ code: "mfa_unavailable", uiUrl: MFA_UNAVAILABLE_UI_URL });
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     res.status(401).json({ error: message });
   }
+});
+
+/**
+ * @openapi
+ * /auth/logout:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Revoke the caller's own JWT
+ *     description: >
+ *       Writes the presented token's `jti` to the Redis revocation blacklist
+ *       with the token's REMAINING lifetime, so the logged-out token is
+ *       rejected at every enforcement site. Revocation takes effect only where
+ *       Redis is configured (`REDIS_URL`); the response reports the actual
+ *       write outcome instead of claiming a success that did not happen.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200:
+ *         description: >
+ *           `{ revoked: true }` when the revocation was written;
+ *           `{ revoked: false, reason }` with `reason` one of
+ *           `redis-unavailable` | `redis-error` | `no-jti` otherwise.
+ *       401: { description: Missing or invalid token }
+ */
+// POST /api/auth/logout — revoke the caller's OWN jti with its remaining TTL.
+// Deliberately NOT rate-limited: logout has to stay reachable during a
+// rate-limit burst (the client degrades safely either way, but the server-side
+// revocation is the goal). The jti comes ONLY from the re-verified Bearer
+// token — never from req.body — so a caller can revoke nobody but itself.
+router.post("/logout", authMiddleware, async (req, res) => {
+  // authMiddleware guarantees a `Bearer ` header, so the slice is safe.
+  const token = req.headers.authorization!.substring(7);
+
+  let payload: { userId: string; jti?: string; exp?: number };
+  try {
+    payload = verifyToken(token);
+  } catch {
+    res.status(401).json({ error: "Invalid or expired token" });
+    return;
+  }
+
+  if (!payload.jti) {
+    // Pre-deploy tokens carry no jti (D-04) — there is nothing to revoke.
+    res.status(200).json({ revoked: false, reason: "no-jti" });
+    return;
+  }
+
+  // I61: size the blacklist entry to the token's own remaining lifetime, so it
+  // expires with the token. exp is always present on minted tokens; the
+  // service default applies only if a hand-signed token omits it.
+  const remainingTtl =
+    typeof payload.exp === "number"
+      ? Math.max(1, Math.floor(payload.exp - Date.now() / 1000))
+      : undefined;
+
+  // Authenticated callers ALWAYS get HTTP 200: a Redis failure is reported in
+  // the body, never as a 500 — the client treats this call as best-effort.
+  res.json(await revokeToken(payload.jti, remainingTtl));
 });
 
 /**
@@ -440,10 +639,34 @@ router.get("/me", authMiddleware, async (req, res) => {
   });
 });
 
-// GET /api/auth/users — list all users (admin only)
-router.get("/users", authMiddleware, tenantContextMiddleware, requireAdmin, async (_req, res) => {
+// GET /api/auth/users — list users, visibility-scoped per role (Phase 213
+// D-10): admin = whole org (unfiltered — the SettingsUsers.tsx:119 consumer
+// keeps its exact admin payload); agency = self + sub-users; user semplice
+// = self only. include/orderBy/response mapping byte-identical; only the
+// non-admin where-clause is additive. The seeded SYSTEM service account
+// (widget-service — the api-key seam identity, ZERO roles, no interactive
+// login) never rides this list: every consumer is a picker/list surface
+// (users management, workspace-access grant pickers, quota/models rows) that
+// must not offer or badge the seam account — hiding it here is display
+// policy, the account row/data stays untouched (the widget api-key path
+// resolves it via apiKeyMiddleware, never via this endpoint).
+router.get("/users", authMiddleware, tenantContextMiddleware, async (req, res) => {
   try {
+    const scope = await getVisibilityScope(req.userId!, req.user);
     const users = await prisma.user.findMany({
+      // Phase 213 (D-10): non-admin → self ∪ sub-users; admin (null scope)
+      // → unfiltered findMany, zero behavior change for every existing
+      // consumer (SettingsUsers.tsx:119, SettingsWorkspaceAccess.tsx:99,
+      // WorkspaceAccessDialog.tsx:88) — MERGED with the service-account
+      // exclusion (users-badge quick): a SINGLE where literal, never two
+      // keys (a duplicate where would silently overwrite the scoped arm).
+      where: {
+        ...(scope.visibleUserIds !== null ? { id: { in: scope.visibleUserIds } } : {}),
+        // users-badge quick (2026-10-06): the seed service account does not
+        // surface in interactive pickers (it has no roles, no quota, and must
+        // never receive workspace access).
+        NOT: { OR: [{ email: "widget-service@system" }, { username: "widget-service" }] },
+      },
       include: {
         roles: {
           include: {
@@ -476,13 +699,17 @@ router.get("/users", authMiddleware, tenantContextMiddleware, requireAdmin, asyn
           isDefault: ur.role.isDefault,
         })),
         permissions: Array.from(permissions),
+        // 2026-10-23 agency-ceiling provisioning fix: the admin edit arm needs
+        // the current value to prefill the ceiling input (Phase 206 D-11 —
+        // NULL = fail-closed 0). Own-value exposure is harmless: non-admin
+        // scope already exposes it via GET /agency/ceiling.
+        maxSponsoredUsers: user.maxSponsoredUsers ?? null,
       };
     });
 
     res.json(result);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -519,7 +746,9 @@ router.post("/change-password", authMiddleware, async (req, res) => {
 
     await prisma.user.update({
       where: { id: userId },
-      data: { passwordHash, salt },
+      // Credential epoch stamped in the SAME update as the hash: there is no
+      // window where the new password is live but the epoch is stale.
+      data: { passwordHash, salt, tokensValidAfter: new Date() },
     });
 
     // T-104-01: invalidate auth cache on password change
@@ -527,8 +756,7 @@ router.post("/change-password", authMiddleware, async (req, res) => {
 
     res.json({ message: "Password changed successfully" });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -593,9 +821,11 @@ router.post("/set-initial-password", authMiddleware, async (req, res) => {
     const passwordHash = await bcrypt.hash(newPassword, salt);
 
     // Persist the new hash AND clear the forced-change flag in one update (T-v4e-02).
+    // The credential epoch is stamped in that same update (revokes the
+    // pre-rotation token used for this request — the user signs in again).
     await prisma.user.update({
       where: { id: userId },
-      data: { passwordHash, salt, mustChangePassword: false },
+      data: { passwordHash, salt, mustChangePassword: false, tokensValidAfter: new Date() },
     });
 
     // T-104-01: invalidate auth cache on password change
@@ -603,8 +833,7 @@ router.post("/set-initial-password", authMiddleware, async (req, res) => {
 
     res.json({ message: "Password set successfully" });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -634,7 +863,7 @@ router.post("/admin-reset-password", authMiddleware, tenantContextMiddleware, re
 
     await prisma.user.update({
       where: { id: userId },
-      data: { passwordHash, salt },
+      data: { passwordHash, salt, tokensValidAfter: new Date() },
     });
 
     // T-104-01: invalidate auth cache on password reset
@@ -642,9 +871,222 @@ router.post("/admin-reset-password", authMiddleware, tenantContextMiddleware, re
 
     res.json({ message: "Password reset successfully" });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
 export default router;
+// ===== Phase 208 (AUTH-01/02, D-05..D-09) — password reset endpoints =====
+
+// D-08: the non-enumerating response copy — IDENTICAL for existing,
+// non-existent, and disabled accounts (OWASP Forgot Password Cheat Sheet).
+const FORGOT_RESPONSE_MESSAGE =
+  "If that email address is in our database, we will send you an email to reset your password.";
+
+// D-08: ONE uniform invalid-link verdict for expired/used/unknown tokens.
+const INVALID_LINK_MESSAGE = "This link is invalid or has expired. Request a new one.";
+
+// POST /api/auth/forgot-password — public, resetLimiter-gated, policy-gated.
+// D-15/AUTH-02: with AUTH_RESET_VIA_EMAIL off, the route answers 404 — the
+// surface is ABSENT, not disabled (no account-state information either way).
+// D-08: the response is uniform for hit and miss (the service owns the arms;
+// the route owns the constant). Per-account flood defense = in-memory
+// identifier window (5/15min) layered beneath the per-IP resetLimiter.
+//
+// MEMORY BOUND (security fix, CONCERNS): the window map is keyed by an
+// ATTACKER-SUPPLIED identifier, so it must never grow without bound. It is
+// capped at FORGOT_ATTEMPTS_MAX_ENTRIES. Expiry is the only eviction trigger:
+// each write re-inserts its key, so Map iteration order is last-write order
+// and fully-expired entries form an ordered frontier at the HEAD. That makes
+// the reclaim O(1) when the head is still live (no full-map scan per request,
+// no timer, no Redis — the in-process degrade doctrine is unchanged):
+//   - a bounded sweep (FORGOT_ATTEMPTS_SWEEP_SLICE) runs every
+//     FORGOT_ATTEMPTS_SWEEP_EVERY_WRITES recorded attempts, so entries whose
+//     window lapsed are reclaimed even if that identifier is never re-hit;
+//   - at the cap, the same bounded head sweep runs before the write.
+// TRADE-OFF (fail closed): if the cap is reached and no expired entry can be
+// reclaimed (i.e. FORGOT_ATTEMPTS_MAX_ENTRIES distinct identifiers were all
+// active inside the window), a NEW identifier is refused with the same 429 as
+// the flood arm. The map may never exceed the cap, and silently admitting
+// unlimited distinct identifiers would defeat the per-account window. An
+// identifier whose entry was reclaimed simply starts a fresh window if it
+// returns later; identifiers already in the map keep their exact 5/15min
+// semantics regardless of saturation.
+export const FORGOT_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+export const FORGOT_ATTEMPTS_MAX_ENTRIES = 10_000;
+const FORGOT_ATTEMPT_MAX = 5;
+// Bounded opportunistic sweep: both values keep per-request work amortized
+// O(1). The slice caps how many expired head entries one request may delete.
+const FORGOT_ATTEMPTS_SWEEP_EVERY_WRITES = 256;
+const FORGOT_ATTEMPTS_SWEEP_SLICE = 128;
+
+const forgotAttempts = new Map<string, number[]>();
+let forgotAttemptsSinceSweep = 0;
+
+/**
+ * Deletes up to `maxEntries` expired entries from the head of the map.
+ * The head is the least-recently-written key (see the write path), so once
+ * its last attempt is still inside the window no later entry can have fully
+ * expired — the loop stops immediately. Returns the number of keys removed.
+ */
+function reclaimExpiredForgotAttempts(now: number, maxEntries: number): number {
+  let reclaimed = 0;
+  for (const [key, timestamps] of forgotAttempts) {
+    const last = timestamps[timestamps.length - 1];
+    if (last === undefined || now - last < FORGOT_ATTEMPT_WINDOW_MS) break;
+    forgotAttempts.delete(key);
+    reclaimed += 1;
+    if (reclaimed >= maxEntries) break;
+  }
+  return reclaimed;
+}
+
+/**
+ * Records one forgot-password attempt for `identifier` and returns whether it
+ * may proceed. Mirrors the original inline window exactly: the first 5
+ * attempts inside 15 minutes are allowed, the 6th answers 429. Adds the
+ * FORGOT_ATTEMPTS_MAX_ENTRIES capacity bound (fail closed, see above).
+ * Exported for the focused unit test; the route is the only production caller.
+ */
+export function registerForgotAttempt(identifier: string, now: number = Date.now()): boolean {
+  const key = identifier.toLowerCase();
+  const existing = forgotAttempts.get(key);
+  const attempts = (existing ?? []).filter((t) => now - t < FORGOT_ATTEMPT_WINDOW_MS);
+  if (attempts.length >= FORGOT_ATTEMPT_MAX) {
+    return false;
+  }
+  if (!existing && forgotAttempts.size >= FORGOT_ATTEMPTS_MAX_ENTRIES) {
+    reclaimExpiredForgotAttempts(now, FORGOT_ATTEMPTS_SWEEP_SLICE);
+    if (forgotAttempts.size >= FORGOT_ATTEMPTS_MAX_ENTRIES) {
+      return false;
+    }
+  }
+  attempts.push(now);
+  // Delete + set moves the key to the tail: iteration order must stay
+  // last-write order for the head-frontier eviction invariant above.
+  forgotAttempts.delete(key);
+  forgotAttempts.set(key, attempts);
+
+  forgotAttemptsSinceSweep += 1;
+  if (forgotAttemptsSinceSweep >= FORGOT_ATTEMPTS_SWEEP_EVERY_WRITES) {
+    forgotAttemptsSinceSweep = 0;
+    reclaimExpiredForgotAttempts(now, FORGOT_ATTEMPTS_SWEEP_SLICE);
+  }
+  return true;
+}
+
+// TEST ONLY — observability for the bounded-map unit test (no HTTP needed).
+export function __forgotAttemptsSizeForTest(): number {
+  return forgotAttempts.size;
+}
+export function __forgotAttemptsHasForTest(identifier: string): boolean {
+  return forgotAttempts.has(identifier.toLowerCase());
+}
+export function __clearForgotAttemptsForTest(): void {
+  forgotAttempts.clear();
+  forgotAttemptsSinceSweep = 0;
+}
+
+router.post("/forgot-password", resetLimiter, async (req, res) => {
+  try {
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    // D-15/AUTH-02: toggled off → the surface is absent (404, never 403 —
+    // no account-state leak either way).
+    if (!(await isResetViaEmailEnabled())) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    // Per-account counter (D-08, bounded): identifier-keyed sliding window in
+    // memory (degrade doctrine — no Redis dependency; jest/harness-safe).
+    if (!registerForgotAttempt(parsed.data.identifier)) {
+      res.status(429).json({ error: "Too many password-reset requests, please try again later" });
+      return;
+    }
+
+    // The service arms the token/email internally; the response is uniform.
+    await requestPasswordReset(parsed.data.identifier);
+    res.status(200).json({ message: FORGOT_RESPONSE_MESSAGE });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    // D-08: delivery failures NEVER shape the response — uniform 200 either
+    // way would leak nothing; but an internal throw must still answer the
+    // uniform message (fail-soft, D-04).
+    res.status(200).json({ message: FORGOT_RESPONSE_MESSAGE });
+    void message;
+  }
+});
+
+// POST /api/auth/reset-password — consume-on-read + set new password. ONE
+// uniform 400 invalid-link verdict for expired/used/unknown tokens (D-08);
+// the miss arm pays the equalization compare (no timing enumeration of live
+// tokens). No auto-login: the user signs in normally (D-09).
+router.post("/reset-password", resetLimiter, async (req, res) => {
+  try {
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const result = await confirmPasswordReset(parsed.data.token, parsed.data.password);
+    if (!result.ok) {
+      res.status(400).json({ error: INVALID_LINK_MESSAGE });
+      return;
+    }
+    res.status(200).json({ message: "Password updated. You can now sign in." });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: INVALID_LINK_MESSAGE });
+    void message;
+  }
+});
+
+// GET /api/auth/auth-config — public bootstrap contract (Plan 208-04 renders
+// the login-page links from these booleans; a single public payload, NO
+// separate probes). Per-request getSetting reads: toggles take effect
+// without reboot. Shape: booleans + the upload-cap NUMBER (maxUploadBytes;
+// the frontend sizes its client-side walls from it — no Vite rebuild needed
+// when MAX_UPLOAD_SIZE_MB changes; the number is the configured cap, not a
+// config value leak).
+router.get("/auth-config", async (_req, res) => {
+  try {
+    const [resetViaEmail, allowSelfRegistration, languagePolicy, maxAvatarBytes] = await Promise.all([
+      isResetViaEmailEnabled(),
+      isSelfRegistrationEnabled(),
+      // Phase 255 (LANG-03, D-14): resolved per-request and never throws, so a
+      // config-read failure can only come from the two booleans below.
+      safeGetUiLanguagePolicy(),
+      // Phase 259 (PROF-01): resolved per-request and never throws; the number
+      // is the effective cap, never the raw ENV/DB provenance string.
+      safeGetAvatarMaxBytes(),
+    ]);
+    res.json({
+      resetViaEmail,
+      allowSelfRegistration,
+      maxUploadBytes: (getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024,
+      maxAvatarBytes,
+      ...languagePolicy,
+    });
+  } catch (err: unknown) {
+    // Fail-closed visibility: config-read failure hides both surfaces (D-15).
+    const message = err instanceof Error ? err.message : String(err);
+    // maxUploadBytes falls back to the shared default (the 100 MB D-04 cap)
+    // — the upload-wall contract must never read undefined on the client.
+    // Phase 255 (LANG-03): the catch stays 200 and still carries the fail-open
+    // language policy (all 8 / "it"), never a missing field — safeGet itself
+    // never throws, so this arm is reached only by the two booleans above.
+    res.status(200).json({
+      resetViaEmail: false,
+      allowSelfRegistration: false,
+      maxUploadBytes: DEFAULT_UPLOAD_SIZE_MB * 1024 * 1024,
+      // Phase 259 (PROF-01): the catch arm still carries the effective avatar
+      // cap — safeGet never throws, so the public payload never reads undefined.
+      maxAvatarBytes: await safeGetAvatarMaxBytes(),
+      ...(await safeGetUiLanguagePolicy()),
+    });
+    void message;
+  }
+});

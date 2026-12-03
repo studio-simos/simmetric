@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -58,10 +58,22 @@ jest.mock("../services/licenseService", () => ({
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
+const mockUpsertSystemConfigRow: jest.Mock = jest.fn(
+  async (_db: unknown, opts: { key: string; value: string }) => ({
+    id: "cfg-stub", ...opts,
+  }),
+);
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
   ensureSetupWizardMode: jest.fn(),
   getSetting: jest.fn(async (_k: string) => ({ value: "false" })),
+  // quick 260930-l4q: dlpEvalService.persistEvalResult now writes through
+  // upsertSystemConfigRow (Phase-183 find-first-then-write invariant) — the
+  // route suite stubs it (the real helper's contract is covered by
+  // systemConfigCompositeWrite.integration.test). Arrow-wrap defers the
+  // free-var read to call time (the hoisted factory would otherwise hit the
+  // const's TDZ — system.ts requires this module during import collection).
+  upsertSystemConfigRow: (...args: unknown[]) => mockUpsertSystemConfigRow(...args),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -290,26 +302,21 @@ describe("POST /api/system/dlp/eval/run", () => {
     expect(data.durationSeconds).toBeGreaterThanOrEqual(0);
   });
 
-  it("persists through the REAL persistEvalResult: systemConfig.upsert called with DLP_EVAL_LAST_RUN + the schema-validated row JSON", async () => {
+  it("persists through the REAL persistEvalResult: upsertSystemConfigRow called with DLP_EVAL_LAST_RUN + the schema-validated row JSON", async () => {
     const fixture = fullResultFixture();
     mockRunEval.mockResolvedValue(fixture);
-    (prisma.systemConfig.upsert as jest.Mock).mockResolvedValue({});
+    mockUpsertSystemConfigRow.mockClear().mockResolvedValue({ id: "cfg-stub" });
 
     const res = await request(app)
       .post("/api/system/dlp/eval/run")
       .set(adminAuth())
       .expect(200);
 
-    expect(prisma.systemConfig.upsert).toHaveBeenCalledTimes(1);
-    const upsertArg = (prisma.systemConfig.upsert as jest.Mock).mock.calls[0][0] as {
-      where: { key: string };
-      update: { value: string };
-      create: { key: string; value: string };
-    };
-    expect(upsertArg.where.key).toBe(DLP_EVAL_LAST_RUN_KEY);
-    expect(upsertArg.create.key).toBe(DLP_EVAL_LAST_RUN_KEY);
+    expect(mockUpsertSystemConfigRow).toHaveBeenCalledTimes(1);
+    const [, opts] = mockUpsertSystemConfigRow.mock.calls[0] as [unknown, { key: string; value: string }];
+    expect(opts.key).toBe(DLP_EVAL_LAST_RUN_KEY);
     // The persisted value round-trips through the shared union.
-    const persisted = JSON.parse(upsertArg.create.value) as DlpEvalResult;
+    const persisted = JSON.parse(opts.value) as DlpEvalResult;
     const reparsed = dlpEvalResultSchema.safeParse(persisted);
     expect(reparsed.success).toBe(true);
     expect(persisted).toEqual(fixture);
@@ -325,7 +332,7 @@ describe("POST /api/system/dlp/eval/run", () => {
       releaseRun = resolve;
     });
     mockRunEval.mockImplementation(() => gated);
-    (prisma.systemConfig.upsert as jest.Mock).mockResolvedValue({});
+    mockUpsertSystemConfigRow.mockClear().mockResolvedValue({ id: "cfg-stub" });
 
     // Supertest fires lazily on .then — attaching it KICKS the first request.
     const firstPromise = request(app).post("/api/system/dlp/eval/run").set(adminAuth());
@@ -370,8 +377,9 @@ describe("POST /api/system/dlp/eval/run", () => {
       .set(adminAuth())
       .expect(500);
 
-    expect(typeof res.body.error).toBe("string");
+    expect(res.body.error.code).toBe("internal_error");
+    expect(res.body.error.message).toBe("Internal server error");
     // No internals leak: the message names nothing beyond the refusal.
-    expect(res.body.error).not.toContain("bogus");
+    expect(JSON.stringify(res.body)).not.toContain("bogus");
   });
 });

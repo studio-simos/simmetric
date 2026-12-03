@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -11,10 +11,39 @@ import { logger } from "../utils/logger";
 import crypto from "crypto";
 import { getSetting } from "./systemConfigService";
 import { MULTI_CONFIG_TSVECTOR } from "./ftsService";
+// quick 20261006-ingest-hold-channels (QT-2): the wiki/archive-page embed
+// dispatch consumes PAID embedding tokens when the provider is cloud — the
+// page embed is metered on the ACTING user's hold-and-settle budget.
+import { reserveIngestHold, settleCostHold, settleEmbedRunHold } from "./costQuotaService";
+import { QuotaError } from "./quotaService";
 
-export async function indexWikiPage(archiveId: string, pageId: string, slug: string, title: string, bodyText: string) {
+/**
+ * Index one wiki/archive page (collector embed dispatch + local FTS).
+ *
+ * quick QT-2 — optional `principal` (LAST positional, additive): when it is
+ * set (the MANUAL reindex route) the page's embed cost is reserved on that
+ * user's budget BEFORE the dispatch (breach → QuotaError 409, the page is
+ * not indexed) and settled AFTER the index completes (estimate-grade settle:
+ * the collector embed arm has no usage payload — the reserve IS the charge,
+ * same semantics as the ingest-hold); a failed dispatch refunds the hold.
+ * When NO principal rides (the hourly consistency healer — owner-neutral
+ * system maintenance) the arm stays UN-metered by design.
+ */
+export async function indexWikiPage(archiveId: string, pageId: string, slug: string, title: string, bodyText: string, principal?: string) {
   const env = getEnv();
   const contentHash = crypto.createHash("sha256").update(bodyText).digest("hex");
+
+  // quick QT-2: the cost wall — reserve on the acting principal (when given)
+  // before ANY paid work; breach stops this page's index with the standard
+  // 409 QuotaError family.
+  let costHoldId = "";
+  let tokenHoldId = "";
+  if (principal) {
+    const hold = await reserveIngestHold(principal, Buffer.byteLength(bodyText, "utf8"));
+    costHoldId = hold.costHoldId;
+    tokenHoldId = hold.tokenHoldId;
+  }
+  try {
 
   // G-131-17: resolve the current vector provider once per call — SystemConfig
   // wins, env fallback, hard default — mirrors the collector's
@@ -38,12 +67,20 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
   // 0 = no cap) mirrors COLLECTOR_INGEST_TIMEOUT_MS's operator posture.
   const wikiTimeoutMs = getEnv().WIKI_EMBED_TIMEOUT_MS;
 
-  await axios.post(`${env.COLLECTOR_URL}/api/ingest/wiki-pages`, {
+  const embedResponse = await axios.post(`${env.COLLECTOR_URL}/api/ingest/wiki-pages`, {
     archiveId, pageId, slug, title, bodyText, contentHash, embeddingModel,
   }, {
     ...(wikiTimeoutMs > 0 ? { timeout: wikiTimeoutMs } : {}),
     headers: { "X-Collector-Secret": env.COLLECTOR_SECRET },
   });
+  // quick FT-2: capture the usage the collector returned (additive; absent =
+  // the estimate-grade arm below)
+  const respUsage = (embedResponse.data as Record<string, unknown> | undefined)?.usage as
+    { embeddingTokens?: number; model?: string } | undefined;
+  let reportedUsage: { embeddingTokens: number; model: string } | null = null;
+  if (respUsage && typeof respUsage.embeddingTokens === "number" && respUsage.embeddingTokens > 0) {
+    reportedUsage = { embeddingTokens: respUsage.embeddingTokens, model: respUsage.model ?? "unknown" };
+  }
 
   // Maintain the tsvector FTS column (quick 260811-lxh) — best-effort,
   // non-blocking: the vector index is the primary path; FTS lag is
@@ -73,10 +110,33 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
     data: { vectorContentHash: contentHash, vectorProvider: currentProvider, lastIndexedAt: new Date() },
   });
 
+  // quick QT-2 + FT-2: when the collector REPORTED the embed's cloud usage
+  // the settle goes through the LEDGER (settleEmbedRunHold: the row priced —
+  // SC-4 fallback when unpriced, never free; the estimate w/o a priced row
+  // would evaporate at the reconcile) + the token wall's EXACT true-up; the
+  // no-usage arms keep the estimate-grade settle (the local embeds' reserve
+  // = 0 → net-zero by construction).
+  if ((costHoldId || tokenHoldId) && reportedUsage) {
+    await settleEmbedRunHold(costHoldId, tokenHoldId, principal ?? "", {
+      embeddingTokens: reportedUsage.embeddingTokens,
+      model: reportedUsage.model,
+      workspaceId: `archive:${archiveId}`,
+    });
+  } else {
+    if (costHoldId) await settleCostHold(costHoldId, null);
+    if (tokenHoldId) await settleCostHold(tokenHoldId, null);
+  }
+
   logger.info(`[wiki-embedding] Indexed page ${pageId} for archive ${archiveId}`);
+  } catch (err) {
+    // refund both walls — the embed never landed
+    if (costHoldId) await settleCostHold(costHoldId, 0);
+    if (tokenHoldId) await settleCostHold(tokenHoldId, 0);
+    throw err;
+  }
 }
 
-export async function indexAllWikiPages(archiveId: string) {
+export async function indexAllWikiPages(archiveId: string, principal?: string) {
   const pages = await prisma.archivePage.findMany({
     where: { archiveId, deletedAt: null },
     select: { id: true, slug: true, title: true, bodyText: true },
@@ -84,8 +144,12 @@ export async function indexAllWikiPages(archiveId: string) {
 
   for (const page of pages) {
     try {
-      await indexWikiPage(archiveId, page.id, page.slug, page.title, page.bodyText);
+      await indexWikiPage(archiveId, page.id, page.slug, page.title, page.bodyText, principal);
     } catch (err: unknown) {
+      // quick QT-2: a quota breach (the manual-reindex wall) HALTS the loop —
+      // no paid embeds beyond the budget; the system arms (no principal) never
+      // throw QuotaError. Generic per-page failures keep the continue semantics.
+      if (err instanceof QuotaError) throw err;
   const message = err instanceof Error ? err.message : String(err);
       logger.error(`[wiki-embedding] Failed to index page ${page.id}`, { error: message });
     }

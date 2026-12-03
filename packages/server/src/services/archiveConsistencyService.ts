@@ -1,11 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import crypto from "crypto";
-import path from "path";
-import fs from "fs/promises";
+import axios from "axios";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { indexWikiPage } from "./wikiEmbeddingService";
@@ -86,8 +85,12 @@ export async function initWikiConsistencyScheduler(): Promise<void> {
         for (const archive of archives) {
           const results = await runWikiConsistencyCheck(archive.id);
           const driftedCount = results.filter((r) => r.drifted).length;
+          const missingVectors = results.filter((r) => r.vectorsPresent === false).length;
           if (driftedCount > 0) {
-            logger.info(`[wiki-consistency] Archive ${archive.id}: ${driftedCount} drifted pages`);
+            logger.info(
+              `[wiki-consistency] Archive ${archive.id}: ${driftedCount} drifted pages` +
+                (missingVectors > 0 ? ` (${missingVectors} marked indexed but missing from the vector store)` : ""),
+            );
             const reindexed = await reindexDriftedPages(archive.id);
             logger.info(`[wiki-consistency] Reindexed ${reindexed} pages for archive ${archive.id}`);
             driftedTotal += driftedCount;
@@ -116,8 +119,70 @@ export interface WikiConsistencyResult {
   currentHash: string;
   indexedHash: string | null;
   provider: string | null;
+  /**
+   * Existence probe outcome (additive, optional): true = the vector store
+   * returned at least one chunk for the page, false = it returned none while
+   * the DB bookkeeping claimed the page was indexed (existence drift),
+   * undefined = not probed (bookkeeping already drifted, empty body, or the
+   * collector was unreachable — the store's state is unknown, never assumed).
+   */
+  vectorsPresent?: boolean;
 }
 
+/** Timeout for one per-page vector-store existence probe. */
+const VECTOR_PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * Ask the collector how many chunks the vector store actually holds for one
+ * archive page.
+ *
+ * This reuses the EXISTING `GET /api/ingest/chunks/:documentId` endpoint — the
+ * one `POST /api/system/reindex-from-vector-db` already calls to recover chunks
+ * — so no new cross-service channel is introduced: the server still never reads
+ * LanceDB directly. `buildCollectionName()` maps the `archive:<id>` pseudo
+ * workspace to the shared `wiki_pages` table on the collector side.
+ *
+ * @returns chunk count (0 when the table or the page's vectors are absent),
+ *          or null when the probe itself failed (collector down/erroring).
+ *          Null is NOT drift: an outage must never trigger a reindex storm, so
+ *          the caller falls back to bookkeeping-only for that page.
+ */
+async function probePageVectorCount(archiveId: string, pageId: string): Promise<number | null> {
+  const env = getEnv();
+  try {
+    const response = await axios.get(`${env.COLLECTOR_URL}/api/ingest/chunks/${pageId}`, {
+      params: { workspaceId: `archive:${archiveId}` },
+      timeout: VECTOR_PROBE_TIMEOUT_MS,
+      headers: { "X-Collector-Secret": env.COLLECTOR_SECRET },
+    });
+    const reported = Number(response.data?.chunkCount);
+    if (Number.isFinite(reported)) return reported;
+    const chunks = response.data?.chunks;
+    return Array.isArray(chunks) ? chunks.length : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Wiki vector drift detection.
+ *
+ * Two independent signals:
+ *  1. BOOKKEEPING — `vectorContentHash` / `vectorProvider` on the page row
+ *     (pre-existing behavior: content changed, or the vector provider moved).
+ *  2. EXISTENCE — when the bookkeeping says the page IS indexed but the vectors
+ *     are gone from the store (volume recreated, table wiped/rebuilt at another
+ *     dimension, migration), the store is probed once per page through the
+ *     collector. Without this, a page could be "indexed" forever with zero
+ *     chunks anywhere: hashes and provider match, so the healer reports 0
+ *     drifted and the table is never recreated (2026-10-30 wiki-search
+ *     incident, same mechanism as 2026-08-10).
+ *
+ * The probe runs only for pages that bookkeeping considers clean and that have
+ * a non-empty body (an empty body legitimately produces zero chunks), so a
+ * healthy archive costs exactly one cheap metadata-only query per page per
+ * cycle and no probe is spent on pages already known to be drifted.
+ */
 export async function runWikiConsistencyCheck(archiveId: string): Promise<WikiConsistencyResult[]> {
   const pages = await prisma.archivePage.findMany({
     where: { archiveId, deletedAt: null },
@@ -131,10 +196,28 @@ export async function runWikiConsistencyCheck(archiveId: string): Promise<WikiCo
   const currentProvider = (await getSetting("VECTOR_DB_PROVIDER")).value || getEnv().VECTOR_DB_PROVIDER || "lancedb";
 
   const results: WikiConsistencyResult[] = [];
+  let probeFailures = 0;
+  let existenceDrift = 0;
 
   for (const page of pages) {
     const currentHash = crypto.createHash("sha256").update(page.bodyText).digest("hex");
-    const drifted = page.vectorContentHash !== currentHash || page.vectorProvider !== currentProvider;
+    const bookkeepingDrift = page.vectorContentHash !== currentHash || page.vectorProvider !== currentProvider;
+    let drifted = bookkeepingDrift;
+    let vectorsPresent: boolean | undefined;
+
+    if (!bookkeepingDrift && page.bodyText.trim().length > 0) {
+      const chunkCount = await probePageVectorCount(archiveId, page.id);
+      if (chunkCount === null) {
+        probeFailures++;
+      } else {
+        vectorsPresent = chunkCount > 0;
+        if (!vectorsPresent) {
+          drifted = true;
+          existenceDrift++;
+        }
+      }
+    }
+
     results.push({
       pageId: page.id,
       slug: page.slug,
@@ -142,7 +225,21 @@ export async function runWikiConsistencyCheck(archiveId: string): Promise<WikiCo
       currentHash,
       indexedHash: page.vectorContentHash,
       provider: page.vectorProvider,
+      vectorsPresent,
     });
+  }
+
+  if (existenceDrift > 0) {
+    logger.warn(
+      `[wiki-consistency] Archive ${archiveId}: ${existenceDrift}/${pages.length} pages are marked indexed but have no vectors in the store (existence drift)`,
+    );
+  }
+  if (probeFailures > 0) {
+    // One aggregated warn per cycle, not one per page: an unreachable collector
+    // fails every probe, and those pages keep their bookkeeping-only verdict.
+    logger.warn(
+      `[wiki-consistency] Archive ${archiveId}: vector-store existence probe unavailable for ${probeFailures}/${pages.length} pages (collector unreachable?) — bookkeeping-only verdict used`,
+    );
   }
 
   return results;
@@ -156,6 +253,9 @@ export async function reindexDriftedPages(archiveId: string): Promise<number> {
       try {
         const page = await prisma.archivePage.findUnique({ where: { id: result.pageId } });
         if (page) {
+          // quick QT-2: NO principal — the hourly consistency healer is
+          // owner-neutral SYSTEM maintenance (drift healing), deliberately
+          // un-metered (the drift may exist through no one's fault).
           await indexWikiPage(archiveId, page.id, page.slug, page.title, page.bodyText);
           reindexed++;
         }

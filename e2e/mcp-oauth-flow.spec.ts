@@ -48,11 +48,11 @@
  */
 
 import { test, expect, type APIRequestContext } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (admin-owned, dev DB)
-const SERVER_URL = "http://localhost:3000";
 // Fixed port for the in-process fake IdP — playwright.config.ts passes
 // OAUTH_GOOGLE_* env values derived from this same constant to the server
 // process (see playwright.config.ts webServer env).
@@ -97,7 +97,7 @@ async function startFakeIdp(): Promise<http.Server> {
 }
 
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -122,7 +122,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     // overrides is reused (reuseExistingServer:true), the start route's
     // authorizeUrl will point at accounts.google.com — detect and skip with
     // a documented reason rather than phone-homing (D-16).
-    const probe = await request.post(`${SERVER_URL}/api/mcp-connections`, {
+    const probe = await request.post(`${SERVER_ORIGIN}/api/mcp-connections`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: {
         name: "E2E OAuth Probe (temp)",
@@ -140,12 +140,12 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     }
     const probeBody = (await probe.json()) as { id: string };
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${probeBody.id}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     if (!startRes.ok()) {
       skipReason = `oauth start probe failed (${startRes.status()})`;
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${probeBody.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
       return;
@@ -153,7 +153,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     const probeStart = (await startRes.json()) as { authorizeUrl: string };
     if (!probeStart.authorizeUrl.startsWith(FAKE_OAUTH_BASE)) {
       skipReason = `server process did not pick up OAUTH_GOOGLE_* overrides (authorizeUrl: ${probeStart.authorizeUrl.split("?")[0]}) — restart the E2E server with the playwright config`;
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${probeBody.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
       return;
@@ -164,7 +164,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
 
   test.afterAll(async ({ request }) => {
     if (connectionId) {
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${connectionId}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${connectionId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
     }
@@ -178,7 +178,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     if (!connectionId) return;
 
     const res = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${connectionId}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${connectionId}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(res.ok()).toBeTruthy();
@@ -192,7 +192,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     expect(body.authorizeUrl).toContain("code_challenge_method=S256");
 
     // Row flips pending.
-    const list = await request.get(`${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`, {
+    const list = await request.get(`${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(list.ok()).toBeTruthy();
@@ -207,7 +207,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
 
     // Mint a fresh state via start.
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${connectionId}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${connectionId}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(startRes.ok()).toBeTruthy();
@@ -218,7 +218,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     // Simulate the browser redirect: GET the callback with code + state and
     // NO Authorization header — proves the public mount (Pitfall 2).
     const cbRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections/oauth/callback?code=e2e-auth-code&state=${encodeURIComponent(state!)}`,
+      `${SERVER_ORIGIN}/api/mcp-connections/oauth/callback?code=e2e-auth-code&state=${encodeURIComponent(state!)}`,
       { timeout: 10000, maxRedirects: 0, failOnStatusCode: false },
     );
     expect([302, 303]).toContain(cbRes.status());
@@ -236,7 +236,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     test.skip(!!skipReason || !connectionId, skipReason ?? "connection not available");
     if (!connectionId) return;
 
-    const list = await request.get(`${SERVER_URL}/api/mcp-connections`, {
+    const list = await request.get(`${SERVER_ORIGIN}/api/mcp-connections`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(list.ok()).toBeTruthy();
@@ -256,20 +256,20 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
 
     // The state from Step 2 was consumed — replaying it must fail-closed.
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${connectionId}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${connectionId}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     const { authorizeUrl } = (await startRes.json()) as { authorizeUrl: string };
     const state = new URL(authorizeUrl).searchParams.get("state");
     // First use: valid (row goes pending → authorized again).
     const cb1 = await request.get(
-      `${SERVER_URL}/api/mcp-connections/oauth/callback?code=e2e-code-2&state=${encodeURIComponent(state!)}`,
+      `${SERVER_ORIGIN}/api/mcp-connections/oauth/callback?code=e2e-code-2&state=${encodeURIComponent(state!)}`,
       { timeout: 10000, maxRedirects: 0, failOnStatusCode: false },
     );
     expect(cb1.headers()["location"]).toContain("oauth=authorized");
     // Second use: the SAME state replayed — the row is no longer pending.
     const cb2 = await request.get(
-      `${SERVER_URL}/api/mcp-connections/oauth/callback?code=e2e-code-3&state=${encodeURIComponent(state!)}`,
+      `${SERVER_ORIGIN}/api/mcp-connections/oauth/callback?code=e2e-code-3&state=${encodeURIComponent(state!)}`,
       { timeout: 10000, maxRedirects: 0, failOnStatusCode: false },
     );
     expect(cb2.headers()["location"]).toContain("oauth=error");
@@ -279,7 +279,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     test.skip(!!skipReason || !connectionId, skipReason ?? "connection not available");
     if (!connectionId) return;
 
-    const res = await request.delete(`${SERVER_URL}/api/mcp-connections/${connectionId}/oauth`, {
+    const res = await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${connectionId}/oauth`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       timeout: 8000,
     });
@@ -291,7 +291,7 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     const revocations = tokenRequests.filter((r) => r.grant_type === undefined);
     void revocations; // request-log shape asserted loosely — the local wipe is the contract.
 
-    const list = await request.get(`${SERVER_URL}/api/mcp-connections`, {
+    const list = await request.get(`${SERVER_ORIGIN}/api/mcp-connections`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     const connections = (await list.json()) as Array<Record<string, unknown>>;

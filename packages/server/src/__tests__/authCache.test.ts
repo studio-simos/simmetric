@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -116,7 +116,11 @@ describe("authCache — getCachedUserWithRoles", () => {
     );
     expect(acMockRedis.setex).toHaveBeenCalledWith(
       "auth:user:user-2",
-      86400,
+      // Security-state bound: the cached row carries disabledAt/roles/
+      // mustChangePassword/tokensValidAfter and invalidation is
+      // fire-and-forget, so the entry expires after 5 minutes rather than the
+      // 24h session lifetime (bounds a failed-DEL fail-open window).
+      300,
       JSON.stringify(dbUser),
     );
   });

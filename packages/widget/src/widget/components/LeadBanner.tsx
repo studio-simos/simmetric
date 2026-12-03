@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -16,7 +16,7 @@ interface LeadBannerProps {
 
 export default function LeadBanner({ onClick }: LeadBannerProps) {
   return (
-    <div className="flex items-center justify-center px-4 py-1.5 bg-[#f8fafc] border-b border-gray-200 shrink-0">
+    <div className="animate-in fade-in slide-in-from-top-2 duration-200 flex items-center justify-center px-4 py-1.5 bg-muted border-b border-[var(--widget-border)] shrink-0">
       <button
         type="button"
         onClick={onClick}

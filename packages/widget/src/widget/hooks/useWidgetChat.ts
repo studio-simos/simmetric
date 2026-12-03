@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -14,7 +14,9 @@ import { t } from "../i18n";
 // now optional (shared superset, Phase 87 D-01); widget consumers that read
 // `citation.score` MUST narrow with `!== undefined` (graceful omission, not
 // a placeholder). No widget consumer currently reads `.score` (grep-verified).
-import type { SourceCitation } from "@simmetric-chat/shared";
+import type { SourceCitation, ChatMemoryMode } from "@simmetric-chat/shared";
+import { WIDGET_LOCALES } from "@simmetric-chat/shared";
+import { chatMemoryStorageScope, isChatMemoryExpired, type ChatMemoryStorageScope } from "./chatMemory";
 export type { SourceCitation } from "@simmetric-chat/shared";
 
 export interface WidgetMessage {
@@ -22,6 +24,11 @@ export interface WidgetMessage {
   role: "user" | "assistant" | "system";
   content: string;
   citations?: SourceCitation[];
+  /** Phase 222 (PRIVIND-01, D-10 — WIDGET VISITORS BOOLEAN ONLY): the run's
+   *  privacy verdict from the done aggregate. The verdict is boolean+count —
+   *  the payload NEVER rides the widget surface (hard-never: P5/P6).
+   *  Absent → no badge (old persisted conversations have no verdict). */
+  privacy?: { online: boolean; counted: number } | null;
 }
 
 export interface RateLimitInfo {
@@ -100,7 +107,7 @@ function makeRequestId(): string {
 // storage-get request is pending in the whole iframe.
 let pendingStorageGetCount = 0;
 
-export function requestStorageFromLoader(widgetId: string, keys: string[], timeoutMs = 500): Promise<Record<string, string | null> | null> {
+export function requestStorageFromLoader(widgetId: string, keys: string[], timeoutMs = 500, scope: ChatMemoryStorageScope = "local"): Promise<Record<string, string | null> | null> {
   return new Promise((resolve) => {
     const requestId = makeRequestId();
     pendingStorageGetCount += 1;
@@ -133,12 +140,20 @@ export function requestStorageFromLoader(widgetId: string, keys: string[], timeo
       resolve(data.data ?? null);
     };
     window.addEventListener("message", handler);
-    window.parent.postMessage({ type: "simmetric:storage-get", widgetId, keys, requestId }, "*");
+    window.parent.postMessage({ type: "simmetric:storage-get", widgetId, keys, requestId, scope }, "*");
   });
 }
 
-export function postStorageToLoader(widgetId: string, key: string, value: string): void {
-  window.parent.postMessage({ type: "simmetric:storage-set", widgetId, key, value }, "*");
+// Quick 261027-jsr: a null value is the DELETE form of the storage-set
+// handshake — the loader removes the key from BOTH backing stores (localStorage
+// and the sessionStorage fallback, so a fallback copy cannot resurrect it).
+// Used to invalidate the persisted chat record when a session is created or
+// rotated, and when a restored chat pair fails its token check.
+export function postStorageToLoader(widgetId: string, key: string, value: string | null, scope: ChatMemoryStorageScope = "local"): void {
+  // Quick 261116-prz (D-02): the optional scope selects the backing store on the
+  // loader side. It is ADDITIVE — an old cached loader ignores it and takes the
+  // legacy localStorage-first arm, so the widget degrades, never breaks.
+  window.parent.postMessage({ type: "simmetric:storage-set", widgetId, key, value, scope }, "*");
 }
 
 // 260809-uxk (consent deadlock): single-key read/write wrappers over the
@@ -173,11 +188,49 @@ export function makeDoneKey(chatId: string | null | undefined, messageId: string
   return messageId ? `${cid}:${messageId}` : `${cid}:${Date.now()}`;
 }
 
+// 20261014-wid-chat-reuse: pure extractor for the `chat` SSE payload — the
+// server resolves/creates the chat row at stream start and announces it via
+// sendSSE("chat", { chatId }) (routes/chat.ts). Exported for unit testing
+// (pure-helper idiom — same precedent as makeDoneKey/shouldProcessDone).
+export function extractChatIdFromEventData(data: unknown): string | null {
+  const chatId = (data as { chatId?: unknown } | null)?.chatId;
+  return typeof chatId === "string" && chatId.length > 0 ? chatId : null;
+}
+
 export function shouldProcessDone(seenSet: Set<string>, chatId: string | null | undefined, messageId: string | null | undefined): boolean {
   const key = makeDoneKey(chatId, messageId);
   if (seenSet.has(key)) return false;
   seenSet.add(key);
   return true;
+}
+
+/**
+ * Phase 222 (PRIVIND-01, D-10): attach the run's boolean privacy verdict to
+ * BOTH messages of the turn (the last user row + the trailing assistant row).
+ * Pure — exported for unit testing (the dedup-helper convention). The verdict
+ * is boolean+count ONLY: the widget surface never carries the payload.
+ */
+export function attachPrivacyVerdict(messages: WidgetMessage[], verdict: { online: boolean; counted: number }): WidgetMessage[] {
+  const next = [...messages];
+  // Last user message (the turn's request) — first-writer-wins (per-message verdict).
+  for (let i = next.length - 1; i >= 0; i--) {
+    if (next[i]!.role === "user") {
+      if (!next[i]!.privacy) {
+        next[i] = { ...next[i]!, privacy: verdict };
+      }
+      break;
+    }
+  }
+  // Trailing assistant message (the turn's answer).
+  for (let j = next.length - 1; j >= 0; j--) {
+    if (next[j]!.role === "assistant") {
+      if (!next[j]!.privacy) {
+        next[j] = { ...next[j]!, privacy: verdict };
+      }
+      break;
+    }
+  }
+  return next;
 }
 
 // 260809-uxk Task 2 — pure helpers for SYNCHRONOUS messagesRef updates. The
@@ -226,10 +279,18 @@ export function buildStreamBody(
   chatId: string | null | undefined,
   locale: string | undefined,
 ): Record<string, unknown> {
+  // 20261014-wlx: il locale della CHAT REQUEST resta pinnato agli 8 built-in
+  // (la barra enum — difesa prompt-injection T-131-15): una lingua CUSTOM del
+  // widget (es. locale visitatore "xx" authorato nella tab Localizzazione)
+  // governa solo i TEXTI di surface (risolti lato loader) e qui viene
+  // OMESSO, così lo stream non fa mai 400 sull'enum; il chrome i18n per un
+  // locale sconosciuto ricade sulla lingua di fallback del widget.
+  const safeLocale =
+    locale && (WIDGET_LOCALES as readonly string[]).includes(locale) ? locale : undefined;
   return {
     message,
     ...(chatId ? { chatId } : {}),
-    ...(locale ? { locale } : {}),
+    ...(safeLocale ? { locale: safeLocale } : {}),
   };
 }
 
@@ -248,7 +309,70 @@ export function isDailyRateLimit(body: Record<string, unknown>, rl: RateLimitInf
   );
 }
 
-export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatReturn {
+// 261020-jaf: typed 401 sentinel name. A restored visitor session (24h TTL,
+// internalWidget.ts) dead on return must not brick the chat with a permanent
+// 401 — sendMessage rotates the session ONCE when an onopen 401 carries this
+// name and retries the send into the same placeholder pair. Exported for the
+// seam pins (chatPanel.seam.test.ts reads the hook source; the node test env
+// cannot render the hook).
+const SESSION_EXPIRED_ERROR_NAME = "WidgetSessionExpired";
+
+// 261020-jaf: create a fresh visitor session — the SINGLE create path, used
+// by the mount effect (no cached token) AND the 401 rotation in sendMessage.
+// Persists the token to the loader handshake at BOTH call sites so a reload
+// reuses whichever session is live. Returns the token, or null on failure —
+// the callers own their error paths (mount: fail silently, the first send
+// retries; rotation: surface the session-expired error).
+async function createVisitorSession(
+  widgetId: string,
+  scope: ChatMemoryStorageScope,
+  embedOrigin?: string | null,
+): Promise<string | null> {
+  try {
+    const response = await fetch(`${API_BASE}/sessions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // Quick 261117-fqz: echo the server-injected embedder origin so the
+        // service can forward it (X-Widget-Origin) to the internal API.
+        ...(embedOrigin ? { "X-Widget-Origin": embedOrigin } : {}),
+      },
+      body: JSON.stringify({ widgetId }),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (!data.sessionToken) return null;
+    postStorageToLoader(widgetId, "session", JSON.stringify({ token: data.sessionToken }), scope);
+    // 261027-jsr (D-04): the invalidation lives here because this is the SINGLE
+    // create path — the mount fallback and the 401 rotation both come through
+    // it, so neither call site has to remember. A fresh or rotated session must
+    // not inherit the previous session's chatId: a stale id would attach the
+    // next message to another conversation row. The in-flight conversation is
+    // NOT cleared in state — the retry re-arms the pair on its `chat` event.
+    postStorageToLoader(widgetId, "chat", null, scope);
+    return data.sessionToken as string;
+  } catch {
+    return null;
+  }
+}
+
+// Quick 261116-prz (D-01): the SINGLE conversation persistence point. Every
+// messages write also stamps the sliding-window timestamp in the same breath,
+// so the window always counts from the LAST persisted message. Still fired only
+// at the three documented moments (done/error/unmount), NEVER per-token (D-05).
+function persistMessages(widgetId: string, messages: WidgetMessage[], scope: ChatMemoryStorageScope): void {
+  postStorageToLoader(widgetId, "messages", JSON.stringify(messages), scope);
+  postStorageToLoader(widgetId, "messagesAt", String(Date.now()), scope);
+}
+
+export function useWidgetChat(
+  widgetId: string,
+  locale?: string,
+  chatMemory?: { mode: ChatMemoryMode; value: number | null },
+  // Quick 261117-fqz: the server-injected embedder origin, echoed on session
+  // creation and the chat stream POST (never rendered).
+  embedOrigin?: string | null,
+): UseWidgetChatReturn {
   const [messages, setMessages] = useState<WidgetMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -273,6 +397,15 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
   // First done wins; duplicates are ignored silently.
   const doneSeenRef = useRef<Set<string>>(new Set());
 
+  // Quick 261116-prz: the effective window, derived once per render with days/1
+  // as the fallback. The config is memoized for the mount lifetime
+  // (useWidgetConfig), so these primitives are stable.
+  const memoryMode: ChatMemoryMode = chatMemory?.mode ?? "days";
+  const memoryValue = chatMemory ? chatMemory.value : 1;
+  // D-02: "Fine sessione" moves the conversation to the parent page's
+  // sessionStorage; every other mode keeps today's durable localStorage.
+  const storageScope = chatMemoryStorageScope(memoryMode);
+
   // 260809-uxk T2: the post-commit sync effect (messagesRef.current = messages
   // on [messages]) is REMOVED — it could lag the done event (done processed
   // before the effect ran for the last token batch), persisting a truncated
@@ -296,7 +429,7 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
 
     let cancelled = false;
     (async () => {
-      const cached = await requestStorageFromLoader(widgetId, ["session", "messages"], 1500);
+      const cached = await requestStorageFromLoader(widgetId, ["session", "messages", "chat", "messagesAt"], 1500, storageScope);
       if (cancelled) return;
 
       if (cached?.session) {
@@ -305,6 +438,29 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
           if (parsed?.token) {
             setSessionToken(parsed.token);
             sessionTokenRef.current = parsed.token;
+            // Quick 261116-prz (D-01): the sliding window is measured from the
+            // last persist. A missing timestamp means the conversation predates
+            // this feature — it is NOT expired (the upgrade must never destroy
+            // an ongoing conversation), and its window starts at the next
+            // persist. NaN/absent stays null.
+            const rawMessagesAt = cached.messagesAt;
+            const parsedMessagesAt = rawMessagesAt != null && rawMessagesAt !== "" ? Number(rawMessagesAt) : NaN;
+            const savedAt = Number.isFinite(parsedMessagesAt) ? parsedMessagesAt : null;
+            const expired =
+              cached.messages != null &&
+              isChatMemoryExpired({ mode: memoryMode, value: memoryValue, savedAt });
+            if (expired) {
+              // The window elapsed: drop the conversation from BOTH backing
+              // stores and keep the session token (it is not conversation
+              // content, so the visitor does not blow through the daily
+              // session budget on every expiry). Clearing "chat" too means the
+              // next send creates a NEW server chat — no server row is deleted
+              // (D-03); this is a client-side reset only.
+              postStorageToLoader(widgetId, "messages", null, storageScope);
+              postStorageToLoader(widgetId, "chat", null, storageScope);
+              postStorageToLoader(widgetId, "messagesAt", null, storageScope);
+              return;
+            }
             if (cached?.messages) {
               try {
                 const parsedMessages = JSON.parse(cached.messages) as WidgetMessage[];
@@ -316,6 +472,29 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
                 // corrupted messages payload — start fresh
               }
             }
+            if (cached?.chat) {
+              try {
+                const parsedChat = JSON.parse(cached.chat) as { token?: string; chatId?: string };
+                // 20261014-wid-chat-reuse: re-arm ONLY a chat that belongs to
+                // the SAME live session — a rotated/expired session starts a
+                // brand-new chat (fresh dashboard row per visitor day).
+                // 261027-jsr (D-02/D-03): the pair is stored beside the session
+                // JWT and the transcript, which 261020-jaf made durable by
+                // design; a chat UUID is strictly less sensitive than either.
+                // The token equality is the privacy guard: on a shared/kiosk
+                // browser a chatId recorded by a previous session must never
+                // resume someone else's conversation. A pair whose token cannot
+                // be proven to belong to the restored session is dropped AND
+                // deleted, so it cannot be retried on the next reload.
+                if (parsedChat?.chatId && parsedChat.token === parsed.token) {
+                  setChatId(parsedChat.chatId);
+                } else {
+                  postStorageToLoader(widgetId, "chat", null, storageScope);
+                }
+              } catch {
+                // corrupted chat payload — the next `chat` event re-arms it
+              }
+            }
             return; // reused cache — no POST /api/sessions
           }
         } catch {
@@ -324,17 +503,11 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
       }
 
       try {
-        const response = await fetch(`${API_BASE}/sessions`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ widgetId }),
-        });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (!cancelled && data.sessionToken) {
-          setSessionToken(data.sessionToken);
-          sessionTokenRef.current = data.sessionToken;
-          postStorageToLoader(widgetId, "session", JSON.stringify({ token: data.sessionToken }));
+        // 261020-jaf: shared create path (persist to the loader happens inside).
+        const token = await createVisitorSession(widgetId, storageScope, embedOrigin);
+        if (!cancelled && token) {
+          setSessionToken(token);
+          sessionTokenRef.current = token;
         }
       } catch {
         // Session creation failure handled on first message send
@@ -342,7 +515,7 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
     })();
 
     return () => { cancelled = true; };
-  }, [widgetId]);
+  }, [widgetId, embedOrigin]);
 
   // WID-03 D-05: cleanup-only unmount effect. The body is empty — persistence
   // happens ONLY in the cleanup return, which runs on unmount or widgetId
@@ -357,7 +530,7 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
   useEffect(() => {
     return () => {
       if (widgetId && messagesRef.current.length > 0) {
-        postStorageToLoader(widgetId, "messages", JSON.stringify(messagesRef.current));
+        persistMessages(widgetId, messagesRef.current, storageScope);
       }
     };
   }, [widgetId]);
@@ -411,14 +584,21 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const token = sessionTokenRef.current;
-
-    try {
+    // 261020-jaf: at most TWO attempts. Attempt 0 uses the current session;
+    // a 401 sentinel (dead restored token after the 24h TTL) rotates the
+    // visitor session ONCE and retries into the SAME placeholder pair — the
+    // headers re-read sessionTokenRef at call time. Any second failure (or a
+    // failed rotation) surfaces as before. Legacy paths (429/502/abort/
+    // stream errors) behave byte-identically on attempt 0.
+    const runStream = async (): Promise<void> => {
+      const token = sessionTokenRef.current;
       await fetchEventSource(`${API_BASE}/chat/${widgetId}/stream`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(token ? { "X-Session-Token": token } : {}),
+          // Quick 261117-fqz: the same embedder origin the session carried.
+          ...(embedOrigin ? { "X-Widget-Origin": embedOrigin } : {}),
         },
         body: JSON.stringify(buildStreamBody(message.trim(), chatId, locale)),
         signal: controller.signal,
@@ -426,7 +606,12 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
 
         onopen: async (response) => {
           if (response.status === 401) {
-            throw new Error(t("chatErrors.sessionExpired"));
+            // 261020-jaf: typed sentinel — sendMessage's attempt loop rotates
+            // the visitor session ONCE on this name (the restored token died
+            // on the 24h TTL) and retries; a second 401 surfaces as-is.
+            const expired = new Error(t("chatErrors.sessionExpired"));
+            expired.name = SESSION_EXPIRED_ERROR_NAME;
+            throw expired;
           }
           if (response.status === 429) {
             const body = await response.json().catch(() => ({}));
@@ -473,12 +658,30 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
               setMessages(updated);
               break;
             }
+            case "chat": {
+              // 20261014-wid-chat-reuse (THE FIX): the server resolves or creates
+              // the chat row at stream start and announces it via sendSSE("chat",
+              // {chatId}). Storing that id makes every subsequent message of the
+              // same conversation pass it back (buildStreamBody) so the server
+              // REUSES the chat row instead of creating one per question. The
+              // old code checked data.chatId on `status` events (which never
+              // carry it) and had NO chat-case — hence "one chat per question"
+              // in the dashboard. Persisted alongside the session so a reload
+              // within the SAME session re-arms the same chat.
+              try {
+                const chatIdFromEvent = extractChatIdFromEventData(JSON.parse(event.data));
+                if (chatIdFromEvent) {
+                  setChatId(chatIdFromEvent);
+                  postStorageToLoader(widgetId, "chat", JSON.stringify({ token: sessionTokenRef.current, chatId: chatIdFromEvent }), storageScope);
+                }
+              } catch {
+                // malformed payload — chat reuse disabled for this stream
+              }
+              break;
+            }
             case "status": {
               try {
                 const data = JSON.parse(event.data);
-                if (data.chatId) {
-                  setChatId(data.chatId);
-                }
                 // WID-02 D-03: surface RAG degradation via existing ErrorBar
                 // (auto-hide 5s, dismissible) — no new Preact component.
                 // 131-07 (G-131-19): the server message is DROPPED — the
@@ -528,8 +731,28 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
               // WID-03 D-05: persist messages to loader on done (NOT per-token).
               // messagesRef.current holds the latest committed state (tokens
               // updated it via setMessages in the "token" case above).
+              // Phase 222 (D-10): FIRST attach the boolean privacy verdict to
+              // the turn's messages (both roles), THEN persist — the loader
+              // snapshot carries the verdict; never the payload (P5).
+              try {
+                const doneData = JSON.parse(event.data);
+                if (
+                  doneData &&
+                  typeof doneData === "object" &&
+                  doneData.privacy &&
+                  typeof (doneData.privacy as { online?: unknown }).online === "boolean" &&
+                  typeof (doneData.privacy as { counted?: unknown }).counted === "number"
+                ) {
+                  const verdict = doneData.privacy as { online: boolean; counted: number };
+                  const withPrivacy = attachPrivacyVerdict(messagesRef.current, verdict);
+                  messagesRef.current = withPrivacy;
+                  setMessages(withPrivacy);
+                }
+              } catch {
+                // Malformed done payload — verdict stays absent (never invented).
+              }
               if (widgetId && messagesRef.current.length > 0) {
-                postStorageToLoader(widgetId, "messages", JSON.stringify(messagesRef.current));
+                persistMessages(widgetId, messagesRef.current, storageScope);
               }
               setIsStreaming(false);
               break;
@@ -539,7 +762,7 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
               // surfacing the error so the visitor's in-flight exchange isn't
               // lost on a transient failure.
               if (widgetId && messagesRef.current.length > 0) {
-                postStorageToLoader(widgetId, "messages", JSON.stringify(messagesRef.current));
+                persistMessages(widgetId, messagesRef.current, storageScope);
               }
               try {
                 const data = JSON.parse(event.data);
@@ -560,11 +783,56 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
         },
 
         onerror: (err) => {
+          // 261020-jaf: the 401 sentinel must NOT surface through the generic
+          // arm (no error flash / no streaming reset) — the rotation loop in
+          // the outer .catch owns it and re-streams; only the throw matters
+          // (the rejection carries the name). Legacy errors surface as before.
+          if (err instanceof Error && err.name === SESSION_EXPIRED_ERROR_NAME) throw err;
           setError(err instanceof Error ? err.message : t("chatErrors.connectionLost"));
           setIsStreaming(false);
           throw err;
         },
+      }).catch((err: unknown) => {
+        // 261020-jaf: the rotation loop — a typed 401 on attempt 0 rotates the
+        // session (fresh token + loader persist, the shared create path used
+        // by the mount effect) and re-runs runStream into the SAME placeholder
+        // pair. Everything else rethrows to the outer catch (surface as
+        // today). The attempt-0 OUTER controller is untouched by a 401 (only
+        // the library's internal fetch controller died via dispose) — the
+        // retry reuses it, no re-arm needed.
+        const errorObj = err as { name?: string; message?: string };
+        if (errorObj.name === SESSION_EXPIRED_ERROR_NAME) {
+          setIsStreaming(true); // still this send's work — the retry re-streams
+          return rotateAndRetry();
+        }
+        throw err;
       });
+    };
+
+    const rotateAndRetry = async (): Promise<void> => {
+      const freshToken = await createVisitorSession(widgetId, storageScope, embedOrigin);
+      if (!freshToken) {
+        setError(t("chatErrors.sessionExpired"));
+        setIsStreaming(false);
+        return;
+      }
+      setSessionToken(freshToken);
+      sessionTokenRef.current = freshToken;
+      streamingContentRef.current = "";
+      currentCitationsRef.current = [];
+      try {
+        await runStream();
+      } catch (err: unknown) {
+        const errorObj = err as { name?: string; message?: string };
+        if (errorObj.name !== "AbortError") {
+          setError(errorObj.message || t("chatErrors.sendFailed"));
+        }
+        setIsStreaming(false);
+      }
+    };
+
+    try {
+      await runStream();
     } catch (err: unknown) {
       const errorObj = err as { name?: string; message?: string };
       if (errorObj.name !== "AbortError") {
@@ -574,7 +842,7 @@ export function useWidgetChat(widgetId: string, locale?: string): UseWidgetChatR
     } finally {
       abortRef.current = null;
     }
-  }, [widgetId, chatId, locale]);
+  }, [widgetId, chatId, locale, storageScope, embedOrigin]);
 
   return {
     messages,

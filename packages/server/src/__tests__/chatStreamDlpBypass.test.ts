@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -60,8 +60,11 @@ jest.mock("../services/systemConfigService", () => ({
 // Mock the dlp plugin module: keep the REAL scan/bypass logic
 // (scanContent/progressiveDLPFlush come from dlpFilter and run unmocked via
 // chat.ts inline), but neutralize the per-chat match buffer helpers the
-// route imports. resolveDlpBypassRoles/getDlpBypassRoutes run for real so
-// the bypass actually gates the inline block end-to-end.
+// route imports. Both helpers now speak the SEC-05 aggregated
+// `DlpMatchCount[]` ({type, count}) shape — the mock signature is unchanged
+// in the bypass sense, it simply never stores a match. resolveDlpBypassRoles/
+// getDlpBypassRoutes run for real so the bypass actually gates the inline
+// block end-to-end.
 jest.mock("../filters/plugins/dlp", () => {
   const actual = jest.requireActual("../filters/plugins/dlp");
   return {

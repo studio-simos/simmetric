@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -10,6 +10,11 @@
  * generated at test time from SVG text pages (sharp rasterizes SVG <text>),
  * mirroring the committed-regression-fixture generation approach (D-13) so
  * tests stay deterministic without committed binaries.
+ *
+ * TIMEOUTS are 60 s per test (raised from 30 s on 2026-10-24): these are
+ * real-CPU sharp pipelines (SVG rasterize + resize + deskew estimate) that
+ * run 4-9 s alone but hit 34.9 s on a loaded CI runner, which tripped the old
+ * 30 s budget as a pure false negative (run 40097436080).
  *
  * Covered (RESEARCH Test Map OCR-03):
  * (a) chain behavior — output dims ≤ 1024 long side, JPEG magic bytes,
@@ -79,7 +84,10 @@ describe("preprocessForOcr", () => {
     // JPEG magic bytes (SOI marker)
     expect(result.buffer[0]).toBe(0xff);
     expect(result.buffer[1]).toBe(0xd8);
-  });
+    // Building the 1200x1600 PNG and chaining it through sharp routinely
+    // takes 10s+ on a loaded CI runner (the sibling rotate tests reach 8s);
+    // the 15s default timed out. Keep a generous per-test budget.
+  }, 30000);
 
   it("grayscales the output (color removed)", async () => {
     // A colored SVG page — after the chain the R/G/B channels must match
@@ -105,7 +113,7 @@ describe("preprocessForOcr", () => {
     }
     // else: 1-channel raw read already proves grayscale
     expect(info.channels).toBeGreaterThanOrEqual(1);
-  }, 30000);
+  }, 60000);
 
   // (b) Already-small input is never upscaled
   it("does not upscale an already-small input (dims unchanged, resized=false)", async () => {
@@ -129,7 +137,7 @@ describe("preprocessForOcr", () => {
     expect(result.applied).toBe(true);
     expect(result.estimatedSkewDeg).toBeLessThanOrEqual(-4.5);
     expect(result.estimatedSkewDeg).toBeGreaterThanOrEqual(-5.5);
-  }, 30000);
+  }, 60000);
 
   it("recovers −5° as a +5 deskew estimate within 0.5° tolerance", async () => {
     const png = await buildTextPagePng();
@@ -139,7 +147,7 @@ describe("preprocessForOcr", () => {
     expect(result.applied).toBe(true);
     expect(result.estimatedSkewDeg).toBeGreaterThanOrEqual(4.5);
     expect(result.estimatedSkewDeg).toBeLessThanOrEqual(5.5);
-  }, 30000);
+  }, 60000);
 
   // (d) Clean page: |estimate| < 0.3 → rotation skipped (estimatedSkewDeg 0)
   it("skips rotation on a clean 0° page (estimatedSkewDeg 0, below the 0.3° skip gate)", async () => {
@@ -148,7 +156,7 @@ describe("preprocessForOcr", () => {
 
     expect(result.applied).toBe(true);
     expect(Math.abs(result.estimatedSkewDeg)).toBeLessThan(0.3);
-  }, 30000);
+  }, 60000);
 
   // (e) Fail-open: corrupt input → original buffer + warn, never throws
   it("fail-opens on a garbage buffer: applied=false, original returned, warn logged", async () => {
@@ -210,7 +218,7 @@ describe("preprocessForOcr", () => {
       if (levels.size > 2) break;
     }
     expect(levels.size).toBeGreaterThan(2);
-  }, 30000);
+  }, 60000);
 
   // Deskew correctness end-to-end: preprocessing a rotated fixture produces
   // output whose re-estimate is ≈ 0 (the rotation was actually applied).

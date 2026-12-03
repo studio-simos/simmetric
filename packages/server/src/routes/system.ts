@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -26,6 +26,7 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
 import { probeRateLimiter } from "../middleware/rateLimit";
 import { assertSafeProbeUrl } from "../utils/ssrfGuard";
+import { buildProviderUrl } from "../services/providerUrl";
 import { getRedis } from "../services/redisService";
 import { prewarmModel } from "../ocr/prewarm";
 import { dlpBackfillRequestSchema, dlpEvalResultSchema, dlpEvalRunResponseSchema } from "@simmetric-chat/shared";
@@ -37,6 +38,7 @@ import {
 } from "../services/dlpBackfillService";
 import { MULTI_CONFIG_TSVECTOR } from "../services/ftsService";
 import { parseMetadata } from "../utils/parseMetadata";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 
@@ -68,8 +70,7 @@ router.get("/is-initialized", async (_req: Request, res: Response) => {
     const setupWizardMode = mode.value || "active";
     res.json({ initialized, setupWizardMode });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -370,7 +371,7 @@ router.post("/initialize", async (req: Request, res: Response) => {
     }
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] Initialization failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -441,28 +442,31 @@ router.post("/probe-llm", probeRateLimiter, async (req: Request, res: Response) 
         const response = await getOllamaClient(validated.href, { timeoutMs: 5000 }).list();
         models = (response.models || []).map((m: { name: string }) => m.name);
       } else if (provider === "openai" || provider === "openrouter") {
-        const base = (baseUrl || "https://api.openai.com").replace(/\/v1\/?$/, "");
+        // Phase 258 (PROV-05, D-04): compose the FULL URL before the guard.
+        // assertSafeProbeUrl only pins the hostname to the validated IP and
+        // never touches the path, so a prefix like /api/paas/v4 survives and
+        // the returned href is exactly what axios calls.
+        const composed = buildProviderUrl(baseUrl || "https://api.openai.com", "openai", "/models");
         // G-152-2 (CR-01): SSRF guard, allowLoopback=false (remote-style).
-        const validated = await assertSafeProbeUrl(base, { allowLoopback: false });
+        const validated = await assertSafeProbeUrl(composed, { allowLoopback: false });
         const headers: Record<string, string> = {};
         if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-        const modelsUrl = new URL("/v1/models", validated).href;
-        const response = await axios.get(modelsUrl, {
+        const response = await axios.get(validated.href, {
           headers,
           timeout: 10000,
         });
         const data: Array<{ id: string }> = response.data?.data || [];
         models = data.map((m) => m.id);
       } else if (provider === "anthropic") {
-        const base = baseUrl || "https://api.anthropic.com";
         if (!apiKey) {
           res.status(200).json({ ok: false, error: "API key required for Anthropic probe" });
           return;
         }
+        // Phase 258 (PROV-05, D-04): same order — compose, then guard.
+        const composed = buildProviderUrl(baseUrl || "https://api.anthropic.com", "anthropic", "/models");
         // G-152-2 (CR-01): SSRF guard, allowLoopback=false (remote-style).
-        const validated = await assertSafeProbeUrl(base, { allowLoopback: false });
-        const modelsUrl = new URL("/v1/models", validated).href;
-        const response = await axios.get(modelsUrl, {
+        const validated = await assertSafeProbeUrl(composed, { allowLoopback: false });
+        const response = await axios.get(validated.href, {
           headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
           timeout: 10000,
         });
@@ -490,7 +494,7 @@ router.post("/probe-llm", probeRateLimiter, async (req: Request, res: Response) 
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] probe-llm failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -551,6 +555,18 @@ router.post("/probe-vector", probeRateLimiter, async (req: Request, res: Respons
         // Chroma exposes GET /api/v1/heartbeat (or /api/v2).
         await axios.get(new URL("/api/v1/heartbeat", validated).href, { timeout: 5000 });
         res.status(200).json({ ok: true });
+      } else if (provider === "milvus") {
+        // Phase 223 (VDB-01/SC-2): explicit connection test — the SDK's
+        // checkHealth() over gRPC on the candidate endpoint. The SSRF guard
+        // + address pinning live inside probeMilvusConnection (shared with
+        // the settings-side POST /vector-db-test helper action).
+        const { probeMilvusConnection } = await import("../services/vectorDbProbeService");
+        const result = await probeMilvusConnection(url, undefined);
+        if (!result.ok) {
+          res.status(200).json({ ok: false, error: result.error });
+          return;
+        }
+        res.status(200).json({ ok: true });
       } else if (provider === "pgvector") {
         // pgvector uses the main DATABASE_URL — the server's prisma singleton
         // is already connected, so a trivial query confirms reachability.
@@ -586,7 +602,7 @@ router.post("/probe-vector", probeRateLimiter, async (req: Request, res: Respons
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] probe-vector failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -648,7 +664,7 @@ router.post("/reset-db", authMiddleware, tenantContextMiddleware, requireAdmin, 
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] Database reset failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -729,9 +745,11 @@ router.post("/reindex-documents", authMiddleware, tenantContextMiddleware, requi
         const collectorUrl = env.COLLECTOR_URL || "http://localhost:3210";
         const wsId = doc.workspaceId || "global";
 
+        // quick 261027-kfn: the collector now gates chunk reads, so the
+        // reindex loop needs the same secret the reembed call already sends.
         const response = await axios.get(
           `${collectorUrl}/api/ingest/chunks/${doc.id}`,
-          { params: { workspaceId: wsId }, timeout: 30000 },
+          { params: { workspaceId: wsId }, timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } },
         );
 
         const chunks: { chunkIndex: number; chunkText: string; paragraph?: number; charStart?: number; charEnd?: number }[] =
@@ -789,7 +807,7 @@ router.post("/reindex-documents", authMiddleware, tenantContextMiddleware, requi
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] Re-index failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -955,7 +973,7 @@ router.post("/reembed-documents", authMiddleware, tenantContextMiddleware, requi
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] Re-embed failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -1025,7 +1043,7 @@ router.post("/dlp/eval/run", authMiddleware, tenantContextMiddleware, requireAdm
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] DLP eval run failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -1059,7 +1077,7 @@ router.get("/dlp/eval/result", authMiddleware, tenantContextMiddleware, requireA
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] DLP eval read failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -1095,7 +1113,7 @@ router.post("/dlp/backfill", authMiddleware, tenantContextMiddleware, requireAdm
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[system] DLP backfill trigger failed", { error: message });
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 

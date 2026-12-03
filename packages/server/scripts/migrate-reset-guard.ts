@@ -70,7 +70,7 @@ export function checkResetConsent(
   return { granted: false, reason: "neither" };
 }
 
-export interface ResetGuardResult {
+interface ResetGuardResult {
   consented: boolean;
   reason: string;
 }
@@ -85,7 +85,7 @@ export interface ResetGuardResult {
  *   d. Granted → log warning (with reason), delegate to `prisma migrate reset`.
  *   e. Return { consented: true, reason }.
  */
-export async function runResetGuard(opts: {
+async function runResetGuard(opts: {
   forceAcceptDataLoss?: boolean;
   envConsent?: string;
 }): Promise<ResetGuardResult> {

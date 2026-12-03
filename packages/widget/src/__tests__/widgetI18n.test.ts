@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -107,6 +107,32 @@ describe("initWidgetI18n — D-03 option semantics (real i18next 26.3.6)", () =>
       // No raw key leakage — the value must never equal the key itself.
       expect((resources as Record<string, string>)["welcome.piiNotice"]).not.toBe("welcome.piiNotice");
     }
+  });
+
+  test("(h2) welcome.piiNotice asserts AI processing — DEFINITE wording in all 8 locales (261020-gn7)", () => {
+    // The visitor disclosure is a statement of fact, not a probability:
+    // the "may/potrebbe/kann/puede/peut/可能/может/pode" phrasing family is
+    // pinned ABSENT (each locale asserts its own definite verb).
+    const locales = { en, de, es, fr, it, ru, zh, pt };
+    for (const [locale, resources] of Object.entries(locales)) {
+      const value = (resources as Record<string, string>)["welcome.piiNotice"];
+      expect(value.trim().length).toBeGreaterThan(0);
+      expect(value).not.toMatch(/may be|potrebbe|kann von|puede ser|peut être|可能会|может|pode ser/);
+    }
+    // Canonical definite anchors (the user-reported copy + en source of truth).
+    expect((en as Record<string, string>)["welcome.piiNotice"]).toContain("is processed by AI");
+    expect((it as Record<string, string>)["welcome.piiNotice"]).toContain("è elaborata da un'IA");
+  });
+
+  test("(h3) message.aiNote exists non-empty in all 8 locales (261020-gn7 — AI caption under responses)", () => {
+    const locales = { en, de, es, fr, it, ru, zh, pt };
+    for (const [locale, resources] of Object.entries(locales)) {
+      expect(resources).toHaveProperty(["message.aiNote"]);
+      const value = (resources as Record<string, string>)["message.aiNote"];
+      expect(value.trim().length).toBeGreaterThan(0);
+      expect(value).not.toBe("message.aiNote");
+    }
+    expect((it as Record<string, string>)["message.aiNote"]).toBe("Risposta generata dall'IA.");
   });
 
   test("(i) credits.poweredBy + credits.aiGenerated exist non-empty in all 8 locales (130-01, CRD-04)", () => {

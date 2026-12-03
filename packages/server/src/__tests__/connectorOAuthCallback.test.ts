@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -66,7 +66,7 @@ jest.mock("../config/env", () => ({
 jest.mock("../services/licenseService", () => ({
   initLicense: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
   getLicenseInfo: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
-  isFeatureEnabled: jest.fn(() => false),
+  isFeatureEnabled: jest.fn(() => true),
   getFeatureLimit: jest.fn(() => 1),
 }));
 
@@ -135,7 +135,13 @@ import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
 import { encrypt, decrypt } from "../services/encryptionService";
-import { signOAuthState, CONNECTOR_OAUTH_STATE_AUDIENCE } from "../services/oauthStateService";
+import {
+  signOAuthState,
+  CONNECTOR_OAUTH_STATE_AUDIENCE,
+  __clearPkceVerifiersForTest,
+  PKCE_VERIFIER_MAX_ENTRIES,
+  PKCE_VERIFIER_MAX_PER_CONNECTION,
+} from "../services/oauthStateService";
 
 const { __mockRbac } = require("../middleware/auth") as { __mockRbac: { deny: boolean } };
 
@@ -202,6 +208,8 @@ const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Module-level PKCE state: isolate quota accounting per test.
+  __clearPkceVerifiersForTest();
   __mockRbac.deny = false;
   (prisma.chatConnector.update as jest.Mock).mockImplementation(async (args: any) => ({
     ...slackConnectorRow(),
@@ -491,6 +499,50 @@ describe("POST /api/connectors/:id/oauth/start (ECCO-06 D-05)", () => {
 
     expect(res.body.authorizeUrl).not.toContain("client_secret");
     expect(res.body.authorizeUrl).not.toContain("code_verifier");
+  });
+
+  it("returns 429 + Retry-After when THIS connector is at its PKCE quota", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockResolvedValue(slackConnectorRow());
+    for (let i = 0; i < PKCE_VERIFIER_MAX_PER_CONNECTION; i += 1) {
+      signOAuthState(CONNECTOR_ID, CONNECTOR_OAUTH_STATE_AUDIENCE);
+    }
+
+    const res = await request(app)
+      .post(`/api/connectors/${CONNECTOR_ID}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(429);
+    expect(res.headers["retry-after"]).toBe("600");
+    expect(res.body).toEqual({ error: "Too many pending OAuth starts; retry later" });
+    expect(JSON.stringify(res.body)).not.toMatch(/quota|nonce|pkce|10000|5/i);
+  });
+
+  it("returns 503 + Retry-After when the global PKCE store is saturated (retryable, not 500)", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockResolvedValue(slackConnectorRow());
+    for (let i = 0; i < PKCE_VERIFIER_MAX_ENTRIES; i += 1) {
+      signOAuthState(`global-saturate-connector-${i}`, CONNECTOR_OAUTH_STATE_AUDIENCE);
+    }
+
+    const res = await request(app)
+      .post(`/api/connectors/${CONNECTOR_ID}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBe("600");
+    expect(res.body).toEqual({ error: "OAuth start temporarily unavailable" });
+    expect(JSON.stringify(res.body)).not.toMatch(/quota|nonce|pkce|10000|5/i);
+  });
+
+  it("keeps the generic 500 path for non-capacity faults (no Retry-After)", async () => {
+    (prisma.chatConnector.findFirst as jest.Mock).mockRejectedValueOnce(new Error("db down"));
+
+    const res = await request(app)
+      .post(`/api/connectors/${CONNECTOR_ID}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(500);
+    expect(res.headers["retry-after"]).toBeUndefined();
+    expect(res.body).toEqual({ error: "Internal server error" });
   });
 });
 

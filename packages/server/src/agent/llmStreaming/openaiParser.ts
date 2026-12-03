@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -16,6 +16,8 @@ import type { DoneReason, OnThinkingCallback, OnTokenCallback, StreamingLLMResul
 import { parseOpenAIReasoning, parseAnthropicThinkingDelta } from "./reasoningParsers";
 import { parseToolCall } from "./toolCallParser";
 import { normalizeOpenAIToolCalls, normalizeAnthropicToolCalls } from "./toolBuilders";
+// Phase 258 (PROV-05, D-04): one URL-building rule for every outbound call.
+import { buildProviderUrl } from "../../services/providerUrl";
 
 /**
  * OpenAI streaming — POST /v1/chat/completions with stream: true
@@ -32,11 +34,21 @@ export async function streamOpenAI(
   tools?: Tool[],
   onThinking?: OnThinkingCallback,
 ): Promise<StreamingLLMResult> {
+  // Phase 218 (D-04): local OpenAI-compat servers (LM Studio/llmster) stream
+  // KEYLESS — no Authorization header when no key is stored, no pre-call
+  // throw. A cloud attempt without a key is mapped to the SAME legacy
+  // message by the caller's catch (streamLLM dispatcher surfaces errors);
+  // keyed requests stay byte-identical (same header/body shape).
   const apiKey = providerConfig.apiKey;
-  if (!apiKey) throw new Error("OpenAI API key not configured");
 
-  const response = await axios.post(
-    `${providerConfig.baseUrl}/v1/chat/completions`,
+  let response;
+  try {
+    response = await axios.post(
+    // Phase 258 (PROV-05, D-04): buildProviderUrl applies the one version
+    // rule — the llmster preset baseUrl carries /v1 and gets one
+    // /v1/chat/completions, never /v1/v1/chat/completions, while a non-version
+    // prefix (e.g. /inference/openai) is preserved.
+    buildProviderUrl(providerConfig.baseUrl, "openai", "/chat/completions"),
     {
       model: providerConfig.model,
       messages,
@@ -51,7 +63,7 @@ export async function streamOpenAI(
     },
     {
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         "Content-Type": "application/json",
       },
       responseType: "stream",
@@ -59,6 +71,18 @@ export async function streamOpenAI(
       signal,
     } as AxiosRequestConfig,
   );
+  } catch (err) {
+    // Phase 218 (D-04/RESEARCH P2): keyless cloud attempts map the remote
+    // 401/403 to the SAME legacy message (today's pre-call throw text) —
+    // the cloud fail-fast UX is preserved byte-equivalently. Duck-typed
+    // status probe (probeProviderKey idiom — no AxiosError dependency,
+    // mock-safe).
+    const status = (err as { response?: { status?: number } }).response?.status;
+    if (!apiKey && (status === 401 || status === 403)) {
+      throw new Error("OpenAI API key not configured", { cause: err });
+    }
+    throw err;
+  }
 
   return parseSSEStream(response.data, onToken, "openai", onThinking, tools);
 }

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -24,12 +24,18 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { forwardToCollector } from "../routes/documents";
 import { dispatchUploadToArchive } from "./archiveImportService";
+import { attachHoldToDocument, type QuotaHoldAttach } from "./costQuotaService";
 import { createOcrJob, cancelOcrJob } from "./ocrJobService";
 import { getSetting } from "./systemConfigService";
+import { attributionHorizonExpiry } from "./quotaService"; // storage gap-close (2026-10-06): durable attribution horizon
 import { getStorageProvider } from "./storageProvider";
 import { isDraftsPath } from "../utils/fileUtils";
+// Phase 210 (FILEORG-01, D-03): the OCR persistent copy resolves per-user at
+// write time — the folder resolver is the Plan 210-01 fail-soft seam.
+import { resolveUserFolder } from "./storage/userStorageKeys";
 import type { UploadDraft } from "@prisma/client";
 import type { AssignDraftInput } from "@simmetric-chat/shared";
+import { deriveDocumentName } from "@simmetric-chat/shared";
 
 /**
  * Phase 184 (SAAS-03, D-06): layout test for a draft's storageKey — a row is
@@ -66,8 +72,31 @@ async function readDraftSourceBuffer(draft: UploadDraft): Promise<Buffer> {
  *
  * Phase 184 (D-07): the directory itself stays LocalFS — it is an
  * auxiliary recovery copy for drafts, not a user-serving surface.
+ *
+ * Phase 210 (FILEORG-01, D-03): this module-scope path is now the LEGACY
+ * RESTORE-ONLY source (pre-210 rows' copies still live here, byte-identical
+ * read). New writes go through resolveOcrCopyDir below — the per-user
+ * `storage/uploads/ocr-sources/{org}/users/{folder}/` destination resolved
+ * at write time (it depends on draft.organizationId + draft.uploadedBy).
+ * The copy stays INSIDE the existing storage/uploads/ prefix — no new
+ * top-level storage namespace is invented (RESEARCH Open Q5 / Pitfall 9:
+ * a top-level storage/ocr-sources v2 path would misfire the legacy arm).
  */
 const OCR_SOURCES_DIR = path.resolve(process.cwd(), "storage", "ocr-sources");
+
+/**
+ * Phase 210 (FILEORG-01, D-03): v2 OCR persistent-copy destination.
+ * Write-time resolution because the destination depends on
+ * draft.organizationId + draft.uploadedBy. The copy stays LocalFS-only per
+ * 184 D-07. It lives INSIDE the existing `storage/uploads/` prefix — no
+ * new top-level storage namespace is invented (RESEARCH Open Q5).
+ */
+function resolveOcrCopyDir(organizationId: string, userFolder: string): string {
+  return path.resolve(
+    process.cwd(),
+    "storage", "uploads", "ocr-sources", organizationId, "users", userFolder,
+  );
+}
 
 /**
  * Restore a staged draft file from the persistent OCR copy (quick
@@ -190,7 +219,7 @@ function deriveDocType(originalName: string): string {
  * Re-throws on any error — `Promise.allSettled` in `dispatchUploadDraft`
  * isolates per-leg failure; do NOT swallow here.
  */
-export async function dispatchRagLeg(draft: UploadDraft): Promise<{ ragJobId: string }> {
+export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach): Promise<{ ragJobId: string }> {
   const workspace = await prisma.workspace.findUnique({
     where: { id: draft.workspaceId },
     select: { id: true, name: true },
@@ -214,7 +243,16 @@ export async function dispatchRagLeg(draft: UploadDraft): Promise<{ ragJobId: st
   const document = await prisma.document.create({
     data: {
       workspaceId: draft.workspaceId,
-      name: draft.originalName,
+      // Phase 211 (DOCS-01, D-02): the draft arm mints the display name
+      // through the locked seam — the RAW staged name when present, the
+      // legacy sanitized staged name for legacy rows (null raw,
+      // byte-identical). The PATH surfaces (storageKey, cacheKey,
+      // OCR-copy restore at :116) keep consuming the sanitized
+      // originalName — untouched here.
+      name: deriveDocumentName(
+        { fileName: draft.originalNameRaw ?? draft.originalName },
+        "upload",
+      ),
       type: docType,
       filePath: draft.filePath,
       storageKey: draft.storageKey,
@@ -241,6 +279,14 @@ export async function dispatchRagLeg(draft: UploadDraft): Promise<{ ragJobId: st
   // the source bytes resolve via provider.get(storageKey) for new-layout
   // rows (the staged tmp was unlinked after put — reading the old path
   // would ENOENT). deleteSourceOnFailure: false is preserved VERBATIM.
+  // quick FT-1 (20261006-draft-leg-holds): BOTH walls' holds ride the
+  // documentId — the collector's terminal callback (PUT /:documentId/status)
+  // settles cost + tokens the same way it settles direct uploads (D-02
+  // metering loop); the holds were reserved at the commit DOOR (the route's
+  // 409 gate) — attach here, after the row exists.
+  if (hold?.costHoldId) await attachHoldToDocument(hold.costHoldId, document.id);
+  if (hold?.tokenHoldId) await attachHoldToDocument(hold.tokenHoldId, document.id);
+
   await forwardToCollector(
     document.id,
     draft.filePath,
@@ -322,8 +368,20 @@ export async function dispatchKbLeg(draft: UploadDraft, archiveId: string): Prom
     // FAILED so enrichDraftWithLegStatus treats the leg as terminal and the
     // pending list shows the failure, then the error is re-thrown for
     // Promise.allSettled per-leg isolation.
-    fs.mkdirSync(OCR_SOURCES_DIR, { recursive: true });
-    const persistentPath = path.resolve(OCR_SOURCES_DIR, `${draft.id}_${draft.originalName}`);
+    // Phase 210 (FILEORG-01, D-03): the persistent copy resolves per-user at
+    // WRITE TIME (the destination depends on draft.organizationId + the
+    // fail-soft folder of draft.uploadedBy). The copy stays LocalFS-only
+    // (184 D-07) and INSIDE the storage/uploads/ prefix (RESEARCH Open Q5).
+    // NOTE (accepted narrowing, surfaced in the 210-03 plan): the restore
+    // helper (tryRestoreDraftFromOcrCopy) reads ONLY the legacy
+    // OCR_SOURCES_DIR — the per-user copy below is an operator-visible
+    // audit/rescue trail for v2-staged drafts, whose auto-restore path is
+    // deferred (an async restore probe would require making the helper
+    // async inside sync call sites).
+    const folder = await resolveUserFolder(draft.uploadedBy);
+    const ocrDirForDraft = resolveOcrCopyDir(draft.organizationId, folder);
+    fs.mkdirSync(ocrDirForDraft, { recursive: true });
+    const persistentPath = path.resolve(ocrDirForDraft, `${draft.id}_${draft.originalName}`);
     let ocrSourcePath: string;
     try {
       // Phase 184 (D-06/D-07): the bytes are read via the provider for
@@ -368,6 +426,22 @@ export async function dispatchKbLeg(draft: UploadDraft, archiveId: string): Prom
 
     // Populate result.ocrJobId so the auto-approve hook can find this AIJ
     // when the OcrJob terminates (Q4 event-driven lookup).
+    // quick FT-2 (20261006-ocr-pricing): the DRAFT's workspace rides the
+    // ocrJob's result JSON — the usage-ledger row keys it (the per-org meter
+    // reads stay truthful; the draft's OCR spend lands in the right workspace
+    // instead of the zero-workspace bucket).
+    await prisma.ocrJob.update({
+      where: { id: ocrJob.id },
+      // MERGE (never replace): the create already seeded result.filePath /
+      // isDraftSource — the pipeline reads them (Pitfall: a flat write would
+      // lose the source path and ENOENT the first workflow read).
+      data: {
+        result: {
+          ...((ocrJob.result ?? {}) as Record<string, unknown>),
+          workspaceId: draft.workspaceId,
+        },
+      },
+    });
     await prisma.archiveImportJob.update({
       where: { id: aij.id },
       data: { result: { ocrJobId: ocrJob.id } },
@@ -505,6 +579,10 @@ export async function dispatchKbLegUrl(
 export async function dispatchUploadDraft(
   draft: UploadDraft,
   targets: AssignDraftInput,
+  // quick FT-1: the ingest holds reserved at the calling route's commit door
+  // (the 409 wall) — only the RAG leg consumes them (attach-by-documentId);
+  // the KB leg's OCR metering uses its own createdBy-driven wall.
+  hold?: QuotaHoldAttach,
 ): Promise<{
   ragResult: PromiseSettledResult<unknown> | null;
   kbResult: PromiseSettledResult<unknown> | null;
@@ -522,7 +600,7 @@ export async function dispatchUploadDraft(
   // `ragResult` and `results[1]` (undefined) as `kbResult` (CR-01).
   const legTasks: Array<{ key: "rag" | "kb"; promise: Promise<unknown> }> = [];
   if (targets.rag === true) {
-    legTasks.push({ key: "rag", promise: dispatchRagLeg(draft) });
+    legTasks.push({ key: "rag", promise: dispatchRagLeg(draft, hold) });
   }
   if (targets.kb === true && targets.archiveId) {
     legTasks.push({ key: "kb", promise: dispatchKbLeg(draft, targets.archiveId) });
@@ -643,9 +721,16 @@ export async function enrichDraftWithLegStatus(
   const kbSucceeded = !draft.kbEnabled || (kbStatus !== null && KB_SUCCESS.has(kbStatus));
   let parseStatus = draft.parseStatus;
   if (draft.parseStatus === "assigned" && ragDone && kbDone && ragSucceeded && kbSucceeded) {
+    // users-badge storage gap-close (2026-10-06): the done persist RENEWS the
+    // expiry to the attribution horizon — without it the D-13 accounting
+    // (expiresAt > now filter) dropped the document's bytes from the user's
+    // per-user storage usage after the stage retention, shrinking the cap to
+    // a rolling window. The done row is reaper-invisible already (Invariant 2
+    // selector excludes parseStatus done) and stays hidden from the pending
+    // list (done filter).
     await prisma.uploadDraft.update({
       where: { id: draft.id },
-      data: { parseStatus: "done" },
+      data: { parseStatus: "done", expiresAt: attributionHorizonExpiry() },
     });
     parseStatus = "done";
   }

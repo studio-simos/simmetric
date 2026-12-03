@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -89,12 +89,23 @@ import {
 // Deterministic non-PDF failure: docType "txt" skips the entire OCR routing
 // block, and readFileSync throws → the WR-02 catch runs with a stable
 // "ENOENT" message (no fetch, no collector HTTP).
-const readFileSyncSpy = jest.spyOn(fs, "readFileSync").mockImplementation(() => {
-  throw new Error("ENOENT: no such file or directory, open '/tmp/fake-src.bin'");
-});
-const existsSyncSpy = jest.spyOn(fs, "existsSync").mockReturnValue(true);
+//
+// Installed PER TEST, never at module scope. `fs` is a core module, so the
+// spy is process-wide for the worker, and this implementation THROWS: anything
+// else that read a file while it was installed — Jest's own source-map and
+// module machinery included — aborted the suite with "Test suite failed to
+// run". That is what made this suite fail intermittently under parallel load.
+let readFileSyncSpy: jest.SpyInstance;
+let existsSyncSpy: jest.SpyInstance;
 
-afterAll(() => {
+beforeEach(() => {
+  readFileSyncSpy = jest.spyOn(fs, "readFileSync").mockImplementation(() => {
+    throw new Error("ENOENT: no such file or directory, open '/tmp/fake-src.bin'");
+  });
+  existsSyncSpy = jest.spyOn(fs, "existsSync").mockReturnValue(true);
+});
+
+afterEach(() => {
   readFileSyncSpy.mockRestore();
   existsSyncSpy.mockRestore();
 });

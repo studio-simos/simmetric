@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -6,11 +6,11 @@
 /**
  * Route tests for POST /api/ingest/rerank — Phase 93-01 / RER-01 Task 2.
  *
- * D-02 (critical): /ingest/rerank mirrors /ingest/query (read-only pure
- * function, NO requireCollectorSecret). The server's rerankCandidates does
- * NOT send X-Collector-Secret; a no-secret request MUST return 200 (NOT 401).
- * This is the critical D-02 gate — contrast with /ingest/reembed which 401s
- * without the secret.
+ * quick 261027-kfn: /ingest/rerank is secret-gated by requireCollectorSecret
+ * like every other route on the ingest router. The D-02 exemption (Phase 93)
+ * is retired — the server's rerankCandidates now sends X-Collector-Secret. The
+ * route is STILL a pure function over {query, candidates}; what changed is that
+ * a pure function is no longer reachable without the credential.
  *
  * Strategy: mount the router on a real Express app, listen on an ephemeral
  * port, and use the global `fetch` (Node >= 18) to exercise the HTTP surface.
@@ -18,13 +18,19 @@
  * ../services/reranker (getReranker) so the route never loads the real ONNX
  * runtime. Mock env + axios for harness isolation.
  *
- * The 4 tests:
- *   1. D-02 no-secret 200: POST without X-Collector-Secret → 200 (NOT 401)
- *   2. Zod 400: missing query or empty candidates → 400 with details
- *   3. rerank 200 sorted: valid body → 200 with results sorted DESC by score,
- *      each score in [0,1]; getReranker() called exactly once (lazy singleton)
+ * The tests:
+ *   1. missing secret → 401 and the reranker is never loaded
+ *   1b. contrast: /ingest/reembed without secret → 401
+ *   1c. wrong secret → 401 and the reranker is never loaded
+ *   2/2b. Zod 400: missing query or empty candidates → 400 with details
+ *   3. rerank 200 sorted: valid body + secret → 200 with results sorted DESC
+ *      by score, each score in [0,1]; getReranker() called exactly once
  *   4. 500 on reranker failure: getReranker().rerank rejects → 500 with
  *      { error: 'Rerank failed', details }
+ *
+ * Cases 2/2b/3/4 carry the secret so they reach the handler: the middleware
+ * runs first, and without the header those arms would collapse into 401 and
+ * stop testing Zod and the 500 path.
  */
 
 // Mock env so `getEnv()` doesn't `process.exit(1)` on missing COLLECTOR_SECRET.
@@ -85,7 +91,9 @@ const TEST_SECRET = "test-secret-for-unit-tests";
 function startApp(): Promise<{ server: Server; base: string }> {
   return new Promise((resolve) => {
     const app = express();
-    app.use(express.json({ limit: "50mb" }));
+    // S-251-02 (Phase 252): no application-level parser — the routes mount
+    // their own JSON parser after `requireCollectorSecret`, so the harness must
+    // not pre-empt that ordering.
     app.use("/api", ingestRoutes);
     const server = app.listen(0, () => {
       const addr = server.address();
@@ -125,7 +133,7 @@ beforeEach(() => {
   });
 });
 
-describe("POST /api/ingest/rerank (D-02 read-only, no secret)", () => {
+describe("POST /api/ingest/rerank (secret-gated, still a pure function)", () => {
   let server: Server;
   let base: string;
 
@@ -139,19 +147,22 @@ describe("POST /api/ingest/rerank (D-02 read-only, no secret)", () => {
     await stopApp(server);
   });
 
-  it("1. D-02: POST WITHOUT X-Collector-Secret → 200 (NOT 401)", async () => {
+  it("1. POST WITHOUT X-Collector-Secret → 401, reranker never loaded", async () => {
     const res = await fetch(`${base}/api/ingest/rerank`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(validBody),
     });
-    // Critical D-02 assertion: read-only route, no secret required.
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(401);
     const body: any = await res.json();
-    expect(Array.isArray(body.results)).toBe(true);
+    expect(body.error).toMatch(/collector secret/i);
+    // The middleware short-circuits before the model is loaded: the expensive
+    // path is unreachable unauthenticated.
+    expect(mockGetReranker).not.toHaveBeenCalled();
+    expect(mockRerank).not.toHaveBeenCalled();
   });
 
-  it("1b. Contrast: /ingest/reembed WITHOUT secret → 401 (proves the no-secret 200 is not a global auth bypass)", async () => {
+  it("1b. Contrast: /ingest/reembed WITHOUT secret → 401 (both routes now 401 — the point of the fix)", async () => {
     const res = await fetch(`${base}/api/ingest/reembed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -160,10 +171,23 @@ describe("POST /api/ingest/rerank (D-02 read-only, no secret)", () => {
     expect(res.status).toBe(401);
   });
 
+  it("1c. POST with a WRONG X-Collector-Secret → 401, reranker never loaded", async () => {
+    const res = await fetch(`${base}/api/ingest/rerank`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": "not-the-secret" },
+      body: JSON.stringify(validBody),
+    });
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toMatch(/collector secret/i);
+    expect(mockGetReranker).not.toHaveBeenCalled();
+    expect(mockRerank).not.toHaveBeenCalled();
+  });
+
   it("2. Zod 400: missing query → 400 with details", async () => {
     const res = await fetch(`${base}/api/ingest/rerank`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify({ candidates: validBody.candidates }),
     });
     expect(res.status).toBe(400);
@@ -175,7 +199,7 @@ describe("POST /api/ingest/rerank (D-02 read-only, no secret)", () => {
   it("2b. Zod 400: empty candidates → 400 with details", async () => {
     const res = await fetch(`${base}/api/ingest/rerank`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify({ query: "q", candidates: [] }),
     });
     expect(res.status).toBe(400);
@@ -186,7 +210,7 @@ describe("POST /api/ingest/rerank (D-02 read-only, no secret)", () => {
   it("3. rerank 200 sorted DESC by score; getReranker() called once", async () => {
     const res = await fetch(`${base}/api/ingest/rerank`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify(validBody),
     });
     expect(res.status).toBe(200);
@@ -218,7 +242,7 @@ describe("POST /api/ingest/rerank (D-02 read-only, no secret)", () => {
     mockRerank.mockRejectedValue(new Error("ONNX inference failed: model corrupt"));
     const res = await fetch(`${base}/api/ingest/rerank`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify(validBody),
     });
     expect(res.status).toBe(500);

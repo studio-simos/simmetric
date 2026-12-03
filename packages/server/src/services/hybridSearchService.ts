@@ -1,11 +1,16 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import axios from "axios";
 import { Prisma } from "@prisma/client";
-import { ftsSearch } from "./ftsService";
+import { ftsSearch, type FTSResult } from "./ftsService";
+// WASM RRF plan Task 4 — the ranking math runs in the shared Rust core through
+// the native napi addon. There is NO TS fallback: rrfNative throws at import
+// time if the artifact is missing (Q6=b). The TS reference functions below stay
+// exported for the parity gate only.
+import * as rrfNative from "./rrfNative";
 import { getEnv } from "../config/env";
 import { getSetting } from "./systemConfigService";
 import { logger } from "../utils/logger";
@@ -88,7 +93,7 @@ const RRF_K = 60;
  * regardless of Map insertion order — required for regression-test stability
  * and reproducible retrieval.
  */
-function compareFusedResults(
+export function compareFusedResults(
   a: { score: number; documentId: string; chunkIndex: number },
   b: { score: number; documentId: string; chunkIndex: number }
 ): number {
@@ -196,7 +201,7 @@ async function enrichDocumentNames(
  * if the chunkId has no dash or the trailing segment is non-numeric —
  * DocumentChunk has no chunkIndex DB column, so this is the canonical source.
  */
-function deriveChunkIndex(chunkId: string): number {
+export function deriveChunkIndex(chunkId: string): number {
   const lastDash = chunkId.lastIndexOf("-");
   if (lastDash < 0) return 0;
   const parsed = parseInt(chunkId.slice(lastDash + 1), 10);
@@ -219,12 +224,22 @@ function deriveChunkIndex(chunkId: string): number {
  * Soft deletes: filtered via `deletedAt: null` so a tombstoned Document
  * does not trip the guard after an admin re-embeds the workspace with a
  * different model.
+ *
+ * Chunkless documents are excluded (`chunks: { some: {} }`). A document with
+ * zero `document_chunks` rows cannot have produced vectors in the store, so
+ * its `embeddingModel` says nothing about the vectors actually present. The
+ * common case is a FAILED ingest (collector 500 / network error) that leaves
+ * the row at its upload-time default model — including it would disable the
+ * vector leg for every healthy document in the workspace, permanently, even
+ * though the healthy vectors are single-model and perfectly queryable. The
+ * criterion is chunk presence, not `status`: a failed row that did produce
+ * chunks may also have written vectors, and those must keep counting.
  */
 async function getWorkspaceEmbeddingModels(
   workspaceId: string,
 ): Promise<Set<string>> {
   const docs = await prisma.document.findMany({
-    where: { workspaceId, deletedAt: null },
+    where: { workspaceId, deletedAt: null, chunks: { some: {} } },
     select: { embeddingModel: true },
     distinct: ["embeddingModel"],
   });
@@ -278,11 +293,193 @@ export interface HybridSearchResult {
   metadata?: Record<string, unknown>;
 }
 
-interface VectorSearchResult {
+export interface VectorSearchResult {
   id: string;
   score: number;
   text?: string;
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * WASM RRF plan Task 1 — parity-contract representation of a fused chunk.
+ *
+ * The exact field set below is consumed by the shared Rust core (Task 2) and
+ * the native TS-vs-Rust parity gate (Task 3). `metadata` is deliberately NOT
+ * part of the contract: the service re-attaches it after fusion so the pure
+ * functions stay byte-comparable across languages.
+ */
+export interface FusedEntry {
+  chunkId: string;
+  documentId: string;
+  documentName?: string;
+  chunkText: string;
+  score: number;
+  source: "both" | "vector" | "fts";
+  chunkIndex: number;
+}
+
+/** Multi-workspace variant of {@link FusedEntry}. */
+export interface FusedWorkspaceEntry extends FusedEntry {
+  sourceWorkspaceId: string;
+}
+
+/**
+ * WASM RRF plan Task 1 — exported TS reference for single-workspace RRF.
+ *
+ * Behavior-preserving extraction of the inline block formerly in
+ * `hybridSearch`. Semantics pinned by `services/__tests__/rrfFuse.test.ts`:
+ *  - the ARRAY INDEX is the rank; `FTSResult.rank` is ignored (SQL row order
+ *    already encodes it);
+ *  - each leg adds `1 / (k + rank + 1)`;
+ *  - entries are created once, from the first occurrence (vector leg runs
+ *    first), so later duplicates only accumulate score/source flags;
+ *  - a missing documentName or empty chunkText is filled from the FTS leg;
+ *  - `source` is "both" when both flags accumulated, else "vector"/"fts";
+ *  - `chunkIndex` is derived from the chunkId suffix;
+ *  - deterministic tiebreaker via {@link compareFusedResults}.
+ */
+export function rrfFuse(
+  vectorResults: VectorSearchResult[],
+  ftsResults: FTSResult[],
+  k: number,
+): FusedEntry[] {
+  // Apply Reciprocal Rank Fusion
+  const rrfScores = new Map<string, {
+    score: number;
+    chunkText: string;
+    documentId: string;
+    documentName?: string;
+    sources: Set<string>;
+  }>();
+
+  // Score vector results
+  vectorResults.forEach((result, rank) => {
+    const id = result.id;
+    const existing = rrfScores.get(id) || {
+      score: 0,
+      chunkText: (result.text || (result.metadata as Record<string, unknown>)?.chunkText || "") as string,
+      documentId: ((result.metadata as Record<string, unknown>)?.documentId as string) || "",
+      documentName: (result.metadata as Record<string, unknown>)?.documentName as string || undefined,
+      sources: new Set<string>(),
+    };
+    existing.score += 1 / (k + rank + 1);
+    existing.sources.add("vector");
+    rrfScores.set(id, existing);
+  });
+
+  // Score FTS results
+  ftsResults.forEach((result, rank) => {
+    const id = result.chunkId;
+    const existing = rrfScores.get(id) || {
+      score: 0,
+      chunkText: result.chunkText,
+      documentId: result.documentId,
+      documentName: result.documentName,
+      sources: new Set<string>(),
+    };
+    existing.score += 1 / (k + rank + 1);
+    existing.sources.add("fts");
+    // Fill in chunk text from FTS if not already present
+    if (!existing.chunkText) existing.chunkText = result.chunkText;
+    // ING-02: propagate documentName from FTSResult (populated by ftsService JOIN)
+    if (!existing.documentName) existing.documentName = result.documentName;
+    rrfScores.set(id, existing);
+  });
+
+  // Sort by RRF score descending, with D-05 deterministic tiebreaker
+  // (documentId ASC, then chunkIndex ASC) for reproducible ordering.
+  return Array.from(rrfScores.entries())
+    .map(([chunkId, data]) => ({
+      chunkId,
+      documentId: data.documentId,
+      documentName: data.documentName,
+      chunkText: data.chunkText,
+      score: data.score,
+      source: (data.sources.has("vector") && data.sources.has("fts")
+        ? "both"
+        : data.sources.has("vector")
+          ? "vector"
+          : "fts") as FusedEntry["source"],
+      chunkIndex: deriveChunkIndex(chunkId),
+    }))
+    .sort(compareFusedResults);
+}
+
+/**
+ * WASM RRF plan Task 1 — exported TS reference for second-pass multi-workspace
+ * fusion.
+ *
+ * Behavior-preserving extraction of the inline block formerly in
+ * `multiWorkspaceHybridSearch`. In addition to the single-workspace rules it
+ * applies RAG-02 per-workspace corpus-size normalization
+ * (`(1/(k+rank+1)) / (corpusSizes.get(wsId) || 1)` — the `|| 1` guard covers
+ * missing, 0 and NaN sizes) and records `sourceWorkspaceId` from the FIRST
+ * workspace that produced a chunk. `archive`-only chunks keep the existing
+ * fallback to "fts" because the source mapping only tests vector/fts flags.
+ * The caller keeps `slice(limit)`.
+ */
+export function rrfFuseWorkspaces(
+  perWorkspaceResults: HybridSearchResult[][],
+  workspaceIds: string[],
+  corpusSizes: Map<string, number>,
+  k: number,
+): FusedWorkspaceEntry[] {
+  // Second-pass RRF merge across all per-workspace result sets
+  const rrfScores = new Map<string, {
+    score: number;
+    chunkText: string;
+    documentId: string;
+    documentName?: string;
+    sourceWorkspaceId: string;
+    matchSource: Set<string>;
+  }>();
+
+  for (let wsIdx = 0; wsIdx < perWorkspaceResults.length; wsIdx++) {
+    const wsId = workspaceIds[wsIdx];
+    const results = perWorkspaceResults[wsIdx]!;
+
+    results.forEach((result, rank) => {
+      const id = result.chunkId;
+      const existing = rrfScores.get(id) || {
+        score: 0,
+        chunkText: result.chunkText,
+        documentId: result.documentId,
+        documentName: result.documentName,
+        sourceWorkspaceId: wsId!,
+        matchSource: new Set<string>(),
+      };
+      // RAG-02 (D-01): per-WS corpus-size normalization. Single-WS ordering
+      // preserved by construction (one constant denominator per workspace →
+      // relative scores unchanged within that workspace). The RAG-01 guard
+      // (85-01) is the regression net proving that property. The `|| 1`
+      // divisor guard handles empty/missing workspaces (Pitfall 4).
+      existing.score += (1 / (k + rank + 1)) / (corpusSizes.get(wsId!) || 1);
+      existing.matchSource.add(result.source);
+      // Track sourceWorkspaceId from the first workspace that produced this chunk
+      // (for deduplicated chunks, keep the first occurrence's workspace)
+      if (!rrfScores.has(id)) {
+        existing.sourceWorkspaceId = wsId!;
+      }
+      rrfScores.set(id, existing);
+    });
+  }
+
+  return Array.from(rrfScores.entries())
+    .map(([chunkId, data]) => ({
+      chunkId,
+      documentId: data.documentId,
+      documentName: data.documentName,
+      chunkText: data.chunkText,
+      score: data.score,
+      source: (data.matchSource.has("vector") && data.matchSource.has("fts")
+        ? "both"
+        : data.matchSource.has("vector")
+          ? "vector"
+          : "fts") as FusedEntry["source"],
+      chunkIndex: deriveChunkIndex(chunkId),
+      sourceWorkspaceId: data.sourceWorkspaceId,
+    }))
+    .sort(compareFusedResults);
 }
 
 /**
@@ -370,70 +567,21 @@ export async function hybridSearch(
     return enrichDocumentNames(gated);
   }
 
-  // Apply Reciprocal Rank Fusion
-  const rrfScores = new Map<string, {
-    score: number;
-    chunkText: string;
-    documentId: string;
-    documentName?: string;
-    metadata?: Record<string, unknown>;
-    sources: Set<string>;
-  }>();
-
-  // Score vector results
-  vectorResults.forEach((result, rank) => {
-    const id = result.id;
-    const existing = rrfScores.get(id) || {
-      score: 0,
-      chunkText: (result.text || (result.metadata as Record<string, unknown>)?.chunkText || "") as string,
-      documentId: ((result.metadata as Record<string, unknown>)?.documentId as string) || "",
-      documentName: (result.metadata as Record<string, unknown>)?.documentName as string || undefined,
-      metadata: result.metadata as Record<string, unknown>,
-      sources: new Set<string>(),
-    };
-    existing.score += 1 / (RRF_K + rank + 1);
-    existing.sources.add("vector");
-    rrfScores.set(id, existing);
-  });
-
-  // Score FTS results
-  ftsResults.forEach((result, rank) => {
-    const id = result.chunkId;
-    const existing = rrfScores.get(id) || {
-      score: 0,
-      chunkText: result.chunkText,
-      documentId: result.documentId,
-      documentName: result.documentName,
-      metadata: undefined,
-      sources: new Set<string>(),
-    };
-    existing.score += 1 / (RRF_K + rank + 1);
-    existing.sources.add("fts");
-    // Fill in chunk text from FTS if not already present
-    if (!existing.chunkText) existing.chunkText = result.chunkText;
-    // ING-02: propagate documentName from FTSResult (populated by ftsService JOIN)
-    if (!existing.documentName) existing.documentName = result.documentName;
-    rrfScores.set(id, existing);
-  });
-
-  // Sort by RRF score descending, with D-05 deterministic tiebreaker
-  // (documentId ASC, then chunkIndex ASC) for reproducible ordering.
-  const fused = Array.from(rrfScores.entries())
-    .map(([chunkId, data]) => ({
-      chunkId,
-      documentId: data.documentId,
-      documentName: data.documentName,
-      chunkText: data.chunkText,
-      score: data.score,
-      source: (data.sources.has("vector") && data.sources.has("fts")
-        ? "both"
-        : data.sources.has("vector")
-          ? "vector"
-          : "fts") as HybridSearchResult["source"],
-      chunkIndex: deriveChunkIndex(chunkId),
-      metadata: data.metadata,
-    }))
-    .sort(compareFusedResults);
+  // Apply Reciprocal Rank Fusion through the native Rust core (WASM RRF plan
+  // Task 4; the TS `rrfFuse` above is the parity reference only). Metadata is
+  // not part of the parity contract, so it is re-attached here from the vector
+  // leg. First vector occurrence wins, matching the previous create-once map
+  // semantics; FTS-only chunks get `undefined` metadata exactly as before.
+  const vectorMetadataById = new Map<string, Record<string, unknown> | undefined>();
+  for (const result of vectorResults) {
+    if (!vectorMetadataById.has(result.id)) {
+      vectorMetadataById.set(result.id, result.metadata as Record<string, unknown>);
+    }
+  }
+  const fused = rrfNative.fuse(vectorResults, ftsResults, RRF_K).map((entry) => ({
+    ...entry,
+    metadata: vectorMetadataById.get(entry.chunkId),
+  }));
 
   // 260830-ur9: post-retrieval metadata backstop BEFORE the final enrich.
   const gated = await applyMetadataBackstop(fused.slice(0, limit), workspaceId, normalizedFilters);
@@ -570,68 +718,35 @@ export async function multiWorkspaceHybridSearch(
     getCorpusSizes(workspaceIds),
   ]);
 
-  // Second-pass RRF merge across all per-workspace result sets
-  const rrfScores = new Map<string, {
-    score: number;
-    chunkText: string;
-    documentId: string;
-    documentName?: string;
-    sourceWorkspaceId: string;
-    matchSource: Set<string>;
-    metadata?: Record<string, unknown>;
-  }>();
-
-  let totalRawResults = 0;
-
-  for (let wsIdx = 0; wsIdx < perWorkspaceResults.length; wsIdx++) {
-    const wsId = workspaceIds[wsIdx];
-    const results = perWorkspaceResults[wsIdx]!;
-    totalRawResults += results.length;
-
-    results.forEach((result, rank) => {
-      const id = result.chunkId;
-      const existing = rrfScores.get(id) || {
-        score: 0,
-        chunkText: result.chunkText,
-        documentId: result.documentId,
-        documentName: result.documentName,
-        sourceWorkspaceId: wsId!,
-        matchSource: new Set<string>(),
-        metadata: result.metadata,
-      };
-      // RAG-02 (D-01): per-WS corpus-size normalization. Single-WS ordering
-      // preserved by construction (one constant denominator per workspace →
-      // relative scores unchanged within that workspace). The RAG-01 guard
-      // (85-01) is the regression net proving that property. The `|| 1`
-      // divisor guard handles empty/missing workspaces (Pitfall 4).
-      existing.score += (1 / (RRF_K + rank + 1)) / (corpusSizes.get(wsId!) || 1);
-      existing.matchSource.add(result.source);
-      // Track sourceWorkspaceId from the first workspace that produced this chunk
-      // (for deduplicated chunks, keep the first occurrence's workspace)
-      if (!rrfScores.has(id)) {
-        existing.sourceWorkspaceId = wsId!;
+  // Second-pass RRF merge across all per-workspace result sets through the
+  // native Rust core (WASM RRF plan Task 4; the TS `rrfFuseWorkspaces` above is
+  // the parity reference only). Metadata is not part of the parity contract, so
+  // it is re-attached here from the first occurrence of each chunk (same
+  // create-once semantics as before), plus the sourceWorkspaceId tag.
+  // `slice(limit)` stays in the service.
+  const workspaceMetadataById = new Map<string, Record<string, unknown> | undefined>();
+  for (const results of perWorkspaceResults) {
+    for (const result of results) {
+      if (!workspaceMetadataById.has(result.chunkId)) {
+        workspaceMetadataById.set(result.chunkId, result.metadata);
       }
-      rrfScores.set(id, existing);
-    });
+    }
   }
 
-  const fused = Array.from(rrfScores.entries())
-    .map(([chunkId, data]) => ({
-      chunkId,
-      documentId: data.documentId,
-      documentName: data.documentName,
-      chunkText: data.chunkText,
-      score: data.score,
-      source: (data.matchSource.has("vector") && data.matchSource.has("fts")
-        ? "both"
-        : data.matchSource.has("vector")
-          ? "vector"
-          : "fts") as HybridSearchResult["source"],
-      chunkIndex: deriveChunkIndex(chunkId),
-      metadata: { ...data.metadata, sourceWorkspaceId: data.sourceWorkspaceId },
-    }))
-    .sort(compareFusedResults)
-    .slice(0, limit);
+  const totalRawResults = perWorkspaceResults.reduce((n, results) => n + results.length, 0);
+
+  const fused = rrfNative.fuseWorkspaces(perWorkspaceResults, workspaceIds, corpusSizes, RRF_K)
+    .slice(0, limit)
+    .map((entry) => {
+      // FusedWorkspaceEntry carries sourceWorkspaceId for the parity contract,
+      // but HybridSearchResult exposes it via metadata only — drop the
+      // top-level field to keep the public result shape byte-identical.
+      const { sourceWorkspaceId, ...rest } = entry;
+      return {
+        ...rest,
+        metadata: { ...workspaceMetadataById.get(entry.chunkId), sourceWorkspaceId },
+      };
+    });
 
   logger.info(`[hybrid] Multi-workspace search: ${workspaceIds.length} workspaces, ${totalRawResults} total raw results, ${fused.length} fused results`);
 
@@ -681,7 +796,10 @@ async function vectorSearchViaCollector(
       limit,
       embeddingModel,
       ...(normalized ? { filters: normalized } : {}),
-    }, { timeout: 30000 });
+    // quick 261027-kfn: the collector now requires the shared secret on
+    // /ingest/query. A rotated/mismatched secret lands in the existing catch
+    // below as `[]` — the FTS-only degradation, never a throw.
+    }, { timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } });
 
     // IN-03: drop the dead `r.metadata?.chunkId` fallback — the collector's
     // VectorSearchResult.metadata never sets chunkId (it sets documentId,

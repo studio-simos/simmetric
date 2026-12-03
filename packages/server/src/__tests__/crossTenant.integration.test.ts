@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -383,19 +383,18 @@ describe("cross-tenant isolation matrix (org-b — SAAS-04d, Pitfall 8 doctrine:
     expect(res.body.error).toBe("Project not found");
   });
 
-  it("matrix 5 — org-b member GET org-a widget → 403 route-gate (admin-only router — NOT a row-resolve leak) + widget row invisible to org-b extension reads", async () => {
+  it("matrix 5 — org-b member GET org-a widget → 404 (per-widget settings gate: the row never resolves) + widget row invisible to org-b extension reads", async () => {
     if (!dbAvailable) return;
     const { default: request } = await import("supertest");
-    // The /api/widgets CRUD router is admin-gated BY DESIGN (router.use
-    // authMiddleware, tenantContextMiddleware, requireAdmin — widgets.ts:25).
-    // A non-admin org-b member 403s at the ROUTE GATE — "Admin access
-    // required" — BEFORE any widget row is resolved. This is a documented
-    // gate, NOT the Pitfall-8 leak shape (no row existed at decision time).
-    // The admin router is a platform surface — platform admins are global
-    // (185-02 doctrine), so no cross-org 404 exists on THIS surface.
+    // Quick 261005-scn (WOWN-01) moved GET /:id off the router-wide
+    // requireAdmin (403 "Admin access required") onto the per-widget SETTINGS
+    // gate (assertWidgetSettingsAccess: admin | creator | granted user —
+    // widgets.ts:828). A non-admin org-b member is none of the three, so the
+    // handler 404s "Widget not found" before the row is returned: the
+    // 404-not-403 doctrine (Pitfall 8) applies on this surface now.
     const res = await request(app).get(`/api/widgets/${orgAWidgetId}`).set(auth(orgBToken));
-    expect(res.status).toBe(403);
-    expect(res.body.error).toBe("Admin access required");
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Widget not found");
 
     // The WIDGET ROW's cross-tenant invisibility is proven at the extension
     // layer (the surface that actually scopes Widget reads): a scoped
@@ -546,6 +545,14 @@ describe("cross-tenant isolation matrix (org-b — SAAS-04d, Pitfall 8 doctrine:
       (await prisma.user.findUnique({ where: { username: "user" } })) ??
       (await prisma.user.findUnique({ where: { username: "admin" } }));
     expect(member).not.toBeNull();
+    // The seeded fixtures carry mustChangePassword=true (forced first-login
+    // rotation), and authMiddleware refuses every non-rotation endpoint with
+    // 403 until it is cleared. This probe is about tenant isolation, so clear
+    // the flag in this worker DB before signing the token.
+    await prisma.user.update({
+      where: { id: member!.id },
+      data: { mustChangePassword: false },
+    });
     const token = (await import("jsonwebtoken")).sign(
       { userId: member!.id },
       env.JWT_SECRET,
@@ -646,31 +653,40 @@ describe("cross-tenant isolation matrix (org-b — SAAS-04d, Pitfall 8 doctrine:
     expect(bad.status).toBe(401);
   });
 
-  it("bypass citation 10c — mcpServer.ts:280+:313 (MCP SSE + message): wrong Bearer under MCP_API_KEY → 401 (admin/bearer gate preserved)", async () => {
+  it("bypass citation 10c — mcpServer.ts:289+ (MCP Streamable HTTP): wrong Bearer under MCP_API_KEY → 401 (admin/bearer gate preserved); legacy SSE routes → 404", async () => {
     if (!dbAvailable) return;
     const { default: request } = await import("supertest");
     const { clearEnvCache } = await import("../config/env");
-    // CITED BYPASS SITE #3: packages/server/src/agent/mcpServer.ts:280 (GET
-    // /api/mcp/sse) + :313 (POST /api/mcp/message) — req.tenantBypass = true
-    // only after mcpAuthCheck passes (MCP_API_KEY bearer or loopback-only).
+    // CITED BYPASS SITE #3: packages/server/src/agent/mcpServer.ts — the
+    // POST /api/mcp/mcp handler sets req.tenantBypass = true only after
+    // mcpAuthCheck passes (MCP_API_KEY bearer or loopback-only).
     // Deterministic arm (mcpServer.test.ts pattern): set MCP_API_KEY so the
     // gate demands the Bearer token — a supertest request carries a LOOPBACK
-    // socket, so the loopback fallback would otherwise PASS the gate and the
-    // SSE transport would hold the connection open. Wrong token → 401
-    // immediately; the gate cannot silently widen into a tenant path.
+    // socket, so the loopback fallback would otherwise PASS the gate. Wrong
+    // token → 401 immediately; the gate cannot silently widen into a tenant
+    // path. The removed legacy SSE routes are NOT gated: without an handler
+    // Express never reaches mcpAuthCheck, so they answer 404 (absence).
     const prevKey = process.env.MCP_API_KEY;
     process.env.MCP_API_KEY = "xt-citation-gate-key";
     clearEnvCache();
     try {
+      const mcp = await request(app)
+        .post("/api/mcp/mcp")
+        .set("Authorization", "Bearer wrong-token")
+        .set("Accept", "application/json, text/event-stream")
+        .send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+      expect(mcp.status).toBe(401);
+
       const sse = await request(app)
         .get("/api/mcp/sse")
         .set("Authorization", "Bearer wrong-token");
-      expect(sse.status).toBe(401);
+      expect(sse.status).toBe(404);
+
       const msg = await request(app)
         .post("/api/mcp/message?sessionId=xt-nonexistent")
         .set("Authorization", "Bearer wrong-token")
         .send({});
-      expect(msg.status).toBe(401);
+      expect(msg.status).toBe(404);
     } finally {
       if (prevKey === undefined) delete process.env.MCP_API_KEY;
       else process.env.MCP_API_KEY = prevKey;

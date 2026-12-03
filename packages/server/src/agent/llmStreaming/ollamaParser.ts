@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -16,6 +16,59 @@ import { parseOllamaThinking } from "./reasoningParsers";
 import { parseToolCall } from "./toolCallParser";
 import { normalizeNativeToolCalls } from "./toolBuilders";
 
+// ─── Ollama tool-capability gate (ollama-tools-400, 2026-10-13) ─────────────
+// The chat path advertises skills as native `tools` for EVERY model when
+// activeSkills > 0 (5e291f06f — "regardless of the nativeToolsReliable flag",
+// to avoid a hand-maintained registry). Ollama REJECTS the whole request with
+// HTTP 400 "<model> does not support tools" for models without the `tools`
+// capability (vision/foundation models like qwen2.5vl:3b — capabilities
+// ["completion","vision"]). The gate: query the model's capabilities ONCE per
+// (baseUrl, model) via /api/show — cached with a short TTL, permissive
+// default (never block a chat on a metadata hiccup; the 400-retry arm below
+// still recovers) — and drop the `tools` key for non-capable models. Skill
+// calls keep working through the prompt-prepend ReAct + parseToolCall L3
+// path (always-callable, D-03/Pitfall-2 guard).
+const TOOL_CAPABILITY_TTL_MS = 5 * 60_000;
+const toolCapabilityCache = new Map<string, { supported: boolean; fetchedAt: number }>();
+
+async function modelSupportsTools(
+  baseUrl: string,
+  model: string,
+  apiKey: string | null | undefined,
+): Promise<boolean> {
+  const key = `${baseUrl}::${model}`;
+  const cached = toolCapabilityCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < TOOL_CAPABILITY_TTL_MS) {
+    return cached.supported;
+  }
+  let supported = true; // permissive default — metadata must never gate the chat away
+  try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/show`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { capabilities?: string[] };
+      supported = Array.isArray(data.capabilities) ? data.capabilities.includes("tools") : true;
+    }
+  } catch {
+    // show failed (remote/short timeout) — keep the permissive default and
+    // cache it briefly so we don't hammer a sick host; the 400-retry arm is
+    // the backstop regardless.
+  }
+  toolCapabilityCache.set(key, { supported, fetchedAt: Date.now() });
+  return supported;
+}
+
+/** test-only: drop the tool-capability cache so each turn starts clean. */
+export function resetToolCapabilityCacheForTests(): void {
+  toolCapabilityCache.clear();
+}
+
 // The original function signature used a { role: string; content: string }[]
 // shape (the dispatcher maps ChatMessageEntry[] to it). Keep the param type
 // verbatim from the original — it accepts the mapped shape.
@@ -27,6 +80,9 @@ export async function streamOllama(
   signal?: AbortSignal,
   tools?: Tool[],
   onThinking?: OnThinkingCallback,
+  // Phase 221 (D-04): ledger ctx — forwarded to getOllamaClient so the
+  // client-method wrapper's row carries the pipeline/chat provenance.
+  ledgerCtx?: { pipeline?: string; chatId?: string; userId?: string; providerId?: string },
 ): Promise<StreamingLLMResult> {
   const ollamaUrl = providerConfig.baseUrl;
   const model = providerConfig.model;
@@ -36,10 +92,11 @@ export async function streamOllama(
     logger.debug(`[llmStreaming] Ollama stream: model=${model}, baseUrl=${ollamaUrl}, hasApiKey=${!!providerConfig.apiKey}, isCloud=${isCloudModel}`);
 
     // D-02: shared factory — the cache key carries auth-ness (Pitfall 4).
+    // Phase 221: the ledgerCtx threads through (client-method wrapper row).
     const client = getOllamaClient(providerConfig.baseUrl, {
       timeoutMs: getEnv().LLM_TIMEOUT,
       apiKey: providerConfig.apiKey ?? undefined,
-    });
+    }, ledgerCtx);
     // 92-05: advertise active skills as native tools when non-empty. The
     // `tools` key is spread in ONLY when tools && tools.length > 0 so the
     // absent/empty case produces a request object with NO tools key —
@@ -47,6 +104,20 @@ export async function streamOllama(
     // literal is intentionally NOT annotated so TypeScript resolves the
     // `chat` overload with `stream: true` → AbortableAsyncIterator<ChatResponse>
     // (annotating with Parameters<...> picks the wrong overload).
+    // ollama-tools-400: tools also pass the CAPABILITY gate — models without
+    // the `tools` capability (via /api/show, cached) get NO tools key (the
+    // ReAct/parseToolCall L3 path covers skill calls); a 400
+    // "does not support tools" rejection below retries without tools anyway.
+    let effectiveTools = tools;
+    if (effectiveTools && effectiveTools.length > 0) {
+      const toolsSupported = await modelSupportsTools(ollamaUrl, model, providerConfig.apiKey);
+      if (!toolsSupported) {
+        logger.info(
+          `[llmStreaming] tools dropped for ${model} (no 'tools' capability via /api/show) — skills ride the prompt-prepend ReAct/parseToolCall path`,
+        );
+        effectiveTools = undefined;
+      }
+    }
     const stream = await client.chat({
       model,
       messages,
@@ -56,7 +127,7 @@ export async function streamOllama(
         temperature: providerConfig.temperature,
         num_ctx: providerConfig.maxTokens || 8192,
       },
-      ...(tools && tools.length > 0 ? { tools } : {}),
+      ...(effectiveTools && effectiveTools.length > 0 ? { tools: effectiveTools } : {}),
     });
 
     let content = "";
@@ -204,8 +275,23 @@ export async function streamOllama(
       );
     }
     if (status === 400) {
+      // ollama-tools-400: surface the REAL API error (the old wrapper quoted
+      // only a context-window guess and hid the cause — e.g. a model without
+      // the tools capability 400s with "<model> does not support tools").
+      const apiError = (err as Error)?.message ?? String(err);
+      // Degradation arm: a model without the `tools` capability rejects the
+      // WHOLE request — retry ONCE without tools. The prompt-prepend ReAct +
+      // parseToolCall L3 path covers skill calls (D-03 fallback semantics
+      // byte-identical); the retry passes tools=undefined so this branch
+      // cannot fire recursively.
+      if (/does not support tools/i.test(apiError) && tools && tools.length > 0) {
+        logger.warn(
+          `[llmStreaming] ${model} rejected tools (no 'tools' capability) — retrying without tools (ReAct L3 fallback)`,
+        );
+        return streamOllama(messages, providerConfig, onToken, signal, undefined, onThinking, ledgerCtx);
+      }
       throw new Error(
-        `Model "${model}" rejected the request (HTTP 400). The conversation may exceed the context window. Try selecting fewer messages or increasing num_ctx.`,
+        `Model "${model}" rejected the request (HTTP 400). The conversation may exceed the context window. Try selecting fewer messages or increasing num_ctx. API error: ${apiError}`,
         { cause: err },
       );
     }

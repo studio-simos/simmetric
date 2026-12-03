@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -20,7 +20,7 @@ export const updateRoleSchema = z.object({
   permissionNames: z.array(permissionNameSchema).optional(),
 });
 
-const assignRoleSchema = z.object({
+export const assignRoleSchema = z.object({
   userId: z.string().uuid("Invalid user ID"),
   roleId: z.string().uuid("Invalid role ID"),
 });
@@ -52,13 +52,16 @@ type RoleIdParam = z.infer<typeof roleIdParamSchema>;
 // values: SETTINGS_TAB_PERMISSIONS keys (profile/llm/appearance/security/
 // advanced) for settings sections; MENU_SECTIONS keys for menu sections.
 // Absent rows = permission-OR default (fail-open to CURRENT behavior).
-/** @latentByDesign — consumer = plan 03 PUT /api/roles/:roleId/visibility (VIS-01 D-14/D-16). */
 export const roleSectionVisibilitySchema = z.object({
   sections: z
     .array(
       z.object({
         sectionKey: z.string().min(1).max(100),
         visible: z.boolean(),
+        // Phase 219 (D-08): modify flag — OPTIONAL (leave-as-is when absent:
+        // the upsert only writes the column when the field arrives, keeping
+        // 206-era payloads byte-identical).
+        canModify: z.boolean().optional(),
       }),
     )
     .min(1, "At least one section entry is required"),

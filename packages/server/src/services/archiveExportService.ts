@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -133,6 +133,24 @@ function addFilesRecursively(
 }
 
 /**
+ * Escape a value for HTML text and attribute context.
+ *
+ * `page.title` and `page.slug` are user-authored and are concatenated into the
+ * exported document AFTER DOMPurify has run — DOMPurify only sees the page
+ * body. Without escaping, a page titled `<img src=x onerror=…>` would inject
+ * live markup into the document Chromium renders, which is the one place this
+ * service deliberately runs an unsandboxed browser.
+ */
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
  * Generate a PDF bundle from archive pages.
  * Converts wikilinks to anchor links, renders markdown to HTML,
  * sanitizes with DOMPurify, and generates PDF via puppeteer.
@@ -154,6 +172,10 @@ export async function exportArchiveAsPdf(
   let html = `
     <html>
     <head>
+      <!-- Defence in depth behind the request interception: no network of any
+           kind, no scripts; inline styles stay allowed for the sheet below. -->
+      <meta http-equiv="Content-Security-Policy"
+            content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
       <style>
         body { font-family: sans-serif; line-height: 1.6; padding: 2rem; color: #333; }
         h1 { page-break-before: always; }
@@ -180,9 +202,20 @@ export async function exportArchiveAsPdf(
     const bodyHtml = md.render(processedBody);
     const window = new JSDOM("").window;
     const purify = DOMPurify(window);
-    const cleanHtml = purify.sanitize(bodyHtml);
+    // Hardened profile: markdown-it runs with `html: true`, and DOMPurify's
+    // DEFAULT allowlist keeps `<style>` and `style` attributes — so a page
+    // body could restyle or hide the whole exported document. CSS cannot
+    // script, but document tampering is still tampering, and this renderer
+    // runs unsandboxed. The document's own stylesheet is added outside this
+    // sanitizer, so forbidding both here costs nothing.
+    const cleanHtml = purify.sanitize(bodyHtml, {
+      FORBID_TAGS: ["style"],
+      FORBID_ATTR: ["style"],
+    });
 
-    html += `<h1 id="page-${page.slug}">${page.title}</h1>\n${cleanHtml}\n`;
+    // Title and slug are NOT covered by `purify.sanitize` above (it only sees
+    // bodyHtml) — escape both before they join the document.
+    html += `<h1 id="page-${escapeHtml(page.slug)}">${escapeHtml(page.title)}</h1>\n${cleanHtml}\n`;
   }
 
   html += `</body></html>`;
@@ -192,21 +225,58 @@ export async function exportArchiveAsPdf(
     executablePath:
       getEnv().PUPPETEER_EXECUTABLE_PATH || "/usr/bin/chromium-browser",
   });
-  const page = await browser.newPage();
-  await page.setContent(html, { waitUntil: "load" });
+  // Everything below runs with an UNSANDBOXED Chromium: a throw in setContent,
+  // pdf or interception would otherwise leak the browser process. The renderer
+  // runs unsandboxed in the container, so leaking one per failed export is a
+  // slow resource exhaustion.
+  try {
+    const page = await browser.newPage();
 
-  const pdfBuffer = await page.pdf({
-    format: "A4",
-    printBackground: true,
-    margin: { top: "1cm", right: "1cm", bottom: "1cm", left: "1cm" },
-  });
+    // Default-deny subresource policy (T-261117-H1P-03). The exported page is
+    // wiki content and DOMPurify keeps `<img src>`; without interception Chromium
+    // would fetch every image/stylesheet/font from inside the server's network.
+    // Only inline schemes that cannot reach the network continue, so external
+    // images are simply absent from the PDF while the markdown still renders.
+    // There is deliberately no image-host allowlist: there is no trustworthy
+    // host list to build one from. Interception must be enabled BEFORE setContent
+    // so the very first subresource request is covered.
+    await page.setRequestInterception(true);
 
-  await browser.close();
+    // A continue()/abort() can still reject after the fact (the request already
+    // resolved, the page torn down). Under Node's default unhandled-rejection
+    // policy that rejection would take the whole process down, so every
+    // decision is settled and a throw from the emitter body is contained.
+    const settleRequest = (decision: Promise<void> | undefined): void => {
+      void decision?.catch(() => undefined);
+    };
+    page.on("request", (request) => {
+      try {
+        const requestUrl = request.url();
+        if (requestUrl.startsWith("data:") || requestUrl.startsWith("about:")) {
+          settleRequest(request.continue());
+          return;
+        }
+        settleRequest(request.abort());
+      } catch {
+        // Never let a decision escape into the request emitter.
+      }
+    });
 
-  res.setHeader("Content-Type", "application/pdf");
-  res.setHeader(
-    "Content-Disposition",
-    `attachment; filename="${archive.slug}.pdf"`,
-  );
-  res.send(pdfBuffer);
+    await page.setContent(html, { waitUntil: "load" });
+
+    const pdfBuffer = await page.pdf({
+      format: "A4",
+      printBackground: true,
+      margin: { top: "1cm", right: "1cm", bottom: "1cm", left: "1cm" },
+    });
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${archive.slug}.pdf"`,
+    );
+    res.send(pdfBuffer);
+  } finally {
+    await browser.close().catch(() => undefined);
+  }
 }

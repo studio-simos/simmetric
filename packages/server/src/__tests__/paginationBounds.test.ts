@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -72,7 +72,12 @@ jest.mock("../middleware/auth", () => ({
     req.userId = "admin-001";
     req.user = {
       id: "admin-001",
-      roles: [{ role: { name: "admin", permissions: [{ permissionName: "system:admin" }] } }],
+      // Phase 214: the REAL getVisibilityScope reads req.user — the fixture
+      // must carry admin:settings (the ONLY admin key per utils/auth.ts
+      // isAdmin) so the terminal arm fires (null scope, no sponsorship
+      // query). "system:admin" is not a PERMISSION_NAMES member and was
+      // silently dropped by getEffectivePermissions.
+      roles: [{ role: { name: "admin", permissions: [{ permissionName: "admin:settings" }] } }],
     };
     next();
   },

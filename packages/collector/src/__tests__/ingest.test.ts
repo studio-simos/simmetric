@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -19,6 +19,11 @@
  * Test strategy: mount the router on a real Express app, listen on an ephemeral
  * port, and use the global `fetch` (Node >= 18) to exercise the HTTP surface.
  * No `supertest` dependency is introduced (T-60-SC: zero new packages).
+ *
+ * quick 261027-kfn: `/ingest/query` is now secret-gated like the mutating
+ * routes. Every `/query` fetch below carries `X-Collector-Secret` to reach the
+ * handler; the two 401 arms in the "dimension exposure" describe prove the
+ * middleware short-circuits before any embedding or vector-store work.
  */
 
 // Mock env so `getEnv()` doesn't `process.exit(1)` on missing COLLECTOR_SECRET.
@@ -54,6 +59,9 @@ const mockGetDimension = jest.fn();
 const mockGetModelName = jest.fn();
 jest.mock("../services/embeddings", () => ({
   getEmbeddingProvider: jest.fn(),
+  // Phase 216 (D-02): the metering capture's config getter — null = local/env
+  // arm (no usage payload in the completion notify these tests assert).
+  getLastEmbeddingConfig: jest.fn(() => null),
 }));
 
 // Mock vector store. `search` returns VectorSearchResult[]; `deleteByDocumentId`
@@ -78,9 +86,11 @@ jest.mock("../services/chunker", () => ({
 }));
 
 import express from "express";
+import cors from "cors";
 import type { Server } from "http";
 import ingestRoutes from "../routes/ingest";
 import { getEmbeddingProvider } from "../services/embeddings";
+import { parseYoutubeUrl } from "../services/parser";
 import { getVectorStore } from "../services/vectorStore";
 
 const mockedGetEmbeddingProvider = getEmbeddingProvider as unknown as jest.Mock;
@@ -91,7 +101,11 @@ const TEST_SECRET = "test-secret-for-unit-tests";
 function startApp(): Promise<{ server: Server; base: string }> {
   return new Promise((resolve) => {
     const app = express();
-    app.use(express.json({ limit: "50mb" }));
+    // S-251-02 / S-251-03 (Phase 252): mirror the production bootstrap —
+    // non-reflecting CORS and NO application-level body parser. The parsers
+    // live on the routes, after `requireCollectorSecret`; a global parser here
+    // would mask exactly the ordering defect the new assertions pin.
+    app.use(cors({ origin: false }));
     app.use("/api", ingestRoutes);
     const server = app.listen(0, () => {
       const addr = server.address();
@@ -111,9 +125,11 @@ function setupEmbeddingProvider(dim = 384, model = "Xenova/all-MiniLM-L6-v2") {
   mockGetModelName.mockReset();
   mockGetDimension.mockReturnValue(dim);
   mockGetModelName.mockReturnValue(model);
-  mockEmbed.mockImplementation(async (texts: string[]) =>
-    texts.map(() => new Array(dim).fill(0.1)),
-  );
+  // Phase 216 (D-02): EmbedCallResult shape — { embeddings, usage? } (the
+  // metering arm; local mocks omit usage — never metered).
+  mockEmbed.mockImplementation(async (texts: string[]) => ({
+    embeddings: texts.map(() => new Array(dim).fill(0.1)),
+  }));
   mockedGetEmbeddingProvider.mockResolvedValue({
     embed: mockEmbed,
     getDimension: mockGetDimension,
@@ -165,7 +181,7 @@ describe("/api/ingest/query dimension exposure (W3/SC-5)", () => {
   it("response body includes a numeric `dimension` field", async () => {
     const res = await fetch(`${base}/api/ingest/query`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify({ query: "hello", workspaceId: "ws-1" }),
     });
     expect(res.status).toBe(200);
@@ -178,7 +194,7 @@ describe("/api/ingest/query dimension exposure (W3/SC-5)", () => {
     setupEmbeddingProvider(384, "Xenova/all-MiniLM-L6-v2");
     const res = await fetch(`${base}/api/ingest/query`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify({ query: "hello", workspaceId: "ws-1" }),
     });
     const body: any = await res.json();
@@ -190,13 +206,43 @@ describe("/api/ingest/query dimension exposure (W3/SC-5)", () => {
     setupVectorStore([]); // empty results (table not found / no matches)
     const res = await fetch(`${base}/api/ingest/query`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify({ query: "hello", workspaceId: "ws-1" }),
     });
     const body: any = await res.json();
     expect(body.results).toEqual([]);
     expect(typeof body.dimension).toBe("number");
     expect(body.dimension).toBe(384);
+  });
+
+  // quick 261027-kfn: the collector's read routes now require the shared
+  // secret. The middleware runs before the handler, so an unauthenticated
+  // request never reaches the embedding provider or the vector store — the
+  // expensive path is unreachable without the secret.
+  it("returns 401 for a missing X-Collector-Secret and never touches the embedding provider or vector store", async () => {
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "hello", workspaceId: "ws-1" }),
+    });
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toMatch(/collector secret/i);
+    expect(mockedGetEmbeddingProvider).not.toHaveBeenCalled();
+    expect(mockSearch).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 for a wrong X-Collector-Secret and never touches the embedding provider or vector store", async () => {
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": "not-the-secret" },
+      body: JSON.stringify({ query: "hello", workspaceId: "ws-1" }),
+    });
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toMatch(/collector secret/i);
+    expect(mockedGetEmbeddingProvider).not.toHaveBeenCalled();
+    expect(mockSearch).not.toHaveBeenCalled();
   });
 });
 
@@ -405,7 +451,7 @@ describe("metadata stamping + query filters (260830-ur9)", () => {
     setupStampingMocks();
     const res = await fetch(`${base}/api/ingest/query`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify({
         query: "hello",
         workspaceId: "ws-1",
@@ -425,7 +471,7 @@ describe("metadata stamping + query filters (260830-ur9)", () => {
     setupStampingMocks();
     const res = await fetch(`${base}/api/ingest/query`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
       body: JSON.stringify({ query: "hello", workspaceId: "ws-1" }),
     });
     expect(res.status).toBe(200);
@@ -661,5 +707,328 @@ describe("quick 260918-p3h — ingest progress + cooperative cancellation", () =
     expect(mockDeleteByDocumentId).toHaveBeenCalledTimes(1);
     const deletedDocId = mockDeleteByDocumentId.mock.calls[0][1] as string;
     expect(deletedDocId).toBe(DOC_ID);
+  });
+});
+
+// =========================================================================
+// Phase 211 (DOCS-01, D-09) — documentName pass-through at the /ingest
+// citation stamp: the server-sent field IS the row's display name (seam
+// re-validated, no re-sanitization); callers that do not send the field
+// keep the byte-identical sanitizeFileName(originalname) fallback
+// (quick 260808-vzm).
+// =========================================================================
+describe("Phase 211 (DOCS-01, D-09) — documentName pass-through + fallback", () => {
+  let server: Server;
+  let base: string;
+
+  beforeAll(async () => {
+    const handle = await startApp();
+    server = handle.server;
+    base = handle.base;
+  });
+
+  afterAll(async () => {
+    await stopApp(server);
+  });
+
+  function setupNamingMocks() {
+    mockParseFile.mockResolvedValue({ text: "hello world", metadata: {} });
+    mockChunkText.mockImplementation(async (text: string, docId: string) => [
+      { text: "chunk0", metadata: { paragraph: 0, charStart: 0, charEnd: 6 } },
+    ]);
+    setupEmbeddingProvider();
+    setupVectorStore();
+    mockAddDocuments.mockResolvedValue(undefined);
+  }
+
+  it("stamps documentName from the server-sent field verbatim (seam re-validation, no re-sanitization)", async () => {
+    setupNamingMocks();
+
+    const form = new FormData();
+    form.append("file", new Blob(["hello world"], { type: "text/markdown" }), "notes.md");
+    form.append("documentId", "22222222-2222-4222-8222-222222222222");
+    form.append("workspaceId", "ws-1");
+    form.append("embeddingModel", "Xenova/all-MiniLM-L6-v2");
+    form.append("docType", "md");
+    // Phase 211 (D-09): the row's exact display name.
+    form.append("documentName", "Bilancio 2024.pdf");
+
+    const res = await fetch(`${base}/api/ingest`, {
+      method: "POST",
+      headers: { "X-Collector-Secret": TEST_SECRET },
+      body: form,
+    });
+    expect(res.status).toBe(200);
+    expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+
+    const passedDocs = mockAddDocuments.mock.calls[0][1] as any[];
+    for (const doc of passedDocs) {
+      expect(doc.metadata.documentName).toBe("Bilancio 2024.pdf");
+    }
+  });
+
+  it("stamps documentName from the server-sent field with control chars neutralized by the seam (T-211-02)", async () => {
+    setupNamingMocks();
+
+    const form = new FormData();
+    form.append("file", new Blob(["hello world"], { type: "text/markdown" }), "notes.md");
+    form.append("documentId", "22222222-2222-4222-8222-222222222222");
+    form.append("workspaceId", "ws-1");
+    form.append("embeddingModel", "Xenova/all-MiniLM-L6-v2");
+    form.append("docType", "md");
+    form.append("documentName", "Rapporto\nFinale.pdf");
+
+    const res = await fetch(`${base}/api/ingest`, {
+      method: "POST",
+      headers: { "X-Collector-Secret": TEST_SECRET },
+      body: form,
+    });
+    expect(res.status).toBe(200);
+
+    const passedDocs = mockAddDocuments.mock.calls[0][1] as any[];
+    for (const doc of passedDocs) {
+      // seam re-validation: control chars → single space, single line.
+      expect(doc.metadata.documentName).toBe("Rapporto Finale.pdf");
+      expect((doc.metadata.documentName as string).includes("\n")).toBe(false);
+    }
+  });
+
+  it("falls back to sanitizeFileName(originalname) when the field is absent (legacy byte-identical)", async () => {
+    setupNamingMocks();
+
+    const form = new FormData();
+    form.append("file", new Blob(["hello world"], { type: "text/plain" }), "My Report (final).txt");
+    form.append("documentId", "22222222-2222-4222-8222-222222222222");
+    form.append("workspaceId", "ws-1");
+    form.append("embeddingModel", "Xenova/all-MiniLM-L6-v2");
+    form.append("docType", "txt");
+    // NO documentName field — the legacy caller shape.
+
+    const res = await fetch(`${base}/api/ingest`, {
+      method: "POST",
+      headers: { "X-Collector-Secret": TEST_SECRET },
+      body: form,
+    });
+    expect(res.status).toBe(200);
+
+    const passedDocs = mockAddDocuments.mock.calls[0][1] as any[];
+    for (const doc of passedDocs) {
+      expect(doc.metadata.documentName).toBe("My-Report-final.txt");
+    }
+  });
+});
+
+// =========================================================================
+// Phase 211 (DOCS-02, D-06) — the dormant /ingest/youtube arm stamps its
+// citation name through the seam: transcript-derived (first sentence /
+// truncation), never the legacy literal. Naming contract ONLY — no new
+// server route/UI/dispatch (repo keeps zero server callers).
+// =========================================================================
+describe("Phase 211 (DOCS-02, D-06) — /ingest/youtube transcript-derived documentName", () => {
+  let server: Server;
+  let base: string;
+
+  beforeAll(async () => {
+    const handle = await startApp();
+    server = handle.server;
+    base = handle.base;
+  });
+
+  afterAll(async () => {
+    await stopApp(server);
+  });
+
+  const mockedParseYoutubeUrl = parseYoutubeUrl as unknown as jest.Mock;
+
+  function setupYoutubeMocks() {
+    mockParseFile.mockResolvedValue({ text: "", metadata: {} });
+    mockChunkText.mockImplementation(async (text: string, docId: string) => [
+      { text: "chunk0", metadata: { paragraph: 0, charStart: 0, charEnd: 6 } },
+    ]);
+    setupEmbeddingProvider();
+    setupVectorStore();
+    mockAddDocuments.mockResolvedValue(undefined);
+  }
+
+  it("stamps documentName from the transcript text (first sentence) — never the legacy literal", async () => {
+    setupYoutubeMocks();
+    mockedParseYoutubeUrl.mockResolvedValue({
+      text: "Benvenuti al corso di fisica quantistica. Oggi parliamo dei qubit.",
+      metadata: { youtubeVideoId: "abc123" },
+    });
+
+    const res = await fetch(`${base}/api/ingest/youtube`, {
+      method: "POST",
+      headers: { "X-Collector-Secret": TEST_SECRET, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: "https://youtube.com/watch?v=abc123",
+        documentId: "33333333-3333-4333-8333-333333333333",
+        workspaceId: "ws-1",
+        workspaceName: "Test Workspace",
+        embeddingModel: "Xenova/all-MiniLM-L6-v2",
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+
+    const passedDocs = mockAddDocuments.mock.calls[0][1] as any[];
+    for (const doc of passedDocs) {
+      expect(doc.metadata.documentName).toBe("Benvenuti al corso di fisica quantistica.");
+      expect((doc.metadata.documentName as string).match(/^YouTube: /)).toBeNull();
+    }
+  });
+
+  it("422 no-transcript arm stays byte-identical (empty transcript → 422)", async () => {
+    setupYoutubeMocks();
+    mockedParseYoutubeUrl.mockResolvedValue({
+      text: "   ",
+      metadata: { youtubeVideoId: "abc123" },
+    });
+
+    const res = await fetch(`${base}/api/ingest/youtube`, {
+      method: "POST",
+      headers: { "X-Collector-Secret": TEST_SECRET, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: "https://youtube.com/watch?v=abc123",
+        documentId: "33333333-3333-4333-8333-333333333333",
+        workspaceId: "ws-1",
+        workspaceName: "Test Workspace",
+        embeddingModel: "Xenova/all-MiniLM-L6-v2",
+      }),
+    });
+    expect(res.status).toBe(422);
+    expect(mockAddDocuments).not.toHaveBeenCalled();
+  });
+});
+
+// quick 261027-kfn: GET /ingest/chunks/:documentId was the third ungated read
+// route and had no route test. The middleware now runs before the CR-01
+// documentId validation, so the 400 arm below proves the gate passes first and
+// the boundary validation still executes.
+describe("GET /api/ingest/chunks/:documentId (quick 261027-kfn)", () => {
+  let server: Server;
+  let base: string;
+  const DOC_ID = "11111111-1111-4111-8111-111111111111";
+
+  beforeAll(async () => {
+    const handle = await startApp();
+    server = handle.server;
+    base = handle.base;
+  });
+
+  afterAll(async () => {
+    await stopApp(server);
+  });
+
+  beforeEach(() => {
+    mockGetByDocumentId.mockResolvedValue([
+      { id: "c0", score: 1, text: "", metadata: { chunkIndex: 0, chunkText: "first", paragraph: 1, charStart: 0, charEnd: 5 } },
+      { id: "c1", score: 1, text: "", metadata: { chunkIndex: 1, chunkText: "second", paragraph: 2, charStart: 6, charEnd: 13 } },
+    ]);
+  });
+
+  it("returns the mapped chunks for a valid UUID + workspaceId when the secret is present", async () => {
+    const res = await fetch(`${base}/api/ingest/chunks/${DOC_ID}?workspaceId=ws-1`, {
+      headers: { "X-Collector-Secret": TEST_SECRET },
+    });
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body.documentId).toBe(DOC_ID);
+    expect(body.chunkCount).toBe(2);
+    expect(body.chunks).toEqual([
+      { chunkIndex: 0, chunkText: "first", paragraph: 1, charStart: 0, charEnd: 5 },
+      { chunkIndex: 1, chunkText: "second", paragraph: 2, charStart: 6, charEnd: 13 },
+    ]);
+  });
+
+  it("returns 401 for a missing X-Collector-Secret without querying the vector store", async () => {
+    const res = await fetch(`${base}/api/ingest/chunks/${DOC_ID}?workspaceId=ws-1`);
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toMatch(/collector secret/i);
+    expect(mockGetByDocumentId).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 for a wrong X-Collector-Secret without querying the vector store", async () => {
+    const res = await fetch(`${base}/api/ingest/chunks/${DOC_ID}?workspaceId=ws-1`, {
+      headers: { "X-Collector-Secret": "not-the-secret" },
+    });
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toMatch(/collector secret/i);
+    expect(mockGetByDocumentId).not.toHaveBeenCalled();
+  });
+
+  it("still rejects an invalid documentId with 400 once the secret has passed (CR-01 boundary intact)", async () => {
+    const res = await fetch(`${base}/api/ingest/chunks/x'%20OR%20'1'='1?workspaceId=ws-1`, {
+      headers: { "X-Collector-Secret": TEST_SECRET },
+    });
+    expect(res.status).toBe(400);
+    const body: any = await res.json();
+    expect(body.error).toMatch(/invalid documentid/i);
+    expect(mockGetByDocumentId).not.toHaveBeenCalled();
+  });
+});
+
+// S-251-02 / S-251-03 (Phase 252): the body parser runs only after the secret,
+// and the CORS predicate reflects no origin. The over-limit body below is the
+// discriminator: with a global parser it would be rejected as 413/500 before
+// the secret check; with the per-route parser the secret answers 401 and the
+// body is never read.
+describe("S-251-02 / S-251-03 — per-route body parser and non-reflecting CORS", () => {
+  let server: Server;
+  let base: string;
+
+  // 2.5 MB — above the 2 MB `/ingest/query` limit, far below the old global
+  // 50 MB one, so this only fails if the parser precedes the secret.
+  const OVERSIZE_BODY = JSON.stringify({
+    query: "x".repeat(2.5 * 1024 * 1024),
+    workspaceId: "global",
+  });
+
+  beforeAll(async () => {
+    const handle = await startApp();
+    server = handle.server;
+    base = handle.base;
+  });
+
+  afterAll(async () => {
+    await stopApp(server);
+  });
+
+  it("returns 401 (not 413) for an unauthenticated body over the route limit — the parser never runs", async () => {
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: OVERSIZE_BODY,
+    });
+
+    expect(res.status).toBe(401);
+    const body: any = await res.json();
+    expect(body.error).toMatch(/collector secret/i);
+    // The handler (and therefore the body-consuming code path) was never reached.
+    expect(mockSearch).not.toHaveBeenCalled();
+    expect(mockEmbed).not.toHaveBeenCalled();
+  });
+
+  it("reads the body normally on the authenticated path (the parser is present, just ordered after the secret)", async () => {
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
+      body: JSON.stringify({ query: "what is RAG?", workspaceId: "global" }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(mockSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("emits no CORS header for an arbitrary Origin", async () => {
+    const res = await fetch(`${base}/api/health`, {
+      headers: { Origin: "https://attacker.example" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    expect(res.headers.get("access-control-allow-credentials")).toBeNull();
   });
 });

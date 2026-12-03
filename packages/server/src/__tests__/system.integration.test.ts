@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -599,13 +599,22 @@ describe("POST /api/system/reset-db", () => {
   });
 
   it("returns 403 for non-admin user", async () => {
+    // Explicit actor: the demo `user` account created by `prisma db seed` in
+    // the template (no admin role, so the reset gate must 403). A missing
+    // seed actor is a loud setup error — never a silent `return`, which would
+    // report a pass for a test that never ran.
     const regularUser = await prisma.user.findFirst({
-      where: { roles: { none: { role: { name: "admin" } } } },
-      include: { roles: { include: { role: { include: { permissions: true } } } } },
+      where: {
+        username: "user",
+        roles: { none: { role: { name: "admin" } } },
+      },
     });
 
     if (!regularUser) {
-      return;
+      throw new Error(
+        '[system.integration] seeded demo actor "user" (no admin role) not found — ' +
+          "the template DB is expected to be seeded by `prisma db seed`.",
+      );
     }
 
     const token = generateToken(regularUser.id);

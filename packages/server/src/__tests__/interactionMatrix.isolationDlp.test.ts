@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -86,6 +86,11 @@ jest.mock("../services/dlpEntityService", () => ({
   buildRecompositionMap: (...args: unknown[]) => mockBuildRecompositionMap(...(args as [])),
   buildPlaceholderRegex:
     jest.requireActual("../services/dlpEntityService").buildPlaceholderRegex,
+  // Phase 248 plan 04: the preview arm now reports classes and residual scans,
+  // so the wholesale mock must expose the real helpers it calls.
+  entityClassesOf: jest.requireActual("../services/dlpEntityService").entityClassesOf,
+  hasResidualPlaceholder:
+    jest.requireActual("../services/dlpEntityService").hasResidualPlaceholder,
 }));
 
 import request from "supertest";

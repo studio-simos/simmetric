@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -103,7 +103,7 @@ import { resolveProvider, hasClientConfigured } from "../services/oauthProviderR
 import { runOAuthRefreshCycle, initMCPOAuthRefreshScheduler } from "../services/mcpOAuthRefreshJob";
 
 const mockedFindMany = (prisma as unknown as { mCPConnection: { findMany: jest.Mock } }).mCPConnection.findMany;
-const mockedUpdate = (prisma as unknown as { mCPConnection: { update: jest.Mock } }).mCPConnection.update;
+const mockedUpdateMany = (prisma as unknown as { mCPConnection: { updateMany: jest.Mock } }).mCPConnection.updateMany;
 const mockGetBoss = getBoss as jest.Mock;
 const mockCreateQueue = createQueue as jest.Mock;
 const mockSchedule = schedule as jest.Mock;
@@ -136,7 +136,10 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     lockWraps.length = 0;
-    mockedUpdate.mockResolvedValue({});
+    // clearAllMocks keeps return values: the inside-the-lease re-read must
+    // start unresolved (no peer blob) unless a test installs one.
+    (prisma as unknown as { mCPConnection: { findUnique: jest.Mock } }).mCPConnection.findUnique.mockReset();
+    mockedUpdateMany.mockResolvedValue({ count: 1 });
     mockedDecrypt.mockReturnValue({
       ok: true,
       blob: { accessToken: "at", refreshToken: "rt", scope: "s", obtainedAt: new Date().toISOString() },
@@ -211,9 +214,9 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
 
     expect(summary).toEqual({ candidates: 1, refreshed: 1, failed: 0 });
     // Blob re-encrypted + status kept authorized + error cleared.
-    expect(mockedUpdate).toHaveBeenCalledWith(
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "conn-expiring" },
+        where: expect.objectContaining({ id: "conn-expiring" }),
         data: expect.objectContaining({
           credentialsEncrypted: "iv:tag:reencrypted",
           oauthStatus: "authorized",
@@ -221,11 +224,48 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
         }),
       })
     );
-    const data = mockedUpdate.mock.calls[0][0].data;
+    const data = mockedUpdateMany.mock.calls[0][0].data;
     expect(data.tokenExpiresAt).toBeInstanceOf(Date);
     expect((data.tokenExpiresAt as Date).getTime()).toBeGreaterThan(Date.now());
     // Reconnect kick fired.
     expect(mockedConnect).toHaveBeenCalledWith("conn-expiring");
+  });
+
+  it("runOAuthRefreshCycle — a peer replica's fresh blob is reused, not overwritten (scaling step 5)", async () => {
+    // The cycle read the row before taking the lease; by the time it holds it,
+    // another replica has already rotated the token. Refreshing from the stale
+    // blob would fail AND burn the peer's fresh refresh token.
+    mockedFindMany.mockResolvedValue([expiringRow({ credentialsEncrypted: "stale-blob" })]);
+    const findUnique = (prisma as unknown as { mCPConnection: { findUnique: jest.Mock } })
+      .mCPConnection.findUnique;
+    findUnique.mockResolvedValue({
+      credentialsEncrypted: "peer-blob",
+      // The row's persisted expiry is the freshness basis — a peer token we
+      // cannot prove valid is refreshed, not reused.
+      tokenExpiresAt: new Date(Date.now() + 3_600_000),
+      oauthProvider: "google",
+      oauthScopes: null,
+    });
+    mockedDecrypt.mockReturnValue({
+      ok: true,
+      blob: {
+        accessToken: "peer-at",
+        refreshToken: "peer-rt",
+        scope: "s",
+        obtainedAt: new Date().toISOString(),
+      },
+    });
+
+    const summary = await runOAuthRefreshCycle();
+
+    // Neither refreshed by us nor failed: the token is simply fresh already.
+    expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 0 });
+    expect(mockedRefresh).not.toHaveBeenCalled();
+    expect(mockedUpdateMany).not.toHaveBeenCalled();
+    expect(mockedLogger.info).toHaveBeenCalledWith(
+      expect.stringContaining("already refreshed by another replica"),
+      expect.objectContaining({ connectionId: "conn-expiring" })
+    );
   });
 
   it("runOAuthRefreshCycle — every refresh wrapped in withConnectionLock (D-12 serialization)", async () => {
@@ -236,7 +276,7 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     expect(mockedWithLock).toHaveBeenCalledTimes(2);
     expect(lockWraps).toEqual(expect.arrayContaining(["conn-a", "conn-b"]));
     // The lock mock is transparent — the row's refresh ran THROUGH the wrapper.
-    expect(mockedUpdate).toHaveBeenCalledTimes(2);
+    expect(mockedUpdateMany).toHaveBeenCalledTimes(2);
   });
 
   it("runOAuthRefreshCycle — selects rows by column predicates ONLY (Pitfall 8, org-from-the-ROW)", async () => {
@@ -268,9 +308,9 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
 
     expect(summary).toEqual({ candidates: 2, refreshed: 1, failed: 1 });
     // The bad row flipped to error with the provider message.
-    expect(mockedUpdate).toHaveBeenCalledWith(
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "conn-bad" },
+        where: expect.objectContaining({ id: "conn-bad" }),
         data: expect.objectContaining({ oauthStatus: "error", oauthError: "provider rejected the grant" }),
       })
     );
@@ -288,9 +328,9 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     const summary = await runOAuthRefreshCycle();
 
     expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 1 });
-    expect(mockedUpdate).toHaveBeenCalledWith(
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "conn-expiring" },
+        where: expect.objectContaining({ id: "conn-expiring" }),
         data: expect.objectContaining({ oauthStatus: "error" }),
       })
     );
@@ -305,7 +345,7 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     const summary = await runOAuthRefreshCycle();
 
     expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 1 });
-    expect(mockedUpdate).toHaveBeenCalledWith(
+    expect(mockedUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ oauthStatus: "error", oauthError: "provider client not configured" }),
       })

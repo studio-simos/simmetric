@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -17,14 +17,23 @@ import { QuotaError, resolveWidgetQuotaPrincipal } from "../services/quotaServic
 import prisma from "../utils/prisma";
 import { logEvent } from "../services/eventLogService";
 import { scanContentAsync, progressiveDLPFlush } from "../services/dlpFilter";
-// Phase 192 (D-08/D-09): stream-end DLP re-composition (plan 03) — imports
-// buildPlaceholderRegex from dlpEntityService (plan 04 owns that export;
-// asserted by dlpRecompose.test.ts).
+// Attached-file-before-ingest gap-close: the honest notice replaces the empty
+// chunk injection when the attachment has no chunks at ask time (see helper).
+import { buildAttachmentNoticeChunk } from "../utils/attachmentNotice";
+// Phase 192 (D-08/D-09): stream-end DLP re-composition (plan 03).
+// Phase 248 plan 04: both arms call the REPORT-returning twin and forward the
+// report to the audit seam — a gate miss or a zero-substitution pass returns
+// `report: null`, so `report !== null` alone decides whether a row is written.
 import {
-  recomposeForUser,
+  recomposeForUserWithReport,
   extractCitedDocumentIds,
 } from "../services/dlpRecomposeService";
-import { getAndClearDlpMatches, getDlpBypassRoles } from "../filters/plugins/dlp";
+// Phase 248 plan 04 (UNMASK-03): the sole dlp_unmask_events writer.
+import { recordUnmaskEvent } from "../services/dlpUnmaskEventService";
+import { getAndClearDlpMatches, getDlpBypassRoles, countByType, type DlpMatchCount } from "../filters/plugins/dlp";
+// Phase 221 (D-06): the per-run privacy summary consumed ONCE at stream end —
+// each provider-call row (client-wrapper/dispatch) already fed the Map.
+import { getAndClearPrivacyRunSummary, mergePrivacyIntoLatestUserMessage } from "../services/privacyLedgerService";
 import { getSetting } from "../services/systemConfigService";
 import { runInlet, runOutlet } from "../filters/filterChain";
 
@@ -33,6 +42,10 @@ import { logger } from "../utils/logger";
 import { chatRequestSchema } from "@simmetric-chat/shared";
 import type { AgentPlan } from "@simmetric-chat/shared";
 import { resolveWikilinks, extractWikilinkSlugs } from "../services/wikiLinkService";
+// Phase 215 gap closure (CR-01): the chat route's display-side link-map
+// resolution is lattice-scoped — the body-less service arm narrows to the
+// caller's visibleSet (per-request resolve, never cached — 213 D-04).
+import { getVisibilityScope } from "../services/visibilityScopeService";
 import { recordWidgetEvent } from "../services/widgetAnalyticsService";
 import { resolveMcpSourceName } from "../agent/mcpClient";
 import { generateAutoTitle, generateTagsAndFollowUps, generateBatchedTitleTagsAndFollowUps } from "../services/postProcessingService";
@@ -47,6 +60,15 @@ import * as skillService from "../services/skillService";
 // Phase 191 (KNOW-01 D-03/D-05): org-scoped archive attachment resolver +
 // per-chat mirror (silent filter, never a 4xx oracle).
 import { resolveAttachedArchives, syncChatAttachment } from "../services/archiveAttachmentService";
+// Phase 10 fix: explicit stop. The client's fetch abort does not reach the
+// server through nginx until the next write; this registry lets a dedicated
+// route abort the run in process.
+import {
+  registerActiveRun,
+  requestActiveRunAbort,
+  unregisterActiveRun,
+} from "../services/activeRunRegistry";
+import { sendInternalServerError } from "../utils/httpError";
 
 // Phase 154 (CSW-02): chat route file map — each sub-file owns one domain.
 // chat.ts ← chatCrud.ts — rename/move/edit-message/link-archive mutations on chats.
@@ -361,6 +383,26 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       });
     }
 
+    // Phase 232 (COST-02, D-01): the widget-session attach — the NON-STREAMING twin
+    // of the streaming arm above (the header carries the session ID; absent on the
+    // JWT path → byte-identical no-op). The non-streaming widget sends don't exist
+    // today (the widget only streams) — the stamp is defense-in-depth for a future
+    // widget arm.
+    const nonStreamingWidgetSessionId = req.headers["x-widget-session-id"] as string | undefined;
+    if (nonStreamingWidgetSessionId) {
+      const widgetSession = await prisma.widgetSession.findUnique({
+        where: { id: nonStreamingWidgetSessionId },
+        select: { id: true },
+      });
+      if (widgetSession && chat.widgetSessionId !== widgetSession.id) {
+        await prisma.chat.update({
+          where: { id: chat.id },
+          data: { widgetSessionId: widgetSession.id },
+        });
+        chat.widgetSessionId = widgetSession.id;
+      }
+    }
+
     // Save user message
     await prisma.chatMessage.create({
       data: {
@@ -374,11 +416,15 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     });
 
     // Load chat history
-    const messages = await prisma.chatMessage.findMany({
-      where: { chatId: chat.id },
-      orderBy: { createdAt: "asc" } as const,
-      take: 20,
-    });
+    // Code review WR-02: "asc + take 20" returned the OLDEST 20 messages and
+    // dropped the recent ones. Read the latest window, then restore order.
+    const messages = (
+      await prisma.chatMessage.findMany({
+        where: { chatId: chat.id },
+        orderBy: { createdAt: "desc" } as const,
+        take: 20,
+      })
+    ).reverse();
 
     const history = messages.map((m: { role: string; content: string }) => ({
       role: m.role as "user" | "assistant" | "system",
@@ -397,9 +443,24 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
           ? `${ragContext}\n\n${docContext}`
           : docContext;
+      } else if (doc) {
+        // Attachment resolved but ZERO chunks: ingest still in flight (or
+        // failed/cancelled) at ask time. Do NOT fall through to rag_search —
+        // the fresh doc is not in the store yet, so the no-workspace-results
+        // rule-3 sentence would answer a still-processing file with "verify
+        // the files were uploaded". Inject the truthful notice instead: the
+        // orchestrator strips rag_search from a non-empty ragContext, so the
+        // model answers from the notice (never via the store).
+        const notice = buildAttachmentNoticeChunk({
+          name: doc.name,
+          status: doc.status,
+          progress: doc.progress ?? null,
+        });
+        effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
+          ? `${ragContext}\n\n${notice}`
+          : notice;
       }
     }
-
     // Phase 100-01: FilterChain inlet — pre-LLM filter plugins (DLP redaction
     // at priority -1). Replaces direct scanContent call; chat continues on
     // plugin crash (D-05 crash isolation). This incidentally closes the
@@ -489,7 +550,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const finalResponse = outletCtx.message;
 
     // Phase 192 (D-08): non-streaming re-composition twin — the SAME gate
-    // ladder via recomposeForUser (source "chat" only; the widget route
+    // ladder via recomposeForUserWithReport (source "chat" only; the widget route
     // never enters this handler). Runs AFTER the dlpPlugin redaction pass:
     // placeholders contain no PII so dlpPlugin never re-redacts them —
     // the ordering is safe by construction. Persisted canonical stays
@@ -498,16 +559,34 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // (doneReason convention — old clients unaffected).
     const dlpRecomposeEnabledNs = dlpScanEnabled
       && ((result.sources?.length ?? 0) > 0 || Boolean(attachedDocumentId));
-    const finalForUserNs = dlpRecomposeEnabledNs
-      ? await recomposeForUser(finalResponse, {
-          citedDocumentIds: extractCitedDocumentIds(result.sources),
-          attachedDocumentIds: attachedDocumentId ? [attachedDocumentId as string] : [],
-          userId: req.userId!,
+    let finalForUserNs = finalResponse;
+    if (dlpRecomposeEnabledNs) {
+      const recomposed = await recomposeForUserWithReport(finalResponse, {
+        citedDocumentIds: extractCitedDocumentIds(result.sources),
+        attachedDocumentIds: attachedDocumentId ? [attachedDocumentId as string] : [],
+        userId: req.userId!,
+        workspaceId,
+        user: req.user,
+        isWidgetSource: false,
+      });
+      finalForUserNs = recomposed.text;
+      // Phase 248 (UNMASK-03): one event per successful unmask — written after
+      // re-composition and BEFORE persistence; the persisted canonical below
+      // stays the masked `finalResponse`.
+      if (recomposed.report !== null) {
+        await recordUnmaskEvent({
+          // UNMASK-06: attribute the event to the tenant that OWNS the chat,
+          // not the actor's membership org — a platform admin can act
+          // cross-org, and the owning org must see its own trail.
+          organizationId: chat.organizationId || req.organizationId!,
           workspaceId,
-          user: req.user,
-          isWidgetSource: false,
-        })
-      : finalResponse;
+          actorUserId: req.userId!,
+          chatId: chat.id,
+          surface: "chat",
+          ...recomposed.report,
+        });
+      }
+    }
 
     // Save assistant response
     const assistantMessage = await prisma.chatMessage.create({
@@ -559,7 +638,10 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
 
     // Extract and resolve [[wikilink]] references from the agent response
     const wikilinkSlugsNs = extractWikilinkSlugs(finalResponse);
-    const resolvedWikilinksNs = await resolveWikilinks(wikilinkSlugsNs);
+    // Phase 215 gap closure (CR-01): scope the wikilink resolution to the
+    // caller's visibleSet (SC-1 — the body-less arm was a cross-org oracle).
+    const wikiScopeNs = await getVisibilityScope(req.userId!, req.user);
+    const resolvedWikilinksNs = await resolveWikilinks(wikilinkSlugsNs, undefined, wikiScopeNs.visibleUserIds);
 
     res.json({
       chatId: chat.id,
@@ -588,7 +670,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       return;
     }
     logger.error("[agent] Error:", { error: (err instanceof Error ? err.message : String(err)) });
-    res.status(500).json({ error: "Agent execution failed", details: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -660,7 +742,8 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), (req: Re
  * - internal widget route: whitelist[0] resolved from the widget's DB
  *   WidgetWorkspace rows (IDOR-safe — never client-supplied)
  */
-export async function handleChatStream(req: Request, res: Response, workspaceId: string, archiveId?: string | null, locale?: string, widgetModel?: { providerId?: string | null; model?: string | null; systemPrompt?: string | null }): Promise<void> {
+export async function handleChatStream(req: Request, res: Response, workspaceId: string, archiveId?: string | null, locale?: string, widgetModel?: { providerId?: string | null; model?: string | null; systemPrompt?: string | null; systemPromptIsCustom?: boolean }, chatName?: string, // Quick 261020-gf5: the per-widget cost-attribution override (the widget row's costAttributionUserId — threaded from the internal route, never client-influenced; the JWT route never sends it).
+ widgetCostAttributionUserId?: string | null): Promise<void> {
   const parsed = chatRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -720,15 +803,41 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
   try {
     // Get or create chat
     let chat;
+    // 261020-jaf: the session id is HOISTED above get-or-create — it now
+    // participates in chat RESOLUTION (was append-only since Phase 232
+    // COST-02). JWT path: header absent → every step below stays inert.
+    const widgetSessionIdHeader = req.headers["x-widget-session-id"] as string | undefined;
+
+    // 1) client-supplied chatId — workspace-scoped (IDOR: a foreign chat id
+    //    never resolves, falls through to the session arms below).
     if (chatId) {
       chat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
+    }
+
+    // 2) 261020-jaf (one-thread-per-visitor-session): the widget client does
+    //    not always know the chatId at POST time — a rapid second send
+    //    outruns the first stream's `chat` event, and a restored session may
+    //    arrive without a preserved chat map. Creating on a missing chatId
+    //    spawned the "one chat per question / per reload" rows. When the
+    //    proxy supplies the visitor's WidgetSession id, CONTINUE that
+    //    session's current thread (its latest non-deleted chat —
+    //    withSoftDelete filters deleted rows; workspace-scoped to the
+    //    whitelist arm) instead of forking a new one.
+    if (!chat && widgetSessionIdHeader) {
+      chat = await prisma.chat.findFirst({
+        where: { widgetSessionId: widgetSessionIdHeader, workspaceId },
+        orderBy: { updatedAt: "desc" },
+      });
     }
 
     if (!chat) {
       chat = await prisma.chat.create({
         data: {
           workspaceId,
-          name: message.substring(0, 50),
+          // 20261014-wtc: the widget path passes a chatName OVERRIDE —
+          // "[nome-widget-data-messaggio(gg-mm-aaaa-hh:mm)]"; the JWT main-app
+          // path keeps the legacy first-50-chars title (byte-identical).
+          name: chatName ?? message.substring(0, 50),
           // 260831-hgy: effective* carries the widget pin when set — widget
           // chats now record the model that actually serves them (falls back
           // to the body values on the JWT path, byte-identical).
@@ -744,6 +853,32 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           organizationId: req.organizationId!,
         },
       });
+    }
+
+    // Phase 10 fix: make this run abortable from an explicit stop request.
+    registerActiveRun(chat.id, req.userId!, abortController);
+    res.on("close", () => unregisterActiveRun(chat.id, abortController));
+
+    // Phase 232 (COST-02, D-01): attach the widget session — the widget delegate's
+    // X-Widget-Session-Id header carries the SESSION ID (the widget's chat route
+    // sends session.id). Applied on create AND on continuation (an existing chat
+    // first touched by this session: stamped once, idempotent) — NULL header = the
+    // JWT path (byte-identical: no lookup runs). The cost-per-widget aggregation
+    // (widgetCostService) walks this link: sessions → chats → ledger rows.
+    // 261020-jaf: the header variable is hoisted ABOVE get-or-create (the
+    // resolution arm uses it) — this block now only consumes it.
+    if (widgetSessionIdHeader) {
+      const widgetSession = await prisma.widgetSession.findUnique({
+        where: { id: widgetSessionIdHeader },
+        select: { id: true },
+      });
+      if (widgetSession && chat.widgetSessionId !== widgetSession.id) {
+        await prisma.chat.update({
+          where: { id: chat.id },
+          data: { widgetSessionId: widgetSession.id },
+        });
+        chat.widgetSessionId = widgetSession.id;
+      }
     }
 
     // Phase 191 (KNOW-01 D-03): chat-attached archives — org-scoped silent
@@ -782,6 +917,18 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       true,
     );
 
+    // Q3-quick: EARLY chatId adoption. The Chat row exists from the first
+    // millisecond of the turn, but the client only learned its id from the
+    // `done` event — up to ~90s later on tool-heavy turns. A user retry in
+    // that window re-sent WITHOUT a chatId → the server created a NEW chat
+    // per retry (the "one message opens N chats" bug) while the in-flight
+    // turn completed in background as an orphan row in the sidebar. The
+    // additive `chat` event ships the id at turn START so the client adopts
+    // it immediately and any retry continues the SAME chat. Byte-identical
+    // for pre-Q3 clients (the fetchEventSource default case ignores unknown
+    // events) and additive on the wire for new ones.
+    sendSSE("chat", { chatId: chat.id });
+
     // Save user message (skip for regeneration flows where the message already exists)
     if (!isRegeneration) {
       await prisma.chatMessage.create({
@@ -797,11 +944,15 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     }
 
     // Load chat history
-    const messages = await prisma.chatMessage.findMany({
-      where: { chatId: chat.id },
-      orderBy: { createdAt: "asc" } as const,
-      take: 20,
-    });
+    // Code review WR-02: "asc + take 20" returned the OLDEST 20 messages and
+    // dropped the recent ones. Read the latest window, then restore order.
+    const messages = (
+      await prisma.chatMessage.findMany({
+        where: { chatId: chat.id },
+        orderBy: { createdAt: "desc" } as const,
+        take: 20,
+      })
+    ).reverse();
 
     const history = messages.map((m: { role: string; content: string }) => ({
       role: m.role as "user" | "assistant" | "system",
@@ -818,7 +969,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // never carries it (IDOR design: the JWT route resolves workspaceId from
     // the path, not a widget header). Tags dlp.rag_context_match and the
     // end-of-run dlp.output_match metadata + inlet FilterContext so the
-    // DlpAuditPanel can distinguish chat vs widget events.
+    // audit row's `source` key distinguishes chat from widget events.
     const isWidgetSource = Boolean(req.headers["x-widget-id"]);
     const dlpSource: "chat" | "widget" = isWidgetSource ? "widget" : "chat";
 
@@ -901,6 +1052,21 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
           ? `${ragContext}\n\n${docContext}`
           : docContext;
+      } else if (doc) {
+        // Attachment resolved but ZERO chunks: ingest still in flight (or
+        // failed/cancelled) at ask time — same gap-close as the non-streaming
+        // arm above. The truthful notice replaces the empty injection: the
+        // orchestrator strips rag_search from a non-empty ragContext, so the
+        // rule-3 no-workspace-results sentence can never be fed by the
+        // store-miss the fresh attachment would produce.
+        const notice = buildAttachmentNoticeChunk({
+          name: doc.name,
+          status: doc.status,
+          progress: doc.progress ?? null,
+        });
+        effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
+          ? `${ragContext}\n\n${notice}`
+          : notice;
       }
     }
 
@@ -937,7 +1103,16 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // scan) only — when the last chunk was clean but earlier chunks matched,
     // the event stored matchTypes: [] and the DLP audit panel showed
     // "no details" despite the row having a match-type badge.
-    const dlpOutputMatches: Array<{ type: string; text: string }> = [];
+    // SEC-05 (252-01, D-04): the accumulator counts per type through the same
+    // `countByType` the plugin uses. Only the match TYPE is ever read here —
+    // the scan's matched text never enters the accumulator, so no plaintext
+    // can reach the event log.
+    const dlpOutputCounts = new Map<string, number>();
+    const recordDlpMatches = (matches: ReadonlyArray<{ type: string }>): void => {
+      for (const { type, count } of countByType(matches)) {
+        dlpOutputCounts.set(type, (dlpOutputCounts.get(type) ?? 0) + count);
+      }
+    };
     // Full redacted assistant content for downstream (wikilinks, mcpSources, chatMessage.create)
     let fullResponse = "";
 
@@ -976,7 +1151,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       dlpThinkingBuffer += thinking;
       const { safePrefix, remaining, hadMatch, matches } = progressiveDLPFlush(dlpThinkingBuffer, DLP_HOLDBACK);
       if (hadMatch) dlpHadMatch = true;
-      dlpOutputMatches.push(...matches.map(m => ({ type: m.type, text: m.matchedText })));
+      recordDlpMatches(matches);
       if (safePrefix && include_thinking === true && !clientDisconnected) {
         sendSSE("thinking", { content: safePrefix });
       }
@@ -992,7 +1167,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // attributes to it (one principal, both sides). Unresolvable → fail-loud
     // Error (500 — fail-closed beats mis-attribution).
     const quotaPrincipal = isWidgetSource
-      ? await resolveWidgetQuotaPrincipal(workspaceId)
+      ? await resolveWidgetQuotaPrincipal(workspaceId, widgetCostAttributionUserId ?? undefined)
       : undefined;
 
     const result = await runAgentStreaming(
@@ -1025,6 +1200,11 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         // the column is null), NEVER client-supplied. The JWT route passes
         // no 6th arg → the key is omitted (byte-identical guard).
         ...(widgetModel?.systemPrompt ? { widgetSystemPrompt: widgetModel.systemPrompt } : {}),
+        // quick 261116-q9e follow-up: an admin-authored widget prompt keeps
+        // its own grounding policy — the workspace allowGeneralKnowledge flag
+        // only relaxes the platform GROUNDING_FLOOR. Omitted for the JWT
+        // route and for floor-only widgets (byte-identical).
+        ...(widgetModel?.systemPromptIsCustom === true ? { widgetPromptIsCustom: true } : {}),
         archiveId: chat.archiveId ?? undefined,  // D-08: deterministic chat-scoped archiveId
         // Phase 190 (SKIL-04): the spotlighted payload rides the
         // additive-optional field, next to the effectiveLocale conditional
@@ -1057,7 +1237,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         dlpBuffer += token;
         const { safePrefix, remaining, hadMatch, matches } = progressiveDLPFlush(dlpBuffer, DLP_HOLDBACK);
         if (hadMatch) dlpHadMatch = true;
-        dlpOutputMatches.push(...matches.map(m => ({ type: m.type, text: m.matchedText })));
+        recordDlpMatches(matches);
         if (safePrefix && !clientDisconnected) {
           sendSSE("token", safePrefix);
         }
@@ -1100,7 +1280,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const finalScan = dlpScanEnabled ? await scanContentAsync(dlpBuffer) : { hasMatch: false, matches: [], redactedText: dlpBuffer };
     const finalResponse = finalScan.hasMatch ? finalScan.redactedText : dlpBuffer;
     if (finalScan.hasMatch) dlpHadMatch = true;
-    dlpOutputMatches.push(...finalScan.matches.map(m => ({ type: m.type, text: m.matchedText })));
+    recordDlpMatches(finalScan.matches);
     fullResponse += finalResponse;
     if (finalResponse && !clientDisconnected) {
       sendSSE("token", finalResponse);
@@ -1110,40 +1290,64 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // AFTER the final tail flush (fullResponse is now the complete redacted
     // text) and BEFORE persistence (Pitfall 4 fixed order: tail flush →
     // recompose → persist masked canonical → done). Chat-source only — the
-    // widget arm is a hard never inside recomposeForUser (no entity-map
+    // widget arm is a hard never inside recomposeForUserWithReport (no entity-map
     // load for widget requests, T-192-12). Lazy gates: the toggle read +
     // permission resolution run ONLY when citations/attached docs exist on
     // a chat-source request (zero cost on every other chat).
     const dlpRecomposeEnabled = dlpScanEnabled && !isWidgetSource
       && ((result.sources?.length ?? 0) > 0 || Boolean(attachedDocumentId));
-    const finalForUser = dlpRecomposeEnabled
-      ? await recomposeForUser(fullResponse, {
-          citedDocumentIds: extractCitedDocumentIds(result.sources),
-          attachedDocumentIds: attachedDocumentId ? [attachedDocumentId as string] : [],
-          userId: req.userId!,
+    let finalForUser = fullResponse;
+    if (dlpRecomposeEnabled) {
+      const recomposed = await recomposeForUserWithReport(fullResponse, {
+        citedDocumentIds: extractCitedDocumentIds(result.sources),
+        attachedDocumentIds: attachedDocumentId ? [attachedDocumentId as string] : [],
+        userId: req.userId!,
+        workspaceId,
+        user: req.user,
+        isWidgetSource,
+      });
+      finalForUser = recomposed.text;
+      // Phase 248 (UNMASK-03): one event per successful unmask — after
+      // re-composition, before the masked canonical is persisted below. The
+      // seam never blocks the reply (fail-open, D-04).
+      if (recomposed.report !== null) {
+        await recordUnmaskEvent({
+          // UNMASK-06: attribute the event to the tenant that OWNS the chat,
+          // not the actor's membership org — a platform admin can act
+          // cross-org, and the owning org must see its own trail.
+          organizationId: chat.organizationId || req.organizationId!,
           workspaceId,
-          user: req.user,
-          isWidgetSource,
-        })
-      : fullResponse;
+          actorUserId: req.userId!,
+          chatId: chat.id,
+          surface: "chat",
+          ...recomposed.report,
+        });
+      }
+    }
 
     // Phase 115: retrieve accumulated DLP matches for SSE done event and metadata persistence
     const finalDlpMatches = getAndClearDlpMatches(chat.id);
+    // Phase 221 (D-06): the run's privacy ledger aggregate — consumed exactly
+    // once (single-consumption contract); rides the done payload + assistant
+    // metadata (Phase 222 contract pre-annotation, doneReason convention).
+    // Widget runs included — the VISITOR arm receives BOOLEAN ONLY payload
+    // (prohibition P5; the badge rendering is Phase 222).
+    const privacyRunSummary = getAndClearPrivacyRunSummary(chat.id);
 
     // DLP log event — fire once if any scan across the run had a match.
-    // quick 260829-m6p: matchTypes + matches derive from the accumulated
-    // flush matches of the WHOLE run (content + thinking + tail), not from
-    // finalScan alone. Matches are stored per the dlp filter-plugin precedent
-    // (dlp.input_match / non-streaming dlp.output_match both carry matches);
-    // this panel is admin-only + audit_log_immutable-gated and the same
-    // data already reaches the client via the done event / message metadata.
+    // quick 260829-m6p: matchTypes + matchCounts derive from the accumulated
+    // flush counts of the WHOLE run (content + thinking + tail), not from
+    // finalScan alone. SEC-05 (252-01, D-04): the metadata carries aggregated
+    // {type, count} only — the matched text is neither persisted nor logged.
     // 260829-n95: dlpScanEnabled (not dlpEnabled) — a bypassed run never
     // scans, so dlpHadMatch stays false anyway; the gate documents intent.
     if (dlpScanEnabled && dlpHadMatch) {
-      const matchTypes = [...new Set(dlpOutputMatches.map(m => m.type))];
+      const matchCounts: DlpMatchCount[] = [...dlpOutputCounts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([type, count]) => ({ type, count }));
       await logEvent("dlp", chat.id, "dlp.output_match", req.userId!, {
-        matchTypes,
-        matches: dlpOutputMatches.length > 0 ? dlpOutputMatches : undefined,
+        matchTypes: matchCounts.map(m => m.type),
+        matchCounts: matchCounts.length > 0 ? matchCounts : undefined,
         // 260829-ms8: origin surface — "widget" when the shared core was
         // entered via internalWidget.ts (X-Widget-Id header), "chat" for JWT.
         source: dlpSource,
@@ -1154,7 +1358,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // finalResponse, which is only the DLP tail-holdback ~64 char — extracting
     // from there would miss wikilinks in the body of the answer).
     const wikilinkSlugs = extractWikilinkSlugs(fullResponse);
-    const resolvedWikilinks = await resolveWikilinks(wikilinkSlugs);
+    // Phase 215 gap closure (CR-01): lattice-scoped link-map resolution
+    // (SC-1 — the body-less service arm narrows to the caller's visibleSet).
+    const wikiScope = await getVisibilityScope(req.userId!, req.user);
+    const resolvedWikilinks = await resolveWikilinks(wikilinkSlugs, undefined, wikiScope.visibleUserIds);
 
     // Extract MCP sources from tool calls (per D-16, D-17, D-18).
     // D-13: resolve UUID-prefixed tool names back to human-readable connection.name
@@ -1202,6 +1409,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
               modelUsed: result.resolvedModel ?? null,
               modelProvider: result.providerType ?? null,
               dlpMatches: finalDlpMatches.length > 0 ? finalDlpMatches : undefined,
+              // Phase 221 (D-06): the run's privacy aggregate (222 contract).
+              privacy: privacyRunSummary,
             }),
             // CR-03 (185-05, D-04): explicit org stamp.
             organizationId: req.organizationId!,
@@ -1288,6 +1497,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // Phase 115: dlp_matches — only present when DLP is enabled and matches found
       // 260829-n95: dlpScanEnabled — bypassed runs carry no matches.
       dlp_matches: dlpScanEnabled && finalDlpMatches.length > 0 ? finalDlpMatches : undefined,
+      // Phase 221 (D-06): the run's privacy aggregate — additive-optional,
+      // omitted (undefined) when the run produced no ledger rows (doneReason
+      // convention; old clients ignore unknown fields).
+      privacy: privacyRunSummary,
       // D-04 (Phase 94): additive optional — per-provider normalized
       // termination reason. Omitted (undefined) when not mappable; old
       // clients ignore the field (JS graceful on unknown object fields).
@@ -1305,6 +1518,13 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       // produced.
       pipeline: result.pipeline,
     });
+
+    // Phase 222 (D-03/PRIVIND-01): the reload-symmetry arm — the run's privacy
+    // aggregate is ALSO merged additively into the metadata of the turn's user
+    // message row (assistant row already carries it since 221). Fire-and-forget
+    // (PRIVLOG-04): the merge never gates the done event, which has already
+    // been sent above.
+    void mergePrivacyIntoLatestUserMessage(chat.id, privacyRunSummary);
 
     // Record widget analytics event if this is a widget-originated request (per D-03)
     const widgetId = req.headers["x-widget-id"] as string | undefined;
@@ -1344,7 +1564,11 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           sendSSE("error", err.payload);
           res.end();
         } else {
-          sendSSE("error", { error: (err instanceof Error ? err.message : String(err)) || "Agent execution failed" });
+          // Same info-disclosure rule as the 500 body (utils/httpError.ts):
+          // the real error is already in the server log above; the client gets
+          // a generic message instead of internal text. The structured
+          // QuotaError payload above is intentional and unaffected.
+          sendSSE("error", { error: "Agent execution failed" });
           res.end();
         }
       } catch {
@@ -1353,5 +1577,45 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     }
   }
 }
+
+/**
+ * Phase 10 fix — explicit stop.
+ *
+ * The streaming route aborts on `req.close`, but behind nginx that close does
+ * not reach the server until it writes, so a stop pressed during token
+ * generation never fires. This route aborts the run instead. Only the run's
+ * owner may stop it (the userId check applies on the owning replica too); the
+ * chat is resolved inside the workspace first, so a foreign id is a 404.
+ *
+ * Multi-instance: the run lives on whichever replica served the stream. A local
+ * miss publishes the stop on the Redis bus (`requestActiveRunAbort`), so the
+ * owner aborts it there. Without `REDIS_URL` the miss stays a 404 — the same
+ * in-process answer as before the bus existed.
+ */
+router.post(
+  "/:workspaceId/chat/:chatId/stop",
+  requireWorkspaceWriteAccess(),
+  async (req: Request, res: Response) => {
+    const { workspaceId, chatId } = req.params;
+    // Express 5 types params as `string | string[] | undefined`; named
+    // segments are strings, but narrow explicitly so the Prisma where-clause
+    // and the registry key stay string-typed.
+    if (typeof workspaceId !== "string" || typeof chatId !== "string") {
+      res.status(400).json({ error: "invalid_params" });
+      return;
+    }
+    const chat = await prisma.chat.findFirst({
+      where: { id: chatId, workspaceId },
+    });
+    if (!chat) {
+      res.status(404).json({ error: "chat_not_found" });
+      return;
+    }
+    const outcome = requestActiveRunAbort(chatId, req.userId!);
+    // 404 only when the run is neither here nor reachable. A relayed stop is
+    // accepted: pub/sub cannot tell whether some replica was holding the run.
+    res.status(outcome === "none" ? 404 : 200).json({ aborted: outcome !== "none" });
+  },
+);
 
 export default router;

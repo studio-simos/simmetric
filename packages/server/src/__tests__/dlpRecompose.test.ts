@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -67,20 +67,28 @@ jest.mock("../middleware/rbac", () => ({
 }));
 
 const mockBuildRecompositionMap = jest.fn();
-jest.mock("../services/dlpEntityService", () => ({
-  __esModule: true,
-  buildRecompositionMap: (...args: unknown[]) => mockBuildRecompositionMap(...args),
-  // buildPlaceholderRegex rides the REAL module (plan 04 unification — the
-  // export now lives in dlpEntityService.ts; the service-under-test imports
-  // it from there). Re-export the actual implementation so the
-  // tolerant-regex describe exercises the production definition.
-  buildPlaceholderRegex: jest.requireActual("../services/dlpEntityService").buildPlaceholderRegex,
-}));
+jest.mock("../services/dlpEntityService", () => {
+  const actual = jest.requireActual("../services/dlpEntityService");
+  return {
+    __esModule: true,
+    buildRecompositionMap: (...args: unknown[]) => mockBuildRecompositionMap(...args),
+    // The pure helpers ride the REAL module (plan 04 unification — the
+    // export now lives in dlpEntityService.ts; the service-under-test
+    // imports it from there). Re-export the actual implementations so the
+    // tolerant-regex describe exercises the production definition and the
+    // Phase 248 report path (entityClassesOf/hasResidualPlaceholder) does
+    // not call `undefined` on a successful re-composition.
+    buildPlaceholderRegex: actual.buildPlaceholderRegex,
+    entityClassesOf: actual.entityClassesOf,
+    hasResidualPlaceholder: actual.hasResidualPlaceholder,
+  };
+});
 
 import { logger } from "../utils/logger";
 import prisma from "../utils/prisma";
 import {
   recomposeForUser,
+  recomposeForUserWithReport,
   extractCitedDocumentIds,
   buildPlaceholderRegex,
 } from "../services/dlpRecomposeService";
@@ -446,7 +454,7 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
 
   it("fixed order: tail flush → recompose → chatMessage.create → sendSSE done (Pitfall 4)", () => {
     const tailFlush = chatTs.indexOf("fullResponse += finalResponse;");
-    const recompose = chatTs.indexOf("recomposeForUser(fullResponse");
+    const recompose = chatTs.indexOf("recomposeForUserWithReport(fullResponse");
     const persist = chatTs.indexOf("content: fullResponse,");
     const done = chatTs.indexOf('sendSSE("done"');
     expect(tailFlush).toBeGreaterThan(0);
@@ -483,7 +491,7 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
 
   it("non-streaming twin: recompose runs AFTER runOutlet, response carries the same additive content field", () => {
     const outlet = chatTs.indexOf("const outletCtx = await runOutlet");
-    const nsRecompose = chatTs.indexOf("recomposeForUser(finalResponse");
+    const nsRecompose = chatTs.indexOf("recomposeForUserWithReport(finalResponse");
     expect(outlet).toBeGreaterThan(0);
     expect(nsRecompose).toBeGreaterThan(outlet);
     expect(chatTs).toContain("content: finalForUserNs !== finalResponse ? finalForUserNs : undefined,");
@@ -492,7 +500,7 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
   it("no runOutlet-per-token re-composition (streaming stays placeholder-literal — D-09/Phase 100 Pitfall 4)", () => {
     // The recompose call must NOT sit inside the per-token onToken callback:
     // it appears exactly twice (stream-end + non-streaming twin).
-    const callCount = (chatTs.match(/recomposeForUser\(/g) ?? []).length;
+    const callCount = (chatTs.match(/recomposeForUserWithReport\(/g) ?? []).length;
     expect(callCount).toBe(2);
   });
 
@@ -508,5 +516,154 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
     expect(svc).toContain('import { resolveWorkspaceRole } from "../middleware/rbac"');
     // Never a direct workspaceAccess read in the recompose service.
     expect(svc).not.toContain("workspaceAccess");
+  });
+});
+
+describe("recomposeForUserWithReport — report contract (UNMASK-03, D-15/D-16/D-17)", () => {
+  const baseOpts = {
+    citedDocumentIds: [DOC_A],
+    attachedDocumentIds: [],
+    userId: USER_ID,
+    workspaceId: WS_ID,
+    user: unmaskUser,
+    isWidgetSource: false,
+  };
+
+  it("widget source → report null and no map load (the arm and the seam are never reached)", async () => {
+    const out = await recomposeForUserWithReport(maskedReader.text, {
+      ...baseOpts,
+      user: adminUser, // full permissions cannot override the widget gate
+      isWidgetSource: true,
+    });
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+  });
+
+  it("gate miss (toggle off) → report null: nothing to audit (D-03)", async () => {
+    gateOff();
+    const out = await recomposeForUserWithReport(maskedReader.text, baseOpts);
+    expect(out.report).toBeNull();
+  });
+
+  it("a known-class token left without a map entry → partial, replaced tokens only", async () => {
+    mockBuildRecompositionMap.mockResolvedValue(new Map([["[PERSON_1]", "Mario Rossi"]]));
+    const out = await recomposeForUserWithReport("[PERSON_1] e [GOV_ID_1]", baseOpts);
+
+    expect(out.text).toBe("Mario Rossi e [GOV_ID_1]");
+    expect(out.report).toMatchObject({
+      documentIds: [DOC_A],
+      placeholders: ["[PERSON_1]"],
+      entityClasses: ["PERSON"],
+      distinctCount: 1,
+      occurrences: 1,
+      outcome: "partial",
+    });
+
+    // V7 no-PII: the report path logs counts/classes only.
+    const serialized = JSON.stringify([
+      ...(logger.info as jest.Mock).mock.calls,
+      ...(logger.warn as jest.Mock).mock.calls,
+      ...(logger.error as jest.Mock).mock.calls,
+      ...(logger.debug as jest.Mock).mock.calls,
+    ]);
+    expect(serialized).not.toContain("Mario Rossi");
+    expect(serialized).not.toContain("Il firmatario");
+  });
+
+  it("no known-class token remains → full", async () => {
+    mockBuildRecompositionMap.mockResolvedValue(new Map([["[PERSON_1]", "Mario Rossi"]]));
+    const out = await recomposeForUserWithReport("[PERSON_1]", baseOpts);
+
+    expect(out.text).toBe("Mario Rossi");
+    expect(out.report).toMatchObject({
+      placeholders: ["[PERSON_1]"],
+      entityClasses: ["PERSON"],
+      distinctCount: 1,
+      occurrences: 1,
+      outcome: "full",
+    });
+  });
+
+  it("zero substitutions on a passed gate → report null (no audit event)", async () => {
+    mockBuildRecompositionMap.mockResolvedValue(new Map([["[PERSON_9]", "Nessuno"]]));
+    const out = await recomposeForUserWithReport(maskedReader.text, baseOpts);
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+  });
+});
+
+describe("Phase 248 plan 04 — audit seam wiring (UNMASK-03, source assertions)", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const chatTs = fs.readFileSync(path.resolve(__dirname, "../routes/chat.ts"), "utf8");
+
+  /** Slice one arm: from its recompose gate to the persistence site. */
+  function armBlock(gateMarker: string, endMarker: string): string {
+    const start = chatTs.indexOf(gateMarker);
+    const end = chatTs.indexOf(endMarker, start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    return chatTs.slice(start, end);
+  }
+
+  it("exactly one recordUnmaskEvent per arm, carrying the request tenant and the chat scope", () => {
+    const nsArm = armBlock("const dlpRecomposeEnabledNs", "// Save assistant response");
+    const streamArm = armBlock("const dlpRecomposeEnabled =", "const finalDlpMatches");
+
+    for (const arm of [nsArm, streamArm]) {
+      expect((arm.match(/recordUnmaskEvent\(/g) ?? []).length).toBe(1);
+      // T-248-08: the tenant is the chat's resource tenant (UNMASK-06), with
+      // the request context only as a legacy fallback.
+      expect(arm).toContain("organizationId: chat.organizationId || req.organizationId!");
+      expect(arm).toContain("chatId: chat.id");
+      expect(arm).toContain('surface: "chat"');
+      // The report is the only gate: null means gate miss or zero substitutions.
+      expect(arm).toContain("recomposed.report !== null");
+    }
+  });
+
+  it("the write sits after re-composition and before the matching persistence site", () => {
+    // Non-streaming arm.
+    const nsStart = chatTs.indexOf("const dlpRecomposeEnabledNs");
+    const nsCreate = chatTs.indexOf("const assistantMessage = await prisma.chatMessage.create", nsStart);
+    const nsRecompose = chatTs.indexOf("recomposeForUserWithReport(finalResponse", nsStart);
+    const nsEvent = chatTs.indexOf("recordUnmaskEvent({", nsStart);
+    expect(nsRecompose).toBeGreaterThan(nsStart);
+    expect(nsEvent).toBeGreaterThan(nsRecompose);
+    expect(nsCreate).toBeGreaterThan(nsEvent);
+
+    // Streaming arm — the bare `assistantMessage =` assignment, strictly after
+    // the non-streaming create site.
+    const streamStart = chatTs.indexOf("const dlpRecomposeEnabled =", nsCreate);
+    const streamCreate = chatTs.indexOf("assistantMessage = await prisma.chatMessage.create", streamStart);
+    const streamRecompose = chatTs.indexOf("recomposeForUserWithReport(fullResponse", streamStart);
+    const streamEvent = chatTs.indexOf("recordUnmaskEvent({", streamStart);
+    expect(streamRecompose).toBeGreaterThan(streamStart);
+    expect(streamEvent).toBeGreaterThan(streamRecompose);
+    expect(streamCreate).toBeGreaterThan(streamEvent);
+  });
+
+  it("the persisted metadata never references the report or the re-composed text (T-248-09)", () => {
+    const nsSite = chatTs.indexOf("const assistantMessage = await prisma.chatMessage.create");
+    const nsEnd = chatTs.indexOf("organizationId: req.organizationId!", nsSite);
+    const nsBlock = chatTs.slice(nsSite, nsEnd);
+    expect(nsBlock).toContain("content: finalResponse,");
+    expect(nsBlock).not.toContain("recomposed");
+
+    // The streaming `assistantMessage =` assignment, strictly after the
+    // non-streaming create's org stamp (the bare substring also occurs inside
+    // the `const assistantMessage =` declaration itself).
+    const streamSite = chatTs.indexOf("assistantMessage = await prisma.chatMessage.create", nsEnd);
+    const streamEnd = chatTs.indexOf("organizationId: req.organizationId!", streamSite);
+    const streamBlock = chatTs.slice(streamSite, streamEnd);
+    expect(streamBlock).toContain("content: fullResponse,");
+    expect(streamBlock).not.toContain("recomposed");
+    expect(streamBlock).not.toContain("finalForUser");
+  });
+
+  it("no stale recomposeForUser( call or import remains in chat.ts", () => {
+    expect(chatTs).not.toMatch(/recomposeForUser\(/);
+    expect(chatTs).toContain("recomposeForUserWithReport,");
   });
 });

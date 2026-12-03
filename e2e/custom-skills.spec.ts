@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -38,6 +38,11 @@
  *       in the raw body → the captured upstream chat body has NO skillCall
  *       (widgetChatRequestSchema strips it — Pitfall 6 / T-190-28).
  *
+ * Phase 245 revokes the phase-243 "not ported in v0.32" disposition for the
+ * skills palette and the `skillCall` transport: the (d)/(e) palette and
+ * invocation arms below EXECUTE against the shipped composer palette
+ * (`skills-palette-item-${slug}`) and the client-side `skillCall` transport.
+ *
  * Loud-fail semantics (never green-empty): fixture users and the builtin
  * probe row are seeded by THIS spec via makeE2ePrisma with FK-cascading
  * cleanup in afterAll; a seed failure fails the suite with setup guidance
@@ -46,9 +51,11 @@
  */
 
 import { test, expect, type APIRequestContext, type Page } from "./fixtures";
+import { featureEnabled, WIDGET_SKIP_REASON } from "./lib/licenseGate";
+import { FRONTEND_ORIGIN, SERVER_ORIGIN, WIDGET_ORIGIN } from "./lib/endpoints";
+import { englishStorageState } from "./lib/language";
 import { makeE2ePrisma } from "./lib/prisma";
 
-const SERVER_URL = "http://localhost:3000";
 // The admin-seeded default-org workspace ("Elegregio") — globalSetup
 // seedWorkspaceAndChat guarantees it exists (Phase 103 D-01).
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66";
@@ -71,7 +78,7 @@ let capturedStreamBody: string | null = null;
 
 /** Admin login via the API (adminLoginToken idiom — upload-chat-rag.spec.ts). */
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: ADMIN_USERNAME, password: ADMIN_PASSWORD },
     timeout: 10000,
   });
@@ -82,7 +89,7 @@ async function adminLoginToken(request: APIRequestContext): Promise<string> {
 
 /** Generic user login via the API (per-request resolution idiom). */
 async function userLoginToken(username: string, password: string): Promise<string> {
-  const res = await fetch(`${SERVER_URL}/api/auth/login`, {
+  const res = await fetch(`${SERVER_ORIGIN}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
@@ -93,18 +100,17 @@ async function userLoginToken(username: string, password: string): Promise<strin
 }
 
 /** In-page API probe — the cross-tenant.spec.ts idiom: fetch from the
- *  logged-in page context with the localStorage token. Arms (a)-(c) probe
- *  via node fetch (the users own zero workspaces, so the page-context login
- *  flow cannot mount the shell); this helper stays for the in-page probes
- *  the (d)/(e) browser arms could add — kept as the documented idiom
- *  (workspace-access.spec.ts (b) arm) so future arms don't re-derive it. */
+ *  logged-in page context with the localStorage token. The path must stay
+ *  relative: the probe is same-origin through the preview server's /api proxy,
+ *  the only hop the enforced connect-src 'self' CSP admits. Node-side fetches
+ *  in this file are CSP-irrelevant and keep SERVER_ORIGIN. */
 async function probeApi(
   page: Page,
   args: { method: string; path: string; body?: unknown },
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   return page.evaluate(async ({ method, path, body }) => {
     const token = localStorage.getItem("token");
-    const res = await fetch(`http://localhost:3000${path}`, {
+    const res = await fetch(path, {
       method,
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -228,7 +234,7 @@ async function cleanupFixtures(): Promise<void> {
 const DEFAULT_PROJECT_ID = "2da7629e-2221-4ddf-a91d-8e27ea7a7be4"; // "Simmetrico"
 async function seedRestoreKeys(page: Page): Promise<void> {
   await page.addInitScript(({ wsId, projId }) => {
-    localStorage.setItem("language", "en");
+    localStorage.setItem("simmetric-language", "en");
     localStorage.setItem("lastProjectId", projId);
     localStorage.setItem("lastWorkspaceId", wsId);
   }, { wsId: WORKSPACE_ID, projId: DEFAULT_PROJECT_ID });
@@ -263,13 +269,13 @@ async function captureChatStream(page: Page): Promise<void> {
 async function createChatViaApi(request: APIRequestContext, token: string): Promise<string> {
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   await request
-    .post(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chat`, {
+    .post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
       headers,
       data: { message: `skills e2e setup ${RUN_SUFFIX}` },
       timeout: 8000,
     })
     .catch(() => { /* LLM may error — Chat row exists either way */ });
-  const res = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
+  const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
   if (!res.ok()) throw new Error(`createChatViaApi: list failed (${res.status()})`);
   const chats = await res.json();
   const list = Array.isArray(chats) ? chats : chats.chats;
@@ -290,25 +296,27 @@ async function createChatViaApi(request: APIRequestContext, token: string): Prom
  *  on first paint so the composer mounts). */
 async function openChat(page: Page, chatId: string): Promise<void> {
   await page.goto("/");
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 5000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  // The shipped Input renders no `type` attribute for a text field (243), so
+  // the label's htmlFor id is the stable handle.
+  await page.waitForSelector("input#username", { timeout: 5000 }).catch(() => {});
+  const usernameInput = page.locator("input#username");
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill(ADMIN_USERNAME);
-    await page.locator('input[type="password"]').first().fill(ADMIN_PASSWORD);
+    await page.locator("input#password").fill(ADMIN_PASSWORD);
     await page.locator('button[type="submit"]').click();
     await page.locator("header").waitFor({ state: "visible", timeout: 10000 });
   }
   // The chatWithRagPage/mcp-pin-use shape: login, then a full navigation to
-  // /chat/:id (the "*" catch-all redirects to "/" — the reconciler loadChat()s
-  // the seeded lastChatId and the composer mounts).
+  // /chat/:id; the composer placeholder is the shipped readiness signal (and
+  // proves the `simmetric-language` seed reached the client).
   await page.goto(`/chat/${chatId}`);
-  await page.locator("textarea").first().waitFor({ state: "visible", timeout: 20000 });
+  await page.getByPlaceholder("Send a message...").waitFor({ state: "visible", timeout: 20000 });
 }
 
-/** Type the given text into the chat textarea (fill, so prior input is
- *  replaced) and press Enter (no shift) — the parser arm fires. */
+/** Type the given text into the shipped composer (fill, so prior input is
+ *  replaced) and press Enter (no shift) — the send fires. */
 async function typeAndEnter(page: Page, text: string): Promise<void> {
-  const textarea = page.locator("textarea").first();
+  const textarea = page.getByPlaceholder("Send a message...");
   await textarea.fill(text);
   await textarea.press("Enter");
 }
@@ -384,7 +392,7 @@ test.describe("Custom skills battery", () => {
     expect(builtinRowId, "builtin probe row must be seeded (never green-empty)").toBeTruthy();
 
     // The admin's global skill (the (b)/(d)/(e) arms consume it).
-    const create = await fetch(`${SERVER_URL}/api/skills`, {
+    const create = await fetch(`${SERVER_ORIGIN}/api/skills`, {
       method: "POST",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -405,7 +413,7 @@ test.describe("Custom skills battery", () => {
     expect(globalSkillId, "create must return the row id (consumed by later arms)").toBeTruthy();
 
     // Reserved slug ("model") → 400 (D-08 reserved-slug validation).
-    const reserved = await fetch(`${SERVER_URL}/api/skills`, {
+    const reserved = await fetch(`${SERVER_ORIGIN}/api/skills`, {
       method: "POST",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -421,7 +429,7 @@ test.describe("Custom skills battery", () => {
     expect(reserved.status, "reserved-slug create must be 400").toBe(400);
 
     // Duplicate slug → 409 (P2002 tombstone-aware partial unique).
-    const dup = await fetch(`${SERVER_URL}/api/skills`, {
+    const dup = await fetch(`${SERVER_ORIGIN}/api/skills`, {
       method: "POST",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -446,7 +454,7 @@ test.describe("Custom skills battery", () => {
     // shell (and the palette arms (d)/(e) ride the admin, who owns
     // workspaces). User A's create rides the REAL permission chain via the
     // authenticated fetch below.
-    const createA = await fetch(`${SERVER_URL}/api/skills`, {
+    const createA = await fetch(`${SERVER_ORIGIN}/api/skills`, {
       method: "POST",
       headers: { Authorization: `Bearer ${userAToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -465,7 +473,7 @@ test.describe("Custom skills battery", () => {
 
     // User B's custom list: does NOT contain A's personal; DOES contain the
     // admin's global; existence-hiding is the D-05 filter contract.
-    const listB = await fetch(`${SERVER_URL}/api/skills`, {
+    const listB = await fetch(`${SERVER_ORIGIN}/api/skills`, {
       headers: { Authorization: `Bearer ${userBToken}` },
     });
     expect(listB.status, "user B skills list must be 200").toBe(200);
@@ -484,7 +492,7 @@ test.describe("Custom skills battery", () => {
     ).toBe(true);
 
     // User A's list contains their own personal skill.
-    const listA = await fetch(`${SERVER_URL}/api/skills`, {
+    const listA = await fetch(`${SERVER_ORIGIN}/api/skills`, {
       headers: { Authorization: `Bearer ${userAToken}` },
     });
     expect(listA.status, "user A skills list must be 200").toBe(200);
@@ -499,7 +507,7 @@ test.describe("Custom skills battery", () => {
     // Guard: the seeded builtin row must exist (a missing row means the seed
     // silently failed — fail loudly, never vacuously).
     expect(builtinRowId, "builtin probe row must be seeded in beforeAll").toBeTruthy();
-    const putRes = await fetch(`${SERVER_URL}/api/skills/${builtinRowId}`, {
+    const putRes = await fetch(`${SERVER_ORIGIN}/api/skills/${builtinRowId}`, {
       method: "PUT",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({ description: "attempted edit" }),
@@ -508,7 +516,7 @@ test.describe("Custom skills battery", () => {
     const putBody = (await putRes.json()) as { error?: string };
     expect(putBody.error, "D-16 edit literal").toBe("Cannot edit built-in skill");
 
-    const delRes = await fetch(`${SERVER_URL}/api/skills/${builtinRowId}`, {
+    const delRes = await fetch(`${SERVER_ORIGIN}/api/skills/${builtinRowId}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${adminToken}` },
     });
@@ -517,20 +525,18 @@ test.describe("Custom skills battery", () => {
     expect(delBody.error, "D-16 delete literal").toBe("Cannot delete built-in skill");
   });
 
-  test("(d) autocomplete + invocation: palette lists custom skills; positional + key=value skillCall captured; unmatched → normal message", async ({ browser, request }) => {
+  test("(d) autocomplete palette lists and inserts the visible custom skill", async ({ browser, request }) => {
     // The chat rides the API BEFORE the browser context exists (the
     // chatWithRagPage fixture order — createChatId then the page).
     const token = await userLoginToken(ADMIN_USERNAME, ADMIN_PASSWORD);
     const chatId = await createChatViaApi(request, token);
 
-    const context = await browser.newContext();
+    const context = await browser.newContext({ storageState: englishStorageState() });
     const page = await context.newPage();
 
     // Init script FIRST (registered before any route) — the fixture idiom.
-    // The restore() seam (App.tsx:214-258) reads the seeded keys on first
-    // paint; the workspace selection makes the composer mount. Values ride
-    // the ARG object (addInitScript serializes the function source — outer
-    // consts are not captured; the arm-(d) root cause, see seedRestoreKeys).
+    // The seeded keys make restore() select the workspace on first paint so
+    // the composer mounts (seedRestoreKeys).
     await seedRestoreKeys(page);
 
     // The SSE capture MUST be registered BEFORE navigation (fixtures idiom).
@@ -539,30 +545,59 @@ test.describe("Custom skills battery", () => {
 
     await openChat(page, chatId);
 
-    // (d1) Typing "/" opens the palette and lists the visible custom skill.
-    const textarea = page.locator("textarea").first();
+    const textarea = page.getByPlaceholder("Send a message...");
+    const paletteRow = page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`);
+
+    // (d1) Typing "/" (no trailing space) opens the palette and lists the
+    // visible custom skill (D-07/D-10). A trailing space would trip the
+    // composer's space-after-slug close rule and the row would never render.
     await textarea.fill("/");
     await expect(
-      page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`),
+      paletteRow,
       "the palette must list the visible custom skill (D-10)",
     ).toBeVisible({ timeout: 10000 });
 
-    // (d2) Filtering while typing: the prefix narrows to the matching row.
+    // (d2) Filtering while typing: the prefix narrows the matching rows.
     await textarea.fill(`/${GLOBAL_SLUG.slice(0, 10)}`);
-    await expect(page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`)).toBeVisible();
-    const others = page.locator('[data-testid^="skills-palette-item-"]');
+    await expect(paletteRow).toBeVisible();
+    const rows = page.locator('[data-testid^="skills-palette-item-"]');
     await expect
-      .poll(async () => others.count(), { timeout: 5000, message: "filter must narrow the selectable rows" })
+      .poll(async () => rows.count(), { timeout: 5000, message: "filter must narrow the selectable rows" })
       .toBeLessThanOrEqual(2);
 
-    // (d3) Selecting a row inserts "/slug " WITHOUT sending (UI-SPEC contract)
-    // and closes the palette (space-disambiguation).
-    await page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`).click();
+    // (d3) Selecting a row inserts "/slug " WITHOUT sending (UI-SPEC §3) and
+    // closes the palette (space-disambiguation).
+    await paletteRow.click();
     await expect(textarea, "selection must insert '/slug ' into the input").toHaveValue(`/${GLOBAL_SLUG} `);
-    await expect(page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`)).not.toBeVisible();
+    await expect(paletteRow).not.toBeVisible();
+
+    await context.close();
+  });
+
+  test("(d) positional and key=value invocations carry skillCall", async ({ browser, request }) => {
+    const token = await userLoginToken(ADMIN_USERNAME, ADMIN_PASSWORD);
+    const chatId = await createChatViaApi(request, token);
+
+    const context = await browser.newContext({ storageState: englishStorageState() });
+    const page = await context.newPage();
+    await seedRestoreKeys(page);
+    capturedStreamBody = null;
+    await captureChatStream(page);
+    await openChat(page, chatId);
+
+    const textarea = page.getByPlaceholder("Send a message...");
+    const paletteRow = page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`);
+
+    // Palette-visible precondition (RESEARCH Pitfall 4): the catalog warms on
+    // mount, so proving the row renders before the send guarantees the
+    // invocable set resolved and the transport will resolve the slug. Fill "/"
+    // (never "/slug " with a trailing space — that closes the palette).
+    await textarea.fill("/");
+    await expect(paletteRow).toBeVisible({ timeout: 10000 });
 
     // (d4) Positional invocation: "/slug Ciao mondo" → skillCall with input,
-    // AND message = the full typed text (D-11).
+    // AND message = the full typed text (D-09/D-11).
+    capturedStreamBody = null;
     await typeAndEnter(page, `/${GLOBAL_SLUG} Ciao mondo`);
     await expect
       .poll(async () => capturedStreamBody, {
@@ -576,7 +611,10 @@ test.describe("Custom skills battery", () => {
     expect(positionalBody.skillCall!.params, "positional maps to the first required field").toEqual({ input: "Ciao mondo" });
     expect(positionalBody.message, "the FULL typed text is the message (D-11)").toBe(`/${GLOBAL_SLUG} Ciao mondo`);
 
-    // (d5) key=value invocation with a quoted value (D-09 grammar).
+    // (d5) key=value invocation with a quoted value (D-09 grammar) — the
+    // palette-visible precondition runs again after the send cleared the field.
+    await textarea.fill("/");
+    await expect(paletteRow).toBeVisible({ timeout: 10000 });
     capturedStreamBody = null;
     await typeAndEnter(page, `/${GLOBAL_SLUG} input="Ciao" targetLang=Spanish`);
     await expect
@@ -584,10 +622,31 @@ test.describe("Custom skills battery", () => {
       .toBeTruthy();
     const kvBody = JSON.parse(capturedStreamBody!) as CapturedChatBody;
     expect(kvBody.skillCall, "key=value invocation must carry skillCall").toBeTruthy();
+    expect(kvBody.skillCall!.slug).toBe(GLOBAL_SLUG);
     expect(kvBody.skillCall!.params, "quoted key=value grammar (D-09)").toEqual({
       input: "Ciao",
       targetLang: "Spanish",
     });
+    expect(kvBody.message, "the FULL typed text is the message (D-11)").toBe(
+      `/${GLOBAL_SLUG} input="Ciao" targetLang=Spanish`,
+    );
+
+    await context.close();
+  });
+
+  test("(d) unmatched and builtin slugs send as normal messages", async ({ browser, request }) => {
+    const token = await userLoginToken(ADMIN_USERNAME, ADMIN_PASSWORD);
+    const chatId = await createChatViaApi(request, token);
+
+    const context = await browser.newContext({ storageState: englishStorageState() });
+    const page = await context.newPage();
+    // Init script FIRST (registered before any route): `simmetric-language` + the
+    // workspace keys make the composer mount on first paint.
+    await seedRestoreKeys(page);
+    // The SSE capture MUST be registered BEFORE navigation (fixtures idiom).
+    capturedStreamBody = null;
+    await captureChatStream(page);
+    await openChat(page, chatId);
 
     // (d6) Unmatched slug → NO skillCall — the never-error rule (D-08): the
     // typed text sends as a normal message.
@@ -620,15 +679,14 @@ test.describe("Custom skills battery", () => {
     await context.close();
   });
 
-  test("(e) lifecycle: PUT updates the template (visible via GET + new-chat defaultParams); DELETE stops resolution (palette drops the row; typed text sends normally)", async ({ browser, request }) => {
+  test("(e) edit: PUT persists the updated template (node + in-page GET)", async ({ browser, request }) => {
     // Guard: the global skill from (a) must exist — a missing row means an
     // earlier arm failed; never vacuous.
     expect(globalSkillId, "globalSkillId from (a) must exist").toBeTruthy();
 
     // (e1) Admin edits the skill's template via PUT (different wording + a new
-    // default param) — per-request DB resolution (D-15) means a NEW chat
-    // resolves the UPDATED config with no hooks.
-    const putRes = await fetch(`${SERVER_URL}/api/skills/${globalSkillId}`, {
+    // default param) — per-request DB resolution (D-15).
+    const putRes = await fetch(`${SERVER_ORIGIN}/api/skills/${globalSkillId}`, {
       method: "PUT",
       headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -636,20 +694,15 @@ test.describe("Custom skills battery", () => {
         // The D-04 superRefine enforces placeholder↔properties coherence only
         // when the patch carries BOTH sides — a template-only patch would
         // 400 against the persisted schema, so the edit carries the schema.
-        // The edit ALSO promotes targetLang to REQUIRED: parseSkillArgs fills
-        // REQUIRED keys from defaultParams (optional keys stay client-absent
-        // — the defaults ride server-side compileTemplate), so the promoted
-        // requirement makes the UPDATED default observable in the captured
-        // client params (the plan's "updated defaultParams in a NEW chat").
         config: { template: "TRANSLATE-UPDATED to {{targetLang}}: {{input}}", defaultParams: { targetLang: "Italian" }, injectAs: "user" },
         inputSchema: { properties: { input: { type: "string" }, targetLang: { type: "string" } }, required: ["input", "targetLang"] },
       }),
     });
     expect(putRes.status, "admin edit must be 200").toBe(200);
 
-    // The LLM-visible surface stays mocked (prohibition) — the edit is proven
-    // via the API surface: a follow-up GET /:id shows the NEW config.
-    const getRes = await fetch(`${SERVER_URL}/api/skills/${globalSkillId}`, {
+    // The edit is proven via the API surface: a follow-up GET /:id shows the
+    // NEW config.
+    const getRes = await fetch(`${SERVER_ORIGIN}/api/skills/${globalSkillId}`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(getRes.status, "GET /:id after edit must be 200").toBe(200);
@@ -659,20 +712,15 @@ test.describe("Custom skills battery", () => {
       "the edit must be persisted (new default param visible on GET)",
     ).toBe("Italian");
 
-    // (e2) A NEW chat invocation with the updated default: "/slug Salve"
-    // fills targetLang from the UPDATED defaultParams (the new-chat
-    // resolution contract — SC-1, asserted via the captured body's params).
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    await seedRestoreKeys(page);
-    capturedStreamBody = null;
-    await captureChatStream(page);
+    // The in-page probeApi idiom re-reads the edited row from the LOGGED-IN
+    // page context (the cross-tenant idiom) — the same GET /:id through the
+    // probe seam.
     const token = await userLoginToken(ADMIN_USERNAME, ADMIN_PASSWORD);
     const chatId = await createChatViaApi(request, token);
+    const context = await browser.newContext({ storageState: englishStorageState() });
+    const page = await context.newPage();
+    await seedRestoreKeys(page);
     await openChat(page, chatId);
-    // (e1.1) The in-page probeApi idiom re-reads the edited row from the
-    // LOGGED-IN page context (the cross-tenant idiom) — the same GET /:id
-    // the node-side fetch proved, now exercised through the probe seam.
     const probeGet = await probeApi(page, { method: "GET", path: `/api/skills/${globalSkillId}` });
     expect(probeGet.status, "in-page GET /:id after edit must be 200").toBe(200);
     const probedRow = probeGet.body as { config?: { defaultParams?: Record<string, string> } };
@@ -680,6 +728,46 @@ test.describe("Custom skills battery", () => {
       probedRow.config?.defaultParams?.targetLang,
       "the in-page probe sees the UPDATED config (per-request DB resolution)",
     ).toBe("Italian");
+    await context.close();
+  });
+
+  test("(e) post-edit default params fill a new-chat invocation", async ({ browser, request }) => {
+    // Guard: the global skill from (a) must exist and (e) edit must have run.
+    expect(globalSkillId, "globalSkillId from (a) must exist").toBeTruthy();
+
+    const token = await userLoginToken(ADMIN_USERNAME, ADMIN_PASSWORD);
+    const chatId = await createChatViaApi(request, token);
+    const context = await browser.newContext({ storageState: englishStorageState() });
+    const page = await context.newPage();
+    await seedRestoreKeys(page);
+    capturedStreamBody = null;
+    await captureChatStream(page);
+    await openChat(page, chatId);
+
+    // The in-page probeApi idiom re-reads the edited row from the LOGGED-IN
+    // page context (the cross-tenant idiom) — the same GET /:id through the
+    // probe seam.
+    const probeGet = await probeApi(page, { method: "GET", path: `/api/skills/${globalSkillId}` });
+    expect(probeGet.status, "in-page GET /:id after edit must be 200").toBe(200);
+    const probedRow = probeGet.body as { config?: { defaultParams?: Record<string, string> } };
+    expect(
+      probedRow.config?.defaultParams?.targetLang,
+      "the in-page probe sees the UPDATED config (per-request DB resolution)",
+    ).toBe("Italian");
+
+    const textarea = page.getByPlaceholder("Send a message...");
+    const paletteRow = page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`);
+
+    // Palette-visible precondition (RESEARCH Pitfall 4): fill "/" so the row
+    // renders (a trailing space would close the palette), proving the catalog
+    // resolved before the invocation send.
+    await textarea.fill("/");
+    await expect(paletteRow).toBeVisible({ timeout: 10000 });
+
+    // (e2) A NEW chat invocation with the updated default: "/slug Salve"
+    // fills targetLang from the UPDATED defaultParams (SC-1, asserted via the
+    // captured body's params).
+    capturedStreamBody = null;
     await typeAndEnter(page, `/${GLOBAL_SLUG} Salve`);
     await expect
       .poll(async () => capturedStreamBody, { timeout: 15000, message: "the post-edit invocation must be captured" })
@@ -691,39 +779,35 @@ test.describe("Custom skills battery", () => {
       postEditBody.skillCall!.params.targetLang,
       "the UPDATED default param fills in a NEW chat (edit lifecycle — SC-1)",
     ).toBe("Italian");
-    await context.close();
+    expect(postEditBody.message, "the FULL typed text is the message (D-11)").toBe(`/${GLOBAL_SLUG} Salve`);
 
-    // (e3) DELETE the skill (soft delete) → the slug no longer matches.
-    const delRes = await fetch(`${SERVER_URL}/api/skills/${globalSkillId}`, {
+    await context.close();
+  });
+
+  test("(e) delete: DELETE succeeds and the deleted slug sends as a normal message", async ({ browser, request }) => {
+    // Guard: the global skill from (a) must exist.
+    expect(globalSkillId, "globalSkillId from (a) must exist").toBeTruthy();
+
+    // (e3) DELETE the skill (soft delete) → the slug no longer resolves.
+    const delRes = await fetch(`${SERVER_ORIGIN}/api/skills/${globalSkillId}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(delRes.status, "admin delete must be 200").toBe(200);
 
-    // (e3.1) The palette no longer lists the deleted slug (FRESH context —
-    // the palette renders from a refetched useSkills cache; a reused context
-    // could serve the stale 5-min TanStack cache and mask the deletion).
-    const context2 = await browser.newContext();
-    const page2 = await context2.newPage();
-    await seedRestoreKeys(page2);
-    capturedStreamBody = null;
-    await captureChatStream(page2);
-    // The (e3) palette/normal-send probes ride the ADMIN (user A owns zero
-    // workspaces — requireWorkspaceWriteAccess() 404s the chat-create and
-    // createChatViaApi would throw; the D-05 visibility contract was already
-    // proven by arm (b)'s API probes).
-    const chatId2 = await createChatViaApi(request, adminToken);
-    await openChat(page2, chatId2);
-    const textarea2 = page2.locator("textarea").first();
-    await textarea2.fill("/");
-    await expect(
-      page2.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`),
-      "the palette must NOT list the deleted skill (delete lifecycle — SC-1)",
-    ).toHaveCount(0, { timeout: 10000 });
-
     // (e3.2) Typing the deleted slug sends as a NORMAL message (no skillCall).
+    // A FRESH context: the chat rides the admin (user A owns zero workspaces —
+    // requireWorkspaceWriteAccess() 404s the chat-create).
+    const context = await browser.newContext({ storageState: englishStorageState() });
+    const page = await context.newPage();
+    await seedRestoreKeys(page);
     capturedStreamBody = null;
-    await typeAndEnter(page2, `/${GLOBAL_SLUG} hi`);
+    await captureChatStream(page);
+    const chatId = await createChatViaApi(request, adminToken);
+    await openChat(page, chatId);
+
+    capturedStreamBody = null;
+    await typeAndEnter(page, `/${GLOBAL_SLUG} hi`);
     await expect
       .poll(async () => capturedStreamBody, { timeout: 15000, message: "the post-delete send must be captured" })
       .toBeTruthy();
@@ -734,11 +818,55 @@ test.describe("Custom skills battery", () => {
     ).toBeUndefined();
     expect(postDeleteBody.message).toBe(`/${GLOBAL_SLUG} hi`);
 
-    await context2.close();
+    await context.close();
+  });
+
+  test("(e) palette no longer lists the deleted skill", async ({ browser, request }) => {
+    // The preceding (e) delete arm soft-deleted GLOBAL_SLUG; this arm proves
+    // the palette drops the row and a typed send falls through to a normal
+    // message. A FRESH context: a reused one could serve the stale TanStack
+    // skills cache and mask the deletion.
+    const token = await userLoginToken(ADMIN_USERNAME, ADMIN_PASSWORD);
+    const chatId = await createChatViaApi(request, token);
+    const context = await browser.newContext({ storageState: englishStorageState() });
+    const page = await context.newPage();
+    await seedRestoreKeys(page);
+    capturedStreamBody = null;
+    await captureChatStream(page);
+    await openChat(page, chatId);
+
+    const textarea = page.getByPlaceholder("Send a message...");
+
+    // Fill "/" and wait for the palette to finish loading (the listbox renders
+    // only once the catalog query resolves — `toHaveCount(0)` alone would pass
+    // before the rows ever render).
+    await textarea.fill("/");
+    await expect(page.getByRole("listbox", { name: "Skills" })).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.getByTestId(`skills-palette-item-${GLOBAL_SLUG}`),
+      "the palette must NOT list the deleted skill (delete lifecycle — SC-1)",
+    ).toHaveCount(0);
+
+    // The deleted slug sends as a NORMAL message (no skillCall).
+    capturedStreamBody = null;
+    await typeAndEnter(page, `/${GLOBAL_SLUG} hi`);
+    await expect
+      .poll(async () => capturedStreamBody, { timeout: 15000, message: "the post-delete send must be captured" })
+      .toBeTruthy();
+    const postDeleteBody = JSON.parse(capturedStreamBody!) as CapturedChatBody;
+    expect(
+      postDeleteBody.skillCall,
+      "the deleted slug must NOT resolve (delete lifecycle — SC-1: the typed text sends as a normal message)",
+    ).toBeUndefined();
+    expect(postDeleteBody.message).toBe(`/${GLOBAL_SLUG} hi`);
+
+    await context.close();
   });
 
 
   test("(f) widget-strip pin: skillCall in the raw widget chat body → the upstream chat body carries NO skillCall (Pitfall 6 e2e half)", async ({ request }) => {
+    // EE gate: the widget chat proxy rides widget_enabled (enterprise-only).
+    test.skip(!(await featureEnabled(request, "widget_enabled")), WIDGET_SKIP_REASON);
     // The widget chat path is the widget SERVICE's proxy (:3211
     // /api/chat/:widgetId/stream → server /api/internal/widget/chat/stream).
     // The widget-embed spec drives the REAL widget session chain (parent
@@ -767,8 +895,14 @@ test.describe("Custom skills battery", () => {
 
     // Obtain a REAL widget session token (the widgetPage fixture idiom —
     // validateSession requires a WidgetSession DB row server-side).
-    const sessionRes = await request.post("http://localhost:3211/api/sessions", {
+    const sessionRes = await request.post(`${WIDGET_ORIGIN}/api/sessions`, {
       data: { widgetId },
+      // The E2E widget's allowlist is [FRONTEND_ORIGIN]; a session-creating
+      // route denies an undecidable origin. A browser embed always carries the
+      // parent's Referer on the iframe document GET, which the widget service
+      // forwards as X-Widget-Origin — send it here too instead of skipping the
+      // origin chain (WINDOWS 253.1: arm (f) used to 403 on this).
+      headers: { Referer: FRONTEND_ORIGIN },
       timeout: 10000,
     });
     if (!sessionRes.ok()) {
@@ -785,11 +919,14 @@ test.describe("Custom skills battery", () => {
     // schema strips the field, so the upstream body cannot carry it — the
     // unit proxy tests pin the upstream composition; this e2e arm pins that
     // the browser→proxy boundary neither errors NOR streams skill evidence).
-    const probe = await fetch(`http://localhost:3211/api/chat/${widgetId}/stream`, {
+    const probe = await fetch(`${WIDGET_ORIGIN}/api/chat/${widgetId}/stream`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Session-Token": sessionToken,
+        // Same origin chain as the session POST above (session-policy routes
+        // deny an undecidable origin for a restricted widget).
+        Referer: FRONTEND_ORIGIN,
       },
       body: JSON.stringify({
         message: "widget strip probe",

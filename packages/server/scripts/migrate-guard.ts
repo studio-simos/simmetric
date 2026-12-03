@@ -40,7 +40,7 @@ interface AppliedMigrationRow {
  * Prisma does not generate a model for this table, so `$queryRaw` is required
  * (Pitfall 1 — AGENTS.md raw-query pattern, tagged template literal).
  */
-export async function getAppliedMigrationNames(): Promise<Set<string>> {
+async function getAppliedMigrationNames(): Promise<Set<string>> {
   const rows = await prisma.$queryRaw<AppliedMigrationRow[]>`
     SELECT migration_name FROM _prisma_migrations
   `;

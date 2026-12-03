@@ -1,0 +1,61 @@
+name: Renovate
+
+# INERT BY DESIGN (Phase 254, QUAL-02 / D-08).
+#
+# This workflow is committed but does NOT do anything useful yet: the owner
+# must create the `renovate` ENVIRONMENT (not a repository secret — see the
+# binding note below), store `RENOVATE_TOKEN` as an ENVIRONMENT secret on it,
+# and push this file before the bot runs. HART holds — the agent never pushes;
+# publication is the owner's gesture. Until the environment and its secret
+# exist the job fails at action startup; that is deliberate, because a bot that
+# appears to run but cannot write is worse than a red job that says so.
+#
+# A PAT (or a GitHub App token) is required. With the default GITHUB_TOKEN,
+# every workflow on a Renovate PR waits for manual approval, so this repo's
+# CI would never test the update before the owner merges it.
+#
+# The write scope lives ONLY in the secret: the workflow-level permission is
+# read-only (same least-privilege default as ci.yml and release.yml).
+on:
+  schedule:
+    # 07:00 UTC Monday = 08:00/09:00 Europe/Rome depending on DST. Renovate's
+    # own `schedule` (`* 8-11 * * 1`, Europe/Rome) is a SECOND, distinct gate:
+    # this cron decides when the job runs, that window decides when branches
+    # may be born. See docs/DEPENDENCIES.md.
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+
+# Least-privilege default: no write scope here. RENOVATE_TOKEN carries it.
+permissions:
+  contents: read
+
+jobs:
+  renovate:
+    # SECURITY BOUNDARY: the protected `renovate` environment. GitHub evaluates
+    # an environment's deployment-branch policy SERVER-SIDE against the run's
+    # ref, so `RENOVATE_TOKEN` must be an ENVIRONMENT secret on
+    # `renovate` (custom deployment branches = `main`, required reviewers).
+    # A repository secret would be readable regardless of this binding.
+    #
+    # DEFENSE IN DEPTH ONLY: `if:` is evaluated from the workflow file of the
+    # SELECTED branch, so a writer who can push a branch could delete it. It
+    # stops accidental runs; the environment is the enforcement point.
+    if: github.ref == 'refs/heads/main'
+    environment: renovate
+    # WHICH repositories. Without this the job is green and does nothing: the
+    # action forwards `RENOVATE_*` env vars, `repositories` is globalOnly with
+    # no default, and `autodiscover` is off — Renovate logs "No repositories
+    # found" and exits 0 (upstream #554). Scoped to THIS repository on purpose:
+    # autodiscover with a repo-scoped PAT would enumerate the whole account.
+    env:
+      RENOVATE_REPOSITORIES: ${{ github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: renovatebot/github-action@f0f41e5f2e706165f6814b1d0f0d0e319de7d1d9  # v46.3.8
+        with:
+          configurationFile: renovate.json
+          token: ${{ secrets.RENOVATE_TOKEN }}
+          # Pinned to a full version (the latest `renovate` release at pin
+          # time) instead of the action's moving `44` default.
+          renovate-version: 44.261.1

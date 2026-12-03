@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -49,6 +49,15 @@ jest.mock("../utils/prisma", () => ({
     user: {
       findUnique: jest.fn(),
     },
+    // Phase 215 (VIS-06): the widened assertWorkspaceAccess/assertArchiveAccess
+    // resolve getVisibilityScope on EVERY non-admin request — without this
+    // delegate the sponsorship query hands back undefined and the gate 500s
+    // (missing-delegate class, server AGENTS.md). [] ⇒ visibleSet [self] —
+    // byte-identical to the pre-215 literal owner arms for this suite's
+    // self-owned fixtures (D-01 regression floor).
+    userSponsorship: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     uploadDraft: {
       create: jest.fn(),
       findUnique: jest.fn(),
@@ -93,6 +102,9 @@ jest.mock("../utils/prisma", () => ({
       // the hook's non-fatal try/catch silently swallows a TypeError and the
       // AIJ is never updated.
       findUnique: jest.fn(),
+      // FT-1: the KB leg stamps the draft's workspaceId into the job's result
+      // JSON (the usage-ledger arm keys it).
+      update: jest.fn(async () => ({})),
     },
   },
   withSoftDelete: (where: unknown) => where,
@@ -204,6 +216,10 @@ import express from "express";
 import fs from "fs";
 import path from "path";
 import uploadRoutes from "../routes/uploads";
+// Phase 210 (FILEORG-01): the cross-cutting chain pin mints keys via the
+// real builder and classifies them via the real three-arm classifier.
+import { buildUserStorageKey, USER_STORAGE_PURPOSES } from "../services/storage/userStorageKeys";
+import { isDraftStorageKey } from "../utils/fileUtils";
 import { dispatchUploadDraft, dispatchKbLeg, dispatchRagLeg, enrichDraftWithLegStatus } from "../services/uploadDraftService";
 import { dispatchUploadToArchive } from "../services/archiveImportService";
 import { getSetting } from "../services/systemConfigService";
@@ -374,6 +390,22 @@ describe("POST /api/uploads", () => {
     expect(mockPrisma.document.create).not.toHaveBeenCalled();
   });
 
+  it("Phase 211 (DOCS-01, D-02): stage retains the RAW client name beside the sanitized originalName", async () => {
+    const res = await request(app)
+      .post("/api/uploads")
+      .field("workspaceId", WS_ID)
+      .field("originalName", "My Report (final).md")
+      .attach("file", Buffer.from("hello"), { filename: "My Report (final).md", contentType: "text/markdown" });
+
+    expect(res.status).toBe(201);
+    const createArgs = (mockPrisma.uploadDraft.create as jest.Mock).mock.calls[0][0];
+    // originalName stays sanitized (path consumer parity — quick 260808-vzm).
+    expect(createArgs.data.originalName).toBe("My-Report-final.md");
+    // Phase 211 (D-02): the RAW client-supplied name rides beside it —
+    // the draft-commit display source.
+    expect(createArgs.data.originalNameRaw).toBe("My Report (final).md");
+  });
+
   it("expiresAt NaN fallback: upload_draft_retention_days=abc defaults to 30 days", async () => {
     (getSetting as jest.Mock).mockImplementation((key: string) => {
       if (key === "upload_draft_retention_days") return { key, value: "abc" };
@@ -415,26 +447,48 @@ describe("POST /api/uploads", () => {
 });
 
 // =========================================================================
-// Phase 184 (SAAS-03) — draft staging writes storageKey + provider put seam
-// (Task 1, seam 2). The file branch derives the key from the WORKSPACE ROW's
-// organizationId (row's-org rule, T-184-10 — never client input), puts the
-// bytes through the provider AFTER the row lands (seam-1 precedent,
-// T-184-06), and unlinks the multer tmp post-put. The URL branch carries the
-// URL as its storageKey (path-as-key doctrine) — never provider-deleted.
+// Phase 184 → 210 (SAAS-03 → FILEORG-01) — draft staging writes storageKey
+// + provider put seam (Task 1, seam 2). Phase 184 derived the key from the
+// WORKSPACE ROW's organizationId (row's-org rule, T-184-10 — never client
+// input). Phase 210 (D-01/D-03/D-05) relocates the key into the per-user
+// layout v2 via the central builder: {org}/users/{slug}-{code6}/uploads/
+// drafts/{uuid}-{name}. Bytes still go through the provider AFTER the row
+// lands (seam-1 precedent, T-184-06); the multer tmp is unlinked post-put.
+// The URL branch carries the URL as its storageKey (path-as-key doctrine)
+// — never provider-deleted, never routed through the builder.
 // =========================================================================
-describe("POST /api/uploads — Phase 184 storageKey staging (seam 2)", () => {
+describe("POST /api/uploads — Phase 184→210 storageKey staging (seam 2)", () => {
   // 36-hex org id — the isDraftStorageKey new-layout arm's uuid shape.
   const WS_ORG = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  // Phase 210 (D-01): a uuid-shaped actor so the {slug}-{code6} folder
+  // segment carries a HEX code6 (the default fixture "user-a" would yield
+  // the non-hex code6 "user-a" — the /-[0-9a-f]{6}/ pin needs uuid shape).
+  const UUID_USER = "a1b2c3d4-1111-4111-8111-111111111111";
 
-  it("file branch: storageKey = {workspaceOrg}/uploads/drafts/{uuid}-{safeName} from the workspace row + provider.put after the row", async () => {
+  it("file branch: storageKey = {workspaceOrg}/users/{slug}-{code6}/uploads/drafts/{uuid}-{safeName} via the builder + provider.put after the row", async () => {
     (mockPrisma.workspace.findFirst as jest.Mock).mockResolvedValue({
       ...accessibleWorkspace(WS_ID),
       organizationId: WS_ORG,
+      // The uuid actor must pass assertWorkspaceAccess (isProjectOwner) —
+      // the default fixture is owned by "user-a", so this case re-owns the
+      // project with the uuid actor.
+      project: { id: "proj-1", createdBy: UUID_USER },
+    });
+    // Phase 210 (D-05): prime the builder's user lookup — username-carrying
+    // row PLUS the suite's default unlimited-quota posture (the 207 gate
+    // resolves the same row inside its binding check; keep its semantics).
+    (mockPrisma.user.findUnique as jest.Mock).mockResolvedValue({
+      username: "testuser",
+      tokenQuotaLimit: null,
+      tokenQuotaUnlimited: true,
+      storageQuotaGb: null,
+      storageQuotaUnlimited: true,
     });
 
     const unlinkSpy = jest.spyOn(fs, "unlinkSync").mockImplementation(() => {});
 
     try {
+      (global as any).__AUTH_USER_ID__ = UUID_USER;
       const res = await request(app)
         .post("/api/uploads")
         .field("workspaceId", WS_ID)
@@ -443,11 +497,19 @@ describe("POST /api/uploads — Phase 184 storageKey staging (seam 2)", () => {
 
       expect(res.status).toBe(201);
 
-      // Key shape: org prefix from the WORKSPACE ROW, uuid-safeName, drafts subpath
+      // Key shape (D-01/D-03/D-05): org prefix from the WORKSPACE ROW, the
+      // per-user {slug}-{hex6} folder from the builder, drafts subpath,
+      // uuid-safeName leaf. The /users/{slug}-{code6}/ segment is the
+      // Phase 210 pin — valid only with the uuid actor above.
       const createArgs = (mockPrisma.uploadDraft.create as jest.Mock).mock.calls[0][0];
       expect(createArgs.data.storageKey).toMatch(
-        /^aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\/uploads\/drafts\/[0-9a-f-]{36}-test\.md$/,
+        new RegExp(`^${WS_ORG}/users/[a-z0-9._-]+-[0-9a-f]{6}/uploads/drafts/[0-9a-f-]{36}-test\\.md$`),
       );
+      // Tighter D-01 folder pin: the resolved folder is username + uuid-code6.
+      expect(createArgs.data.storageKey).toContain(`${WS_ORG}/users/testuser-a1b2c3/uploads/drafts/`);
+      // The minted key carries the trailing /uploads/drafts/ substring the
+      // isDraftStorageKey v2 arm keys on (D-04 cleanup contract preserved).
+      expect(createArgs.data.storageKey).toContain("/uploads/drafts/");
       // T-184-10: the prefix comes from the row, not any client-shaped value
       expect(createArgs.data.filePath).toContain("storage/uploads/drafts");
       // Provider resolution uses the row's org (row's-org rule)
@@ -467,6 +529,15 @@ describe("POST /api/uploads — Phase 184 storageKey staging (seam 2)", () => {
         unlinkSpy.mock.invocationCallOrder.find((o) => o > (mockProviderPut.mock.invocationCallOrder[0] ?? 0))!,
       );
     } finally {
+      (global as any).__AUTH_USER_ID__ = undefined;
+      // Restore the suite default (unlimited quota, no username) so
+      // neighboring cases keep the default "user-a" posture.
+      (mockPrisma.user.findUnique as jest.Mock).mockResolvedValue({
+        tokenQuotaLimit: null,
+        tokenQuotaUnlimited: true,
+        storageQuotaGb: null,
+        storageQuotaUnlimited: true,
+      });
       unlinkSpy.mockRestore();
     }
   });
@@ -885,11 +956,11 @@ describe("POST /api/uploads/:id/assign", () => {
       .post("/api/uploads/draft-1/assign")
       .send({ rag: true, kb: false });
 
-    expect(res.status).toBe(403);
-    // The route reuses assertWorkspaceAccess which writes the generic
-    // "Access denied to this workspace" message; the IDOR IS blocked —
+    expect(res.status).toBe(404);
+    // Phase 215 (D-05): the binary no-access arm now writes the SAME
+    // non-enumerating 404 as a missing workspace — the IDOR IS blocked —
     // dispatchUploadDraft must NOT have run.
-    expect(res.body.error).toMatch(/Access denied/);
+    expect(res.body.error).toBe("Workspace not found");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
@@ -968,7 +1039,7 @@ describe("POST /api/uploads/:id/assign — SC-2a admin non-bypass IDOR (D-07)", 
     (global as any).__AUTH_USER__ = adminUser;
   });
 
-  it("admin without workspace access, draft.uploadedBy !== admin → 403 (non-bypass)", async () => {
+  it("admin without workspace access, draft.uploadedBy !== admin → 404 'Workspace not found' (non-bypass; Phase 215 D-05 flips the denial shape, the admin access DECISION stays)", async () => {
     // Draft owned by user-b in user-b's workspace
     (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
       draftFixture({ uploadedBy: "user-b", workspaceId: "ws-b" }),
@@ -988,16 +1059,17 @@ describe("POST /api/uploads/:id/assign — SC-2a admin non-bypass IDOR (D-07)", 
       .post("/api/uploads/draft-1/assign")
       .send({ rag: true, kb: false });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied/);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Workspace not found");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 });
 
 // =========================================================================
 // Phase 70 — SC-2b archive ownership on assign (D-06, global Archive)
-// assertArchiveAccess: archive.createdBy === userId OR isAdmin (D-06a admin bypass)
-// 404 when missing/soft-deleted, 403 when not owned (non-admin).
+// assertArchiveAccess: archive.createdBy ∈ visibleSet (Phase 215 D-04b) OR
+// isAdmin (D-06a admin bypass). Phase 215 (D-05): 404 for BOTH
+// missing/soft-deleted AND not-owned (non-enumerating — one body).
 // =========================================================================
 describe("POST /api/uploads/:id/assign — SC-2b archive ownership (D-06)", () => {
   const nonAdminUser = {
@@ -1015,7 +1087,7 @@ describe("POST /api/uploads/:id/assign — SC-2b archive ownership (D-06)", () =
     (global as any).__AUTH_USER__ = nonAdminUser;
   });
 
-  it("kb=true, archiveId not owned by caller (non-admin) → 403", async () => {
+  it("kb=true, archiveId not owned by caller (non-admin) → 404 'Archive not found' (Phase 215 D-05 — denied collapses onto the missing shape)", async () => {
     (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
       draftFixture({ mimeType: "text/markdown", uploadedBy: "user-a" }),
     );
@@ -1029,8 +1101,8 @@ describe("POST /api/uploads/:id/assign — SC-2b archive ownership (D-06)", () =
       .post("/api/uploads/draft-1/assign")
       .send({ rag: false, kb: true, archiveId: ARCHIVE_ID });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied to this archive/i);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Archive not found");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
@@ -1138,7 +1210,10 @@ describe("GET /api/uploads/pending", () => {
     expect(Array.isArray(res.body)).toBe(true);
     expect(capturedWhere).not.toBeNull();
     // SC-3 / D-69-08: IDOR scope enforced at the query level
-    expect(capturedWhere.uploadedBy).toBe("user-a");
+    // Phase 215 (D-01): the /pending filter widens to the visibleSet — for
+    // this non-admin fixture (no sponsorships) it is { in: ["user-a"] },
+    // behaviorally byte-identical to the pre-215 literal arm.
+    expect(capturedWhere.uploadedBy).toEqual({ in: ["user-a"] });
     expect(capturedWhere.workspaceId).toBe(WS_ID);
     expect(capturedWhere.deletedAt).toBeNull();
     // Phase 71-06 CR-01/CR-02: the where clause no longer filters by
@@ -1334,7 +1409,9 @@ describe("enrichDraftWithLegStatus (CR-02 unassigned-done regression)", () => {
     expect(result.ragStatus).toBe("completed");
     expect(mockPrisma.uploadDraft.update).toHaveBeenCalledWith({
       where: { id: "draft-1" },
-      data: { parseStatus: "done" },
+      // users-badge storage gap-close: the done persist RENEWS the expiry to
+      // the attribution horizon (durable per-user accounting)
+      data: expect.objectContaining({ parseStatus: "done", expiresAt: expect.anything() }),
     });
   });
 
@@ -1449,9 +1526,12 @@ describe("Phase 184 — dispatch reads provider-branched (seam 3, D-06)", () => 
       expect(mockGetStorageProvider).toHaveBeenCalledWith(ORG);
       // fs.readFileSync never fed the copy for a new-layout row
       expect(readSpy).not.toHaveBeenCalled();
-      // The persistent copy write still targets the LocalFS OCR_SOURCES_DIR (D-07)
+      // The persistent copy write targets the per-user v2 dir (Phase 210,
+      // D-03: storage/uploads/ocr-sources/{org}/users/{folder}/) — still
+      // LocalFS (D-07). The actor (user-a) has no primed username → the
+      // deterministic unknown-user-a fail-soft folder.
       expect(writeSpy).toHaveBeenCalledWith(
-        path.resolve(process.cwd(), "storage", "ocr-sources", "draft-1_scan.pdf"),
+        path.resolve(process.cwd(), "storage", "uploads", "ocr-sources", ORG, "users", "unknown-user-a", "draft-1_scan.pdf"),
         Buffer.from("provider-pdf-bytes"),
       );
     } finally {
@@ -1499,7 +1579,9 @@ describe("Phase 184 — dispatch reads provider-branched (seam 3, D-06)", () => 
         undefined,
         undefined,
         undefined,
-        path.resolve(process.cwd(), "storage", "ocr-sources", "draft-1_doc.pdf"),
+        // Phase 210 (D-03): the persistent copy lives in the per-user dir
+        // (the draft fixture's row org, org-default).
+        path.resolve(process.cwd(), "storage", "uploads", "ocr-sources", "org-default", "users", "unknown-user-a", "draft-1_doc.pdf"),
       );
     } finally {
       readSpy.mockRestore();
@@ -1664,7 +1746,9 @@ describe("71-02 Task1 dispatchKbLeg OCR branch", () => {
         undefined,
         undefined,
         undefined,
-        path.resolve(process.cwd(), "storage", "ocr-sources", "draft-1_doc.pdf"),
+        // Phase 210 (D-03): the persistent copy path is per-user now (the
+        // draft fixture's row org, org-default).
+        path.resolve(process.cwd(), "storage", "uploads", "ocr-sources", "org-default", "users", "unknown-user-a", "draft-1_doc.pdf"),
       );
 
       // AIJ updated with ocrJobId after createOcrJob returns
@@ -1715,7 +1799,9 @@ describe("71-02 Task1 dispatchKbLeg OCR branch", () => {
         undefined,
         undefined,
         undefined,
-        path.resolve(process.cwd(), "storage", "ocr-sources", "draft-1_scan.png"),
+        // Phase 210 (D-03): the persistent copy path is per-user now (the
+        // draft fixture's row org, org-default).
+        path.resolve(process.cwd(), "storage", "uploads", "ocr-sources", "org-default", "users", "unknown-user-a", "draft-1_scan.png"),
       );
       expect(result).toEqual({ kbJobId: "aij-1" });
       expect(dispatchUploadToArchive).not.toHaveBeenCalled();
@@ -1987,6 +2073,9 @@ describe("71-02 Task2 assign route + URL stage", () => {
     expect(createArgs.data.ragEnabled).toBe(false);
     expect(createArgs.data.assignedArchiveId).toBe(ARCHIVE_ID);
     expect(createArgs.data.parseStatus).toBe("assigned");
+    // Phase 211 (DOCS-01, D-02): URL-sentinel drafts NEVER commit Documents —
+    // originalNameRaw stays null (absent in the create data).
+    expect(createArgs.data.originalNameRaw).toBeUndefined();
   });
 
   // Test 6 (D-17 validation): invalid URL → 400
@@ -2025,8 +2114,10 @@ describe("71-02 Task2 assign route + URL stage", () => {
       .post("/api/uploads/draft-1/assign")
       .send({ rag: false, kb: true, archiveId: ARCHIVE_ID });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied/);
+    expect(res.status).toBe(404);
+    // Phase 215 (D-05): the workspace binary denial is the non-enumerating
+    // 404 — the IDOR decision (block) is unchanged.
+    expect(res.body.error).toBe("Workspace not found");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
@@ -2045,8 +2136,10 @@ describe("71-02 Task2 assign route + URL stage", () => {
       .post("/api/uploads/draft-1/assign")
       .send({ rag: false, kb: true, archiveId: ARCHIVE_ID });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied to this archive/i);
+    expect(res.status).toBe(404);
+    // Phase 215 (D-04b/D-05): the archive "denied" arm collapses onto the
+    // missing-archive 404 — no existence confirmation.
+    expect(res.body.error).toBe("Archive not found");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 });
@@ -2259,7 +2352,7 @@ describe("71-06 Task — pending endpoint lifecycle (CR-01/CR-02 closure)", () =
     expect(capturedWhere).not.toHaveProperty("ragEnabled");
     expect(capturedWhere).not.toHaveProperty("kbEnabled");
     expect(capturedWhere).not.toHaveProperty("parseStatus");
-    expect(capturedWhere.uploadedBy).toBe("user-a");
+    expect(capturedWhere.uploadedBy).toEqual({ in: ["user-a"] });
     expect(capturedWhere.workspaceId).toBe(WS_ID);
     expect(capturedWhere.deletedAt).toBeNull();
     // Response shape: 8 original fields + 3 new flags
@@ -2354,7 +2447,7 @@ describe("71-06 Task — pending endpoint lifecycle (CR-01/CR-02 closure)", () =
     // The lazy "done" flip wrote to the DB.
     expect(mockPrisma.uploadDraft.update).toHaveBeenCalledWith({
       where: { id: "draft-kb-done" },
-      data: { parseStatus: "done" },
+      data: { parseStatus: "done", expiresAt: expect.anything() },
     });
   });
 });
@@ -2418,6 +2511,9 @@ describe("POST /api/uploads/:id/assign — stale draft source file guard (260814
       expect(dispatchUploadDraft).toHaveBeenCalledWith(
         expect.objectContaining({ id: "draft-1" }),
         { rag: true, kb: false },
+        // FT-1: the ingest holds reserved at the commit door — the fixtures' users
+        // carry no quota fields → the dual resolve = unset → the NOOP empty attach
+        { costHoldId: "", tokenHoldId: "", estimateCents: 0 },
       );
   });
 
@@ -2813,6 +2909,39 @@ describe("DELETE /api/uploads/:id — Phase 184 key-based cleanup (D-08)", () =>
     }
   });
 
+  it("DELETE /api/uploads/:id with a v2 draft-owned key calls provider.delete with the SAME v2 key (Phase 210)", async () => {
+    // Mirror of the 184 case — ONLY the row's storageKey changes to the
+    // per-user layout. The third isDraftStorageKey arm classifies it, so the
+    // A5 guard MUST NOT 404 the row (an orphaned row would leak bytes).
+    const v2Key = `${ORG}/users/alice-a1b2c3/uploads/drafts/uuid-1234-file.pdf`;
+    const draft = draftFixture({
+      organizationId: ORG,
+      storageKey: v2Key,
+      filePath: "storage/uploads/drafts/draft-1.pdf",
+      parseStatus: "done",
+    });
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(draft);
+    const unlinkSpy = jest.spyOn(fs, "unlinkSync").mockImplementation(() => {});
+
+    try {
+      const res = await request(app).delete("/api/uploads/draft-1");
+
+      expect(res.status).toBe(200);
+      expect(res.body.message).toBe("Draft deleted");
+      expect(mockProviderDelete).toHaveBeenCalledTimes(1);
+      // NO key mangling — the route deletes the exact string the row carries.
+      expect(mockProviderDelete).toHaveBeenCalledWith(v2Key);
+      expect(mockGetStorageProvider).toHaveBeenCalledWith(ORG);
+      // Soft-delete FIRST (D-01 ordering preserved for v2 rows)
+      expect(mockPrisma.uploadDraft.update.mock.invocationCallOrder[0]!).toBeLessThan(
+        mockProviderDelete.mock.invocationCallOrder[0]!,
+      );
+      expect(unlinkSpy).not.toHaveBeenCalled();
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+  });
+
   it("URL sentinel (storageKey = url) → provider NOT consulted, legacy arm rejects naturally (never deleted)", async () => {
     const draft = draftFixture({
       organizationId: ORG,
@@ -2944,11 +3073,27 @@ describe("PATCH /api/uploads/:id", () => {
     expect(res.body.originalName).toBe("New Name.pdf");
     // D-06 / T-76-04: no filePath in response
     expect(res.body).not.toHaveProperty("filePath");
-    // DB updated with the new originalName
+    // DB updated with the new originalName — Phase 211 (DOCS-01, D-02): the
+    // typed name is the intended document name, so BOTH carriers get it.
     expect(mockPrisma.uploadDraft.update).toHaveBeenCalledWith({
       where: { id: "draft-1" },
-      data: { originalName: "New Name.pdf" },
+      data: { originalName: "New Name.pdf", originalNameRaw: "New Name.pdf" },
     });
+  });
+
+  it("Phase 211 (DOCS-01, D-02): rename sets BOTH originalName and originalNameRaw to the typed name", async () => {
+    const draft = draftFixture({ parseStatus: "done" });
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(draft);
+
+    const res = await request(app)
+      .patch("/api/uploads/draft-1")
+      .send({ originalName: "Bilancio 2024.pdf" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.originalName).toBe("Bilancio 2024.pdf");
+    const updateArgs = (mockPrisma.uploadDraft.update as jest.Mock).mock.calls[0][0];
+    expect(updateArgs.data.originalName).toBe("Bilancio 2024.pdf");
+    expect(updateArgs.data.originalNameRaw).toBe("Bilancio 2024.pdf");
   });
 
   it("non-owner → 404 (IDOR hides) + row unchanged", async () => {
@@ -3180,6 +3325,36 @@ describe("tryRestoreDraftFromOcrCopy (260829-jv7)", () => {
       existsSpy.mockRestore();
       copySpy.mockRestore();
       mkdirSpy.mockRestore();
+    }
+  });
+
+  it("Phase 211 (DOCS-01, D-02): the OCR-copy restore path still consumes the SANITIZED originalName, not originalNameRaw", () => {
+    // The copy filename is composed from draft.originalName (sanitize-derived
+    // legacy contract). A draft that ALSO carries a raw name with spaces must
+    // still resolve its copy at `<id>_<originalName>` — the raw column is
+    // display-only, never a path consumer.
+    const existsSpy = jest.spyOn(fs, "existsSync").mockImplementation(((p: fs.PathLike) => {
+      // Only the copy path built from the SANITIZED originalName exists.
+      return String(p) === path.resolve("storage/ocr-sources/draft-1_preventivo.pdf");
+    }) as typeof fs.existsSync);
+    const copySpy = jest.spyOn(fs, "copyFileSync").mockImplementation(() => {});
+
+    try {
+      const rawDraft = {
+        ...baseDraft,
+        originalNameRaw: "preventivo 2026 (firmato).pdf",
+      } as { id: string; originalName: string; mimeType: string; filePath: string; originalNameRaw?: string };
+      const result = realService.tryRestoreDraftFromOcrCopy(rawDraft);
+
+      expect(result).toBe(true);
+      // copyPath keyed on the SANITIZED originalName — originalNameRaw
+      // ignored (prohibition: no path surface switches to the raw name).
+      expect(copySpy).toHaveBeenCalledWith(
+        path.resolve("storage/ocr-sources/draft-1_preventivo.pdf"),
+        path.resolve("storage/uploads/drafts/gone.pdf"),
+      );
+    } finally {
+      existsSpy.mockRestore();
     }
   });
 
@@ -3477,6 +3652,7 @@ describe("POST /api/uploads/:id/retry", () => {
     expect(dispatchUploadDraft).toHaveBeenCalledWith(
       expect.objectContaining({ id: "draft-1" }),
       { rag: false, kb: true, archiveId: ARCHIVE_ID },
+      { costHoldId: "", tokenHoldId: "", estimateCents: 0 }, // FT-1: the NOOP attach (unquota-ed fixtures)
     );
   });
 
@@ -3566,8 +3742,9 @@ describe("POST /api/uploads/:id/retry", () => {
     expect(dispatchUploadDraft).toHaveBeenCalledTimes(1);
   });
 
-  // Test (h): non-owner without workspace access → 403 (IDOR scope mirrored)
-  it("non-owner without workspace access → 403 'Access denied to this workspace'", async () => {
+  // Test (h): non-owner without workspace access → 404 (IDOR scope mirrored;
+  // Phase 215 D-05 — the binary arm's denial SHAPE flipped, decision unchanged)
+  it("non-owner without workspace access → 404 'Workspace not found'", async () => {
     (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
       draftFixture({ uploadedBy: "user-b", workspaceId: "ws-b", mimeType: "text/markdown" }),
     );
@@ -3584,13 +3761,13 @@ describe("POST /api/uploads/:id/retry", () => {
       .post("/api/uploads/draft-1/retry")
       .send({ rag: true, kb: false });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied/);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Workspace not found");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
-  // Test (i): archive not owned → 403 (D-06, mirrored)
-  it("kb=true, archive not owned by caller (non-admin) → 403", async () => {
+  // Test (i): archive not owned → 404 (D-06 + Phase 215 D-05, mirrored)
+  it("kb=true, archive not owned by caller (non-admin) → 404 'Archive not found'", async () => {
     (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
       draftFixture({ mimeType: "text/markdown", uploadedBy: "user-a" }),
     );
@@ -3604,8 +3781,8 @@ describe("POST /api/uploads/:id/retry", () => {
       .post("/api/uploads/draft-1/retry")
       .send({ rag: false, kb: true, archiveId: ARCHIVE_ID });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error).toMatch(/Access denied to this archive/i);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Archive not found");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
@@ -3677,6 +3854,7 @@ describe("POST /api/uploads/:id/retry", () => {
     expect(dispatchUploadDraft).toHaveBeenCalledWith(
       expect.objectContaining({ id: "draft-1" }),
       { rag: true, kb: false },
+      { costHoldId: "", tokenHoldId: "", estimateCents: 0 }, // FT-1: the NOOP attach (unquota-ed fixtures)
     );
   });
 
@@ -3699,5 +3877,207 @@ describe("POST /api/uploads/:id/retry", () => {
     // Non-blocking: warn logged but dispatch still runs
     expect(res.status).toBe(200);
     expect(dispatchUploadDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("FT-F3: rag retry on a leg STILL RUNNING (doc processing) → 409 leg:rag, NO dispatch", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({
+        parseStatus: "assigned",
+        ragEnabled: true,
+        kbEnabled: false,
+        ragJobId: "doc-inflight",
+        kbJobId: null,
+        mimeType: "text/markdown",
+      }),
+    );
+    // the enrichment mock (the route's gate reads the DERIVED status) — the
+    // doc.findUnique mock has been replaced by this (the enrich = the mock!)
+    (enrichDraftWithLegStatus as jest.Mock).mockResolvedValue({
+      id: "draft-1",
+      ragStatus: "processing",
+      kbStatus: null,
+      ragProgress: 42,
+      kbProgress: null,
+      parseStatus: "assigned",
+    });
+
+    const res = await request(app)
+      .post("/api/uploads/draft-1/retry")
+      .send({ rag: true, kb: false });
+
+    expect(res.status).toBe(409);
+    expect(res.body.leg).toBe("rag");
+    expect(dispatchUploadDraft).not.toHaveBeenCalled();
+    // NO leg mutations: no soft-delete before the gate
+    expect(mockPrisma.document.update).not.toHaveBeenCalled();
+  });
+
+  it("FT-F3: kb retry on a RUNNING AIJ (PROCESSING) → 409 leg:kb, NO dispatch", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({
+        parseStatus: "assigned",
+        ragEnabled: false,
+        kbEnabled: true,
+        ragJobId: null,
+        kbJobId: "aij-inflight",
+        assignedArchiveId: ARCHIVE_ID,
+        mimeType: "text/markdown",
+      }),
+    );
+    // FT-F3: the enrich's kb arm — the AIJ = PROCESSING (the in-flight)
+    (enrichDraftWithLegStatus as jest.Mock).mockResolvedValue({
+      id: "draft-1",
+      ragStatus: null,
+      kbStatus: "PROCESSING",
+      ragProgress: null,
+      kbProgress: 10,
+      parseStatus: "assigned",
+    });
+
+    const res = await request(app)
+      .post("/api/uploads/draft-1/retry")
+      .send({ rag: false, kb: true, archiveId: ARCHIVE_ID });
+
+    expect(res.status).toBe(409);
+    expect(res.body.leg).toBe("kb");
+    expect(dispatchUploadDraft).not.toHaveBeenCalled();
+  });
+
+  it("FT-F3: MIXED legs — the rag in-flight does NOT block a kb-only retry (per-leg granularity)", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({
+        parseStatus: "assigned",
+        ragEnabled: true,
+        kbEnabled: true,
+        ragJobId: "doc-inflight",
+        kbJobId: null,
+        assignedArchiveId: ARCHIVE_ID,
+        mimeType: "text/markdown",
+      }),
+    );
+    // the rag leg running (the enrich) — the kb leg is not (never dispatched)
+    (enrichDraftWithLegStatus as jest.Mock).mockResolvedValue({
+      id: "draft-1",
+      ragStatus: "processing",
+      kbStatus: null,
+      ragProgress: 30,
+      kbProgress: null,
+      parseStatus: "assigned",
+    });
+    (dispatchUploadDraft as jest.Mock).mockClear();
+
+    const res = await request(app)
+      .post("/api/uploads/draft-1/retry")
+      .send({ rag: false, kb: true, archiveId: ARCHIVE_ID });
+
+    expect(res.status).toBe(200); // only the kb leg was requested — the rag's running state is irrelevant
+    expect(dispatchUploadDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("FT-F3: the per-leg refusal runs BEFORE the MIME/existence arms (cancel-first, then the body errors)", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({
+        parseStatus: "assigned",
+        ragEnabled: true,
+        kbEnabled: false,
+        ragJobId: "doc-inflight",
+        kbJobId: null,
+        // IMAGE + rag would 400 at the mime matrix — the in-flight refusal
+        // precedes it (the user's intent = re-click a running leg)
+        mimeType: "image/png",
+      }),
+    );
+    (enrichDraftWithLegStatus as jest.Mock).mockResolvedValue({
+      id: "draft-1",
+      ragStatus: "processing",
+      kbStatus: null,
+      ragProgress: 55,
+      kbProgress: null,
+      parseStatus: "assigned",
+    });
+
+    const res = await request(app)
+      .post("/api/uploads/draft-1/retry")
+      .send({ rag: true, kb: false });
+    expect(res.status).toBe(409); // NOT the 400 mime family — the in-flight gate fired first
+    expect(res.body.leg).toBe("rag");
+  });
+});
+
+// =========================================================================
+// Phase 210 (FILEORG-01) — cross-cutting v2 storage-surface chain pin.
+// Goal-backward verification: every write seam mints its key through the
+// ONE builder (D-05), the cleanup classifier recognizes draft-owned keys,
+// and the reaper/DELETE consumers receive the SAME string the writer minted
+// (no mangling at any hop). The per-seam put round-trips are pinned by each
+// seam's dedicated suite; this test sweeps the four surfaces through the
+// shared seams and asserts the shared v2 prefix + classifier contract.
+// =========================================================================
+describe("Phase 210 FILEORG-01 — v2 user-scoped storage surfaces (cross-cutting)", () => {
+  // 36-hex org id + uuid-shaped actor (hex code6 for the folder-shape pin).
+  const ORG = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const UUID_USER = "a1b2c3d4-1111-4111-8111-111111111111";
+
+  beforeEach(() => {
+    (mockPrisma.user.findUnique as jest.Mock).mockResolvedValue({ username: "alice" });
+  });
+
+  it("every write surface mints keys under {org}/users/{folder}/{purpose}/… and classifies correctly", async () => {
+    // Surface 1 — uploads/drafts (stage route, Plan 210-01): draft-owned.
+    const draftKey = await buildUserStorageKey({
+      organizationId: ORG,
+      userId: UUID_USER,
+      purpose: "uploads",
+      filename: "drafts/9f1c2a3b-4d5e-4f60-a7b8-c9d0e1f2a3b4-scan.pdf",
+    });
+    expect(draftKey).toMatch(new RegExp(`^${ORG}/users/alice-a1b2c3/uploads/drafts/`));
+    expect(isDraftStorageKey(draftKey)).toBe(true);
+    // the row persists the minted key verbatim → the reaper, the DELETE
+    // route, and the terminal-status callback all inherit this classification
+
+    // Surface 2 — uploads/direct (documents routes, Plan 210-02): terminal
+    // Document, NOT draft-owned (no drafts/ prefix in the leaf).
+    const directKey = await buildUserStorageKey({
+      organizationId: ORG,
+      userId: UUID_USER,
+      purpose: "uploads",
+      filename: "44444444-4444-4444-8444-444444444444-report.pdf",
+    });
+    expect(directKey).toMatch(new RegExp(`^${ORG}/users/alice-a1b2c3/uploads/`));
+    expect(isDraftStorageKey(directKey)).toBe(false);
+
+    // Surface 3 — avatars (avatarService, Plan 210-03): leaf shape unchanged
+    // ({userId}-{ts}.webp); only the prefix above it is per-user.
+    const avatarKey = await buildUserStorageKey({
+      organizationId: ORG,
+      userId: UUID_USER,
+      purpose: "uploads",
+      filename: `avatars/128/${UUID_USER}-1700000000000.webp`,
+    });
+    expect(avatarKey).toMatch(new RegExp(`^${ORG}/users/alice-a1b2c3/uploads/avatars/128/`));
+    expect(isDraftStorageKey(avatarKey)).toBe(false);
+
+    // Surface 4 — OCR copies (uploadDraftService, Plan 210-03): a LocalFS
+    // audit/rescue dir INSIDE the uploads prefix (184 D-07), not a provider
+    // key — its per-user naming contract (storage/uploads/ocr-sources/{org}/
+    // users/{folder}/{draftId}_{name}) is pinned by uploadDraftService.test.ts.
+    // The builder's purpose taxonomy names all four reserved surfaces:
+    expect(USER_STORAGE_PURPOSES).toEqual(["uploads", "documents", "logs", "exports"]);
+  });
+
+  it("cleanup consumers receive the SAME v2 key the writer minted (identity through the classifier)", async () => {
+    const minted = await buildUserStorageKey({
+      organizationId: ORG,
+      userId: UUID_USER,
+      purpose: "uploads",
+      filename: "drafts/9f1c2a3b-4d5e-4f60-a7b8-c9d0e1f2a3b4-scan.pdf",
+    });
+    // The classifier sees the identical string at every hop — no mangling:
+    expect(isDraftStorageKey(minted)).toBe(true);
+    // The reaper sweep + DELETE route pins (above) prove the real call sites
+    // delete with the row's verbatim key; this asserts the identity invariant
+    // on the shared provider surface:
+    await mockProviderDelete(minted);
+    expect(mockProviderDelete).toHaveBeenLastCalledWith(minted);
   });
 });

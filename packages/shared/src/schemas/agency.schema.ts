@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -27,7 +27,6 @@ export const createSubUserSchema = z.object({
 export type CreateSubUserInput = z.infer<typeof createSubUserSchema>;
 
 // D-06: agency-triggered password reset — temp password + mustChangePassword.
-/** @latentByDesign — consumer = plan 04 POST /api/agency/users/:id/reset-password. */
 export const resetSubUserPasswordSchema = z.object({
   newPassword: z.string().min(8, "New password must be at least 8 characters").max(200).optional(),
 });
@@ -36,7 +35,6 @@ export type ResetSubUserPasswordInput = z.infer<typeof resetSubUserPasswordSchem
 
 // Disable/enable lifecycle arm (D-05). enabled/disabled are separate POST
 // routes; the body stays minimal.
-/** @latentByDesign — consumer = plan 04 disable/enable routes. */
 export const updateSubUserSchema = z.object({
   disabled: z.boolean().optional(),
 });

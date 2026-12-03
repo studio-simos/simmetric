@@ -5,9 +5,11 @@ on:
     tags:
       - "v*"
 
+# Phase 252 (SEC-06 / S-251-19, T-252-29): no workflow-level write scope.
+# Each job declares the minimum it needs below, so a compromise of a job that
+# only reads (verify-release) cannot publish.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   # ─────────────────────────────────────────────────────────────
@@ -15,6 +17,12 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   github-release:
     runs-on: ubuntu-latest
+    # The audit comes first: a release page (and its auto-generated source
+    # archives) must not exist if the tagged tree carries a high/critical
+    # production advisory. `docker-images` needs both jobs.
+    needs: audit-prod
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -90,8 +98,42 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   # 2. Docker images → GitHub Container Registry (GHCR)
   # ─────────────────────────────────────────────────────────────
-  # Builds and publishes 4 service images (server, frontend, collector,
-  # widget) plus an all-in-one image. All images are multi-arch
+  # Production dependency audit — the release half of the CI gate.
+  # `ci.yml` blocks its own build job; a tag push does not run CI, so without
+  # this job a release could ship on a tree the audit never saw. Network-only
+  # and read-only: same command as `pnpm deps:check:audit`, same pinned
+  # registry, same fail-closed JSON contract (no exit-code-only pass).
+  audit-prod:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      npm_config_registry: https://registry.npmjs.org
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4 (annotated tag — dereferenced to commit, Pitfall P1)
+        # version is sourced from package.json `packageManager` (corepack).
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Production audit (high + critical block the release images)
+        run: node scripts/deps-check.cjs --audit
+
+  # ─────────────────────────────────────────────────────────────
+  # Builds and publishes five service images (server, frontend, collector,
+  # widget, and the Coolify frontend variant) plus an all-in-one image —
+  # six matrix entries in total. The frontend is published twice: the
+  # default `nginx.conf` image for standalone deployments and the
+  # `nginx.coolify.conf` image for a TLS-terminating proxy (Traefik
+  # terminates TLS and passes the edge-declared protocol through, which is
+  # what keeps the Express session cookie Secure). All images are multi-arch
   # (amd64 + arm64) for Raspberry Pi / ARM server deployments.
   #
   # The enterprise plugin is NOT included in any published image —
@@ -100,7 +142,10 @@ jobs:
   # enterprise tarball into node_modules upgrades them to enterprise.
   docker-images:
     runs-on: ubuntu-latest
-    needs: github-release
+    permissions:
+      contents: read
+      packages: write
+    needs: [github-release, audit-prod]
     strategy:
       fail-fast: false
       # max-parallel 2 (Phase 181 follow-up): with amd64-only builds (QEMU
@@ -114,6 +159,10 @@ jobs:
             dockerfile: docker/Dockerfile.server
           - image: simmetric-chat-frontend
             dockerfile: docker/Dockerfile.frontend
+          - image: simmetric-chat-frontend-coolify
+            dockerfile: docker/Dockerfile.frontend
+            build_args: |
+              NGINX_CONF_FILE=nginx.coolify.conf
           - image: simmetric-chat-collector
             dockerfile: docker/Dockerfile.collector
           - image: simmetric-chat-widget
@@ -160,6 +209,10 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
+          # Empty for entries whose matrix row declares no build_args; the
+          # action accepts an empty string. The Coolify frontend row uses it
+          # to bake docker/nginx.coolify.conf instead of the default variant.
+          build-args: ${{ matrix.build_args }}
           # amd64-only for all images (Phase 181 follow-up): QEMU arm64
           # builds hung up to ~5h (widget was first, then all-in-one's
           # pgvector source compile) and burned paid runner minutes on a
@@ -189,6 +242,12 @@ jobs:
   # manual owner decision.
   verify-release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The job logs into ghcr.io and pulls a PRIVATE package: without
+      # packages:read the manifest HEAD answers 403 even though the image was
+      # just pushed (the pull is the point of this job).
+      packages: read
     needs: [github-release, docker-images]
     steps:
       - name: Verify GitHub Release exists

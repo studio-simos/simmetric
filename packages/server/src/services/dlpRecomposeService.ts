@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -35,7 +35,7 @@
  * `new PrismaClient()`).
  */
 import prisma from "../utils/prisma";
-import type { SourceCitation } from "@simmetric-chat/shared";
+import type { DlpEntityClass, SourceCitation } from "@simmetric-chat/shared";
 // Phase 192 plan 04 unification: buildPlaceholderRegex is OWNED by
 // dlpEntityService.ts (the plan-03 local copy was a wave-3 merge-order
 // hand-off; behavior pinned by dlpRecompose.test.ts and the identical
@@ -43,6 +43,8 @@ import type { SourceCitation } from "@simmetric-chat/shared";
 import {
   buildRecompositionMap,
   buildPlaceholderRegex,
+  entityClassesOf,
+  hasResidualPlaceholder,
 } from "./dlpEntityService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
@@ -84,29 +86,88 @@ export function extractCitedDocumentIds(
 }
 
 /**
- * Substitute mapped placeholders into `text` with the tolerant per-
- * placeholder regex (Pitfall 3(a): case-insensitive, whitespace-tolerant —
- * "[ PERSON_1 ]", "[person_1]", "[Person_1]" all resolve). Unmapped
- * placeholders (document not cited / gate failed / decrypt dropped)
- * stay as the literal token — partial masking, never an error.
+ * Honest substitution result (Phase 248 D-16/D-17).
  *
- * Substituted output is NOT re-scanned: plaintext is substituted for
- * placeholders in one pass per placeholder, so double-substitution is
- * structurally impossible (mask∘unmask∘unmask = unmask once — a second
- * call finds no remaining mapped placeholder tokens and is a no-op).
+ * `placeholders` carries only the tokens actually substituted, deduplicated
+ * and in stable map-iteration order (buildRecompositionMap orders by
+ * placeholder ascending), so its length is the distinct-count. `occurrences`
+ * is the TOTAL textual replacements across the whole text. Neither count is
+ * ever derived from `map.size` — the map is a superset of what the text
+ * contained (Pitfall 1: the count that lies).
  */
-function substituteFromMap(text: string, map: Map<string, string>): string {
-  let out = text;
-  let remaining = map.size;
-  for (const [placeholder, original] of map) {
-    // Cheap pre-check avoids a regex compile + scan per entry for large maps.
-    if (!out.includes(placeholder.slice(1, -1))) { remaining -= 1; continue; }
-    out = out.replace(buildPlaceholderRegex(placeholder), original);
-    remaining -= 1;
-    // Early exit: every mapped placeholder resolved — no more passes needed.
-    if (remaining === 0) break;
+export interface SubstitutionReport {
+  text: string;
+  placeholders: string[];
+  occurrences: number;
+}
+
+/**
+ * Substitute mapped placeholders into `text` and report what actually
+ * happened, with the tolerant per-placeholder regex (Pitfall 3(a):
+ * case-insensitive, whitespace-tolerant — "[ PERSON_1 ]", "[person_1]",
+ * "[Person_1]" all resolve). Unmapped placeholders (document not cited /
+ * gate failed / decrypt dropped) stay as the literal token — partial
+ * masking, never an error.
+ *
+ * Two passes, both load-bearing:
+ *  1. Count matches against the ORIGINAL text — computing the count on the
+ *     evolving output would let an inserted plaintext value fabricate or
+ *     suppress a later match (cross-contamination), and the old
+ *     `includes` pre-check defeated the tolerant regex (Pitfall 3).
+ *  2. Replace only the counted placeholders with a FUNCTION replacer, so a
+ *     decrypted value containing `$&`, `$1`, `$'` or `` $` `` is inserted
+ *     literally and never reinterpreted as a replacement pattern
+ *     (Pitfall 2 / T-248-05).
+ *
+ * Substituted output is NOT re-scanned: every match is collected against the
+ * ORIGINAL text and the result is assembled by splicing from the end, so a
+ * substituted value that happens to contain a placeholder-shaped token can
+ * never be matched or replaced a second time (T-248-05 audit integrity).
+ */
+export function substituteWithReport(
+  text: string,
+  map: Map<string, string>,
+): SubstitutionReport {
+  type Hit = { index: number; length: number; placeholder: string };
+  const hits: Hit[] = [];
+  for (const placeholder of map.keys()) {
+    for (const match of text.matchAll(buildPlaceholderRegex(placeholder))) {
+      const index = match.index ?? -1;
+      if (index < 0) continue;
+      hits.push({ index, length: match[0].length, placeholder });
+    }
   }
-  return out;
+
+  // Deterministic overlap resolution: the earlier match wins; at the same
+  // index the longer token wins. Only hits in the ORIGINAL text are ever
+  // considered, so inserted values can never enter this set.
+  hits.sort((a, b) => a.index - b.index || b.length - a.length);
+  const accepted: Hit[] = [];
+  let coveredUntil = -1;
+  for (const hit of hits) {
+    if (hit.index < coveredUntil) continue;
+    accepted.push(hit);
+    coveredUntil = hit.index + hit.length;
+  }
+
+  // Assemble in one left-to-right pass over the ORIGINAL text. Values are
+  // appended as literal parts, never scanned, and total work is linear in the
+  // text plus the replacement sizes (no repeated re-slicing).
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const hit of accepted) {
+    parts.push(text.slice(cursor, hit.index));
+    parts.push(map.get(hit.placeholder) as string);
+    cursor = hit.index + hit.length;
+  }
+  parts.push(text.slice(cursor));
+  const out = parts.join("");
+
+  return {
+    text: out,
+    placeholders: [...new Set(accepted.map((hit) => hit.placeholder))].sort(),
+    occurrences: accepted.length,
+  };
 }
 
 /**
@@ -128,13 +189,34 @@ async function canUnmask(
 }
 
 /**
- * Re-compose DLP placeholders in `text` for the requesting user (D-08).
+ * What an actual unmask did (Phase 248 D-15/D-16/D-17) — the shape the
+ * audit arms forward to the event seam. Counts are measured at substitution
+ * time, never from `map.size`.
+ */
+export interface UnmaskReport {
+  /** Deduped cited ∪ attached request scope (A1 — not contributor-only). */
+  documentIds: string[];
+  /** Tokens actually substituted, deduped, ascending (D-16). */
+  placeholders: string[];
+  /** Distinct classes derived from `placeholders` (D-16). */
+  entityClasses: DlpEntityClass[];
+  /** `placeholders.length` — the single distinct-count truth. */
+  distinctCount: number;
+  /** TOTAL textual occurrences replaced (D-17). */
+  occurrences: number;
+  /** `partial` when a known-class token remains in the returned text (D-15). */
+  outcome: "full" | "partial";
+}
+
+/**
+ * One gate ladder for both exported entry points.
  *
- * Returns the input text UNCHANGED when any gate fails (widget source,
- * toggle off, permission missing, no cited/attached documents) or when
- * the map load/substitution throws — masking stays, the chat continues
- * (fail-closed: re-composition is a presentation courtesy, never a
- * correctness requirement).
+ * Returns `{ text, report: null }` for EVERY gate miss (widget, zero
+ * document ids, toggle off, no `dlp:unmask`, empty map, thrown error) AND
+ * for a re-composition that substituted zero placeholders: the gate passed
+ * but nothing was unmasked, so there is nothing to audit and the seam must
+ * never see a zero-substitution event (D-03). A complete report is returned
+ * only after a real substitution.
  *
  * T-192-12 (widget PII leak): the isWidgetSource hard gate sits BEFORE
  * any entity-map load — buildRecompositionMap is never called for widget
@@ -143,21 +225,21 @@ async function canUnmask(
  * cited/attached documentIds the request itself surfaced; a forged
  * documentId yields no entity rows (empty map → text unchanged).
  */
-export async function recomposeForUser(
+async function runRecompositionLadder(
   text: string,
   opts: RecomposeOptions,
-): Promise<string> {
+): Promise<{ text: string; report: UnmaskReport | null }> {
   try {
     // Gate 1 — widget hard-never (D-08): no entity load, no DB touch.
     if (opts.isWidgetSource) {
-      return text;
+      return { text, report: null };
     }
 
     // Gate 2 — cited/attached documents (D-08 provenance): without any
     // document anchor there is nothing to resolve (no map, no cost).
     const documentIds = [...new Set([...opts.citedDocumentIds, ...opts.attachedDocumentIds])];
     if (documentIds.length === 0) {
-      return text;
+      return { text, report: null };
     }
 
     // Gate 3 — workspace DLP toggle (D-08): one read, only for chat
@@ -167,29 +249,44 @@ export async function recomposeForUser(
       select: { dlpDocumentScanEnabled: true },
     });
     if (!workspace?.dlpDocumentScanEnabled) {
-      return text;
+      return { text, report: null };
     }
 
     // Gate 4 — permission (Phase 189 D-07 single resolver + dlp:unmask).
     if (!(await canUnmask(opts.userId, opts.workspaceId, opts.user))) {
-      return text;
+      return { text, report: null };
     }
 
     // Gate 5 — entity map over the deduped cited∪attached union.
     const map = await buildRecompositionMap(documentIds);
     if (map.size === 0) {
-      return text;
+      return { text, report: null };
     }
 
-    const recomposed = substituteFromMap(text, map);
-    const resolvedCount = map.size;
+    // Gate 6 — honest substitution: counts against the original text.
+    const substitution = substituteWithReport(text, map);
+    if (substitution.placeholders.length === 0) {
+      // Gate passed, but nothing was unmasked: no audit event (D-03).
+      return { text, report: null };
+    }
+
+    const report: UnmaskReport = {
+      documentIds,
+      placeholders: substitution.placeholders,
+      entityClasses: entityClassesOf(substitution.placeholders),
+      distinctCount: substitution.placeholders.length,
+      occurrences: substitution.occurrences,
+      outcome: hasResidualPlaceholder(substitution.text) ? "partial" : "full",
+    };
+
     logger.info("[dlp-recompose] stream-end re-composition applied", {
       workspaceId: opts.workspaceId,
       documentCount: documentIds.length,
-      resolvedPlaceholders: resolvedCount,
+      distinctCount: report.distinctCount,
+      occurrences: report.occurrences,
       // Counts/classes only — NEVER the decrypted values (V7 no-PII).
     });
-    return recomposed;
+    return { text: substitution.text, report };
   } catch (err: unknown) {
     // Fail-closed: any gate/DB/decrypt error returns the masked text —
     // a re-composition failure must never break the chat stream.
@@ -197,6 +294,37 @@ export async function recomposeForUser(
       workspaceId: opts.workspaceId,
       error: err instanceof Error ? err.message : String(err),
     });
-    return text;
+    return { text, report: null };
   }
+}
+
+/**
+ * Re-compose DLP placeholders in `text` AND report what actually happened
+ * (Phase 248 D-03/D-15/D-16/D-17). The audit arms (plan 04) consume the
+ * report; `report` is null on every gate miss and on zero substitutions.
+ */
+export async function recomposeForUserWithReport(
+  text: string,
+  opts: RecomposeOptions,
+): Promise<{ text: string; report: UnmaskReport | null }> {
+  return runRecompositionLadder(text, opts);
+}
+
+/**
+ * Re-compose DLP placeholders in `text` for the requesting user (D-08).
+ *
+ * Returns the input text UNCHANGED when any gate fails (widget source,
+ * toggle off, permission missing, no cited/attached documents) or when
+ * the map load/substitution throws — masking stays, the chat continues
+ * (fail-closed: re-composition is a presentation courtesy, never a
+ * correctness requirement).
+ *
+ * Signature preserved: the chat arms keep calling this until plan 04
+ * swaps them to `recomposeForUserWithReport`.
+ */
+export async function recomposeForUser(
+  text: string,
+  opts: RecomposeOptions,
+): Promise<string> {
+  return (await runRecompositionLadder(text, opts)).text;
 }

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -17,12 +17,15 @@
  * request object with keep_alive).
  */
 
-// Mock @xenova/transformers pipeline so LocalEmbeddingProvider.initialize never
-// hits the network or loads a real model. The factory closes over `mockPipeline`
-// so the same jest.fn reference is returned on every (re-)require.
+// Mock @huggingface/transformers so LocalEmbeddingProvider.initialize never
+// hits the network or loads a real model (collector-tensor-location: the local
+// arm imports the HF v4 package, NOT @xenova v2 — v2's ort-web@1.14 Tensor
+// layer fails the 1.2x onnxruntime-node location validation). The factory
+// closes over `mockPipeline` so the same jest.fn reference is returned on
+// every (re-)require.
 const mockPipeline = jest.fn();
 const mockEnv = { allowRemoteModels: true, cacheDir: "/tmp/xenova-cache" };
-jest.mock("@xenova/transformers", () => ({
+jest.mock("@huggingface/transformers", () => ({
   pipeline: mockPipeline,
   env: mockEnv,
 }));
@@ -153,7 +156,8 @@ describe("OllamaEmbeddingProvider", () => {
     const provider = await getEmbeddingProvider("nomic-embed-text-v2-moe:latest");
 
     const result = await provider.embed(["test text"]);
-    expect(result).toEqual([[0.1, 0.2, 0.3]]);
+    // Phase 216 (D-02): EmbedCallResult shape — { embeddings, usage? }.
+    expect(result.embeddings).toEqual([[0.1, 0.2, 0.3]]);
     // Sanctioned call-arg pin (a): factory called with the env-resolved host
     // (mocked OLLAMA_BASE_URL → constructor trailing-slash strip → unchanged).
     expect(mockGetOllamaClient).toHaveBeenCalledWith("http://localhost:11434");
@@ -401,5 +405,131 @@ describe("WikiPagesIngestSchema backward-compat", () => {
       embeddingModel: "Xenova/all-MiniLM-L6-v2",
     });
     expect(result.success).toBe(true);
+  });
+});
+
+// ============================================================================
+// Phase 218 — collector embeddings seam (D-06): record baseUrl rides the
+// OpenAI-compat contract; keyless tolerated ONLY for non-cloud hosts;
+// dimension memoizes from the first real vector. Factory-driven pins (the
+// class is module-internal by design — the config arm pass-through IS the
+// contract under test).
+// ============================================================================
+describe("Phase 218 — OpenAIEmbeddingProvider record-baseUrl + keyless + dims (D-06)", () => {
+  const axiosGetMock = jest.requireMock("axios").get as jest.Mock;
+  let fetchSpy: jest.SpyInstance;
+  const fetchJson = (dim: number, promptTokens = 10) => ({
+    data: [{ embedding: Array(dim).fill(0.05), index: 0 }],
+    usage: { prompt_tokens: promptTokens },
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    fetchSpy?.mockRestore();
+    // Restore the factory default (env-embedding-config unreachable) so
+    // later describes keep their env-arm expectations.
+    axiosGetMock.mockRejectedValue(new Error("test: no server available"));
+  });
+
+  it("llmster keyless: embed URL from the record baseUrl, NO Authorization header, dimension memoized real (768)", async () => {
+    fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => fetchJson(768),
+    } as unknown as Response);
+    axiosGetMock.mockResolvedValueOnce({
+      data: {
+        providerId: "p-keyless",
+        model: "text-embedding-nomic-embed-text-v1.5",
+        type: "openai",
+        baseUrl: "http://llmster:1234/v1",
+        apiKey: null,
+      },
+    });
+
+    const provider = await getEmbeddingProvider();
+    expect(provider.getDimension()).toBe(1536); // pre-embed map fallback
+
+    const result = await provider.embed(["hello world"]);
+
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe("http://llmster:1234/v1/embeddings");
+    const headers = (init as RequestInit).headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+    expect(headers["Content-Type"]).toBe("application/json");
+
+    const embeddings = (result as { embeddings: number[][] }).embeddings;
+    expect(embeddings).toHaveLength(1);
+    expect(embeddings[0]).toHaveLength(768);
+    // Real dimension wins after the first embed (pgVector per-dim contract).
+    expect(provider.getDimension()).toBe(768);
+  });
+
+  it("keyless + cloud default throws BEFORE any fetch (api.openai.com keeps the key contract)", async () => {
+    axiosGetMock.mockResolvedValueOnce({
+      data: {
+        providerId: "p-cloud",
+        model: "text-embedding-3-small",
+        type: "openai",
+        baseUrl: null,
+        apiKey: null,
+      },
+    });
+
+    const provider = await getEmbeddingProvider();
+    await expect(provider.embed(["x"])).rejects.toThrow(
+      "OpenAI embedding provider requires an API key",
+    );
+  });
+
+  it("keyless + non-openai.com cloud-shaped baseUrl proceeds keyless (D-06c literal rule)", async () => {
+    fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => fetchJson(768),
+    } as unknown as Response);
+    axiosGetMock.mockResolvedValueOnce({
+      data: {
+        providerId: "p-deepseek-shape",
+        model: "text-embedding-nomic-embed-text-v1.5",
+        type: "openai",
+        baseUrl: "https://api.deepseek.com",
+        apiKey: null,
+      },
+    });
+
+    const provider = await getEmbeddingProvider();
+    await provider.embed(["hello"]);
+
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe("https://api.deepseek.com/v1/embeddings");
+    const headers = (init as RequestInit).headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+  });
+
+  it("keyed record sends Bearer to its own baseUrl (opt-in Bearer contract)", async () => {
+    fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => fetchJson(768, 5),
+    } as unknown as Response);
+    axiosGetMock.mockResolvedValueOnce({
+      data: {
+        providerId: "p-bearer",
+        model: "text-embedding-nomic-embed-text-v1.5",
+        type: "openai",
+        baseUrl: "http://llmster:1234/v1",
+        apiKey: "sk-optin",
+      },
+    });
+
+    const provider = await getEmbeddingProvider();
+    const result = await provider.embed(["hello"]);
+    // 216 usage capture PRESERVED: tokens > 0 flow into the usage payload.
+    expect((result as { usage?: { promptTokens: number } }).usage?.promptTokens).toBe(5);
+
+    const [, init] = fetchSpy.mock.calls[0]!;
+    const headers = (init as RequestInit).headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer sk-optin");
   });
 });

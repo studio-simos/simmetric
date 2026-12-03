@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # API Reference
 
-Simmetric Chat exposes an Express 5 REST API from `packages/server` on port 3000 (configurable via `SERVER_PORT`). All application endpoints live under the `/api` prefix. A live OpenAPI/Swagger UI is served at `/api-docs`, and the raw spec at `/api-docs/json` (see `packages/server/src/config/swagger.ts`).
+Simmetric Chat exposes an Express 5 REST API from `packages/server` on port 3000 (configurable via `SERVER_PORT`). Most application endpoints live under the `/api` prefix; a few are mounted at the root — `GET /` (unauthenticated liveness probe), `GET /avatars/:size/:file` and `GET /branding/:file` (static asset reads). A live OpenAPI/Swagger UI is served at `/api-docs`, and the raw spec at `/api-docs/json` (see `packages/server/src/config/swagger.ts`).
 
 This page documents the authentication mechanisms, the standard request/response and error shapes, rate limiting, and the endpoint surface grouped by domain. For per-endpoint details (schemas, examples), the route files in `packages/server/src/routes/` are the authoritative source — each handler carries an OpenAPI JSDoc block.
 
@@ -19,8 +19,23 @@ Authorization: Bearer <jwt>
 
 - Tokens are issued by `POST /api/auth/login` and `POST /api/auth/register`; the response body contains a `token` field.
 - Tokens carry a `jti` claim; revoked `jti`s are checked against a blacklist (optionally Redis-backed) and rejected with `401 { "error": "Token revoked" }`.
+- `POST /api/auth/logout` writes the caller's own `jti` with the token's **remaining lifetime**, so the entry expires with the token. Its response is honest about the write: `200 { "revoked": true }` when it landed, `200 { "revoked": false, "reason": "redis-unavailable" | "redis-error" | "no-jti" }` otherwise (a pre-`jti` token has nothing to revoke). Only a missing, expired, revoked or otherwise invalid token answers `401`.
+- **Server-side revocation is effective only where Redis is configured (`REDIS_URL`).** Without Redis the token stays valid until its JWT `exp`, and the logout response says so instead of reporting a success that did not happen.
 - Expired or invalid tokens return `401 { "error": "Invalid or expired token" }`; a missing header returns `401 { "error": "Missing or invalid authorization header" }`.
+- Disabled accounts fail closed with `401 { "error": "Account is disabled" }`.
 - The middleware resolves the user together with roles and permissions (with a cache) and attaches `req.userId` / `req.user`.
+
+### MFA and the login guard (plugin-provided)
+
+When a plugin registers a login guard (`getLoginGuard()`), `POST /api/auth/login` consults it after the password and disabled-account checks and **before** any token is minted. The guard's verdict replaces the normal `{ user, token }` response:
+
+| Verdict | Response |
+|---|---|
+| challenge | `200 { "mfaRequired": true, "challengeId", "expiresAt", "uiUrl" }` — password accepted, no token; a 10-minute signed, HttpOnly `plugin_assets` cookie is minted so the plugin's gate chunk can load |
+| deny / locked | `403 { "code": "mfa_locked", "retryAfterSeconds", "uiUrl" }` |
+| guard threw | `503 { "code": "mfa_unavailable", "uiUrl": "/login" }` (fail-closed — an absent verdict is never `allow`) |
+
+These arms use a flat `{ code, ... }` shape rather than the canonical error envelope. `POST /api/auth/ldap/login` cannot render a plugin challenge, so an MFA-enrolled account is refused there with `403 { "error": ..., "code": "mfa_sso_deferred" }`; the locked and unavailable verdicts answer 403 / 503 with `mfa_locked` / `mfa_unavailable`. Source: `packages/server/src/routes/auth.ts`, `packages/server/src/services/authService.ts`, `packages/server/src/routes/authLdapComposite.ts`.
 
 ### API key (widget service account)
 
@@ -31,7 +46,7 @@ X-Api-Key: <api-key>
 ```
 
 - Keys are HMAC-SHA256 hashed at rest (`API_KEY_HMAC_SECRET`) and looked up in the `api_keys` table; the key maps to the widget service account, which becomes the acting user.
-- A missing/invalid key returns `401`; a server-side HMAC misconfiguration returns `500` (fail-loud by design, so misconfiguration is never masked as an auth failure).
+- A missing key returns `401 { "error": "Missing API key" }`; an invalid key returns `401 { "error": "Invalid API key" }`; a server-side HMAC misconfiguration returns `500 { "error": "Internal server error" }` (fail-loud by design, so misconfiguration is never masked as an auth failure).
 - API keys for end users are managed via `/api/api-keys` (see below).
 
 ### Collector shared secret (service-to-service)
@@ -60,9 +75,9 @@ Middleware: `packages/server/src/middleware/rbac.ts`. Permission names are defin
 
 | Guard | Behavior |
 |---|---|
-| `requirePermission(p)` | Admins always pass; others must hold every listed permission. `401` if unauthenticated, `403 { "error": "Insufficient permissions" }` otherwise. |
+| `requirePermission(p)` | Admins always pass; others must hold every listed permission. `401 { "error": "Authentication required" }` if unauthenticated, `403 { "error": "Insufficient permissions" }` otherwise. |
 | `requireAdmin` | `403 { "error": "Admin access required" }` for non-admins. |
-| `requireProjectAccess` | IDOR check against project ownership / `projectAccess` rows. |
+| `requireProjectAccess` | IDOR check against project ownership / access grants. |
 | `requireWorkspaceAccess` | IDOR check against workspace ownership, parent project ownership, or explicit access rows. |
 
 ### License gating
@@ -81,38 +96,43 @@ Middleware: `packages/server/src/middleware/license.ts`.
   402 { "error": "workspace limit reached. Your plan allows up to 3 workspaces.", "feature": "max_workspaces", "limit": 3, "current": 3, "tier": "community" }
   ```
 
+- An `Infinity` limit passes the core gate when no quota enforcer is registered. When a SaaS plugin registers one (`setQuotaEnforcer`), the enforcer is consulted for every numeric limit and owns the per-tenant deny — the core 402 applies only to finite limits. An enforcer denial returns the same five-key 402 body; an enforcer that throws returns `500 { "error": "Quota check failed" }` (a quota fault never fails open).
+- `requireStorageQuota` on `POST /api/documents/upload` consults the plugin's storage verdict (`feature: "storageGb"`) from the latest usage snapshot before the write: no enforcer = pass, a denied verdict = the same five-key 402, an unresolvable org = 404, and a transient snapshot-read failure fails open.
+
 The public license tier is readable without auth via `GET /api/license/info`.
 
 ## Conventions and error shapes
 
-- **Canonical error envelope** (api-design sweep, 2026-09-24): errors return `{ "error": { "code", "message", "details"?, "requestId" } }` — `code` is machine-readable, stable, snake_case; `message` is human-readable and may change; `details` carries structured context (Zod field errors, ids); `requestId` is the per-request correlation id (also echoed as the `X-Request-Id` response header — pass it when reporting bugs). New and migrated endpoints use the envelope via `utils/httpError.ts sendError()`:
+- **Canonical error envelope**: errors return `{ "error": { "code", "message", "details"?, "requestId" } }` — `code` is machine-readable, stable, snake_case; `message` is human-readable and may change; `details` carries structured context (Zod field errors, ids); `requestId` is the per-request correlation id (also echoed as the `X-Request-Id` response header — pass it when reporting bugs). New and migrated endpoints use the envelope via `utils/httpError.ts sendError()`:
 
   ```json
   { "error": { "code": "document_not_found", "message": "Document not found", "requestId": "b1c2…" } }
   ```
 
   Legacy endpoints may still answer `{ "error": "<prose>" }` (optionally with Zod `details`); the frontend reader accepts both shapes while the migration completes. Legacy sites flip to the envelope as they are touched.
-- **Error codes** (stable, machine-readable): `invalid_query`, `invalid_body`, `invalid_cursor`, `not_found`, `internal_error`, `document_not_found`, `document_not_completed`, `document_scanning`, `dlp_placeholder_edit`, `stale_version`, `access_denied` — extended as endpoints migrate; a code must be added here before it ships.
+- **Error codes** (stable, machine-readable): `admin_only_uploads`, `dlp_placeholder_edit`, `document_not_completed`, `document_not_found`, `document_not_processing`, `document_scanning`, `embedding_not_configured`, `file_too_large`, `internal_error`, `invalid_body`, `invalid_cursor`, `invalid_query`, `lock_busy`, `lock_unavailable`, `no_file`, `not_found`, `stale_version`, `unauthorized`, `upload_rejected`, `workspace_not_found`, `workspace_required` — extended as endpoints migrate; a code must be added here before it ships. (`workspace_not_found` is the documents-upload route's non-enumerating workspace denial shape — a missing workspace and a no-access workspace collapse onto the same code.) The MFA login arms are the exception: they answer a flat `{ code, ... }` shape (`mfa_locked`, `mfa_unavailable`, `mfa_sso_deferred`) rather than this envelope — those are transport-level auth outcomes, not `sendError()` domain codes.
+- **Lock coordination**: `409 lock_busy` means another instance demonstrably holds the write lock (proven contention) and `503 lock_unavailable` means the distributed lock service is configured but no lease could be built (no peer proven). Both answers carry `Retry-After` as **integer seconds**, bounded **1–30**, derived from the call site's wait budget (`ceil(waitMs / 1000)`, floor 1, ceiling 30); clients retry after that delay. Neither is ever reported as the generic `internal_error`, and both use the canonical envelope above (the status/header mapping lives only in the catch-all error handler). The wiki write boundaries that can hit the page lock — page create/update/delete (`archivePages.ts`), approve/distill (`wikiChat.ts`), and merge (`wikilinks.ts`) — rethrow the coordination error so it reaches that one mapping; no route sets a status, a code, or `Retry-After` locally.
 - **Request id**: every response carries `X-Request-Id`; clients may send their own `X-Request-Id` (≤128 chars) for end-to-end correlation.
 - **Partial success**: `PUT /api/system/settings` returns `200 { "updated": [...], "rejected": [...] }` — rejected keys are listed, the rest apply. Refetch settings after saving.
 - **404**: unknown routes return the `not_found` envelope; missing resources return domain codes (e.g. `document_not_found`).
 - **500**: unhandled errors are logged server-side (with the requestId) and return the generic `internal_error` envelope — internal error text never reaches clients.
-- **Optimistic concurrency**: state-changing PUTs MAY accept `If-Match: "<updatedAt>"` (the validator every serialized row carries). Absent header = check skipped (non-breaking); mismatch = `409 { error: { code: "stale_version", …, "details": { "currentUpdatedAt": "…" } } }` so the caller can re-read and retry. `GET /api/documents` rows now carry `updatedAt` (additive).
+- **Optimistic concurrency**: state-changing PUTs MAY accept `If-Match: "<updatedAt>"` (the validator every serialized row carries). Absent header = check skipped (non-breaking); mismatch = `409 { error: { code: "stale_version", …, "details": { "currentUpdatedAt": "…" } } }` so the caller can re-read and retry. `GET /api/documents` rows carry `updatedAt` (additive).
 - **Request validation**: bodies are validated with shared Zod schemas (`packages/shared/src/schemas/`) using `safeParse`.
-- **Body size limits**: JSON bodies up to 100 MB (`express.json`), multipart uploads up to 100 MB (multer).
+- **Body size limits**: JSON bodies and multipart uploads follow `MAX_UPLOAD_SIZE_MB` (env, default **100 MB**): `express.json` uses it for JSON bodies, multer for multipart; the frontend reads the live value from `GET /api/auth/auth-config` (`maxUploadBytes`) — see [`docs/CONFIGURATION.md`](CONFIGURATION.md).
 - **CORS**: origins are restricted to the `ALLOWED_ORIGINS` allowlist (no origin echo); requests without an `Origin` header (curl, server-to-server) are allowed. Widget embed routes under `/api/internal/widget` use a dedicated dynamic CORS middleware (`widgetCors`) that validates the `Origin` against the active widgets' origin allowlists (never a wildcard; preflight OPTIONS answered with 204).
-- **Tenant scoping**: every authenticated router runs `authMiddleware → tenantContextMiddleware → permission gates` (the Phase 185 chain order). `tenantContextMiddleware` resolves the requester's `organizationId` from their live `OrganizationMember` row and opens the tenant context; unresolvable membership 404s. Documented exceptions (health, `/api/auth` login/register/`/me`, wizard routes, collector callbacks, MCP server, the OCR image route) run outside tenant scoping — see the exception inventory in `packages/server/src/index.ts`.
-- **Soft deletes**: list/detail handlers filter `deletedAt: null` via the Prisma `withSoftDelete()` extension; delete endpoints are soft by default (hard deletes exist only for specific rows, e.g. MCP connection uninstall).
+- **Tenant scoping**: every authenticated router runs `authMiddleware → tenantContextMiddleware → permission gates`. `tenantContextMiddleware` resolves the requester's `organizationId` — a plugin-registered tenant resolver is consulted first (a non-null answer wins; a null return or a throw falls through) — otherwise from their live `OrganizationMember` row, then opens the tenant context; unresolvable membership 404s. Documented exceptions (health, `/api/auth` login/register/`/me`, wizard routes, collector callbacks, MCP server, the OCR image route) run outside tenant scoping — see the exception inventory in `packages/server/src/index.ts`.
+- **Soft deletes**: delete endpoints are soft by default (hard deletes exist only for specific rows, e.g. MCP connection uninstall). The `deletedAt: null` filter is NOT applied by a Prisma extension: `withSoftDelete()` (`packages/server/src/utils/prisma.ts`) is a type-preserving no-op where-clause helper (`return where`), so each list/detail handler must include `deletedAt: null` in its own `where` clause.
 
 ## Pagination
 
-Cursor-based, opt-in, additive (api-design sweep, 2026-09-24):
+Cursor-based, opt-in, additive:
 
 - Collection endpoints that support it accept `?limit=<1..100>` and `?cursor=<opaque>` (default limit 50; hard cap 100 — there is no "return everything" mode once a page size is requested).
 - **Cursor mode**: passing `limit` or `cursor` switches the response to `{ "items": [...], "nextCursor": "<opaque>|null" }`. `nextCursor` is `null` on the last page; feed it back as `?cursor=` to get the next page.
 - **Legacy mode**: omitting both params keeps the historical bare-array response byte-identical — existing consumers keep working until they migrate.
-- Cursors are opaque base64url strings (`v1|<timestamp>|<id>`); treat them as opaque, never parse them client-side. Keyset ordering is `(timestamp DESC, id DESC)` with an id tiebreaker, so pages are stable under concurrent writes.
-- Live today: `GET /api/documents`, `GET /api/workspaces/:workspaceId/chats`.
+- Cursors are opaque base64url strings; treat them as opaque, never parse them client-side. Keyset ordering is `(timestamp DESC, id DESC)` with an id tiebreaker, so pages are stable under concurrent writes.
+- Live today: `GET /api/documents` (ordered by `createdAt`), `GET /api/workspaces/:workspaceId/chats` (ordered by `updatedAt`), and `GET /api/workspaces/:workspaceId/chats/:chatId/messages`.
+- The messages endpoint uses the same opt-in envelope but names its cursor parameter `before` (opaque base64url of `createdAt` + id): `?limit` is capped at 200 (default 50), the page is the newest `limit` messages at or before `before`, returned ascending; the parameterless legacy response stays a bare array capped at 5,000 messages.
 - New collection endpoints MUST ship cursor pagination from day one (offset pagination is acceptable only for small, admin-facing tables with explicit jump-to-page needs).
 
 ## Evolution and versioning
@@ -131,14 +151,15 @@ Defined in `packages/server/src/middleware/rateLimit.ts` (`express-rate-limit`).
 | Limiter | Applies to | Production | Development |
 |---|---|---|---|
 | `apiRateLimiter` (global) | Every route, per IP | 200 req/min | 2000 req/min |
-| `authRateLimiter` | `/api/auth/*` write endpoints, `POST /api/auth/ldap/login` | 10 req/min | 100 req/min |
+| `authRateLimiter` | `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/ldap/login` | 10 req/min | 100 req/min |
+| `resetLimiter` | `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | 5 req/15 min | 5 req/15 min |
 | `widgetLeadLimiter` | `POST /api/internal/widget/lead` | 3 req/hour | 30 req/hour |
 | `probeRateLimiter` | `POST /api/system/probe-llm`, `POST /api/system/probe-vector` | 10 req/min | 100 req/min |
 
 Notes:
 
-- Requests carrying an `X-Widget-Id` header skip the global limiter — widget traffic is throttled upstream by the widget service's per-widget `widgetChatLimiter` (default 30 req/min prod per widget, overridable per-widget via the widget's `rateLimitPerMinute` config with a 0 = unlimited tri-state; `packages/widget/src/middleware/rateLimit.ts`). Widget sessions are additionally capped at 50 msg/min prod by `widgetSessionLimiter`.
-- In dev the auth limiter skips GET requests; both auth and global limiters skip entirely under the E2E harness (`E2E_RUN=1`, set only by `playwright.config.ts`).
+- Requests carrying an `X-Widget-Id` header skip the global limiter — widget traffic is throttled upstream by the widget service's per-widget `widgetChatLimiter` (default 30 req/min prod per widget, 200 in dev; overridable per-widget via the widget's `rateLimitPerMinute` config with a 0 = unlimited tri-state; `packages/widget/src/middleware/rateLimit.ts`). Two further widget-service caps exist on the send path: `widgetDailyMessageLimiter` caps each visitor/widget pair at 5 messages per 24 h in production (50 in dev) via `sessionLimitPerDay` (same 0 = unlimited tri-state), and `widgetSessionLimiter` caps session creations at 50 per IP per 24 h in production (500 in dev).
+- In dev the auth limiter skips GET requests; auth, reset, and global limiters skip entirely under the E2E harness (`E2E_RUN=1`, set only by `playwright.config.ts`). The reset limiter has no development multiplier — it stays at 5 requests per 15 minutes in every environment.
 - Standard `RateLimit-*` headers are emitted on limited routes.
 - There is no dedicated chat rate limiter; the ReAct agent enforces per-user concurrency, token budgets, and wallclock timeouts internally (`services/agentBudgetService.ts`).
 
@@ -150,10 +171,14 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/health` | Public | DB, collector, and disk health check |
+| GET | `/` | Public | Root uptime probe (`{ status, uptime }`) |
+| GET | `/api/health` | Public | DB, collector, disk, and pg-boss queue state — always `200` with `{ status: "ok" \| "degraded", checks, details? }`; `checks.queue.state` is `not-started` \| `started` \| `failed` (`failed` degrades the response) |
 | GET | `/api/health/rag` | Public | RAG pipeline health |
 | GET | `/api/license/info` | Public | Current license tier and feature flags |
 | GET | `/api/license/diagnose` | Admin | License diagnostics |
+| GET | `/api/license/instance` | Admin | Instance-license slot status (source/tier/licensee/expiry metadata — no key material) |
+| PUT | `/api/license/instance` | Admin | Paste + verify + persist + apply the instance license WITHOUT restart (`{ licenseKey }` body; rejected keys never persist — `400 { error, reason }` closed enum: `invalid` / `expired` / `plugin_bound` / `community_tier`) |
+| DELETE | `/api/license/instance` | Admin | Clear the stored paste — the instance reverts to the next-boot state (ENV / plugin rows / Community) |
 | GET | `/api/system/is-initialized` | Public | Setup wizard state |
 | POST | `/api/system/initialize` | Public (wizard-gated) | First-run initialization |
 | POST | `/api/system/probe-llm` | Public (wizard-gated, rate limited) | Test LLM connectivity |
@@ -165,18 +190,21 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 | POST | `/api/system/dlp/eval/run` | Admin | Run the DLP pattern evaluation suite |
 | GET | `/api/system/dlp/eval/result` | Admin | Fetch the last DLP evaluation result |
 | POST | `/api/system/dlp/backfill` | Admin | Legacy document DLP backfill scan |
-| GET | `/api/system/settings` | Admin | Read system settings (global view) |
+| GET | `/api/system/settings` | Auth | System settings — admins get the full global view; non-admins get only the non-sensitive whitelist subset (`readOnly: true`, no secrets) |
 | GET | `/api/system/settings?organizationId=` | Admin | Org-resolved settings view (cascade tenant > global > ENV > default, per-entry `source` flag) |
-| PUT | `/api/system/settings` | Admin | Partial-success settings update (`{ updated, rejected }`); items may carry `organizationId` for tenant-scoped rows |
+| PUT | `/api/system/settings` | Admin | Partial-success settings update (`{ updated, rejected }`); items may carry `organizationId` for tenant-scoped rows. Rejects `AVATAR_MAX_SIZE_KB` (dedicated route below) |
+| PUT | `/api/system/settings/avatar-cap` | Admin | Dedicated global-only write for the profile-image size cap. Body `{ maxSizeKb: number \| null }` (`null` = reset to ENV/default); the server clamps into `[64, 5120]` KB before persisting and invalidates the config cache. `400` on a body or query `organizationId`. Echo `200 { maxSizeKb, maxAvatarBytes }` — the stored value (or `null`) and the effective byte cap |
 | GET | `/api/system/settings/embedding-config` | Public (collector service) | Embedding configuration |
 | GET | `/api/system/settings/vector-db-config` | Public (collector service) | Vector DB configuration |
+| POST | `/api/system/settings/mail-test` | Admin | Send one best-effort SMTP test message (`{ to: <email> }`); surfaces the SMTP error class, never credentials |
+| POST | `/api/system/settings/vector-db-test` | Admin | Explicit vector-DB connection test with the PENDING form values (test-before-save). Serves `milvus` (SDK `checkHealth` over gRPC); other providers → `400 { error: "Connection test not supported for this provider" }` — never a fake-green. Response `200 { ok, error? }`: failures carry the REAL sanitized cause; the token is never echoed (secret-echo-back forbidden). Admin-gated local topology: accepts loopback/LAN endpoints (`allowLoopback` + `allowPrivate`) so documented compose/LAN self-hosted setups can test-connect; the unauthenticated wizard `probe-vector` milvus arm stays remote-only (strict guard). |
 | PUT | `/api/system/chat-retention` | Admin (`admin:settings`, audited) | Chat message retention days (confirm-data-loss contract) |
 | GET | `/api/system/dlp/patterns` | Auth (`admin:settings`) | List DLP patterns |
 | POST/PUT/DELETE | `/api/system/dlp/patterns[...]` | Auth (`admin:settings`) | DLP pattern CRUD |
 | POST | `/api/system/dlp/patterns/:id/test` | Auth (`admin:settings`) | Test a pattern against sample text |
-| GET | `/api/system/analytics/tokens` | Admin | Token usage analytics |
-| GET | `/api/system/analytics/models` | Admin | Per-model usage |
-| GET | `/api/system/analytics/top-users` | Admin | Top users by usage |
+| GET | `/api/system/analytics/tokens` | Auth (`analytics:read`) | Token usage analytics |
+| GET | `/api/system/analytics/models` | Auth (`analytics:read`) | Per-model usage |
+| GET | `/api/system/analytics/top-users` | Auth (`analytics:read`) | Top users by usage |
 | GET | `/api/system/push/vapid-key` | Auth | Web push VAPID public key |
 | POST/DELETE | `/api/system/push/subscribe` | Auth | Push subscription management |
 | POST | `/api/system/push/test` | Admin | Send a test push |
@@ -187,26 +215,47 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| POST | `/api/auth/register` | Public (rate limited) | Self-registration (gated by `ALLOW_REGISTRATION`) |
+| POST | `/api/auth/register` | Public (rate limited; 403 when registration is closed) | Self-registration — `ALLOW_REGISTRATION` env wins when set, otherwise the DB toggle; when closed the route requires admin auth |
 | POST | `/api/auth/admin-register` | Admin | Create a user |
-| POST | `/api/auth/login` | Public (rate limited) | Returns `{ user, token }`; `user` embeds roles + permissions |
+| POST | `/api/auth/login` | Public (rate limited) | Returns `{ user, token }`; `user` embeds roles + permissions. When a login guard is registered, the MFA arms above may answer instead (200 challenge / 403 / 503, never a token) |
+| POST | `/api/auth/logout` | Auth | Revokes the caller's own `jti` with its remaining lifetime — `{ revoked: true }`, or `{ revoked: false, reason }` (`redis-unavailable` / `redis-error` / `no-jti`); effective only where `REDIS_URL` is set |
 | GET | `/api/auth/sso/status` | Public | Whether SSO login is available (Enterprise) |
+| GET | `/api/auth/auth-config` | Public | Bootstrap contract: `resetViaEmail`, `allowSelfRegistration`, `maxUploadBytes` (the live upload cap; config-read failure fails closed to defaults), `maxAvatarBytes` (the effective profile-image cap resolved DB > ENV > 512 KB default; config-read failure fails closed to the default) |
 | GET | `/api/auth/me` | Auth | Current user profile |
-| GET | `/api/auth/users` | Admin | Admin user listing |
+| GET | `/api/auth/users` | Auth | User listing — visibility-scoped (admin = whole org; agency = self + sub-users; regular user = self only; the widget service account is hidden) |
 | POST | `/api/auth/change-password` | Auth | Change own password |
 | POST | `/api/auth/set-initial-password` | Auth | First-login password rotation |
+| POST | `/api/auth/forgot-password` | Public (reset limiter; 404 when `AUTH_RESET_VIA_EMAIL` is off) | Request a reset link — uniform response for known and unknown accounts |
+| POST | `/api/auth/reset-password` | Public (reset limiter) | Consume a reset token and set the new password; one uniform 400 for expired/used/unknown tokens |
 | POST | `/api/auth/admin-reset-password` | Admin | Reset a user's password |
-| POST | `/api/auth/ldap/login` | Public (rate limited) | Composite LDAP login (mounted after the plugin loaders; serves the local-auth fallback when the `SsoConfig` row reports provider `ldap`, 404 otherwise) |
-| GET | `/api/users` | Admin | List users |
+| POST | `/api/auth/ldap/login` | Public (rate limited) | Composite LDAP login (mounted after the plugin loaders; serves the local-auth fallback when the `SsoConfig` row reports provider `ldap`, 404 otherwise). An MFA-enrolled account is refused here with `403 { code: "mfa_sso_deferred" }`; locked/unavailable guards answer 403 / 503 with `mfa_locked` / `mfa_unavailable` |
+| GET | `/api/users` | Auth | List users — visibility-scoped (admin = whole install; others = self plus sponsored sub-users) |
 | POST | `/api/users/me/personal-workspace` | Auth | Create the onboarding personal workspace (community core — no license gate) |
 | GET/PUT/PATCH | `/api/users/:id` | Auth | User profile read/update |
-| POST/DELETE | `/api/users/:id/avatar` | Auth | Avatar upload/removal |
-| DELETE | `/api/users/:id` | Admin | Delete a user |
+| POST/DELETE | `/api/users/:id/avatar` | Auth | Avatar upload/removal. The upload wall is the instance `AVATAR_MAX_SIZE_KB` cap; exceeding it returns `413 file_too_large` with `details.maxBytes` (the effective cap in bytes — multer `LIMIT_FILE_SIZE`) |
+| DELETE | `/api/users/:id` | Admin | Delete a user (self-delete 400; ownership-transfer behavior: the acting admin inherits authorship of the target's non-personal work artifacts — projects/archives/widgets/connectors/jobs/backup destinations; personal chain deleted; roles/keys/quotas/sponsorships cascade; `user.deleted` audit event) |
 | GET | `/api/roles/me/menu-sections` | Auth | Menu sections for current user |
-| GET/POST/PUT/DELETE | `/api/roles[...]` | Admin | Role CRUD (incl. `GET /api/roles/:roleId`), assign/revoke (`POST /api/roles/assign`, `POST /api/roles/revoke`), menu sections (`GET/PUT /api/roles/:roleId/menu-sections`) |
+| GET/POST/PUT/DELETE | `/api/roles[...]` | Admin | Role CRUD (incl. `GET /api/roles/:roleId`), assign/revoke (`POST /api/roles/assign`, `POST /api/roles/revoke`), menu sections (`PUT /api/roles/:roleId/menu-sections`), resolved section visibility (`GET/PUT /api/roles/:roleId/visibility`) |
 | GET | `/api/api-keys` | Auth | List own API keys |
 | POST | `/api/api-keys` | Auth | Create an API key |
 | DELETE | `/api/api-keys/:keyId` | Auth | Revoke an API key |
+
+### Agency (sponsored sub-users)
+
+Web-agency sub-user management. Every route is gated by `agency:users:manage` (admins pass; the permission is deliberately narrower than `requireAdmin`) and scoped to the actor's own sponsorships — a foreign id returns `404 User not found`, never a 403 existence leak.
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/agency/users` | `agency:users:manage` (`team` section) | Create a sub-user (sponsor-scoped, `maxSponsoredUsers` ceiling → `409` when reached) |
+| GET | `/api/agency/users` | `agency:users:manage` | List the actor's own sub-users |
+| GET | `/api/agency/users/:id` | `agency:users:manage` | Sub-user detail (sponsorship-scoped; foreign id 404) |
+| GET | `/api/agency/ceiling` | `agency:users:manage` | Remaining sub-user allowance (`maxSponsoredUsers` / `active` / `remaining`) |
+| GET | `/api/agency/delegatable-permissions` | `agency:users:manage` | Permissions the agency may delegate (effective minus denylist) |
+| PUT | `/api/agency/users/:id/permissions` | `agency:users:manage` | Replace a sub-user's delegated permission set (lattice-validated, full replace) |
+| POST | `/api/agency/users/:id/disable` | `agency:users:manage` | Disable a sub-user (fail-closed) |
+| POST | `/api/agency/users/:id/enable` | `agency:users:manage` | Re-enable a disabled sub-user |
+| POST | `/api/agency/users/:id/reset-password` | `agency:users:manage` | Reset a sub-user's password — the temporary password is returned exactly once and never logged |
+| DELETE | `/api/agency/users/:id` | `agency:users:manage` | Soft-remove a sub-user — tombstones the sponsorship (frees the seat) and disables the account; deletes no data |
 
 ### Workspaces, projects, uploads, and documents
 
@@ -214,22 +263,27 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 |---|---|---|---|
 | GET | `/api/projects` | Auth | List accessible projects |
 | POST | `/api/projects` | Auth (`project:create`, `max_projects` limit) | Create project |
-| GET/PUT/DELETE | `/api/projects/:projectId` | Auth (`requireProjectAccess`) | Project CRUD, usage, export, access grants |
+| GET/PUT/DELETE | `/api/projects/:projectId` | Auth (`requireProjectAccess`) | Project detail, update, delete |
+| GET | `/api/projects/:projectId/usage` | Auth (`requireProjectAccess`) | Pre-delete usage counts of related resources |
+| GET | `/api/projects/:projectId/export` | Auth (`requireProjectAccess`) | Full project history export (JSON download) |
+| POST/DELETE | `/api/projects/:projectId/access` | Auth (`requireProjectAccess` + owner-or-admin manager gate) | Grant/revoke project access for a user |
 | GET | `/api/workspaces` | Auth | List accessible workspaces |
 | POST | `/api/workspaces` | Auth (`workspace:create`, `max_workspaces` limit) | Create workspace |
 | GET/PUT/DELETE | `/api/workspaces/:workspaceId` | Auth (`requireWorkspaceAccess` / write gate) | Workspace CRUD + restore (`PUT /api/workspaces/:workspaceId/restore`) |
 | DELETE | `/api/workspaces/permanent` | Admin | Hard-delete a soft-deleted workspace |
 | POST/GET/DELETE | `/api/workspaces/:workspaceId/access[...]` | Auth (`requireWorkspaceAccess`, owner-or-admin) | Workspace access grants (incl. bulk grant via `/access/bulk`) |
 | GET/POST/PUT/DELETE | `/api/workspaces/:workspaceId/folders[...]` | Auth (`requireWorkspaceAccess`) | Folder CRUD + restore |
-| POST | `/api/uploads` | Auth (`document:write`) | Stage an upload (multipart) |
+| POST | `/api/uploads` | Auth (`document:write` + workspace write gate) | Stage an upload — multipart file, or a URL source (`sourceType: "url"`) |
 | POST | `/api/uploads/:id/assign` | Auth (`document:write` + `archive:write`) | Assign staged upload to a target |
 | POST | `/api/uploads/:id/retry` | Auth (`document:write` + `archive:write`) | Retry a failed upload |
 | POST | `/api/uploads/:id/cancel` | Auth (`document:write`) | Cancel a staged upload |
-| GET | `/api/uploads/pending` | Auth | List pending staged uploads |
+| GET | `/api/uploads/pending` | Auth (`document:read`) | List pending staged uploads (`?workspaceId=`), with derived per-leg status |
 | PATCH/DELETE | `/api/uploads/:id` | Auth (`document:write`) | Update/remove staged upload |
 | GET | `/api/documents` | Auth | List documents |
 | POST | `/api/documents/upload` | Auth (`document:write` + workspace write, no admin bypass) | Multipart document upload |
 | GET | `/api/documents/:documentId` | Auth | Document metadata |
+| GET | `/api/documents/:documentId/privacy-ledger` | Auth | Scoped ledger rows for the document (upload/OCR/synthesis chip + inline detail): the `GET /:documentId` visibleSet tri-check byte-aligned (admin does not bypass; non-enumerating `document_not_found` 404). Rows served as stored. Source: `chatPrivacyLedger.ts` |
+| GET | `/api/documents/:documentId/attachment-status` | Auth | Lightweight chat-attachment ingest poll `{ name, status, progress }` — the metadata IDOR tri-check (incl. admin-does-not-bypass, non-enumerating 404) WITHOUT the chunk payload, for the attachment-chip ingest waiter |
 | GET | `/api/documents/:documentId/text` | Auth | Extracted text (DLP-masked by default; `?unmask=true` opt-in behind the DLP access gate + `dlp:unmask`) |
 | PUT | `/api/documents/:documentId/text` | Auth (`document:write` + workspace access triple-check, no admin bypass) | Body-only text edit: `{ body: string }` (min 1) → `202 { documentId, status: "reindexing" }`; the stored source is rewritten through the storage provider (text types overwrite in place, binary types swap to a `.txt` source) and the document is re-dispatched to the collector for a full re-index (async completion via the status callback). A DLP-scanned document clears its scan markers on edit so the edited text is re-scanned/re-masked on completion. Optimistic concurrency: optional `If-Match: "<updatedAt>"` — mismatch → `409 stale_version` with `details.currentUpdatedAt`. Errors: 400 invalid body / DLP placeholder edit, 403, 404, 409 (not completed / stale version / in-flight scan) |
 | GET | `/api/documents/:documentId/status` | Collector secret (`X-Collector-Secret`) | Cancellation poll for the collector (returns `{ status, progress }` only) |
@@ -240,7 +294,7 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 
 ### Chat
 
-All chat routes are mounted under `/api/workspaces` (the chat routers and the workspace router share the prefix) and require workspace access (`requireWorkspaceAccess` / `requireWorkspaceWriteAccess()`) except where noted. Source: `chat.ts`, `chatList.ts`, `chatCrud.ts`, `chatAgentConfig.ts`, `chatExport.ts`, `chatImport.ts`, `chatTokens.ts`.
+All chat routes are mounted under `/api/workspaces` (the chat routers and the workspace router share the prefix) and require workspace access (`requireWorkspaceAccess` / `requireWorkspaceWriteAccess()`) except where noted. Source: `chat.ts`, `chatList.ts`, `chatCrud.ts`, `chatAgentConfig.ts`, `chatExport.ts`, `chatImport.ts`, `chatTokens.ts`, `chatCost.ts`, `chatPrivacyLedger.ts`.
 
 | Method | Path | Description |
 |---|---|---|
@@ -250,7 +304,7 @@ All chat routes are mounted under `/api/workspaces` (the chat routers and the wo
 | GET | `/api/workspaces/:workspaceId/chats/:chatId/messages` | List messages of a chat |
 | PUT | `/api/workspaces/:workspaceId/chats/:chatId` | Rename chat |
 | PATCH | `/api/workspaces/:workspaceId/chats/:chatId/model` | Change chat model |
-| PATCH | `/api/workspaces/:workspaceId/chats/:chatId/archive` | Link/unlink an archive (adds `chat:write` permission) |
+| PATCH | `/api/workspaces/:workspaceId/chats/:chatId/archive` | Link/unlink an archive (adds `chat:write` permission; a foreign archive hides as `404 { "error": "Archive not found" }`) |
 | PUT | `/api/workspaces/:workspaceId/chats/:chatId/move` | Move chat between folders |
 | POST/DELETE | `/api/workspaces/:workspaceId/chats/:chatId/pin` | Pin/unpin chat |
 | PUT/DELETE | `/api/workspaces/:workspaceId/chats/:chatId/messages/:messageId` | Edit/delete a message |
@@ -261,8 +315,13 @@ All chat routes are mounted under `/api/workspaces` (the chat routers and the wo
 | POST | `/api/workspaces/:workspaceId/chats/import/confirm` | Apply a chat JSON import (multipart `file`) |
 | GET | `/api/workspaces/:workspaceId/agent-config` | Workspace agent configuration |
 | PUT | `/api/workspaces/:workspaceId/agent-config` | Update agent configuration + enabled skills |
-| GET | `/api/workspaces/:workspaceId/chats/:chatId/tokens` | Per-message token usage for a chat |
-| GET | `/api/workspaces/:workspaceId/tokens/today` | Today's token usage for a workspace |
+| GET | `/api/workspaces/:workspaceId/chats/:chatId/tokens` | Per-message token usage for a chat — per-chat totals + per-message breakdown are LEDGER-derived (`workspaceTokenUsage` rows keyed by `chatId` — 1 row = 1 run = 1 assistant message, 1:1 with messages); NO metadata fallback: messages without a ledger row show nothing (never invented). `tokens/today` = the workspace's ENTIRE-day consumption (all principals: chat + widget + connector + pipeline), not per-user |
+| GET | `/api/workspaces/:workspaceId/tokens/today` | Today's token usage for a workspace — ledger-derived, whole-workspace day scope |
+| GET | `/api/widgets/cost?widgetId=<uuid>&days=N` | `analytics:read` + widget visible-scope (the analytics-family idiom; foreign widget = zero payload, no 403 oracle). Per-currency `{ original, billed }` totals + per-chat rows (7/30/90-day switch; ledger 6-dp precision — sub-cents survive to the cent boundary; N/A rows reported-null, billed-at-original in totals). Backed by `widgetCostService` (pure summarizer over the chat-linked ledger rows; the widget↔chat link = `Chat.widgetSessionId` stamped live + deterministic backfill) |
+| GET | `/api/connectors/:id/cost?days=N` | `connector:view`; the connector's sessions' chats; same shape as the widget cost endpoint (the ConnectorSpendStrip + the ConnectorSpend dialog consume it) |
+| GET | `/api/connectors/:id/sessions` | `connector:manage`; the connector's platform sessions list (the message-test dialog's recipient picker reads it; lazy per-card with `canManage`) |
+| POST | `/api/connectors/:id/test` | `connector:manage`. Adapter/platform failures return **`502 { error }`** — the single `error` field embeds the upstream message (`"Platform message failed: <upstream message>"`), e.g. Telegram `400 Bad Request: chat not found` — bots can only write to chats that already messaged them); never the opaque 500 `Internal server error` |
+| GET | `/api/workspaces/:workspaceId/chats/:chatId/privacy-ledger` | Scoped ledger rows for the request panel (chat arm): the SAME workspace-membership arm as the chat reads (byte-identical `Chat not found` 404) — NOT the admin `privacy:ledger:read` gate. Query `from`/`to`/`limit` (validated); rows served as stored (canonical DLP-masked). Source: `chatPrivacyLedger.ts` |
 
 ### Archives (wiki), OCR, and synthesis
 
@@ -288,18 +347,20 @@ Archive domain routes are spread over multiple routers all mounted at `/api/arch
 | GET | `/api/archive-schema-templates/:id` | Schema template detail |
 | POST | `/api/archive-schema-templates` | Create schema template (Admin) |
 | POST | `/api/archive-schema-templates/:id/apply` | Apply template to an archive |
-| GET | `/api/ocr/models` | Auth (`archive:read`) | OCR catalog (available models/engines) |
-| POST | `/api/ocr/preview` | Auth (`archive:read`) | Preview OCR output before ingest |
-| GET/POST | `/api/ocr/preferences` | Auth (`archive:read` / `archive:write`) | Per-user OCR defaults |
-| GET | `/api/ocr/defaults` | Auth (`archive:read`) | Default OCR engine settings |
+| GET | `/api/ocr/models` | OCR catalog — available models/engines (`archive:read`) |
+| POST | `/api/ocr/preview` | Preview OCR output before ingest (`archive:read`) |
+| GET/POST | `/api/ocr/preferences` | Per-user OCR defaults (`archive:read` / `archive:write`) |
+| GET | `/api/ocr/defaults` | Default OCR engine settings (`archive:read`) |
 | GET | `/api/archives/:id/jobs` | List OCR/URL jobs for an archive |
 | GET | `/api/archives/:id/jobs/:jobId` | Job detail |
-| GET | `/api/archives/:id/jobs/:jobId/pages/:pageNumber/image` | Query-token auth (`?token=<jwt>`) | OCR page image (for `<img>` tags) |
+| GET | `/api/archives/:id/jobs/:jobId/pages/:pageNumber/image` | OCR page image for `<img>` tags — query-token auth (`?token=<jwt>`) with the workspace-org assertion |
 | POST | `/api/archives/:id/jobs/:jobId/approve` | Approve OCR results |
 | POST | `/api/archives/:id/jobs/:jobId/reject` | Reject OCR results |
 | POST | `/api/archives/:id/jobs/:jobId/cancel` | Cancel a running job |
 | POST | `/api/archives/:id/jobs/:jobId/pages/retry` | Retry failed OCR pages |
 | DELETE | `/api/archives/:id/jobs/:jobId` | Delete a job |
+| GET | `/api/ocr-jobs/:jobId/privacy-ledger` | Scoped ledger rows of an OCR job surface (rows scoped SERVER-side: pipeline `ocr` within the job's lifetime window; guard = the same `archive:read` gate as the job reads). Source: `chatPrivacyLedger.ts` |
+| GET | `/api/synthesis-runs/:runId/privacy-ledger` | Scoped ledger rows for a synthesis run (pipeline `synthesis` within the run window; the `/api/synthesis/status` parity posture). Source: `chatPrivacyLedger.ts` |
 | GET | `/api/synthesis/status` | Synthesis pipeline status |
 | GET | `/api/synthesis/pending/count` | Pending synthesis runs |
 | POST | `/api/synthesis/trigger` | Trigger synthesis for an archive |
@@ -328,7 +389,8 @@ The `/api/wiki-edits` prefix is an alias of the same wikilinks router.
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/api/providers` | Auth (`provider:read`) | List LLM/embedding providers |
-| POST/PUT/DELETE | `/api/providers[...]` | Auth (`provider:write`) | Provider CRUD |
+| POST/PUT/DELETE | `/api/providers[...]` | Auth (`provider:write`) | Provider CRUD. `PUT`: a `type` change is allowed only while the provider has no models (409 otherwise, nothing is deleted); `endpointType` is required when the resulting type is `generic` and is reset to `null` when leaving `generic` |
+| POST | `/api/providers/probe` | Auth (`provider:write`) + llm section modify | Dry-run discovery: `{ endpointType, baseUrl, apiKey }` → `{ ok, models?, error? }`; the key is never persisted or returned |
 | GET | `/api/providers/models/available` | Auth (`provider:read`) | Models available for configuration |
 | GET | `/api/providers/:id/models` | Auth (`provider:read`) | Models of a provider |
 | POST | `/api/providers/:id/models/refresh` | Auth (`provider:write`) | Refresh the provider's model list |
@@ -336,6 +398,9 @@ The `/api/wiki-edits` prefix is an alias of the same wikilinks router.
 | PUT | `/api/providers/:providerId/models/:modelId` | Auth (`provider:write`) | Update a model entry |
 | PUT | `/api/providers/:providerId/models/:modelId/set-default` | Auth (`provider:read`) | Set the default model |
 | DELETE | `/api/providers/:providerId/models/:modelId` | Auth (`provider:write`) | Remove a model |
+| PUT | `/api/providers/:id/models/:modelId/pricing` | Auth (`provider:write`) | Set per-token rates + currency for a model |
+| GET | `/api/providers/:id/models/:modelId/pricing` | Auth (`provider:read`) | Read a model's pricing |
+| POST | `/api/providers/:id/models/:modelId/pricing/reset` | Auth (`provider:write`) | Nullify a model's rates (idempotent) |
 | PUT | `/api/providers/:id/set-default` | Auth (`provider:read`) | Set default provider |
 | POST | `/api/providers/:id/ollama-login` | Admin | Start Ollama Cloud login (Docker deployments only; 501 when Docker is unavailable) |
 | GET | `/api/providers/:id/ollama-login/status` | Admin | Ollama Cloud login status (`{ status, connectUrl }`) |
@@ -343,12 +408,17 @@ The `/api/wiki-edits` prefix is an alias of the same wikilinks router.
 | GET | `/api/provider-presets/:presetId` | Auth (`provider:read`) | Preset detail |
 | POST | `/api/provider-presets/:presetId/install` | Auth (`provider:write`) | Install a preset |
 | GET/POST/PUT/DELETE | `/api/mcp-connections[...]` | Admin | MCP server connections CRUD |
+| GET | `/api/mcp-connections/oauth/providers` | Admin + `mcp:oauth:manage` (router-level `requireAdmin`) | Boolean OAuth-provider roster (`configured` only — no client ids, redirect URIs, or secrets) |
+| POST | `/api/mcp-connections/:connectionId/oauth/start` | Admin + `mcp:oauth:manage` (router-level `requireAdmin`) | Mint signed state + PKCE pair, flip the row to pending, return `{ authorizeUrl }`. Capacity refusals are retryable: **`503`** when the global PKCE store is saturated, **`429`** when this connection holds its quota of 5 outstanding pairings — both carry `Retry-After` |
+| DELETE | `/api/mcp-connections/:connectionId/oauth` | Admin + `mcp:oauth:manage` (router-level `requireAdmin`) | Provider-side revoke (Google) + wipe stored credential columns, reverting to the static path |
+| GET | `/api/mcp-connections/oauth/callback` | Public (signed-state validated) | Provider redirect target; always redirects to `/settings?tab=mcpConnections&oauth=authorized\|error` (failures are never distinguished) |
 | GET | `/api/mcp-connections/statuses` | Admin | Live connection statuses |
 | POST | `/api/mcp-connections/:connectionId/toggle` | Admin | Enable/disable a connection |
 | POST | `/api/mcp-connections/:connectionId/test` | Admin | Probe a connection |
 | GET | `/api/mcp-marketplace` | Auth | Marketplace catalog |
 | GET | `/api/mcp-marketplace/:entryId` | Auth | Catalog entry detail |
-| POST | `/api/mcp-marketplace/:entryId/install` | Admin | Install a marketplace entry |
+| POST | `/api/mcp-marketplace/:entryId/install` | Admin | Install a marketplace entry (`credential` required for a `static` entry; rejected on any other) |
+| POST | `/api/mcp-marketplace/:entryId/test` | Admin | Probe a catalog entry (SSRF-pinned target, 10 s timeout) and persist the health result — `{ success, error?, toolCount?, tools? }`; an OAuth entry is refused with `200 { success: false, error }` |
 | POST | `/api/mcp-marketplace/:entryId/uninstall` | Admin | Uninstall |
 | POST | `/api/mcp-marketplace` | Admin | Create a catalog entry (admin panel / E2E) |
 | DELETE | `/api/mcp-marketplace/:entryId` | Admin | Delete a catalog entry |
@@ -357,7 +427,38 @@ The `/api/wiki-edits` prefix is an alias of the same wikilinks router.
 | POST | `/api/skills/:id/test` | Auth (`skill:read`) | Compiled-prompt preview (no LLM call, no DLP masking) |
 | GET/POST/DELETE | `/api/chats/:chatId/pins[...]` | Auth | MCP tool pins per chat (any workspace member) |
 
-An MCP server (for external MCP clients) is mounted at `POST /api/mcp/mcp` (v2 stateless Streamable HTTP, JSON responses), `GET /api/mcp/sse` and `POST /api/mcp/message` (legacy SSE v1 — one-year grace period) in `packages/server/src/agent/mcpServer.ts`. Auth is `MCP_API_KEY` Bearer when set; without it the endpoints are loopback-only (a warn is logged at mount).
+**MCP connection credentials.** `POST /api/mcp-connections` and `PUT /api/mcp-connections/:connectionId` accept `authType: "none" | "static" | "oauth"` (absent defaults to `none`). A `static` connection takes a write-only `credential` (encrypted at rest, never returned — responses expose only `hasCredential`), plus the non-secret injection shape `authHeaderName` (default `Authorization`) and `authValuePrefix` (default `Bearer `). Credential/header fields are rejected with `400` unless `authType` is `static`; the injected header name passes the same name regex and hop-by-hop blocklist as `headers`, CR/LF/NUL is rejected, and a case-insensitive collision with an explicit `headers` entry resolves in favor of the credential. `GET /api/mcp-connections/statuses` additively exposes `hasCredential`, `authHeaderName`, and `authValuePrefix`. `DELETE /api/mcp-connections/:connectionId/oauth` refuses a non-OAuth row with `400 { "error": "Connection is not configured for OAuth" }`, so "revoke OAuth" cannot wipe a static key. Transitions audit by header name only (`mcp.credential_set` / `mcp.credential_cleared`).
+
+**MCP marketplace reads.** Catalog entries are `authType: "none" | "static" | "oauth"`; a static entry carries the same `authHeaderName` / `authValuePrefix` injection shape for its install credential. The list and detail reads accept an optional `?workspaceId=`: when present it is authorized (parent-project owner, `WorkspaceAccess`, or `ProjectAccess`; `403` otherwise) and drives `isInstalled` for that workspace — the boolean is workspace-scoped and `false` without one. A catalog row whose health was never measured reports `healthStatus: "unknown"` instead of asserting `healthy`. Install requires `credential` for a `static` entry and rejects a credential on any other entry (`400`); an unpermitted probe URL is `400`.
+
+An MCP server (for external MCP clients) is mounted at `POST /api/mcp/mcp` (v2 stateless Streamable HTTP, JSON responses) in `packages/server/src/agent/mcpServer.ts`. Auth is `MCP_API_KEY` Bearer when set; without it the endpoint is loopback-only (a warn is logged at mount).
+
+### Plugin manager
+
+Community plugin-manager admin surface, mounted at `/api/plugins`. Every route runs `auth → tenant → requirePermission("plugins:manage")`. Installed plugins are loaded at boot only — a toggle never loads code in-process; `restartMode` is server-owned (`supervisor` in production, `manual` otherwise).
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/plugins` | `plugins:manage` | List managed installs (secrets stripped) merged with probe-only native detection |
+| POST | `/api/plugins` | `plugins:manage` | Upload/install a plugin archive (multipart `file`, `.zip` ≤ `MAX_UPLOAD_SIZE_MB`) |
+| PUT | `/api/plugins/:id` | `plugins:manage` | Enable/disable a plugin (restart-deferred; enabling a `licenseMode=platform` row without a verified license → 402) |
+| DELETE | `/api/plugins/:id` | `plugins:manage` | Uninstall a plugin |
+| PUT | `/api/plugins/:id/license` | `plugins:manage` | Paste + verify + persist a license (platform-mode rows only; non-platform → 400). Key material never echoes back |
+| POST | `/api/plugins/:id/verify-license` | `plugins:manage` | Probe-only re-verification (never persists) |
+| POST | `/api/plugins/restart` | `plugins:manage` | `202 { restarting: true }` then a graceful shutdown (supervisor or operator restarts the process) |
+
+Install failures use the plugin-manager's own `{ error, code }` shape (not the canonical envelope): `INVALID_FORMAT`, `MISSING_PACKAGE_JSON`, `MISSING_REGISTER`, `INVALID_SLUG`, `INVALID_PACKAGE_NAME`, `UNSAFE_ENTRY`, `ENTRY_NOT_LOADABLE`, `DUPLICATE_ENTRY`, `PLUGIN_ENABLED`, `NOT_FOUND` (400), and `DUPLICATE_SLUG` (409).
+
+Plugins may also serve their own built assets: a plugin that registers an asset mount gets one same-origin, authenticated route per mount at the plugin-chosen prefix, installed by `installPluginAssetRoutes()` after every loader has run (`packages/server/src/routes/pluginAssets.ts`). Auth is either the signed, path-scoped `plugin_assets` HttpOnly cookie minted with the authenticated manifest response (so a native `import()` can authenticate) or a Bearer token; only `GET`/`HEAD` are allowed (405 otherwise), and `..`/NUL traversal is rejected with 404. A community build registers no mounts, so no such route exists.
+
+### Privacy ledger
+
+Instance-wide privacy-ledger read surface, mounted at `/api/privacy-ledger`. The router-level guard is `auth → tenant → requirePermission("privacy:ledger:read")`; a non-privileged caller gets a fail-closed 403 (never an enumeration oracle). These are the admin-facing aggregate reads — the per-document/chat/OCR-job/synthesis-run surfaces live next to their domains (see above).
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/privacy-ledger` | `privacy:ledger:read` | Filterable ledger read: `?kind`, `?pipeline`, `?userId`, `?chatId`, `?from`, `?to`, `?limit`, `?offset` (limit capped at 100, default 20) |
+| GET | `/api/privacy-ledger/summary` | `privacy:ledger:read` | `{ online, local }` counts for the panel header |
 
 ### Memories
 
@@ -371,22 +472,82 @@ Per-user, per-workspace memory CRUD with GDPR export/erase (`memory:read` / `mem
 | GET | `/api/memories/export` | GDPR export of own memories |
 | DELETE | `/api/memories` | GDPR erase of own memories |
 
-### Widgets
+### Costs, quotas, and per-user model policy
 
-Admin-side management (`/api/widgets`, Admin + `widget_enabled` feature) and the widget-service-facing internal API (`/api/internal/widget`, API-key auth + `widget_enabled` feature; the whole router returns 402 when the feature is off).
+Three cost-related families (detailed behavior in [MODEL_COSTS.md](MODEL_COSTS.md) and [QUOTAS.md](QUOTAS.md)):
+
+**Cost accounting:**
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| GET | `/api/widgets` | Admin | List widgets |
-| POST | `/api/widgets` | Admin (`widget_enabled`, `max_widgets` limit) | Create widget |
-| GET/PUT/DELETE | `/api/widgets/:id` | Admin | Widget detail, config update, delete |
-| PUT/GET | `/api/widgets/:id/workspaces` | Admin | Assign/list workspaces for a widget |
-| GET | `/api/widgets/:id/leads` | Admin | Leads captured by a widget |
-| GET | `/api/widgets/:id/leads/export` | Admin | Export leads (CSV) |
-| GET | `/api/widgets/:id/leads/:leadId` | Admin | Lead detail |
-| GET | `/api/widgets/analytics/daily` | Admin | Daily widget analytics |
-| GET | `/api/widgets/analytics/topics` | Admin | Topic analytics |
-| GET | `/api/widgets/analytics/summary` | Admin | Aggregate analytics |
+| GET | `/api/workspaces/:workspaceId/chats/:chatId/cost` | Workspace access | Per-chat cost rows (per-currency; Decimal math server-side; aggregation keys on the ledger `chatId` column — rows without a ledger chat id are excluded; every row's breakdown carries `billedCost` — the client-billed amount, null = no markup, billed at original) |
+| GET | `/api/workspaces/:workspaceId/cost/today` | Workspace access | Today's cost for a workspace (original + billed-by-currency totals) |
+| GET | `/api/system/analytics/cost?days=N` | Auth (`analytics:read`) | Per-currency daily cost aggregates |
+| GET | `/api/system/analytics/cost-by-model` | Auth (`analytics:read`) | Per-model per-currency cost rows (incl. `billedCost` where stamped) |
+| GET | `/api/system/saas-pricing` | Admin + `saas_pricing_markup` | Current markup config (percent + fixed fee per request; `0`/`0` before the first save) |
+| PUT | `/api/system/saas-pricing` | Admin + `saas_pricing_markup` | Validate + upsert the markup (`markupPercent` 0..1000, `fixedFeePerRequest` ≥ 0) |
+| GET | `/api/system/saas-pricing/summary?days=N` | Admin + `saas_pricing_markup` | Instance-wide expense/earnings aggregate (original/billed/earnings per currency + per-model; `days` 1..365, default 30) |
+
+The three `/api/system/saas-pricing` endpoints are **plugin-provided** at that same full prefix and with the same chain order — `auth → tenant → requireFeature("saas_pricing_markup") → requireAdmin` — so a Community install still receives the standard 402 license payload before any admin check. The core mounts only a catch-all fallback, registered after every plugin loader so a plugin mount at the prefix shadows it; with no plugin installed that fallback reproduces the Community 402 and, when the feature IS licensed, answers HTTP 501 with `{ error, feature: "saas_pricing_markup", code: "plugin_required" }` instead of a mute 404.
+
+Run results also carry the cost to the client: the chat `done` SSE event and the assistant message `metadata.cost` hold the frozen snapshot `{ promptCost, completionCost, totalCost, currency, billedCost }` — `billedCost` null = no markup applied (billed at original); pricing N/A = null entirely (the UI renders no chip).
+
+**Token quotas:** per-user/group token ceilings with an hourly reset sweep; per-user cost resolution rides the named-plan **tier catalog** (`users.costQuotaTier` — override > tier > preset) and the **kind-token metering wall** (unlimited flag > per-user override > preset, with reconciled balance incl. pending holds).
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/quota/me` | Auth | Own quota state (window usage vs limit) |
+| GET | `/api/quota/tiers` | Admin | Named-plan tier catalog (`{ tiers: [{ name, limitEur }] }`) — the quota dialog's tier selector consumes it |
+| GET | `/api/quota/rollup` | Auth (`agency:users:manage`) | Usage rollup across managed users |
+| GET | `/api/quota/:userId` | Auth (`agency:users:manage`) | A user's quota state (includes the cost tier name + the token-wall balance/holds) |
+| PUT | `/api/quota/:userId` | Auth (`agency:users:manage`) | Set/edit a user's token quotas (cost credits + the named tier + the token-wall limit in the same body) |
+| POST | `/api/quota/:userId/reset` | Auth (`agency:users:manage`) | Manual reset (the hourly `quotaResetJob` sweep also resets automatically) |
+
+**Per-user model policy and own keys:**
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/me/provider-keys` | Auth | Own provider API keys (BYOK — encrypted at rest) |
+| PUT/DELETE | `/api/me/provider-keys/:providerId` | Auth | Store/remove an own provider key |
+| POST | `/api/me/provider-keys/:providerId/verify` | Auth | Verify a stored own key |
+| GET | `/api/users/:userId/pricing` | Auth (`user:costs:manage`) | Per-user per-model price overrides |
+| PUT/DELETE | `/api/users/:userId/models/:providerId/:modelName/pricing` | Auth (`user:costs:manage`) | Set/clear a per-user model price |
+| POST | `/api/users/:userId/pricing/copy` | Auth (`user:costs:manage`) | Copy pricing config between users |
+| GET/PUT/DELETE | `/api/users/:userId/model-access` | Auth (`agency:users:manage`) | Per-user model allow/deny list |
+| PUT | `/api/users/:userId/cloud-model-mode` | Auth (`agency:users:manage`) | Per-user cloud-model gating mode |
+
+### Html snippets
+
+Admin-managed reusable HTML snippets injected into chat answers (`packages/server/src/routes/htmlSnippets.ts`, mounted at `/api/html-snippets`):
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/html-snippets` | Admin | List snippets |
+| POST | `/api/html-snippets` | Admin | Create snippet |
+| PUT/DELETE | `/api/html-snippets/:id` | Admin | Update/delete snippet |
+
+### Widgets
+
+Management (`/api/widgets`) and the widget-service-facing internal API (`/api/internal/widget`). Ownership is a first-class dimension here: admins retain terminal access, while creators and explicitly granted users reach their own widgets through the `settings-access` / `lead-access` resolvers (foreign or missing ids return a non-enumerating 404). Analytics routes gate on `analytics:read` and scope by widget ownership; the owner lifecycle routes use `widget:manage`. Every write on the widget surface additionally requires the `widget_enabled` license feature. The internal router uses API-key auth plus a router-level `widget_enabled` check — the whole router returns 402 when the feature is off. Every internal call also carries `X-Widget-Origin` (the visitor origin the widget service forwards); `widgetTenantContext` enforces the widget's own `allowedOrigins` allowlist before any session row is created, with a per-route policy: a `null`/blank/`[]` allowlist is unrestricted, the iframe render path (`GET /:id/config`) admits an undecidable origin, while session-creating and tenant-data routes deny a missing or undecidable origin — and a malformed allowlist — when the widget is restricted. A denial is `403 { "error": "Origin not allowed" }` (the flat `{ error }` shape this router uses throughout).
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/widgets` | Auth | List widgets — admins see all; other users see only their created or granted widgets |
+| POST | `/api/widgets` | Auth (`widget:manage`, `widget_enabled`, `max_widgets` limit) | Create widget |
+| GET/PUT/DELETE | `/api/widgets/:id` | Auth (creator/granted/admin; PUT/DELETE `widget_enabled`) | Widget detail, config update, delete (non-enumerating 404) |
+| PUT/GET | `/api/widgets/:id/workspaces` | Auth (settings-access resolver; PUT `widget_enabled`) | Assign/list workspaces for a widget |
+| GET | `/api/widgets/:id/leads` | Auth (lead-access: org admin, linked-workspace owner/editor, or project owner) | Leads captured by a widget |
+| GET | `/api/widgets/:id/leads/export` | Auth (lead-access resolver) | Export leads (CSV) |
+| GET | `/api/widgets/:id/leads/:leadId` | Auth (lead-access resolver) | Lead detail |
+| GET | `/api/widgets/analytics/daily` | Auth (`analytics:read`) | Daily widget analytics |
+| GET | `/api/widgets/analytics/topics` | Auth (`analytics:read`) | Topic analytics |
+| GET | `/api/widgets/analytics/summary` | Auth (`analytics:read`) | Aggregate analytics |
+| GET | `/api/widgets/analytics/widgets` | Auth (`analytics:read`) | Analytics picker feed scoped by widget ownership (`{ id, name }[]`; admins see the whole org) |
+| GET | `/api/widgets/cost?widgetId=<uuid>&days=7\|30\|90` | Auth (`analytics:read`) | Per-widget spend aggregate: per-currency `{ original, billed }` totals + per-chat rows; a foreign widget returns the zero payload (no 403 oracle) |
+| GET | `/api/widgets/quotas` | Admin | Paged per-user widget-ownership quota rows (`?q`, `?page`, `?limit`) |
+| PUT | `/api/widgets/quotas` | Admin (`widget_enabled`) | Set or clear one user's widget ceiling (`{ userId, limit }`; `null` clears) |
+| GET | `/api/widgets/owner-user-search` | Auth (`widget:manage`) | Grant-target identity directory (`?q`; cap 20 rows; no email) |
+| GET/PUT | `/api/widgets/:id/users` | Auth (widget owner, granted user, or admin; PUT `widget_enabled`) | List/replace per-user widget grants (replace-set via `{ userIds }`) |
 | GET | `/api/widgets/workspace-archive` | Admin | Widget↔workspace assignments grouped by project |
 | GET | `/api/widgets/workspace-archive/flat` | Admin | One row per widgetId × workspaceId |
 | GET | `/api/widgets/workspace-archive/stats` | Admin | Assignment totals + effective orphans |
@@ -399,6 +560,30 @@ Admin-side management (`/api/widgets`, Admin + `widget_enabled` feature) and the
 | PATCH | `/api/internal/widget/session/:token/increment` | API key | Increment message counters |
 | PATCH | `/api/internal/widget/session/:token/chat/archive` | API key | Link/unlink a chat to an archive |
 
+### Connectors
+
+Chat connectors (Telegram / Discord / Slack / WhatsApp Cloud API inbound channels) are a community feature with no licence gate: the four platform adapters are registered in-tree by `initConnectors()` at boot, and the Discord connector holds an outbound Gateway WS connection (REST + Gateway, reconciled every 10 seconds). TWO mount surfaces on `/api/connectors`: the PUBLIC platform-webhook router (mounted FIRST — secret-guarded per platform, no RBAC surface: the webhook secret IS the auth) and the admin router (RBAC permission-gated).
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/connectors` | `connector:manage` | Create connector (platform + bot-credentials; `hasBotToken: true` in the response, the token itself NOT returned) |
+| GET | `/api/connectors` | `connector:view` | List connectors (+health) |
+| GET/PUT/DELETE | `/api/connectors/:id` | `connector:view` / `connector:manage` | Detail / config update / delete (delete cascades the platform webhook cleanup) |
+| POST | `/api/connectors/:platform/validate` | `connector:manage` | Platform-specific credential validation (pre-save test) |
+| POST | `/api/connectors/:id/webhook-setup` | `connector:manage` | Register the platform webhook (Telegram `setWebhook` with the per-connector secret; Slack/WhatsApp equivalents) — returns the webhook secret to store; the platform-side call log is the response surface |
+| POST | `/api/connectors/:id/webhook-remove` | `connector:manage` | Remove the platform webhook registration |
+| POST | `/api/connectors/:id/test` | `connector:manage` | Send a test message to a session (recipient from `/sessions`). Adapter/platform failure → **`502 { error }`** whose `error` field embeds the upstream message as `"Platform message failed: <upstream message>"` (e.g. Telegram `400 Bad Request: chat not found` — a bot can only write to chats that already wrote to it) — never the opaque 500 |
+| GET | `/api/connectors/:id/sessions` | `connector:manage` | The connector's platform sessions (the message-test dialog's recipient picker; lazy per-card with `canManage`) |
+| GET | `/api/connectors/:id/cost?days=N` | `connector:view` | The per-connector spend summary (its sessions' chats; same shape as the widget cost endpoint) |
+| GET | `/api/connectors/oauth/providers` | `connector:manage` | OAuth-provider visibility signal — currently the Slack entry only (`{ id, configured }`; boolean surface, no client ids or redirect URIs) |
+| POST | `/api/connectors/:id/oauth/start` | `connector:manage` | Slack OAuth connect — full-page redirect to the provider consent (400 when no Slack client is configured); returns via the public callback with `?oauth=` state handling. Capacity refusals are retryable: **`503`** global PKCE-store saturation / **`429`** per-connection quota (5 outstanding pairings), both with `Retry-After` |
+| GET | `/api/connectors/oauth/callback` | PUBLIC (state-validated; `connectorOAuthCallback.ts` — no RBAC) | The provider's redirect target: exchanges the code against the minted state, persists the org-scoped token, redirects back with the outcome |
+| POST | `/api/connectors/telegram/:connectorId/webhook` | PUBLIC — `X-Telegram-Bot-Api-Secret-Token` header == the connector's webhook secret (403 otherwise) | Telegram update intake (fresh-count throttle: the 21st message in the window gets the limit reply exactly once) |
+| POST | `/api/connectors/slack/:connectorId/webhook` | PUBLIC — Slack signed-request verification | Slack event intake (event_challenge hand-shake arm included) |
+| GET/POST | `/api/connectors/whatsapp/:connectorId/webhook` | PUBLIC — Meta verification (GET hub.challenge) + payload validation | WhatsApp Cloud-API intake |
+
+Notes: Telegram offers a polling mode alternative to webhooks (getUpdates with strictly-increasing offsets); every inbound connector message runs through the same messageRouter (the `withSessionLock` chain-tail gate), the resolved workspace chat rides the connector's principal (cost attribution per connector), and the platform identity (`connectorPlatform`) is additive on chat rows.
+
 ### Misc
 
 | Method | Path | Auth | Description |
@@ -410,13 +595,13 @@ Admin-side management (`/api/widgets`, Admin + `widget_enabled` feature) and the
 | GET | `/api/webhooks` | Admin | Outgoing webhooks (always-on feature — no license gate) |
 | POST/PUT/DELETE | `/api/webhooks[...]` | Admin | Webhook CRUD |
 | POST | `/api/webhooks/:webhookId/test` | Admin | Send a test event |
-| GET | `/api/__tests__/*` | None (dev only) | E2E helpers — mounted only when `NODE_ENV !== "production"`; production boots 404 |
+| GET | `/api/__tests__/*` | None (dev/test only) | E2E helpers — mounted only with an explicit harness signal (`E2E_RUN=1` or `NODE_ENV=test`); production boots 404 |
 
 Two public download endpoints live outside `/api`: `GET /avatars/:size/:file` and `GET /branding/:file` are public reads (URL-is-capability, byte-identical to the removed static mounts) served provider-first with a permanent filesystem fallback.
 
 ### Enterprise and SaaS plugin routes
 
-When the `@simmetric-chat/enterprise` package is installed and a valid `LICENSE_KEY` is present, the enterprise plugin mounts additional routers via the plugin loader (`packages/server/src/services/enterpriseLoader.ts`): `/api/enterprise` (protected), `/api/sso` (protected), SAML/OIDC callbacks under `/api/auth` (public), and SCIM under `/scim/v2` (public, Bearer token). In a community build these paths 404. Enterprise features are additionally gated per-route with the `402 { error, feature, tier }` shape. See `docs/ENTERPRISE_PLUGIN.md` for the plugin contract.
+When the `@simmetric-chat/enterprise` package is installed, `loadEnterprisePlugin()` (called unconditionally at `packages/server/src/index.ts`) mounts additional routers via the plugin loader (`packages/server/src/services/enterpriseLoader.ts`). The loader has no `licenseGate`, so mounting is governed by package presence alone — not by a `LICENSE_KEY` check at mount time; individual features are gated per-route. The routers are: `/api/enterprise` (protected), `/api/sso` (protected), SAML/OIDC callbacks under `/api/auth` (public), and SCIM under `/scim/v2` (public, Bearer token). In a community build these paths 404. Enterprise features are additionally gated per-route with the `402 { error, feature, tier }` shape. See `docs/ENTERPRISE_PLUGIN.md` for the plugin contract.
 
 A `@simmetric-chat/saas` plugin package (`packages/server/src/services/saasLoader.ts`) can similarly mount routers via the same loader machinery; it also 404s in community builds. Both plugin loads precede the 404/error catch-alls so plugin routes stay reachable, and the community LDAP composite route (`POST /api/auth/ldap/login`) is mounted after both plugin loads.
 
@@ -426,6 +611,7 @@ A `@simmetric-chat/saas` plugin package (`packages/server/src/services/saasLoade
 
 | Event | Data | Purpose |
 |---|---|---|
+| `chat` | `{ "chatId": string }` | Chat id announced at turn START so the client adopts it immediately and any retry continues the same chat |
 | `status` | `{ "message": string }` | Pipeline stage updates (retrieval, tools, ...) |
 | `plan` | Agent plan object | ReAct plan announcement |
 | `thinking` | `{ "content": string }` | Streaming model reasoning prefix |
@@ -435,7 +621,7 @@ A `@simmetric-chat/saas` plugin package (`packages/server/src/services/saasLoade
 | `done` | Metadata object (below) | Terminal success event |
 | `error` | `{ "error": string }` | Terminal failure event |
 
-The `done` payload includes: `chatId`, `messageId`, `iterations`, `tokenUsage`, `model`, `providerType`, `mcpSources`, `resolvedWikilinks`, optional `dlp_matches` (only when DLP is enabled and matches were found), optional `content` (terminal re-composed text for permitted DLP users — omitted when byte-identical to the streamed tokens), optional `doneReason` (per-provider normalized termination reason), and `pipeline` (which tools were called and whether sources were found).
+The `done` payload includes: `chatId`, `messageId`, `iterations`, `tokenUsage`, `model`, `providerType`, `mcpSources`, `resolvedWikilinks`, optional `dlp_matches` (only when DLP is enabled and matches were found), optional `content` (terminal re-composed text for permitted DLP users — omitted when byte-identical to the streamed tokens), optional `doneReason` (per-provider normalized termination reason), `pipeline` (which tools were called and whether sources were found), **and the `privacy` run aggregate** (the server-truth online/air-gapped verdict of the request: what left the machine per provider/endpoint + the persisted row ids; the frontend renders it as the per-message badge and the click-through panel).
 
 Scaling note: when `REDIS_URL` is configured, each SSE event is also published to `sse:chat:{chatId}` (Redis pub/sub) so clients connected to other server instances behind a load balancer receive the stream; without Redis, SSE is single-instance.
 
@@ -444,4 +630,4 @@ Scaling note: when `REDIS_URL` is configured, each SSE event is also published t
 - Swagger UI: `http://localhost:3000/api-docs`
 - OpenAPI JSON: `http://localhost:3000/api-docs/json`
 
-The Swagger spec is generated from JSDoc annotations in the route files (`packages/server/src/config/swagger.ts`). Note the mounting order: `createApp()` registers the core routers but intentionally omits the 404/error catch-alls — those are mounted by `mountCatchAlls()` in `packages/server/src/index.ts` AFTER the enterprise and SaaS plugin loaders so plugin routes register before the catch-all and remain reachable. Route files are the authoritative reference when this page and the code disagree.
+The Swagger spec is generated from JSDoc annotations in the route files (`packages/server/src/config/swagger.ts`). Note the mounting order: `createApp()` registers the core routers but intentionally omits the 404/error catch-alls — those are mounted by `mountCatchAlls()` in `packages/server/src/index.ts` AFTER the enterprise, SaaS, web-studio, and managed plugin loaders so plugin routes register before the catch-all and remain reachable. Route files are the authoritative reference when this page and the code disagree.

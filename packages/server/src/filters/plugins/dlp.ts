@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,15 +8,42 @@ import { scanContentAsync } from "../../services/dlpFilter";
 import { getSetting } from "../../services/systemConfigService";
 import { logEvent } from "../../services/eventLogService";
 
-const dlpMatchesByChat = new Map<string, Array<{ type: string; text: string }>>();
+/**
+ * SEC-05 (252-01, D-04): the ONLY shape a DLP match may take once it leaves
+ * the scan — one aggregated entry per detected type. The matched text never
+ * crosses this boundary, and no hash replaces it either: a truncated hash of
+ * a low-entropy value is reversible by dictionary and would be a false
+ * guarantee. The accumulator below therefore cannot carry a text field.
+ */
+export interface DlpMatchCount {
+  type: string;
+  count: number;
+}
 
-export function getAndClearDlpMatches(chatId: string): Array<{ type: string; text: string }> {
+const dlpMatchesByChat = new Map<string, DlpMatchCount[]>();
+
+/**
+ * Aggregate a scan result's matches into one `{ type, count }` entry per
+ * type, sorted by type so the persisted metadata and the streamed payload
+ * are deterministic (D-04).
+ */
+export function countByType(matches: ReadonlyArray<{ type: string }>): DlpMatchCount[] {
+  const counts = new Map<string, number>();
+  for (const match of matches) {
+    counts.set(match.type, (counts.get(match.type) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([type, count]) => ({ type, count }));
+}
+
+export function getAndClearDlpMatches(chatId: string): DlpMatchCount[] {
   const matches = dlpMatchesByChat.get(chatId) ?? [];
   dlpMatchesByChat.delete(chatId);
   return matches;
 }
 
-function addDlpMatches(chatId: string, matches: Array<{ type: string; text: string }>): void {
+function addDlpMatches(chatId: string, matches: DlpMatchCount[]): void {
   const existing = dlpMatchesByChat.get(chatId) ?? [];
   dlpMatchesByChat.set(chatId, existing.concat(matches));
 }
@@ -107,10 +134,15 @@ export const dlpPlugin: FilterPlugin = {
     const inputScan = await scanContentAsync(ctx.message);
     if (inputScan.hasMatch) {
       const matchTypes = [...new Set(inputScan.matches.map(m => m.type))];
-      addDlpMatches(ctx.chatId, inputScan.matches.map(m => ({ type: m.type, text: m.matchedText })));
+      const matchCounts = countByType(inputScan.matches);
+      addDlpMatches(ctx.chatId, matchCounts);
+      // SEC-05 (252-01, D-04): the audit event carries aggregated counts
+      // only. The previous {type, text} shape existed for a DlpAuditPanel
+      // that no longer exists in this tree; what remains is the rule that
+      // the matched text is never persisted or logged.
       await logEvent("dlp", ctx.chatId, "dlp.input_match", ctx.userId, {
         matchTypes,
-        matches: inputScan.matches,
+        matchCounts,
         // 260829-ms8: origin surface from FilterContext (chat | widget);
         // undefined for legacy callers → key omitted from metadata.
         ...(ctx.source ? { source: ctx.source } : {}),
@@ -132,10 +164,12 @@ export const dlpPlugin: FilterPlugin = {
     const outputScan = await scanContentAsync(ctx.message);
     if (outputScan.hasMatch) {
       const matchTypes = [...new Set(outputScan.matches.map(m => m.type))];
-      addDlpMatches(ctx.chatId, outputScan.matches.map(m => ({ type: m.type, text: m.matchedText })));
+      const matchCounts = countByType(outputScan.matches);
+      addDlpMatches(ctx.chatId, matchCounts);
+      // SEC-05 (252-01, D-04): aggregated counts only — see inlet.
       await logEvent("dlp", ctx.chatId, "dlp.output_match", ctx.userId, {
         matchTypes,
-        matches: outputScan.matches,
+        matchCounts,
         // 260829-ms8: origin surface from FilterContext (chat | widget);
         // undefined for legacy callers → key omitted from metadata.
         ...(ctx.source ? { source: ctx.source } : {}),

@@ -1,30 +1,35 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 150 — MCP-01 (multi-client SSE) + MCP-03 (Bearer auth + loopback
- * fallback + IDOR principal) unit tests.
+ * Phase 150 — MCP-03 (Bearer auth + loopback fallback + IDOR principal).
+ * Phase 250 — Streamable HTTP is the ONLY inbound MCP transport.
  *
- * Mounts the REAL `mountMCPServer` onto a fresh Express app and drives it
- * with a real `http.Server` + raw `http.get`/`http.request` so the SDK's
- * `SSEServerTransport` runs unmocked (per plan: "Use the real SDK
- * SSEServerTransport — no mock"). `axios` is mocked so `rag_query`'s
- * collector call is deterministic; `prisma` is mocked for `list_workspaces`.
+ * Mounts the REAL `mountMCPServer` onto a fresh Express app and drives it over
+ * a real `http.Server` with raw HTTP requests, so the SDK's
+ * `NodeStreamableHTTPServerTransport` runs unmocked. `axios` is mocked so
+ * `rag_query`'s collector call is deterministic; `prisma` is mocked for
+ * `list_workspaces`.
+ *
+ * The transport is stateless (`sessionIdGenerator: undefined`): a single POST
+ * is fully self-contained — no `initialize` handshake, no `Mcp-Session-Id`.
+ * The Accept header is contractual: it must carry BOTH `application/json` and
+ * `text/event-stream`, otherwise the transport answers 406.
  *
  * Auth behaviour under test:
- *  - MCP_API_KEY set  → Bearer token required on /sse + /message.
+ *  - MCP_API_KEY set  → Bearer token required on /api/mcp/mcp.
  *  - MCP_API_KEY unset → loopback (127.0.0.1/::1) allowed, remote 401,
  *    and a single `logger.warn` fires at mount time.
- *
- * Multi-session (MCP-01): two concurrent GET /sse connections each get a
- * distinct sessionId; a POST /message routes to the correct transport only.
  *
  * IDOR principal (D-07): with MCP_API_KEY set, `list_workspaces` ignores
  * client `toolArgs.userId` and returns ALL non-deleted workspaces (admin
  * principal). With MCP_API_KEY unset (loopback), `toolArgs.userId` IS
  * honored.
+ *
+ * The legacy SSE surface (`GET /api/mcp/sse` + `POST /api/mcp/message`) was
+ * removed in Phase 250; the single absence pin lives in the last describe.
  */
 // @ts-nocheck
 import "./helpers/setupEnv";
@@ -56,11 +61,20 @@ import { mountMCPServer } from "../agent/mcpServer";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 
-// SSE connections keep the http.Server alive; force jest to exit after the
-// suite rather than waiting on lingering keep-alive sockets.
 jest.setTimeout(15000);
 
 // ─── helpers ──────────────────────────────────────────────────────────────
+
+/** Both media types are required by the Streamable transport; a lone
+ * `application/json` answers 406. */
+const STREAMABLE_ACCEPT = "application/json, text/event-stream";
+
+interface McpResponse {
+  status: number;
+  contentType: string | undefined;
+  headers: http.IncomingHttpHeaders;
+  body: any;
+}
 
 /** Start an Express app on an ephemeral port; returns { server, url }. */
 function startApp(app: express.Express): Promise<{ server: http.Server; url: string }> {
@@ -75,7 +89,7 @@ function startApp(app: express.Express): Promise<{ server: http.Server; url: str
 
 function closeServer(server: http.Server): Promise<void> {
   return new Promise((resolve) => {
-    // Forcefully drop all keep-alive SSE connections so close() completes.
+    // Forcefully drop any lingering keep-alive sockets so close() completes.
     // Node 18.2+: closeAllConnections(); fall back to destroying sockets.
     if (typeof (server as any).closeAllConnections === "function") {
       (server as any).closeAllConnections();
@@ -87,80 +101,64 @@ function closeServer(server: http.Server): Promise<void> {
 }
 
 /**
- * Open a GET /sse connection and read SSE events until the `endpoint` event
- * is received. Returns the full `data` payload (e.g. `/api/mcp/message?sessionId=<uuid>`)
- * plus the parsed sessionId. The request is kept open unless `close` is true.
+ * One raw HTTP request against the mounted app. POSTs default to the
+ * Streamable contract headers (`Content-Type: application/json` +
+ * `Accept: application/json, text/event-stream`); a caller-supplied header
+ * overrides them (used by the 406 arm). The body is JSON-parsed when
+ * possible and returned verbatim otherwise (the minimal harness 404 is
+ * Express's finalhandler HTML).
  */
-function openSse(
+function requestMcp(
   url: string,
-  headers: Record<string, string> = {},
-  opts: { closeAfterEndpoint?: boolean } = {},
-): Promise<{ status: number; sessionId: string | null; endpointData: string | null; res: http.IncomingMessage }> {
+  opts: {
+    method?: string;
+    path: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+  },
+): Promise<McpResponse> {
+  const { method = "POST", path, body, headers = {} } = opts;
+  const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
   return new Promise((resolve, reject) => {
-    const req = http.get(`${url}/api/mcp/sse`, { headers }, (res) => {
-      let buf = "";
-      let sessionId: string | null = null;
-      let endpointData: string | null = null;
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => {
-        buf += chunk;
-        // Parse complete SSE events (terminated by \n\n)
-        let idx: number;
-        while ((idx = buf.indexOf("\n\n")) >= 0) {
-          const rawEvent = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          if (rawEvent.startsWith("event: endpoint")) {
-            const dataLine = rawEvent.split("\n").find((l) => l.startsWith("data: "));
-            if (dataLine) {
-              endpointData = dataLine.slice("data: ".length);
-              const m = endpointData.match(/[?&]sessionId=([^&]+)/);
-              sessionId = m ? decodeURIComponent(m[1]) : null;
-            }
-          }
-        }
-        if (endpointData) {
-          if (opts.closeAfterEndpoint) {
-            res.destroy();
-            req.destroy();
-          }
-          resolve({ status: res.statusCode ?? 0, sessionId, endpointData, res });
-        }
-      });
-      res.on("error", reject);
-      // If the response is short (e.g. 401 JSON), resolve with no endpoint.
-      res.on("end", () => {
-        if (!endpointData) resolve({ status: res.statusCode ?? 0, sessionId: null, endpointData: null, res });
-      });
-    });
-    req.on("error", (e) => {
-      // If we already resolved (destroy), ignore.
-      reject(e);
-    });
-  });
-}
-
-/** POST /api/mcp/message with a JSON body + optional sessionId query param. */
-function postMessage(
-  url: string,
-  body: unknown,
-  headers: Record<string, string> = {},
-  sessionId?: string,
-): Promise<{ status: number; body: any }> {
-  return new Promise((resolve, reject) => {
-    const payload = Buffer.from(JSON.stringify(body));
-    const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
     const req = http.request(
-      `${url}/api/mcp/message${qs}`,
+      `${url}${path}`,
       {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Content-Length": payload.length, ...headers },
+        method,
+        headers: {
+          ...(payload
+            ? {
+                "Content-Type": "application/json",
+                "Content-Length": payload.length,
+                Accept: STREAMABLE_ACCEPT,
+              }
+            : {}),
+          ...headers,
+        },
       },
       (res) => {
-        resolve({ status: res.statusCode ?? 0, body: null, res });
+        let buf = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          buf += chunk;
+        });
+        res.on("end", () => {
+          let parsed: any = null;
+          try {
+            parsed = buf ? JSON.parse(buf) : null;
+          } catch {
+            parsed = buf;
+          }
+          resolve({
+            status: res.statusCode ?? 0,
+            contentType: res.headers["content-type"],
+            headers: res.headers,
+            body: parsed,
+          });
+        });
       },
     );
     req.on("error", reject);
-    req.write(payload);
+    if (payload) req.write(payload);
     req.end();
   });
 }
@@ -174,7 +172,7 @@ function setMcpApiKey(value: string | undefined): void {
 
 // ─── shared setup/teardown ────────────────────────────────────────────────
 
-async function mountFresh(opts: { withLoggerSpy?: boolean } = {}): Promise<{
+async function mountFresh(): Promise<{
   app: express.Express;
   server: http.Server;
   url: string;
@@ -182,6 +180,9 @@ async function mountFresh(opts: { withLoggerSpy?: boolean } = {}): Promise<{
 }> {
   const app = express();
   app.set("trust proxy", true);
+  // The Streamable transport reads `req.body` (production mounts express.json
+  // at index.ts:799) — the pre-250 SSE suite never needed it.
+  app.use(express.json());
   const warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => logger as any);
   mountMCPServer(app);
   const { server, url } = await startApp(app);
@@ -189,6 +190,68 @@ async function mountFresh(opts: { withLoggerSpy?: boolean } = {}): Promise<{
 }
 
 // ─── tests ────────────────────────────────────────────────────────────────
+
+describe("MCP Streamable HTTP — stateless primary", () => {
+  let server: http.Server;
+  let url: string;
+
+  beforeAll(async () => {
+    setMcpApiKey("streamable-test-250");
+    const m = await mountFresh();
+    server = m.server;
+    url = m.url;
+  });
+
+  afterAll(async () => {
+    await closeServer(server);
+    setMcpApiKey(undefined);
+  });
+
+  it("POST tools/list → 200 application/json with both tools, no initialize handshake", async () => {
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      headers: { Authorization: "Bearer streamable-test-250" },
+    });
+    expect(r.status).toBe(200);
+    expect(r.contentType).toContain("application/json");
+    expect(r.body.jsonrpc).toBe("2.0");
+    const names = r.body.result.tools.map((t: { name: string }) => t.name);
+    expect(names).toEqual(["rag_query", "list_workspaces"]);
+  });
+
+  it("two concurrent POSTs are independent — both 200 and no mcp-session-id response header", async () => {
+    const post = (id: number) =>
+      requestMcp(url, {
+        path: "/api/mcp/mcp",
+        body: { jsonrpc: "2.0", id, method: "tools/list" },
+        headers: { Authorization: "Bearer streamable-test-250" },
+      });
+    const [a, b] = await Promise.all([post(10), post(11)]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(a.headers["mcp-session-id"]).toBeUndefined();
+    expect(b.headers["mcp-session-id"]).toBeUndefined();
+    expect(a.body.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      "rag_query",
+      "list_workspaces",
+    ]);
+    expect(b.body.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      "rag_query",
+      "list_workspaces",
+    ]);
+  });
+
+  it("POST with Accept missing text/event-stream → 406", async () => {
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 3, method: "tools/list" },
+      headers: { Authorization: "Bearer streamable-test-250", Accept: "application/json" },
+    });
+    expect(r.status).toBe(406);
+    expect(JSON.stringify(r.body)).toContain("text/event-stream");
+  });
+});
 
 describe("MCP-03: auth — MCP_API_KEY set", () => {
   let server: http.Server;
@@ -206,27 +269,36 @@ describe("MCP-03: auth — MCP_API_KEY set", () => {
     setMcpApiKey(undefined);
   });
 
-  it("GET /sse without Authorization → 401", async () => {
-    const r = await openSse(url, {}, { closeAfterEndpoint: false });
-    // 401 closes immediately; endpointData stays null
+  it("POST /api/mcp/mcp without Authorization → 401", async () => {
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    });
     expect(r.status).toBe(401);
+    expect(String(r.body.error)).toContain("MCP_API_KEY");
   });
 
-  it("GET /sse with wrong token → 401", async () => {
-    const r = await openSse(url, { Authorization: "Bearer wrong-token" });
+  it("POST /api/mcp/mcp with wrong token → 401", async () => {
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      headers: { Authorization: "Bearer wrong-token" },
+    });
     expect(r.status).toBe(401);
+    expect(String(r.body.error)).toContain("MCP_API_KEY");
   });
 
-  it("GET /sse with correct token → 200 and endpoint event with sessionId", async () => {
-    const r = await openSse(url, { Authorization: "Bearer test-secret-150" }, { closeAfterEndpoint: true });
+  it("POST /api/mcp/mcp with correct token → 200 and both tools", async () => {
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      headers: { Authorization: "Bearer test-secret-150" },
+    });
     expect(r.status).toBe(200);
-    expect(r.sessionId).toBeTruthy();
-    expect(r.endpointData).toContain("sessionId=");
-  });
-
-  it("POST /message without Authorization → 401", async () => {
-    const r = await postMessage(url, { jsonrpc: "2.0", method: "initialize", id: 1 });
-    expect(r.status).toBe(401);
+    expect(r.body.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      "rag_query",
+      "list_workspaces",
+    ]);
   });
 });
 
@@ -255,199 +327,220 @@ describe("MCP-03: loopback fallback — MCP_API_KEY unset", () => {
     );
   });
 
-  it("loopback (127.0.0.1) connection → 200 and sessionId", async () => {
+  it("loopback (127.0.0.1) POST → 200 and both tools", async () => {
     // Our server is bound to 127.0.0.1, so req.ip is loopback.
-    const r = await openSse(url, {}, { closeAfterEndpoint: true });
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    });
     expect(r.status).toBe(200);
-    expect(r.sessionId).toBeTruthy();
-  });
-
-  it("remote IP (X-Forwarded-For: 203.0.113.5) → 401", async () => {
-    // trust proxy is enabled, so X-Forwarded-For overrides req.ip.
-    const r = await openSse(url, { "X-Forwarded-For": "203.0.113.5" });
-    expect(r.status).toBe(401);
-  });
-});
-
-describe("MCP-01: multi-client SSE — distinct sessionIds", () => {
-  let server: http.Server;
-  let url: string;
-
-  beforeAll(async () => {
-    setMcpApiKey("multia-test-150");
-    const m = await mountFresh();
-    server = m.server;
-    url = m.url;
-  });
-
-  afterAll(async () => {
-    await closeServer(server);
-    setMcpApiKey(undefined);
-  });
-
-  it("two concurrent GET /sse each receive a distinct sessionId", async () => {
-    const [a, b] = await Promise.all([
-      openSse(url, { Authorization: "Bearer multia-test-150" }, { closeAfterEndpoint: false }),
-      openSse(url, { Authorization: "Bearer multia-test-150" }, { closeAfterEndpoint: false }),
+    expect(r.body.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      "rag_query",
+      "list_workspaces",
     ]);
-    expect(a.status).toBe(200);
-    expect(b.status).toBe(200);
-    expect(a.sessionId).toBeTruthy();
-    expect(b.sessionId).toBeTruthy();
-    expect(a.sessionId).not.toBe(b.sessionId);
-    // Clean up the open connections so the server can close in afterAll.
-    a.res.destroy();
-    b.res.destroy();
   });
 
-  it("POST /message with unknown sessionId → 400", async () => {
-    const r = await postMessage(
-      url,
-      { jsonrpc: "2.0", method: "initialize", id: 1 },
-      { Authorization: "Bearer multia-test-150" },
-      "definitely-not-a-real-session-id",
-    );
-    expect(r.status).toBe(400);
+  it("X-Forwarded-For cannot forge a remote client (nor demote a local one): header is ignored", async () => {
+    // The loopback decision reads the SOCKET PEER, not `req.ip`. This harness
+    // connects over loopback, so a forged X-Forwarded-For must change nothing:
+    // the request stays authorized. A proxied (non-loopback) request can never
+    // reach the authorized arm because its socket peer is not loopback
+    // (automated security review, 2026-11-23).
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      headers: { "X-Forwarded-For": "203.0.113.5" },
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      "rag_query",
+      "list_workspaces",
+    ]);
+  });
+
+  it("browser/DNS-rebinding: a non-allowlisted Origin is rejected with 403 on the loopback fallback", async () => {
+    // MCP spec: a local server must validate Origin. No Origin would be a
+    // non-browser client; an allowlisted one is the app's own frontend.
+    // Anything else is refused before the transport sees it, independently of
+    // whether the browser honours the CORS preflight.
+    const r = await requestMcp(url, {
+      path: "/api/mcp/mcp",
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      headers: { Origin: "http://evil.example" },
+    });
+    expect(r.status).toBe(403);
+    expect(String(r.body.error)).toContain("Origin not allowed");
   });
 });
 
 describe("MCP-03: IDOR principal (D-07) — list_workspaces", () => {
-  let server: http.Server;
-  let url: string;
-
   afterEach(() => {
     jest.clearAllMocks();
   });
 
-  afterAll(async () => {
-    if (server) await closeServer(server);
+  afterAll(() => {
     setMcpApiKey(undefined);
   });
 
   /**
-   * `list_workspaces` is invoked through the MCP CallToolRequest handler.
-   * We drive it by opening an SSE connection (to create a transport +
-   * sessionId), then POSTing an initialize + tools/call JSON-RPC sequence.
-   * Because the SDK Server wires `CallToolRequestSchema` to our handler,
-   * a valid `tools/call` for `list_workspaces` reaches the prisma path.
-   *
-   * To keep the test deterministic and avoid full JSON-RPC handshake
-   * complexity, we instead unit-test the handler behaviour by invoking the
-   * tool through the message POST with a notification-shaped payload that
-   * the SDK will route. The key assertion is at the prisma layer: in
-   * authenticated mode the `where` clause must NOT contain the victim
-   * userId.
-   *
-   * Given the SDK's full handshake (initialize → initialized notification →
-   * tools/call) is heavy for a unit test, we verify the IDOR principal by
-   * inspecting the prisma.workspace.findMany mock argument after a
-   * tools/call round-trip. A dedicated supertest-style helper performs the
-   * handshake.
+   * `list_workspaces` is reached with a SINGLE stateless `tools/call` POST —
+   * no initialize / notifications/initialized handshake is needed because the
+   * transport's `sessionIdGenerator` is undefined. The assertion lives at the
+   * prisma layer: in authenticated mode the `where` clause must NOT contain
+   * the victim userId; in loopback mode it must.
    */
 
   it("authenticated mode (MCP_API_KEY set) — ignores toolArgs.userId, lists ALL workspaces", async () => {
     setMcpApiKey("idor-test-150");
     const m = await mountFresh();
-    server = m.server;
-    url = m.url;
+    try {
+      (prisma.workspace.findMany as jest.Mock).mockResolvedValue([
+        { id: "ws-all-1", name: "All Workspace 1", projectId: "p1" },
+      ]);
 
-    // Configure prisma.workspace.findMany to echo the where clause back so we
-    // can assert it does NOT filter by userId.
-    (prisma.workspace.findMany as jest.Mock).mockImplementation((args: any) => {
-      return Promise.resolve([{ id: "ws-all-1", name: "All Workspace 1", projectId: "p1" }]);
-    });
+      const r = await requestMcp(m.url, {
+        path: "/api/mcp/mcp",
+        body: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "list_workspaces", arguments: { userId: "victim-uuid-123" } },
+        },
+        headers: { Authorization: "Bearer idor-test-150" },
+      });
+      expect(r.status).toBe(200);
+      expect(r.body.result.content[0].text).toContain("ws-all-1");
 
-    const sse = await openSse(url, { Authorization: "Bearer idor-test-150" }, { closeAfterEndpoint: false });
-    expect(sse.sessionId).toBeTruthy();
-
-    // Full JSON-RPC handshake: initialize, then tools/call list_workspaces.
-    const initBody = {
-      jsonrpc: "2.0",
-      method: "initialize",
-      params: {
-        protocolVersion: "2024-11-05",
-        capabilities: {},
-        clientInfo: { name: "test-client", version: "1.0.0" },
-      },
-      id: 1,
-    };
-    await postMessage(url, initBody, { Authorization: "Bearer idor-test-150" }, sse.sessionId!);
-
-    // Send initialized notification (no id).
-    const initNotif = { jsonrpc: "2.0", method: "notifications/initialized" };
-    await postMessage(url, initNotif, { Authorization: "Bearer idor-test-150" }, sse.sessionId!);
-
-    // tools/call with a SPOOFED victim userId in toolArgs.
-    const callBody = {
-      jsonrpc: "2.0",
-      method: "tools/call",
-      params: { name: "list_workspaces", arguments: { userId: "victim-uuid-123" } },
-      id: 2,
-    };
-    await postMessage(url, callBody, { Authorization: "Bearer idor-test-150" }, sse.sessionId!);
-
-    // Give the handler a tick to run.
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(prisma.workspace.findMany).toHaveBeenCalled();
-    const whereArg = (prisma.workspace.findMany as jest.Mock).mock.calls[0][0]?.where;
-    // Authenticated mode: where must NOT filter by the victim userId.
-    const whereJson = JSON.stringify(whereArg);
-    expect(whereJson).not.toContain("victim-uuid-123");
-    // And it should be the admin-principal shape (deletedAt: null only).
-    expect(whereArg).toEqual({ deletedAt: null });
-
-    sse.res.destroy();
-    await closeServer(server);
-    server = undefined as any;
-    setMcpApiKey(undefined);
-    (prisma.workspace.findMany as jest.Mock).mockReset();
+      expect(prisma.workspace.findMany).toHaveBeenCalled();
+      const whereArg = (prisma.workspace.findMany as jest.Mock).mock.calls[0][0]?.where;
+      // Authenticated mode: where must NOT filter by the victim userId.
+      expect(JSON.stringify(whereArg)).not.toContain("victim-uuid-123");
+      // And it should be the admin-principal shape (deletedAt: null only).
+      expect(whereArg).toEqual({ deletedAt: null });
+    } finally {
+      await closeServer(m.server);
+      setMcpApiKey(undefined);
+      (prisma.workspace.findMany as jest.Mock).mockReset();
+    }
   });
 
   it("loopback mode (MCP_API_KEY unset) — honors toolArgs.userId", async () => {
     setMcpApiKey(undefined);
     const m = await mountFresh();
+    try {
+      (prisma.workspace.findMany as jest.Mock).mockResolvedValue([
+        { id: "ws-u1", name: "User WS", projectId: "p1" },
+      ]);
+
+      const r = await requestMcp(m.url, {
+        path: "/api/mcp/mcp",
+        body: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "list_workspaces", arguments: { userId: "user-loopback-1" } },
+        },
+      });
+      expect(r.status).toBe(200);
+      expect(r.body.result.content[0].text).toContain("ws-u1");
+
+      expect(prisma.workspace.findMany).toHaveBeenCalled();
+      const whereArg = (prisma.workspace.findMany as jest.Mock).mock.calls[0][0]?.where;
+      // Loopback mode: where MUST reference the client-supplied userId.
+      expect(JSON.stringify(whereArg)).toContain("user-loopback-1");
+    } finally {
+      await closeServer(m.server);
+      setMcpApiKey(undefined);
+      (prisma.workspace.findMany as jest.Mock).mockReset();
+    }
+  });
+
+  // Automated security review 2026-11-23: an EMPTY `arguments` in loopback mode
+  // reached the query builder with `userId: undefined`, which Prisma DROPS from
+  // the `OR` filters — the arm then matched every workspace. The gate now fails
+  // closed before any query is issued.
+  it("loopback mode with `arguments: {}` → isError and NO query issued (fail-closed principal)", async () => {
+    setMcpApiKey(undefined);
+    const m = await mountFresh();
+    try {
+      (prisma.workspace.findMany as jest.Mock).mockResolvedValue([]);
+
+      const r = await requestMcp(m.url, {
+        path: "/api/mcp/mcp",
+        body: {
+          jsonrpc: "2.0",
+          id: 21,
+          method: "tools/call",
+          params: { name: "list_workspaces", arguments: {} },
+        },
+      });
+      expect(r.status).toBe(200);
+      expect(r.body.result.isError).toBe(true);
+      expect(String(r.body.result.content[0].text)).toContain("userId is required in loopback mode");
+      expect(prisma.workspace.findMany).not.toHaveBeenCalled();
+    } finally {
+      await closeServer(m.server);
+      setMcpApiKey(undefined);
+      (prisma.workspace.findMany as jest.Mock).mockReset();
+    }
+  });
+
+  // Review 250 WR-01: `arguments` is optional in the MCP schema. An absent
+  // `arguments` must surface as this tool's own error result, not escape the
+  // handler as a JSON-RPC InternalError. The destructure lives inside the
+  // tool's `try` precisely so this arm answers 200 + isError.
+  it("tools/call with no `arguments` → 200 and the tool's own error result, never a JSON-RPC error", async () => {
+    setMcpApiKey("idor-test-150");
+    const m = await mountFresh();
+    try {
+      const r = await requestMcp(m.url, {
+        path: "/api/mcp/mcp",
+        body: {
+          jsonrpc: "2.0",
+          id: 20,
+          method: "tools/call",
+          params: { name: "list_workspaces" },
+        },
+        headers: { Authorization: "Bearer idor-test-150" },
+      });
+      expect(r.status).toBe(200);
+      expect(r.body.error).toBeUndefined();
+      expect(r.body.result.isError).toBe(true);
+      expect(String(r.body.result.content[0].text)).toMatch(/^Failed to list workspaces: /);
+    } finally {
+      await closeServer(m.server);
+      setMcpApiKey(undefined);
+    }
+  });
+});
+
+// ─── The single absence pin (D-06) ────────────────────────────────────────
+
+describe("MCP legacy SSE surface is gone", () => {
+  let server: http.Server;
+  let url: string;
+
+  beforeAll(async () => {
+    setMcpApiKey(undefined);
+    const m = await mountFresh();
     server = m.server;
     url = m.url;
+  });
 
-    (prisma.workspace.findMany as jest.Mock).mockImplementation((args: any) => {
-      return Promise.resolve([{ id: "ws-u1", name: "User WS", projectId: "p1" }]);
-    });
-
-    const sse = await openSse(url, {}, { closeAfterEndpoint: false });
-    expect(sse.sessionId).toBeTruthy();
-
-    const initBody = {
-      jsonrpc: "2.0",
-      method: "initialize",
-      params: {
-        protocolVersion: "2024-11-05",
-        capabilities: {},
-        clientInfo: { name: "test-client", version: "1.0.0" },
-      },
-      id: 1,
-    };
-    await postMessage(url, initBody, {}, sse.sessionId!);
-    const initNotif = { jsonrpc: "2.0", method: "notifications/initialized" };
-    await postMessage(url, initNotif, {}, sse.sessionId!);
-    const callBody = {
-      jsonrpc: "2.0",
-      method: "tools/call",
-      params: { name: "list_workspaces", arguments: { userId: "user-loopback-1" } },
-      id: 2,
-    };
-    await postMessage(url, callBody, {}, sse.sessionId!);
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(prisma.workspace.findMany).toHaveBeenCalled();
-    const whereArg = (prisma.workspace.findMany as jest.Mock).mock.calls[0][0]?.where;
-    // Loopback mode: where MUST reference the client-supplied userId.
-    expect(JSON.stringify(whereArg)).toContain("user-loopback-1");
-
-    sse.res.destroy();
+  afterAll(async () => {
     await closeServer(server);
-    server = undefined as any;
     setMcpApiKey(undefined);
-    (prisma.workspace.findMany as jest.Mock).mockReset();
+  });
+
+  // D-06: this is the ONE place the "no legacy transport" rule is verified.
+  // Status-only on purpose: the minimal harness mounts no catch-all, so the
+  // 404 body is Express's finalhandler HTML, not the canonical JSON envelope.
+  // What matters is that no handler serves the route any more.
+  it.each([
+    ["GET", "/api/mcp/sse"],
+    ["POST", "/api/mcp/message"],
+  ])("%s %s → 404 (route does not exist)", async (method, path) => {
+    const r = await requestMcp(url, { method, path });
+    expect(r.status).toBe(404);
   });
 });

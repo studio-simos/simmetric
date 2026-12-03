@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -33,13 +33,30 @@ export function notifyOpenState(isOpen: boolean): void {
 // The helper owns the hex validation — the SAME regex literal as
 // useWidgetConfig.ts (--widget-primary) — so App.tsx stays a one-liner and the
 // contract is unit-testable. A non-hex payload is a no-op: nothing is posted.
-export function notifyWidgetConfig(primaryColor: string): void {
+// Quick 261020-x8b: the same post carries the widget's botName so the HOST FAB
+// can repaint its aria-label from the EFFECTIVE config (data-bot-name stays the
+// static tier, this is the DYNAMIC tier — no re-embed needed). Quick
+// 261116-mdw: the FAB no longer renders a logo, so the post no longer carries
+// logoUrl; data-logo-url remains the embed snippet's static attribute but the
+// loader no longer reads it.
+// Validation mirrors the color contract: botName = non-empty string (capped,
+// never posted empty). Omitted/invalid fields are just ABSENT in the payload —
+// the loader keeps the data-attribute/defaults tiers for anything not posted
+// (backward compat with older loaders that read .primaryColor only).
+export function notifyWidgetConfig(
+  primaryColor: string,
+  botName?: string | null,
+): void {
   if (typeof window === "undefined" || !window.parent) return;
   if (!/^#[0-9a-f]{6}$/i.test(primaryColor)) return;
-  window.parent.postMessage(
-    { type: "simmetric:widgetConfig", primaryColor },
-    "*"
-  );
+  const payload: { type: string; primaryColor: string; botName?: string } = {
+    type: "simmetric:widgetConfig",
+    primaryColor,
+  };
+  if (typeof botName === "string" && botName.trim() && botName.length <= 200) {
+    payload.botName = botName;
+  }
+  window.parent.postMessage(payload, "*");
 }
 
 // 130-01 (D-02): the credits link opens in a new tab via a postMessage bridge
@@ -49,17 +66,25 @@ export function notifyWidgetConfig(primaryColor: string): void {
 // sandboxed iframe — postMessage on window.parent delivers only to the parent
 // window); the loader's inbound event.source check is the real authentication.
 //
-// The helper owns the http/https prefix validation — the SAME allowlist
-// literal as isValidUrl in useWidgetConfig.ts and the widgetCreditsSchema
-// refine (widget.schema.ts) — so a javascript:/data:/ftp: payload is a no-op,
-// never a post. The LOADER_JS relay re-validates the URL across the
-// iframe→host trust boundary before window.open (defense-in-depth).
+// The helper owns the prefix validation: http/https + mailto: — the MIRROR of
+// the loader-side allowlist (260917-mz6 widened LOADER_JS; 261019-mailto-bridge
+// widens the iframe side to match). Without the mailto grant the contact
+// options card's owner-email entry (`mailto:${contactConfig.email}` built in
+// ContactOptionsCard) was silently dropped — no post, no host window.open, the
+// visitor's mail client never opened. mailto cannot execute script;
+// javascript:/data:/ftp: stay rejected. The LOADER_JS relay re-validates the
+// URL across the iframe→host trust boundary with the SAME http/https/mailto
+// allowlist before dispatching (defense-in-depth).
 export function notifyCreditsOpen(url: string): void {
   if (typeof window === "undefined" || !window.parent) return;
   // typeof guard keeps null/undefined a no-op (never throw) — same defensive
   // posture as isValidUrl's !!url short-circuit; the allowlist literal is the
-  // SAME http/https prefix check as useWidgetConfig.ts + widgetCreditsSchema.
-  if (typeof url !== "string" || !(url.startsWith("http://") || url.startsWith("https://"))) return;
+  // SAME http/https/mailto prefix check as the loader's creditsOpen branch.
+  if (
+    typeof url !== "string" ||
+    !(url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:"))
+  )
+    return;
   window.parent.postMessage(
     { type: "simmetric:creditsOpen", url },
     "*"

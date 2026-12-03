@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -34,20 +34,31 @@
  *    SaaS-before-enterprise per D-10).
  */
 
-import type { Express } from "express";
+import path from "node:path";
+import fs from "node:fs";
+import type { Express, Request, RequestHandler, Response } from "express";
 import { logger } from "../utils/logger";
-import prisma from "../utils/prisma";
+import prisma, { prismaUnscoped } from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { getLicenseInfo } from "./licenseService";
+import { getLicenseInfo, isFeatureEnabled as isLicenseFeatureEnabled } from "./licenseService";
+import { getEffectivePermissions, isAdmin } from "../utils/auth";
 import {
+  FRONTEND_SLOTS,
+  frontendModuleEntrySchema,
+  frontendSlotSchema,
+  pluginFrontendManifestSchema,
+  type FeatureFlag,
+  type FrontendModuleEntry,
   type PluginContext,
+  type PluginFrontendManifest,
   type PluginScheduler,
   type MinimalPrismaClient,
   type AuditLog,
   type AuditLogEvent,
   type ConfigKeyValidator,
+  type PluginSkillDefinition,
 } from "@simmetric-chat/shared";
 import { setAuditLogDelegate } from "./eventLogService";
 // Phase 145 (Pitfall 1): alias import to avoid the name collision between
@@ -65,21 +76,90 @@ import { registerConfigKeyValidator as addConfigKeyValidator } from "./systemCon
 // rename of the ctx method to `setLimitOverride` would produce a recursive
 // self-call (stack overflow at boot).
 import { setLimitOverride as addLimitOverride } from "./licenseService";
-// Phase 186 (SAAS-05, D-06 — Pitfall 3 alias convention): the ONE real v2
-// hook forward. `ctx.registerQuotaEnforcer(fn)` (defined on the ctx object
-// literal in buildSaaSPluginContext below) must NOT call an import of the
-// same name — a body calling `setQuotaEnforcer` via an import named
-// `setQuotaEnforcer` would be a recursive self-call (stack overflow at
-// boot, Phase 145 Pitfall 1 recurrence). Alias-imported as
+// Phase 186 (SAAS-05, D-06 — Pitfall 3 alias convention): a real v2 hook
+// forward (the first of two — `registerTenantProvisioner` joins it in
+// Phase 2 saas-plugin D-13). `ctx.registerQuotaEnforcer(fn)` (defined on
+// the ctx object literal in buildSaaSPluginContext below) must NOT call an
+// import of the same name — a body calling `setQuotaEnforcer` via an import
+// named `setQuotaEnforcer` would be a recursive self-call (stack overflow
+// at boot, Phase 145 Pitfall 1 recurrence). Alias-imported as
 // `addQuotaEnforcer`, mirroring `addConfigKeyValidator` / `addLimitOverride`.
 import { setQuotaEnforcer as addQuotaEnforcer } from "../middleware/license";
+// Phase 2 saas-plugin (D-13 — Pitfall 3 alias convention): the SECOND real
+// v2 hook forward. `ctx.registerTenantProvisioner(p)` must NOT call an
+// import of the same name — recursive self-call (Phase 145 Pitfall 1
+// recurrence). Alias-imported as `addTenantProvisioner`, mirroring
+// `addQuotaEnforcer`.
+import { setTenantProvisioner as addTenantProvisioner } from "./tenantProvisionerRegistry";
+// Phase 4 saas-plugin (D-01 — Pitfall 3 alias convention): the THIRD real
+// v2 hook forward. `ctx.registerBillingProvider(p)` must NOT call an import
+// of the same name — recursive self-call (Phase 145 Pitfall 1 recurrence).
+// Alias-imported as `addBillingProvider`, mirroring `addQuotaEnforcer` /
+// `addTenantProvisioner`.
+import { setBillingProvider as addBillingProvider } from "./billingProviderRegistry";
+// Phase 11 (TEAM-06 — D-02/D-03, Pitfall 3 alias convention): the tenant
+// active-organization resolver slot. `ctx.registerTenantResolver(r)` must NOT
+// call an import of the same name — recursive self-call (Phase 145 Pitfall 1
+// recurrence). Alias-imported as `addTenantResolver`, mirroring
+// `addBillingProvider` / `addTenantProvisioner`. Unlike the provisioning slot,
+// this one HAS a core consumer (`resolveOrgFor`).
+import { setTenantResolver as addTenantResolver } from "./tenantResolverRegistry";
+// Phase 12 (AUTH-04 — D-01, Pitfall 3 alias convention): the login-guard slot.
+// `ctx.registerLoginGuard(g)` must NOT call an import of the same name —
+// recursive self-call (Phase 145 Pitfall 1 recurrence). Alias-imported as
+// `addLoginGuard`, mirroring `addTenantResolver`. The slot's consumer is
+// `authService.login` (one consult point, fail-closed per D-04).
+import { setLoginGuard as addLoginGuard } from "./loginGuardRegistry";
+// Phase 13 GDPR (D-12, Pitfall 3 alias convention): the tenant-data purger
+// slot. `ctx.registerTenantDataPurger(consume)` must NOT call an import of the
+// same name — recursive self-call at boot (Phase 145 Pitfall 1 recurrence).
+// The SETTER is alias-imported as `addTenantDataPurger`; the forward reads the
+// slot back through `getTenantDataPurger()`. The core BUILDS the purger once
+// per ctx build and fills the slot before the ctx is returned (closure only —
+// no query, no I/O at construction).
+import {
+  getTenantDataPurger,
+  setTenantDataPurger as addTenantDataPurger,
+} from "./tenantDataPurgerRegistry";
+// Phase 13 GDPR (D-12): the core BUILDS the purger (its FK order, storage,
+// collector and auth-cache eviction) — the loader only constructs it (closure
+// only, no query, no I/O) and fills the slot.
+import { createTenantDataPurger } from "./tenantDataPurger";
+import { getStorageProvider } from "./storageProvider";
+// Phase 18 (D-277 — Pitfall 3 alias convention): the plugin builtin-skill
+// seam. `ctx.registerSkill(skill)` must NOT call an import of the same name —
+// that would be a recursive self-call (Phase 145 Pitfall 1 recurrence).
+// Alias-imported as `addPluginSkill`, mirroring `addConfigKeyValidator` /
+// `addQuotaEnforcer` / `addTenantProvisioner` / `addBillingProvider`.
+import { registerSkill as addPluginSkill } from "../agent/skills";
+import type { AgentSkillDefinition } from "../agent/skills";
+// quick 261026-l47 (TB-02 — Pitfall 3 alias convention): the billing-stamp
+// slot. `ctx.registerBilledCostStamper(fn)` must NOT call an import of the
+// same name — recursive self-call (Phase 145 Pitfall 1 recurrence).
+// Alias-imported as `addBilledCostStamper`, mirroring `addBillingProvider`.
+// `getBilledCostStamper` reads the same slot back for the teardown ownership
+// guard.
+import {
+  setBilledCostStamper as addBilledCostStamper,
+  getBilledCostStamper,
+} from "./billedCostStamperRegistry";
 import type {
   SaaSPluginContext,
   QuotaEnforcer,
   BillingProvider,
+  BilledCostStamper,
   PlanResolver,
   TenantProvisioner,
+  TenantResolver,
+  LoginGuard,
+  TenantDataPurger,
+  UpgradeHandler,
+  UpgradeMatch,
+  WebStudioPluginContext,
 } from "@simmetric-chat/shared";
+// Phase 1 (web-studio spike, CORE-01): type-only — the dispatcher module is
+// never loaded by this file at runtime, only its route shape is reused.
+import type { UpgradeRoute } from "./upgradeDispatcher";
 
 /**
  * Per-loader registry bundle (Phase 186, Pattern 4 / Pitfall 2). One
@@ -93,7 +173,43 @@ export interface PluginRegistries {
   schedulers: Map<string, PluginScheduler>;
   /** Registered onShutdown callbacks — invoked during graceful shutdown. */
   shutdownCallbacks: Array<() => void | Promise<void>>;
+  /**
+   * Phase 1 (web-studio spike, CORE-01): registered upgrade routes, drained in
+   * the same per-loader bundle as the two registries above. Per-loader for the
+   * same reason (Pitfall 2): one loader's teardown must never drain another
+   * loader's routes.
+   */
+  upgradeRoutes: UpgradeRoute[];
+  /**
+   * quick 261026-27y (TB-05): UI units declared by this loader's plugin,
+   * keyed by entry id. Per-loader for the same reason as the slices above —
+   * a plugin's disposer can never touch another loader's entries.
+   */
+  frontendModules: Map<string, FrontendModuleEntry>;
+  /**
+   * quick 261026-27y (TB-05): static asset prefixes this loader's plugin
+   * registered, prefix → absolute resolved directory. Drained by the same
+   * teardown as the rest of the bundle.
+   */
+  assetMounts: Map<string, string>;
+  /**
+   * quick 261026-l47 (TB-02): the billed-cost stamper THIS loader's plugin
+   * registered, if any — the ownership record for teardown (the module slot in
+   * billedCostStamperRegistry.ts is what the run finalizers read). OPTIONAL on
+   * purpose: the partial `PluginRegistries` literals in existing tests stay
+   * valid (`undefined` reads as "this loader registered nothing"), so the seam
+   * is additive for every in-repo caller. A loader may only clear the module
+   * slot while it still points at the function recorded here, or an unload
+   * would steal a newer loader's registration.
+   */
+  billedCostStamper?: BilledCostStamper | null;
 }
+
+/** The single same-origin asset prefix — never an origin, never a CDN. */
+const FRONTEND_ASSETS_BASE = "/api/plugin-assets";
+
+/** Prefix shape a plugin may claim (`/api/plugin-assets/<namespace>`). */
+const ASSET_PREFIX_PATTERN = /^\/api\/plugin-assets\/[a-z0-9][a-z0-9._-]*$/;
 
 /**
  * Resolve + load seam (D-05 two-step). Production uses the real
@@ -201,7 +317,34 @@ export class LicenseGateError extends Error {
 /** A loader created by `createPluginLoader` — load at boot, shutdown reverse. */
 export interface PluginLoader {
   loadPlugin(app: Express): Promise<void>;
-  shutdown(): Promise<void>;
+  /**
+   * Graceful teardown for THIS loader's registries.
+   *
+   * Phase 2 (CORE-02, D-05): `budgetMs` is the caller-owned slice of the
+   * core's global 5 s shutdown cap. Omitted → 5000, byte-identical to the
+   * Phase 146 behavior for enterprise/SaaS (neither passes an argument).
+   * The webstudio facade passes `WEBSTUDIO_TEARDOWN_BUDGET_MS` so a single
+   * hanging plugin callback can never consume the whole outer budget and
+   * starve `prisma.$disconnect()`.
+   */
+  shutdown(budgetMs?: number): Promise<void>;
+  /**
+   * Phase 1 (web-studio spike, CORE-01): the upgrade routes this loader's
+   * plugin registered. Read-only — the boot sequencer collects them to decide
+   * whether the `'upgrade'` listener is needed at all.
+   */
+  getUpgradeRoutes(): readonly UpgradeRoute[];
+  /**
+   * quick 261026-27y (TB-05): the UI units this loader's plugin declared,
+   * in registration order. Read-only — the module-level collector merges all
+   * loaders (creation order) and applies cross-plugin first-wins.
+   */
+  getFrontendModules(): readonly FrontendModuleEntry[];
+  /**
+   * quick 261026-27y (TB-05): the asset mounts this loader's plugin
+   * registered (prefix → resolved absolute directory). Read-only.
+   */
+  getAssetMounts(): ReadonlyMap<string, string>;
 }
 
 /**
@@ -217,7 +360,14 @@ export interface PluginLoader {
  */
 export function buildPluginContext(
   app: Express,
-  registries: PluginRegistries = { schedulers: new Map(), shutdownCallbacks: [] },
+  registries: PluginRegistries = {
+    schedulers: new Map(),
+    shutdownCallbacks: [],
+    upgradeRoutes: [],
+    frontendModules: new Map(),
+    assetMounts: new Map(),
+    billedCostStamper: null,
+  },
 ): PluginContext {
   return {
     app,
@@ -229,6 +379,19 @@ export function buildPluginContext(
     logger,
     env: getEnv() as unknown as Record<string, unknown>,
     licenseInfo: getLicenseInfo(),
+    // CR-05 (quick 261120-x45): the LIVE feature predicate. `licenseInfo`
+    // above is a BOOT SNAPSHOT; the core's `getLicenseInfo()` replaces its
+    // module-level cache on runtime expiry and on DB-driven rotation, so only
+    // this forward sees a mid-runtime change. Delegating to
+    // `licenseService.isFeatureEnabled` keeps the plugin's live read identical
+    // to the core's own `requireFeature` gate. The wrapper keeps the shared
+    // signature `(flag: string) => boolean` and is the ONE cast site (the
+    // contract deliberately does not depend on the core's `FeatureFlag` union).
+    isFeatureEnabled: (flag: string) => isLicenseFeatureEnabled(flag as FeatureFlag),
+    // Phase 10 (D-135.a): capability flag for the per-call actor claim seam.
+    // A read of the already-parsed env — no network call, no boot effect when
+    // the secret is absent (the plugin then reports the missing capability).
+    agentActorSeam: Boolean(getEnv().WEBSTUDIO_AGENT_CLAIM_SECRET),
     mountProtected(pathOrRouter: string | unknown, routerArg?: unknown): void {
       // Phase 143 (Finding 1) overload: mountProtected(router) → /api/enterprise
       // (default, backward-compatible with Phase 142 health route);
@@ -252,7 +415,11 @@ export function buildPluginContext(
       const router = typeof pathOrRouter === "string"
         ? routerArg as unknown as import("express").Router
         : pathOrRouter as unknown as import("express").Router;
-      app.use(path, authMiddleware, tenantContextMiddleware, router);
+      // quick 261026-27y (TB-05): the module manifest decorator sits on the
+      // ONE protected mount seam, between the tenant slot and the plugin
+      // router. It is a no-op (immediate next()) when nothing registered UI,
+      // so a community build's protected surface is unchanged.
+      app.use(path, authMiddleware, tenantContextMiddleware, withFrontendManifest(), router);
     },
     mountPublic(pathOrRouter: string | unknown, routerArg?: unknown): void {
       // Phase 143 (Finding 1) overload: mountPublic(router) → /api/enterprise
@@ -283,6 +450,24 @@ export function buildPluginContext(
     generateToken(userId: string): string {
       const { generateToken } = require("./authService") as { generateToken: (userId: string) => string };
       return generateToken(userId);
+    },
+    // Phase 213 (D-05): core-owned visibility resolver delegated to the
+    // plugin. The enterprise event-logs route scopes its reads through this
+    // member — same lazy-require delegate idiom as generateToken/decrypt
+    // above (the enterprise package cannot import community services; the
+    // loader owns the seam). Resolved PER REQUEST — no caching (the
+    // Pitfall-9 revocation contract).
+    async getVisibilityScope(
+      actorId: string,
+      user: unknown,
+    ): Promise<{ visibleUserIds: string[] | null }> {
+      const { getVisibilityScope } = require("./visibilityScopeService") as {
+        getVisibilityScope: (
+          actorId: string,
+          user: unknown,
+        ) => Promise<{ visibleUserIds: string[] | null }>;
+      };
+      return getVisibilityScope(actorId, user);
     },
     decrypt(ciphertext: string): string {
       const { decrypt } = require("./encryptionService") as { decrypt: (ciphertext: string) => string };
@@ -338,6 +523,60 @@ export function buildPluginContext(
     onShutdown(fn: () => void | Promise<void>): void {
       registries.shutdownCallbacks.push(fn);
     },
+    // quick 261026-27y (TB-05): additive, OPTIONAL UI seam (see the
+    // PluginContext docblocks). The entry is validated here — the core never
+    // trusts a plugin-supplied shape. Same id within one plugin REPLACES the
+    // previous entry; the disposer removes exactly the entry this call
+    // stored and is idempotent (a re-registration that replaced it makes the
+    // stale disposer a no-op).
+    registerFrontendModule(entry: FrontendModuleEntry): () => void {
+      const slotCheck = frontendSlotSchema.safeParse(entry?.slot);
+      if (!slotCheck.success) {
+        throw new Error(
+          `[plugin] registerFrontendModule: unknown slot "${String((entry as { slot?: unknown } | null)?.slot)}"`,
+        );
+      }
+      const parsed = frontendModuleEntrySchema.safeParse(entry);
+      if (!parsed.success) {
+        const reason = parsed.error.issues.map((issue) => issue.message).join("; ");
+        throw new Error(
+          `[plugin] registerFrontendModule: invalid entry "${String(entry?.id)}": ${reason}`,
+        );
+      }
+      const stored = parsed.data;
+      registries.frontendModules.set(stored.id, stored);
+
+      return (): void => {
+        if (registries.frontendModules.get(stored.id) === stored) {
+          registries.frontendModules.delete(stored.id);
+        }
+      };
+    },
+    // quick 261026-27y (TB-05): additive, OPTIONAL asset mount. The prefix is
+    // constrained to the plugin's own namespace under the single
+    // `/api/plugin-assets` base (no `..`, no `//`, no trailing slash) and the
+    // directory is resolved and stat-checked once, at registration.
+    mountPluginAssets(pathPrefix: string, dir: string): void {
+      if (!ASSET_PREFIX_PATTERN.test(pathPrefix)) {
+        throw new Error(
+          `[plugin] mountPluginAssets: prefix must match /api/plugin-assets/<namespace> (got "${pathPrefix}")`,
+        );
+      }
+      if (registries.assetMounts.has(pathPrefix)) {
+        throw new Error(`[plugin] mountPluginAssets: prefix already registered "${pathPrefix}"`);
+      }
+      const resolvedDir = path.resolve(dir);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(resolvedDir);
+      } catch {
+        throw new Error(`[plugin] mountPluginAssets: directory not found for "${pathPrefix}"`);
+      }
+      if (!stat.isDirectory()) {
+        throw new Error(`[plugin] mountPluginAssets: not a directory for "${pathPrefix}"`);
+      }
+      registries.assetMounts.set(pathPrefix, resolvedDir);
+    },
     // D-11 (Phase 144): registerAuditLogWriter — called by enterprise
     // register(ctx) to inject the enterprise audit writer into the community
     // logEvent() shim. Forwards to setAuditLogDelegate(fn) in eventLogService.ts.
@@ -350,6 +589,15 @@ export function buildPluginContext(
     // (alias import — Pitfall 1). Same IoC shape as registerAuditLogWriter.
     registerConfigKeyValidator(fn: ConfigKeyValidator): void {
       addConfigKeyValidator(fn);
+    },
+    // quick 261026-l47 (TB-02): billing-stamp IoC. Records the stamper on the
+    // OWNING bundle (so teardown can prove ownership) AND publishes it to the
+    // module slot the six ledger write sites read. Plain overwrite — same
+    // single-slot semantics as registerBillingProvider / registerQuotaEnforcer /
+    // registerTenantProvisioner (the alias import is Pitfall 3).
+    registerBilledCostStamper(fn: BilledCostStamper): void {
+      registries.billedCostStamper = fn;
+      addBilledCostStamper(fn);
     },
     // D-10 (Phase 144): replace the throwing stub with the real AuditLog
     // interface. The enterprise register(ctx) sets this field with its
@@ -369,6 +617,29 @@ export function buildPluginContext(
     overrideFeatureLimit(flag: string, value: number): void {
       addLimitOverride(flag, value);
     },
+
+    // Phase 247 (D-13): chat-connector extension seams for third-party
+    // plugins — the mirror of overrideFeatureLimit's alias-import delegation.
+    // Neither member has an in-tree consumer: the four community adapters are
+    // registered by the explicit initConnectors() boot call, and the
+    // community Discord gateway feeds the messageRouter directly. A plugin
+    // using these members lands in the same community-side registry/pipeline
+    // (which import the agent orchestrator/filter chain — unimportable across
+    // the boundary). Lazy require at call time (same circular-import-safe
+    // idiom as generateToken/decrypt). SaaS inherits both via the
+    // buildSaaSPluginContext spread.
+    registerChatConnectorAdapter(platform: string, adapter: unknown): void {
+      const { registerAdapter } = require("./connectors/registry") as {
+        registerAdapter: (platform: string, adapter: unknown) => void;
+      };
+      registerAdapter(platform, adapter);
+    },
+    async handleChatConnectorInbound(connector: unknown, message: unknown): Promise<void> {
+      const { handleIncomingMessage } = require("./connectors/messageRouter") as {
+        handleIncomingMessage: (connector: unknown, message: unknown) => Promise<void>;
+      };
+      return handleIncomingMessage(connector, message);
+    },
   };
 }
 
@@ -380,28 +651,113 @@ export function buildPluginContext(
  * "due plugin, una superficie") and adds the 5 v2 members typed as
  * `SaaSPluginContext`:
  *
- *  - `registerQuotaEnforcer` (D-06): the ONE real forward — delegates to
+ *  - `registerQuotaEnforcer` (D-06): a real forward — delegates to
  *    the `setQuotaEnforcer` single-slot registry in middleware/license.ts
  *    (alias-imported as `addQuotaEnforcer` — Pitfall 3). `requireFeatureLimit`
  *    consults the registry AFTER the core 402 arm (core deny wins).
- *  - `registerBillingProvider` / `registerPlanResolver` /
- *    `registerTenantProvisioner` (D-07): registry-style stubs — throw
+ *  - `registerTenantProvisioner` (Phase 2 saas-plugin D-13): the SECOND
+ *    real forward — delegates to the `setTenantProvisioner` single-slot
+ *    registry in services/tenantProvisionerRegistry.ts (alias-imported as
+ *    `addTenantProvisioner` — Pitfall 3). Replaces the Phase 186 throwing
+ *    stub: wiring the plugin's signup journey against the stub would
+ *    exit(1) the platform at boot. NO core consumer in v0.1 — Phase 4's
+ *    billing-service consumes the slot via `getTenantProvisioner()`.
+ *  - `registerBillingProvider` (Phase 4 saas-plugin D-01): the THIRD real
+ *    forward — delegates to the `setBillingProvider` single-slot registry
+ *    in services/billingProviderRegistry.ts (alias-imported as
+ *    `addBillingProvider` — Pitfall 3). Replaces the Phase 186 D-07
+ *    throwing stub: the plugin's Phase-4 register() wires LemonSqueezy
+ *    against this hook. NO core consumer in v0.1 — the plugin's own
+ *    services consume the slot via `getBillingProvider()`.
+ *  - `registerTenantResolver` (Phase 11 TEAM-06 D-02/D-03): the FOURTH real
+ *    forward — delegates to the `setTenantResolver` single-slot registry in
+ *    services/tenantResolverRegistry.ts (alias-imported as
+ *    `addTenantResolver` — Pitfall 3). The tenant middleware's
+ *    `resolveOrgFor` consults the slot after the API-key arm and before the
+ *    first-live-membership arm; a null answer or a throw falls through.
+ *    Optional/additive: absent registration keeps resolution byte-identical.
+ *  - `registerLoginGuard` (Phase 12 AUTH-04 D-01): the FIFTH real forward —
+ *    delegates to the `setLoginGuard` single-slot registry in
+ *    services/loginGuardRegistry.ts (alias-imported as `addLoginGuard` —
+ *    Pitfall 3). `authService.login` consults the slot at ONE point, between
+ *    the disabled check and the token mint; a throw is converted to the
+ *    typed `mfa_unavailable` refusal (D-04 fail-closed, deliberately NOT the
+ *    Phase 11 resolver's fall-through posture). Optional/additive: absent
+ *    registration keeps the login response byte-identical.
+ *  - `getSessionUser` (Phase 12 Q-01): lazy-require delegate to
+ *    `authService.getSessionUser` (the `generateToken` idiom) returning the
+ *    exact `user` payload `login` returns, or null for an absent user.
+ *  - `registerTenantDataPurger` (Phase 13 GDPR D-12/D-28): the core hands
+ *    its pre-built `TenantDataPurger` to the plugin's consumer callback
+ *    synchronously at boot (the core owns the FK order, storage, collector
+ *    and auth-cache eviction — the plugin cannot implement them). Reads the
+ *    `getTenantDataPurger()` slot; an empty slot is a build-order defect
+ *    (one error, no consumer call). Optional/additive: an absent member
+ *    means erase stays UNAVAILABLE on the plugin side.
+ *  - `registerPlanResolver` (D-07): registry-style stub — throws
  *    synchronously "not wired until Parte II". A stub that returns instead
- *    of throwing is a silent no-op (Pitfall 5); no core consumption this
- *    phase.
+ *    of throwing is a silent no-op (Pitfall 5); the resolver is consumed
+ *    directly by the plugin (Phase 3) — no core consumption.
  *  - `issueTenantLicense` (D-04): rejects "not wired until Parte II" — NO
  *    private-key env read and NO signing code in core; the real RS256
  *    implementation is Parte II plugin infra.
  */
 export function buildSaaSPluginContext(
   app: Express,
-  registries: PluginRegistries = { schedulers: new Map(), shutdownCallbacks: [] },
+  registries: PluginRegistries = {
+    schedulers: new Map(),
+    shutdownCallbacks: [],
+    upgradeRoutes: [],
+    frontendModules: new Map(),
+    assetMounts: new Map(),
+    billedCostStamper: null,
+  },
 ): SaaSPluginContext {
   const base = buildPluginContext(app, registries);
+  // Phase 13 GDPR (D-12): build the ONE tenant-data purger and fill its
+  // single slot BEFORE the ctx is returned — `registerTenantDataPurger`
+  // reads the slot synchronously, and the plugin's `register(ctx)` runs right
+  // after this factory returns. Construction is closure-only: no query, no
+  // I/O, no provider resolution (T-13-15 / closure-only construction).
+  //
+  // The UNEXTENDED client is deliberate: the erase runs outside the request
+  // ALS and the Q-02 predicate must see memberships in OTHER organizations
+  // (the tenant-scoped singleton would AND-merge the active org into that
+  // read and could anonymise a user still live elsewhere — T-13-18).
+  addTenantDataPurger(
+    createTenantDataPurger({
+      prisma: prismaUnscoped,
+      getStorageProvider,
+      getEnv,
+      // Lazy require per call — the same circular-import-safe idiom as the
+      // ctx's own invalidateAuthCache member (authService imports prisma).
+      invalidateAuthCache: async (userId: string): Promise<void> => {
+        const { invalidateAuthCache } = require("./authService") as {
+          invalidateAuthCache: (userId: string) => Promise<void>;
+        };
+        await invalidateAuthCache(userId);
+      },
+      logger,
+    }),
+  );
   return {
     ...base,
-    registerBillingProvider(_provider: BillingProvider): void {
-      throw new Error("not wired until Parte II");
+    // Phase 11 (TEAM-06 — D-02/D-03): the SaaS-only, unextended client for
+    // cross-org reads. The base `prisma` is tenant-scope-extended (it
+    // AND-merges the active organization into OrganizationMember reads),
+    // which would hide a second membership and make a switch target invisible.
+    // Kept out of the base context so enterprise/web-studio keep the scoped
+    // client.
+    prismaUnscoped: prismaUnscoped as unknown as MinimalPrismaClient,
+    registerBillingProvider(provider: BillingProvider): void {
+      // Phase 4 saas-plugin (D-01): real forward into the
+      // services/billingProviderRegistry.ts single-slot registry (replaces
+      // the Phase 186 D-07 throwing stub — a registration against the stub
+      // would exit(1) the platform at boot). Alias import — Pitfall 3. NO
+      // core consumer in v0.1; the plugin's own services consume the slot
+      // via getBillingProvider(). Plain overwrite + null-reset semantics,
+      // byte-identical to the quota/provisioner slots.
+      addBillingProvider(provider);
     },
     registerQuotaEnforcer(enforcer: QuotaEnforcer): void {
       // D-06: real forward into the middleware/license.ts registry (the
@@ -412,8 +768,56 @@ export function buildSaaSPluginContext(
     registerPlanResolver(_resolver: PlanResolver): void {
       throw new Error("not wired until Parte II");
     },
-    registerTenantProvisioner(_provisioner: TenantProvisioner): void {
-      throw new Error("not wired until Parte II");
+    registerTenantProvisioner(provisioner: TenantProvisioner): void {
+      // Phase 2 saas-plugin (D-13): real forward into the
+      // services/tenantProvisionerRegistry.ts single-slot registry (replaces
+      // the Phase 186 throwing stub — a registration against the stub would
+      // exit(1) the platform at boot). Alias import — Pitfall 3. NO core
+      // consumer in v0.1; Phase 4's billing-service consumes the slot via
+      // getTenantProvisioner().
+      addTenantProvisioner(provisioner);
+    },
+    registerTenantResolver(resolver: TenantResolver): void {
+      // Phase 11 (TEAM-06 D-02/D-03): real forward into the
+      // services/tenantResolverRegistry.ts single-slot registry. Alias
+      // import — Pitfall 3. The slot's consumer is the tenant middleware's
+      // resolveOrgFor (a null answer or a throw falls through).
+      addTenantResolver(resolver);
+    },
+    registerLoginGuard(guard: LoginGuard): void {
+      // Phase 12 (AUTH-04 D-01): real forward into the
+      // services/loginGuardRegistry.ts single-slot registry. Alias import —
+      // Pitfall 3. The slot's ONE consumer is authService.login, between the
+      // disabledAt check and the token mint. A throw is NOT swallowed: it is
+      // converted to the typed mfa_unavailable refusal (D-04 fail-closed).
+      addLoginGuard(guard);
+    },
+    registerTenantDataPurger(consume: (purger: TenantDataPurger) => void): void {
+      // Phase 13 GDPR (D-12/D-28): the core OWNS the destructive callable
+      // (its FK order, storage keys, collector URL/secret, auth-cache
+      // eviction) — the plugin cannot import any of it, so the loader HANDS
+      // the pre-built purger to the plugin's consumer synchronously at boot.
+      // The getter (not a same-named local) is what makes the forward
+      // non-recursive (T-13-15). A null slot here is a BUILD-ORDER defect —
+      // the purger is filled in this very function before the ctx is
+      // returned — so it is an error, not a silent no-op.
+      const purger = getTenantDataPurger();
+      if (purger === null) {
+        logger.error(
+          "[plugin-loader] tenant data purger slot is empty — consumer not called (build-order defect)",
+        );
+        return;
+      }
+      consume(purger);
+    },
+    getSessionUser(userId: string): Promise<unknown | null> {
+      // Phase 12 (Q-01): lazy-require delegate in the exact generateToken
+      // idiom (circular-import safety). Returns the same `user` payload
+      // login returns, composed once by authService.composeSession.
+      const { getSessionUser } = require("./authService") as {
+        getSessionUser: (id: string) => Promise<unknown | null>;
+      };
+      return getSessionUser(userId);
     },
     issueTenantLicense(
       _organizationId: string,
@@ -422,6 +826,300 @@ export function buildSaaSPluginContext(
     ): Promise<string> {
       return Promise.reject(new Error("not wired until Parte II"));
     },
+  };
+}
+
+/**
+ * Phase 2 (CORE-02) — the web-studio v3 ctx wrapper.
+ *
+ * The latent-by-design knip tag (named here without its leading sigil so
+ * knip's tag parser does not read this note as a live tag) was removed when
+ * the `webstudio` facade landed (`services/webstudioLoader.ts`):
+ * `buildWebStudioPluginContext` now HAS a caller and `collectUpgradeRoutes()`
+ * has a real consumer, so the tag's premise ("shipped ahead of its loader")
+ * is no longer true.
+ *
+ * Phase 1 (web-studio risk spike, CORE-01) — the v3 ctx wrapper.
+ *
+ * Spreads the SHARED `buildPluginContext(app, registries)` output (the web
+ * studio plugin receives the full enterprise-identical surface, same parity
+ * rule as `buildSaaSPluginContext`) and adds the two v3 members:
+ * `registerUpgradeHandler(match, handler)` and `registerSkill(skill)`.
+ *
+ * `signature-decision.md` recorded `signature: match`, so BOTH forms are part
+ * of the contract and both branches below must stay:
+ *  - a `string` is a boundary-aware pathname prefix and must start with `/`
+ *    (a relative prefix silently matches nothing);
+ *  - a function is a predicate over the whole `IncomingMessage`, which is what
+ *    lets the primary preview design (`preview-<id>.<host>`) route on `Host`.
+ *
+ * Returns the disposer for the registration, in the same IoC shape as
+ * `onShutdown`: the route lives in the OWNING loader's registry, so a plugin
+ * that unregisters cannot touch another loader's routes.
+ */
+export function buildWebStudioPluginContext(
+  app: Express,
+  registries: PluginRegistries = {
+    schedulers: new Map(),
+    shutdownCallbacks: [],
+    upgradeRoutes: [],
+    frontendModules: new Map(),
+    assetMounts: new Map(),
+    billedCostStamper: null,
+  },
+): WebStudioPluginContext {
+  const base = buildPluginContext(app, registries);
+  return {
+    ...base,
+    registerUpgradeHandler(match: UpgradeMatch, handler: UpgradeHandler): () => void {
+      if (typeof match === "string") {
+        // A prefix that does not start with "/" can never match a parsed
+        // pathname — fail loud at registration instead of silently routing
+        // nothing at runtime.
+        if (!match.startsWith("/")) {
+          throw new Error("[webstudio] registerUpgradeHandler: match must start with '/'");
+        }
+      } else if (typeof match !== "function") {
+        throw new Error(
+          "[webstudio] registerUpgradeHandler: match must be a path prefix or a predicate",
+        );
+      }
+
+      const route: UpgradeRoute = { match, handler };
+      registries.upgradeRoutes.push(route);
+
+      return (): void => {
+        const index = registries.upgradeRoutes.indexOf(route);
+        if (index >= 0) {
+          registries.upgradeRoutes.splice(index, 1);
+        }
+      };
+    },
+    registerSkill(skill: PluginSkillDefinition): void {
+      // D-277 / T-18-01: the reserved `webstudio-` namespace is a HARD gate at
+      // the ctx boundary. A plugin must never be able to claim a community
+      // skill name, and the rejection must happen BEFORE the registry is
+      // touched — the test proves the map stays unchanged after a refusal.
+      if (!skill.name.startsWith("webstudio-")) {
+        throw new Error("[webstudio] registerSkill: name must start with 'webstudio-'");
+      }
+      // The shared contract is structural on purpose (shared must not import
+      // the server's types); this adapter is the one place the two meet.
+      addPluginSkill(skill as unknown as AgentSkillDefinition);
+    },
+  };
+}
+
+/**
+ * Phase 1 (web-studio spike, CORE-01): every loader created by
+ * `createPluginLoader`, in creation order.
+ *
+ * There is deliberately no per-loader map here: the boot sequencer asks ONE
+ * question ("did anything register an upgrade route?") and the per-loader
+ * registries above stay the only owners of the routes themselves.
+ */
+const allLoaders: PluginLoader[] = [];
+
+/**
+ * Phase 1 (web-studio spike, CORE-01): flat view of every registered upgrade
+ * route across all loaders, in loader creation order.
+ *
+ * `attachUpgradeDispatcher` is called with this and installs NO listener when
+ * it is empty — which is what keeps a community build byte-identical.
+ */
+export function collectUpgradeRoutes(): UpgradeRoute[] {
+  return allLoaders.flatMap((loader) => loader.getUpgradeRoutes());
+}
+
+/** Duplicate ids already warned about — one warn per process, not per request. */
+const warnedFrontendDuplicates = new Set<string>();
+
+/**
+ * quick 261026-27y (TB-05): flat view of every declared frontend module
+ * across all loaders, in loader creation order.
+ *
+ * Cross-plugin semantics live HERE, not in the per-loader registration:
+ *  - a duplicate entry id keeps the FIRST loader's entry (creation order) and
+ *    warns once;
+ *  - the aggregate is ordered `order` ascending with an `id` tie-break, so
+ *    two plugins cannot disagree about position.
+ *
+ * An empty result is the community signal: the manifest block is absent and
+ * no asset route is mounted.
+ */
+export function collectFrontendRegistrations(): FrontendModuleEntry[] {
+  const seen = new Map<string, FrontendModuleEntry>();
+  for (const loader of allLoaders) {
+    for (const entry of loader.getFrontendModules()) {
+      if (seen.has(entry.id)) {
+        if (!warnedFrontendDuplicates.has(entry.id)) {
+          warnedFrontendDuplicates.add(entry.id);
+          logger.warn("[plugin-frontend] duplicate frontend module id — keeping the first registration", {
+            id: entry.id,
+            ignoredPluginId: entry.pluginId,
+          });
+        }
+        continue;
+      }
+      seen.set(entry.id, entry);
+    }
+  }
+  return Array.from(seen.values()).sort(compareFrontendEntries);
+}
+
+/**
+ * quick 261026-27y (TB-05): flat view of every asset mount across all
+ * loaders, in loader creation order. A prefix can belong to only one loader
+ * (the per-loader registry rejects a duplicate within a plugin); across
+ * loaders the first creation wins.
+ */
+export function collectAssetMounts(): Map<string, string> {
+  const mounts = new Map<string, string>();
+  for (const loader of allLoaders) {
+    for (const [prefix, dir] of loader.getAssetMounts()) {
+      if (!mounts.has(prefix)) mounts.set(prefix, dir);
+    }
+  }
+  return mounts;
+}
+
+/** Ascending `order`, ties broken by `id` — the one aggregate ordering rule. */
+function compareFrontendEntries(a: FrontendModuleEntry, b: FrontendModuleEntry): number {
+  const orderDelta = (a.order ?? 0) - (b.order ?? 0);
+  if (orderDelta !== 0) return orderDelta;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Boundary-aware same-origin check: `/api/plugin-assets/ns` or under it. */
+function isUnderPrefix(moduleUrl: string, prefix: string): boolean {
+  return moduleUrl === prefix || moduleUrl.startsWith(`${prefix}/`);
+}
+
+/**
+ * quick 261026-27y (TB-05): build the per-caller manifest block.
+ *
+ * Filtering is SERVER-SIDE and per request (the manifest is a hint, never the
+ * gate — T-27y-03/T-27y-04):
+ *  - `permission`: admins pass everything; otherwise the caller's effective
+ *    permission set must contain it;
+ *  - `feature`: a declared flag must be enabled for the current license;
+ *  - `moduleUrl`: must be root-relative AND under a registered asset mount —
+ *    a foreign origin is rejected and logged, so the air-gap invariant holds
+ *    even if a plugin lies.
+ *
+ * Returns `undefined` when nothing survives: the caller then emits the exact
+ * original body (no `frontend` key).
+ */
+function buildFrontendManifest(
+  actorId: string | null,
+  user: unknown,
+): PluginFrontendManifest | undefined {
+  const registered = collectFrontendRegistrations();
+  if (registered.length === 0) return undefined;
+
+  const prefixes = Array.from(collectAssetMounts().keys());
+  const knownSlots = new Set<string>(FRONTEND_SLOTS);
+  const admin = isAdmin(user);
+  const permissions = admin ? null : getEffectivePermissions(user);
+
+  const visible: FrontendModuleEntry[] = [];
+  for (const entry of registered) {
+    if (!knownSlots.has(entry.slot)) {
+      logger.warn("[plugin-frontend] dropping entry with an unknown slot", {
+        id: entry.id,
+        slot: entry.slot,
+      });
+      continue;
+    }
+    if (!entry.moduleUrl.startsWith("/") || !prefixes.some((prefix) => isUnderPrefix(entry.moduleUrl, prefix))) {
+      logger.warn("[plugin-frontend] dropping entry whose moduleUrl is not under a registered same-origin prefix", {
+        id: entry.id,
+        moduleUrl: entry.moduleUrl,
+        actorId,
+      });
+      continue;
+    }
+    if (entry.permission && permissions !== null && !permissions.includes(entry.permission)) {
+      continue;
+    }
+    if (entry.feature && !isLicenseFeatureEnabled(entry.feature)) {
+      continue;
+    }
+    visible.push(entry);
+  }
+
+  if (visible.length === 0) return undefined;
+
+  visible.sort(compareFrontendEntries);
+  const manifest: PluginFrontendManifest = {
+    seamVersion: 1,
+    assetsBase: FRONTEND_ASSETS_BASE,
+    modules: visible,
+  };
+
+  // Internal invariant: the builder must emit exactly the contract shape. A
+  // failure here is a core bug, so degrade to absence rather than ship a
+  // malformed block.
+  if (!pluginFrontendManifestSchema.safeParse(manifest).success) {
+    logger.error("[plugin-frontend] built manifest failed contract validation — omitting the block");
+    return undefined;
+  }
+  return manifest;
+}
+
+/**
+ * quick 261026-27y (TB-05): the manifest decorator mounted at the protected
+ * mount seam.
+ *
+ * Community hot path: with no registration it calls `next()` immediately and
+ * never touches `res`. When a plugin registered UI, it patches `res.json` for
+ * the current response only and attaches the `frontend` block to a body that
+ * already carries a `modules` array — every other body passes through
+ * untouched.
+ *
+ * The asset cookie is minted together with the manifest (only when a manifest
+ * survives filtering): a signed, HttpOnly, same-origin cookie scoped to the
+ * asset prefix, so a browser `import()` can fetch plugin chunks without a
+ * token in the URL. The Bearer auth path stays as the fallback.
+ */
+export function withFrontendManifest(): RequestHandler {
+  return (req: Request, res: Response, next) => {
+    if (collectFrontendRegistrations().length === 0) {
+      next();
+      return;
+    }
+
+    const originalJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      const carriesModules =
+        body !== null &&
+        typeof body === "object" &&
+        !Array.isArray(body) &&
+        Array.isArray((body as { modules?: unknown }).modules);
+      if (!carriesModules) return originalJson(body);
+
+      const manifest = buildFrontendManifest(req.userId ?? null, req.user);
+      if (!manifest) return originalJson(body);
+
+      const sessionExpiry = getEnv().SESSION_EXPIRY;
+      res.cookie("plugin_assets", JSON.stringify({ u: req.userId ?? null, e: Date.now() + sessionExpiry }), {
+        signed: true,
+        httpOnly: true,
+        sameSite: "strict",
+        path: FRONTEND_ASSETS_BASE,
+        maxAge: sessionExpiry,
+        // `Secure` rides the REQUEST's own transport: a TLS-fronted deployment
+        // (with `trust proxy` configured) gets the attribute, while a LAN /
+        // plain-HTTP / air-gapped deployment keeps working. Never hardcode it
+        // and never key it off NODE_ENV — the transport is the fact we have.
+        // `u` in the payload is INFORMATIONAL only; authorization rides the
+        // signature + expiry (see pluginAssets.ts), never the user field.
+        secure: req.secure,
+      });
+      return originalJson({ ...(body as Record<string, unknown>), frontend: manifest });
+    }) as Response["json"];
+
+    next();
   };
 }
 
@@ -436,7 +1134,14 @@ export function buildSaaSPluginContext(
 export function createPluginLoader(options: PluginLoaderOptions): PluginLoader {
   // Per-loader registries (Pitfall 2): created per LOADER (closure state),
   // not module-level — each loader's shutdown drains only its own bundle.
-  const registries: PluginRegistries = { schedulers: new Map(), shutdownCallbacks: [] };
+  const registries: PluginRegistries = {
+    schedulers: new Map(),
+    shutdownCallbacks: [],
+    upgradeRoutes: [],
+    frontendModules: new Map(),
+    assetMounts: new Map(),
+    billedCostStamper: null,
+  };
 
   const name = options.name;
   const label = options.label ?? options.name;
@@ -571,20 +1276,50 @@ export function createPluginLoader(options: PluginLoaderOptions): PluginLoader {
    * `__tests__/bootOrder.test.ts`.
    *
    * Phase 146 (D-03 — SC-2): each `scheduler.stop()` and each `onShutdown`
-   * callback is wrapped in a 5s-per-teardown `Promise.race([fn, timeout])`
-   * so a single hanging teardown cannot block the rest of the shutdown
-   * sequence. The existing 5s outer cap in `gracefulShutdown`
-   * (`index.ts` — `Promise.race([shutdownSequence, timeout])`) stays as
-   * the container-runtime grace-period hard limit; the per-teardown race
-   * prevents one bad teardown from consuming the whole budget.
+   * callback is wrapped in a `Promise.race([fn, timeout])` so a single
+   * hanging teardown cannot block the rest of the shutdown sequence. The
+   * existing 5s outer cap in `gracefulShutdown`
+   * (`shutdownSequence.ts` — `Promise.race([shutdownSequence, timeout])`)
+   * stays as the container-runtime grace-period hard limit.
+   *
+   * Phase 2 (CORE-02, D-05): `budgetMs` is the caller-owned slice of that
+   * outer cap (default 5000 keeps enterprise/SaaS byte-identical — neither
+   * passes an argument). Without it the per-item cap EQUALED the global cap,
+   * so one pending callback consumed the whole budget and
+   * `prisma.$disconnect()` was never reached.
+   *
+   * Phase 2 (WR-02): the slice is a deadline for the WHOLE drain, not a
+   * per-item allowance. `remaining()` recomputes the budget left, so N
+   * pending callbacks can never consume N × `budgetMs` (the documented
+   * invariant "a pending callback can consume at most the slice, never the
+   * core's whole 5 s cap" was false under per-item budgeting). The losing
+   * timer is cleared in `finally`, so a resolved shutdown leaves no armed
+   * timer keeping the event loop alive.
    */
-  async function shutdown(): Promise<void> {
-    for (const [schedulerName, scheduler] of registries.schedulers) {
+  async function shutdown(budgetMs: number = 5000): Promise<void> {
+    const deadline = Date.now() + budgetMs;
+    const remaining = (): number => Math.max(0, deadline - Date.now());
+
+    /** Run one teardown step under whatever is LEFT of the shared budget. */
+    const runWithinBudget = async (step: () => void | Promise<void>): Promise<void> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          scheduler.stop(),
-          new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+          Promise.resolve().then(step),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, remaining());
+          }),
         ]);
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      }
+    };
+
+    for (const [schedulerName, scheduler] of registries.schedulers) {
+      try {
+        await runWithinBudget(() => scheduler.stop());
       } catch (err: unknown) {
         logger.warn(`[${name}] Scheduler "${schedulerName}" failed to stop cleanly`, {
           error: err instanceof Error ? err.message : String(err),
@@ -595,10 +1330,7 @@ export function createPluginLoader(options: PluginLoaderOptions): PluginLoader {
 
     for (const cb of registries.shutdownCallbacks) {
       try {
-        await Promise.race([
-          cb(),
-          new Promise<void>((resolve) => setTimeout(resolve, 5000)),
-        ]);
+        await runWithinBudget(cb);
       } catch (err: unknown) {
         logger.warn(`[${name}] onShutdown callback failed`, {
           error: err instanceof Error ? err.message : String(err),
@@ -606,7 +1338,60 @@ export function createPluginLoader(options: PluginLoaderOptions): PluginLoader {
       }
     }
     registries.shutdownCallbacks.length = 0;
+
+    // Phase 1 (web-studio spike, CORE-01): drain this loader's upgrade routes.
+    // A route has no start/stop lifecycle of its own — the `'upgrade'`
+    // listener is removed by `detachUpgradeDispatcher()` in the boot
+    // sequencer BEFORE `prisma.$disconnect()` — so the per-item try/catch is
+    // here for the same reason as the callbacks above: a future per-route
+    // teardown hook joins this loop without changing its shape, and one bad
+    // route can never abort the rest of the drain.
+    for (const route of registries.upgradeRoutes) {
+      try {
+        // Nothing to release per route today; the entry is dropped below.
+        void route;
+      } catch (err: unknown) {
+        logger.warn(`[${name}] Upgrade route failed to drain`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    registries.upgradeRoutes.length = 0;
+
+    // quick 261026-27y (TB-05): drain the UI seam with the same per-loader
+    // bundle. No per-entry lifecycle exists — the manifest and the asset route
+    // are read from these maps per request — so clearing is the whole drain.
+    registries.frontendModules.clear();
+    registries.assetMounts.clear();
+
+    // quick 261026-l47 (TB-02): release the billing-stamp slot with the same
+    // per-loader drain. The identity guard is REQUIRED — a shut-down loader must
+    // never wipe a NEWER loader's registration (the slot is module-level and
+    // single-slot, unlike the maps above). The bundle's own record is dropped
+    // unconditionally so a second shutdown is a no-op.
+    if (
+      registries.billedCostStamper != null &&
+      getBilledCostStamper() === registries.billedCostStamper
+    ) {
+      addBilledCostStamper(null);
+    }
+    registries.billedCostStamper = null;
   }
 
-  return { loadPlugin, shutdown };
+  const loader: PluginLoader = {
+    loadPlugin,
+    shutdown,
+    getUpgradeRoutes: (): readonly UpgradeRoute[] => registries.upgradeRoutes,
+    getFrontendModules: (): readonly FrontendModuleEntry[] =>
+      Array.from(registries.frontendModules.values()),
+    getAssetMounts: (): ReadonlyMap<string, string> => registries.assetMounts,
+  };
+
+  // Phase 1 (web-studio spike, CORE-01): the boot sequencer collects routes
+  // from here (there is no other loader registry in the core). Registered
+  // before the return so a loader that fails to load still contributes its
+  // (empty) route list — a failed load registers nothing.
+  allLoaders.push(loader);
+
+  return loader;
 }

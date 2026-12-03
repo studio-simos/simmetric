@@ -1,18 +1,33 @@
 import { test, expect } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
+import { notPortedReason } from "./lib/licenseGate";
 
-const SERVER_URL = "http://localhost:3000";
+/**
+ * Chat message regeneration E2E, rewritten on the shipped TanStack Start DOM
+ * (Phase 243, wave 4).
+ *
+ * The shipped `chat-message.tsx` renders exactly two actions on a completed
+ * assistant turn: `Copy` (chat.copy) and `Regenerate` (chat.regenerate). The
+ * `Edit message` control the legacy suite drove does not exist — message edit
+ * is a loud skip, not a simulated surface (243-05 disposition).
+ *
+ * The seeded chat ("E2E Edit Test Chat", globalSetup §5) carries two
+ * user/assistant pairs so the last assistant turn renders the Regenerate
+ * action.
+ */
+
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66";
 const EDIT_TEST_CHAT_NAME = "E2E Edit Test Chat";
 
 async function findEditTestChatId(request: import("@playwright/test").APIRequestContext): Promise<string> {
-  const auth = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const auth = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
   if (!auth.ok()) throw new Error(`findEditTestChatId: login failed (${auth.status()})`);
   const { token } = (await auth.json()) as { token: string };
   const headers = { Authorization: `Bearer ${token}` };
-  const res = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
+  const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, { headers });
   if (!res.ok()) throw new Error(`findEditTestChatId: list failed (${res.status()})`);
   const chats = await res.json();
   const list = Array.isArray(chats) ? chats : chats.chats;
@@ -24,46 +39,29 @@ async function findEditTestChatId(request: import("@playwright/test").APIRequest
 test.describe("Chat message editing and regeneration", () => {
   test.setTimeout(60000);
 
-  test("last user message has edit button and assistant messages have regenerate button", async ({ adminPage, request }) => {
-    const page = adminPage;
+  test("sidebar row opens the seeded chat and the assistant turn offers Regenerate", async ({ adminPage: page, request }) => {
+    const chatId = await findEditTestChatId(request);
 
-    const chatRow = page.locator('[role="option"]').filter({ hasText: EDIT_TEST_CHAT_NAME }).first();
-    await chatRow.waitFor({ state: "visible", timeout: 10000 });
+    // The chat row is a shipped `SidebarMenuButton` link; the adminPage
+    // fixture already seeded `simmetric-language` and the workspace.
+    const chatRow = page.getByRole("link", { name: EDIT_TEST_CHAT_NAME }).first();
+    await expect(chatRow).toBeVisible({ timeout: 15000 });
     await chatRow.click();
-    await page.waitForTimeout(3000);
+    await expect(page).toHaveURL(new RegExp(`/chat/${chatId}`));
 
-    await page.waitForSelector('[role="article"]', { timeout: 15000 });
-
-    const editButtons = page.locator('button[aria-label="Edit message"]');
-    await expect(editButtons).toHaveCount(1, { timeout: 5000 });
-
-    const regenerateButtons = page.locator('button[aria-label="Regenerate"]');
-    const regenerateCount = await regenerateButtons.count();
-    expect(regenerateCount).toBeGreaterThanOrEqual(1);
+    // The last assistant turn renders Copy + Regenerate; the visible state is
+    // the settlement (no fixed sleep).
+    const regenerate = page.getByRole("button", { name: "Regenerate" }).first();
+    await expect(regenerate).toBeVisible({ timeout: 20000 });
+    await expect(page.getByRole("button", { name: "Copy" }).first()).toBeVisible({ timeout: 10000 });
+    // The legacy `Edit message` control is not part of the shipped action bar.
+    await expect(page.getByRole("button", { name: "Edit message" })).toHaveCount(0);
   });
 
-  test("clicking edit shows textarea with message content", async ({ adminPage, request }) => {
-    const page = adminPage;
-
-    const chatRow = page.locator('[role="option"]').filter({ hasText: EDIT_TEST_CHAT_NAME }).first();
-    await chatRow.waitFor({ state: "visible", timeout: 10000 });
-    await chatRow.click();
-    await page.waitForTimeout(3000);
-
-    await page.waitForSelector('button[aria-label="Edit message"]', { timeout: 15000 });
-
-    const editButton = page.locator('button[aria-label="Edit message"]').first();
-    await editButton.click();
-
-    const editTextarea = page.locator('textarea').first();
-    await expect(editTextarea).toBeVisible({ timeout: 5000 });
-
-    const content = await editTextarea.inputValue();
-    expect(content.length).toBeGreaterThan(0);
-
-    const cancelButton = page.getByRole("button", { name: "Cancel" }).first();
-    if (await cancelButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await cancelButton.click();
-    }
+  test("clicking edit shows textarea with message content", async () => {
+    test.skip(
+      true,
+      notPortedReason("message edit", "chat-message.tsx ships Copy and Regenerate only"),
+    );
   });
 });

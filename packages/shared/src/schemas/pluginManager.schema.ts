@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -75,6 +75,23 @@ export const pluginListResponseSchema = z.object({
 });
 
 export type PluginListResponse = z.infer<typeof pluginListResponseSchema>;
+
+/**
+ * Phase 237 (CQ-02, D-10) — the cost-enforcement posture block.
+ *
+ * Declares the degradation state (mode, booleans, member names) — never an
+ * amount, a principal, a secret or a plugin package path (T-237-03). The
+ * optional `costEnforcement` key on the list envelope belongs to the seam
+ * wiring phase; this phase ports the schema and its inferred type only (D-08).
+ */
+export const costEnforcementPostureSchema = z.object({
+  mode: z.enum(["provider", "community-noop", "partial"]),
+  providerPresent: z.boolean(),
+  missingMembers: z.array(z.string()),
+  warningLatched: z.boolean(),
+});
+
+export type CostEnforcementPosture = z.infer<typeof costEnforcementPostureSchema>;
 
 /** PUT /api/plugins/:id body — enable/disable toggle (D-08 route contract: DELETE only on disabled rows). */
 export const updatePluginSchema = z.object({

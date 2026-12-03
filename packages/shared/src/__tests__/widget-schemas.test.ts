@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -16,6 +16,8 @@ import {
   widgetContactOptionsSchema,
   widgetLeadSubmitSchema,
   WIDGET_LOCALES,
+  normalizeChatMemoryMode,
+  resolveChatMemoryValue,
 } from "../schemas/widget.schema";
 
 // ─── widgetChatRequestSchema ────────────────────────────────────
@@ -290,10 +292,21 @@ describe("createWidgetSchema", () => {
     expect(result.fallbackLocale).toBe("en");
   });
 
-  it("rejects an unknown locale key in localizedTexts", () => {
+  // 20261014-wlx: lingue personalizzate — i codici PLAUSIBILI (xx) sono ora
+  // ACCETTATI nel blob (l'admin li aggiunge); restano rifiutati quelli
+  // implausibili.
+  it("accepts a plausible CUSTOM locale key in localizedTexts (xx = custom language)", () => {
     const result = createWidgetSchema.safeParse({
       name: "Test",
-      localizedTexts: { xx: { welcomeMessage: "x" } },
+      localizedTexts: { xx: { botName: "Bot NL", contactBookingUrl: "https://example.com/nl" } },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an IMPLAUSIBLE locale key in localizedTexts (pattern gate)", () => {
+    const result = createWidgetSchema.safeParse({
+      name: "Test",
+      localizedTexts: { toolong: { welcomeMessage: "x" } },
     });
     expect(result.success).toBe(false);
   });
@@ -539,9 +552,16 @@ describe("updateWidgetSchema", () => {
     expect(result.success).toBe(true);
   });
 
-  it("rejects an unknown locale key in localizedTexts", () => {
+  it("accepts a plausible CUSTOM locale key in localizedTexts (update arm too)", () => {
     const result = updateWidgetSchema.safeParse({
-      localizedTexts: { zz: { welcomeMessage: "x" } },
+      localizedTexts: { zz: { contactEmail: "bot@example.com" }, "pt-BR": { welcomeMessage: "x" } },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an IMPLAUSIBLE locale key in localizedTexts (update arm: 1-letter code)", () => {
+    const result = updateWidgetSchema.safeParse({
+      localizedTexts: { x: { welcomeMessage: "x" } },
     });
     expect(result.success).toBe(false);
   });
@@ -909,10 +929,18 @@ describe("widgetConfigResponseSchema", () => {
     expect(result.success).toBe(true);
   });
 
-  it("rejects an unknown locale key inside localizedTexts", () => {
+  it("accepts a plausible CUSTOM locale key inside localizedTexts (config response)", () => {
     const result = widgetConfigResponseSchema.safeParse({
       ...validConfig,
-      localizedTexts: { yy: { welcomeMessage: "x" } },
+      localizedTexts: { yy: { botName: "Bot" } },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an IMPLAUSIBLE locale key inside localizedTexts (config response)", () => {
+    const result = widgetConfigResponseSchema.safeParse({
+      ...validConfig,
+      localizedTexts: { "1x": { welcomeMessage: "x" } },
     });
     expect(result.success).toBe(false);
   });
@@ -1226,24 +1254,26 @@ describe("260917-mz6 write fields on create/update schemas", () => {
   it("createWidgetSchema accepts systemPrompt + contactConfig + timing + timeout", () => {
     const result = createWidgetSchema.safeParse({
       name: "Grounded Widget",
-      systemPrompt: "x".repeat(4000),
+      systemPrompt: "x".repeat(16000),
       contactConfig: { email: "owner@example.com" },
       leadCaptureTiming: "start",
       leadCaptureTimeoutSeconds: 30,
     });
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data.systemPrompt).toHaveLength(4000);
+      expect(result.data.systemPrompt).toHaveLength(16000);
       expect(result.data.leadCaptureTiming).toBe("start");
     }
   });
 
-  it("createWidgetSchema rejects an over-long systemPrompt (max 4000)", () => {
+  it("createWidgetSchema rejects an over-long systemPrompt (max 16000 — 20261014-wlx raise)", () => {
     const result = createWidgetSchema.safeParse({
       name: "Too Long",
-      systemPrompt: "x".repeat(4001),
+      systemPrompt: "x".repeat(16001),
     });
     expect(result.success).toBe(false);
+    // the old 4000 cap: now a VALID middle-size prompt — the raise is pinned
+    expect(createWidgetSchema.safeParse({ name: "Ok", systemPrompt: "x".repeat(4000) }).success).toBe(true);
   });
 
   it("createWidgetSchema rejects an out-of-bounds leadCaptureTimeoutSeconds (min 5 / max 86400)", () => {
@@ -1395,5 +1425,71 @@ describe("widgetLeadSubmitSchema — 260917-qoh privacy consent gate", () => {
 
   it("rejects a lead with a truthy non-boolean consent value", () => {
     expect(widgetLeadSubmitSchema.safeParse({ ...validLead, privacyConsented: "yes" }).success).toBe(false);
+  });
+});
+
+// ─── Quick 261116-prz — configurable chat-memory window ─────────────────────
+describe("chat-memory pair on create/update schemas + helpers (261116-prz)", () => {
+  it("accepts a coherent pair on create: never, session/null, days/1, hours/720", () => {
+    expect(createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "never" }).success).toBe(true);
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "session", chatMemoryValue: null }).success,
+    ).toBe(true);
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "days", chatMemoryValue: 1 }).success,
+    ).toBe(true);
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "hours", chatMemoryValue: 720 }).success,
+    ).toBe(true);
+  });
+
+  it("rejects hours/days WITHOUT a value — the window would be undefined", () => {
+    const days = createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "days" });
+    const hours = createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "hours" });
+    expect(days.success).toBe(false);
+    expect(hours.success).toBe(false);
+    if (!days.success) {
+      expect(Object.keys(days.error.flatten().fieldErrors)).toContain("chatMemoryValue");
+    }
+  });
+
+  it("rejects counts out of bounds (hours max 720, days max 365, floor 1)", () => {
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "hours", chatMemoryValue: 721 }).success,
+    ).toBe(false);
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "days", chatMemoryValue: 366 }).success,
+    ).toBe(false);
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "days", chatMemoryValue: 0 }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a non-null value on never/session", () => {
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "never", chatMemoryValue: 3 }).success,
+    ).toBe(false);
+    expect(
+      createWidgetSchema.safeParse({ name: "W", chatMemoryMode: "session", chatMemoryValue: 1 }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a value with no mode; update accepts an absent pair and enforces the invariant when present", () => {
+    expect(createWidgetSchema.safeParse({ name: "W", chatMemoryValue: 2 }).success).toBe(false);
+    expect(updateWidgetSchema.safeParse({}).success).toBe(true);
+    expect(updateWidgetSchema.safeParse({ chatMemoryMode: "days" }).success).toBe(false);
+    expect(
+      updateWidgetSchema.safeParse({ chatMemoryMode: "hours", chatMemoryValue: 12 }).success,
+    ).toBe(true);
+  });
+
+  it("normalizes/resolves the read-side pair: unknown → days, missing count → 1, never → null", () => {
+    expect(normalizeChatMemoryMode("nonsense")).toBe("days");
+    expect(normalizeChatMemoryMode(undefined)).toBe("days");
+    expect(normalizeChatMemoryMode("session")).toBe("session");
+    expect(resolveChatMemoryValue("days", null)).toBe(1);
+    expect(resolveChatMemoryValue("hours", 12)).toBe(12);
+    expect(resolveChatMemoryValue("never", 5)).toBeNull();
+    expect(resolveChatMemoryValue("session", 5)).toBeNull();
   });
 });

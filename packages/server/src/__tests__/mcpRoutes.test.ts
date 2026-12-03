@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -39,6 +39,12 @@ jest.mock("../services/licenseService", () => ({
   getLicenseInfo: jest.fn(() => ({ tier: "community", licensee: "Test", expiresAt: null, features: {}, valid: true })),
   isFeatureEnabled: jest.fn(() => false),
   getFeatureLimit: jest.fn(() => 1),
+}));
+
+// quick 261117-stu: the credential set/clear audit events are only observable
+// through the event-log seam — the community logEvent is otherwise a no-op.
+jest.mock("../services/eventLogService", () => ({
+  logEvent: jest.fn(() => Promise.resolve()),
 }));
 
 jest.mock("../agent/builtinSkills", () => {});
@@ -97,6 +103,7 @@ import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
 import { connectMCPServer, disconnectMCPServer, getConnectionStatuses, testMCPServerConnection } from "../agent/mcpClient";
 import { unregisterSkillsForConnection } from "../agent/skills";
+import { logEvent } from "../services/eventLogService";
 
 jest.mock("../services/oauthTokenLifecycle", () => ({
   decryptTokenBlob: jest.fn(),
@@ -114,8 +121,18 @@ jest.mock("../services/oauthProviderRegistry", () => ({
   resolveRedirectUri: jest.fn(),
 }));
 
+// The shared MCP probe target resolves DNS for real hosts; route tests pin its
+// verdict here (the block-list behaviour itself is covered by mcpProbe.test.ts).
+// redactProbeError stays real because routes/marketplace.ts (mounted by
+// createApp) imports it from the same module.
+jest.mock("../services/mcpProbe", () => ({
+  createPinnedMcpProbeTarget: jest.fn(),
+  redactProbeError: jest.requireActual("../services/mcpProbe").redactProbeError,
+}));
+
 import { decryptTokenBlob, revokeProviderToken } from "../services/oauthTokenLifecycle";
 import { resolveProvider } from "../services/oauthProviderRegistry";
+import { createPinnedMcpProbeTarget } from "../services/mcpProbe";
 
 const app = createApp();
 
@@ -417,6 +434,30 @@ describe("DELETE /api/mcp-connections/:connectionId", () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("Invalid connection ID");
   });
+
+  // quick 20261007-mcp-pin-fk (pending TODO quick-mcp-delete-500): the
+  // ChatMCPPin.connection FK is onDelete: NoAction — deleting a PINNED
+  // connection trips P2003 (FK violation) and surfaced as a blind 500. The
+  // route now deletes the pins BEFORE the row (ordering is load-bearing).
+  it("deletes the connection's chat pins BEFORE the connection delete (NoAction FK)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.chatMCPPin.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.mCPConnection.delete as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .delete("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+
+    const connectionId = "550e8400-e29b-41d4-a716-446655440001";
+    expect(prisma.chatMCPPin.deleteMany).toHaveBeenCalledWith({ where: { connectionId } });
+
+    // The FK order is load-bearing: pins deleted first, connection second.
+    const pinCallOrder = (prisma.chatMCPPin.deleteMany as jest.Mock).mock.invocationCallOrder[0] as number;
+    const deleteCallOrder = (prisma.mCPConnection.delete as jest.Mock).mock.invocationCallOrder[0] as number;
+    expect(pinCallOrder).toBeLessThan(deleteCallOrder);
+  });
 });
 
 // ─── DELETE /:connectionId — oauth revoke+wipe hook (Phase 197, MCPO-03 D-08) ──
@@ -608,8 +649,16 @@ describe("POST /api/mcp-connections/:connectionId/toggle", () => {
 // ─── POST /api/mcp-connections/:connectionId/test ──────────────────────
 
 describe("POST /api/mcp-connections/:connectionId/test", () => {
+  const pinnedFetch = jest.fn();
+  const pinnedClose = jest.fn(() => Promise.resolve());
+
   beforeEach(() => {
     jest.clearAllMocks();
+    // Success path default: the route gets the pinned target it must use.
+    (createPinnedMcpProbeTarget as jest.Mock).mockResolvedValue({
+      fetch: pinnedFetch,
+      close: pinnedClose,
+    });
   });
 
   it("returns success result with tool list", async () => {
@@ -664,6 +713,47 @@ describe("POST /api/mcp-connections/:connectionId/test", () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("Invalid connection ID");
+  });
+
+  it("rejects a loopback/private target with a generic 400 and no outbound call", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (createPinnedMcpProbeTarget as jest.Mock).mockRejectedValueOnce(
+      new Error("Resolved address is in a blocked range"),
+    );
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Connection URL is not a permitted test target");
+    expect(JSON.stringify(res.body)).not.toContain("blocked range");
+    expect(createPinnedMcpProbeTarget).toHaveBeenCalledWith(mockConnection.url);
+    expect(testMCPServerConnection).not.toHaveBeenCalled();
+  });
+
+  it("passes the pinned fetch to the probe and closes the target", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (testMCPServerConnection as jest.Mock).mockResolvedValue({
+      success: true,
+      toolCount: 0,
+      tools: [],
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001/test")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    // The fourth argument is the target's fetch — the only network path the
+    // probe may use. Headers come from the mocked resolveConnectionHeaders.
+    expect(testMCPServerConnection).toHaveBeenCalledWith(
+      mockConnection.url,
+      { "X-Api-Key": "test-key" },
+      "sse",
+      pinnedFetch,
+    );
+    expect(pinnedClose).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1002,5 +1092,186 @@ describe("POST /api/chats/:chatId/pins (D-14 global + workspace scope)", () => {
 
     expect(res.status).toBe(404);
     expect(prisma.chatMCPPin.create).not.toHaveBeenCalled();
+  });
+});
+
+// ─── quick 261117-stu: write-only static credential on connection CRUD ────
+
+describe("quick 261117-stu — static credential on connection CRUD", () => {
+  const connId = "550e8400-e29b-41d4-a716-446655440001";
+  const staticRow = {
+    ...mockConnection,
+    authType: "static",
+    oauthProvider: null,
+    oauthStatus: "none",
+    credentialsEncrypted: "old-iv:tag:oldct",
+    enabled: false,
+    authHeaderName: "Authorization",
+    authValuePrefix: "Bearer ",
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("POST static+credential encrypts it, persists the shape and returns hasCredential", async () => {
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue({
+      ...staticRow,
+      credentialsEncrypted: "new-iv:tag:newct",
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({
+        name: "Static MCP",
+        url: "https://mcp.example.com/sse",
+        projectId: "550e8400-e29b-41d4-a716-446655440001",
+        authType: "static",
+        credential: "s3cr3t-value",
+      });
+
+    expect(res.status).toBe(201);
+    const data = (prisma.mCPConnection.create as jest.Mock).mock.calls[0][0].data;
+    expect(typeof data.credentialsEncrypted).toBe("string");
+    expect(data.credentialsEncrypted).not.toBe("s3cr3t-value");
+    expect(data.credentialsEncrypted).not.toContain("s3cr3t-value");
+    // Defaults persisted when the shape is omitted.
+    expect(data.authHeaderName).toBe("Authorization");
+    expect(data.authValuePrefix).toBe("Bearer ");
+    expect(res.body.hasCredential).toBe(true);
+    expect("credentialsEncrypted" in res.body).toBe(false);
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_set",
+      "admin-001",
+      expect.objectContaining({ serverName: "Test MCP Server" }),
+    );
+  });
+
+  it("POST credential with authType none is 400 (schema refine)", async () => {
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({
+        name: "No Auth MCP",
+        url: "https://mcp.example.com/sse",
+        projectId: "550e8400-e29b-41d4-a716-446655440001",
+        authType: "none",
+        credential: "s3cr3t-value",
+      });
+
+    expect(res.status).toBe(400);
+    expect(prisma.mCPConnection.create).not.toHaveBeenCalled();
+  });
+
+  it("PUT a static row with a credential sets a blob, forwards the shape and returns hasCredential", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(staticRow);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...staticRow,
+      credentialsEncrypted: "new-iv:tag:newct",
+    });
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({
+        credential: "s3cr3t-value",
+        authHeaderName: "X-Api-Key",
+        authValuePrefix: "",
+      });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(typeof data.credentialsEncrypted).toBe("string");
+    expect(data.credentialsEncrypted).not.toContain("s3cr3t-value");
+    expect(data.authHeaderName).toBe("X-Api-Key");
+    expect(data.authValuePrefix).toBe("");
+    expect(res.body.hasCredential).toBe(true);
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_set",
+      "admin-001",
+      expect.any(Object),
+    );
+  });
+
+  it("PUT static → none clears the blob and audits mcp.credential_cleared", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(staticRow);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...staticRow,
+      authType: "none",
+      credentialsEncrypted: null,
+    });
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ authType: "none" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(res.body.hasCredential).toBe(false);
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_cleared",
+      "admin-001",
+      expect.objectContaining({ serverName: staticRow.name }),
+    );
+  });
+
+  // quick 261117-stu (security review): the shared blob is the static API key,
+  // so an oauthProvider write against a static row must not wipe it.
+  it("PUT an oauthProvider write on a static row leaves the credential intact and unaudited", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(staticRow);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue(staticRow);
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ oauthProvider: "google" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect("credentialsEncrypted" in data).toBe(false);
+    expect(logEvent).not.toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_cleared",
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  // quick 261117-stu (security review): "revoke OAuth" must not destroy a
+  // static connection's API key through the shared credentialsEncrypted column.
+  it("DELETE /:id/oauth refuses a static row and leaves the credential intact", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(staticRow);
+
+    const res = await request(app)
+      .delete(`/api/mcp-connections/${connId}/oauth`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(400);
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("GET /statuses carries hasCredential and the non-secret shape", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([staticRow]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].hasCredential).toBe(true);
+    expect(res.body[0].authHeaderName).toBe("Authorization");
+    expect(res.body[0].authValuePrefix).toBe("Bearer ");
+    expect("credentialsEncrypted" in res.body[0]).toBe(false);
   });
 });

@@ -63,7 +63,10 @@ model Organization {
   workspaceAccesses    WorkspaceAccess[]
   widgets              Widget[]
   widgetWorkspaces     WidgetWorkspace[]
+  widgetUsers          WidgetUser[]
   workspaceTemplates   WorkspaceTemplate[]
+  // Phase 212 (WIDGET-06, D-06): org-scoped admin-curated snippet library.
+  htmlSnippets         HtmlSnippet[]
   workspaceTokenUsages WorkspaceTokenUsage[]
   webhooks             Webhook[]
   pushSubscriptions    PushSubscription[]
@@ -80,6 +83,15 @@ model Organization {
   // organizationId — resolves via the prismaSchemaFolder merge, Phase 141
   // verdict; mirrors User.backupDestinations)
   backupDestinations   BackupDestination[]
+  // Cross-fragment back-relation (schema-saas.prisma Subscription — same
+  // merge geometry as backupDestinations above)
+  subscriptions        Subscription[]
+  // Phase 2 (CORE-05, D-06): Web Studio rows are org-owned — additive
+  // back-relations. The project is the aggregate root; reports and settings
+  // hang off it (D-07).
+  webStudioProjects      WebStudioProject[]
+  webStudioAuditReports  WebStudioAuditReport[]
+  webStudioSettings      WebStudioSetting[]
 
   @@map("organizations")
 }
@@ -126,6 +138,14 @@ model User {
   customInstructions String? @db.Text
   textSize      String?
   mustChangePassword Boolean    @default(false)
+  // Security: per-user credential epoch. Stamped on EVERY password write
+  // (self-change, forced initial set, admin/agency reset, token reset, seed
+  // rotation). authMiddleware rejects a JWT whose `iat` is strictly before
+  // this value, so a password rotation revokes sessions minted under the old
+  // credential. Nullable — NULL means "no rotation recorded" and preserves
+  // every pre-existing account's behavior. Same-second tokens stay valid
+  // (comparison is `iat < floor(tokensValidAfter/1000)`).
+  tokensValidAfter DateTime?
   // Phase 189 (WSIS-01 D-03): onboarding state — distinguishes the two empty
   // states (guided first-workspace wizard vs "no access, ask admin").
   hasOnboarded Boolean         @default(false)
@@ -138,6 +158,13 @@ model User {
   // resolves to 0 (fail-closed): a user cannot sponsor until an admin sets
   // the ceiling. Breach arm returns { error, quota: "users" } (D-12).
   maxSponsoredUsers Int?
+  // Quick 261005-scn (WOWN-01, D-03): per-owner widget ceiling — admin-only
+  // edit (PUT /api/widgets/quotas). Additive-column idiom (D-11 above): NULL
+  // resolves to 0 (fail-closed) — a plain user cannot create widgets until an
+  // admin assigns the ceiling; admins bypass (terminal grant). Breach arm
+  // mirrors the agency shape: 409 { error, quota: "widgets" }. Fresh read at
+  // the create arm (never the auth cache) — Pitfall 9.
+  widgetQuotaLimit Int?
   // Phase 207 (D-07): per-user quota settings — additive nullable columns
   // (206 D-11 idiom). Resolution chain per D-08: per-user override >
   // install preset (systemConfigService DB > ENV > default) > unlimited
@@ -151,6 +178,24 @@ model User {
   tokenQuotaUnlimited Boolean @default(false)
   storageQuotaUnlimited Boolean @default(false)
   resetAnchorDate DateTime?
+  // Phase 216 (COST-01/02, D-08): the € limit, stored in INTEGER CENTS of the
+  // pricing currency (€ only at the UI edge — ÷100 display; ×100 at the
+  // admin wire). Resolution chain mirrors D-08: per-user override > install
+  // preset (QUOTA_COST_EUR_DEFAULT) > unset=unlimited (fail-open — existing
+  // installs without config see ZERO change). costQuotaUnlimited exempts a
+  // user from a live preset (207 D-07 idiom). resetAnchorDate above serves
+  // as the cadence anchor for the COST kind too (one per-user 30-day clock).
+  costQuotaLimitCents Int?
+  costQuotaUnlimited Boolean @default(false)
+  /// quick 20261006-quota-tiers (QT-3): the NAMED PLAN tier — the user's
+  /// plan resolves from the QUOTA_COST_TIERS catalog (a system setting,
+  /// JSON: { "tier-name": { "limitEur": N } }) instead of a raw € override.
+  /// Resolution precedence (resolveCostQuota): costQuotaUnlimited > the raw
+  /// costQuotaLimitCents override > THIS tier > the install preset > unset
+  /// (fail-open). Mutually exclusive WITH the raw-cents override by the PUT
+  /// arm (assigning a tier clears the cents, assigning cents clears the
+  /// tier) — the two arms can never fight. Null = no tier assigned.
+  costQuotaTier String?
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
 
@@ -171,6 +216,8 @@ model User {
   archives        Archive[]
   archivePages    ArchivePage[]
   ocrJobs         OcrJob[]
+  // Phase 212 (WIDGET-06, D-06): snippets the user curated.
+  htmlSnippets    HtmlSnippet[]
   synthesisRuns          SynthesisRun[]  @relation("SynthesisRunCreator")
   approvedSynthesisRuns  SynthesisRun[]  @relation("SynthesisRunApprover")
   wikiEditRuns           WikiEditRun[]  @relation("WikiEditRunCreator")
@@ -204,6 +251,25 @@ model User {
   // Phase 207 (D-02): reset ledger — anchor rows bound each rolling quota
   // window; usage/cost history is NEVER deleted or zeroed (203 doctrine).
   quotaResets QuotaReset[]
+  // Phase 216 (D-03): cost-meter state — DERIVED, reconciled from the ledger;
+  // see the models below.
+  quotaCostBalances QuotaBalance[]
+  quotaCostHolds   QuotaHold[]
+  passwordResetTokens PasswordResetToken[]
+  // Phase 209 (CLOUD-02, D-01): per-user cloud-model surface. "all" (default)
+  // = legacy byte-identical behavior; "custom" = ONLY the UserModelAccess
+  // allowlist rows (zero rows in custom mode = sees nothing, explicit).
+  cloudModelMode String @default("all")
+  // Phase 209 (D-01/D-05/D-10): per-user model-access, API-key and pricing
+  // rows — additive tables; nothing on User identity changes (Phase 182 D-01).
+  modelAccess UserModelAccess[]
+  providerKeys UserProviderKey[]
+  modelPricing UserModelPricing[]
+  // Quick 261005-scn (WOWN-01, D-01): per-widget USER grants — the join rows
+  // where this user is a granted "utente widget" (viewer/editor of the
+  // widget's settings, never lifecycle). onDelete: Cascade via the
+  // widget_users.userId FK (workspace-access idiom).
+  widgetGrants WidgetUser[]
 
   @@map("users")
 }
@@ -236,6 +302,85 @@ model QuotaReset {
   @@unique([userId, kind, at])
   @@index([userId, kind, at])
   @@map("quota_resets")
+}
+
+// Phase 216 (COST-01/02/03, D-03) — cost-quota metering state. BOTH models
+// are DERIVED STATE, never a second meter: the usage/cost truth stays inside
+// WorkspaceTokenUsage (207 D-01) and the balance is rebuilt from
+// ledger-sum + open-holds on every reset (203/207 history-immutability
+// doctrine). The `spentCents` conditional update (single UPDATE with
+// `spentCents + estimate <= limitCents`) is the ATOMIC anti-race gate the
+// whole plan stands on (SC-2) — Postgres serializes concurrent gates on the
+// row lock.
+model QuotaBalance {
+  id         String @id @default(uuid())
+  userId     String
+  // "cost" today — string, NOT a Prisma enum (repo A4 idiom; kinds extend
+  // additively alongside QuotaReset.kind).
+  kind       String @default("cost")
+  // Denormalized from the D-08 resolution chain at build/settle time; the
+  // reconciler (buildCostBalance) refreshes it. A conditional update uses it
+  // as the ceiling — reading it fresh per-gate would break the atomic arm.
+  limitCents Int
+  spentCents Int    @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // One meter row per user per kind — the row the conditional UPDATE
+  // serializes on (row-locked by Postgres under the concurrent gates).
+  @@unique([userId, kind])
+  @@index([userId, kind])
+  @@map("quota_balances")
+}
+
+// A reservation opened BEFORE generation (hold-and-settle, 216 D-03/D-04):
+// the gate holds the ESTIMATE so concurrent streams cannot all pass, the
+// usage-write seam settles the ACTUAL (refund = estimate − actual). Expired
+// pending holds are voided by the hourly sweep (voidExpiredHolds — a crashed
+// run's reservation must not leak).
+model QuotaHold {
+  id           String   @id @default(uuid())
+  userId       String
+  kind         String   @default("cost")
+  estimateCents Int
+  // Settled actual cost (integer cents). null while pending/voided.
+  actualCents  Int?
+  // "pending" | "settled" | "voided" — string, NOT a Prisma enum (A4).
+  status       String   @default("pending")
+  // Ingest holds carry the documentId so the collector completion callback
+  // (PUT /api/documents/:documentId/status) can resolve its hold.
+  documentId   String?
+  openedAt     DateTime @default(now())
+  settledAt    DateTime?
+  expiresAt    DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, expiresAt])
+  @@index([status, expiresAt])
+  @@map("quota_holds")
+}
+
+// Phase 208 (AUTH-01, D-05) — single-use password reset tokens. Only the
+// sha256 hash of the URL token is stored at rest (OWASP Forgot Password
+// Cheat Sheet — a DB dump must never yield live links). consume-on-read is
+// realized as an atomic conditional update on usedAt (null-guard), and
+// latest-wins invalidation marks prior pending rows used at request time
+// (D-06). One uniform invalid verdict for expired/used/unknown (D-08).
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
 }
 
 model Role {
@@ -364,6 +509,11 @@ model RoleSectionVisibility {
   roleId     String
   sectionKey String
   visible    Boolean
+  // Phase 219 (SETP-01, D-02): modify flag alongside 206's view flag — an
+  // explicit row wins; an ABSENT row falls through to the shared constants
+  // fallback (SETTINGS_SECTION_MODIFY_PERMISSIONS — byte-identical, D-03/D-15
+  // 206 second-domain clause). Resolved denial is deny-wins across roles.
+  canModify Boolean @default(false)
 
   role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
@@ -520,7 +670,15 @@ model Chat {
   // D-01 (Phase 98): "auto" = title gen eligible; "user" = user renamed, skip title gen (Pitfall 10).
   // Enum-as-string pattern (NOT Prisma enum) for consistency with Chat.model (String).
   titleSource  String   @default("auto")
-  model        String   @default("qwen2.5:3b")
+  // Q4-quick (model-default sentinel): "" = NO PIN — the turn resolution
+  // chain (`model || chat.model || undefined`, orchestrator:388/1059) treats
+  // the empty string as "follow the workspace agent-config chain", so an
+  // unmodeled chat NEVER lands on a hardcoded model (the pre-Q4 schema
+  // default "qwen2.5:3b" pinned every fresh chat onto it and shadowed the
+  // workspace default — the 2026-10-01 four-chats incident's slow qwen
+  // turns). Sibling sentinel: orchestrator treats "default" the same way.
+  // Existing rows keep their pinned values (additive ALTER DEFAULT only).
+  model        String   @default("")
   temperature  Float    @default(0.7)
   providerId   String?
   folderId     String?
@@ -550,10 +708,22 @@ model Chat {
   // sessionResolver attaches a Chat on the first message), onDelete: SetNull
   // so deleting a chat never cascades into connector session rows.
   connectorSessions ConnectorSession[] @relation("ConnectorChat")
+  // Phase 232 (COST-02, D-01): the WIDGET link — the widget session the chat
+  // was created/continued by (stamped by the widget delegate path — internal-
+  // Widget's X-Widget-Session-Id header resolves the token to this session).
+  // NULL = a JWT/main-app chat (or a pre-232 widget chat not yet backfilled —
+  // the backfill keys on the [nome-widget (data-ora)] chat-name pattern, the
+  // 20261014-wtc idiom). The cost-per-widget aggregation (widgetCostService)
+  // walks sessions → chats → ledger rows.
+  widgetSessionId String?
+  widgetSession   WidgetSession? @relation(fields: [widgetSessionId], references: [id], onDelete: SetNull)
 
   // Phase 182 (SAAS-01b): org-lookup index on the M2 column (drift-locked, see
   // the project_access note).
   @@index([organizationId])
+  // Phase 232 (COST-02): the widget-cost aggregation walks a session's chats
+  // (WidgetDetailPage Spese tab → sessions → chats → ledger rows).
+  @@index([widgetSessionId])
   @@map("chats")
 }
 
@@ -674,6 +844,10 @@ model Document {
   // Phase 182 (SAAS-01b): org-lookup index on the M2 column (drift-locked, see
   // the project_access note).
   @@index([organizationId])
+  // CORE-01 (Phase 244 D-07 handoff): the plugin-owned DLP history query filters
+  // (workspaceId, dlpScannedAt >= since) and orders by dlpScannedAt desc, id desc.
+  // Composite index so the history does not degrade to a larger scan as it grows.
+  @@index([workspaceId, dlpScannedAt])
   @@map("documents")
 }
 
@@ -819,6 +993,11 @@ model Provider {
   organizationId String        @default("00000000-0000-0000-0000-000000000000")
   name          String
   type          String         // "ollama" | "openai" | "anthropic"
+  // Phase 258 (PROV-04, D-08): the effective protocol for a `generic` provider
+  // ("openai" | "anthropic" | "gemini"). Nullable and additive — no backfill,
+  // no default; non-generic rows leave it null. Removing it later would require
+  // a destructive migration, hence the D-08 checkpoint.
+  endpointType  String?
   baseUrl     String
   apiKey      String?        // Encrypted (AES-256-GCM)
   isEnabled   Boolean        @default(true)
@@ -828,6 +1007,13 @@ model Provider {
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
   models      ProviderModel[]
+  // Phase 209 (COSTS-01, D-05): per-user API-key overrides for this provider
+  // (user key > org key resolution at generation; cascade on provider delete).
+  userKeys UserProviderKey[]
+  // Phase 209 (CLOUD-02, D-01): per-user model-access rows (CLOUD-02 allowlist).
+  accessRows UserModelAccess[]
+  // Phase 209 (COSTS-02, D-10): per-user pricing rows (per-user > provider > N/A).
+  userPricing UserModelPricing[]
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
 
@@ -855,8 +1041,12 @@ model ProviderModel {
   temperature Float?
   maxTokens   Int?
   // Phase 203 (MCC-01, D1): per-model pricing — PER-TOKEN Decimal in the DB
-  // (per-1M exists only in the UI input UX); null = not configured (N/A,
-  // never "free"). Audit columns stamp the admin write (T-203-03).
+  // (per-1M exists only in the UI input UX). quick 261116-ojl: the columns
+  // stay nullable for legacy rows, but "no configured price" now means the
+  // default 0 / 0 / USD — discovery, the pricing routes and the
+  // 20261116120000 migration all write that default, superseding the Phase 203
+  // "unset stays NULL (N/A)" rule. Audit columns stamp the admin write
+  // (T-203-03).
   inputCostPerToken  Decimal? @db.Decimal(18, 10)
   outputCostPerToken Decimal? @db.Decimal(18, 10)
   currency           String?
@@ -916,7 +1106,11 @@ model WorkspaceAgentConfig {
     enabledSkills  String @db.Text  @default("[\"rag_search\",\"workspace_memory\"]")
     constraints    String? @db.Text  @default("{}")
     parsingConfig  String? @db.Text  @default("{}")
-  model          String  @default("qwen2.5:3b")
+  // Q4-quick (model-default sentinel): "" = NO PIN — same semantics as
+  // Chat.model: the lazy auto-create at orchestrator.ts:309 (workspaces
+  // without a config row) must not hardcode a model either; "" falls
+  // through the resolution chain to the global tier.
+  model          String  @default("")
   temperature    Float   @default(0.7)
   maxIterations  Int     @default(7)
   providerId     String?
@@ -1002,13 +1196,24 @@ model McpCatalogEntry {
   version       String?
   author        String?
   // Phase 197 (MCPO-03 D-04): additive OAuth columns mirroring MCPConnection
-  // (195 D-01). Entries are "none" | "oauth" — entries never carry "static":
-  // static auth rides the headers column. oauthProvider is the registry key
-  // ("google" | "microsoft"); validated at CONSUME time by resolveProvider.
-  authType      String   @default("none") // "none" | "oauth"
+  // (195 D-01). Entries are "none" | "static" | "oauth" — quick 261117-stu
+  // made "static" legal: such an entry describes how its install credential
+  // is injected (authHeaderName/authValuePrefix below). oauthProvider is the
+  // registry key ("google" | "microsoft"); validated at CONSUME time by
+  // resolveProvider.
+  authType      String   @default("none") // "none" | "static" | "oauth"
   oauthProvider String?  // "google" | "microsoft" registry keys
+  // quick 261117-stu: non-secret injection shape for an authType "static"
+  // entry. The install credential itself is write-only and never stored here.
+  authHeaderName String @default("Authorization")
+  authValuePrefix String @default("Bearer ")
   verificationTier   String    @default("unverified") // "official" | "verified_community" | "unverified"
-  healthStatus        String    @default("healthy")    // "healthy" | "stale" | "down"
+  // "unknown" | "healthy" | "stale" | "down" — "unknown" is the only honest
+  // birth state: no probe has run yet. The scheduled health-check job only
+  // measures installed+enabled connections, so an entry nobody installed would
+  // otherwise keep a "healthy" claim it never earned (debug
+  // marketplace-dead-mcp-entries).
+  healthStatus        String    @default("unknown")
   lastHealthCheck     DateTime?
   lastHealthError     String?   @db.Text
   lastCommitDate      DateTime?
@@ -1106,6 +1311,12 @@ model MCPConnection {
   authType String @default("none") // "none" | "static" | "oauth"
   oauthProvider String? // "google" | "microsoft" | custom (registry key)
   oauthScopes String? @db.Text // requested scopes, space-separated
+  // quick 261117-stu: persisted injection shape for an authType "static"
+  // credential, copied from the catalog on install and editable in the
+  // connection form. The credential itself lives (encrypted) in
+  // credentialsEncrypted.
+  authHeaderName String @default("Authorization")
+  authValuePrefix String @default("Bearer ")
   credentialsEncrypted String? @db.Text // AES-256-GCM blob JSON (encryptionService)
   tokenExpiresAt DateTime? // cache for proactive refresh
   oauthStatus String @default("none") // "none" | "pending" | "authorized" | "error"
@@ -1187,6 +1398,16 @@ model WorkspaceTokenUsage {
   organizationId  String   @default("00000000-0000-0000-0000-000000000000")
   userId          String
   workspaceId     String
+  // quick 261015-p1d (D-2/D-3): the CHAT dimension of the run — stamped by
+  // the orchestrator seams (runAgent/runAgentStreaming) at LEDGER WRITE
+  // time. The chat-less settles (OCR/wiki-embed/ingest in costQuotaService)
+  // stay NULL by nature — that consumption belongs to no conversation; NULL
+  // also on pre-migration rows (NO backfill, D-4 — the link never existed).
+  // The per-chat cost endpoint (chatCost.ts) queries on this column: the
+  // route contract was ALREADY written for it (gou mounted it; the missing
+  // column made the real client throw PrismaClientValidationError → 500
+  // while the mock-based suite stayed green).
+  chatId          String?
   model           String
   modelDisplayName String?
   promptTokens    Int      @default(0)
@@ -1198,18 +1419,51 @@ model WorkspaceTokenUsage {
   promptCost      Decimal? @db.Decimal(18, 6)
   completionCost  Decimal? @db.Decimal(18, 6)
   totalCost       Decimal? @db.Decimal(18, 6)
+  // quick 261015-gou (D-3): the CLIENT-BILLED amount — totalCost plus the
+  // admin-configured SaaS markup (percent + fixed fee, saasMarkupService),
+  // frozen AT SALE time (D-2: config changes apply prospectively; rows are
+  // never re-derived). totalCost REMAINS the ORIGINAL price — always present,
+  // never mutated (D-3). Null = community tier / flag off / markup unset /
+  // pricing-N/A row (the SC-4 fallback arms stamp it — the wall CHARGED the
+  // client that amount). Walls/settles remain original-cost based (D-4).
+  billedCost      Decimal? @db.Decimal(18, 6)
   currency        String?
   createdAt       DateTime @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
 
   @@index([workspaceId, createdAt])
+  // quick 261015-p1d: the per-chat cost/tokens aggregation index (the
+  // chatCost.ts query shape: where chatId, orderBy createdAt asc).
+  @@index([chatId, createdAt])
   @@index([organizationId, createdAt])
   @@index([userId])
   // Phase 182 (SAAS-01b): plain org-lookup index on the M2 column (drift-locked,
   // see the project_access note; M2 creates both this and the composite below).
   @@index([organizationId])
   @@map("workspace_token_usage")
+}
+
+// ============================================================
+// SaaS pricing markup (quick 261015-gou)
+// ============================================================
+
+/// The SaaS operator's client markup over model prices (D-1/D-2): ONE config
+/// row per installation ({ id: "singleton" } — upserted, never duplicated).
+/// markupPercent: 0..1000 (app-validated, D-7 rounding in
+/// saasMarkupService); fixedFeePerRequest: the fee added to EVERY billed
+/// usage row, in the ROW'S OWN currency (D-6). Stamped at ledger-WRITE time
+/// (freeze-at-sale D-2 — config changes apply prospectively; historical rows
+/// are never re-derived). Enterprise-gated: the service refuses to expose any
+/// markup unless the license flag "saas_pricing_markup" is on.
+model SaasMarkupConfig {
+  id                 String   @id @default("singleton")
+  markupPercent      Decimal  @default(0) @db.Decimal(10, 2)
+  fixedFeePerRequest Decimal  @default(0) @db.Decimal(18, 6)
+  updatedAt          DateTime @updatedAt
+  updatedBy          String?
+
+  @@map("saas_markup_config")
 }
 
 // ============================================================
@@ -1315,6 +1569,16 @@ model Widget {
   // a link. Rendered host-side via the creditsOpen bridge (http/https only).
   privacyUrl                String?
 
+  // Phase 212 (WIDGET-05/06, D-05/D-06): the HTML booking lane. contactHtml
+  // is the operator's free HTML — stored SANITIZED through the FREE profile
+  // at write; the config payload strips again at serve (defense-in-depth,
+  // the payload never carries unsanitized bytes). snippetId is the D-06
+  // REFERENCE into the org-scoped HtmlSnippet library — deliberately NO FK
+  // relation (mirrors archiveId): a dangling/deleted snippet degrades
+  // gracefully to contactHtml: null at payload time.
+  contactHtml               String?  @db.Text
+  snippetId                 String?
+
   // Per-widget rate-limit override (SCALE-04, D-05). null = use global default.
   rateLimitPerMinute  Int?
 
@@ -1323,8 +1587,25 @@ model Widget {
   // widgetDailyMessageLimiter (widget service, per-widget+IP, 24h window).
   sessionLimitPerDay  Int?
 
+  // Quick 261116-prz: how long the embedded chat RESTORES a visitor's
+  // conversation on the host page. Purely CLIENT-side visibility window —
+  // the server keeps its chat rows (audit/analytics) and NEVER deletes them
+  // (D-03); this column only decides whether the iframe re-adopts the cached
+  // transcript. Mode enum:
+  //   never   = no automatic expiry (the pre-feature durable-localStorage behavior)
+  //   hours   = a window of chatMemoryValue hours counted from the LAST persisted message
+  //   days    = a window of chatMemoryValue days counted from the LAST persisted message
+  //   session = tab/browser close (the parent page's sessionStorage)
+  // chatMemoryValue is the hours-or-days count and stays null for never/session.
+  // A pre-existing row (or an unconfigured widget) reads days with a null count,
+  // so the config payload resolves it to days/1 — the D-04 default of 24 hours.
+  chatMemoryMode      String @default("days")
+  chatMemoryValue     Int?
+
   // Per-widget localization + credits (v0.20, D-02..D-05)
-  localizedTexts     Json?    // { [locale]: { welcomeMessage?, fallbackMessage?, placeholder?, piiConsent?, leadPrompt? } }
+  localizedTexts     Json?    // { [locale]: { welcomeMessage?, fallbackMessage?, placeholder?, piiConsent?, leadPrompt?, botName?, privacyUrl?, contactFormUrl?, contactBookingUrl?, contactEmail?, contactCustomUrl?, contactCustomLabel?, contactWarning?, contactBookingHtml? } }
+  // 20261014-wlx: lingue personalizzate beyond the 8 built-ins — [{ code, name }]
+  customLocales      Json?
   suggestedQuestions Json?    // { [locale]: string[] } — null = not configured, [] = disabled
   credits            Json?    // { enabled, label, url }
   fallbackLocale     String   @default("en")
@@ -1347,6 +1628,24 @@ model Widget {
   responseProviderId String?
   responseModel      String?
 
+  // Quick 261020-gf5: per-widget COST-ATTRIBUTION override — THE ledger userId
+  // (+ the quota principal) of VISITOR runs on this widget. Deliberately NO
+  // relation (mirrors archiveId/responsePin): a stale id (deleted/dimitted
+  // user) degrades at RESOLUTION time to the default arm (first org admin /
+  // community project creator) with a loud warn — the embedded surface keeps
+  // answering. Null = default. Write-gated ADMIN-ONLY (the credits-gate
+  // idiom); validated live member-of-the-widget-org at write.
+  costAttributionUserId String?
+
+  // Quick 261020-v7b (BOOKING-TIMING): when the booking HTML frame shows.
+  //   inline (default/null) = today's behavior — the frame at the bottom of
+  //     the chat scroll pane whenever the booking HTML is configured;
+  //   end    = after the conversation (messages ≥1, stream closed);
+  //   question = after the visitor clicks one of the suggested questions.
+  // Client-rendered decision (the config payload carries the value; the
+  // client owns the moment — the leadCaptureTiming precedent).
+  bookingShowMode String?
+
   createdBy       String
   deletedAt       DateTime?
   createdAt       DateTime  @default(now())
@@ -1356,6 +1655,9 @@ model Widget {
   organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   creator    User            @relation(fields: [createdBy], references: [id])
   workspaces WidgetWorkspace[]
+  // Quick 261005-scn (WOWN-01): per-widget user grants (the widget's "utenti").
+  // Cascade via the widget_users.widgetId FK — widget deletion drops the grants.
+  users      WidgetUser[]
   sessions   WidgetSession[]
   leads      WidgetLead[]
   events     WidgetEvent[]
@@ -1384,6 +1686,55 @@ model WidgetWorkspace {
   @@map("widget_workspaces")
 }
 
+// Quick 261005-scn (WOWN-01): per-widget USER grant join — the widget's
+// "utenti" (WOWN D-01 semantics): a granted user may VIEW and MODIFY the
+// widget's settings (GET/PUT /:id + workspace bindings) but never DELETE it
+// and never manage the grant set itself (owner-only). Shape mirrors
+// WidgetWorkspace (org column + startsWith org-resolved reads; composite
+// PK = idempotent upserts; cascades on widget/user deletion; grantedBy is
+// the owner/admin provenance — audit-distinguishable from row age).
+model WidgetUser {
+  // Phase 182 (SAAS-01b): org column per the WidgetWorkspace idiom.
+  organizationId String @default("00000000-0000-0000-0000-000000000000")
+  widgetId String
+  userId   String
+  grantedBy String?
+  grantedAt DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  widget Widget @relation(fields: [widgetId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId],   references: [id], onDelete: Cascade)
+
+  @@id([widgetId, userId])
+  // Phase 182 (SAAS-01b): org-lookup index on the M2 column (drift-locked,
+  // see the project_access note).
+  @@index([organizationId])
+  // Grant lookup by user (list-arm: widgets the user can see as "utente").
+  @@index([userId])
+  @@map("widget_users")
+}
+
+// Phase 212 (WIDGET-06, D-06): org-scoped admin-curated HTML snippet library.
+// The widget editor references snippets by id (Widget.snippetId); the library
+// stays authoritative (admin updates the snippet, every linked widget
+// follows). The 182 org-column precedent (same default org id as
+// Widget/WidgetWorkspace); CRUD is requireAdmin (SC-6 "Area admin").
+model HtmlSnippet {
+  id             String   @id @default(uuid())
+  organizationId String   @default("00000000-0000-0000-0000-000000000000")
+  name           String
+  html           String   @db.Text
+  createdBy      String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  creator      User         @relation(fields: [createdBy], references: [id])
+
+  @@index([organizationId])
+  @@map("html_snippets")
+}
+
 model WidgetSession {
   id                String   @id @default(uuid())
   widgetId          String
@@ -1398,6 +1749,7 @@ model WidgetSession {
 
   // Relations
   widget Widget @relation(fields: [widgetId], references: [id], onDelete: Cascade)
+  chats   Chat[] // Phase 232 (COST-02): the chats created/continued by this widget session
   leads   WidgetLead[]
   events  WidgetEvent[]
 
@@ -1680,6 +2032,15 @@ model UploadDraft {
   /// Nullable, NO @default — write sites set it explicitly.
   storageKey        String?
   originalName      String
+  /// Phase 211 (DOCS-01, D-02): raw client-supplied source name, staged beside
+  /// the sanitized originalName. originalName stays the PATH consumer
+  /// (uploadDraftService.ts:116 OCR-copy restore + disk filename are
+  /// sanitize-derived); draft commit prefers originalNameRaw ?? originalName
+  /// via deriveDocumentName. Nullable, NO @default — write sites set it
+  /// explicitly; legacy rows (null) fall back to the staged name
+  /// byte-identically. URL-sentinel drafts keep it null (they never commit
+  /// Documents).
+  originalNameRaw   String?
   fileSize          Int       @default(0)
   mimeType          String
   parseStatus String @default("uploaded")  // "uploaded" | "assigned" | "done" — NO Prisma enum (A4)
@@ -1713,10 +2074,14 @@ model UploadDraft {
 //   guarantees no orphan PII when ChatMessage rows are hard-purged (reaper Pass 2).
 // - `sensitivity` field: `high` memories are stored for user review/delete but
 //   NEVER injected into the agent system prompt (97-02 retrieval filter).
-// - `embedding` is the first Prisma-managed pgvector column (Unsupported("vector(384)?")).
-//   The `?` makes the column nullable so Prisma `create` works without an embedding;
-//   embeddings are written via `$executeRaw` and read queries always `select` to
-//   EXCLUDE `embedding` (Unsupported columns cannot be deserialized by Prisma).
+// - `embedding` is the first Prisma-managed pgvector column (Unsupported("vector(384)")).
+//   The optional marker MUST sit OUTSIDE the quoted type — `Unsupported("vector(384)")?` —
+//   and is what makes the column nullable so Prisma `create` works without an embedding.
+//   A `?` INSIDE the quotes is part of the type name, not a nullability marker: the field
+//   stays required and Prisma declares the type as `vector(384)?`, so the engine diff emits
+//   `ALTER COLUMN "embedding" SET NOT NULL` (Phase 19, A1). Embeddings are written via
+//   `$executeRaw` and read queries always `select` to EXCLUDE `embedding` (Unsupported
+//   columns cannot be deserialized by Prisma).
 // - `path` is a materialized dotted string (e.g. `preferences.theme`), NOT `ltree`.
 //   Query via `LIKE 'preferences.%'` or prefix match in pathRank (97-02).
 // - `@@unique([userId, workspaceId, path])` deduplicates memories per path per
@@ -1758,7 +2123,7 @@ model Memory {
   // Prisma-managed pgvector column (first server-side use). Unsupported columns can
   // only be written via `$executeRaw` UPDATE; they CANNOT be set in `prisma.create`
   // and CANNOT be deserialized in `findMany` without a `select` that excludes them.
-  embedding      Unsupported("vector(384)?")
+  embedding      Unsupported("vector(384)")?
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
@@ -1986,3 +2351,148 @@ model ConnectorMessage {
   @@index([connectorId, createdAt])
   @@map("connector_messages")
 }
+
+// ─── Phase 209 (CLOUD-02, COSTS-01/02/03): per-user model layer — additive ───
+
+// Phase 209 (CLOUD-02, D-01): per-user cloud-model allowlist. Consulted ONLY
+// when User.cloudModelMode = "custom" (mode "all" = legacy byte-identical);
+// local (isLocal) models are NEVER gated (D-02). Keyed by (userId, providerId,
+// modelName) so model re-discovery/rename cycles do not orphan rows (A4).
+model UserModelAccess {
+  id         String   @id @default(uuid())
+  userId     String
+  providerId String
+  modelName  String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, providerId, modelName])
+  @@index([userId])
+  @@map("user_model_access")
+}
+
+// Phase 209 (COSTS-01, D-05): per-user per-provider API keys — AES-256-GCM
+// ciphertext via encryptionService. Decrypt PER CALL at use time, masked-only
+// disclosure, never logged (208 D-02 doctrine extended by D-07). Cascade both
+// sides: provider deletion and user deletion both clear the key.
+model UserProviderKey {
+  id              String   @id @default(uuid())
+  userId          String
+  providerId      String
+  apiKeyEncrypted String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, providerId])
+  @@index([userId])
+  @@map("user_provider_keys")
+}
+
+// Phase 209 (COSTS-02, D-10): per-user per-model pricing — PER-TOKEN Decimal
+// in the DB (per-1M exists only in the UI inputs, 203 D1). Resolution:
+// per-user > provider/org > N/A. Audit columns stamp the authorized writer
+// (T-203-03 idiom). Historical WorkspaceTokenUsage snapshots are NEVER
+// recalculated (D-14, 203 D2).
+model UserModelPricing {
+  id                 String   @id @default(uuid())
+  userId             String
+  providerId         String
+  modelName          String
+  inputCostPerToken  Decimal? @db.Decimal(18, 10)
+  outputCostPerToken Decimal? @db.Decimal(18, 10)
+  currency           String?
+  lastCostUpdated    DateTime?
+  lastCostUpdatedBy  String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, providerId, modelName])
+  @@index([userId])
+  @@map("user_model_pricing")
+}
+
+// ============================================================
+// Privacy Ledger (Phase 221 — PRIVLOG)
+// ============================================================
+
+model PrivacyLedger {
+  id         String   @id @default(uuid())
+  kind       String // "online" | "local"
+  origin     String   @default("server") // "server" | "collector"
+  pipeline   String // chat | widget | ocr | synthesis | wiki | title | tags | followups | embed | ner | topic | memory | plan | other
+  providerId String?
+  model      String?
+  userId     String?
+  chatId     String?
+  documentId String?
+  bytes      Int?
+  statusCode Int?
+  payload    String?  @db.Text // ONLY kind="online": masked canonical + 64KB head cap
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([kind])
+  @@index([pipeline])
+  @@index([userId])
+  @@index([chatId])
+  @@map("privacy_ledger")
+}
+
+// ============================================================
+// DLP unmask history (Phase 248 — CORE-02 / UNMASK-01)
+// ============================================================
+
+/// One row per successful DLP unmask (preview or chat arm).
+///
+/// AUDIT TABLE — deliberately NO relations and NO onDelete cascade: rows must
+/// outlive the user, workspace and document they name (D-01). Never carries a
+/// resolved value, a placeholder→value map, or `originalEncrypted` (D-02); the
+/// only identity persisted is `actorUserId`, resolved to a username at read
+/// time (D-12). `surface`/`outcome` are enum-as-string, the PrivacyLedger.kind
+/// precedent.
+model DlpUnmaskEvent {
+  id             String   @id @default(uuid())
+  organizationId String
+  workspaceId    String
+  actorUserId    String
+  /// Absent for the document-preview arm.
+  chatId         String?
+  /// "preview" | "chat"
+  surface        String
+  /// "full" | "partial" — partial = a known-class placeholder token remains in
+  /// the returned text (D-15).
+  outcome        String
+  /// Documents in the unmask request scope (preview: the single document).
+  documentIds    String[]
+  /// Tokens ACTUALLY substituted, deduplicated + sorted (D-16).
+  placeholders   String[]
+  /// Derived from `placeholders` via the last-underscore class split (D-16).
+  entityClasses  String[]
+  /// Distinct placeholders resolved — NOT map.size (D-17).
+  distinctCount  Int      @default(0)
+  /// Textual occurrences replaced across the returned text (D-17).
+  occurrences    Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([workspaceId, createdAt])
+  @@map("dlp_unmask_events")
+}
+
+// ============================================================
+// Web Studio models (WebStudioProject / WebStudioAuditReport /
+// WebStudioSetting) live in schema-webstudio.prisma — commercial-plugin
+// physical tables stay out of this core file (enforced by
+// scripts/tier-boundary-check.cjs). The Organization back-relations
+// (webStudioProjects / webStudioAuditReports / webStudioSettings) stay here:
+// cross-fragment relations resolve at generate time (schema-saas precedent).
+// ============================================================

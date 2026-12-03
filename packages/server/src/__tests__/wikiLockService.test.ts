@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -54,35 +54,76 @@ describe("wikiLockService.withPageLock", () => {
     expect(order).toEqual(["fn1-start", "fn1-end", "fn2-start", "fn2-end"]);
   });
 
-  test("different keys run concurrently (independent locks)", async () => {
+  test("two pages of ONE archive are serialized: they share a git repository", async () => {
+    // The granularity is the archive, not the page: every page of an archive is
+    // committed into the same repo, so a per-page lock let the two writes race
+    // on index.lock and could make a run record a peer's commit hash.
     const order: string[] = [];
-    let resolveA: () => void;
+    let releaseA!: () => void;
     const blockerA = new Promise<void>((resolve) => {
-      resolveA = resolve;
+      releaseA = resolve;
     });
 
-    const fnA = async () => {
+    const pA = withPageLock("archive-one", "page-a", async () => {
       order.push("a-start");
       await blockerA;
       order.push("a-end");
       return "a";
-    };
-    const fnB = async () => {
+    });
+    const pB = withPageLock("archive-one", "page-b", async () => {
       order.push("b-start");
       order.push("b-end");
       return "b";
-    };
+    });
 
-    const pA = withPageLock("archive-diff", "page-a", fnA);
-    // Let fnA start (it holds the lock on page-a). fnB uses a different key so it
-    // should not be blocked by fnA.
-    const pB = withPageLock("archive-diff", "page-b", fnB);
+    const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await tick();
+    await tick();
+    expect(order).toEqual(["a-start"]); // page-b has not started
+
+    releaseA();
+    await expect(Promise.all([pA, pB])).resolves.toEqual(["a", "b"]);
+    expect(order).toEqual(["a-start", "a-end", "b-start", "b-end"]);
+  });
+
+  test("a nested call in the SAME async chain re-enters instead of deadlocking", async () => {
+    // The page service takes the lock around every commit, and its callers hold
+    // it around a sequence of such calls: `updatePage` -> `propagateRename` ->
+    // `updatePage` would otherwise wait on itself forever, because the
+    // in-process chain is a queue, not a counter.
+    const result = await withPageLock("archive-nested", "page", async () => {
+      const inner = await withPageLock("archive-nested", "other", async () => "inner");
+      return `outer:${inner}`;
+    });
+
+    expect(result).toBe("outer:inner");
+  });
+
+  test("different archives run concurrently (independent locks)", async () => {
+    const order: string[] = [];
+    let releaseA!: () => void;
+    const blockerA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+
+    const pA = withPageLock("archive-one", "page", async () => {
+      order.push("a-start");
+      await blockerA;
+      order.push("a-end");
+      return "a";
+    });
+    // A different archive means a different repository: no reason to wait.
+    const pB = withPageLock("archive-two", "page", async () => {
+      order.push("b-start");
+      order.push("b-end");
+      return "b";
+    });
+
     await pB;
     expect(order).toContain("b-end");
-    // fnA has not finished yet
-    expect(order).not.toContain("a-end");
+    expect(order).not.toContain("a-end"); // A is still blocked
 
-    resolveA!();
+    releaseA();
     await pA;
     expect(order).toContain("a-end");
   });

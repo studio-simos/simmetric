@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -40,6 +40,7 @@ const mockRedisInstance = {
   set: jest.fn().mockResolvedValue("OK"),
   setex: jest.fn().mockResolvedValue("OK"),
   del: jest.fn().mockResolvedValue(1),
+  scan: jest.fn().mockResolvedValue(["0", []]),
   ping: jest.fn().mockResolvedValue("PONG"),
   sendCommand: jest.fn().mockResolvedValue("OK"),
   duplicate: jest.fn(),
@@ -317,6 +318,75 @@ describe("widgetChatLimiter max function (SCALE-04, D-05, Open Q1, Pitfall 4)", 
     const result = await maxFn(maxReq("/api/other"), {});
     expect(result).toBe(200);
   });
+
+  // ─── 20261014-wrl: al-volo fix ────────────────────────────────────────────
+  // On cache miss the max() now refreshes the config from the internal server
+  // API (services/widgetConfigCache.ts) instead of silently running the
+  // global defaults (5/day prod) even when the DB stores 0 = unlimited.
+
+  it("refreshes the config from the server API on cache miss and applies 0 = unlimited", async () => {
+    freshRateLimit();
+    const maxFn = capturedRateLimitOptions!.max as (
+      req: unknown,
+      res: unknown,
+    ) => Promise<number>;
+
+    mockRedisInstance.get.mockResolvedValue(null); // config key + negative marker both absent
+    mockGetWidgetConfig.mockResolvedValue({ id: "wid-abc", rateLimitPerMinute: 0 });
+
+    const result = await maxFn(maxReq("/api/chat/wid-abc/stream"), {});
+    expect(result).toBe(2147483647);
+    expect(mockGetWidgetConfig).toHaveBeenCalledWith("wid-abc");
+    // the refresh re-populates the cache for the next resolutions (pinned TTL)
+    expect(mockRedisInstance.setex).toHaveBeenCalledWith(
+      "widget:config:wid-abc",
+      300,
+      JSON.stringify({ id: "wid-abc", rateLimitPerMinute: 0 }),
+    );
+  });
+
+  it("applies a positive refetched limit on cache miss (al-volo)", async () => {
+    freshRateLimit();
+    const maxFn = capturedRateLimitOptions!.max as (
+      req: unknown,
+      res: unknown,
+    ) => Promise<number>;
+
+    mockRedisInstance.get.mockResolvedValue(null);
+    mockGetWidgetConfig.mockResolvedValue({ id: "wid-abc", rateLimitPerMinute: 20 });
+
+    expect(await maxFn(maxReq("/api/chat/wid-abc/stream"), {})).toBe(20);
+  });
+
+  it("negative-caches a failed refresh and keeps the global default during the marker TTL", async () => {
+    freshRateLimit();
+    const maxFn = capturedRateLimitOptions!.max as (
+      req: unknown,
+      res: unknown,
+    ) => Promise<number>;
+
+    // Per-key store so the negative marker survives across resolutions
+    const keyStore: Record<string, string> = {};
+    mockRedisInstance.get.mockImplementation(async (key: string) => keyStore[key] ?? null);
+    mockRedisInstance.setex.mockImplementation(
+      async (key: string, _ttl: number, value: string) => {
+        keyStore[key] = value;
+        return "OK";
+      },
+    );
+    mockGetWidgetConfig.mockRejectedValue(
+      Object.assign(new Error("Not found"), { response: { status: 404 } }),
+    );
+
+    // First resolution: cache miss → upstream 404 → default + 30s marker
+    expect(await maxFn(maxReq("/api/chat/wid-abc/stream"), {})).toBe(200);
+    expect(mockRedisInstance.setex).toHaveBeenCalledWith("widget:config:nf:wid-abc", 30, "1");
+
+    // Second resolution within the marker TTL: NO upstream retry
+    mockGetWidgetConfig.mockClear();
+    expect(await maxFn(maxReq("/api/chat/wid-abc/stream"), {})).toBe(200);
+    expect(mockGetWidgetConfig).not.toHaveBeenCalled();
+  });
 });
 
 // ─── Tests 8-11: widget config Redis cache ────────────────────────────────────
@@ -393,6 +463,29 @@ describe("widget config Redis cache (D-07, Pitfall 7)", () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ busted: true, widgetId: "wid-abc" });
     expect(mockRedisInstance.del).toHaveBeenCalledWith("widget:config:wid-abc");
+  });
+
+  // 20261014-wrl: the bust ALSO clears the widget's 24h rate-limit counter
+  // keys (rl:widget:{widgetId}:*) so a loosened limit unpins already-
+  // throttled IPs, and drops the failed-refresh negative marker.
+  it("cache-bust endpoint also clears the widget rate-limit counters", async () => {
+    mockRedisInstance.scan.mockResolvedValue([
+      "0",
+      ["rl:widget:wid-abc:1.2.3.4", "rl:widget:wid-abc:5.6.7.8"],
+    ]);
+
+    const app = freshConfigApp();
+    const request = freshSupertest();
+    const res = await request(app)
+      .post("/api/config/wid-abc/cache-bust")
+      .set("x-api-key", "sk-test-widget-key");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ busted: true, widgetId: "wid-abc" });
+    expect(mockRedisInstance.del).toHaveBeenCalledWith(
+      "rl:widget:wid-abc:1.2.3.4",
+      "rl:widget:wid-abc:5.6.7.8",
+    );
   });
 
   // Test 11: widget config route falls through to server API when Redis unavailable

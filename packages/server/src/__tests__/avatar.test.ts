@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -73,6 +73,9 @@ const TIMESTAMP = "1700000000000";
 const FILENAME = `${USER_ID}-${TIMESTAMP}.webp`;
 const ORG_ID = "org-00000000-0000-0000-0000-000000000001";
 const AVATAR_KEY = `${ORG_ID}/avatars/128/${FILENAME}`;
+// Phase 210 (FILEORG-01): the v2 per-user serving key — the SAME chain the
+// writer used (builder → user.findUnique → {slug}-{code6} folder).
+const V2_AVATAR_KEY = `${ORG_ID}/users/alice-f47ac1/uploads/avatars/128/${FILENAME}`;
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -87,12 +90,15 @@ beforeEach(() => {
     }
     return Promise.resolve(null);
   });
+  // Phase 210: the builder folder lookup — deterministic username for the
+  // v2 per-user probe (folder = alice-f47ac1).
+  (prisma.user.findUnique as jest.Mock).mockResolvedValue({ username: "alice" });
   // Default: legacy fs arm misses (provider-first path is the one under test)
   mockFsExistsSync.mockReturnValue(false);
 });
 
 describe("GET /avatars/:size/:file — provider-first download endpoint (D-03)", () => {
-  test("serves provider bytes byte-equal with image/webp content type", async () => {
+  test("serves provider bytes byte-equal with image/webp content type (Phase 210: the v2 per-user key hits FIRST)", async () => {
     mockProviderExists.mockResolvedValue(true);
     mockProviderGet.mockResolvedValue(Buffer.from("provider-bytes-123"));
 
@@ -101,10 +107,49 @@ describe("GET /avatars/:size/:file — provider-first download endpoint (D-03)",
     expect(res.status).toBe(200);
     expect(res.body.toString()).toBe("provider-bytes-123");
     expect(res.headers["content-type"]).toMatch(/image\/webp/);
-    expect(mockProviderExists).toHaveBeenCalledWith(AVATAR_KEY);
-    expect(mockProviderGet).toHaveBeenCalledWith(AVATAR_KEY);
+    // Phase 210 (FILEORG-01): the writer's chain wins — the v2 per-user key
+    // is probed first and its hit SHORT-CIRCUITS (the 184 probe never fires).
+    expect(mockProviderExists).toHaveBeenCalledWith(V2_AVATAR_KEY);
+    expect(mockProviderGet).toHaveBeenCalledWith(V2_AVATAR_KEY);
+    expect(mockProviderExists).not.toHaveBeenCalledWith(AVATAR_KEY);
     // row's-org rule: the key prefix comes from the LOOKED-UP membership row
     expect(mockGetStorageProvider).toHaveBeenCalledWith(ORG_ID);
+  });
+
+  test("Phase 210 serving parity: a v2 per-user key hit serves from the provider on any node (S3 multi-node)", async () => {
+    // Only the v2 key exists (post-210 bytes) — the handler must find and
+    // serve them through the v2 arm without touching the fs arm.
+    mockProviderExists.mockImplementation((key: string) =>
+      Promise.resolve(key === V2_AVATAR_KEY),
+    );
+    mockProviderGet.mockResolvedValue(Buffer.from("v2-bytes"));
+    mockFsExistsSync.mockReturnValue(false);
+
+    const res = await request(app).get(`/avatars/128/${FILENAME}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe("v2-bytes");
+    expect(res.headers["content-type"]).toMatch(/image\/webp/);
+    expect(mockProviderGet).toHaveBeenCalledWith(V2_AVATAR_KEY);
+    // fs arm never ran — the provider probe satisfied the request
+    expect(mockFsExistsSync).not.toHaveBeenCalled();
+  });
+
+  test("184-era key fallback: pre-210 avatar bytes keep serving through the second probe", async () => {
+    // v2 probe misses, 184 probe hits — replaced-never avatars still serve.
+    mockProviderExists.mockImplementation((key: string) =>
+      Promise.resolve(key === AVATAR_KEY),
+    );
+    mockProviderGet.mockResolvedValue(Buffer.from("184-bytes"));
+
+    const res = await request(app).get(`/avatars/128/${FILENAME}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe("184-bytes");
+    expect(mockProviderExists).toHaveBeenCalledWith(V2_AVATAR_KEY);
+    expect(mockProviderExists).toHaveBeenCalledWith(AVATAR_KEY);
+    expect(mockProviderGet).toHaveBeenCalledWith(AVATAR_KEY);
+    expect(mockProviderGet).not.toHaveBeenCalledWith(V2_AVATAR_KEY);
   });
 
   test("legacy file serves via the fs arm when the provider misses (coexistence)", async () => {
@@ -218,6 +263,44 @@ describe("GET /branding/:file — provider-first download endpoint (D-04)", () =
     expect(res.status).toBe(404);
   });
 
+  // quick 261116-qyj: the icon filename is stable across re-uploads, so a
+  // key-based ETag made every revalidation answer 304 and the browser kept the
+  // OLD bytes ("uploaded, no error, icon unchanged"). The validator is now the
+  // content hash and the response is revalidated every time.
+  test("ETag is content-addressed: a replaced icon is never served as a 304", async () => {
+    mockProviderExists.mockResolvedValue(true);
+    mockProviderGet.mockResolvedValue(Buffer.from("first-icon-bytes"));
+
+    const first = await request(app).get("/branding/app-icon.png");
+    expect(first.status).toBe(200);
+    expect(first.headers["cache-control"]).toBe("no-cache");
+    expect(first.headers["x-content-type-options"]).toBe("nosniff");
+
+    mockProviderGet.mockResolvedValue(Buffer.from("second-icon-bytes"));
+    const second = await request(app).get("/branding/app-icon.png");
+    expect(second.headers["etag"]).not.toBe(first.headers["etag"]);
+
+    // A client still holding the OLD validator must get the NEW bytes (200),
+    // never a 304 that leaves the stale image on screen.
+    const revalidated = await request(app)
+      .get("/branding/app-icon.png")
+      .set("If-None-Match", String(first.headers["etag"]));
+    expect(revalidated.status).toBe(200);
+    expect(revalidated.body.toString()).toBe("second-icon-bytes");
+  });
+
+  test("the legacy fs arm uses the same content-addressed validator", async () => {
+    mockProviderExists.mockResolvedValue(false);
+    mockFsExistsSync.mockReturnValue(true);
+    mockFsReadFileSync.mockReturnValue(Buffer.from("legacy-icon-bytes"));
+
+    const res = await request(app).get("/branding/app-icon.png");
+
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-cache");
+    expect(res.headers["etag"]).toMatch(/^"[0-9a-f]{64}"$/);
+  });
+
   test("branding traversal payload → rejected (never a read)", async () => {
     const res = await request(app).get("/branding/..%2F..%2Fsecrets");
     expect([400, 404]).toContain(res.status);
@@ -231,13 +314,4 @@ describe("GET /branding/:file — provider-first download endpoint (D-04)", () =
 
     expect(res.status).not.toBe(500);
   });
-});
-
-describe("avatar upload legacy suite placeholders (kept from the pre-phase suite)", () => {
-  it.todo("should validate MIME type whitelist for avatar upload");
-  it.todo("should enforce 512 KB file size limit");
-  it.todo("should resize avatar to 32px, 64px, 128px WebP variants");
-  it.todo("should sanitize avatar filename to userId-timestamp format");
-  it.todo("should delete old avatar files when new avatar is uploaded");
-  it.todo("should delete avatar files and clear DB field on avatar removal");
 });

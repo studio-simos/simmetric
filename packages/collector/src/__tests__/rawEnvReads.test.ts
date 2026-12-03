@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -18,15 +18,17 @@
  *
  * Guarded here (behavioral probes at the consumption sites):
  *   1. HF_ALLOW_REMOTE_MODELS ×2 sites:
- *        - embeddings.ts:95  (LocalEmbeddingProvider — import @xenova/transformers)
- *        - reranker.ts:118   (CrossEncoderReranker.initialize — @xenova/transformers)
- *      NOTE: the `hf-local` provider (HuggingFaceLocalEmbeddingProvider,
- *      @huggingface/transformers) HARD-CODES allowRemoteModels=false — the
- *      raw read exists ONLY in the two @xenova sites above. The probes route
- *      through the provider that actually performs each raw read.
- *   2. XENOVA_CACHE_DIR (embeddings.ts:96, Xenova path)
- *   3. HF_CACHE_DIR (embeddings.ts:182, HF v4 path)
- *   4. Reranker cache chain: RERANKER_CACHE_DIR || HF_CACHE_DIR (reranker.ts:122)
+ *        - embeddings.ts     (LocalEmbeddingProvider — @huggingface/transformers)
+ *        - reranker.ts       (CrossEncoderReranker.initialize — @huggingface/transformers)
+ *      NOTE (collector-tensor-location, 2026-10-13): the local provider ARM also
+ *      imports @huggingface/transformers now (moved off @xenova v2), so BOTH
+ *      provider arms + the reranker mutate the ONE v4 package env object.
+ *      The hf-local provider's HARD-CODED allowRemoteModels=false stance is
+ *      unchanged; the local arm keeps the HF_ALLOW_REMOTE_MODELS-configurable
+ *      stance. Probes route through the provider that performs each raw read.
+ *   2. XENOVA_CACHE_DIR (embeddings.ts local-arm cache-dir override)
+ *   3. HF_CACHE_DIR (embeddings.ts hf-local path)
+ *   4. Reranker cache chain: RERANKER_CACHE_DIR || HF_CACHE_DIR (reranker.ts)
  *   5. OPENAI_API_KEY dual-path (embeddings.ts:420-424): raw channel vs the
  *      Zod EMBEDDING_API_KEY channel — proven as two INDEPENDENT channels;
  *      either alone satisfies the openai provider; Zod wins when both set.
@@ -44,22 +46,22 @@
 
 // ─── Mock the transformers packages (BOTH names — see header note) ──────────
 const mockPipelineFactory = jest.fn();
-const mockXenovaEnv = {
-  allowRemoteModels: true, // pre-state; LocalEmbeddingProvider.initialize() flips from raw env
-  allowLocalModels: false,
-  cacheDir: "/tmp/xenova-default-cache", // the mock's default — asserted on delete
-};
+const mockTokenizerFromPretrained = jest.fn();
+const mockModelFromPretrained = jest.fn();
 const mockHfEnv = {
-  allowRemoteModels: true, // pre-state; hf-local provider hardcodes false
+  // pre-state; EVERY arm flips it at initialize time — both embedding arms +
+  // the reranker share the one @huggingface/transformers env object now
+  // (collector-tensor-location: the local arm moved off @xenova v2).
+  allowRemoteModels: true,
   allowLocalModels: false,
   cacheDir: "/tmp/hf-v4-default-cache", // the mock's default — asserted on delete
 };
-jest.mock("@xenova/transformers", () => ({
-  pipeline: mockPipelineFactory,
-  env: mockXenovaEnv,
-}));
 jest.mock("@huggingface/transformers", () => ({
+  // pipeline: used by both embedding arms (feature-extraction)
   pipeline: mockPipelineFactory,
+  // Auto classes: used by the reranker (pair scoring)
+  AutoTokenizer: { from_pretrained: mockTokenizerFromPretrained },
+  AutoModelForSequenceClassification: { from_pretrained: mockModelFromPretrained },
   env: mockHfEnv,
 }));
 
@@ -155,9 +157,6 @@ beforeEach(() => {
   Object.assign(envValues, ENV_DEFAULTS);
   envValues.EMBEDDING_API_KEY = undefined;
   envValues.RERANKER_CACHE_DIR = undefined;
-  mockXenovaEnv.allowRemoteModels = true;
-  mockXenovaEnv.allowLocalModels = false;
-  mockXenovaEnv.cacheDir = "/tmp/xenova-default-cache";
   mockHfEnv.allowRemoteModels = true;
   mockHfEnv.allowLocalModels = false;
   mockHfEnv.cacheDir = "/tmp/hf-v4-default-cache";
@@ -166,6 +165,15 @@ beforeEach(() => {
       data: new Float32Array(384).fill(0.01),
     });
   });
+  mockTokenizerFromPretrained.mockReset();
+  mockModelFromPretrained.mockReset();
+  mockTokenizerFromPretrained.mockResolvedValue(
+    // SYNC fn — the real v4 tokenizer call is synchronous.
+    jest.fn((texts: unknown[], options: Record<string, unknown>) => ({ texts, options })),
+  );
+  mockModelFromPretrained.mockResolvedValue(
+    jest.fn(async () => ({ logits: { tolist: () => [[2.5]] } })),
+  );
   mockExistsSync.mockImplementation(() => true);
 });
 
@@ -186,13 +194,10 @@ const ZOD_EMBEDDING_PLACEHOLDER = "zod-channel-embedding-placeholder";
 // ─── Fresh-module helpers (module-level providerCache must not leak) ─────────
 
 /** Fresh embeddings module. envValues.EMBEDDING_PROVIDER selects which provider
- * getEmbeddingProvider constructs (local → @xenova … / hf-local → @huggingface). */
+ * getEmbeddingProvider constructs (local arm / hf-local arm — BOTH import
+ * @huggingface/transformers since collector-tensor-location). */
 async function freshEmbeddings() {
   jest.resetModules();
-  jest.doMock("@xenova/transformers", () => ({
-    pipeline: mockPipelineFactory,
-    env: mockXenovaEnv,
-  }));
   jest.doMock("@huggingface/transformers", () => ({
     pipeline: mockPipelineFactory,
     env: mockHfEnv,
@@ -206,12 +211,14 @@ async function freshEmbeddings() {
   return require("../services/embeddings") as typeof import("../services/embeddings");
 }
 
-/** Fresh reranker module (mock @xenova — the package reranker.ts imports). */
+/** Fresh reranker module (mock @huggingface/transformers — the package
+ * reranker.ts imports since collector-tensor-location). */
 async function freshReranker() {
   jest.resetModules();
-  jest.doMock("@xenova/transformers", () => ({
-    pipeline: mockPipelineFactory,
-    env: mockXenovaEnv,
+  jest.doMock("@huggingface/transformers", () => ({
+    AutoTokenizer: { from_pretrained: mockTokenizerFromPretrained },
+    AutoModelForSequenceClassification: { from_pretrained: mockModelFromPretrained },
+    env: mockHfEnv,
   }));
   jest.doMock("fs", () => ({ existsSync: mockExistsSync }));
   jest.doMock("../config/env", () => ({ getEnv: mockedGetEnv, clearEnvCache: jest.fn() }));
@@ -228,7 +235,7 @@ describe("HF_ALLOW_REMOTE_MODELS raw channel — embeddings site (LocalEmbedding
     const { getEmbeddingProvider } = await freshEmbeddings();
     const provider = await getEmbeddingProvider("Xenova/all-MiniLM-L6-v2");
     await provider.embed(["trigger initialize"]);
-    expect(mockXenovaEnv.allowRemoteModels).toBe(false);
+    expect(mockHfEnv.allowRemoteModels).toBe(false);
   });
 
   it("deleted → allowRemoteModels === true (default allows first-use download)", async () => {
@@ -236,7 +243,7 @@ describe("HF_ALLOW_REMOTE_MODELS raw channel — embeddings site (LocalEmbedding
     const { getEmbeddingProvider } = await freshEmbeddings();
     const provider = await getEmbeddingProvider("Xenova/all-MiniLM-L6-v2");
     await provider.embed(["trigger initialize"]);
-    expect(mockXenovaEnv.allowRemoteModels).toBe(true);
+    expect(mockHfEnv.allowRemoteModels).toBe(true);
   });
 
   it('HF_ALLOW_REMOTE_MODELS="true" → allowRemoteModels === true (only exact "false" closes)', async () => {
@@ -244,7 +251,7 @@ describe("HF_ALLOW_REMOTE_MODELS raw channel — embeddings site (LocalEmbedding
     const { getEmbeddingProvider } = await freshEmbeddings();
     const provider = await getEmbeddingProvider("Xenova/all-MiniLM-L6-v2");
     await provider.embed(["trigger initialize"]);
-    expect(mockXenovaEnv.allowRemoteModels).toBe(true);
+    expect(mockHfEnv.allowRemoteModels).toBe(true);
   });
 });
 
@@ -257,7 +264,7 @@ describe("HF_ALLOW_REMOTE_MODELS raw channel — reranker site", () => {
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     await reranker.rerank("trigger initialize", [{ chunkText: "c" }]);
-    expect(mockXenovaEnv.allowRemoteModels).toBe(false);
+    expect(mockHfEnv.allowRemoteModels).toBe(false);
   });
 
   it("deleted → allowRemoteModels === true", async () => {
@@ -265,7 +272,7 @@ describe("HF_ALLOW_REMOTE_MODELS raw channel — reranker site", () => {
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     await reranker.rerank("trigger initialize", [{ chunkText: "c" }]);
-    expect(mockXenovaEnv.allowRemoteModels).toBe(true);
+    expect(mockHfEnv.allowRemoteModels).toBe(true);
   });
 
   it('"true" → allowRemoteModels === true', async () => {
@@ -273,7 +280,7 @@ describe("HF_ALLOW_REMOTE_MODELS raw channel — reranker site", () => {
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     await reranker.rerank("trigger initialize", [{ chunkText: "c" }]);
-    expect(mockXenovaEnv.allowRemoteModels).toBe(true);
+    expect(mockHfEnv.allowRemoteModels).toBe(true);
   });
 });
 
@@ -281,12 +288,12 @@ describe("HF_ALLOW_REMOTE_MODELS raw channel — reranker site", () => {
 // 2. Cache-dir raw overrides (XENOVA / HF / reranker chain)
 // ═════════════════════════════════════════════════════════════════════════════
 describe("Cache-dir raw overrides", () => {
-  it("XENOVA_CACHE_DIR set (embeddings Xenova path) → mockEnv.cacheDir === that value", async () => {
+  it("XENOVA_CACHE_DIR set (embeddings local-arm cache override) → mockEnv.cacheDir === that value", async () => {
     process.env.XENOVA_CACHE_DIR = "/tmp/xenova-raw-probe";
     const { getEmbeddingProvider } = await freshEmbeddings();
     const provider = await getEmbeddingProvider("Xenova/all-MiniLM-L6-v2");
     await provider.embed(["trigger initialize"]);
-    expect(mockXenovaEnv.cacheDir).toBe("/tmp/xenova-raw-probe");
+    expect(mockHfEnv.cacheDir).toBe("/tmp/xenova-raw-probe");
   });
 
   it("XENOVA_CACHE_DIR deleted → cacheDir stays the mock default (no override)", async () => {
@@ -294,7 +301,7 @@ describe("Cache-dir raw overrides", () => {
     const { getEmbeddingProvider } = await freshEmbeddings();
     const provider = await getEmbeddingProvider("Xenova/all-MiniLM-L6-v2");
     await provider.embed(["trigger initialize"]);
-    expect(mockXenovaEnv.cacheDir).toBe("/tmp/xenova-default-cache");
+    expect(mockHfEnv.cacheDir).toBe("/tmp/hf-v4-default-cache");
   });
 
   it("HF_CACHE_DIR set (embeddings hf-local path) → lands in cacheDir", async () => {
@@ -312,7 +319,7 @@ describe("Cache-dir raw overrides", () => {
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     await reranker.rerank("trigger initialize", [{ chunkText: "c" }]);
-    expect(mockXenovaEnv.cacheDir).toBe("/tmp/reranker-raw-probe");
+    expect(mockHfEnv.cacheDir).toBe("/tmp/reranker-raw-probe");
   });
 
   it("Reranker chain: RERANKER_CACHE_DIR deleted + HF_CACHE_DIR set → HF_CACHE_DIR wins (D-04 ordering)", async () => {
@@ -321,7 +328,7 @@ describe("Cache-dir raw overrides", () => {
     const { getReranker } = await freshReranker();
     const reranker = await getReranker();
     await reranker.rerank("trigger initialize", [{ chunkText: "c" }]);
-    expect(mockXenovaEnv.cacheDir).toBe("/tmp/hf-raw-probe");
+    expect(mockHfEnv.cacheDir).toBe("/tmp/hf-raw-probe");
   });
 });
 

@@ -3,7 +3,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build", "db:generate"],
-      "outputs": ["dist/**"]
+      "outputs": ["dist/**", ".output/**", "dist-widget/**"]
     },
     "dev": {
       "cache": false,
@@ -17,6 +17,10 @@
     },
     "db:generate": {
       "cache": false
+    },
+    "native:build": {
+      "cache": true,
+      "outputs": ["native/**"]
     },
     "test": {
       "dependsOn": ["^build"]

@@ -46,6 +46,20 @@ pnpm-debug.log*
 # Build outputs (widget bundle)
 packages/widget/dist-widget/
 
+# Rust/WASM build outputs (packages/wasm-core): cargo target dir and the
+# wasm-pack output consumed by the frontend loader. Turbo caches pkg/** but
+# the files themselves are never committed.
+packages/wasm-core/target/
+packages/wasm-core/pkg/
+# Native napi addon (packages/wasm-core-node): cargo target dir and the
+# staged .node artifact loaded by the server. Turbo caches native/** but the
+# binary is never committed (built per platform).
+packages/wasm-core-node/target/
+packages/wasm-core-node/native/
+# Copied there at build time by packages/frontend/scripts/copy-wasm.mjs —
+# generated, so never committed.
+packages/frontend/public/wasm/
+
 # Test results
 test-results/
 
@@ -82,6 +96,11 @@ gitleaks-report.json
 public-release/
 .public-release/
 # GSD planning directory (private — stripped from the published copy)
+
+# Graph machine artifacts are regenerated on demand (2026-10-25): graph.json is
+# ~41 MB and rewritten in full on every graph build, which made every planning
+# commit a ~300k-line diff. The human report stays tracked; run the graph build
+# (gsd-graphify) when you need to query the graph.
 .jest-cache-int/
 
 # Nested working copy of this repo (publication prep) — never commit
@@ -97,6 +116,22 @@ docs/LICENSE_DECISION.md
 docs/LICENSE_KEY_ROTATION.md
 docs/DONE/
 
+# tesseract.js cache: with a local langPath (the repo bundle) the worker
+# UNPACKS/COPIES the required traineddata into the CWD of the process that
+# spun it (packages/server during the server jest runs — the Phase 217
+# air-gap suite spins a real worker). Byte-identical to the committed bundle
+# (packages/server/assets/ocr/tessdata/, NON-recursive pattern — the assets
+# dir stays trackable).
+packages/server/*.traineddata
+packages/collector/*.traineddata
+
 # Publication boundary (Phase 181): TLS dev certs now generated at image build (never commit private keys)
 docker/certs/
+# Local machine override (mkcert wildcard for the Web Studio preview iframes).
+# Auto-loaded by `docker compose` from the working tree, but it carries an
+# absolute path from the developer's home — never tracked, never published.
+docker/docker-compose.override.yml
 .gsd/
+
+# Jest coverage reports (generated per package; never committed)
+coverage/

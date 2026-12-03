@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -102,7 +102,13 @@ export const ssoConfigResponseSchema = z.object({
   ldapBindPasswordConfigured: z.boolean().optional(),
 });
 
+/**
+ * @enterpriseConsumed — the admin SSO settings panel moved to the private
+ * enterprise repo (quick 261026-s7b, TB-11 handoff); its
+ * `services/ssoService.ts` imports both types. knip cannot see that repo.
+ */
 export type SaveSsoConfigInput = z.infer<typeof saveSsoConfigSchema>;
+/** @enterpriseConsumed — paired response type of ssoConfigResponseSchema. */
 export type SsoConfigResponse = z.infer<typeof ssoConfigResponseSchema>;
 
 // ===== SSO Public Status Schema =====

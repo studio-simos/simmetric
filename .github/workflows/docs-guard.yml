@@ -1,0 +1,213 @@
+name: Docs Guard
+
+# 2026-10-25 retro: `.github/workflows/ci.yml` skips docs-only pushes via
+# paths-ignore ("markdown cannot affect build/tests"). That left the most
+# drift-prone and most public artifact — the documentation — with NO gate at
+# all: the private-package leak fixed in b993d9cc was caught only because that
+# push happened to include scripts/ as well. This workflow owns the doc class:
+# it runs exactly when the main workflow is skipped (and on any PR touching
+# docs), needs no pnpm install, and finishes in seconds.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE*"
+      - "THIRD_PARTY_NOTICES.md"
+      - "SECURITY.md"
+      - "CLA.md"
+      - ".gitignore"
+      # The gates below read these files; a change here must re-run them.
+      - "scripts/check-doc-facts.cjs"
+      # Phase 254: the doc-facts gate now extracts Node/pnpm versions and the
+      # MCP pins FROM these manifests — a change here must re-run it.
+      - "package.json"
+      - "packages/server/package.json"
+      - "scripts/check-tracked-generated.cjs"
+      - "scripts/check-windows-ledger.cjs"
+      - "scripts/repo-boundary-check.cjs"
+      - "scripts/tier-boundary-check.cjs"
+      - "scripts/tier-boundary-check.test.cjs"
+      - "scripts/verify-doc-commands.cjs"
+      - "scripts/verify-protocol-table.cjs"
+      # The link gate reads the publication EXCLUDE list; a change there must
+      # re-run it. Its self-test is covered by `pnpm check:scripts` in main CI.
+      - "scripts/prepare-public-release.cjs"
+      - "scripts/check-doc-links.cjs"
+      - "scripts/check-doc-links.test.cjs"
+      # Phase 252 (SEC-07): the static security pin gate reads these paths.
+      - "scripts/security-pins-check.cjs"
+      - "scripts/security-pins-check.test.cjs"
+      - "scripts/audit-publication-secrets.cjs"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/release.yml"
+      - "packages/frontend/src/server.ts"
+      - "packages/frontend/src/router.tsx"
+      - "packages/frontend/src/lib/csp-nonce.ts"
+      - "packages/frontend/src/lib/csp-nonce.server.ts"
+      - "packages/collector/src/**"
+      - "packages/server/src/config/env.ts"
+      - "packages/server/src/index.ts"
+      - "packages/server/src/routes/settings.ts"
+      - "packages/server/src/routes/providers.ts"
+      - "packages/server/src/routes/chat.ts"
+      - "packages/server/src/routes/projects.ts"
+      - "packages/server/src/routes/workspaces.ts"
+      - "packages/server/src/routes/roles.ts"
+      - "packages/server/src/routes/chatCrud.ts"
+      - "packages/server/src/routes/htmlSnippets.ts"
+      - "packages/server/src/routes/archives.ts"
+      - "packages/server/src/routes/internalWidget.ts"
+      - "packages/server/src/filters/plugins/dlp.ts"
+      - "packages/server/src/services/authService.ts"
+      - "packages/shared/src/constants/permissions.ts"
+      - "packages/shared/src/schemas/env.schema.ts"
+      - "packages/widget/src/**"
+      - ".github/workflows/docs-guard.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE*"
+      - "THIRD_PARTY_NOTICES.md"
+      - "SECURITY.md"
+      - "CLA.md"
+      - ".gitignore"
+      - "scripts/check-doc-facts.cjs"
+      # Phase 254: the doc-facts gate now extracts Node/pnpm versions and the
+      # MCP pins FROM these manifests — a change here must re-run it.
+      - "package.json"
+      - "packages/server/package.json"
+      - "scripts/check-tracked-generated.cjs"
+      - "scripts/check-windows-ledger.cjs"
+      - "scripts/repo-boundary-check.cjs"
+      - "scripts/tier-boundary-check.cjs"
+      - "scripts/tier-boundary-check.test.cjs"
+      - "scripts/verify-doc-commands.cjs"
+      - "scripts/verify-protocol-table.cjs"
+      # The link gate reads the publication EXCLUDE list; a change there must
+      # re-run it. Its self-test is covered by `pnpm check:scripts` in main CI.
+      - "scripts/prepare-public-release.cjs"
+      - "scripts/check-doc-links.cjs"
+      - "scripts/check-doc-links.test.cjs"
+      # Phase 252 (SEC-07): the static security pin gate reads these paths.
+      - "scripts/security-pins-check.cjs"
+      - "scripts/security-pins-check.test.cjs"
+      - "scripts/audit-publication-secrets.cjs"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/release.yml"
+      - "packages/frontend/src/server.ts"
+      - "packages/frontend/src/router.tsx"
+      - "packages/frontend/src/lib/csp-nonce.ts"
+      - "packages/frontend/src/lib/csp-nonce.server.ts"
+      - "packages/collector/src/**"
+      - "packages/server/src/config/env.ts"
+      - "packages/server/src/index.ts"
+      - "packages/server/src/routes/settings.ts"
+      - "packages/server/src/routes/providers.ts"
+      - "packages/server/src/routes/chat.ts"
+      - "packages/server/src/routes/projects.ts"
+      - "packages/server/src/routes/workspaces.ts"
+      - "packages/server/src/routes/roles.ts"
+      - "packages/server/src/routes/chatCrud.ts"
+      - "packages/server/src/routes/htmlSnippets.ts"
+      - "packages/server/src/routes/archives.ts"
+      - "packages/server/src/routes/internalWidget.ts"
+      - "packages/server/src/filters/plugins/dlp.ts"
+      - "packages/server/src/services/authService.ts"
+      - "packages/shared/src/constants/permissions.ts"
+      - "packages/shared/src/schemas/env.schema.ts"
+      - "packages/widget/src/**"
+      - ".github/workflows/docs-guard.yml"
+
+permissions:
+  contents: read
+
+# One run per ref, and only PULL REQUESTS may be cancelled: this workflow runs
+# the gitleaks scan on `main`, and a commit that has landed must not lose that
+# scan to a later push. PR runs are ephemeral, so cancelling them is safe.
+concurrency:
+  group: docs-guard-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          # check-tracked-generated reads `git ls-files`; full history is not
+          # needed, but gitleaks below scans the working tree only.
+          fetch-depth: 1
+
+      - name: Repo boundary gate (private identifiers anywhere, docs included)
+        run: node scripts/repo-boundary-check.cjs
+
+      - name: Tier boundary gate (enterprise/SaaS/web-studio symbols)
+        # quick 261026-1ib: a docs-only push must not slip a new tier symbol
+        # or tier-named path past the exact-path allowlist. Zero-dep.
+        run: node scripts/tier-boundary-check.cjs
+
+      - name: Tracked generated artifacts
+        # A path already covered by .gitignore must not be versioned. Root
+        # cause of the 13 MB Prisma client removed on 2026-10-25.
+        run: node scripts/check-tracked-generated.cjs
+
+      - name: Broken Windows ledger consistency
+        run: node scripts/check-windows-ledger.cjs
+
+      - name: Doc claims match the code
+        # MENU_SECTIONS / PERMISSION_NAMES / VECTOR_DB_PROVIDERS / test cap —
+        # the enumerations the 2026-10-25 sweep found stale in 214/4,543 claims.
+        run: node scripts/check-doc-facts.cjs
+
+      - name: Widget protocol table complete
+        run: node scripts/verify-protocol-table.cjs
+
+      - name: Doc commands parse and honor the denylist
+        # --dry-run only: several documented commands clone repos, build
+        # images, run migrations and write .env — CI must never execute them.
+        # Full execution is a deliberate local run (`node scripts/verify-doc-commands.cjs`).
+        run: node scripts/verify-doc-commands.cjs --dry-run
+
+      - name: Stale old-permissive-license reference gate (user-facing docs)
+        # Node-native (no ripgrep): the first Docs Guard run proved the runner
+        # image ships no `rg`, and the old inline `if rg …; then fail; fi`
+        # would have PASSED silently there. Same file set and excludes as the
+        # original step in ci.yml's license-policy job.
+        run: node scripts/check-license-language.cjs
+
+      - name: Published doc links resolve
+        # A relative link in a published doc must point at a tracked path that
+        # survives scripts/prepare-public-release.cjs. Catches links to private
+        # docs (docs/LICENSE_DECISION.md, docs/COPY_VERDICTS.md, .planning/**,
+        # src-tauri/**) that work in the dev tree but are dead in every public
+        # clone. Zero-dep (git ls-files + fs).
+        run: node scripts/check-doc-links.cjs
+
+      - name: Security pins gate (static regression pins)
+        # Phase 252 (SEC-07, D-09): the docs path must run the same static
+        # pins as the main CI. The gate reads code and workflow files, so the
+        # `paths:` lists below re-trigger this workflow on their changes.
+        run: node scripts/security-pins-check.cjs
+
+      - name: Install gitleaks (pinned v8.24.3, checksum-verified)
+        # Phase 252 (SEC-06 / S-251-18, T-252-28): same integrity check as the
+        # main CI security job — the docs-only path must not install an
+        # unverified binary either.
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz -o gitleaks_8.24.3_linux_x64.tar.gz
+          # Authenticity, not merely integrity: the expected digest is pinned
+          # HERE. Fetching the checksum manifest from the same release it
+          # vouches for would let a compromised release serve a matching hash.
+          # Bumping gitleaks means updating this literal in the same commit.
+          echo '9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  gitleaks_8.24.3_linux_x64.tar.gz' | sha256sum -c -
+          tar -xzf gitleaks_8.24.3_linux_x64.tar.gz gitleaks
+          sudo install gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Secret scan (working tree, .gitleaks.toml config)
+        run: gitleaks dir . --redact -v

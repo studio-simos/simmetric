@@ -1,29 +1,43 @@
 # Enterprise Plugin
 
-This document describes the Simmetric Chat enterprise plugin architecture: the plugin model, the `PluginContext` contract, the extraction history (Phases 140–147), the air-gap install runbook, the tarball delivery model, and the license JWT shape.
+This document describes the Simmetric Chat enterprise plugin architecture: the plugin model, the `PluginContext` contract, the extraction history (Phases 140–148), the air-gap install runbook, the tarball delivery model, and the license JWT shape.
 
-The enterprise package is a **separate private repo** (`simmetric-enterprise/`) — it is NOT a community dependency. The community repo loads it at boot via `require.resolve("@simmetric-chat/enterprise")` (the only seam). When the package is absent, the server runs in community mode (graceful degradation). When present but broken, the server fails LOUD (`process.exit(1)` — never silently degrade a paying customer).
+The enterprise package is a **separate private repo** (`simmetric-enterprise/`), not published to the public registry. The community repo declares it only as a local `link:../simmetric-enterprise` dependency — in the root `package.json` and in the `pnpm-workspace.yaml` overrides (the server also declares it as an optional peer dependency). The community repo loads it at boot via `require.resolve("@simmetric-chat/enterprise")`; that resolution is the only runtime seam, and no community source imports it. When the package is absent, the server runs in community mode (graceful degradation). When present but broken, the server fails LOUD (`process.exit(1)` — never silently degrade a paying customer).
 
 ## 1. The plugin model
 
 The enterprise package (`@simmetric-chat/enterprise`) is shipped as a private, source-isolated package separate from the community monorepo for three reasons:
 
-- **IP isolation** — enterprise source code lives in a private repo; the community repo never imports it. The community repo's only reference to the enterprise package is `require.resolve("@simmetric-chat/enterprise")` in `packages/server/src/services/enterpriseLoader.ts`. This keeps enterprise IP out of the public/community distribution.
+- **IP isolation** — enterprise source code lives in a private repo; the community repo never imports it. The runtime seam is the two-step `require.resolve`: `packages/server/src/services/enterpriseLoader.ts` declares the specifier (`specifier: "@simmetric-chat/enterprise"`) and `packages/server/src/services/pluginLoaderCore.ts` executes `require.resolve(specifier)`; `packages/server/src/services/pluginManagerService.ts` also names the package in its native-wins probe list (detection only — it never loads the plugin). This keeps enterprise IP out of the public/community distribution.
 - **Air-gap compatibility** — the enterprise package is delivered as a tarball (no `npm install`, no phone-home). The customer extracts it into the server's `node_modules`. See § Air-gap install runbook below.
-- **Single-package contract** — exactly one enterprise package is supported. There is no plugin marketplace, no competing enterprise plugins, and no third-party plugin loading (all deferred per `REQUIREMENTS.md`). The `PluginContext` contract (`packages/shared/src/schemas/plugin.schema.ts`) is the single integration surface.
+- **Single-package contract** — exactly one enterprise package is supported. There is no marketplace of competing enterprise plugins. Third-party plugin loading is a separate, already-shipped mechanism (managed CJS packages — see `docs/PLUGINS.md` and §4b), not a second enterprise package. The `PluginContext` contract (`packages/shared/src/schemas/plugin.schema.ts`) is the single integration surface.
 
-The enterprise package provides four feature areas, each extracted from community code in its own phase:
+The enterprise package provides five feature areas:
 
 - **SSO** (SAML + OIDC + SCIM 2.0) — 
 - **Audit log** (immutable `event_logs` table + insert-only DB role) — 
 - **White-label branding** (config-key validator pattern) — 
 - **Backup** (destinations + scheduler + local/S3 providers) — 
+- **DLP** (`dlp` module in the plugin manifest — the org-scoped DLP unmask history surface; the community repo keeps the masking pipeline in `packages/server/src/filters/`) — 
 
 The enterprise package imports ONLY `@simmetric-chat/shared` (Zod schemas, constants, types). It never imports from `packages/server`, `packages/frontend`, `packages/collector`, or `packages/widget`. Core-owned capabilities (auth, crypto) are delegated to the plugin via `ctx.generateToken`, `ctx.encrypt`, and `ctx.decrypt` (see § PluginContext contract).
 
+### License boundary (AGPL-3.0 §7)
+
+The community build's root `NOTICE` carries an additional permission under
+AGPL-3.0 §7: loading a proprietary plugin through the `PluginContext` seam
+(and the `require.resolve()` → `require()` loader) does not make it a Covered
+Work under AGPL-3.0 and does not impose AGPL-3.0 obligations on it. Each
+plugin remains licensed solely under its own `LICENSE_EE.md`.
+`@simmetric-chat/shared` is dual-licensed — AGPL for the community build,
+`LicenseRef-Simmetric-Commercial` for the plugins. The commercial grant rests
+on the copyright holder's sole authorship of both sides; it is not a claim
+that the plugin is mechanically a separate program (it loads in-process and
+shares the host context).
+
 ## 2. The PluginContext contract
 
-The `PluginContext` interface is defined in `packages/shared/src/schemas/plugin.schema.ts` (a shared-kernel file — zero runtime deps beyond `zod`). The loader (`packages/server/src/services/enterpriseLoader.ts`) constructs a `ctx` object implementing this interface and passes it to `plugin.register(ctx)` at boot.
+The `PluginContext` interface is defined in `packages/shared/src/schemas/plugin.schema.ts` (a shared-kernel file — zero runtime deps beyond `zod`). The `ctx` object is built by `buildPluginContext` in `packages/server/src/services/pluginLoaderCore.ts`; `packages/server/src/services/enterpriseLoader.ts` is the thin facade that wires it through `createPluginLoader` and passes the context to `plugin.register(ctx)` at boot.
 
 | Property / method | Signature | Purpose |
 |-------------------|-----------|---------|
@@ -38,20 +52,75 @@ The `PluginContext` interface is defined in `packages/shared/src/schemas/plugin.
 | `onShutdown` | `(fn) => void` | Teardown callback invoked during graceful shutdown BEFORE `prisma.$disconnect()` (5s per-callback cap). |
 | `registerAuditLogWriter` | `(fn: (event) => Promise<void>) => void` | : injects the enterprise audit writer into the community `logEvent()` shim. The shim holds a module-level delegate set by this hook — it never imports the enterprise package. Same IoC shape as `mountProtected`. |
 | `registerConfigKeyValidator` | `(fn: ConfigKeyValidator) => void` | : injects a config-key validator into the community `updateSettings()` loop (e.g. the branding validator rejects non-Enterprise `BRANDING_*` keys). Same IoC pattern as `registerAuditLogWriter`. |
-| `auditLog` | `AuditLog` | : typed `AuditLog` contract for enterprise-internal routes (the `eventLogs.ts` reader). Set by `register(ctx)`; placeholder (`undefined as unknown as AuditLog`) until then. The community `logEvent()` shim does NOT use this — it delegates via `registerAuditLogWriter`. |
+| `auditLog` | `AuditLog` | : typed `AuditLog` contract for enterprise-internal routes (the `eventLogService.ts` reader). Set by `register(ctx)`; placeholder (`undefined as unknown as AuditLog`) until then. The community `logEvent()` shim does NOT use this — it delegates via `registerAuditLogWriter`. |
 | `overrideFeatureLimit` | `(flag: string, value: number) => void` | : real resolver — raises a numeric limit (e.g. `max_workspaces` to `Infinity`). Forwards to `licenseService.setLimitOverride`. Reactive revocation: `clearLimitOverrides()` runs at the START of `initLicense()` and in `getLicenseInfo()`'s runtime-expiry branch, so a Community JWT loaded after an Enterprise one cannot inherit `Infinity` overrides. |
 | `generateToken` | `(userId: string) => string` | : core-owned auth delegated — issue a JWT for a user. SSO callback routes need this after a successful IdP callback (the enterprise package cannot import the community `authService`). Uses `require()` to avoid circular-import risk. |
 | `encrypt` | `(plaintext: string) => string` | : AES-256-GCM encryption (core-owned crypto delegated). The enterprise `saveSsoConfig` encrypts the client secret before storage via `ctx.encrypt` — same crypto as the community (`packages/server/src/services/encryptionService.ts`, T-113-01-01). |
 | `decrypt` | `(ciphertext: string) => string` | : AES-256-GCM decryption (core-owned crypto delegated). Enterprise SSO routes/services decrypt `SsoConfig.clientSecretEncrypted` before sending it to the IdP via `ctx.decrypt`. |
+| `registerChatConnectorAdapter` | `(platform: string, adapter: unknown) => void` | Extension seam reserved for third-party plugins that add a chat platform (Phase 247 D-13). No in-tree consumer: the four community adapters register through the explicit `initConnectors()` boot call. Registrations land in the community Map-backed registry, which is fail-closed for any unregistered platform. |
+| `handleChatConnectorInbound` | `(connector: unknown, message: unknown) => Promise<void>` | Extension seam for third-party plugins whose inbound transport is WS/push-only (Phase 247 D-13). No in-tree consumer today — the community Discord gateway calls the messageRouter directly. Delivery rides the same pipeline (session resolution, dedup, rate limit, agent turn) as the community `handleIncomingMessage`. |
+| `registerFrontendModule?` | `(entry: FrontendModuleEntry) => () => void` | OPTIONAL (plugin UI seam, §2b): declare one UI unit; the disposer removes exactly that entry. |
+| `mountPluginAssets?` | `(pathPrefix: string, dir: string) => void` | OPTIONAL (plugin UI seam, §2b): serve a built asset directory under `/api/plugin-assets/<namespace>`. |
 
 The contract also defines `EnterprisePlugin` (the default export shape the enterprise package must export): `apiVersion: 1` (literal — the loader rejects mismatches with `process.exit(1)`, D-03), optional `name`/`version`, and `register(ctx): void | Promise<void>`.
 
+### 2b. Plugin UI delivery seam (`frontend` modules)
+
+A plugin can put UI on the screen without shipping panel code in the AGPL tree. The seam is **additive and optional**: nothing below is required, and `acceptedApiVersions` (the per-loader acceptance lists) and the shared `API_VERSION` do not move.
+
+Two optional `PluginContext` members:
+
+| Member | Signature | Purpose |
+|---|---|---|
+| `registerFrontendModule` | `(entry: FrontendModuleEntry) => () => void` | Declares one UI unit for this plugin and returns a disposer that removes exactly that entry (same IoC shape as `onShutdown`). Duplicate `id` within one plugin replaces the previous entry; across plugins the first loader wins with a warn. |
+| `mountPluginAssets` | `(pathPrefix: string, dir: string) => void` | Registers a static directory under `/api/plugin-assets/<plugin-namespace>`. The prefix is validated (no `..`, no `//`, no trailing slash); the directory is resolved and must exist. |
+
+**Manifest shape.** The existing modules response gains an OPTIONAL block:
+
+```json
+{
+  "modules": ["..."],
+  "frontend": {
+    "seamVersion": 1,
+    "assetsBase": "/api/plugin-assets",
+    "modules": [
+      {
+        "id": "pricing",
+        "pluginId": "sibling-plugin",
+        "slot": "settings.section",
+        "slotParent": "providers",
+        "moduleUrl": "/api/plugin-assets/sibling-plugin/pricing.js",
+        "labelKey": "settings.tabs.advanced",
+        "labels": { "en": "Pricing", "it": "Prezzi" },
+        "icon": "credit-card",
+        "routePath": "/plugin/pricing",
+        "permission": "admin:settings",
+        "feature": "saas_pricing_markup",
+        "order": 10
+      }
+    ]
+  }
+}
+```
+
+Slots: `settings.section`, `settings.subsection`, `app.route` (requires a root-relative `routePath`), `chat.toolbar`, `widget.form.section`, `chat.message.below`, `admin.nav` (a menu-only link — label + icon + `routePath`; the core never imports its chunk for navigation). Entries are ordered by `order` ascending with an `id` tie-break.
+
+**Filtering is server-side and per request.** The core drops an entry whose `permission` the caller lacks (`isAdmin` passes everything, otherwise the effective permission set must contain it), whose `feature` is disabled for the current license, or whose `moduleUrl` is not root-relative and under a registered same-origin prefix (logged). When nothing survives — or no plugin registered UI — the `frontend` key is **absent**: the community response is byte-identical. The manifest is a render hint; the asset route enforces its own credential, so no client check is the only gate.
+
+**Assets are same-origin and authenticated.** A browser's native `import()` cannot send an `Authorization` header, so the authenticated manifest response also mints a signed, HttpOnly, `SameSite=Strict` cookie scoped to `Path=/api/plugin-assets` with the session expiry. `Secure` is added only when the request itself arrived over TLS (`req.secure`, so a TLS-fronted deployment with `trust proxy` configured gets it while a LAN / plain-HTTP / air-gapped deployment keeps working). The cookie payload's `u` field is informational, NOT an authorization input: the route authorizes on the signature + expiry (or a Bearer principal), since plugin assets are instance-global code. The asset route accepts that cookie OR the Bearer `authMiddleware` fallback (no credential → 401), serves only files under the registered directory (decoded `..`/NUL rejected with 404; malformed encoding 400; dotfiles denied), and emits only `Cache-Control: private, max-age=300` + `X-Content-Type-Options: nosniff`. A token never travels in a query string.
+
+**Failure degrades to absence.** An unknown `seamVersion` makes the client ignore the whole block; an unknown slot drops only that entry; a rejected dynamic import (or a module without a default export) removes the entry from its slot and renders nothing — never a blank panel or a crash. The import is cached per URL for the session.
+
+**Teardown.** `shutdown()` drains the owning loader's frontend registrations and asset mounts alongside schedulers, shutdown callbacks and upgrade routes. An entry disposed before the response is served is never sent.
+
+**Versioning policy.** Additive OPTIONAL members do not bump any acceptance list. The web-studio loader keeps `acceptedApiVersions: [3]` and the shared `API_VERSION` stays `2` (the SaaS gate). A future REQUIRED member or changed semantics bumps the per-loader acceptance list explicitly.
+
 ## 3. Extraction history
 
-The enterprise plugin architecture was built across 8 phases (the v1.1 milestone). One paragraph per phase:
+The enterprise plugin architecture was built across 9 phases (the v1.1 milestone). One paragraph per phase:
 
-- ** (EPA-01)** — Established the plugin architecture: the `PluginContext` contract , the `EnterprisePlugin` interface, the `API_VERSION = 1` runtime check , the two-step `require.resolve` → `require` loader (D-05 — never collapse, that's fail-open), the community no-op path (D-06 — info-level "Community build"), and the fail-loud register-throws policy (D-07 — `process.exit(1)`, never silently degrade). `overrideFeatureLimit` shipped as a throwing stub ("not wired until ").
-- **** — The migration verdict: the community repo is the canonical migration record. The enterprise migrations are tracked as rows in `docs/MIGRATION_AUDIT.md`'s flat per-migration table (the audit report was aligned in SC-4 per this verdict; the file has no section headers — enterprise migrations are listed alongside community ones, identifiable by their `enterprise_` name prefix).
+- **EPA-01** — Established the plugin architecture: the `PluginContext` contract, the `EnterprisePlugin` interface, the `apiVersion` runtime check (the shared constant is `API_VERSION = 2`; `enterpriseLoader` accepts the hardcoded list `[1]` and exits on mismatch), the two-step `require.resolve` → `require` loader (D-05 — never collapse, that's fail-open), the community no-op path (D-06 — info-level "Community build"), and the fail-loud register-throws policy (D-07 — `process.exit(1)`, never silently degrade). `overrideFeatureLimit` shipped as a throwing stub ("not wired until ").
+- **** — The migration verdict: the community repo is the canonical migration record. The four enterprise migrations (`20260816000001_enterprise_add_sso_models`, `20260818000001_enterprise_add_event_log_model`, `20260818000002_enterprise_event_logs_insert_only_grant`, `20260818000003_enterprise_add_backup_models`) were flattened into the single additive `00000000000000_init` baseline, so `docs/MIGRATION_AUDIT.md` lists only the 63 current migration directories and contains no `enterprise_`-prefixed rows.
 - **** — Added the `/api/enterprise` health route. The `mountProtected`/`mountPublic` shims hardcoded `/api/enterprise` as the single prefix (this became the Finding 1 bug in — SSO routes needed their original paths).
 - ** (EPA-03 — SSO extraction)** — Extracted SAML + OIDC + SCIM into the enterprise package. Finding 1: the hardcoded `/api/enterprise` prefix broke SSO callback URLs (`/api/sso/*`, `/api/auth/*`, `/scim/v2/*`) — fixed by adding the path-arg overload to `mountProtected`/`mountPublic`. Added `ctx.generateToken`, `ctx.encrypt`, `ctx.decrypt` (core-owned auth/crypto delegated — the enterprise package can only import `@simmetric-chat/shared`).
 - ** (EPA-04 — audit log extraction)** — Extracted the audit log into the enterprise package. Replaced the `auditLog(event: unknown)` throwing stub with the typed `AuditLog` contract + the `registerAuditLogWriter(fn)` IoC hook — the community `logEvent()` shim holds a module-level delegate set by this hook and never imports the enterprise package. The enterprise audit writer uses the `simmetric_audit_writer` DB role with INSERT-only grants.
@@ -103,7 +172,7 @@ On boot: `prisma.$connect()` → `initLicense()` (validates the JWT, builds `tie
 curl -H "Authorization: Bearer <admin-jwt>" \
 http://localhost:3000/api/enterprise/modules
 ```
-Expected: `200 OK` with a JSON manifest of the enterprise modules (SSO, audit log, branding, backup). A `404` means the plugin didn't load (check `packages/server/node_modules/@simmetric-chat/enterprise/`); a `402` means the license JWT is missing/invalid/expired.
+Expected: `200 OK` with a JSON manifest of the enterprise modules (`sso`, `audit`, `backup`, `white-label`, `dlp`). A `404` means the plugin didn't load (check `packages/server/node_modules/@simmetric-chat/enterprise/`); a `401` means the request lacks a valid `Authorization` Bearer token. The manifest route is mounted with `mountProtected` (auth only) and has no license/tier gate, so it still returns `200` when `LICENSE_KEY` is missing, invalid, or expired.
 
 ### Boot error: Cannot find module './env.schema'
 
@@ -150,7 +219,7 @@ The mount is already active — restart the server container to pick up changes 
 ## 4b. Plugin manager path (managed plugins)
 
 Third-party CJS plugins can also be installed WITHOUT the air-gap tarball: upload
-a `.zip` through the **Plugin manager** admin UI (`/plugins`, `plugins:manage`).
+a `.zip` through the **Plugin manager** admin UI (`/plugin`, `plugins:manage`).
 The managed loader loads them fail-soft at boot after `loadSaaSPlugin`, with the
 per-plugin license gate for `licenseMode: "platform"` rows. The native runbook
 above stays the recommended path for the enterprise plugin itself (native
@@ -167,6 +236,7 @@ The enterprise package is shipped as a tarball — NOT via `npm install`. The cu
 ```
 packages/server/node_modules/@simmetric-chat/enterprise/
 ├── package.json # name: @simmetric-chat/enterprise, main: dist/index.js
+├── LICENSE_EE.md # the APPLIED license (bundled; the community copy is the master)
 ├── dist/
 │ ├── index.js # the register(ctx) entry
 │ ├── services/
@@ -174,6 +244,10 @@ packages/server/node_modules/@simmetric-chat/enterprise/
 │ └── middleware/
 └── ...
 ```
+
+The bundled `LICENSE_EE.md` must be byte-identical to the community master:
+`pnpm license:sync` (wired into `pnpm check` here and into the plugin's
+`test`/`predeploy`) compares the two copies and fails on drift.
 
 Why tarball (not npm):
 
@@ -203,15 +277,15 @@ pnpm license:check
 # exit 2 = env error (LICENSE_KEY set but unparseable)
 ```
 
-The `licenseService.initLicense()` runs at boot (before `loadEnterprisePlugin`) and builds the `tierFeatures` map from the JWT payload. If `LICENSE_KEY` is unset or the JWT is invalid/expired, the server runs in Community tier (graceful degradation — the enterprise plugin still loads if present, but `overrideFeatureLimit` is a no-op against Community defaults and enterprise routes return 402 for tier-gated features).
+The `licenseService.initLicense()` runs at boot (before `loadEnterprisePlugin`) and builds the `tierFeatures` map from the JWT payload. If `LICENSE_KEY` is unset or the JWT is invalid/expired, the server runs in Community tier (graceful degradation — the enterprise plugin still loads if present, but `overrideFeatureLimit` still applies in Community — it unconditionally forwards to `setLimitOverride`, and `getFeatureLimit()` consults `limitOverrides` first, ahead of the licensed tier — and enterprise routes return 402 for tier-gated features).
 
 ## See also
 
 - [INDEX.md](INDEX.md) — documentation hub
 - [CONFIGURATION.md](CONFIGURATION.md) — full environment variable reference (including `LICENSE_KEY`)
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Docker deployment + air-gap notes
-- [MIGRATION_AUDIT.md](MIGRATION_AUDIT.md) — the 4 additive enterprise migrations, listed as rows in the flat per-migration table (no section headers; identifiable by the `enterprise_` name prefix)
+- [MIGRATION_AUDIT.md](MIGRATION_AUDIT.md) — the migration safety audit: 63 current migration directories, all additive (the four enterprise migrations were flattened into the `00000000000000_init` baseline, so no `enterprise_`-prefixed rows remain)
 - `packages/shared/src/schemas/plugin.schema.ts` — the `PluginContext` type (canonical contract)
-- `packages/server/src/services/enterpriseLoader.ts` — the loader + `ctx` implementation
+- `packages/server/src/services/pluginLoaderCore.ts` — the shared loader + `buildPluginContext` (the `ctx` implementation); `enterpriseLoader.ts` is the thin facade. The plugin UI seam (§2b: registry, manifest builder, mount decorator) lives here; the asset route is `packages/server/src/routes/pluginAssets.ts`
 - `packages/server/src/services/licenseService.ts` — `initLicense()`, `getFeatureLimit()`, `getLicenseInfo()`, `setLimitOverride()`, `clearLimitOverrides()`
-- `AGENTS.md` § Enterprise plugin — the short-form developer reference
+- `AGENTS.md` § Private plugin packages — the short-form developer reference

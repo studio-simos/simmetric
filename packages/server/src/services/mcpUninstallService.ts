@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -11,7 +11,12 @@
  * - D-05: Hard delete — no soft-delete, no tombstone.
  * - D-06: Lookup by catalogEntryId + workspaceId.
  * - D-07: Reinstall = just call install again (record no longer exists).
- * - D-12: Pins survive — this function does NOT touch the ChatMCPPin table.
+ * - D-12: Pins die with the connection — quick 20261007-mcp-pin-fk. The
+ *   original claim "Pins survive" conflicts with the ChatMCPPin.connection
+ *   FK (onDelete: NoAction): keeping the pins made the hard delete throw
+ *   P2003 (FK violation) and the uninstall surfaced as a blind 500 (same
+ *   root as pending TODO quick-mcp-delete-500). Pins are deleted first; the
+ *   chats keep their messages, they lose the pin rows of a removed source.
  */
 
 import prisma from "../utils/prisma";
@@ -105,7 +110,9 @@ export interface McpUninstallResult {
  * D-05: Hard delete — no soft-delete, no tombstone.
  * D-06: Lookup by catalogEntryId + workspaceId.
  * D-07: Reinstall = just call install again (record no longer exists).
- * D-12: Pins survive — this function does NOT touch the ChatMCPPin table.
+ * D-12: Pins die with the connection (quick 20261007-mcp-pin-fk) — the
+ * ChatMCPPin.connection FK is onDelete: NoAction, so the pins are deleted
+ * before the hard delete instead of tripping P2003 (FK violation → 500).
  *
  * @param catalogEntryId — UUID of the McpCatalogEntry being uninstalled
  * @param workspaceId — UUID of the workspace to uninstall from
@@ -165,9 +172,13 @@ export async function uninstallMcpServer(
   // fail-open-to-wipe) BEFORE the hard delete — the blob dies with the row.
   await revokeAndWipeCredentials(connection);
 
+  // Step 3.6 (quick 20261007-mcp-pin-fk — quick-mcp-delete-500): the
+  // ChatMCPPin.connection FK is onDelete: NoAction — the pins must die with
+  // the row or the hard delete below trips P2003 (FK violation → 500).
+  await prisma.chatMCPPin.deleteMany({ where: { connectionId } });
+
   // Step 4: Hard-delete the database record
   // D-05: hard delete, no soft-delete. D-07: record fully removed, so reinstall = just install again
-  // D-12: ChatMCPPin records are NOT cascade-deleted (onDelete: NoAction on connection FK)
   await prisma.mCPConnection.delete({
     where: { id: connectionId },
   });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -53,9 +53,13 @@ describe("collector envSchema ↔ root .env.example parity", () => {
     expect(missing).toEqual([]);
   });
 
-  it("introspects the full collector schema (15 keys)", () => {
+  it("introspects the full collector schema (17 keys — MAX_UPLOAD_SIZE_MB + the Phase 223 16 base)", () => {
     // Structural sentinel: regeneration must track schema drift.
-    expect(schemaKeys.length).toBe(15);
+    // 16 → 17: MAX_UPLOAD_SIZE_MB (runtime-configurable upload wall — mirrors
+    // the server's env key; collector multer cap in routes/ingest.ts;
+    // documented in the [server] section of the ROOT .env.example, shared
+    // by both packages).
+    expect(schemaKeys.length).toBe(17);
   });
 
   it("keeps the OPENAI dual-path key out of active assignments (raw channel here)", () => {

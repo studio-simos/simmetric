@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -225,7 +225,8 @@ describe("Chat Model Selection", () => {
         .send({ providerId: PROVIDER_ID, model: "gpt-4" });
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe("DB connection lost");
+      expect(res.body.error.code).toBe("internal_error");
+      expect(res.body.error.message).toBe("Internal server error");
     });
   });
 

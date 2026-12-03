@@ -100,4 +100,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { findStaleFiles, walkTs };
+module.exports = { findStaleFiles };

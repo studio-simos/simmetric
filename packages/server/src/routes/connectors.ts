@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -44,24 +44,27 @@ import {
 import prisma from "../utils/prisma";
 import { runInTenant } from "../utils/tenantContext";
 import { logger } from "../utils/logger";
+// Phase 232 (COST-02): the per-connector spend aggregate (same form as the widget one).
+import { getConnectorCost } from "../services/widgetCostService";
 import { getEnv } from "../config/env";
 import { encrypt, decrypt } from "../services/encryptionService";
 import { logEvent } from "../services/eventLogService";
+import { respondOAuthStartCapacity } from "./oauthStartCapacity";
 import { isPlatformImplemented, getAdapter } from "../services/connectors/registry";
 import { handleIncomingMessage } from "../services/connectors/messageRouter";
 // Phase 200 (D-03): the Slack signature verification helper — the v0
 // basestring recomputation + timing-safe compare + the 5-min anti-replay
 // window (boolean-only failure paths, D-14).
 import { verifySlackSignature, isFreshTimestamp } from "../services/connectors/slackVerify";
-// Phase 199 (199-03, D-05 sync-on-mutation): admin CRUD arms reconcile the
-// gateway client so a UI-created/enabled/discord connector gets a live WS
-// client WITHOUT a server restart. Best-effort in every arm — a gateway
-// sync failure NEVER changes the HTTP status (the reconnect ladder owns
-// recovery; the 201/200/200 responses are unaffected).
-import { syncDiscordConnector } from "../services/connectors/discordGateway";
+// Phase 247 (D-05): the gateway is reconciled DECLARATIVELY — the 10s tick
+// and the boot call compare the DB state against the live client map, so the
+// admin CRUD arms do NOT touch the gateway. A connector created, enabled or
+// disabled through this router picks up its WS client (or loses it) on the
+// next tick, without a server restart and without a cross-module call from
+// the route — which is why no sync-on-mutation helper is imported here.
 import type { EntityType } from "@simmetric-chat/shared";
 // Phase 200: the slack async-arm parse call shape (IncomingMessage return).
-import type { IncomingMessage } from "../services/connectors/base";
+import type { IncomingMessage } from "@simmetric-chat/shared";
 
 // ===== Types =====
 
@@ -150,6 +153,10 @@ function serializeConnector(row: Record<string, unknown>): Record<string, unknow
     // DECRYPTED blob — never the secret values themselves.
     hasSigningSecret: Boolean(config?.signingSecret),
     hasVerifyToken: Boolean(config?.verifyToken),
+    // WhatsApp's signature material and tenant binding, auditable without
+    // ever echoing the values (presence booleans only — D-03/D-15 leak-strip).
+    hasAppSecret: Boolean(config?.appSecret),
+    hasPhoneNumberId: Boolean(config?.phoneNumberId),
   };
 }
 
@@ -158,6 +165,11 @@ function serializeConnector(row: Record<string, unknown>): Record<string, unknow
 const router = Router();
 
 // All connector management requires admin access (mcp.ts gate shape, D-05).
+// Phase 247 (D-07): the platform adapters are a COMMUNITY feature again, so
+// this router is no longer tier-gated — no licence-gate middleware, no 402.
+// The RBAC chain is unchanged: requireAdmin here plus the per-route
+// connector:manage|view permissions below. The webhook/OAuth-callback
+// routers stay UNLICENSED (platform calls carry no JWT).
 router.use(authMiddleware, tenantContextMiddleware, requireAdmin);
 
 // POST /api/connectors — Create (connector:manage)
@@ -241,21 +253,6 @@ router.post("/", requirePermission("connector:manage"), async (req: Request, res
 
     res.status(201).json(serializeConnector(connector as unknown as Record<string, unknown>));
 
-    // Phase 199 (D-05 sync-on-mutation): the created discord connector gets
-    // its live gateway client immediately. BEST-EFFORT — a connect failure
-    // (bad gateway URL, decrypt error) logs and resolves; the 201 already
-    // returned (fire-and-forget with a logged catch — the reconnect ladder
-    // owns recovery).
-    if ((connector as { platform?: string }).platform === "discord") {
-      try {
-        syncDiscordConnector(connector as unknown as Parameters<typeof syncDiscordConnector>[0]);
-      } catch (syncErr: unknown) {
-        logger.warn("[connectors] discord gateway sync failed (best-effort, created)", {
-          connectorId: connector.id,
-          error: syncErr instanceof Error ? syncErr.message : String(syncErr),
-        });
-      }
-    }
   } catch (err: unknown) {
     logger.error("[connectors] Error creating connector", { error: (err instanceof Error ? err.message : String(err)) });
     res.status(500).json({ error: "Internal server error" });
@@ -397,22 +394,16 @@ router.put("/:id", requirePermission("connector:manage"), async (req: Request, r
       data: { ...parsed.data },
     });
 
+    // Q1-quick: audit parity with the DELETE arm (D-21 audit doctrine — the
+    // edit mutation was the only unlogged admin CRUD arm). Metadata mirrors
+    // the delete arm: platform + name only, never config/token material.
+    await logEvent("chat_connector" as EntityType, id, "chat_connector.updated", req.userId!, {
+      platform: updated.platform,
+      name: updated.name,
+    });
+
     res.json(serializeConnector(updated as unknown as Record<string, unknown>));
 
-    // Phase 199 (D-05 sync-on-mutation): a mutated discord row (isEnabled /
-    // welcome edit / anything) re-syncs its gateway client — close stale +
-    // reconnect fresh on enable, close on disable. BEST-EFFORT (the 200
-    // already returned; never fails the admin mutation).
-    if ((updated as { platform?: string }).platform === "discord") {
-      try {
-        syncDiscordConnector(updated as unknown as Parameters<typeof syncDiscordConnector>[0]);
-      } catch (syncErr: unknown) {
-        logger.warn("[connectors] discord gateway sync failed (best-effort, updated)", {
-          connectorId: id,
-          error: syncErr instanceof Error ? syncErr.message : String(syncErr),
-        });
-      }
-    }
   } catch (err: unknown) {
     logger.error("[connectors] Error updating connector", { error: (err instanceof Error ? err.message : String(err)) });
     res.status(500).json({ error: "Internal server error" });
@@ -465,20 +456,7 @@ router.delete("/:id", requirePermission("connector:manage"), async (req: Request
       }
     }
 
-    // Phase 199 (D-05 sync-on-mutation): the tombstoned row's gateway client
-    // closes (isEnabled=false was set above — the sync's disabled arm owns
-    // it). BEST-EFFORT alongside the existing removeWebhook call — the 200
-    // already returned.
-    if ((deleted as { platform?: string }).platform === "discord") {
-      try {
-        syncDiscordConnector(deleted as unknown as Parameters<typeof syncDiscordConnector>[0]);
-      } catch (syncErr: unknown) {
-        logger.warn("[connectors] discord gateway sync failed (best-effort, deleted)", {
-          connectorId: id,
-          error: syncErr instanceof Error ? syncErr.message : String(syncErr),
-        });
-      }
-    }
+
 
     res.json({ message: "Connector deleted" });
   } catch (err: unknown) {
@@ -690,7 +668,56 @@ router.post("/:id/test", requirePermission("connector:manage"), async (req: Requ
     await adapter.sendMessage(connector, platformUserId, "Test message from Simmetric Chat");
     res.json({ sent: true });
   } catch (err: unknown) {
-    logger.error("[connectors] Error sending test message", { error: (err instanceof Error ? err.message : String(err)) });
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error("[connectors] Error sending test message", { error: message });
+    // G-235-1 (UAT Phase 235): an adapter/platform failure (e.g. Telegram
+    // 400 "chat not found" — the bot can only message chats that have already
+    // talked to it) is NOT an internal error. Surface the platform's own
+    // message as 502 so the operator sees the actionable cause instead of an
+    // opaque "Internal server error".
+    res.status(502).json({ error: `Platform message failed: ${message}` });
+  }
+});
+
+// GET /api/connectors/:id/sessions — the known platform sessions for this
+// connector (G-235-1 follow-up, 2026-10-17): the test-message dialog picks
+// its recipient from REAL sessions instead of the operator typing a chat id
+// from memory. 404-hide like every id-scoped arm; connector:manage.
+router.get("/:id/sessions", requirePermission("connector:manage"), async (req: Request, res: Response) => {
+  try {
+    const paramResult = connectorIdParamSchema.safeParse(req.params);
+    if (!paramResult.success) {
+      res.status(400).json({ error: "Invalid connector ID", details: paramResult.error.flatten().fieldErrors });
+      return;
+    }
+    const { id } = paramResult.data;
+
+    const connector = await prisma.chatConnector.findFirst({ where: { id } });
+    if (!connector || connector.organizationId !== req.organizationId) {
+      res.status(404).json({ error: "Connector not found" });
+      return;
+    }
+
+    // Most-recent first (an operator tests what just came in); sessions are
+    // hard-expiring rows (no deletedAt) — the expiresAt filter keeps the
+    // picker honest about whom the connector can still reach.
+    const sessions = await prisma.connectorSession.findMany({
+      where: { connectorId: id, expiresAt: { gt: new Date() } },
+      orderBy: [{ lastMessageAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
+      take: 50,
+      select: {
+        id: true,
+        platformUserId: true,
+        platformUserName: true,
+        chatId: true,
+        messageCount: true,
+        lastMessageAt: true,
+        expiresAt: true,
+      },
+    });
+    res.json({ sessions });
+  } catch (err: unknown) {
+    logger.error("[connectors] Error listing sessions", { error: (err instanceof Error ? err.message : String(err)) });
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -777,6 +804,9 @@ router.post("/:id/oauth/start", requirePermission("connector:manage"), async (re
     // (T-195-09 response-shape contract).
     res.json({ authorizeUrl });
   } catch (err: unknown) {
+    // Capacity refusals are retryable (503 global / 429 per-connection);
+    // every other error keeps the generic 500 path.
+    if (respondOAuthStartCapacity(res, err)) return;
     logger.error("[connectors] Error starting connector OAuth flow", { error: (err instanceof Error ? err.message : String(err)) });
     res.status(500).json({ error: "Internal server error" });
   }
@@ -842,6 +872,15 @@ connectorsWebhookRouter.post("/telegram/:connectorId/webhook", webhookJson, asyn
     // A caller without the row CANNOT possess a valid secret — it can never
     // reach the 403 arm, so the 404 must not be differentiated (P-3).
     if (!connector || connector.deletedAt !== null) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+
+    // (c2) Platform gate — this handler is Telegram-only. A row of another
+    // platform can never carry a Telegram webhook secret, but fail closed
+    // explicitly rather than relying on the config shape (T-247 hardening,
+    // mirroring the Slack handler).
+    if (connector.platform !== "telegram") {
       res.status(404).json({ error: "Not found" });
       return;
     }
@@ -1002,6 +1041,14 @@ connectorsWebhookRouter.post("/slack/:connectorId/webhook", webhookJson, async (
     // (c) Row-state gate 1: unknown OR soft-deleted → indistinguishable 404
     // (P-3 — a caller without the row cannot possess the signing secret).
     if (!connector || connector.deletedAt !== null) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+
+    // (c2) Platform gate — this handler is Slack-only. A non-Slack row can
+    // never carry a Slack signing secret, but fail closed explicitly rather
+    // than relying on the config shape (T-247 cross-tenant hardening).
+    if (connector.platform !== "slack") {
       res.status(404).json({ error: "Not found" });
       return;
     }
@@ -1227,11 +1274,20 @@ connectorsWebhookRouter.get("/whatsapp/:connectorId/webhook", async (req: Reques
       return;
     }
 
-    // D-07: challenge echo — the bare parseInt'd challenge as the response
-    // BODY (Meta's verifier accepts the plaintext number; P5). The
-    // handshake IS the response — no ACK-and-defer, no pipeline arm.
-    const challenge = parseInt(String(req.query["hub.challenge"] ?? "0"), 10);
-    res.send(String(challenge));
+    // D-07: challenge echo — the challenge VERBATIM as the response body
+    // (Meta's verifier requires the exact token it sent; P5). Never coerce it
+    // through a number: parseInt truncates leading zeros, loses precision on
+    // long tokens and turns a malformed value into NaN. The handshake IS the
+    // response — no ACK-and-defer, no pipeline arm.
+    const challenge = String(req.query["hub.challenge"] ?? "");
+    // The challenge is caller-supplied text reflected back verbatim. Force a
+    // non-markup content type and no-store so a crafted `hub.challenge=<html>`
+    // cannot be served as an HTML document from this origin (reflected
+    // content injection), and bound its length to the handshake contract.
+    res
+      .type("text/plain")
+      .set("Cache-Control", "no-store")
+      .send(challenge.slice(0, 256));
   } catch (err: unknown) {
     // Fail-closed catch: log WITHOUT any token/config material (D-14).
     logger.warn("[connectors] whatsapp GET handshake resolution failed — failing closed", {
@@ -1261,6 +1317,13 @@ connectorsWebhookRouter.post("/whatsapp/:connectorId/webhook", async (req: Reque
     // BEFORE the signature compare (P-3 — a caller without the row cannot
     // possess the app secret).
     if (!connector || connector.deletedAt !== null) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+
+    // (c2) Platform gate — this handler is WhatsApp-only (T-247 hardening,
+    // mirroring the Slack handler). Fail closed on a row of another platform.
+    if (connector.platform !== "whatsapp") {
       res.status(404).json({ error: "Not found" });
       return;
     }
@@ -1342,23 +1405,37 @@ connectorsWebhookRouter.post("/whatsapp/:connectorId/webhook", async (req: Reque
             });
             return;
           }
-          const msg = adapter.parseIncomingWebhook(req.body);
-          if (!msg) {
+          // Cloud API batches several messages into ONE delivery: prefer the
+          // batch parser when the adapter provides it, so no message is
+          // silently dropped after the HTTP 200 ACK (the platform does not
+          // redeliver an acknowledged webhook). Single-message adapters fall
+          // back to the original call.
+          const parsed: ReturnType<
+            NonNullable<typeof adapter.parseIncomingWebhookBatch>
+          > = adapter.parseIncomingWebhookBatch
+            ? adapter.parseIncomingWebhookBatch(req.body, connector)
+            : (() => {
+                const one = adapter.parseIncomingWebhook(req.body, connector);
+                return one ? [one] : [];
+              })();
+          if (parsed.length === 0) {
             // statuses-only / non-messages payload — dropped at the parse
             // boundary (D-06 silent drop).
             return;
           }
-          void handleIncomingMessage(
-            connector as unknown as Parameters<typeof handleIncomingMessage>[0],
-            msg
-          ).catch((err: unknown) => {
-            // handleIncomingMessage owns its own error paths (D-12) — this
-            // catch is the setImmediate-safety net (no unhandled rejection).
-            logger.error("[connectors] webhook async pipeline failed", {
-              connectorId: connector.id,
-              error: err instanceof Error ? err.message : String(err),
+          for (const msg of parsed) {
+            void handleIncomingMessage(
+              connector as unknown as Parameters<typeof handleIncomingMessage>[0],
+              msg
+            ).catch((err: unknown) => {
+              // handleIncomingMessage owns its own error paths (D-12) — this
+              // catch is the setImmediate-safety net (no unhandled rejection).
+              logger.error("[connectors] webhook async pipeline failed", {
+                connectorId: connector.id,
+                error: err instanceof Error ? err.message : String(err),
+              });
             });
-          });
+          }
         } catch (err: unknown) {
           logger.error("[connectors] webhook async arm failed", {
             connectorId: connector.id,
@@ -1375,6 +1452,63 @@ connectorsWebhookRouter.post("/whatsapp/:connectorId/webhook", async (req: Reque
       error: err instanceof Error ? err.message : String(err),
     });
     res.status(404).json({ error: "Not found" });
+  }
+});
+
+/**
+ * @openapi
+ * /connectors/{id}/cost:
+ *   get:
+ *     tags: [Connectors]
+ *     summary: Per-connector spend aggregate (connector:view holders) — Phase 232 (COST-02/D-04)
+ *     description: |
+ *       The connector card's "Spese" strip feed: Σ over the connector's SESSIONS' chats' ledger rows
+ *       (ConnectorSession.chatId — 198 D-08 link already exists). Per-currency original (list price) +
+ *       billed (client-billed stamped — billed ?? original); per-chat breakdown; Decimal-summed, ONE round.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string, format: uuid }
+ *       - in: query
+ *         name: days
+ *         schema: { type: number, enum: [7, 30, 90], default: 30 }
+ *     responses:
+ *       200:
+ *         description: The per-connector spend summary (the WidgetCostSummary shape — D-04 same-form doctrine)
+ *       400: { description: Invalid connector ID }
+ *       401: { description: Authentication required }
+ *       403: { description: Insufficient permissions }
+ *       404: { description: Connector not found }
+ */
+// GET /:id/cost — Phase 232 (COST-02): the per-connector spend — walks the
+// connector's SESSIONS' chats (chatId 198 D-08) → the ledger rows; reuses
+// the widgetCostService's summarizer (the D-04 same-form doctrine).
+router.get("/:id/cost", requirePermission("connector:view"), async (req: Request, res: Response) => {
+  try {
+    const paramResult = connectorIdParamSchema.safeParse(req.params);
+    if (!paramResult.success) {
+      res.status(400).json({ error: "Invalid connector ID", details: paramResult.error.flatten().fieldErrors });
+      return;
+    }
+    const { id } = paramResult.data;
+    const daysRaw = Number(req.query.days);
+    const days = [7, 30, 90].includes(daysRaw) ? daysRaw : 30;
+
+    const connector = await prisma.chatConnector.findFirst({ where: { id } });
+    // 404-hide (the mcp.ts:158-163 pattern — cross-org = nonexistent).
+    if (!connector || connector.organizationId !== req.organizationId) {
+      res.status(404).json({ error: "Connector not found" });
+      return;
+    }
+    const summary = await getConnectorCost(id, days);
+    res.json(summary);
+  } catch (err: unknown) {
+    logger.error("[connectors] Error fetching connector cost", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 

@@ -1,3 +1,4 @@
+<!-- generated-by: gsd-doc-writer -->
 # ENCRYPTION_KEY Rotation Runbook
 
 Operator runbook for rotating the at-rest encryption key (AES-256-GCM, 32-byte)
@@ -42,9 +43,8 @@ fallback), you do NOT need `LEGACY_PREVIOUS_ENCRYPTION_KEYS` — the decrypt
 chain keeps the scrypt tail so pre-override ciphertexts stay decryptable
 .
 
-3. **Run the rotation CLI to re-encrypt existing blobs** (providers.apiKey,
-backup_destinations.config, sso_configs.clientSecretEncrypted) to the new
-key:
+3. **Run the rotation CLI to re-encrypt existing blobs** (every entry in the
+registry — see "Scope") to the new key:
 ```bash
 pnpm --filter server rotate-encryption-key
 ```
@@ -60,9 +60,9 @@ pnpm --filter server verify-encryption-key
 ```
 Exit code 0 means all blobs are on the new key and none are undecryptable.
 If `below_active > 0`, re-run `rotate-encryption-key --resume` (the sweep
-was likely interrupted). If `undecryptable > 0`, inspect the reported
-`{table, id, error}` rows and resolve the root cause before retrying. Do
-NOT proceed to step 5 until both are 0.
+was likely interrupted). If `undecryptable > 0`, inspect which column shows
+the non-zero count in the per-column verify output and resolve the root cause
+before retrying. Do NOT proceed to step 5 until both are 0.
 
 5. **Upgrade to the build.** The server will refuse to boot in
 production without `ENCRYPTION_KEY` set — there is no grace-period flag
@@ -100,40 +100,65 @@ key). If a **backup restore** starts failing with
 
 ## Scope
 
-**In scope (the 2-column sweep registry — `providers.apiKey` and
-`backup_destinations.config`). These are NOT the only encrypted columns in
-the schema: `sso_configs.clientSecretEncrypted` is also encrypted via
-`ctx.encrypt()` — delegated to the core `encryptionService` via the PluginContext (`simmetric-enterprise/src/services/ssoService.ts:175`)
-and decrypted in `simmetric-enterprise/src/routes/oidc.ts` and
-`simmetric-enterprise/src/services/samlStrategy.ts`, but it is excluded from the
-sweep registry:**
+**In scope: the complete sweep registry.** The single source of truth is
+`packages/server/scripts/encrypted-columns.ts` (`ENCRYPTED_COLUMNS`), imported
+by both `rotate-encryption-key` and `verify-encryption-key`, so the sweep and
+the verification pass can never drift from each other. It was derived by
+enumerating every `encrypt(` / `ctx.encrypt(` call site and every `*Encrypted`
+column across `packages/server/prisma/*.prisma`. Entry ids are
+`${table}.${column}` — the key used by per-entry summaries and by the resume
+marker.
 
-| Table | Column | Soft-deletable? | Sweep behavior |
+| Entry id | Table / column | Soft-deletable? | Sweep behavior |
 | ---------------------- | ---------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `providers` | `apiKey` | NO (no `deletedAt` field) | All rows visited. |
-| `backup_destinations` | `config` | YES (`deletedAt DateTime?`) | All rows visited, **including `deletedAt IS NOT NULL`** (soft-deleted tombstones still brick a restore if the old key is removed). |
+| `provider.apiKey` | `providers.apiKey` | NO (no `deletedAt` field) | All rows visited. |
+| `backupDestination.config` | `backup_destinations.config` | **YES** (`deletedAt DateTime?`) | All rows visited, **including `deletedAt IS NOT NULL`** — one of two soft-deletable registry tables (the other is `chat_connectors`); tombstones still brick a restore if the old key is removed. |
+| `userProviderKey.apiKeyEncrypted` | `user_provider_keys.apiKeyEncrypted` | NO | Per-user provider keys, all rows visited. |
+| `mCPConnection.credentialsEncrypted` | `mcp_connections.credentialsEncrypted` | NO | MCP OAuth credential blobs, all rows visited. |
+| `chatConnector.botTokenEncrypted` | `chat_connectors.botTokenEncrypted` | **YES** (`deletedAt DateTime?`; registry sets `includeDeleted: false`) | Connector bot tokens, all rows visited (the sweep applies no `deletedAt` filter). |
+| `chatConnector.configEncrypted` | `chat_connectors.configEncrypted` | **YES** (`deletedAt DateTime?`; registry sets `includeDeleted: false`) | Per-platform connector config (incl. signing/app secrets), all rows visited (the sweep applies no `deletedAt` filter). |
+| `pluginInstall.licenseKeyEncrypted` | `plugin_installs.licenseKeyEncrypted` | NO | Plugin license material, all rows visited. |
+| `dlpEntity.originalEncrypted` | `dlp_entities.originalEncrypted` | NO | DLP original plaintext, all rows visited. |
+| `ssoConfig.clientSecretEncrypted` | `sso_configs.clientSecretEncrypted` | NO | Enterprise SSO client secret, all rows visited. |
+| `ssoConfig.ldapBindPasswordEncrypted` | `sso_configs.ldapBindPasswordEncrypted` | NO | Enterprise LDAP bind password, all rows visited. |
+| `mfaCredential.secretEncrypted` | `mfa_credentials.secretEncrypted` | NO | Active MFA TOTP secret (nullable until enrollment confirm), all rows visited. |
+| `mfaCredential.pendingSecretEncrypted` | `mfa_credentials.pendingSecretEncrypted` | NO | Pending first-enrollment / re-enrollment MFA secret (nullable), all rows visited. |
+| `systemConfig.value` | `system_config.value` | NO | **Key-scoped** — only `SMTP_PASS` and `INSTANCE_LICENSE` rows are scanned. |
 
-`backup_destinations.config` is encrypted via
-`simmetric-enterprise/src/services/backup/backupEncryption.ts` (`encryptConfig` /
-`decryptConfig`), which wraps `encryptionService.encrypt` / `decrypt`.
+`backup_destinations.config` is encrypted by the enterprise backup helper
+(`backupEncryption.ts` `encryptConfig` / `decryptConfig`) over the core
+`encryptionService` primitive. The enterprise SSO service writes
+`clientSecretEncrypted` and `ldapBindPasswordEncrypted` through the core
+`ctx.encrypt` delegate — same key, same ciphertext format — so both are fully
+rotatable by this CLI.
+
+**`systemConfig.value` is the one key-scoped entry.** `system_config` mixes
+ciphertext with plaintext values: only `SMTP_PASS` (written encrypted in
+`systemConfigService.updateSettings`) and `INSTANCE_LICENSE` (written encrypted
+in `routes/license.ts`) hold ciphertext. Every other value — including the
+`encryption_key_rotation_progress` marker — is plaintext and is NEVER decrypted
+or classified by this tool. Because the entry scans a subset, the verifier
+declares the scope explicitly: it reports `scoped: true`, the `excluded` count
+of rows outside the key filter, and the scope note in both the human output and
+the `--json` `per_column` payload, instead of printing a clean pass while
+silently ignoring the rest of the table. The gate is still computed only over
+the scanned rows.
 
 **Out of scope (NOT encrypted — do NOT attempt to re-encrypt):**
 
-- `system_config` — all values are stored as plaintext strings; no
-`encrypt()` / `decrypt()` call touches any `SystemConfig` row.
 - `mcp_connections.headers` — plaintext `JSON.stringify` output, read via
-`JSON.parse`. No `encrypt()`.
+  `JSON.parse`. No `encrypt()`, deliberately absent from the registry.
+- A stateless sealed token (the enterprise `restorePlanToken`) is not a column
+  and is not swept.
 
 Claiming or sweeping either of the above would call `decrypt()` on plaintext
-and abort fail-closed on every row (see Pitfall 2 in the static-registry
-comments of `packages/server/scripts/rotate-encryption-key.ts` and
-`packages/server/scripts/verify-encryption-key.ts`). The rotation and
-verification CLIs hard-code the 2-column
-registry above; they do NOT runtime-`grep encrypt(`.
+and abort fail-closed on every row. The rotation and verification CLIs consume
+the shared static registry in `packages/server/scripts/encrypted-columns.ts`;
+they do NOT runtime-`grep encrypt(`.
 
 ## Pre-requisites
 
-- Node.js >= 24, pnpm 11.x, a running PostgreSQL 16 instance.
+- Node.js >= 26, pnpm 12.x, a running PostgreSQL 16 instance.
 - Operator shell access on the server host (the CLIs are not exposed over HTTP).
 - A freshly generated **new** `ENCRYPTION_KEY`:
 
@@ -192,12 +217,13 @@ that makes the next steps reversible.
 
 3. **Run a dry-run of the rotation CLI (no writes).**
 ```bash
-pnpm --filter server rotate-encryption-key -- --dry-run
+pnpm --filter server rotate-encryption-key --dry-run
 ```
-This walks the 2-column sweep registry, decrypts each row with the chain,
-and reports what would change. No rows are written. Review the summary
-(`visited` / `skipped` / `reEncrypted` / `legacyDetected` counts per
-column). Active rows are folded into `skipped`; in dry-run mode
+This walks the full sweep registry (one entry per encrypted column), decrypts
+each row with the chain, and reports what would change — one summary per entry
+id. No rows are written and the progress marker is not written either. Review
+the summary (`visited` / `skipped` / `reEncrypted` / `legacyDetected` counts
+per entry id). Active rows are folded into `skipped`; in dry-run mode
 `legacyDetected` is the count of rows that would be re-encrypted and
 `reEncrypted` stays 0. There is no `undecryptable` count: the CLI
 aborts fail-closed on the first row it cannot decrypt with the full
@@ -219,11 +245,13 @@ marker never stores the key itself.
 
 **On interruption:** re-run with `--resume`:
 ```bash
-pnpm --filter server rotate-encryption-key -- --resume
+pnpm --filter server rotate-encryption-key --resume
 ```
-The CLI reads the marker and continues from `lastTable` / `lastId`. A
-marker whose `toKeyFingerprint` does not match the current
-`ENCRYPTION_KEY` is ignored (it belongs to a different rotation).
+The CLI reads the marker and continues from `lastTable` (a registry entry id,
+`table.column`) / `lastId`. A marker whose `toKeyFingerprint` does not match
+the current `ENCRYPTION_KEY` is ignored (it belongs to a different rotation).
+A pre-expansion marker still holding a bare model name matches no entry and
+therefore starts a fresh sweep — safe, because rotation is idempotent.
 
 5. **Run the verification pass. Gate: `below_active = 0`.**
 ```bash
@@ -240,15 +268,15 @@ previous / scrypt key), and `undecryptable`. The acceptance gate is:
 The script exits `0` on pass and `1` on failure (CI / operator
 scriptable). For machine-readable output:
 ```bash
-pnpm --filter server verify-encryption-key -- --json
+pnpm --filter server verify-encryption-key --json
 ```
 
 **If `below_active > 0` or `undecryptable > 0`: do NOT remove the old
 key from `LEGACY_PREVIOUS_ENCRYPTION_KEYS`.** Investigate: re-run the
 rotation with `--resume` (a row may have been missed because the sweep
-was interrupted), or inspect the `{table, id, error}` reported by the
-fail-closed abort. The old key in the chain is what keeps `legacy` rows
-readable — removing it before `below_active = 0` would brick them.
+was interrupted), or inspect the fail-closed abort message, which names
+`<table>.id=<id>` for the row it could not decrypt. The old key in the chain
+is what keeps `legacy` rows readable — removing it before `below_active = 0` would brick them.
 
 The verify pass also doubles as a **pre-rotation audit**: running it
 before step 3 classifies the fleet as it stands today (all rows will be
@@ -262,8 +290,13 @@ before the old key is removed from `LEGACY_PREVIOUS_ENCRYPTION_KEYS`:
 
 1. Restore the **old** `ENCRYPTION_KEY` value in the root `.env`
 (the value that was current before step 2).
-2. Keep `LEGACY_PREVIOUS_ENCRYPTION_KEYS` as-is (or clear it — both are
-safe; see rationale below).
+2. Put the **new** key in `LEGACY_PREVIOUS_ENCRYPTION_KEYS` and **remove the
+old key from that list** (it is now the current key). If several historical
+keys are needed, keep them too: `<new-key>,<other historical keys>`. Do NOT
+leave the old key in the list while it is also `ENCRYPTION_KEY`: the chain
+builder appends the scrypt tail only when no previous-key entry equals the
+current key (`getDecryptKeyChain()` in `encryptionService.ts`), and pre-override
+scrypt blobs become undecryptable otherwise.
 3. Restart the server.
 
 The multi-key decrypt layer tries keys in order: **current → previous →
@@ -271,15 +304,26 @@ scrypt**. Restoring the old key as `current` makes every blob decryptable
 again, because:
 
 - rows the sweep already re-encrypted with the new key decrypt via the
-previous-key entries in `LEGACY_PREVIOUS_ENCRYPTION_KEYS` (the new key is
-now in the chain tail),
+`LEGACY_PREVIOUS_ENCRYPTION_KEYS` entry added in step 2 (the new key now sits
+immediately after the restored current key),
 - rows the sweep never reached still decrypt with the restored current key
 directly,
-- pre-override scrypt blobs still decrypt via the `JWT_SECRET` fallback.
+- pre-override scrypt blobs still decrypt via the `JWT_SECRET` tail, which
+`getDecryptKeyChain()` appends because the old key has been removed from
+`LEGACY_PREVIOUS_ENCRYPTION_KEYS` and therefore no longer equals the current
+key.
 
-**No data loss occurs as long as rollback is performed before removing the
-old key from `LEGACY_PREVIOUS_ENCRYPTION_KEYS`.** This is why the old key
-MUST stay in the chain until `below_active = 0` is sustained (see below).
+**No data loss occurs only when the new key is in the decrypt chain.** The
+key that encrypted the already-rotated rows (the new key) must be reachable —
+put it in `LEGACY_PREVIOUS_ENCRYPTION_KEYS` before restarting. Merely restoring
+the old key as `ENCRYPTION_KEY` while leaving the old key in that list is a
+rollback that leaves new-key rows undecryptable: `getDecryptKeyChain()` builds
+`[ENCRYPTION_KEY, ...LEGACY_PREVIOUS_ENCRYPTION_KEYS, scrypt?]`, and the new
+key appears nowhere in it (the resume marker stores only fingerprints), so
+every row already re-encrypted with the new key fails with
+`Unable to decrypt (no key in chain matched)`. The old key MUST stay in the
+chain until `below_active = 0` is sustained (see below), and a rollback MUST
+add the new key in its place.
 
 ## Post-verification (deferred — NOT part of v0.14)
 
@@ -314,12 +358,11 @@ in production.
 
 **Fail-closed on an undecryptable row.** If the rotation CLI encounters a
 row whose ciphertext cannot be decrypted with any key in the chain
-(current + previous + scrypt), it aborts the sweep immediately with a
-structured error:
+(current + previous + scrypt), it aborts the sweep immediately. The thrown
+error names the failing row; the CLI entrypoint prints it as:
 
 ```
-Fail-closed: cannot decrypt <table>.id=<id> with any key in chain
-{ table, id, error }
+[rotate-encryption-key] Fatal: Fail-closed: cannot decrypt <table>.id=<id> with any key in chain
 ```
 
 No silent skip, no partial corruption. Rows already re-encrypted in
@@ -334,11 +377,11 @@ restarting, or by deleting the corrupt row if it is genuinely garbage),
 re-run:
 
 ```bash
-pnpm --filter server rotate-encryption-key -- --resume
+pnpm --filter server rotate-encryption-key --resume
 ```
 
 The CLI reads the `encryption_key_rotation_progress` marker from
-`system_config` and skips the already-completed tables / rows. A marker
+`system_config` and skips the already-completed entries / rows. A marker
 whose `toKeyFingerprint` does not match the current `ENCRYPTION_KEY` is
 ignored — it belongs to a different rotation attempt.
 
@@ -350,8 +393,8 @@ marker.
 **`below_active > 0` after a full sweep.** The verification pass reports
 `legacy > 0`. Do NOT remove the old key. Re-run the rotation with
 `--resume` (the sweep was likely interrupted); if `undecryptable > 0`,
-inspect the reported `{table, id, error}` and resolve the root cause
-before retrying.
+inspect which column shows the non-zero count in the per-column verify
+output and resolve the root cause before retrying.
 
 ## Backup restore dry-run fails: no key in chain matched
 
@@ -371,12 +414,21 @@ different one).
 
 ### What is (and is not) encrypted
 
-Only the small credential surfaces are encrypted at rest (AES-256-GCM via
-`encryptConfig` at destination create/edit):
+`backup_destinations.config` is encrypted at rest with AES-256-GCM via
+`encryptConfig` / `decryptConfig`
+(`simmetric-enterprise/src/services/backup/backupEncryption.ts`), which wrap
+`encryptionService.encrypt` / `decrypt` at destination create/edit. **This is
+what the restore path decrypts before downloading the ZIP.**
 
-- `backup_destinations.config` — the destination credentials JSON. **This is
-  what the restore path decrypts before downloading the ZIP.**
-- `providers.apiKey` — provider API keys.
+Other credential columns are also encrypted at rest, but none of them is read
+by the backup restore path:
+
+- `providers.apiKey` — provider API keys, encrypted via
+  `encryptionService.encrypt` in `providerService.ts` (not via `encryptConfig`).
+- `user_provider_keys.apiKeyEncrypted`, `mcp_connections.credentialsEncrypted`,
+  `plugin_installs.licenseKeyEncrypted`, `chat_connectors.botTokenEncrypted` /
+  `configEncrypted`, `dlp_entities.originalEncrypted`, and the enterprise
+  `sso_configs.clientSecretEncrypted` / `ldapBindPasswordEncrypted`.
 
 **The backup ZIP itself is NOT encrypted** (plaintext archive; the stored
 checksum is of the plaintext ZIP). Consequence: once the destination config
@@ -476,19 +528,19 @@ invalid entry (not exactly 32 bytes after base64 decode) throws with the
 
 ```bash
 # 1. Dry-run (no writes) — reports what would change
-pnpm --filter server rotate-encryption-key -- --dry-run
+pnpm --filter server rotate-encryption-key --dry-run
 
 # 2. Full sweep — re-encrypts every legacy row, idempotent + resumable
 pnpm --filter server rotate-encryption-key
 
 # 3. Resume from the progress marker after an interruption / fail-closed abort
-pnpm --filter server rotate-encryption-key -- --resume
+pnpm --filter server rotate-encryption-key --resume
 
 # 4. Verify — gate: below_active = 0 && undecryptable = 0 (exit 0 on pass, 1 on fail)
 pnpm --filter server verify-encryption-key
 
 # 5. Verify, machine-readable (single-line JSON to stdout)
-pnpm --filter server verify-encryption-key -- --json
+pnpm --filter server verify-encryption-key --json
 ```
 
 Both CLIs are tsx-run from `packages/server/scripts/` and are NOT mounted

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -10,12 +10,13 @@ import { S3Provider } from "./storage/s3Provider";
 
 // Re-export for consumers + tests (the default arm's class is part of the
 // module's public surface, vectorStore-style).
+export { LocalFSProvider } from "./storage/localFsProvider";
 /**
  * @enterpriseConsumed — RUNTIME-imported by the private enterprise repo
  * (services/backup/providers/providerRegistry.ts dynamic import of
  * S3Provider). knip cannot see the private repo.
  */
-export { LocalFSProvider, S3Provider };
+export { S3Provider } from "./storage/s3Provider";
 
 /**
  * StorageProvider — the storage strategy interface (Phase 184, SAAS-03).

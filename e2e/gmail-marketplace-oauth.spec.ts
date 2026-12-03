@@ -68,12 +68,12 @@
  */
 
 import { test, expect, type APIRequestContext } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 import http from "node:http";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (admin-owned, globalSetup-seeded)
-const SERVER_URL = "http://localhost:3000";
 // Fixed ports (45912-style convention — the playwright.config webServer env
 // passes GMAIL_API_BASE_URL / COLLECTOR_URL / OLLAMA_BASE_URL / OAUTH_*
 // derived from these same constants to the server process).
@@ -405,7 +405,7 @@ async function startFakeIdp(): Promise<{ server: http.Server; ownsPort: boolean 
 }
 
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -420,14 +420,14 @@ async function enableConnectorSkills(
   token: string,
   names: string[],
 ): Promise<string[]> {
-  const cfgRes = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
+  const cfgRes = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
     headers: { Authorization: `Bearer ${token}` },
     timeout: 8000,
   });
   expect(cfgRes.ok(), `agent-config read failed: ${cfgRes.status()}`).toBeTruthy();
   const cfg = (await cfgRes.json()) as { enabledSkills: string[] };
   const merged = Array.from(new Set([...(cfg.enabledSkills ?? []), ...names]));
-  const putRes = await request.put(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
+  const putRes = await request.put(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/agent-config`, {
     headers: { Authorization: `Bearer ${token}` },
     data: {
       enabledSkills: merged,
@@ -453,19 +453,19 @@ async function enableConnectorSkills(
  */
 async function createModelNullChat(request: APIRequestContext, token: string): Promise<string> {
   const headers = { Authorization: `Bearer ${token}` };
-  await request.post(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chat`, {
+  await request.post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
     headers,
     data: { message: "e2e gmail marketplace oauth setup" },
     timeout: 15_000,
   }).catch(() => { /* Chat row persists even when the agent errors */ });
-  const res = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats`, { headers, timeout: 8000 });
+  const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, { headers, timeout: 8000 });
   expect(res.ok(), `chat list fetch failed: ${res.status()}`).toBeTruthy();
   const chats = await res.json();
   const list = Array.isArray(chats) ? chats : (chats as { chats: unknown[] }).chats;
   if (!Array.isArray(list) || list.length === 0) throw new Error("createModelNullChat: no chats returned");
   const chatId = (list as Array<{ id: string }>)[0].id;
   const patchRes = await request.patch(
-    `${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats/${chatId}/model`,
+    `${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats/${chatId}/model`,
     { headers, data: { model: "deepseek-v4-flash:cloud" }, timeout: 8000 },
   );
   expect(patchRes.ok(), `chat model patch failed: ${patchRes.status()}`).toBeTruthy();
@@ -479,7 +479,7 @@ async function runChat(
   chatId: string,
   message: string,
 ): Promise<{ response: string; toolCalls: Array<{ tool: string; input?: unknown; output?: unknown }>; iterations: number }> {
-  const res = await request.post(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chat`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chat`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { message, chatId },
     timeout: 120_000,
@@ -527,7 +527,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // The GMAIL_API_BASE_URL / COLLECTOR / OLLAMA overrides ride the SAME
     // env object as the OAUTH_* overrides, so the probe gates every gmail
     // fetch too (no tool can execute before this passes).
-    const probe = await request.post(`${SERVER_URL}/api/mcp-connections`, {
+    const probe = await request.post(`${SERVER_ORIGIN}/api/mcp-connections`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: {
         name: "E2E Gmail Probe (temp)",
@@ -545,12 +545,12 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     }
     const probeBody = (await probe.json()) as { id: string };
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${probeBody.id}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     if (!startRes.ok()) {
       skipReason = `oauth start probe failed (${startRes.status()})`;
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${probeBody.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
       return;
@@ -558,14 +558,14 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     const probeStart = (await startRes.json()) as { authorizeUrl: string };
     if (!probeStart.authorizeUrl.startsWith(`http://127.0.0.1:${FAKE_IDP_PORT}`)) {
       skipReason = `server process did not pick up the E2E overrides (authorizeUrl: ${probeStart.authorizeUrl.split("?")[0]}) — restart the E2E server with the playwright config`;
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${probeBody.id}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
       return;
     }
     // Probe OK — clean up the probe connection (the flow connection is the
     // MARKETPLACE-installed one, created below through the catalog route).
-    await request.delete(`${SERVER_URL}/api/mcp-connections/${probeBody.id}`, {
+    await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${probeBody.id}`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     }).catch(() => {});
 
@@ -586,15 +586,15 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // have hard-deleted the marketplace connection.
     for (const connectionId of [oauthConnectionId, nonOauthConnectionId]) {
       if (!connectionId) continue;
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${connectionId}/oauth`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${connectionId}/oauth`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
-      await request.delete(`${SERVER_URL}/api/mcp-connections/${connectionId}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-connections/${connectionId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
     }
     for (const docId of createdDocumentIds.splice(0)) {
-      await request.delete(`${SERVER_URL}/api/documents/${docId}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/documents/${docId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
     }
@@ -602,7 +602,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // connections were removed above; 404 tolerates a re-run).
     for (const entryId of [oauthEntryId, nonOauthEntryId]) {
       if (!entryId) continue;
-      await request.delete(`${SERVER_URL}/api/mcp-marketplace/${entryId}`, {
+      await request.delete(`${SERVER_ORIGIN}/api/mcp-marketplace/${entryId}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => { /* best-effort cleanup */ });
     }
@@ -625,7 +625,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
 
     // Create the OAUTH catalog entry through the plan-02 schema-validated
     // route (url is a placeholder — no MCP server behind an oauth entry).
-    const createRes = await request.post(`${SERVER_URL}/api/mcp-marketplace`, {
+    const createRes = await request.post(`${SERVER_ORIGIN}/api/mcp-marketplace`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: {
         name: "E2E Gmail OAuth Entry",
@@ -645,7 +645,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
 
     // Install → 201.
     const installRes = await request.post(
-      `${SERVER_URL}/api/mcp-marketplace/${oauthEntryId}/install`,
+      `${SERVER_ORIGIN}/api/mcp-marketplace/${oauthEntryId}/install`,
       {
         headers: { Authorization: `Bearer ${adminToken}` },
         data: { workspaceId: WORKSPACE_ID },
@@ -665,7 +665,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // E2E leak pin: the connection list NEVER carries
     // credentialsEncrypted/oauthError (195/196 posture re-pinned).
     const listRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(listRes.ok()).toBeTruthy();
@@ -683,7 +683,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     if (!oauthConnectionId) return;
 
     const startRes = await request.post(
-      `${SERVER_URL}/api/mcp-connections/${oauthConnectionId}/oauth/start`,
+      `${SERVER_ORIGIN}/api/mcp-connections/${oauthConnectionId}/oauth/start`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(startRes.ok()).toBeTruthy();
@@ -696,7 +696,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // Simulate the browser redirect: GET the PUBLIC callback with code+state
     // (no Authorization header — the 195 public-mount contract).
     const cbRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections/oauth/callback?code=e2e-gmail-code&state=${encodeURIComponent(state!)}`,
+      `${SERVER_ORIGIN}/api/mcp-connections/oauth/callback?code=e2e-gmail-code&state=${encodeURIComponent(state!)}`,
       { timeout: 10_000, maxRedirects: 0, failOnStatusCode: false },
     );
     expect([302, 303]).toContain(cbRes.status());
@@ -704,7 +704,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
 
     // The statuses enrichment serves the badge-matrix set the frontend
     // renders from — the marketplace-installed row is now authorized.
-    const statusesRes = await request.get(`${SERVER_URL}/api/mcp-connections/statuses`, {
+    const statusesRes = await request.get(`${SERVER_ORIGIN}/api/mcp-connections/statuses`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       timeout: 8000,
     });
@@ -782,7 +782,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // Pitfall 3 at the E2E layer: the Document row exists in the workspace
     // documents list (the bridge created it BEFORE dispatch).
     const listRes = await request.get(
-      `${SERVER_URL}/api/documents?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/documents?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(listRes.ok()).toBeTruthy();
@@ -803,7 +803,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // hit its documented host (195 fail-open contract, non-200 tolerated —
     // the wipe proceeds either way; logged provider+status only).
     const uninstallRes = await request.post(
-      `${SERVER_URL}/api/mcp-marketplace/${oauthEntryId}/uninstall`,
+      `${SERVER_ORIGIN}/api/mcp-marketplace/${oauthEntryId}/uninstall`,
       {
         headers: { Authorization: `Bearer ${adminToken}` },
         data: { workspaceId: WORKSPACE_ID },
@@ -816,7 +816,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // entry (the credential blob died with the row — SC-3's no-orphan-secrets
     // proof at the E2E layer).
     const listRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(listRes.ok()).toBeTruthy();
@@ -828,7 +828,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     }
 
     // Statuses shows no orphan row for the entry either.
-    const statusesRes = await request.get(`${SERVER_URL}/api/mcp-connections/statuses`, {
+    const statusesRes = await request.get(`${SERVER_ORIGIN}/api/mcp-connections/statuses`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       timeout: 8000,
     });
@@ -849,7 +849,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // default and the connectMCPServer auto-connect fires (the placeholder
     // URL fails benignly — connectionErrors/lastError surface tolerated, the
     // 196 known quirk; Pitfall 2 in the 197-RESEARCH posture).
-    const createRes = await request.post(`${SERVER_URL}/api/mcp-marketplace`, {
+    const createRes = await request.post(`${SERVER_ORIGIN}/api/mcp-marketplace`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: {
         name: "E2E Non-OAuth Entry (regression)",
@@ -866,7 +866,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     expect(entry.oauthProvider ?? null).toBeNull();
 
     const installRes = await request.post(
-      `${SERVER_URL}/api/mcp-marketplace/${nonOauthEntryId}/install`,
+      `${SERVER_ORIGIN}/api/mcp-marketplace/${nonOauthEntryId}/install`,
       {
         headers: { Authorization: `Bearer ${adminToken}` },
         data: { workspaceId: WORKSPACE_ID },
@@ -891,7 +891,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // (a crash-level failure would have deleted it — the 196 semantics).
     await new Promise((r) => setTimeout(r, 500));
     const listRes = await request.get(
-      `${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(listRes.ok()).toBeTruthy();
@@ -902,7 +902,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     // Uninstall → 200 → row GONE (existing marketplace-lifecycle semantics
     // unchanged — the revoke hook no-ops on a non-oauth row).
     const uninstallRes = await request.post(
-      `${SERVER_URL}/api/mcp-marketplace/${nonOauthEntryId}/uninstall`,
+      `${SERVER_ORIGIN}/api/mcp-marketplace/${nonOauthEntryId}/uninstall`,
       {
         headers: { Authorization: `Bearer ${adminToken}` },
         data: { workspaceId: WORKSPACE_ID },
@@ -911,7 +911,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     );
     expect(uninstallRes.ok(), `non-oauth uninstall failed: ${uninstallRes.status()}`).toBeTruthy();
     const list2Res = await request.get(
-      `${SERVER_URL}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
+      `${SERVER_ORIGIN}/api/mcp-connections?workspaceId=${WORKSPACE_ID}`,
       { headers: { Authorization: `Bearer ${adminToken}` }, timeout: 8000 },
     );
     expect(list2Res.ok()).toBeTruthy();

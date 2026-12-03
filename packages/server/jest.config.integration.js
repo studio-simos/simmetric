@@ -6,6 +6,18 @@ module.exports = {
   testMatch: ["**/__tests__/**/*.integration.test.ts"],
   globalSetup: "<rootDir>/jest.globalSetup.js",
   globalTeardown: "<rootDir>/jest.globalTeardown.js",
+  // Mirrors the unit config's loader so a bare package-local run and the CI job
+  // resolve the SAME database. `setupFiles` runs BEFORE `setupFilesAfterEnv`,
+  // so the worker's `BASE_DB_URL` in `jest.setup.integration.ts` is computed
+  // from `.env.test` and the per-file clone lands on the server globalSetup
+  // prepared. `dotenv.config()` is NON-overriding, so a CI/CLI-exported
+  // DATABASE_URL, JWT_SECRET, NODE_ENV, COLLECTOR_SECRET or LICENSE_KEY still
+  // wins over the tracked fixture.
+  // Deliberate consequence: `setupEnv.ts`'s LICENSE_KEY "" fallback pins local
+  // integration runs to Community tier, matching CI's non-JWT `ci-test-license`
+  // (crossTenant.integration.test.ts already forces Community for the same
+  // reason).
+  setupFiles: ["<rootDir>/src/__tests__/helpers/setupEnv.ts"],
   setupFilesAfterEnv: ["<rootDir>/jest.setup.integration.ts"],
   moduleNameMapper: {
     "^@simmetric-chat/shared$": "<rootDir>/../shared/dist/index.js",

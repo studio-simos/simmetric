@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -145,7 +145,12 @@ import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
 import { connectMCPServer } from "../agent/mcpClient";
-import { signOAuthState, consumeVerifier } from "../services/oauthStateService";
+import {
+  signOAuthState,
+  __clearPkceVerifiersForTest,
+  PKCE_VERIFIER_MAX_ENTRIES,
+  PKCE_VERIFIER_MAX_PER_CONNECTION,
+} from "../services/oauthStateService";
 
 // The deny-flag holder lives on the mocked auth module — bind it at test
 // level via the MOCKED module (a plain require resolves the jest.mock
@@ -159,6 +164,13 @@ const app = createApp();
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
 }
+
+// The PKCE store (and its per-connection index) is module-level process state:
+// isolate every test so quota accounting from one test never leaks into the
+// next route assertion.
+beforeEach(() => {
+  __clearPkceVerifiersForTest();
+});
 
 const CONN_ID = "550e8400-e29b-41d4-a716-446655440001";
 
@@ -338,6 +350,56 @@ describe("POST /api/mcp-connections/:connectionId/oauth/start (D-07/D-15)", () =
       .set(adminAuth());
 
     expect(res.body.authorizeUrl).not.toContain("client_secret");
+  });
+
+  it("returns 429 + Retry-After when THIS connection is at its PKCE quota (attributable refusal)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
+    for (let i = 0; i < PKCE_VERIFIER_MAX_PER_CONNECTION; i += 1) {
+      signOAuthState(CONN_ID);
+    }
+
+    const res = await request(app)
+      .post(`/api/mcp-connections/${CONN_ID}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(429);
+    expect(res.headers["retry-after"]).toBe("600");
+    expect(res.body).toEqual({ error: "Too many pending OAuth starts; retry later" });
+    // No internal details leak (no counts, caps, nonces or class names).
+    expect(JSON.stringify(res.body)).not.toMatch(/quota|nonce|pkce|10000|5/i);
+    // Refusal happens before any row flip / audit write.
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 + Retry-After when the global PKCE store is saturated (retryable, not 500)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
+    // Fill the global cap with LIVE entries from DISTINCT connections, so the
+    // per-connection quota (not the global bound) is not what refuses CONN_ID.
+    for (let i = 0; i < PKCE_VERIFIER_MAX_ENTRIES; i += 1) {
+      signOAuthState(`global-saturate-${i}`);
+    }
+
+    const res = await request(app)
+      .post(`/api/mcp-connections/${CONN_ID}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBe("600");
+    expect(res.body).toEqual({ error: "OAuth start temporarily unavailable" });
+    expect(JSON.stringify(res.body)).not.toMatch(/quota|nonce|pkce|10000|5/i);
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps the generic 500 path for non-capacity faults (no Retry-After)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockRejectedValueOnce(new Error("db down"));
+
+    const res = await request(app)
+      .post(`/api/mcp-connections/${CONN_ID}/oauth/start`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(500);
+    expect(res.headers["retry-after"]).toBeUndefined();
+    expect(res.body).toEqual({ error: "Internal server error" });
   });
 });
 
@@ -540,5 +602,54 @@ describe("DELETE /api/mcp-connections/:connectionId/oauth (D-14/D-15)", () => {
 
     expect(res.status).toBe(403);
     __mockRbac.deny = false;
+  });
+});
+
+describe("GET /api/mcp-connections/oauth/providers — configured-visibility signal (quick 20261007-mcp-oauth-providers)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    __mockRbac.deny = false;
+  });
+
+  // The route's only inputs are the env-mocked client credentials — google is
+  // configured (GOOGLE_CLIENT_* present in the env mock), microsoft/slack are
+  // not (no MICROSOFT_*/SLACK_* keys).
+  it("returns the per-provider configured booleans (200, mcp:oauth:manage)", async () => {
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/providers")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body.providers).toEqual([
+      { id: "google", configured: true },
+      { id: "microsoft", configured: false },
+      { id: "slack", configured: false },
+    ]);
+  });
+
+  // T-200-13 posture — the browser receives boolean capability, nothing more.
+  it("carries no secret material in the payload (boolean-only surface)", async () => {
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/providers")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    const body = res.body.providers.map((p: Record<string, unknown>) => Object.keys(p).sort());
+    for (const keys of body) {
+      expect(keys).toEqual(["configured", "id"]);
+    }
+  });
+
+  it("returns 403 without mcp:oauth:manage", async () => {
+    __mockRbac.deny = true;
+
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/providers")
+      .set(adminAuth());
+
+    expect(res.status).toBe(403);
   });
 });

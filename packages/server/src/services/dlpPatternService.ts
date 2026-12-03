@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,11 +12,14 @@
  * (spec §2.4 point 2) applied by scanContentAsync when the DB is unreachable.
  *
  * Caching (spec §4.5 + CR-02 185-05):
- * - DB rows cached in-memory per ORG with a 5-minute TTL — cross-instance
- *   changes propagate within the TTL even without shared invalidation. The
- *   CR-02 fix: the cache is keyed by the orgId argument (null key for the
- *   absent-store arm) so one org's rows can never leak into another org's
- *   scans (the pre-185 module-level pair was org-blind).
+ * - DB rows cached in-memory per ORG with a 5-minute TTL. Cross-instance
+ *   changes are now immediate when Redis is configured: a mutation clears
+ *   this process's caches and publishes `dlp-patterns` on the
+ *   `cache:invalidate` bus, and every peer clears on receipt. The 5-minute
+ *   TTL remains the fallback for a missed message; single-instance behaviour
+ *   is unchanged. The CR-02 fix: the cache is keyed by the orgId argument
+ *   (null key for the absent-store arm) so one org's rows can never leak into
+ *   another org's scans (the pre-185 module-level pair was org-blind).
  * - Built-in patterns are GLOBAL safety rails: an org-scoped read always
  *   merges (org's customs OR isBuiltIn) — built-ins redact in EVERY org
  *   (the CR-02 fail-open class is closed). Built-in rows stay pinned to the
@@ -33,6 +36,11 @@
 
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+import {
+  ensureCacheInvalidationSubscriber,
+  onCacheInvalidation,
+  publishCacheInvalidation,
+} from "./cacheInvalidationBus";
 
 /** Canonical row shape returned by the service (plain JSON-safe object). */
 export interface DlpPatternRow {
@@ -57,6 +65,9 @@ export interface CompiledDlpPattern {
 
 /** Spec §4.5 — v1 cross-instance invalidation = 5-minute TTL. */
 const CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Wire topic for the cross-instance invalidation bus (topic name only). */
+export const DLP_PATTERN_CACHE_TOPIC = "dlp-patterns";
 
 /** Spec §4.9 — max 50 CUSTOM (non built-in) patterns per instance. */
 export const MAX_CUSTOM_PATTERNS = 50;
@@ -116,6 +127,10 @@ export async function getActivePatterns(orgId?: string): Promise<DlpPatternRow[]
   if (hit && Date.now() - hit.loadedAt < CACHE_TTL_MS) {
     return hit.rows;
   }
+  // The cache can only be warm after a read, so install the subscriber before
+  // the first population (mirrors registerActiveRun). Idempotent; a no-op
+  // without Redis.
+  ensureCacheInvalidationSubscriber();
   // CR-02: built-ins are org-agnostic in scans — an org-scoped read merges
   // the org's customs with the built-ins (OR), never drops the rails.
   const where = orgId
@@ -167,15 +182,36 @@ export async function countCustomPatterns(): Promise<number> {
 }
 
 /**
+ * Clear EVERY org's row cache AND the compiled-regex map — local only.
+ *
+ * This is the handler registered on the invalidation bus, so it MUST NOT
+ * publish: a received message would republish and the replicas would loop
+ * forever. The exported `invalidateCache()` is the writer-facing entry point.
+ */
+function clearLocalDlpCaches(): void {
+  patternCache.clear();
+  compiledCache.clear();
+}
+
+/**
  * Clear EVERY org's row cache AND the compiled-regex map. Called by every
  * CRUD mutation route (spec §2.4 point 4) and after test mutations that need
  * a deterministic cache state. Org-blind by design: any mutation invalidates
  * all orgs (the next scan of each org reloads its own rows).
+ *
+ * The local clear runs FIRST so a Redis problem can never block or delay the
+ * write; the publish then reaches peers so their next scan reloads from
+ * Postgres instead of waiting for the TTL.
  */
 export function invalidateCache(): void {
-  patternCache.clear();
-  compiledCache.clear();
+  clearLocalDlpCaches();
+  publishCacheInvalidation(DLP_PATTERN_CACHE_TOPIC);
 }
+
+// A topic becomes valid exactly when a handler is registered for it. The
+// registered handler MUST be the private clearer — registering the exported
+// invalidator would republish on every received message (infinite loop).
+onCacheInvalidation(DLP_PATTERN_CACHE_TOPIC, clearLocalDlpCaches);
 
 /** Test-only seam: force-expire the TTL so a test can exercise reload. */
 export function expireCacheForTest(): void {

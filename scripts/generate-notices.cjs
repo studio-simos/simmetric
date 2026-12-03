@@ -14,13 +14,20 @@
  *      dependency — 972+ packages individually enumerated).
  *
  * `pnpm licenses list` reports `Unknown` for 3 packages (combine-errors,
- * flatbuffers, pause) where the license is detected from a LICENSE file
+ * flatbuffers, pause) where the license is detected from a shipped file (LICENSE or README)
  * rather than the `package.json` field; the report footnotes their actual
  * licenses (MIT, Apache-2.0, MIT) detected by license-checker-rseidelsohn
  * so the audit is complete.
  *
- * Exit code: 0 = both files regenerated; 1 = sentinels missing or pnpm call
- * failed (fails loudly, never silently corrupts the notices file).
+ * `--check` (Phase 254, QUAL-01, T-254-02) compares the artifacts that WOULD
+ * be generated against the ones on disk and writes nothing. The audit file's
+ * `**Generated:**` line is filtered from both sides before comparing, exactly
+ * as the CI drift gate does. This is the arm `deps:check` spawns so the local
+ * `pnpm check` chain detects notices drift without mutating the tree.
+ *
+ * Exit code: 0 = both files regenerated (or, with --check, both are current);
+ * 1 = sentinels missing, pnpm call failed, or --check found drift (fails
+ * loudly, never silently corrupts the notices file).
  */
 
 const fs = require('node:fs')
@@ -43,18 +50,69 @@ const UNKNOWN_FOOTNOTES = [
 ]
 
 function fetchLicenses() {
-  try {
-    const raw = execSync('pnpm licenses list --json --prod', {
-      cwd: ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    return JSON.parse(raw)
-  } catch (e) {
-    console.error('Failed to run `pnpm licenses list --json --prod`:')
-    console.error((e.stderr || '') + (e.stdout || ''))
-    process.exit(1)
+  // quick 261007-fsa (licensing drift fix): on pnpm 12 a root-level
+  // `pnpm licenses list --json --prod` enumerates ONLY the ROOT project's own
+  // dependencies (4 rows) — the workspace-enumeration behavior of pnpm 11 is
+  // gone, which under-enumerated THIRD_PARTY_NOTICES.md/docs/LICENSE_AUDIT.md
+  // by ~800 rows and made the CI drift-gate permanently red.
+  // Fix: enumerate EACH workspace package (pnpm-workspace.yaml `packages/*`)
+  // plus the root itself, and MERGE into the single aggregate map the
+  // downstream renderers expect ({license: [{name, versions[], homepage,
+  // author}]}), deduping by package name and UNIONING versions (sorted —
+  // byte-stable output for the drift gate).
+  const dirs = [
+    ROOT,
+    ...fs
+      .readdirSync(path.join(ROOT, 'packages'), { withFileTypes: true })
+      .filter((d) => d.isDirectory() && fs.existsSync(path.join(ROOT, 'packages', d.name, 'package.json')))
+      .map((d) => path.join(ROOT, 'packages', d.name)),
+  ]
+  const merged = {} // license → Map(pkgName → {name, homepage, author, versions:Set})
+  for (const dir of dirs) {
+    let raw
+    try {
+      raw = execSync('pnpm licenses list --json --prod', {
+        cwd: dir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } catch (e) {
+      console.error(`Failed to run \`pnpm licenses list --json --prod\` in ${path.relative(ROOT, dir) || '.'}:`)
+      console.error((e.stderr || '') + (e.stdout || ''))
+      process.exit(1)
+    }
+    const parsed = JSON.parse(raw)
+    for (const [license, pkgs] of Object.entries(parsed)) {
+      for (const pkg of pkgs) {
+        if (!merged[license]) merged[license] = new Map()
+        const entry = merged[license].get(pkg.name)
+        if (entry) {
+          for (const v of pkg.versions || []) entry.versions.add(v)
+          if (!entry.homepage && pkg.homepage) entry.homepage = pkg.homepage
+          if ((!entry.author || entry.author === '—') && pkg.author) entry.author = pkg.author
+        } else {
+          merged[license].set(pkg.name, {
+            name: pkg.name || '—',
+            homepage: pkg.homepage || null,
+            author: pkg.author || null,
+            versions: new Set(pkg.versions || []),
+          })
+        }
+      }
+    }
   }
+  // Re-shape to the pnpm-aggregate form the renderers consume, with the
+  // versions arrays sorted for byte-stable regenerations.
+  const out = {}
+  for (const [license, pkgs] of Object.entries(merged)) {
+    out[license] = Array.from(pkgs.values()).map((p) => ({
+      name: p.name,
+      homepage: p.homepage || undefined,
+      author: p.author || undefined,
+      versions: Array.from(p.versions).sort(),
+    }))
+  }
+  return out
 }
 
 /**
@@ -166,6 +224,10 @@ function renderAuditFile(rows, total, generatedAt) {
   lines.push('> drift-gate (`license-policy-check` job) fails if the committed file is')
   lines.push('> stale relative to the dependency tree.')
   lines.push('')
+  lines.push('Non-standard dependency licenses (weak copyleft, dual-licensed,')
+  lines.push('misdetected SPDX strings) are justified in')
+  lines.push('[`docs/LICENSE_JUSTIFICATIONS.md`](LICENSE_JUSTIFICATIONS.md).')
+  lines.push('')
   lines.push('| License | Package | Version(s) | Homepage | Author |')
   lines.push('|---------|---------|------------|----------|--------|')
   for (const r of rows) {
@@ -175,7 +237,7 @@ function renderAuditFile(rows, total, generatedAt) {
   lines.push('## Footnote: `Unknown` licenses')
   lines.push('')
   lines.push('`pnpm licenses list` reports `Unknown` for packages whose license is')
-  lines.push('detected from a LICENSE file rather than the `package.json` field. The')
+  lines.push('detected from a shipped file (LICENSE or README) rather than the `package.json` field. The')
   lines.push('actual licenses (detected by `license-checker-rseidelsohn`) are:')
   lines.push('')
   lines.push('| Package | Actual license |')
@@ -189,24 +251,14 @@ function renderAuditFile(rows, total, generatedAt) {
 
 function updateNotices(rows, total) {
   const content = fs.readFileSync(NOTICE_FILE, 'utf8')
-  const beginIdx = content.indexOf(BEGIN)
-  const endIdx = content.indexOf(END)
-
-  if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) {
+  const updated = composeNotices(content, rows)
+  if (updated === null) {
     console.error(`Sentinel markers not found in ${NOTICE_FILE}`)
     console.error(`Expected:\n${BEGIN}\n...\n${END}`)
     console.error('The manual narrative sections must be preserved; only the')
     console.error('auto-generated dependency list between the sentinels is replaced.')
     process.exit(1)
   }
-
-  const table = renderNoticeTable(rows)
-  const updated =
-    content.slice(0, beginIdx + BEGIN.length) +
-    '\n' +
-    table +
-    '\n' +
-    content.slice(endIdx)
 
   fs.writeFileSync(NOTICE_FILE, updated)
   console.log(`Regenerated dependency table in THIRD_PARTY_NOTICES.md (${total} packages)`)
@@ -220,13 +272,84 @@ function writeAudit(rows, total, generatedAt) {
   console.log(`Regenerated SPDX report in docs/LICENSE_AUDIT.md (${total} packages)`)
 }
 
+/**
+ * Compose the expected THIRD_PARTY_NOTICES.md content without writing.
+ * Returns null when the sentinel markers are absent/malformed.
+ */
+function composeNotices(content, rows) {
+  const beginIdx = content.indexOf(BEGIN)
+  const endIdx = content.indexOf(END)
+  if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) return null
+  return (
+    content.slice(0, beginIdx + BEGIN.length) +
+    '\n' +
+    renderNoticeTable(rows) +
+    '\n' +
+    content.slice(endIdx)
+  )
+}
+
+const GENERATED_LINE = '**Generated:**'
+
+/** Drop the git-derived `**Generated:**` line so only content drift counts. */
+function stripGeneratedLine(text) {
+  return text
+    .split('\n')
+    .filter((line) => !line.startsWith(GENERATED_LINE))
+    .join('\n')
+}
+
+/**
+ * `--check` mode: compare the artifacts that would be generated against the
+ * ones on disk, writing nothing (T-254-02). Exits 1 naming the drifted file
+ * and the regeneration command.
+ */
+function checkArtifacts(noticeRows, auditRows, total, generatedAt) {
+  const drifted = []
+
+  const currentNotices = fs.readFileSync(NOTICE_FILE, 'utf8')
+  const expectedNotices = composeNotices(currentNotices, noticeRows)
+  if (expectedNotices === null) {
+    console.error(`Sentinel markers not found in ${NOTICE_FILE}`)
+    console.error(`Expected:\n${BEGIN}\n...\n${END}`)
+    process.exit(1)
+  }
+  if (currentNotices !== expectedNotices) drifted.push('THIRD_PARTY_NOTICES.md')
+
+  const currentAudit = fs.readFileSync(AUDIT_FILE, 'utf8')
+  const expectedAudit = renderAuditFile(auditRows, total, generatedAt)
+  if (stripGeneratedLine(currentAudit) !== stripGeneratedLine(expectedAudit)) {
+    drifted.push('docs/LICENSE_AUDIT.md')
+  }
+
+  if (drifted.length) {
+    for (const file of drifted) {
+      console.error(`✗ ${file}: stale relative to the dependency tree`)
+    }
+    console.error('Regenerate and commit them with: node scripts/generate-notices.cjs')
+    process.exit(1)
+  }
+
+  console.log(
+    `✓ notices drift: THIRD_PARTY_NOTICES.md and docs/LICENSE_AUDIT.md are up to date (${total} packages)`
+  )
+}
+
 function main() {
+  const checkMode = process.argv.includes('--check')
   const generatedAt = stableGeneratedAt()
   const licenses = fetchLicenses()
   const total = Object.values(licenses).flat().length
+  const noticeRows = buildDependencyTableRows(licenses)
+  const auditRows = buildAuditRows(licenses)
 
-  updateNotices(buildDependencyTableRows(licenses), total)
-  writeAudit(buildAuditRows(licenses), total, generatedAt)
+  if (checkMode) {
+    checkArtifacts(noticeRows, auditRows, total, generatedAt)
+    return
+  }
+
+  updateNotices(noticeRows, total)
+  writeAudit(auditRows, total, generatedAt)
   console.log(`\nDone. ${total} production dependencies enumerated.`)
 }
 

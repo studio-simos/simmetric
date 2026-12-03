@@ -1,35 +1,43 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 203 (MCC-02, 203-02 Task 1/3) — workspace + system cost endpoints.
+ * Phase 203 (MCC-02, 203-02 Task 1/3) — workspace cost endpoints.
  *
  * GET /:workspaceId/chats/:chatId/cost — per-chat per-currency totals +
  * per-message breakdown, member-gated (requireWorkspaceAccess — the
  * chatTokens.ts:153 idiom).
  * GET /:workspaceId/cost/today — today's per-currency totals.
- * GET /api/system/analytics/cost + /cost-by-model — admin-gated per-currency.
+ *
+ * Both reads delegate to `tokenUsageAggregationService`. Raw `$queryRaw`
+ * bypasses the scopedPrisma tenant extension, so the service writes the
+ * `organizationId` filter (and the workspace/chat scoping) explicitly. The
+ * per-actor visibility arm is NOT emitted: workspace membership is the gate
+ * here, not a user scope.
+ *
+ * `billedCost` semantics (quick 261015-gou): every priced row may also carry
+ * the CLIENT-BILLED amount (the value stamped by the plugin through the
+ * billing-stamp slot, absent when no stamper is registered). A row without a
+ * stamp (pre-feature/N-A/unstamped) rides null-verbatim in the breakdown; the
+ * TOTALS add billedByCurrency over the stamped values falling back to the
+ * original amount (the client's expense view is total-by-default,
+ * billed-when-marked-up).
  */
 
 import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceAccess } from "../middleware/rbac";
-import prisma from "../utils/prisma";
+import {
+  getChatCost,
+  getWorkspaceCostSince,
+} from "../services/tokenUsageAggregationService";
 import { logger } from "../utils/logger";
 
 const router = Router();
 router.use(authMiddleware, tenantContextMiddleware);
-
-// The usage-write seam stamps Decimal columns — Prisma returns Decimal
-// objects; res.json throws on non-JSON types (the BigInt/pollOffset class).
-// Serialize: Decimal → number via Prisma.Decimal.toString → parseFloat.
-function toNum(v: unknown): number | null {
-  if (v === null || v === undefined) return null;
-  return Number(v);
-}
 
 // GET /:workspaceId/chats/:chatId/cost — per-chat cost + per-message breakdown.
 router.get(
@@ -39,23 +47,13 @@ router.get(
     try {
       const workspaceId = String(req.params.workspaceId);
       const chatId = String(req.params.chatId);
-      const rows = await prisma.workspaceTokenUsage.findMany({
-        where: { workspaceId, chatId },
-        orderBy: { createdAt: "asc" },
+      const { totalByCurrency, billedByCurrency, breakdown } = await getChatCost({
+        organizationId: req.organizationId!,
+        workspaceId,
+        chatId,
+        visibleUserIds: null,
       });
-      const totalByCurrency: Record<string, number> = {};
-      const breakdown = rows.map((r) => ({
-        messageId: r.id,
-        promptCost: r.promptCost === null ? null : Number(r.promptCost),
-        completionCost: r.completionCost === null ? null : Number(r.completionCost),
-        totalCost: r.totalCost === null ? null : Number(r.totalCost),
-        currency: r.currency,
-      }));
-      for (const r of rows) {
-        if (r.totalCost === null || !r.currency) continue;
-        totalByCurrency[r.currency] = (totalByCurrency[r.currency] ?? 0) + Number(r.totalCost);
-      }
-      res.json({ totalByCurrency, breakdown });
+      res.json({ totalByCurrency, billedByCurrency, breakdown });
     } catch (err: unknown) {
       logger.error("[chatCost] Error computing chat cost", {
         error: err instanceof Error ? err.message : String(err),
@@ -74,15 +72,15 @@ router.get(
       const workspaceId = String(req.params.workspaceId);
       const startOfDay = new Date();
       startOfDay.setHours(0, 0, 0, 0);
-      const rows = await prisma.workspaceTokenUsage.findMany({
-        where: { workspaceId, createdAt: { gte: startOfDay } },
+      // quick 261015-gou: billed totals beside the originals (client expense
+      // view — stamped rows bill at billedCost, unstamped at their original).
+      const { totalByCurrency, billedByCurrency } = await getWorkspaceCostSince({
+        organizationId: req.organizationId!,
+        workspaceId,
+        since: startOfDay,
+        visibleUserIds: null,
       });
-      const totalByCurrency: Record<string, number> = {};
-      for (const r of rows) {
-        if (r.totalCost === null || !r.currency) continue;
-        totalByCurrency[r.currency] = (totalByCurrency[r.currency] ?? 0) + Number(r.totalCost);
-      }
-      res.json({ totalByCurrency });
+      res.json({ totalByCurrency, billedByCurrency });
     } catch (err: unknown) {
       logger.error("[chatCost] Error computing today cost", {
         error: err instanceof Error ? err.message : String(err),

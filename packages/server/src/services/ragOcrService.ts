@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -30,6 +30,16 @@ import { logger } from "../utils/logger";
 import { getPdfStandardFontDataUrl } from "../utils/pdfjsFonts";
 import { renderPageToPng, PAGE_RENDER_SCALE } from "../ocr/pdfRenderer";
 import { ocrPage } from "../ocr/ollamaVisionClient";
+// Phase 217 (OCR-01/02/03, D-01/D-02): the ENGINE RESOLVER — tesseract (the
+// air-gapped default, bundled langs, zero CDN) or the ollama vision arm
+// (opt-in per quality). The ollama client + modelRegistry stay byte-identical
+// when chosen.
+import {
+  ocrPageWithTesseract,
+  resolveOcrEngine,
+  resolveOcrLangs,
+  type OcrEngineName,
+} from "../ocr/tesseractClient";
 import { resolveModelConfig } from "../ocr/modelRegistry";
 import { stripGroundingTags } from "../ocr/groundingCleanup";
 import { getSetting } from "./systemConfigService";
@@ -52,6 +62,11 @@ export interface RagOcrResult {
   pageCount: number;
   /** Total tokens consumed by the vision model */
   totalTokens: number;
+  // quick FT-2 (20261006-ocr-pricing): the usage-ledger split — the
+  // prompt-side (image + prompt) vs the completion side, feeding the
+  // WorkspaceTokenUsage row + the token wall's exact true-up.
+  promptTokens: number;
+  completionTokens: number;
   /** Total duration in milliseconds */
   totalDurationMs: number;
 }
@@ -78,9 +93,17 @@ export async function extractTextFromPdf(
     .promise;
 
   const totalPages = Math.min(pdfDoc.numPages, MAX_PAGES);
-  const modelConfig = resolveModelConfig(modelName);
-  logger.info(`[rag-ocr] Starting OCR on ${totalPages} page(s) with model ${modelName}`, {
+
+  // Phase 217 (D-01/D-02): the engine resolver runs ONE time per document —
+  // the air-gapped tesseract default or the ollama quality opt-in. The page
+  // loop shape (render → OCR → aggregate) is SHARED.
+  const engine: OcrEngineName = await resolveOcrEngine();
+  const ocrLangs = engine === "tesseract" ? await resolveOcrLangs() : "";
+  const modelConfig = engine === "ollama" ? resolveModelConfig(modelName) : null;
+
+  logger.info(`[rag-ocr] Starting OCR on ${totalPages} page(s) (engine=${engine}, model=${engine === "ollama" ? modelName : "n/a"}, langs=${ocrLangs || "-"})`, {
     pdfPath,
+    engine,
     modelName,
     totalPages,
   });
@@ -98,39 +121,59 @@ export async function extractTextFromPdf(
 
   const pageTexts: string[] = [];
   let totalTokens = 0;
+  // quick FT-2 (20261006-ocr-pricing): the usage LEDGER's split — the
+  // prompt-side (image + prompt: the billing-heavy arm) accumulated separately
+  // from the completion (= tokensUsed/eval_count). The tesseract arm
+  // contributes zeros (local CPU — never a ledger row).
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
   let totalDurationMs = 0;
 
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     try {
       const pngBuffer = await renderPageToPng(pdfPath, pageNum, PAGE_RENDER_SCALE);
-      const ocrResult = await ocrPage(
-        pngBuffer,
-        pageNum,
-        totalPages,
-        modelName,
-        modelConfig,
-        undefined,
-        false,
-        undefined, // ocrMode — ragOcrService never sets a mode override
-        undefined, // customInstructions — ragOcrService has none
-        // Phase 205 D-11 (OCR-04): threaded resolved OCR_PROMPT ("" = legacy)
-        ocrPrompt || undefined,
-      );
+      if (engine === "tesseract") {
+        // Phase 217 (D-01): the air-gapped arm — in-process tesseract.js on
+        // the same rendered page. NO usage row (CPU cost, not € provider
+        // tokens); page failures degrade per the SAME 205 semantics below.
+        const result = await ocrPageWithTesseract(pngBuffer, pageNum, totalPages, ocrLangs);
+        pageTexts.push(`## Page ${pageNum}\n\n${result.text.replace(/^\s*#\s+/m, "# ")}`);
+        totalDurationMs += result.durationMs;
+        logger.info(`[rag-ocr] Page ${pageNum}/${totalPages} done (tesseract)`, {
+          durationMs: result.durationMs,
+        });
+      } else {
+        const ocrResult = await ocrPage(
+          pngBuffer,
+          pageNum,
+          totalPages,
+          modelName,
+          modelConfig!,
+          undefined,
+          false,
+          undefined, // ocrMode — ragOcrService never sets a mode override
+          undefined, // customInstructions — ragOcrService has none
+          // Phase 205 D-11 (OCR-04): threaded resolved OCR_PROMPT ("" = legacy)
+          ocrPrompt || undefined,
+        );
 
-      // Strip grounding tags for DeepSeek OCR models
-      let cleanMarkdown = ocrResult.markdown;
-      if (modelConfig.promptTemplate === "deepseek-ocr") {
-        cleanMarkdown = stripGroundingTags(ocrResult.markdown);
+        // Strip grounding tags for DeepSeek OCR models
+        let cleanMarkdown = ocrResult.markdown;
+        if (modelConfig!.promptTemplate === "deepseek-ocr") {
+          cleanMarkdown = stripGroundingTags(ocrResult.markdown);
+        }
+
+        pageTexts.push(`## Page ${pageNum}\n\n${cleanMarkdown}`);
+        totalTokens += ocrResult.tokensUsed;
+        totalPromptTokens += ocrResult.promptTokens ?? 0;
+        totalCompletionTokens += ocrResult.tokensUsed;
+        totalDurationMs += ocrResult.durationMs;
+
+        logger.info(`[rag-ocr] Page ${pageNum}/${totalPages} done`, {
+          tokensUsed: ocrResult.tokensUsed,
+          durationMs: ocrResult.durationMs,
+        });
       }
-
-      pageTexts.push(`## Page ${pageNum}\n\n${cleanMarkdown}`);
-      totalTokens += ocrResult.tokensUsed;
-      totalDurationMs += ocrResult.durationMs;
-
-      logger.info(`[rag-ocr] Page ${pageNum}/${totalPages} done`, {
-        tokensUsed: ocrResult.tokensUsed,
-        durationMs: ocrResult.durationMs,
-      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       const isModelNotFound = message.toLowerCase().includes("not found");
@@ -166,6 +209,9 @@ export async function extractTextFromPdf(
     textFilePath,
     pageCount: totalPages,
     totalTokens,
+    // quick FT-2: the split for the usage row + the token-wall exact true-up
+    promptTokens: totalPromptTokens,
+    completionTokens: totalCompletionTokens,
     totalDurationMs,
   };
 }

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -55,6 +55,8 @@
  */
 
 import { test, expect, type Page } from "./fixtures";
+import { FRONTEND_ORIGIN } from "./lib/endpoints";
+import { featureEnabled, notPortedReason, WIDGET_SKIP_REASON } from "./lib/licenseGate";
 import { makeE2ePrisma } from "./lib/prisma";
 
 /* ------------------------------------------------------------------ */
@@ -103,6 +105,8 @@ interface Seeded {
 }
 
 let seeded: Seeded | null = null;
+/** Set when the widget surface is enterprise-gated off (Community stack). */
+let skipReason: string | null = null;
 
 async function seedArchiveFixture(): Promise<Seeded> {
   const databaseUrl = await loadDatabaseUrl();
@@ -241,7 +245,7 @@ async function cleanupSeeded(): Promise<void> {
  *  deterministic auth-settlement wait). */
 async function loginAsAdminUi(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    localStorage.setItem("language", "en");
+    localStorage.setItem("simmetric-language", "en");
     localStorage.setItem("lastWorkspaceId", "9a334821-b880-411b-affc-805664e7fd66");
     try {
       const style = document.createElement("style");
@@ -250,8 +254,8 @@ async function loginAsAdminUi(page: Page): Promise<void> {
     } catch {}
   });
   await page.goto("/");
-  await page.waitForSelector('input[type="text"], input[placeholder*="username" i]', { timeout: 8000 }).catch(() => {});
-  const usernameInput = page.locator('input[type="text"]').first();
+  await page.waitForSelector("input#username", { timeout: 8000 }).catch(() => {});
+  const usernameInput = page.locator("input#username").first();
   if (await usernameInput.isVisible().catch(() => false)) {
     await usernameInput.fill("admin");
     await page.locator('input[type="password"]').first().fill("admin123");
@@ -273,11 +277,38 @@ async function loginAsAdminUi(page: Page): Promise<void> {
 }
 
 test.describe("E2E — widget workspace archive (WGTA-01, 188-04)", () => {
-  test.beforeAll(async () => {
+  // 243-09 disposition (CONTEXT D-14/D-15, 243-05): the widget workspace archive
+  // ADMIN PAGE was not ported in v0.32. `rg 'workspace-archive|archive-stats'`
+  // finds no node in packages/frontend/src; the server routes still exist
+  // (packages/server/src/routes/widgets.ts workspace-archive{,/flat,/stats}), so
+  // this is an un-ported page, not a dead API. Every test skips loudly with the
+  // reason below; the file, its API seeding and its cleanup stay as
+  // documentation of the surviving server contract. Never invent the admin page
+  // and never turn this into a silent pass.
+  test.skip(
+    true,
+    notPortedReason(
+      "widget workspace archive admin page",
+      "no workspace-archive/archive-stats node exists in the shipped frontend; the server routes are present",
+    ),
+  );
+
+  test.beforeAll(async ({ request }) => {
+    // EE gate: WidgetsPage renders the upgrade prompt when widget_enabled is
+    // false, so the archive tab (and every testid below) cannot exist on a
+    // Community stack. Skip with the reason instead of failing.
+    if (!(await featureEnabled(request, "widget_enabled"))) {
+      skipReason = WIDGET_SKIP_REASON;
+      return;
+    }
     // Postgres absence is a FAILURE, not a skip (plan fails_when). The seed
     // helper throws on a missing DATABASE_URL / unreachable DB — Playwright
     // surfaces that as a suite-level error, failing loudly.
     seeded = await seedArchiveFixture();
+  });
+
+  test.beforeEach(() => {
+    test.skip(!seeded, skipReason ?? "archive fixture unavailable");
   });
 
   test.afterAll(async () => {
@@ -290,7 +321,7 @@ test.describe("E2E — widget workspace archive (WGTA-01, 188-04)", () => {
 
     await loginAsAdminUi(page);
     // The ?tab= deep-link IS the acceptance target (rg "tab=archive").
-    await page.goto("/widgets?tab=archive");
+    await page.goto(`${FRONTEND_ORIGIN}/widgets?tab=archive`);
 
     // Stats header renders the seeded numbers. Seed math (fixtures are
     // namespaced but the stats/counters are DB-wide):
@@ -350,7 +381,7 @@ test.describe("E2E — widget workspace archive (WGTA-01, 188-04)", () => {
     const s = seeded!;
 
     await loginAsAdminUi(page);
-    await page.goto("/widgets?tab=archive");
+    await page.goto(`${FRONTEND_ORIGIN}/widgets?tab=archive`);
 
     await expect(page.getByTestId("archive-grouped-view")).toBeVisible({ timeout: 15000 });
 
@@ -381,7 +412,7 @@ test.describe("E2E — widget workspace archive (WGTA-01, 188-04)", () => {
     const s = seeded!;
 
     await loginAsAdminUi(page);
-    await page.goto("/widgets?tab=archive");
+    await page.goto(`${FRONTEND_ORIGIN}/widgets?tab=archive`);
 
     await expect(page.getByTestId("archive-grouped-view")).toBeVisible({ timeout: 15000 });
     // Expand our group so any hypothetical row-level affordance would render.
@@ -406,7 +437,7 @@ test.describe("E2E — widget workspace archive (WGTA-01, 188-04)", () => {
     const s = seeded!;
 
     await loginAsAdminUi(page);
-    await page.goto("/widgets?tab=archive");
+    await page.goto(`${FRONTEND_ORIGIN}/widgets?tab=archive`);
 
     // Our project group: expand → the MN widget row is present. The M:N
     // fixture renders this SAME data-testid in BOTH project groups (exactly
@@ -471,7 +502,7 @@ test.describe("E2E — widget workspace archive (WGTA-01, 188-04)", () => {
         && resp.request().method() === "GET",
       { timeout: 20000 }
     );
-    await page.goto("/widgets?tab=archive");
+    await page.goto(`${FRONTEND_ORIGIN}/widgets?tab=archive`);
 
     const groupedResp = await groupedPromise;
     expect(groupedResp.status(), "grouped endpoint must be 200 (route-order: NOT captured by /:id)").toBe(200);

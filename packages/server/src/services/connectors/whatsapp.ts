@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 // Phase 200 (200-02, ECCO-06, D-06/D-07/D-08/D-11) — the WhatsApp Cloud API
 // platform adapter: fetch-direct Graph API transport (NO SDK — zero-dep
@@ -22,8 +25,10 @@
 //   - getBotInfo(connector) is the RICHER probe where the row IS available:
 //     `GET {base}/{phoneNumberId}` (phoneNumberId from configOf) returns the
 //     display phone number + verified name. When the row carries NO
-//     phoneNumberId the probe is skipped entirely ({ valid: true }, no
-//     identity fields — never a pointless authenticated call).
+//     phoneNumberId the probe is skipped entirely and the method resolves to
+//     an empty object (no identity fields — never a pointless authenticated
+//     call). There is no `valid` field: validation belongs to
+//     validateBotToken.
 //
 // PERSISTENCE SITE (INFO-2 decision — one arm, stated): the adapter NEVER
 // touches prisma. A Graph send failure (including 131047) THROWS a typed
@@ -58,8 +63,7 @@ import type {
   IncomingMessage,
   PlatformAdapter,
   PollBatch,
-} from "./base";
-import { registerAdapter } from "./registry";
+} from "@simmetric-chat/shared";
 // D-11: the 4000 split reuses the EXPORTED telegram splitter — it is pure
 // (text, limit) → segments[], its fence-safe boundary logic is already
 // tested (198 D-17), and importing avoids any copy drift (slack.ts:42
@@ -150,16 +154,6 @@ interface GraphSendResponse {
 }
 
 /**
- * The `/me` identity probe response: Graph returns the token's identity
- * metadata (name/id fields vary by token type — consume display-ish fields
- * only).
- */
-interface GraphMeResponse {
-  name?: string;
-  [key: string]: unknown;
-}
-
-/**
  * The phone-number metadata probe (`GET {base}/{phoneNumberId}`): carries
  * display_phone_number + verified_name for getBotInfo.
  */
@@ -174,6 +168,9 @@ interface WhatsappWebhookValue {
   messages?: WhatsappInboundMessage[];
   statuses?: unknown[];
   contacts?: { profile?: { name?: string }; wa_id?: string }[];
+  /** Tenant identity of the receiving phone number (the callback URL can be
+   *  shared by several numbers on one Meta app) — used for the binding. */
+  metadata?: { phone_number_id?: string; display_phone_number?: string };
   [key: string]: unknown;
 }
 
@@ -283,9 +280,9 @@ function mdToWhatsappOutside(text: string): string {
  * WhatsappAdapter (ECCO-06, D-06): fetch-direct Graph API transport over the
  * EXISTING PlatformAdapter contract. The token is decrypted per call from
  * the connector row (never cached in module state beyond the call — threat
- * register boundary). Registered at module load:
- * registry.isPlatformImplemented("whatsapp") flips true, unblocking the 198
- * create/validate/test routes' 400 "Platform not implemented yet".
+ * register boundary). Registration happens in initConnectors.ts (D-04): importing
+ * this module has NO side effects — the admin create/validate/test routes'
+ * 400 "Platform not implemented yet" flips once the boot init runs.
  */
 export class WhatsappAdapter implements PlatformAdapter {
   /**
@@ -302,14 +299,28 @@ export class WhatsappAdapter implements PlatformAdapter {
     init?: { method?: "GET" | "POST"; body?: Record<string, unknown> }
   ): Promise<Record<string, unknown>> {
     const base = whatsappApiBaseOverride ?? getEnv().WHATSAPP_API_URL; // override wins (E2E seam); env is the air-gap lever
-    const res = await fetch(`${base}${path}`, {
-      method: init?.method ?? "GET",
-      headers: {
-        "Authorization": `Bearer ${token}`,
-        ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${base}${path}`, {
+        method: init?.method ?? "GET",
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      });
+    } catch (err: unknown) {
+      // Transport rejection: the raw undici error can carry the request URL
+      // (and the Bearer token header is never echoed, but the URL can carry
+      // path material). Re-throw sanitized; log the error class only.
+      const errName = err instanceof Error ? err.name : "UnknownError";
+      logger.warn("[connectors] WhatsApp transport failure", { errName });
+      throw new WhatsappApiError(
+        init?.method === "POST" ? "send" : "request",
+        null,
+        "transport failure"
+      );
+    }
     let parsed: Record<string, unknown>;
     try {
       parsed = (await res.json()) as Record<string, unknown>;
@@ -380,36 +391,105 @@ export class WhatsappAdapter implements PlatformAdapter {
    * = `value.contacts[0].profile?.name`; `text` = `messages[*].text.body`
    * ONLY when `messages[*].type === "text"`; `chatType` = "private".
    *
-   * Only the FIRST messages[*] of entry[0].changes[0] is mapped (one
-   * IncomingMessage per webhook request — the envelope shape Cloud API
-   * delivers for single-message notifications).
+   * Cloud API may batch several messages into ONE delivery
+   * (`entry[] → changes[] → value.messages[]`), so the webhook route consumes
+   * `parseIncomingWebhookBatch`; this single-message arm maps the first one
+   * for callers/tests that predate the batch contract.
    */
-  parseIncomingWebhook(req: unknown): IncomingMessage | null {
+  parseIncomingWebhook(
+    req: unknown,
+    connector?: { configEncrypted?: string | null } | null
+  ): IncomingMessage | null {
+    return this.parseIncomingWebhookBatch(req, connector)[0] ?? null;
+  }
+
+  /**
+   * Parse EVERY processable message in an inbound webhook delivery.
+   *
+   * Tenant binding (T-247): the callback URL can be shared by several phone
+   * numbers on one Meta app, so a `value` whose `metadata.phone_number_id`
+   * does not match the connector's configured `phoneNumberId` is dropped —
+   * otherwise phone A's message could reach connector B (wrong workspace/KB
+   * and reply number). Fail closed when the connector carries a
+   * `phoneNumberId`; skip the binding when it does not.
+   */
+  parseIncomingWebhookBatch(
+    req: unknown,
+    connector?: { configEncrypted?: string | null } | null
+  ): IncomingMessage[] {
     const body = req as WhatsappWebhookBody | null;
-    if (!body || typeof body !== "object") return null;
-    const entry0 = body.entry?.[0];
-    const change0 = entry0?.changes?.[0];
-    const value = change0?.value;
-    if (!value || typeof value !== "object") return null;
+    if (!body || typeof body !== "object") return [];
 
-    const messages = value.messages;
-    if (!Array.isArray(messages) || messages.length === 0) return null; // statuses-only / non-messages payloads (D-06)
-    const message = messages[0];
-    if (!message || typeof message !== "object") return null;
+    let expectedPhone = "";
+    let unboundWhatsapp = false;
+    if (connector && connector.configEncrypted) {
+      const cfg = this.configOf(connector);
+      expectedPhone =
+        typeof cfg.phoneNumberId === "string" ? cfg.phoneNumberId : "";
+      // A configured WhatsApp connector (it carries the app secret used to
+      // verify the signature) whose phone number is unknown cannot be bound.
+      // Fail closed: the callback URL can be shared across numbers on one
+      // Meta app, and such a connector cannot send a reply anyway (sendMessage
+      // throws without phoneNumberId) — accepting would only create sessions
+      // and chats under the wrong tenant.
+      unboundWhatsapp =
+        expectedPhone === "" &&
+        typeof cfg.appSecret === "string" &&
+        cfg.appSecret !== "";
+    }
+    if (unboundWhatsapp) {
+      logger.warn(
+        "[connectors] WhatsApp connector has no phoneNumberId — inbound delivery dropped (unbound tenant)",
+        { platform: "whatsapp" }
+      );
+      return [];
+    }
 
-    return {
-      platformMessageId: typeof message.id === "string" ? message.id : null,
-      platformUserId: typeof message.from === "string" ? message.from : "",
-      platformUserName:
-        typeof value.contacts?.[0]?.profile?.name === "string"
-          ? value.contacts[0].profile!.name
-          : undefined,
-      text:
-        message.type === "text" && typeof message.text?.body === "string"
-          ? message.text.body
-          : null,
-      chatType: "private",
-    };
+    const out: IncomingMessage[] = [];
+    for (const entry of body.entry ?? []) {
+      for (const change of entry?.changes ?? []) {
+        const value = change?.value;
+        if (!value || typeof value !== "object") continue;
+
+        // Tenant binding: a value addressed to a different phone number on
+        // the same callback is not this connector's traffic.
+        if (expectedPhone !== "") {
+          const phone = value.metadata?.phone_number_id;
+          if (phone !== expectedPhone) continue;
+        }
+
+        const messages = value.messages;
+        if (!Array.isArray(messages) || messages.length === 0) continue; // statuses-only / non-messages payloads (D-06)
+        // Resolve the display name PER SENDER, not per value: a batched value
+        // can carry messages from more than one contact, and applying
+        // contacts[0] to all of them would attribute one sender's name to
+        // another (identity misattribution). Fall back to the sole contact
+        // only when the value carries exactly one.
+        const contacts = Array.isArray(value.contacts) ? value.contacts : [];
+        const nameFor = (from: string): string | undefined => {
+          const match = contacts.find((c) => c?.wa_id === from);
+          const chosen = match ?? (contacts.length === 1 ? contacts[0] : undefined);
+          return typeof chosen?.profile?.name === "string"
+            ? chosen.profile.name
+            : undefined;
+        };
+        for (const message of messages) {
+          if (!message || typeof message !== "object") continue;
+          const from = typeof message.from === "string" ? message.from : "";
+          out.push({
+            platformMessageId: typeof message.id === "string" ? message.id : null,
+            platformUserId: from,
+            platformUserName: nameFor(from),
+            text:
+              message.type === "text" && typeof message.text?.body === "string"
+                ? message.text.body
+                : null,
+            chatType: "private",
+          });
+        }
+      }
+    }
+    return out;
   }
 
   // ─── D-06: webhook-only — empty poll batch ──────────────────────────
@@ -463,7 +543,6 @@ export class WhatsappAdapter implements PlatformAdapter {
       throw new WhatsappApiError("send", null, "connector has no phone number ID configured");
     }
 
-    const base = whatsappApiBaseOverride ?? getEnv().WHATSAPP_API_URL;
     const segments = splitMessage(text, 4000);
     let lastMessageId: string | undefined;
 
@@ -587,9 +666,9 @@ export class WhatsappAdapter implements PlatformAdapter {
   }
 }
 
-// ===== Registry registration (module load, D-06) =====
-
-// The 198 create/validate/test routes' 400 "Platform not implemented yet"
-// flips to the adapter-driven paths automatically once THIS import runs
-// (index.ts side-effect-imports whatsapp.ts beside the slack import).
-registerAdapter("whatsapp", new WhatsappAdapter());
+// ===== Registration (Phase 247, D-04) =====
+//
+// NO module-load registration: initConnectors() (./initConnectors.ts) creates
+// the adapter instance and hands it to registerAdapter once the boot reaches
+// it. This file must be import-clean (no registry import) — importing it has
+// NO side effects.

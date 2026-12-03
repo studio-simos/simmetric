@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -85,6 +85,10 @@ const documentFixture = {
   workspaceId: WS_ID,
   name: "secret.pdf",
   type: "pdf",
+  // attachment-status projection fields (progressed by the collector status
+  // callbacks; "completed" = the chip waiter's release state).
+  status: "completed",
+  progress: 0,
   workspace: {
     id: WS_ID,
     projectId: PROJECT_ID,
@@ -129,14 +133,14 @@ beforeEach(() => {
 });
 
 describe("GET /api/documents/:documentId — IDOR prevention (D-04)", () => {
-  it("blocks non-access user (no workspaceAccess/projectAccess/project-owner) with 403", async () => {
+  it("blocks non-access user (no workspaceAccess/projectAccess/project-owner) with 404 (Phase 215 D-05: the id-scoped denial is non-enumerating)", async () => {
     const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
     const res = await request(app)
       .get(`/api/documents/${DOC_ID}`)
       .set("Authorization", `Bearer ${token}`);
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toMatch(/access denied/i);
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
   });
 
   it("allows access user (with workspaceAccess) with 200", async () => {
@@ -172,14 +176,60 @@ describe("GET /api/documents/:documentId — IDOR prevention (D-04)", () => {
     expect(res.status).toBe(200);
   });
 
-  it("admin without workspace access returns 403 (D-04: admin does not bypass)", async () => {
+  it("admin without workspace access returns 404 (D-04: admin does not bypass — Phase 215 D-05 flips the denial shape only)", async () => {
     const token = generateTestToken(adminWithoutWorkspaceAccess.id);
     const res = await request(app)
       .get(`/api/documents/${DOC_ID}`)
       .set("Authorization", `Bearer ${token}`);
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toMatch(/access denied/i);
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
+  });
+});
+
+describe("GET /api/documents/:documentId/attachment-status — lightweight ingest poll (attached-file gap-close)", () => {
+  // Same IDOR tri-check as the metadata route: never an enumeration widening
+  // surface for the chip poller. Projection is strictly { name, status,
+  // progress } — no chunks/filePath/storageKey.
+  it("blocks non-access user with the same non-enumerating 404", async () => {
+    const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/attachment-status`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
+  });
+
+  it("allows access user with the { name, status, progress } projection (no chunks)", async () => {
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/attachment-status`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ name: "secret.pdf", status: "completed", progress: 0 });
+    expect(res.body.chunks).toBeUndefined();
+    expect(res.body.filePath).toBeUndefined();
+  });
+
+  it("allows admin WITH workspace access (D-04 posture) with 200", async () => {
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/attachment-status`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+  });
+
+  it("blocks admin WITHOUT workspace access with 404 (D-04: admin does not bypass)", async () => {
+    const token = generateTestToken(adminWithoutWorkspaceAccess.id);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/attachment-status`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
   });
 });
 
@@ -187,9 +237,14 @@ describe("GET /api/documents/:documentId — IDOR prevention (D-04)", () => {
 // Phase 189 (Task 2): D-04 preservation pin on the UPLOAD route (WSIS-04).
 // The graded write middleware mounts with bypassAdmin:false on POST
 // /api/documents/upload; the inline D-04 check REMAINS the sole effective
-// gate in shadow mode. These pins survive the Plan 04 flip: admin WITH an
-// editor workspace-access row → 200-class; admin WITHOUT any access row →
-// 403 "Access denied to this workspace" — in BOTH flag modes (byte shape).
+// gate in shadow mode. Phase 215 (D-05) re-anchors the no-access denial: in
+// SHADOW mode (this file's :46 mock hardcodes WORKSPACE_ROLE_ENFORCEMENT=
+// "false") the inline check's denial is now 404 "Workspace not found" —
+// byte-identical to the route's own missing-workspace arm; in ENFORCED mode
+// requireWorkspaceWriteAccess's role-grade 403s STAY 403 (plan 01's
+// write-gate prohibition). The enforced-vs-shadow denial-shape divergence is
+// INTENTIONAL: D-05 flips only id-scoped binary no-access arms; role-grade
+// denials never flip.
 // ==========================================================================
 describe("POST /api/documents/upload — D-04 preservation pin (admin with/without access)", () => {
   const UPLOAD_WS_ID = "11111111-1111-4111-8111-111111111111";
@@ -227,7 +282,7 @@ describe("POST /api/documents/upload — D-04 preservation pin (admin with/witho
     expect(res.status).not.toBe(403);
   });
 
-  it("admin WITHOUT any access row → 403 'Access denied to this workspace' (D-04 byte shape)", async () => {
+  it("admin WITHOUT any access row → 404 'Workspace not found' (Phase 215 D-05: the inline shadow-mode denial is non-enumerating)", async () => {
     (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
 
@@ -238,7 +293,8 @@ describe("POST /api/documents/upload — D-04 preservation pin (admin with/witho
       .attach("file", Buffer.from("hello"), { filename: "pin.txt", contentType: "text/plain" })
       .field("workspaceId", UPLOAD_WS_ID);
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toMatch(/access denied/i);
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Workspace not found");
+    expect(res.body.error.code).toBe("workspace_not_found");
   });
 });

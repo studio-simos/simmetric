@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -247,6 +247,65 @@ describe("POST /api/archives/:archiveId/pages", () => {
 
     expect(res.body.slug).toBe("acme-corporation-2");
   });
+
+  // Phase 249 (WR-01): `createPageSchema` accepts `slug: ""` as the documented
+  // "derive at the service layer" signal. `input.slug ?? slugify(...)` kept the
+  // empty string (it is a defined value), so the row was persisted with slug
+  // "" and its file was addressed as `wiki/entities/.md` — unreachable through
+  // every `/pages/:slug` route and refused by the backlink sink. The derived
+  // slug must match the read/write charset, and the same slug must reach both
+  // the file path and the DB row.
+  it("derives a canonical, reachable slug when the request sends slug: \"\" (WR-01)", async () => {
+    (prisma.archive.findFirst as jest.Mock).mockResolvedValue(mockArchive);
+    (prisma.archivePage.findFirst as jest.Mock).mockResolvedValue(null);
+    // Echo the payload back, so the response slug is exactly what the service
+    // derived (and not a fixture value masking a regression).
+    (prisma.archivePage.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ ...mockPage, ...data }),
+    );
+    const writeFileSpy = jest
+      .spyOn(fs, "writeFile")
+      .mockResolvedValue(undefined as never);
+    const mkdirSpy = jest
+      .spyOn(fs, "mkdir")
+      .mockResolvedValue(undefined as never);
+    // Collision probe: no file exists for the derived slug in this run.
+    const accessSpy = jest
+      .spyOn(fs, "access")
+      .mockRejectedValue(new Error("ENOENT") as never);
+
+    const res = await request(app)
+      .post(`/api/archives/${ARCHIVE_ID}/pages`)
+      .set(adminAuth())
+      .send({
+        title: "Derived Page",
+        content: "Body",
+        category: "entities",
+        slug: "",
+      })
+      .expect(201);
+
+    // The persisted identifier is canonical and non-empty, so `/pages/:slug`
+    // can reach it.
+    expect(res.body.slug).toBe("derived-page");
+    expect(res.body.slug.length).toBeGreaterThan(0);
+    expect(res.body.slug).toMatch(/^[a-z0-9-]+$/);
+
+    // The row the service asked Prisma to create carries that same slug.
+    expect(prisma.archivePage.create).toHaveBeenCalledTimes(1);
+    const createCall = (prisma.archivePage.create as jest.Mock).mock.calls[0]![0];
+    expect(createCall.data.slug).toBe(res.body.slug);
+
+    // And the file is addressed by the slug — never `wiki/entities/.md`.
+    expect(mkdirSpy).toHaveBeenCalled();
+    const writtenPath = String(writeFileSpy.mock.calls[0]![0]);
+    expect(writtenPath).toMatch(/\/entities\/derived-page\.md$/);
+    expect(writtenPath.split("/").pop()).not.toBe(".md");
+
+    writeFileSpy.mockRestore();
+    mkdirSpy.mockRestore();
+    accessSpy.mockRestore();
+  });
 });
 
 describe("GET /api/archives/:archiveId/pages", () => {
@@ -485,6 +544,39 @@ describe("PUT /api/archives/:archiveId/pages/:slug", () => {
       "admin-001",
       expect.objectContaining({ archiveId: ARCHIVE_ID }),
     );
+  });
+
+  // Phase 249 (LOCK-03): a traversal-shaped BODY slug is rejected at the
+  // schema boundary, so it never reaches getPage/updatePage — where the
+  // service's containment check would throw and the outer catch would answer
+  // 500. The path slug stays canonical here; only the body is hostile.
+  it("LOCK-03: rejects a traversal-shaped body slug with 400, not 500", async () => {
+    (prisma.archive.findFirst as jest.Mock).mockResolvedValue(mockArchive);
+
+    const res = await request(app)
+      .put(`/api/archives/${ARCHIVE_ID}/pages/${PAGE_SLUG}`)
+      .set(adminAuth())
+      .send({ slug: "../etc/passwd" })
+      .expect(400);
+
+    expect(res.body.error).toBe("Invalid request body");
+    // The write path was never entered: no page read, no page update.
+    expect(prisma.archivePage.findFirst).not.toHaveBeenCalled();
+    expect(prisma.archivePage.update).not.toHaveBeenCalled();
+  });
+
+  it("LOCK-03: rejects a separator body slug with 400, not 500", async () => {
+    (prisma.archive.findFirst as jest.Mock).mockResolvedValue(mockArchive);
+
+    const res = await request(app)
+      .put(`/api/archives/${ARCHIVE_ID}/pages/${PAGE_SLUG}`)
+      .set(adminAuth())
+      .send({ slug: "foo/bar" })
+      .expect(400);
+
+    expect(res.body.error).toBe("Invalid request body");
+    expect(prisma.archivePage.findFirst).not.toHaveBeenCalled();
+    expect(prisma.archivePage.update).not.toHaveBeenCalled();
   });
 });
 

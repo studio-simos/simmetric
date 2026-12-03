@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -725,10 +725,37 @@ describe("hybridSearch — query-time embedding-model mismatch guard (260721-np3
     await hybridSearch("test", "ws-soft", 10);
 
     expect(prisma.document.findMany).toHaveBeenCalledWith({
-      where: { workspaceId: "ws-soft", deletedAt: null },
+      where: { workspaceId: "ws-soft", deletedAt: null, chunks: { some: {} } },
       select: { embeddingModel: true },
       distinct: ["embeddingModel"],
     });
+  });
+
+  it("ignores chunkless documents (failed ingests) when computing the stored models", async () => {
+    // Regression (server-functional-audit): a FAILED ingest keeps the upload-time
+    // default embeddingModel and has zero document_chunks rows — it therefore
+    // contributed no vectors. Including such a row in the mismatch set disabled
+    // the vector leg for the whole workspace forever, even when the healthy
+    // vectors were all single-model and queryable (reproduced live: two failed
+    // Xenova-era rows in a workspace whose only completed doc used the current
+    // Ollama model → "[hybrid] embedding model mismatch ... vector leg skipped").
+    // The guard must only look at documents that actually produced chunks.
+    jest.mocked(getSetting).mockResolvedValue({ value: queryModel } as any);
+    jest.mocked(prisma.document.findMany).mockResolvedValue([] as any);
+    mockFtsSearch.mockResolvedValue([]);
+    mockAxiosPost.mockResolvedValue({ data: { results: [] } });
+
+    await hybridSearch("test", "ws-failed-only", 10);
+
+    // The chunk-presence filter is what excludes failed/chunkless rows; without
+    // it the DB would hand back their stale embeddingModel and skip the vector leg.
+    expect(prisma.document.findMany).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-failed-only", deletedAt: null, chunks: { some: {} } },
+      select: { embeddingModel: true },
+      distinct: ["embeddingModel"],
+    });
+    // Empty model set because the only docs are chunkless → no mismatch → vector runs.
+    expect(mockAxiosPost).toHaveBeenCalled();
   });
 });
 

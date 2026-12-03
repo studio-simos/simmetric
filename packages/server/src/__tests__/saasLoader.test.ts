@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -19,16 +19,26 @@
  *  5. Success path (apiVersion 2): register receives a ctx exposing the
  *     FULL shared surface (member-for-member identical to the enterprise
  *     ctx — Pitfall 8 parity) PLUS the 5 v2 members.
- *  6. v2 hook stubs: registerBillingProvider / registerPlanResolver /
- *     registerTenantProvisioner throw synchronously "not wired until
- *     Parte II" (D-07); issueTenantLicense rejects (D-04). A stub that
- *     returns instead of throwing would be a silent no-op (Pitfall 5).
+ *  6. v2 hook stubs: registerPlanResolver throws
+ *     synchronously "not wired until Parte II" (D-07); issueTenantLicense
+ *     rejects (D-04). A stub that returns instead of throwing would be a
+ *     silent no-op (Pitfall 5). (registerTenantProvisioner LEFT the stub
+ *     set in Phase 2 saas-plugin 02-01, D-13 — it is now the second real
+ *     forward; registerBillingProvider LEFT the stub set in Phase 4
+ *     saas-plugin 04-01, D-01 — the third real forward; see 9 and the
+ *     dedicated billingProviderRegistry.test.ts battery.)
  *  7. registerQuotaEnforcer delegates to the middleware/license.ts registry
- *     setter (D-06 — the ONE real forward; mirrors the enterpriseLoader
+ *     setter (D-06 — a real forward; mirrors the enterpriseLoader
  *     setLimitOverride probe).
  *  8. Register-throw → exit(1) BEFORE loadPlugin resolves (probe edge,
  *     T-186-08 mechanism (a): the boot caller never regains control, so
  *     the boot sequence cannot continue on to the catch-all mount).
+ *  9. registerTenantProvisioner delegates into the
+ *     services/tenantProvisionerRegistry.ts single-slot registry (Phase 2
+ *     saas-plugin D-13 — the SECOND real forward, mirrors probe 7): the ctx
+ *     registration lands in the slot (identity), a second registration
+ *     overwrites (plain-overwrite semantics — no duplicate-throw, mirrors
+ *     setQuotaEnforcer), and null resets (test hygiene).
  *
  * Mock strategy replicates `enterpriseLoader.test.ts` WHOLESALE —
  * resolver-override on the `__pluginResolver` seam, NEVER env vars
@@ -39,7 +49,10 @@
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
-  return { __esModule: true, default: createMockPrisma().prisma };
+  const prisma = createMockPrisma().prisma;
+  // The shared factory exposes the unextended client as a named export too;
+  // the SaaS ctx carries it as `prismaUnscoped`.
+  return { __esModule: true, default: prisma, prismaUnscoped: prisma };
 });
 
 jest.mock("../config/env", () => ({
@@ -117,6 +130,24 @@ const V2_MEMBERS = [
   "registerPlanResolver",
   "registerTenantProvisioner",
   "issueTenantLicense",
+] as const;
+
+/**
+ * Every member `buildSaaSPluginContext` adds on top of the shared surface.
+ * Phases 11–13 extended the SaaS ctx after this parity test was written
+ * (tenant resolver, login guard, session-user delegate, tenant data purger)
+ * plus the unextended `prismaUnscoped` client. They are deliberately
+ * SaaS-only — the base context must keep the tenant-scoped client — so the
+ * parity comparison excludes them by name and the assertions below still
+ * pin each one.
+ */
+const SAAS_ONLY_MEMBERS = [
+  ...V2_MEMBERS,
+  "prismaUnscoped",
+  "registerTenantResolver",
+  "registerLoginGuard",
+  "getSessionUser",
+  "registerTenantDataPurger",
 ] as const;
 
 /** Save the real resolver so each test can restore it. */
@@ -292,7 +323,7 @@ describe("saasLoader — success path (apiVersion 2, Pitfall 8 ctx parity)", () 
     //    (member-for-member identical to the enterprise ctx).
     const entKeys = Object.keys(enterpriseCtx).sort();
     const saasKeys = Object.keys(saasCtx).sort();
-    const saasSharedKeys = saasKeys.filter((k) => !(V2_MEMBERS as readonly string[]).includes(k));
+    const saasSharedKeys = saasKeys.filter((k) => !(SAAS_ONLY_MEMBERS as readonly string[]).includes(k));
     expect(saasSharedKeys).toEqual(entKeys);
     for (const key of entKeys) {
       expect(typeof saasCtx[key]).toBe(typeof enterpriseCtx[key]);
@@ -303,20 +334,29 @@ describe("saasLoader — success path (apiVersion 2, Pitfall 8 ctx parity)", () 
       expect(typeof saasCtx[member]).toBe("function");
     }
 
+    // 2b. The Phase 11–13 additions: four forwards + the session delegate are
+    //     callable; `prismaUnscoped` is the unextended client object.
+    for (const forward of [
+      "registerTenantResolver",
+      "registerLoginGuard",
+      "registerTenantDataPurger",
+      "getSessionUser",
+    ]) {
+      expect(typeof saasCtx[forward]).toBe("function");
+    }
+    expect(saasCtx.prismaUnscoped).toBeDefined();
+    expect(typeof saasCtx.prismaUnscoped).toBe("object");
+
     // 3. Core identity anchors.
     expect(saasCtx.app).toBe(fakeApp);
     expect(saasCtx.logger).toBe(logger);
   });
 
-  it("registerBillingProvider throws synchronously 'not wired until Parte II' (D-07, Pitfall 5)", async () => {
-    const register = jest.fn();
-    mockResolveAndLoad({ apiVersion: 2, register });
-    await loadSaaSPlugin(fakeApp);
-    const ctx = register.mock.calls[0]![0] as {
-      registerBillingProvider: (p: unknown) => void;
-    };
-    expect(() => ctx.registerBillingProvider({})).toThrow("not wired until Parte II");
-  });
+  // Phase 4 saas-plugin 04-01 (D-01): registerBillingProvider LEFT the
+  // stub set — it is now the THIRD real forward into
+  // services/billingProviderRegistry.ts. Its contract moved to
+  // billingProviderRegistry.test.ts (identity / overwrite / null reset
+  // through the REAL slot, mirroring the provisioner battery).
 
   it("registerPlanResolver throws synchronously 'not wired until Parte II' (D-07, Pitfall 5)", async () => {
     const register = jest.fn();
@@ -328,15 +368,12 @@ describe("saasLoader — success path (apiVersion 2, Pitfall 8 ctx parity)", () 
     expect(() => ctx.registerPlanResolver({})).toThrow("not wired until Parte II");
   });
 
-  it("registerTenantProvisioner throws synchronously 'not wired until Parte II' (D-07, Pitfall 5)", async () => {
-    const register = jest.fn();
-    mockResolveAndLoad({ apiVersion: 2, register });
-    await loadSaaSPlugin(fakeApp);
-    const ctx = register.mock.calls[0]![0] as {
-      registerTenantProvisioner: (p: unknown) => void;
-    };
-    expect(() => ctx.registerTenantProvisioner({})).toThrow("not wired until Parte II");
-  });
+  // Phase 2 saas-plugin 02-01 (D-13): registerTenantProvisioner LEFT the
+  // stub set — it is now the second real forward into
+  // services/tenantProvisionerRegistry.ts. Its contract moved to the
+  // dedicated describe block at the bottom of this file (identity /
+  // overwrite / null reset through the REAL slot, mirroring the quota
+  // probe below).
 
   it("issueTenantLicense REJECTS 'not wired until Parte II' (D-04 — no signing code in core)", async () => {
     const register = jest.fn();
@@ -373,5 +410,69 @@ describe("saasLoader — success path (apiVersion 2, Pitfall 8 ctx parity)", () 
     // The SaaS ctx must carry the shared scheduler surface (the teardown
     // order is pinned in bootOrder.test.ts / index.ts source-strings).
     expect(typeof ctx.registerScheduler).toBe("function");
+  });
+});
+
+describe("saasLoader — registerTenantProvisioner IoC forward (Phase 2 saas-plugin 02-01, D-13)", () => {
+  // The REAL registry module — deliberately NOT jest.mock-ed. Unlike the
+  // quota probe above (which asserts against the middleware/license mock),
+  // the provisioner contract is proven through the actual slot: forward
+  // identity, overwrite and null reset all read back via
+  // getTenantProvisioner().
+  const {
+    setTenantProvisioner,
+    getTenantProvisioner,
+  } = require("../services/tenantProvisionerRegistry");
+
+  const fakeProvisionerOne = {
+    provisionTenant: async () => ({ organizationId: "org_x", userId: "user_x" }),
+  };
+  const fakeProvisionerTwo = {
+    provisionTenant: async () => ({ organizationId: "org_y", userId: "user_y" }),
+  };
+
+  // Slot reset hygiene — the registry is a real module-level slot, so it
+  // must be cleared around every test to keep the suite order-independent.
+  beforeEach(() => {
+    setTenantProvisioner(null);
+  });
+
+  afterEach(() => {
+    setTenantProvisioner(null);
+  });
+
+  it("ctx.registerTenantProvisioner forwards into the registry — getTenantProvisioner() returns the SAME object reference", async () => {
+    const register = jest.fn(
+      (ctx: { registerTenantProvisioner: (p: unknown) => void }) => {
+        ctx.registerTenantProvisioner(fakeProvisionerOne);
+      },
+    );
+    mockResolveAndLoad({ apiVersion: 2, register });
+
+    await loadSaaSPlugin(fakeApp);
+
+    expect(getTenantProvisioner()).toBe(fakeProvisionerOne);
+  });
+
+  it("a second registration OVERWRITES the slot (plain-overwrite semantics — mirrors setQuotaEnforcer, no duplicate-throw)", async () => {
+    const register = jest.fn(
+      (ctx: { registerTenantProvisioner: (p: unknown) => void }) => {
+        ctx.registerTenantProvisioner(fakeProvisionerOne);
+        ctx.registerTenantProvisioner(fakeProvisionerTwo);
+      },
+    );
+    mockResolveAndLoad({ apiVersion: 2, register });
+
+    await loadSaaSPlugin(fakeApp);
+
+    expect(getTenantProvisioner()).toBe(fakeProvisionerTwo);
+  });
+
+  it("setTenantProvisioner(null) clears the slot (getter returns null afterwards)", () => {
+    setTenantProvisioner(fakeProvisionerOne);
+    expect(getTenantProvisioner()).toBe(fakeProvisionerOne);
+
+    setTenantProvisioner(null);
+    expect(getTenantProvisioner()).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -72,6 +72,13 @@ jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 // defers to the mocked prisma user.findUnique so the JWT arm resolves the
 // fixture user through the per-test mockImplementation.
 jest.mock("../services/authService", () => ({
+  // quick 261117-jwt-epoch: authMiddleware imports the epoch predicate from
+  // this module — delegate to the REAL one, resolved lazily: an eager
+  // requireActual during factory evaluation re-enters the
+  // authService → agencyUserService → authService cycle and leaves
+  // agencyUserService holding a partially initialized export.
+  isTokenBeforeCredentialEpoch: (user: { tokensValidAfter?: Date | string | null }, iat: unknown) =>
+    jest.requireActual("../services/authService").isTokenBeforeCredentialEpoch(user, iat),
   invalidateAuthCache: jest.fn().mockResolvedValue(undefined),
   // The real verifyToken applies env.JWT_SECRET internally — mirror it with
   // the .env.test secret (generateTestToken signs with the same value).

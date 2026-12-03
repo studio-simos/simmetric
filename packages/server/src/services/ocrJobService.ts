@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -7,6 +7,16 @@ import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { logEvent } from "./eventLogService";
+// quick 20261006-ingest-hold-channels (QT-2): the OCR ingest wall — the vision
+// pipeline consumes PAID tokens per page; the reserve/settle ride the user's
+// hold-and-settle budget (estimate-grade metering).
+import { reserveUsageHold, settleCostHold, settleOcrRunHold, getFallbackRatesCents, fallbackCost, centsRound } from "./costQuotaService";
+import { QuotaError } from "./quotaService";
+
+/** quick QT-2 (20261006-ingest-hold-channels): conservative per-page vision
+ * input-token budget — image + prompt ≈ 2000 tokens (no per-model vision
+ * pricing exists; the reserve is estimate-grade by design). */
+const OCR_FALLBACK_INPUT_TOKENS_PER_PAGE = 2000;
 import fs from "fs/promises";
 import path from "path";
 
@@ -164,6 +174,41 @@ export async function createOcrJob(
  * @param totalPages - Total number of pages to process
  */
 export async function startOcrJob(jobId: string, totalPages: number) {
+  // quick QT-2: THE OCR ingest wall — vision pages consume PAID tokens (the
+  // vision model); the estimate derives from the EXISTING fallback rates × a
+  // conservative per-page input-token budget (no per-model vision pricing
+  // exists — estimate-grade metering, the same grade as the size-based
+  // ingest-hold). The principal = the job's createdBy (the user whose ingest
+  // it is). Breach → the job flips FAILED and the wall blocks the ingest.
+  const job = await prisma.ocrJob.findUnique({ where: { id: jobId }, select: { createdBy: true, result: true } });
+  let costHoldId = "";
+  let tokenHoldId = "";
+  if (job) {
+    const estimatedTokens = totalPages * OCR_FALLBACK_INPUT_TOKENS_PER_PAGE;
+    try {
+      const rates = await getFallbackRatesCents();
+      const est = fallbackCost(rates, estimatedTokens, 0);
+      // quick QT-4: the DUAL wall — the € budget + the token-count budget in
+      // ONE reserve (the token estimate = the raw page-tokens count).
+      const hold = await reserveUsageHold(job.createdBy, {
+        estimateCents: centsRound(est.totalCost),
+        estimateTokens: estimatedTokens,
+      });
+      costHoldId = hold.costHoldId;
+      tokenHoldId = hold.tokenHoldId;
+    } catch (err: unknown) {
+      if (err instanceof QuotaError) {
+        await prisma.ocrJob.update({
+          where: { id: jobId },
+          data: { status: "FAILED", error: "Cost quota reached — OCR ingest stopped (plan budget exhausted)" },
+        });
+        logger.warn(`[ocr] Job ${jobId} blocked at start: cost quota exhausted`, { jobId, totalPages });
+        throw err; // the worker's failure arm records the terminal state again (idempotent)
+      }
+      throw err;
+    }
+  }
+
   await prisma.ocrJob.update({
     where: { id: jobId },
     data: {
@@ -171,10 +216,23 @@ export async function startOcrJob(jobId: string, totalPages: number) {
       totalPages,
       currentPage: 1,
       progress: 0,
+      // QT-2: persist the hold id in the job's result JSON (no schema change —
+      // the terminal arms read it back for the settle/refund).
+      ...(costHoldId || tokenHoldId
+        ? {
+            result: {
+              ...(job?.result && typeof job.result === "object" && !Array.isArray(job.result)
+                ? (job.result as Record<string, unknown>)
+                : {}),
+              costHoldId,
+              ...(tokenHoldId ? { tokenHoldId } : {}),
+            } as Prisma.InputJsonValue,
+          }
+        : {}),
     },
   });
 
-  logger.info("[ocr] Job started", { jobId, totalPages });
+  logger.info("[ocr] Job started", { jobId, totalPages, costHoldId: costHoldId || undefined });
 }
 
 /**
@@ -247,8 +305,47 @@ export async function cancelOcrJob(jobId: string, message = "Cancelled by user")
     where: { id: jobId },
     data: { status: "CANCELLED", cancelledAt: new Date(), error: message },
   });
+
+  // quick QT-2: the ingest stopped by the user — refund the holds.
+  const { costHoldId, tokenHoldId } = await jobRunHolds(jobId);
+  if (costHoldId) await settleCostHold(costHoldId, 0);
+  if (tokenHoldId) await settleCostHold(tokenHoldId, 0);
+
   logger.info("[ocr] Job cancelled", { jobId });
   return updated;
+}
+
+/**
+ * quick QT-2 (20261006-ingest-hold-channels): read the job's cost hold
+ * from the persisted result JSON (no schema change — startOcrJob stores it
+ * inside the existing result blob). "" = no hold (unlimited principal or
+ * pre-hold failure site).
+ */
+async function jobRunHolds(jobId: string): Promise<{
+  createdBy: string;
+  modelName: string | null;
+  costHoldId: string;
+  tokenHoldId: string;
+  totalTokens: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  workspaceId: string | null;
+}> {
+  const job = await prisma.ocrJob.findUnique({ where: { id: jobId }, select: { createdBy: true, modelName: true, result: true } });
+  const r = job?.result;
+  const rec = r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : ({} as Record<string, unknown>);
+  const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+  const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  return {
+    createdBy: job?.createdBy ?? "",
+    modelName: job?.modelName ?? null,
+    costHoldId: str(rec.costHoldId) ?? "",
+    tokenHoldId: str(rec.tokenHoldId) ?? "",
+    totalTokens: num(rec.totalTokens),
+    promptTokens: num(rec.promptTokens),
+    completionTokens: num(rec.completionTokens),
+    workspaceId: str(rec.workspaceId),
+  };
 }
 
 /**
@@ -278,6 +375,12 @@ export async function completeOcrJob(
     totalPages?: number;
     qualityScore?: number;
     totalTokens?: number;
+    // quick FT-2 (20261006-ocr-pricing): the usage-ledger split + the vision
+    // model — the settle reads them for the WorkspaceTokenUsage row + the
+    // token wall's exact true-up.
+    promptTokens?: number;
+    completionTokens?: number;
+    model?: string;
     totalDurationMs?: number;
     hasUnverified?: boolean;
     /** 260829-lkq: pages that ended with a [FAILED: marker (truthful summaries) */
@@ -294,6 +397,19 @@ export async function completeOcrJob(
       result: resultToStore,
       processedPages: result.totalPages,
     },
+  });
+
+  // quick QT-2/QT-4 + FT-2 (20261006-ocr-pricing): the OCR settle through the
+  // LEDGER — the usage row (priced / SC-4 fallback-priced when unpriced —
+  // never free: a settled estimate with no priced row would evaporate at the
+  // reconcile) + BOTH walls trued-up (the cost = the row's cents; the tokens
+  // = the raw p+c sum). The zero-token CPU runs settle 0, no row.
+  const run = await jobRunHolds(jobId);
+  await settleOcrRunHold(run.costHoldId, run.tokenHoldId, run.createdBy, {
+    promptTokens: result.promptTokens ?? run.promptTokens ?? 0,
+    completionTokens: result.completionTokens ?? run.completionTokens ?? 0,
+    model: result.model ?? run.modelName ?? "",
+    workspaceId: run.workspaceId,
   });
 
   // Fire-and-forget event log
@@ -324,6 +440,12 @@ export async function failOcrJob(jobId: string, errorMessage: string) {
       error: errorMessage,
     },
   });
+
+  // quick QT-2: the ingest did NOT complete — refund the holds (many
+  // pre-start failures have no hold: jobUsageHolds returns "" → no-op).
+  const { costHoldId, tokenHoldId } = await jobRunHolds(jobId);
+  if (costHoldId) await settleCostHold(costHoldId, 0);
+  if (tokenHoldId) await settleCostHold(tokenHoldId, 0);
 
   logger.error("[ocr] Job failed", { jobId, error: errorMessage });
 }
@@ -474,6 +596,26 @@ export async function cleanupOrphanedRawFiles(): Promise<number> {
 
       const rawFiles = await fs.readdir(rawDir, { withFileTypes: true });
       for (const file of rawFiles) {
+        // JOB-SCOPED raw layout: raw_sources/<jobId>/ page dirs — orphaned
+        // (recurse-delete) when their job row is gone. The legacy flat file
+        // cleanup below stays for pre-layout entries.
+        if (file.isDirectory()) {
+          const dirJob = await prisma.ocrJob.count({ where: { id: file.name } });
+          if (dirJob === 0) {
+            try {
+              await fs.rm(path.resolve(rawDir, file.name), { recursive: true, force: true });
+              removedCount++;
+            } catch (rmErr: unknown) {
+              const message = rmErr instanceof Error ? rmErr.message : String(rmErr);
+              logger.warn("[ocr] Could not remove orphaned job raw dir", {
+                dir: file.name,
+                archiveId,
+                error: message,
+              });
+            }
+          }
+          continue;
+        }
         if (!file.isFile()) continue;
 
         // Check if any OcrJob references this archive

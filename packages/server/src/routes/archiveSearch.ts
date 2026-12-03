@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -13,6 +13,9 @@ import prisma from "../utils/prisma";
 import { scopeToOrg } from "../utils/tenantContext";
 import { logger } from "../utils/logger";
 import { MULTI_CONFIG_TSQUERY } from "../services/ftsService";
+// Phase 215 (VIS-06): the shared visibility-scope primitive — ONE resolution
+// per request, zero per-route copies (Pitfall-4).
+import { getVisibilityScope } from "../services/visibilityScopeService";
 
 const router = Router();
 
@@ -48,10 +51,19 @@ router.get("/:archiveId/search", authMiddleware, tenantContextMiddleware, async 
     // ANY archive by ID. Resolve the archive org-side FIRST and fail-closed:
     // cross-org (or missing/tombstoned) archive → 404 cross-tenant shape,
     // NEVER content. Only a proven same-org archiveId reaches the raw SQL.
+    // Phase 215 (VIS-06, D-04): the resolve gains the per-user arm — a
+    // SAME-ORG foreign-user archive is no longer searchable (the guarded
+    // createdBy in-set arm); cross-org stays 404 via scopeToOrg (CR-04
+    // 185-05 untouched). Admin (null) resolves any org archive.
+    // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+    const scope = await getVisibilityScope(req.userId!, req.user);
     const archive = await prisma.archive.findFirst({
       where: scopeToOrg(req.organizationId!, {
         id: archiveId,
         deletedAt: null,
+        ...(scope.visibleUserIds !== null
+          ? { createdBy: { in: scope.visibleUserIds } }
+          : {}),
       }),
       select: { id: true },
     });

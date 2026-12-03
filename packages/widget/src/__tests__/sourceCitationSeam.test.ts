@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -82,8 +82,20 @@ describe("SourceCitation widget seam (Phase 90 D-05)", () => {
     const canonical = matches.filter((p) =>
       p.includes("packages/shared/src/types/index.ts"),
     );
+    // 239 (GATE-04 parity sweep): the 238 tree replacement gave the new
+    // frontend its own chat-model module, and it declares SourceCitation
+    // locally because the full `@simmetric-chat/shared` source contract is
+    // Phase 240's deliverable — today the frontend imports nothing from shared.
+    // Exact-path allowance, never a pattern, so a *new* rogue declaration still
+    // fails this guard. It disappears when 240 turns this host into a
+    // re-export.
+    const phase240ReexportPending = [
+      path.join(packagesRoot, "frontend/src/lib/chat-types.ts"),
+    ];
     const others = matches.filter(
-      (p) => !p.includes("packages/shared/src/types/index.ts"),
+      (p) =>
+        !p.includes("packages/shared/src/types/index.ts") &&
+        !phase240ReexportPending.includes(p),
     );
     expect(canonical.length).toBe(1);
     expect(others).toEqual([]);

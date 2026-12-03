@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -133,7 +133,7 @@ describe("POST /api/documents/bulk-delete", () => {
     );
   });
 
-  it("reports access-denied docs in failed[] (admin does NOT bypass per CR-01 D-04)", async () => {
+  it("reports inaccessible docs in failed[] as 'Document not found' (admin does NOT bypass per CR-01 D-04; Phase 215 D-05: the entry stops confirming existence)", async () => {
     // Doc 2's project.createdBy !== admin → not project owner, and both
     // access lookups return null → access denied.
     (prisma.document.findMany as jest.Mock).mockResolvedValue([
@@ -157,7 +157,9 @@ describe("POST /api/documents/bulk-delete", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.deleted).toEqual([DOC_ID_1]);
-    expect(res.body.failed).toEqual([{ id: DOC_ID_2, error: "Access denied to this document" }]);
+    // Phase 215 (D-05): a foreign (known-but-inaccessible) id is
+    // indistinguishable from a missing one in failed[].
+    expect(res.body.failed).toEqual([{ id: DOC_ID_2, error: "Document not found" }]);
     // Only the accessible doc is in the transaction
     const txArgs = (prisma.$transaction as jest.Mock).mock.calls[0][0];
     expect(txArgs).toHaveLength(2);

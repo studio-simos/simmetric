@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -27,6 +27,15 @@
 // webhook-conflict (P-7) rides the same threshold path — no frantic retry
 // loop.
 //
+// MULTI-INSTANCE (scaling step 3): every tick first takes OR renews a
+// per-connector Redis lease — `poll:connector:<id>`, owner = this process — so
+// exactly one replica polls a given connector. The renewal precedes the
+// in-flight check on purpose: the ticks a long-poll blocks are the ones that
+// have to keep the lease alive. A batch whose lease was lost while the
+// long-poll was in flight is discarded without advancing the offset, so the new
+// owner re-reads it (at-least-once; the platformMessageId dedup absorbs the
+// overlap). Without REDIS_URL the election is a no-op.
+//
 // Placement: initConnectorPollScheduler() is called in index.ts NEXT TO
 // initOcrPipelineScheduler — the dev+prod cluster, OUTSIDE the
 // NODE_ENV==="production" pg-boss block (P-10: the poller must be alive in
@@ -35,9 +44,10 @@
 import prisma from "../../utils/prisma";
 import { logger } from "../../utils/logger";
 import { getEnv } from "../../config/env";
+import { acquireConnectorLease, stillOwnsConnectorLease } from "./connectorLease";
 import { getAdapter } from "./registry";
 import { handleIncomingMessage } from "./messageRouter";
-import type { ConnectorPipelineRow, IncomingMessage, PollBatch } from "./base";
+import type { ConnectorPipelineRow, IncomingMessage, PollBatch } from "@simmetric-chat/shared";
 
 /** Consecutive-error threshold before healthStatus flips to 'error' (D-15 discretion). */
 const ERROR_THRESHOLD = 3;
@@ -62,6 +72,22 @@ const pollErrorCounts = new Map<string, number>();
 
 /** The module-level ticker handle (stopConnectorPollScheduler clears it). */
 let ticker: ReturnType<typeof setInterval> | null = null;
+
+/* ------------------------------------------------------------------ */
+/*  Owner election across replicas (scaling step 3)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Per-connector lease, so exactly ONE replica polls a given connector. Without
+ * it every replica polls every connector: Telegram answers the second
+ * long-poll, the offset advance races, and the health counters fight.
+ *
+ * The TTL is well above the default 3s tick — a live owner renews every tick,
+ * including the ticks its own long-poll is blocking — and short enough that a
+ * replica that dies hands its connectors over in half a minute. The primitive
+ * itself lives in connectorLease.ts, shared with the Discord gateway (step 4).
+ */
+const LEASE_TTL_MS = 30_000;
 
 /**
  * The connector-row shape the poller consumes: the full ChatConnector row
@@ -126,6 +152,12 @@ async function tick(): Promise<void> {
     })) as unknown as PollableConnector[];
 
     for (const connector of connectors) {
+      // Owner election FIRST, before the in-flight check: a 25s long-poll
+      // blocks its own re-entrant ticks, and those are exactly the ticks that
+      // must renew the lease.
+      if (!(await acquireConnectorLease("poll", connector.id, LEASE_TTL_MS))) {
+        continue; // another replica owns this connector
+      }
       if (pollInFlight.get(connector.id)) {
         // 25s long-poll still in flight — skip this re-entrant tick for
         // THIS connector only (D-15; other connectors keep polling).
@@ -163,6 +195,19 @@ async function pollConnector(connector: PollableConnector): Promise<void> {
 
   try {
     const batch = await adapter.pollUpdates(connector);
+
+    // Lease lost while the long-poll was in flight (this process stalled past
+    // the TTL, or a peer took over). Do NOT route the batch and do NOT advance
+    // the offset: the updates stay unconfirmed on the platform side because the
+    // cursor was never committed, so the new owner re-reads them, and the
+    // platformMessageId dedup makes the overlap harmless.
+    if (!(await stillOwnsConnectorLease("poll", connector.id))) {
+      logger.warn("[connectors] poll lease lost mid-poll — batch discarded", {
+        connectorId: connector.id,
+      });
+      return;
+    }
+
     // WR-06 shape support: adapters may return a bare message array (legacy
     // test fakes) or the { messages, maxUpdateId } batch — normalize here so
     // the cursor advance below always has a batch-wide max available.

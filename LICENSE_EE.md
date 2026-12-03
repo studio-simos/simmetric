@@ -1,12 +1,16 @@
 # Enterprise Plugin License — @simmetric-chat/enterprise
 
-Copyright (c) 2026 Simmetric Chat. All rights reserved.
+Copyright (c) 2026 Simone Foschi (Simmetric Chat). All rights reserved.
+
+SPDX-License-Identifier: LicenseRef-Simmetric-Commercial
 
 This Enterprise Plugin License ("License") is a legal agreement between
 Simmetric Chat ("Licensor") and the entity or individual that has obtained
 a valid Simmetric Chat Enterprise License JWT ("Licensee"). By installing,
 copying, or otherwise using the `@simmetric-chat/enterprise` software
-("Software"), Licensee agrees to be bound by the terms of this License.
+("Software"), Licensee agrees to be bound by the terms of this License. If
+Licensee does not agree to these terms, Licensee must not install or use the
+Software.
 
 ## 1. Grant of License
 
@@ -23,6 +27,20 @@ revocable** license to:
 3. Use the Software with the Simmetric Chat community build (licensed under
    AGPL-3.0) as integrated via the `PluginContext` contract
    (`packages/shared/src/schemas/plugin.schema.ts`).
+4. **Relationship to the community build.** The Software is a separate work
+   licensed solely under this License. The community build is licensed
+   separately under AGPL-3.0-or-later. The Licensor is the copyright holder of
+   both and grants the additional permission published in the community
+   build's root `NOTICE` (AGPL-3.0 §7): integrating the Software through the
+   `PluginContext` contract does not make it a Covered Work under AGPL-3.0,
+   and no AGPL-3.0 rights are granted to the Software. The
+   `@simmetric-chat/shared` package is used by the Software under the
+   commercial alternative (`LicenseRef-Simmetric-Commercial`) described in
+   `packages/shared/LICENSE-COMMERCIAL.md` in the community repository; for
+   versions of `shared` published before that dual expression was introduced,
+   the Licensor grants Licensee a commercial license to use them with the
+   Software. Nothing in this License grants rights to the community build
+   beyond those in its own AGPL-3.0 license.
 
 ## 2. Restrictions
 
@@ -35,9 +53,12 @@ Licensee shall NOT:
 3. **Remove or obscure** any copyright, trademark, or proprietary notices
    within the Software.
 4. **Use the Software without a valid Enterprise License JWT** — the
-   Licensor's license service verifies the JWT locally at boot; an expired
-   or invalid JWT causes the server to fall back to Community mode (the
-   Software is not loaded).
+   Licensor's license service verifies the JWT locally at boot. A valid,
+   unexpired JWT is a condition of the grant in section 1: without it the
+   Software may not be used, the licence checks in the community build refuse
+   the licensed routes with `402`, and the plugin's feature-limit overrides
+   are not authorised. The absence of a technical check in a particular build
+   does not grant a licence.
 5. **Offer the Software as a hosted service** to third parties, except as
    explicitly permitted in a separate commercial agreement with the Licensor.
 6. **Incorporate the Software into a product** that competes with Simmetric
@@ -59,15 +80,20 @@ The JWT is:
 
 ## 4. Modules
 
-The Software provides four enterprise modules, each gated by the JWT
-`modules` array:
+The Software provides five enterprise modules, each gated by a feature
+flag in the JWT `features` record:
 
-| Module | JWT `modules` value | Feature |
-|--------|---------------------|---------|
-| SSO | `"sso"` | SAML 2.0 + OIDC + SCIM 2.0 |
-| Audit log | `"audit"` | Immutable event_log + INSERT-only DB role |
+| Module | JWT `features` key | Feature |
+|--------|--------------------|---------|
+| SSO | `"sso_enabled"` | SAML 2.0 + OIDC + SCIM 2.0 |
+| Audit log | `"audit_log_immutable"` | Immutable event_logs + INSERT-only DB role |
 | White-label | `"white_label"` | Branding config keys + branding-icon routes |
-| Backup | `"backup"` | Local + S3-compatible backup + scheduler + restore |
+| Backup | `"backup_enabled"` | Local + S3-compatible backup + scheduler + restore |
+| DLP | `"audit_log_immutable"` | DLP history + unmask audit panel |
+
+Chat-platform connectors (Telegram, Discord, Slack, WhatsApp) are community
+code and are not part of this License. The DLP history module shares the
+`audit_log_immutable` flag with the audit log.
 
 ## 5. Ownership
 
@@ -109,11 +135,21 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. THE LICENSOR'S TOTAL LIABILITY
 UNDER THIS LICENSE SHALL NOT EXCEED THE AMOUNT PAID BY LICENSEE FOR THE
 ENTERPRISE LICENSE IN THE TWELVE (12) MONTHS PRECEDING THE CLAIM.
 
-## 9. Governing Law
+## 9. Governing Law and Jurisdiction
 
-This License shall be governed by the laws of Italy. Any disputes arising
-under this License shall be resolved in the courts of Italy, unless
-otherwise agreed in a separate commercial agreement.
+The Licensor operates from: (a) the Republic of San Marino, as an
+individual whose residence is there; and (b) through the Licensor's
+company whose registered office is in the Republic of Estonia, when the
+Licensor operates through that company. The Licensor does not operate
+from, nor is established in, any other jurisdiction.
+
+The governing law follows the issuing party: this License issued by the
+Licensor as an individual is governed by the laws of the Republic of San
+Marino; issued through the company, by the laws of the Republic of
+Estonia. Any disputes arising under this License shall be resolved before
+the courts of the issuing party's jurisdiction — the courts of the
+Republic of San Marino or the courts of the Republic of Estonia
+respectively — unless otherwise agreed in a separate commercial agreement.
 
 ## 10. Entire Agreement
 
@@ -127,15 +163,17 @@ entire agreement between the parties regarding the Software.
   install runbook
 - `docs/ENTERPRISE_LICENSE_TERMS.md` — operator-facing entitlements,
   support tiers, compliance boundary
-- `docs/LICENSE_DECISION.md` — license-model analysis (AGPL-3.0 vs
-  Sustainable Use vs SSPL vs Apache-2.0)
-- `docs/LICENSE_KEY_ROTATION.md` — license signing key rotation runbook
+- License-model analysis and the signing-key rotation runbook are available
+  from the Licensor on request.
 - `packages/shared/src/schemas/license.schema.ts` — the JWT schema (source
   of truth for the payload shape)
+- `LICENSE_EE.md` is the master copy of this License. The
+  `simmetric-enterprise` repository must carry it byte-for-byte; the
+  `pnpm license:sync` gate in both repositories verifies this.
 
 ---
 
-*This license file is the template to be placed at the root of the
+*This license file is the master copy, mirrored byte-for-byte into the
 `simmetric-enterprise/` private repository. The community repo carries
 AGPL-3.0 at its `LICENSE` file; this file (`LICENSE_EE.md`) is the
 proprietary counterpart for the enterprise plugin package.*

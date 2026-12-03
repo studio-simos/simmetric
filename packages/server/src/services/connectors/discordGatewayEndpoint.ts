@@ -1,7 +1,10 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+//
+// Provenienza: AGPL in v0.25.0 (public/main @ 57f806d07), spostato nel plugin
+// enterprise da quick 260930-l4q, rientrato in community nella Phase 247.
 
 // Phase 199 (199-05 Task 1b, D-06/D-11) — the loopback-only fake Discord
 // Gateway: a TEST FIXTURE ws endpoint the REAL GatewayClient (discordGateway.ts,
@@ -36,8 +39,9 @@
 //   - callers are the dev-only /api/__tests__ helper routes.
 
 import http from "http";
-import { WebSocketServer, type WebSocket } from "ws";
 import { logger } from "../../utils/logger";
+import { WebSocketServer, type WebSocket } from "ws";
+
 
 /** One observed gateway event — the E2E/spec assertion surface. */
 interface FakeDiscordGatewayLogEntry {

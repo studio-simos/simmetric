@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -77,6 +77,9 @@ jest.mock("../middleware/rbac", () => {
 });
 
 // Entity-service seam — call-count assertions prove the lazy post-gate load.
+// Phase 248 plan 04: the preview arm derives the audit report's classes and
+// outcome through the two real pure helpers, so the wholesale mock re-exports
+// them (a bare jest.fn() would make the successful path call `undefined`).
 const mockBuildRecompositionMap = jest.fn();
 
 jest.mock("../services/dlpEntityService", () => ({
@@ -84,6 +87,9 @@ jest.mock("../services/dlpEntityService", () => ({
   buildRecompositionMap: (...args: unknown[]) => mockBuildRecompositionMap(...(args as [])),
   buildPlaceholderRegex:
     jest.requireActual("../services/dlpEntityService").buildPlaceholderRegex,
+  entityClassesOf: jest.requireActual("../services/dlpEntityService").entityClassesOf,
+  hasResidualPlaceholder:
+    jest.requireActual("../services/dlpEntityService").hasResidualPlaceholder,
 }));
 
 import request from "supertest";
@@ -337,6 +343,22 @@ describe("GET /:documentId/text?unmask=true — gate matrix", () => {
       "Il firmatario è [PERSON_1], CF [GOV_ID_1].\n\nResidenza: [ADDRESS_1]",
     );
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    // No unmask happened → no audit row (D-03 / UNMASK-03).
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("role absent (resolveWorkspaceRole → null) → masked 200, no map load, no row", async () => {
+    resolveAs(null);
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/text?unmask=true`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(res.body.text).toBe(
+      "Il firmatario è [PERSON_1], CF [GOV_ID_1].\n\nResidenza: [ADDRESS_1]",
+    );
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
   });
 
   it("viewer role (dlp:unmask not in DEFAULT_USER_ROLE) → masked 200", async () => {
@@ -356,6 +378,7 @@ describe("GET /:documentId/text?unmask=true — gate matrix", () => {
       "Il firmatario è [PERSON_1], CF [GOV_ID_1].\n\nResidenza: [ADDRESS_1]",
     );
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
   });
 
   it("toggle OFF → masked 200, no role resolution, no map load (the toggle gates the whole surface)", async () => {
@@ -370,6 +393,7 @@ describe("GET /:documentId/text?unmask=true — gate matrix", () => {
     );
     expect(mockResolveWorkspaceRole).not.toHaveBeenCalled();
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
   });
 
   it("workspace row missing → masked 200 (fail-closed)", async () => {
@@ -383,7 +407,7 @@ describe("GET /:documentId/text?unmask=true — gate matrix", () => {
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
   });
 
-  it("empty entity map (never-scanned doc + unmask) → masked text byte-identical", async () => {
+  it("empty entity map (never-scanned doc + unmask) → masked text byte-identical, no row", async () => {
     mockBuildRecompositionMap.mockResolvedValue(new Map());
     const token = generateTestToken(regularUserWithWorkspaceAccess.id);
     const res = await request(app)
@@ -393,6 +417,28 @@ describe("GET /:documentId/text?unmask=true — gate matrix", () => {
     expect(res.body.text).toBe(
       "Il firmatario è [PERSON_1], CF [GOV_ID_1].\n\nResidenza: [ADDRESS_1]",
     );
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("map tokens absent from every chunk → nothing substituted, no row, no count (D-03)", async () => {
+    // Entity rows exist (map.size > 0) but no chunk carries those tokens: the
+    // gate ladder passes and the arm still writes NOTHING — the anti-feature
+    // "never record a zero-substitution unmask".
+    mockBuildRecompositionMap.mockResolvedValue(
+      new Map([
+        ["[PERSON_7]", "Nessuno"],
+        ["[ADDRESS_9]", "Via Inesistente 9"],
+      ]),
+    );
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/text?unmask=true`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(res.body.text).toBe(
+      "Il firmatario è [PERSON_1], CF [GOV_ID_1].\n\nResidenza: [ADDRESS_1]",
+    );
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
   });
 
   it("unresolvable placeholder stays literal (partial unmask, never an error)", async () => {
@@ -436,30 +482,107 @@ describe("GET /:documentId/text?unmask=true — gate matrix", () => {
   });
 });
 
+describe("GET /:documentId/text?unmask=true — audit event (UNMASK-03, D-02/D-16/D-17)", () => {
+  /**
+   * Two chunks carrying the SAME token: the union must collapse to one
+   * distinct placeholder while the occurrence count sums across chunks.
+   */
+  function twoChunkDoc(chunk0: string, chunk1: string) {
+    return {
+      ...dlpDocument,
+      chunks: [
+        { id: `${DOC_ID}-0`, chunkText: chunk0, metadata: "{}" },
+        { id: `${DOC_ID}-1`, chunkText: chunk1, metadata: "{}" },
+      ],
+    };
+  }
+
+  it("multi-chunk unmask → exactly ONE create with summed occurrences and the unioned placeholders", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(
+      twoChunkDoc("Il firmatario è [PERSON_1].", "Firmato da [PERSON_1]."),
+    );
+    mockBuildRecompositionMap.mockResolvedValue(new Map([["[PERSON_1]", "Maria Rossi"]]));
+
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/text?unmask=true`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    // The response carries the substituted text — never the token.
+    expect(res.body.text).toBe("Il firmatario è Maria Rossi.\n\nFirmato da Maria Rossi.");
+    expect(res.body.text).not.toContain("[PERSON_1]");
+
+    // One event per successful unmask — not one per chunk.
+    expect(prisma.dlpUnmaskEvent.create).toHaveBeenCalledTimes(1);
+    const createArgs = (prisma.dlpUnmaskEvent.create as jest.Mock).mock.calls[0][0];
+    expect(createArgs.data).toMatchObject({
+      // Tenant comes from the request context (UNMASK-06), stamped at write.
+      organizationId: "org-default",
+      workspaceId: WS_ID,
+      actorUserId: regularUserWithWorkspaceAccess.id,
+      surface: "preview",
+      documentIds: [DOC_ID],
+      placeholders: ["[PERSON_1]"],
+      entityClasses: ["PERSON"],
+      distinctCount: 1,
+      occurrences: 2,
+      outcome: "full",
+    });
+    // Preview arm has no chat scope: the arm never passes a chatId, and the
+    // seam (plan 02) normalizes the absent value to an explicit null rather
+    // than relying on omission.
+    expect(createArgs.data.chatId).toBeNull();
+    expect(createArgs.data).not.toHaveProperty("originalEncrypted");
+  });
+
+  it("the audit payload never carries a resolved value (T-248-07 sentinel)", async () => {
+    mockBuildRecompositionMap.mockResolvedValue(entityMap);
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    await request(app)
+      .get(`/api/documents/${DOC_ID}/text?unmask=true`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(prisma.dlpUnmaskEvent.create).toHaveBeenCalledTimes(1);
+    const serialized = JSON.stringify((prisma.dlpUnmaskEvent.create as jest.Mock).mock.calls);
+    // The full fixture map resolved three values in the response body; NONE
+    // of them, and no ciphertext field, may reach the audit path.
+    expect(serialized).not.toContain("Maria Rossi");
+    expect(serialized).not.toContain("Via Roma 1");
+    expect(serialized).not.toContain("RSSMRA85M01H501X");
+    expect(serialized).not.toContain("originalEncrypted");
+  });
+});
+
 describe("GET /:documentId/text?unmask=true — cross-tenant negative (T-78-01 inheritance)", () => {
-  it("user with NO workspace/project access → 403, entity map NEVER loaded", async () => {
+  // Phase 215 (D-05): the id-scoped no-access denial flipped to the route's
+  // own 404 "Document not found" shape — the denial is now identical for the
+  // masked and unmask views and reveals no existence information.
+  it("user with NO workspace/project access → 404, entity map NEVER loaded", async () => {
     (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
     const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
     const res = await request(app)
       .get(`/api/documents/${DOC_ID}/text?unmask=true`)
       .set("Authorization", `Bearer ${token}`)
-      .expect(403);
-    expect(res.body.error.message).toMatch(/access denied/i);
-    // The same 403 shape as the masked view — no oracle distinguishing
+      .expect(404);
+    expect(res.body.error.message).toBe("Document not found");
+    expect(res.body.error.code).toBe("document_not_found");
+    // The same 404 shape as the masked view — no oracle distinguishing
     // permission from content; and no decrypt work happened.
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
     expect(mockResolveWorkspaceRole).not.toHaveBeenCalled();
   });
 
-  it("masked view (no param) for the same user → identical 403 shape", async () => {
+  it("masked view (no param) for the same user → identical 404 shape", async () => {
     (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
     const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
     const res = await request(app)
       .get(`/api/documents/${DOC_ID}/text`)
       .set("Authorization", `Bearer ${token}`)
-      .expect(403);
-    expect(res.body.error.message).toMatch(/access denied/i);
+      .expect(404);
+    expect(res.body.error.message).toBe("Document not found");
   });
 });
 
@@ -506,10 +629,17 @@ describe("unmask arm — wiring invariants (source assertions)", () => {
     const routeStart = routeSrc.indexOf('router.get("/:documentId/text"');
     const routeEnd = routeSrc.indexOf("// POST /api/documents/bulk-delete", routeStart);
     const routeBlock = routeSrc.slice(routeStart, routeEnd);
-    const gate = routeBlock.indexOf("Access denied to this document");
+    // Phase 215 (D-05): the id-scoped no-access denial flipped to the route's
+    // own 404 shape — the gate marker re-anchors to it. The flipped body must
+    // be the missing-document shape VERBATIM (indistinguishability, Pitfall-9)
+    // and the old 403 body must be GONE from the route block; the RBAC
+    // router-level 403s are untouched.
+    const gate = routeBlock.indexOf('sendError(res, 404, "document_not_found", "Document not found")');
     const mapLoad = routeBlock.indexOf("buildRecompositionMap([document.id])");
     expect(gate).toBeGreaterThan(0);
     expect(mapLoad).toBeGreaterThan(gate);
+    expect(routeBlock).toContain('sendError(res, 404, "document_not_found", "Document not found")');
+    expect(routeBlock).not.toContain("Access denied to this document");
   });
 
   it("no direct prisma.workspaceAccess read in the unmask arm (single-resolver contract)", () => {

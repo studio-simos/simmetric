@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -127,15 +127,15 @@ describe("GET /api/documents/:documentId/text — document text endpoint (DOC-01
     expect(res.body.error.message).toBe("Document not found");
   });
 
-  it("returns 403 for user without workspace/project access (IDOR)", async () => {
+  it("returns 404 for user without workspace/project access (IDOR — Phase 215 D-05: the id-scoped denial is non-enumerating, same shape as the missing id)", async () => {
     const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
     const res = await request(app)
       .get(`/api/documents/${DOC_ID}/text`)
       .set("Authorization", `Bearer ${token}`);
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.message).toMatch(/access denied/i);
-    expect(res.body.error.code).toBe("access_denied");
+    expect(res.status).toBe(404);
+    expect(res.body.error.message).toBe("Document not found");
+    expect(res.body.error.code).toBe("document_not_found");
   });
 
   it("returns 200 for project owner (createdBy === userId)", async () => {

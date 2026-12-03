@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -914,5 +914,217 @@ describe("RAG-03 tool-selection affordance (buildSystemPrompt)", () => {
     // rag_search (and wiki_query if available).
     expect(prompt).toContain("CRITICAL ANTI-HALLUCINATION RULES:");
     expect(prompt).toContain("you MUST use rag_search (and wiki_query if available) BEFORE responding");
+  });
+});
+// ─── quick 261116-q9e: allowGeneralKnowledge fallback ───────────────────────
+// With the flag off (absent/false) the prompt must stay byte-identical to
+// today in BOTH loops. With it on, both loops append the precedence directive,
+// relax rules 2-5, allow the declared fallback under hybridSearchForced and in
+// the ragContext arm. The widget path inherits the flag through the same
+// workspaceId constraint merge — resolveWidgetSystemPrompt is untouched.
+describe("quick 261116-q9e allowGeneralKnowledge", () => {
+  const STRICT_RULE_2 =
+    "You MUST base your response EXCLUSIVELY on the information returned by these tools.";
+  const STRICT_RULE_4 =
+    "NEVER use your training knowledge to answer factual questions — only use tool-retrieved information.";
+  const STRICT_RULE_3_NO_RESULTS =
+    "If the tools return no relevant information, respond ONLY with:";
+  const OVERRIDE_HEADER =
+    "GENERAL KNOWLEDGE OVERRIDE — THIS RULE SUPERSEDES ANY EARLIER INSTRUCTION";
+  const RELAXED_RULE_2 = "whenever they contain the answer";
+  const RELAXED_RULE_4 = "ONLY as the declared fallback";
+  const SEARCH_RULE_PREFIX =
+    "MANDATORY SEARCH RULE: You MUST call rag_search (or wiki_query if available) to retrieve documents from the knowledge base BEFORE answering any factual question.";
+  const STRICT_SEARCH_RULE = `${SEARCH_RULE_PREFIX} Do NOT answer from your training knowledge. If search returns no results, state that no information was found.`;
+  const DECLARED_SEARCH_FALLBACK =
+    "you MAY answer from your general knowledge, but you MUST state explicitly that the answer does not come from the uploaded documents";
+  const RAG_CONTEXT_LEGACY =
+    "Use the above documents to answer the user's question.";
+  const RAG_CONTEXT_FALLBACK =
+    "If these documents do not contain the answer, you MAY answer from your general knowledge, but you MUST state explicitly that the answer does not come from the uploaded documents.";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockLLMDirectResponse();
+  });
+
+  function getSystemPrompt(): string {
+    const context = streamLLMMock.mock.calls[0]![0] as Array<{ role: string; content: string }>;
+    const systemMessage = context.find((m) => m.role === "system");
+    expect(systemMessage).toBeDefined();
+    return systemMessage!.content;
+  }
+
+  function setAgentConfig(
+    constraints: Record<string, unknown> | null,
+    skills: string[] = ["rag_search", "workspace_memory"],
+  ) {
+    (prisma as any).workspaceAgentConfig.findUnique.mockResolvedValue({
+      id: "test-config-id",
+      workspaceId: "test-ws-id",
+      systemPrompt: "You are a helpful assistant.",
+      enabledSkills: JSON.stringify(skills),
+      model: "gemma4:latest",
+      temperature: 0.7,
+      ...(constraints === null ? {} : { constraints: JSON.stringify(constraints) }),
+    });
+  }
+
+  const baseParams = {
+    workspaceId: "test-ws-id",
+    userId: "test-user-id",
+    message: "Tell me about AI",
+    chatId: "test-chat-id",
+  };
+
+  it("runAgent: default off keeps the strict rules and no override directive", async () => {
+    setAgentConfig(null);
+
+    await runAgent(baseParams);
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(STRICT_RULE_2);
+    expect(prompt).toContain(STRICT_RULE_4);
+    expect(prompt).toContain(STRICT_RULE_3_NO_RESULTS);
+    expect(prompt).not.toContain(OVERRIDE_HEADER);
+    expect(prompt).not.toContain(RELAXED_RULE_2);
+  });
+
+  it("runAgentStreaming: default off keeps the strict rules and no override directive", async () => {
+    setAgentConfig(null);
+
+    await runAgentStreaming(baseParams, jest.fn(), jest.fn(), undefined);
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(STRICT_RULE_2);
+    expect(prompt).toContain(STRICT_RULE_4);
+    expect(prompt).not.toContain(OVERRIDE_HEADER);
+  });
+
+  it("runAgent: flag on relaxes rules 2-5 and appends the precedence directive", async () => {
+    setAgentConfig({ allowGeneralKnowledge: true });
+
+    await runAgent(baseParams);
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(OVERRIDE_HEADER);
+    expect(prompt).toContain(RELAXED_RULE_2);
+    expect(prompt).toContain(RELAXED_RULE_4);
+    expect(prompt).not.toContain(STRICT_RULE_2);
+    expect(prompt).not.toContain(STRICT_RULE_4);
+    // The localized no-results-only rule is replaced by the declared fallback.
+    expect(prompt).not.toContain(STRICT_RULE_3_NO_RESULTS);
+    expect(prompt).toContain(DECLARED_SEARCH_FALLBACK);
+  });
+
+  it("runAgentStreaming: flag on relaxes rules 2-5 and appends the precedence directive", async () => {
+    setAgentConfig({ allowGeneralKnowledge: true });
+
+    await runAgentStreaming(baseParams, jest.fn(), jest.fn(), undefined);
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(OVERRIDE_HEADER);
+    expect(prompt).toContain(RELAXED_RULE_2);
+    expect(prompt).toContain(RELAXED_RULE_4);
+    expect(prompt).not.toContain(STRICT_RULE_2);
+    expect(prompt).not.toContain(STRICT_RULE_4);
+  });
+
+  it("runAgent: flag on + hybridSearchForced allows the declared fallback", async () => {
+    setAgentConfig({ allowGeneralKnowledge: true, hybridSearchForced: true });
+
+    await runAgent(baseParams);
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(SEARCH_RULE_PREFIX);
+    expect(prompt).toContain(DECLARED_SEARCH_FALLBACK);
+    expect(prompt).not.toContain("Do NOT answer from your training knowledge.");
+  });
+
+  it("runAgent: flag off + hybridSearchForced keeps today's mandatory search rule", async () => {
+    setAgentConfig({ hybridSearchForced: true });
+
+    await runAgent(baseParams);
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(STRICT_SEARCH_RULE);
+  });
+
+  it("runAgent: flag on + ragContext permits the declared fallback", async () => {
+    setAgentConfig({ allowGeneralKnowledge: true });
+
+    await runAgent({
+      ...baseParams,
+      ragContext: "[Source: doc1.pdf]\nThis is a test document chunk about AI.",
+    });
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(RAG_CONTEXT_LEGACY);
+    expect(prompt).toContain(RAG_CONTEXT_FALLBACK);
+  });
+
+  it("runAgent: flag off + ragContext keeps the legacy arm byte-identical", async () => {
+    setAgentConfig({ allowGeneralKnowledge: false });
+
+    await runAgent({
+      ...baseParams,
+      ragContext: "[Source: doc1.pdf]\nThis is a test document chunk about AI.",
+    });
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(RAG_CONTEXT_LEGACY);
+    expect(prompt).not.toContain(RAG_CONTEXT_FALLBACK);
+  });
+
+  // ── follow-up: an admin-authored widget prompt keeps its own policy ───────
+  const WIDGET_CUSTOM_PROMPT =
+    "You are the Acme support bot. Answer EXCLUSIVELY from the provided documents and never use general knowledge.";
+
+  it("runAgent: flag on does NOT override an admin-authored widget prompt", async () => {
+    setAgentConfig({ allowGeneralKnowledge: true });
+
+    await runAgent({
+      ...baseParams,
+      widgetSystemPrompt: WIDGET_CUSTOM_PROMPT,
+      widgetPromptIsCustom: true,
+    });
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(WIDGET_CUSTOM_PROMPT);
+    expect(prompt).not.toContain(OVERRIDE_HEADER);
+    expect(prompt).toContain(STRICT_RULE_2);
+    expect(prompt).toContain(STRICT_RULE_4);
+  });
+
+  it("runAgent: flag on still relaxes the platform floor for widgets without an authored prompt", async () => {
+    setAgentConfig({ allowGeneralKnowledge: true });
+
+    await runAgent({
+      ...baseParams,
+      widgetSystemPrompt: "You are a support assistant embedded in this product's website.",
+    });
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(OVERRIDE_HEADER);
+    expect(prompt).toContain(RELAXED_RULE_2);
+  });
+
+  it("runAgentStreaming: flag on does NOT override an admin-authored widget prompt", async () => {
+    setAgentConfig({ allowGeneralKnowledge: true });
+
+    await runAgentStreaming(
+      {
+        ...baseParams,
+        widgetSystemPrompt: WIDGET_CUSTOM_PROMPT,
+        widgetPromptIsCustom: true,
+      },
+      jest.fn(),
+      jest.fn(),
+      undefined,
+    );
+
+    const prompt = getSystemPrompt();
+    expect(prompt).toContain(WIDGET_CUSTOM_PROMPT);
+    expect(prompt).not.toContain(OVERRIDE_HEADER);
   });
 });

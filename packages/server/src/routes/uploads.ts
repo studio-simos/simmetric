@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -31,7 +31,12 @@ import fs from "fs";
 import crypto from "crypto";
 import { Router, type Request, type Response } from "express";
 import multer from "multer";
+import { getEnv } from "../config/env";
 import { authMiddleware } from "../middleware/auth";
+// Phase 210 (FILEORG-01, D-05): central user-scoped key builder — the single
+// chokepoint for layout-v2 keys; the stage route mints its key via the
+// builder instead of an inline template.
+import { buildUserStorageKey } from "../services/storage/userStorageKeys";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 // Phase 189 (D-13, Plan 04 gate swap): graded write middleware ENFORCED
 // (bypassAdmin:false — D-04 upload normalization, Pitfall 2) on the STAGE
@@ -46,16 +51,24 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requirePermission, requireWorkspaceWriteAccess, resolveWorkspaceRole } from "../middleware/rbac";
 import { assertNonAdminUploadAllowed } from "../middleware/uploadGate";
 import { assertArchiveAccess } from "../middleware/archiveAccess";
+// Phase 215 (VIS-06, D-01/D-02/D-05): the visibleSet lattice — the upload
+// gates widen to creator ∈ visibleSet and their binary no-access denials
+// collapse onto the surfaces' 404 not-found shapes (non-enumerating).
+import { getVisibilityScope, isCreatorInScope, creatorArm } from "../services/visibilityScopeService";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 // Phase 207 (CLOUD-04, D-15): storage quota gates on the upload path —
 // declared-size pre-check (advisory, fail-fast) + post-upload actual-size
 // re-check INSIDE the row-persist transaction (T-207-07 race guard).
 import { checkStorageQuota, QuotaError } from "../services/quotaService";
+// quick 20261006-draft-leg-holds (FT-1): the draft legs' INGEST metering —
+// the € + token walls ride the OWNER's (draft.uploadedBy) hold-and-settle
+// budget at the assign/retry commit doors.
+import { reserveIngestHold, type QuotaHoldAttach } from "../services/costQuotaService";
 import { getStorageProvider } from "../services/storageProvider";
 import { getUniqueFilePath, isDraftStorageKey } from "../utils/fileUtils";
 import { isAdmin } from "../utils/auth";
-import { createUploadDraftSchema, createUploadDraftUrlSchema, assignDraftSchema, cancelDraftLegSchema, renameUploadSchema, sanitizeFileName } from "@simmetric-chat/shared";
+import { createUploadDraftSchema, createUploadDraftUrlSchema, assignDraftSchema, cancelDraftLegSchema, renameUploadSchema, sanitizeFileName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
 import {
   dispatchUploadDraft,
   dispatchKbLegUrl,
@@ -67,6 +80,7 @@ import {
 } from "../services/uploadDraftService";
 import { logEvent } from "../services/eventLogService";
 import { logger } from "../utils/logger";
+import { sendInternalServerError } from "../utils/httpError";
 
 /**
  * Best-effort unlink of a multer upload that landed on disk before the
@@ -157,7 +171,13 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB — matches createUploadDraftSchema
+  // MAX_UPLOAD_SIZE_MB (default 100) — matches createUploadDraftSchema (the
+  // shared cap is synced from the same env key via config/env.ts
+  // setUploadSizeLimit at parse; the two gates cannot diverge). The ??
+  // fallback follows the config/env.ts consumption convention (unreachable in
+  // prod via the Zod default; tolerates partial env mocks — multer 2.4
+  // validates limits at construction).
+  limits: { fileSize: (getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024 },
 });
 
 const router = Router();
@@ -180,6 +200,7 @@ async function assertWorkspaceAccess(
   res: Response,
   workspaceId: string,
 ): Promise<{ id: string; organizationId: string; projectId: string; project?: { createdBy: string | null }; allowMemberUploads: boolean } | null> {
+  // visibleSet: tri-check widened via isCreatorInScope below (Phase 215 D-02 — grep-gate site)
   const workspace = await prisma.workspace.findFirst({
     where: { id: workspaceId, deletedAt: null },
     include: { project: true },
@@ -188,7 +209,14 @@ async function assertWorkspaceAccess(
     res.status(404).json({ error: "Workspace not found" });
     return null;
   }
-  const isProjectOwner = workspace.project?.createdBy === req.userId;
+  // Phase 215 (D-02/D-05): the owner arm widens to the visibleSet lattice —
+  // the agency passes on its sub-users' workspaces (SC-3); the admin
+  // terminal keeps the literal comparison via the null-fallback (D-06).
+  // One resolution per call, never cached (the 213 revocation contract).
+  // The no-access denial flips to the 404 "Workspace not found" shape
+  // byte-identical to the missing-workspace arm above (non-enumerating).
+  const scope = await getVisibilityScope(req.userId!, req.user);
+  const isProjectOwner = isCreatorInScope(scope, req.userId!, workspace.project?.createdBy);
   const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
     where: { userId: req.userId!, workspaceId: workspace.id },
   });
@@ -196,7 +224,7 @@ async function assertWorkspaceAccess(
     where: { userId: req.userId!, projectId: workspace.projectId },
   });
   if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-    res.status(403).json({ error: "Access denied to this workspace" });
+    res.status(404).json({ error: "Workspace not found" });
     return null;
   }
   return workspace;
@@ -314,6 +342,10 @@ function serializeDraftPending(d: {
   ragEnabled: boolean;
   kbEnabled: boolean;
   assignedArchiveId: string | null;
+  // Phase 222 (PRIVIND-02, D-09): the RAG leg's minted Document id — the chip
+  // scopes the ledger rows by-document (upload outcome surfacing). Null until
+  // the leg runs (no rows → no chip, doneReason convention).
+  ragJobId: string | null;
 }) {
   return {
     id: d.id,
@@ -329,6 +361,7 @@ function serializeDraftPending(d: {
     ragEnabled: d.ragEnabled,
     kbEnabled: d.kbEnabled,
     assignedArchiveId: d.assignedArchiveId,
+    ragJobId: d.ragJobId ?? null,
   };
 }
 
@@ -394,14 +427,12 @@ router.post(
 
         // D-06a: archive-ownership fail-closed (same check as the assign route).
         // URL drafts are KB-only — the archiveId is in the stage body, not the
-        // assign body. 404 (missing/soft-deleted) vs 403 (exists, not owned).
+        // assign body. Phase 215 (D-04b/D-05): the owner arm rides the lattice
+        // and "denied" collapses onto the SAME non-enumerating 404 as
+        // "missing" — a foreign archiveId is indistinguishable from absent.
         const access = await assertArchiveAccess(parsed.data.archiveId, req.userId!, req.user);
         if (!access.ok) {
-          if (access.reason === "missing") {
-            res.status(404).json({ error: "Archive not found" });
-          } else {
-            res.status(403).json({ error: "Access denied to this archive" });
-          }
+          res.status(404).json({ error: "Archive not found" });
           return;
         }
 
@@ -425,6 +456,8 @@ router.post(
         // legacy-arm returning false).
         const draft = await prisma.uploadDraft.create({
           data: {
+            // Phase 215 (D-01): uploadedBy stays LITERAL at create/dedup
+            // time — assignment semantics, not an access arm.
             uploadedBy: req.userId!,
             workspaceId: parsed.data.workspaceId,
             filePath: parsed.data.url,
@@ -482,7 +515,8 @@ router.post(
 
       const workspace = await assertWorkspaceAccess(req, res, parsed.data.workspaceId);
       if (!workspace) {
-        // assertWorkspaceAccess already wrote 404/403 with the right body.
+        // assertWorkspaceAccess already wrote 404 "Workspace not found"
+        // (missing AND no-access collapse onto it — Phase 215 D-05).
         unlinkUploadIfPresent(req);
         return;
       }
@@ -520,14 +554,21 @@ router.post(
       const safeDays = Number.isFinite(days) && days > 0 ? days : 30;
       const expiresAt = new Date(Date.now() + safeDays * 86400000);
 
-      // Phase 184 (SAAS-03, D-05): provider key — prefix derived ONLY from the
-      // workspace row's organizationId (row's-org rule, T-184-10: never client
-      // input; TenantContext does not exist until Phase 185). filePath stays
-      // byte-identical (additive policy); new-layout key lands in the same
-      // create (no @default on the column — write sites set it explicitly).
-      // The drafts subpath ({orgId}/uploads/drafts/…) is what the reaper's
-      // isDraftStorageKey prefix-guard arm keys on.
-      const storageKey = `${workspace.organizationId}/uploads/drafts/${crypto.randomUUID()}-${sanitizeFileName(parsed.data.originalName)}`;
+      // Phase 210 (FILEORG-01, D-01/D-03/D-05): user-scoped layout v2 — the
+      // stage key rides the central builder (single chokepoint, no inline
+      // template): {org}/users/{username}-{code6}/uploads/drafts/{uuid}-{name}.
+      // The `drafts/` sub-structure lives INSIDE the filename leaf so the
+      // trailing `/uploads/drafts/` substring — what isDraftStorageKey's v2
+      // arm keys on — is preserved (PATTERNS §F3). The org prefix still comes
+      // ONLY from the workspace row (row's-org rule, T-184-10: never client
+      // input); filePath stays byte-identical (additive policy) and the
+      // provider put stays after the row create (T-184-06).
+      const storageKey = await buildUserStorageKey({
+        organizationId: workspace.organizationId,
+        userId: req.userId!,
+        purpose: "uploads",
+        filename: `drafts/${crypto.randomUUID()}-${sanitizeFileName(parsed.data.originalName)}`,
+      });
       // Capture the multer-staged file: TS narrowing does not survive the
       // async tx closure below.
       const stagedFile = req.file;
@@ -542,6 +583,8 @@ router.post(
         await checkStorageQuota(tx, req.userId!, parsed.data.fileSize);
         return tx.uploadDraft.create({
           data: {
+            // Phase 215 (D-01): uploadedBy stays LITERAL at create/dedup
+            // time — assignment semantics, not an access arm.
             uploadedBy: req.userId!,
             workspaceId: parsed.data.workspaceId,
             filePath: stagedFile.path,
@@ -551,6 +594,11 @@ router.post(
             // shown in the UI. The URL branch (sourceType === "url") stores a
             // URL sentinel and is intentionally NOT sanitized (T-05 accept).
             originalName: sanitizeFileName(parsed.data.originalName),
+            // Phase 211 (DOCS-01, D-02): the RAW client-supplied name rides
+            // beside the sanitized one — the draft-commit display name prefers
+            // originalNameRaw via deriveDocumentName; URL-sentinel branch
+            // (below) leaves it null (URL drafts never commit Documents).
+            originalNameRaw: parsed.data.originalName,
             fileSize: parsed.data.fileSize,
             mimeType: parsed.data.mimeType,
             expiresAt,
@@ -591,8 +639,7 @@ router.post(
         return;
       }
       unlinkUploadIfPresent(req);
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -653,16 +700,18 @@ router.post(
         return; // enforced-mode deny already written (D-04 byte shape)
       }
 
-      // IDOR scope (D-69-08 base): the owner may assign directly; any
+      // IDOR scope (D-69-08 base): the draft's creator — or a creator within
+      // the caller's visibleSet (Phase 215 D-01) — may assign directly; any
       // other caller must pass the same workspace-access check as the
       // stage route. Phase 70 D-07: admin non-bypass workspace access via
       // the local assertWorkspaceAccess (mirror documents.ts:381 semantic
       // variation — diverges from rbac.ts:requireWorkspaceAccess:117 which
       // bypasses admin). D-06 archive-ownership applied below when kb=true.
-      if (draft.uploadedBy !== req.userId) {
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      if (!isCreatorInScope(scope, req.userId!, draft.uploadedBy)) {
         const workspace = await assertWorkspaceAccess(req, res, draft.workspaceId);
         if (!workspace) {
-          // assertWorkspaceAccess wrote 404/403.
+          // assertWorkspaceAccess wrote 404 "Workspace not found".
           return;
         }
       }
@@ -763,29 +812,37 @@ router.post(
       // Phase 70 D-06: archive-ownership fail-closed when destination includes
       // KB. `archiveId` is NEVER trusted from the body alone — re-verified via
       // prisma.archive.findUnique. Archive is a GLOBAL entity (no workspaceId),
-      // ownership = createdBy === userId OR isAdmin (D-06a admin bypass).
-      // 404 (missing/soft-deleted) vs 403 (exists, not owned) via the reason
-      // enum — no second findUnique round-trip needed.
+      // ownership = createdBy ∈ visibleSet (Phase 215 D-04b lattice) OR isAdmin
+      // (D-06a admin bypass). Phase 215 (D-05): "denied" collapses onto the
+      // SAME non-enumerating 404 as "missing" — no second findUnique needed.
       if (parsed.data.kb === true && parsed.data.archiveId) {
         const access = await assertArchiveAccess(parsed.data.archiveId, req.userId!, req.user);
         if (!access.ok) {
-          if (access.reason === "missing") {
-            res.status(404).json({ error: "Archive not found" });
-          } else {
-            res.status(403).json({ error: "Access denied to this archive" });
-          }
+          res.status(404).json({ error: "Archive not found" });
           return;
         }
       }
 
-      const result = await dispatchUploadDraft(draft, parsed.data);
+      // quick FT-1 (20261006-draft-leg-holds): THE INGEST WALL — the RAG leg
+      // embeds PAID tokens; the reserve rides the DRAFT OWNER's budget (the
+      // principal who staged the attachment's file — whose credit the ingest
+      // drains; the assign-by-collaborator keeps owner-fair metering, the
+      // same principal the OCR KB leg uses via draft.uploadedBy). Breach →
+      // the standard 409 quota family, NO legs dispatched (partial-free).
+      const ingestHold: QuotaHoldAttach = await reserveIngestHold(draft.uploadedBy, draft.fileSize);
+
+      const result = await dispatchUploadDraft(draft, parsed.data, ingestHold);
 
       // D-06 / T-69-e: omit filePath and the soft FK ids. The client
       // polls pending for derived per-leg status.
       res.status(200).json(serializeDraftAssign(draft, result));
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: message });
+      if (err instanceof QuotaError) {
+        // the wall's family — error+quota (+limit/used/resetAt) verbatim
+        res.status(err.status).json(err.payload);
+        return;
+      }
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -845,8 +902,10 @@ router.post(
         return; // enforced-mode deny already written (D-04 byte shape)
       }
 
-      // IDOR scope — mirror /assign exactly (D-69-08 base, admin non-bypass).
-      if (draft.uploadedBy !== req.userId) {
+      // IDOR scope — mirror /assign exactly (D-69-08 base, admin non-bypass;
+      // Phase 215 D-01: the creator arm rides the visibleSet lattice).
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      if (!isCreatorInScope(scope, req.userId!, draft.uploadedBy)) {
         const workspace = await assertWorkspaceAccess(req, res, draft.workspaceId);
         if (!workspace) {
           return;
@@ -854,6 +913,23 @@ router.post(
       }
 
       // D-01: NO parseStatus === "done" 409 gate — retry allowed on every status.
+      // quick FT-F3 (20261006-retry-inflight-guard): the ONE exception — a leg
+      // ALREADY RUNNING (non-terminal, non-null derived status) refuses the
+      // retry with 409: two collectors racing the same source file = a double
+      // ingest (double holds, duplicated vectors). The other leg of the same
+      // body remains retryable (per-leg granularity — the mixed
+      // in-flight-rag + done-kb draft retries the kb leg freely).
+      if (parsed.data.rag === true || parsed.data.kb === true) {
+        const enriched = await enrichDraftWithLegStatus(draft);
+        if (parsed.data.rag === true && enriched.ragStatus !== null && !RAG_TERMINAL.has(enriched.ragStatus)) {
+          res.status(409).json({ error: "RAG leg is already running — cancel it before retrying", leg: "rag" });
+          return;
+        }
+        if (parsed.data.kb === true && enriched.kbStatus !== null && !KB_TERMINAL.has(enriched.kbStatus)) {
+          res.status(409).json({ error: "KB leg is already running — cancel it before retrying", leg: "kb" });
+          return;
+        }
+      }
       // D-69-06 rule 1: image + rag → 400 (mirror /assign).
       if (parsed.data.rag === true && IMAGE_MIME_TYPES.has(draft.mimeType)) {
         res.status(400).json({
@@ -920,15 +996,12 @@ router.post(
         }
       }
 
-      // Phase 70 D-06: archive-ownership fail-closed when kb=true (mirror /assign).
+      // Phase 70 D-06: archive-ownership fail-closed when kb=true (mirror /assign;
+      // Phase 215 D-04b/D-05 — denied == missing, one non-enumerating 404).
       if (parsed.data.kb === true && parsed.data.archiveId) {
         const access = await assertArchiveAccess(parsed.data.archiveId, req.userId!, req.user);
         if (!access.ok) {
-          if (access.reason === "missing") {
-            res.status(404).json({ error: "Archive not found" });
-          } else {
-            res.status(403).json({ error: "Access denied to this archive" });
-          }
+          res.status(404).json({ error: "Archive not found" });
           return;
         }
       }
@@ -962,12 +1035,21 @@ router.post(
         data: { parseStatus: "assigned" },
       });
 
-      const result = await dispatchUploadDraft(draft, parsed.data);
+      // quick FT-1: the wall gates the retry's re-dispatch too (the failed
+      // attempt's holds settle 0 through the callbacks/reaper — the credit is
+      // returned before the retry buys a new one; a brief double-hold while
+      // both pend = the conservative arm).
+      const ingestHold: QuotaHoldAttach = await reserveIngestHold(draft.uploadedBy, draft.fileSize);
+
+      const result = await dispatchUploadDraft(draft, parsed.data, ingestHold);
 
       res.status(200).json(serializeDraftAssign(draft, result));
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: message });
+      if (err instanceof QuotaError) {
+        res.status(err.status).json(err.payload);
+        return;
+      }
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -977,9 +1059,11 @@ router.post(
  * lifecycle (unassigned + in-flight + done) for the PendingDocsPanel.
  * Client-side filters split by parseStatus.
  *
- * IDOR scope (D-69-08 base, preserved byte-for-byte): drafts are scoped to
- * `uploadedBy: req.userId` AND the caller must have workspace access. The
- * broadened where clause (no `ragEnabled`/`kbEnabled`/`parseStatus` filter
+ * IDOR scope (D-69-08 base; Phase 215 D-01 widens the creator arm): drafts
+ * are scoped to the caller's visibleSet (`uploadedBy: creatorArm(scope,
+ * req.userId)` — the agency lists its sub-users' drafts) AND the caller
+ * must have workspace access. The broadened where clause (no `ragEnabled`/
+ * `kbEnabled`/`parseStatus` filter
  * — Phase 71-06 CR-01/CR-02 closure) returns drafts in every parseStatus
  * state so the PendingDocsPanel can populate the "To assign / In progress /
  * Completed" chips via client-side predicates (`isUnassigned`/`isInFlight`/
@@ -1024,12 +1108,17 @@ router.get(
       // result set to unassigned drafts only, hiding in-flight (assigned)
       // and completed (done) drafts from the PendingDocsPanel. The chip
       // filters are client-side; the server just returns every non-deleted
-      // draft owned by the caller in this workspace.
+      // draft owned by the caller's visibleSet in this workspace
+      // (Phase 215 D-01 — the agency sees its sub-users' drafts, SC-3;
+      // the admin terminal keeps the literal self-id filter byte-invariant,
+      // D-06).
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      // visibleSet: creator in scope (Phase 215 D-01 — grep-gate site)
       const drafts = await prisma.uploadDraft.findMany({
         where: {
           deletedAt: null,
           workspaceId,
-          uploadedBy: req.userId!,
+          uploadedBy: creatorArm(scope, req.userId!),
         },
         orderBy: { createdAt: "desc" },
       });
@@ -1041,8 +1130,7 @@ router.get(
       // so the frontend can render badges + retry guard without a second fetch.
       res.status(200).json(enriched.map((d) => serializeDraftPending(d)));
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -1099,7 +1187,14 @@ router.delete("/:id", authMiddleware, tenantContextMiddleware, requirePermission
         res.status(404).json({ error: "Draft not found" });
         return;
       }
-      if (draft.uploadedBy !== req.userId) {
+      // Phase 215 (D-01): the ownership arm widens to the visibleSet lattice
+      // — non-owner now means outside the caller's visibleSet: the sponsor
+      // manages its sub-users' drafts (SC-3). The admin terminal keeps the
+      // literal self-comparison via the null-fallback (byte-invariant —
+      // admins never opened foreign drafts). The denial body stays
+      // byte-identical (404 hides existence — D-08).
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      if (!isCreatorInScope(scope, req.userId!, draft.uploadedBy)) {
         res.status(404).json({ error: "Draft not found" });
         return;
       }
@@ -1169,8 +1264,7 @@ router.delete("/:id", authMiddleware, tenantContextMiddleware, requirePermission
       // T-76-04 / D-06: NEVER include filePath.
       res.json({ message: "Draft deleted" });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -1220,7 +1314,11 @@ router.post("/:id/cancel", authMiddleware, tenantContextMiddleware, requirePermi
         res.status(404).json({ error: "Draft not found" });
         return;
       }
-      if (draft.uploadedBy !== req.userId) {
+      // Phase 215 (D-01): the ownership arm widens to the visibleSet lattice
+      // — the sponsor cancels its sub-users' drafts (SC-3); denial body
+      // byte-identical (D-08 hide-existence).
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      if (!isCreatorInScope(scope, req.userId!, draft.uploadedBy)) {
         res.status(404).json({ error: "Draft not found" });
         return;
       }
@@ -1278,8 +1376,7 @@ router.post("/:id/cancel", authMiddleware, tenantContextMiddleware, requirePermi
       });
       res.json({ id: draft.id, cancelled });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -1323,20 +1420,29 @@ router.patch("/:id", authMiddleware, tenantContextMiddleware, requirePermission(
         res.status(404).json({ error: "Draft not found" });
         return;
       }
-      if (draft.uploadedBy !== req.userId) {
+      // Phase 215 (D-01): the ownership arm widens to the visibleSet lattice
+      // — the sponsor renames its sub-users' drafts (SC-3); denial body
+      // byte-identical (D-08 hide-existence).
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      if (!isCreatorInScope(scope, req.userId!, draft.uploadedBy)) {
         res.status(404).json({ error: "Draft not found" });
         return;
       }
       // D-07: rename allowed in every state — NO in-flight gate on rename.
+      // Phase 211 (DOCS-01, D-02): the typed name is the intended document
+      // name — BOTH originalName (path consumer parity) and originalNameRaw
+      // (display source at draft commit) carry it.
       const updated = await prisma.uploadDraft.update({
         where: { id: draft.id },
-        data: { originalName: parsed.data.originalName },
+        data: {
+          originalName: parsed.data.originalName,
+          originalNameRaw: parsed.data.originalName,
+        },
       });
       // T-76-04 / D-06: minimal response — NEVER include filePath (Pitfall 4).
       res.json({ id: updated.id, originalName: updated.originalName });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );

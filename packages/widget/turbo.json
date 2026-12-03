@@ -1,0 +1,10 @@
+{
+  "$schema": "https://v2-10-7.turborepo.dev/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build", "db:generate", "@simmetric-chat/wasm-core#build"],
+      "outputs": ["dist/**", ".output/**", "dist-widget/**"]
+    }
+  }
+}

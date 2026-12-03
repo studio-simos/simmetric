@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -74,6 +74,7 @@ import fs from "fs";
 import documentsRouter from "../routes/documents";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+import { LocalFSProvider } from "../services/storageProvider";
 
 const app = express();
 app.use(express.json());
@@ -152,6 +153,44 @@ describe("PUT /api/documents/:id/status — draft-file callback guard (260829-jv
 
     expect(res.status).toBe(200);
     expect(unlinkSpy).not.toHaveBeenCalled();
+  });
+
+  it("Phase 210 terminal-status callback: v2 draft-owned storageKey → provider.delete NOT called (D-04)", async () => {
+    // Phase 210 (FILEORG-01, D-04): the suppression is keyed on
+    // isDraftStorageKey — the v2 user-scoped arm (landed by Plan 210-01 in
+    // fileUtils) classifies {org}/users/{folder}/uploads/drafts/ keys as
+    // draft-owned with ZERO call-site edits at the :269 gate. The callback
+    // must take the SUPPRESSION arm (info log carrying the storageKey),
+    // never the provider.delete(storageKey) cleanup arm.
+    const ORG = "22222222-2222-4222-8222-222222222222";
+    const v2StorageKey = `${ORG}/users/alice-a1b2c3/uploads/drafts/uuid-1234-report.pdf`;
+    const providerDeleteSpy = jest
+      .spyOn(LocalFSProvider.prototype, "delete")
+      .mockResolvedValue(undefined);
+
+    try {
+      (prisma.document.update as jest.Mock).mockResolvedValue(
+        docFixture({ storageKey: v2StorageKey, filePath: null }),
+      );
+
+      const res = await request(app)
+        .put("/api/documents/doc-1/status")
+        .set({ "x-collector-secret": COLLECTOR_SECRET })
+        .send({ status: "completed", chunkCount: 3 });
+
+      expect(res.status).toBe(200);
+      // D-04 doctrine realized through inheritance: the v2 draft-owned key
+      // is NEVER deleted by the callback.
+      expect(providerDeleteSpy).not.toHaveBeenCalled();
+      expect(unlinkSpy).not.toHaveBeenCalled();
+      // Suppression is observable at info level, keyed on the storageKey.
+      expect(loggerInfoSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ documentId: "doc-1", storageKey: v2StorageKey }),
+      );
+    } finally {
+      providerDeleteSpy.mockRestore();
+    }
   });
 
   it("direct-upload multer tmp path (storage/uploads/tmp-abc123.pdf) → unlinkSync IS called (T-69-07 contract preserved)", async () => {

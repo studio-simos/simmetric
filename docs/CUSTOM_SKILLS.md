@@ -18,7 +18,8 @@ Explicitly NOT available (never implied by this doc):
 
 ```
 user types "/slug params" in the chat composer
-        │  (frontend ChatPanel: parse slug → parseSkillArgs on the visible skill list)
+        │  (frontend composer.tsx: parse slug → parseSkillArgs on the invocable list
+        │   built in chat-view.tsx)
         ▼
 POST /api/workspaces/:ws/chat/stream  { message: "<full typed text>", skillCall: { slug, params } }
         │  (server routes/chat.ts)
@@ -54,7 +55,7 @@ Rules (pinned in `packages/shared/src/schemas/skill.schema.ts` + `packages/serve
 
 - **Whitelist semantics**: only keys from `inputSchema.properties` ∪ `config.defaultParams` are ever substituted. An unknown placeholder stays **literal** (`{{nope}}` appears verbatim in the compiled prompt — it is never resolved from environment or system context).
 - **Single-pass, no re-expansion**: replacement is one `String.replace` pass — a substituted value containing `{{...}}` is never re-expanded (template-injection defense).
-- **D-04 coherence**: every `{{placeholder}}` in a template must have a matching `inputSchema.properties` entry — create/patch with a placeholder that has no property is a 400.
+- **D-04 coherence**: every `{{placeholder}}` in a template must have a matching `inputSchema.properties` entry — create/patch with a placeholder that has no property is a 400. <!-- VERIFY: code currently only re-validates placeholder coherence when the patch carries BOTH config.template and inputSchema (packages/shared/src/schemas/skill.schema.ts superRefine guard); PUT /api/skills/:id applies a template-only patch without cross-checking the stored inputSchema (packages/server/src/routes/skills.ts:409-455), so a template-only patch adding an unmatched placeholder is accepted (suspect code defect, docs fact-check 2026-11-20) -->
 - **D-14 marker rejection**: a template's STATIC text (with `{{placeholders}}` stripped first) must not contain cross-provider tool-call syntax markers — `<function_calls>`, `<tool_call>`, `⌜`. A template whose static text attempts to instruct the model to emit tool-call syntax is rejected at create/patch time (400). Parameter values are separately DLP-masked and spotlighted at chat time.
 
 ## 4. Slash-command grammar
@@ -100,7 +101,7 @@ Three scope levels, derived **server-side** (the client's `scope` value is never
 
 Resolution filter (one `findMany` per chat): `type: "custom"` ∧ `isEnabled` ∧ `deletedAt: null` ∧ scope arms (caller-owned rows OR rows with `userId: null` in the workspace/org). Workspace-scoped rows deliberately persist `userId: NULL` — a creator-stamped row would also satisfy the personal arm in other workspaces (cross-workspace leak, closed).
 
-Lifecycle: edits and deletes take effect on the **next chat** (per-request DB resolution, no hooks). Delete is a **soft delete** (`deletedAt` tombstone) and the partial unique on `slug` **frees the slug** on tombstones — a deleted skill's slug can be re-created immediately.
+Lifecycle: edits and deletes take effect on the **next chat** (per-request DB resolution, no hooks). Delete is a **soft delete** (`deletedAt` tombstone) and the partial unique on `slug` **frees the slug** on tombstones — a deleted skill's slug can be re-created immediately. <!-- VERIFY: code currently rejects recreation with P2002/409 because AgentSkill.name is globally unique via a non-partial @@unique([name]) (packages/server/prisma/schema.prisma:1179; migration 00000000000000_init creates agent_skills_name_key) and create persists a deterministic name = custom_<slug> (packages/server/src/routes/skills.ts:294) that DELETE does not rename (packages/server/src/routes/skills.ts:495-498), so the tombstone's name blocks the re-insert; only the slug index is partial (suspect code defect, docs fact-check 2026-11-20) -->
 
 ## 6. The privilege boundary
 
@@ -130,16 +131,16 @@ When DLP is active (`DLP_ENABLED` true and the caller holds no bypass role), eve
 - Count scope: **org-scoped custom rows** (`type: "custom"`, `deletedAt: null`) — builtin/MCP rows never count.
 - Exceeding the limit returns the standard 402 shape `{ error, feature, tier }`.
 - Headroom is **self-service escapable** (WR-04): every user holds `skill:delete` (the route still enforces owner-or-admin server-side), so a user who hits the community limit can delete their own skills to free quota — no admin intervention required.
-- The management UI surfaces the limit; a serialized-null enterprise value reads as **unlimited** (null → Infinity), not 0.
+- The management UI does **not** surface the limit (no `max_skills` reference exists in the frontend); `getFeatureLimit` returns **0** for any non-number value — there is no null → Infinity mapping.
 
 ## 9. Management UI
 
 The **`/skills` page** (reachable from the sidebar navigation) is the management surface:
 
-- Sections: the read-only **builtin catalog** (display-only, badges) + the user's **custom skills** (own + visible globals; admins see all org rows) + **accessible** workspace rows (other users' workspace-scoped skills in workspaces the caller holds viewer+ on).
-- The **SkillFormDialog** covers: slug/mode/scope gating (workspace scope only with editor+; global admin-only), the template editor with `{{param}}` highlight overlay, a defaultParams key-value editor (zero-to-many), inputSchema (auto-generate + manual JSON tabs), and the **test preview**.
+- Sections: the read-only **builtin catalog** (display-only: name/displayName and description per row, no badges) + the user's **custom skills** (own + visible globals; admins see all org rows). This page also renders a **shared** section (`skills.shared.title`) listing the `accessible` array — other users' workspace-scoped skills surface both here and in the chat **skills palette** (`packages/frontend/src/components/chat/skills-palette.tsx`, wired by `chat-view.tsx` and `composer.tsx`), which completes its match set as `custom ∪ accessible`.
+- The **`SkillFormPage`** (`packages/frontend/src/components/skills/skill-form-page.tsx`, route pages `/skills/new` and `/skills/$skillId/edit`) covers: the template editor (a plain textarea, `#skill-template`, with placeholders listed as separate default-param inputs below it — no `{{param}}` highlight overlay), a defaultParams key-value editor (zero-to-many), and the inputSchema editor (one JSON textarea, `#skill-schema` — no tabbed UI and no auto-generate action). Scope is a personal/workspace/global select rendered regardless of role, and the editor+/admin scope gates are enforced server-side only; there is no mode field (mode is hardcoded `"prompt"` in `queries/use-skills.ts`). No test-preview UI exists in the frontend.
 - **Test preview semantics** (`POST /api/skills/:id/test`): compiles the stored template LOCALLY with the **raw** params entered in the dialog — **no DLP masking, no LLM call** (the preview is not a chat surface). The output emits through the same `wrapSpotlightedTemplate` wrapper the chat executor uses.
-- Limit surfacing: the page shows the `max_skills` count with a 402 note when the limit is hit; `null` limit renders as unlimited.
+- Limit surfacing: the management UI has **no** `max_skills` count, 402 note, or unlimited rendering (no `max_skills` reference exists in the frontend); only `skill-form-page.tsx` maps a 402 create response to an error message on the form.
 
 ## 10. API reference
 
@@ -166,4 +167,4 @@ Mutations log `skill` events (`create`/`update`/`delete`) to the event log.
 
 ---
 
-*Phase 190 (Skills). Sources: `packages/shared/src/schemas/skill.schema.ts`, `packages/server/src/routes/skills.ts`, `packages/server/src/services/skillService.ts`, `packages/server/src/routes/chat.ts`, `packages/server/src/agent/orchestrator.ts`, `packages/frontend/src/utils/skillArgs.ts`.*
+*Phase 190 (Skills). Sources: `packages/shared/src/schemas/skill.schema.ts`, `packages/server/src/routes/skills.ts`, `packages/server/src/services/skillService.ts`, `packages/server/src/routes/chat.ts`, `packages/server/src/agent/orchestrator.ts`, `packages/frontend/src/lib/skill-args.ts`.*

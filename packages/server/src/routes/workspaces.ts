@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -25,8 +25,12 @@ import prisma, { withSoftDelete } from "../utils/prisma";
 import { createWorkspaceSchema, updateWorkspaceSchema, createFolderSchema, updateFolderSchema, grantWorkspaceAccessRouteSchema, bulkGrantWorkspaceAccessSchema, permanentDeleteWorkspacesSchema } from "@simmetric-chat/shared";
 import { logEvent } from "../services/eventLogService";
 import { isAdmin } from "../utils/auth";
+// Phase 215 (VIS-06 D-01): the list OR-arm's creator arm widens through the
+// 213 scope primitive's helpers — ONE formula, zero per-route copies.
+import { getVisibilityScope, creatorArm, isCreatorInScope } from "../services/visibilityScopeService";
 import { assertEvalGatePassed } from "../services/dlpBackfillService";
 import { logger } from "../utils/logger";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 
@@ -54,6 +58,7 @@ router.get("/", async (req: Request, res: Response) => {
 
     let workspaces;
     if (isAdmin(req.user)) {
+      // scope-gate: allow — admin terminal branch, no per-user arm by design (Phase 215 D-06 byte-invariance; the scope rides getVisibilityScope's null terminal)
       workspaces = await prisma.workspace.findMany({
         where: withSoftDelete(showDeleted ? { deletedAt: { not: null } } : { deletedAt: null }),
         include: {
@@ -63,11 +68,18 @@ router.get("/", async (req: Request, res: Response) => {
         },
       });
     } else {
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      // visibleSet: creator in scope (Phase 215 D-01 — grep-gate site)
       workspaces = await prisma.workspace.findMany({
         where: {
           ...(showDeleted ? { deletedAt: { not: null } } : { deletedAt: null }),
           OR: [
-            { project: { createdBy: req.userId! } },
+            // Phase 215 (D-01): the creator arm widens to the visibleSet
+            // lattice — the agency lists its own + its sub-users' workspaces
+            // (SC-3); the admin terminal (null) keeps the literal arg
+            // byte-invariant via the helper's null-fallback (D-06). The two
+            // grant arms below stay caller-scoped literals (no grant rollup).
+            { project: { createdBy: creatorArm(scope, req.userId!) } },
             { accessGrants: { some: { userId: req.userId! } } },
             { project: { accessGrants: { some: { userId: req.userId! } } } },
           ],
@@ -82,8 +94,7 @@ router.get("/", async (req: Request, res: Response) => {
 
     res.json(workspaces);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -113,15 +124,21 @@ router.get("/", async (req: Request, res: Response) => {
  *       201: { description: Workspace created }
  *       400: { description: Validation error }
  *       402: { description: Workspace limit reached (Community tier) }
- *       403: { description: Access denied to project }
- *       404: { description: Project not found }
+ *       403: { description: Insufficient permissions (workspace:create RBAC) }
+ *       404: { description: Project not found (missing OR no-access — non-enumerating, Phase 215 D-05) }
  */
 // POST /api/workspaces — create a workspace in a project
 router.post("/", requirePermission("workspace:create"), requireFeatureLimit("max_workspaces", "workspace"), async (req: Request, res: Response) => {
   try {
-    const validated = createWorkspaceSchema.parse(req.body);
+    const parsed = createWorkspaceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     // Verify user has access to the parent project
+    // visibleSet: create-gate owner arm widened via isCreatorInScope (Phase 215 D-02 — grep-gate site)
     const project = await prisma.project.findFirst({
       where: withSoftDelete({ id: validated.projectId, deletedAt: null }),
     });
@@ -132,13 +149,23 @@ router.post("/", requirePermission("workspace:create"), requireFeatureLimit("max
     }
 
     const admin = isAdmin(req.user);
-    const isOwner = project.createdBy === req.userId;
+    // Phase 215 (D-01/D-02): the create-gate owner arm widens to the
+    // visibleSet lattice — the agency creates workspaces inside projects
+    // CREATED BY its sub-users (SC-3). D-07: the workspace:create permission
+    // gate and requireFeatureLimit are unchanged; the created workspace is
+    // auto-owned per the existing create path below (Pitfall-8: the
+    // slug/limit/template logic and the 409 P2002 arms are untouched).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isOwner = isCreatorInScope(scope, req.userId!, project.createdBy);
     const hasAccess = await prisma.projectAccess.findFirst({
       where: { userId: req.userId!, projectId: validated.projectId },
     });
 
     if (!admin && !isOwner && !hasAccess) {
-      res.status(403).json({ error: "Access denied to this project" });
+      // Phase 215 (D-05 + Q4 adopted): the no-access-on-known-projectId arm
+      // flips to 404 non-enumerating — byte-identical to the missing-project
+      // arm right above (403 on a known id enumerates existence).
+      res.status(404).json({ error: "Project not found" });
       return;
     }
 
@@ -256,6 +283,7 @@ router.post("/", requirePermission("workspace:create"), requireFeatureLimit("max
 // GET /api/workspaces/:workspaceId — get a specific workspace
 router.get("/:workspaceId", requireWorkspaceAccess, async (req: Request, res: Response) => {
   try {
+    // scope-gate: allow — data fetch behind the widened requireWorkspaceAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: req.params.workspaceId as string, deletedAt: null }),
       include: {
@@ -271,15 +299,19 @@ router.get("/:workspaceId", requireWorkspaceAccess, async (req: Request, res: Re
 
     res.json(workspace);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
 // PUT /api/workspaces/:workspaceId — update a workspace
 router.put("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   try {
-    const validated = updateWorkspaceSchema.parse(req.body);
+    const parsed = updateWorkspaceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const {
       name,
@@ -311,6 +343,19 @@ router.put("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, 
           error: "DLP eval gate not passed — run the eval and retry",
           gate: "eval-not-passed",
         });
+        return;
+      }
+    }
+
+    // Phase 252 code review WR-06: the template connect must be tenant-scoped
+    // exactly like the create path (scopeToOrg at the create site) — an
+    // unscoped `connect` would attach a workspace to another org's template.
+    if (templateId) {
+      const template = await prisma.workspaceTemplate.findFirst({
+        where: scopeToOrg(req.organizationId!, { id: templateId }),
+      });
+      if (!template) {
+        res.status(404).json({ error: "Template not found" });
         return;
       }
     }
@@ -398,7 +443,12 @@ router.put("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, 
  */
 router.delete("/permanent", requireAdmin, async (req: Request, res: Response) => {
   try {
-    const validated = permanentDeleteWorkspacesSchema.parse(req.body);
+    const parsed = permanentDeleteWorkspacesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
     const result = await prisma.workspace.deleteMany({
       where: { id: { in: validated.ids }, deletedAt: { not: null } },
     });
@@ -428,8 +478,7 @@ router.delete("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Reques
 
     res.json({ message: "Workspace deleted" });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -456,8 +505,7 @@ router.put("/:workspaceId/restore", requireWorkspaceWriteAccess(), async (req: R
 
     res.json(workspace);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -473,6 +521,7 @@ router.post("/:workspaceId/access", requireWorkspaceAccess, async (req: Request,
     // Owner-or-admin gate (D-15): load the workspace with project.createdBy
     // (withSoftDelete-scoped — existence hiding, SC-4) and require the
     // caller to be the implicit project owner OR an admin.
+    // visibleSet: grantor ownership arm widened via isCreatorInScope (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: workspaceId, deletedAt: null }),
       include: { project: { select: { id: true, createdBy: true } } },
@@ -482,7 +531,11 @@ router.post("/:workspaceId/access", requireWorkspaceAccess, async (req: Request,
       return;
     }
     const admin = isAdmin(req.user);
-    const isOwner = workspace.project.createdBy === req.userId;
+    // Phase 215 (D-01/D-02): owner arm widened to visibleSet (the agency
+    // manages access grants on sub-user-owned workspaces — SC-3); 403 STAYS
+    // (role-grade — the caller passed requireWorkspaceAccess; Pitfall-2).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isOwner = isCreatorInScope(scope, req.userId!, workspace.project.createdBy);
     if (!admin && !isOwner) {
       res.status(403).json({ error: "Access denied to this workspace" });
       return;
@@ -552,6 +605,7 @@ router.post("/:workspaceId/access/bulk", requireWorkspaceAccess, async (req: Req
     const workspaceId = req.params.workspaceId as string;
 
     // Same owner-or-admin gate as the single grant (D-15).
+    // visibleSet: grantor ownership arm widened via isCreatorInScope (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: workspaceId, deletedAt: null }),
       include: { project: { select: { id: true, createdBy: true } } },
@@ -561,7 +615,11 @@ router.post("/:workspaceId/access/bulk", requireWorkspaceAccess, async (req: Req
       return;
     }
     const admin = isAdmin(req.user);
-    const isOwner = workspace.project.createdBy === req.userId;
+    // Phase 215 (D-01/D-02): owner arm widened to visibleSet (the agency
+    // manages access grants on sub-user-owned workspaces — SC-3); 403 STAYS
+    // (role-grade — the caller passed requireWorkspaceAccess; Pitfall-2).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isOwner = isCreatorInScope(scope, req.userId!, workspace.project.createdBy);
     if (!admin && !isOwner) {
       res.status(403).json({ error: "Access denied to this workspace" });
       return;
@@ -628,6 +686,7 @@ router.get("/:workspaceId/access", requireWorkspaceAccess, async (req: Request, 
     const workspaceId = req.params.workspaceId as string;
 
     // Owner-or-admin gate (same idiom as grant).
+    // visibleSet: grantor ownership arm widened via isCreatorInScope (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: workspaceId, deletedAt: null }),
       include: { project: { select: { id: true, createdBy: true } } },
@@ -637,7 +696,11 @@ router.get("/:workspaceId/access", requireWorkspaceAccess, async (req: Request, 
       return;
     }
     const admin = isAdmin(req.user);
-    const isOwner = workspace.project.createdBy === req.userId;
+    // Phase 215 (D-01/D-02): owner arm widened to visibleSet (the agency
+    // manages access grants on sub-user-owned workspaces — SC-3); 403 STAYS
+    // (role-grade — the caller passed requireWorkspaceAccess; Pitfall-2).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isOwner = isCreatorInScope(scope, req.userId!, workspace.project.createdBy);
     if (!admin && !isOwner) {
       res.status(403).json({ error: "Access denied to this workspace" });
       return;
@@ -663,8 +726,7 @@ router.get("/:workspaceId/access", requireWorkspaceAccess, async (req: Request, 
       })),
     );
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -683,6 +745,7 @@ router.delete("/:workspaceId/access/:userId", requireWorkspaceAccess, async (req
 
     // Existence hiding: withSoftDelete-scoped workspace load — an unknown
     // workspace 404s BEFORE the grant-miss check.
+    // visibleSet: grantor ownership arm widened via isCreatorInScope (Phase 215 D-02 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: workspaceId, deletedAt: null }),
       include: { project: { select: { id: true, createdBy: true } } },
@@ -697,7 +760,11 @@ router.delete("/:workspaceId/access/:userId", requireWorkspaceAccess, async (req
     // gate precedes the anti-lockout check so unauthorized actors cannot
     // enumerate which userId is the project owner (D-16 ordering note).
     const admin = isAdmin(req.user);
-    const isOwner = workspace.project.createdBy === req.userId;
+    // Phase 215 (D-01/D-02): owner arm widened to visibleSet (the agency
+    // manages access grants on sub-user-owned workspaces — SC-3); 403 STAYS
+    // (role-grade — the caller passed requireWorkspaceAccess; Pitfall-2).
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    const isOwner = isCreatorInScope(scope, req.userId!, workspace.project.createdBy);
     if (!admin && !isOwner) {
       res.status(403).json({ error: "Access denied to this workspace" });
       return;
@@ -727,8 +794,7 @@ router.delete("/:workspaceId/access/:userId", requireWorkspaceAccess, async (req
     });
     res.json({ message: "Access revoked" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -741,8 +807,7 @@ router.get("/:workspaceId/folders", requireWorkspaceAccess, async (req: Request,
     });
     res.json(folders);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -750,7 +815,12 @@ router.get("/:workspaceId/folders", requireWorkspaceAccess, async (req: Request,
 router.post("/:workspaceId/folders", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   try {
-    const validated = createFolderSchema.parse(req.body);
+    const parsed = createFolderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
     const folder = await prisma.chatFolder.create({
       data: {
         workspaceId,
@@ -772,7 +842,12 @@ router.put("/:workspaceId/folders/:folderId", requireWorkspaceWriteAccess(), asy
   const folderId = req.params.folderId as string;
   const workspaceId = req.params.workspaceId as string;
   try {
-    const validated = updateFolderSchema.parse(req.body);
+    const parsed = updateFolderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
     const folder = await prisma.chatFolder.findFirst({
       where: { id: folderId, workspaceId, deletedAt: null },
     });
@@ -794,12 +869,23 @@ router.put("/:workspaceId/folders/:folderId", requireWorkspaceWriteAccess(), asy
 // DELETE /api/workspaces/:workspaceId/folders/:folderId — soft-delete a folder
 router.delete("/:workspaceId/folders/:folderId", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   const folderId = req.params.folderId as string;
+  const workspaceId = req.params.workspaceId as string;
   const cascade = req.query.cascade === "true";
   try {
+    // Code review CR-03: the tenant extension filters by organizationId only,
+    // so without this the folder of ANOTHER workspace in the same org could be
+    // deleted through this path. Every sibling route resolves the pair first.
+    const folder = await prisma.chatFolder.findFirst({
+      where: { id: folderId, workspaceId },
+    });
+    if (!folder) {
+      res.status(404).json({ error: "Folder not found" });
+      return;
+    }
     if (cascade) {
       await prisma.$transaction([
         prisma.chat.updateMany({
-          where: { folderId, deletedAt: null },
+          where: { folderId, workspaceId, deletedAt: null },
           data: { deletedAt: new Date() },
         }),
         prisma.chatFolder.update({
@@ -810,7 +896,7 @@ router.delete("/:workspaceId/folders/:folderId", requireWorkspaceWriteAccess(), 
     } else {
       await prisma.$transaction([
         prisma.chat.updateMany({
-          where: { folderId, deletedAt: null },
+          where: { folderId, workspaceId, deletedAt: null },
           data: { folderId: null },
         }),
         prisma.chatFolder.update({
@@ -821,8 +907,7 @@ router.delete("/:workspaceId/folders/:folderId", requireWorkspaceWriteAccess(), 
     }
     res.json({ message: "Folder deleted", cascade });
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -844,8 +929,7 @@ router.put("/:workspaceId/folders/:folderId/restore", requireWorkspaceWriteAcces
     });
     res.json(restored);
   } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    sendInternalServerError(res, err);
   }
 });
 

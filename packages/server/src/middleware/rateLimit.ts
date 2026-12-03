@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -24,7 +24,15 @@ const isDev = getEnv().NODE_ENV !== "production";
 // existing `apiRateLimiter` X-Widget-Id skip pattern (SEC-02 D-08) and the
 // `authRateLimiter` GET-in-dev skip already on line below. This is a
 // testability gate, NOT a security relaxation in any reachable surface.
-const isE2ERun = process.env.E2E_RUN === "1";
+//
+// Defense in depth (E2E_RUN production guard): the skip is additionally
+// gated on `isDev` (NODE_ENV !== "production"). The variable exists for the
+// local harness; if it ever leaks into a production container/compose env it
+// must NOT silently disable brute-force protection. index.ts also refuses to
+// boot on NODE_ENV=production + E2E_RUN=1 (fail-loud); this second layer keeps
+// the limiters closed even when that boot guard is bypassed (e.g. a module
+// imported directly by a test or an alternate entry point).
+const isE2ERun = process.env.E2E_RUN === "1" && isDev;
 
 // TEC-03a (D-03): create a rate-limit-redis store on the shared getRedis()
 // connection when Redis is available; undefined otherwise (express-rate-limit
@@ -71,13 +79,19 @@ export const apiRateLimiter: RateLimitRequestHandler = rateLimit({
   message: { error: "Too many requests, please try again later" },
   standardHeaders: true,
   legacyHeaders: false,
-  // SEC-02 D-08: widget-originated upstream calls are throttled by the widget
-  // service's widgetChatLimiter (30/min per hashed apiKey) — the server's
-  // per-IP 200/min bucket would otherwise throttle first because all widget
-  // traffic shares the widget service's IP, and with 7+ active widgets the
-  // shared bucket exhausts before the per-widget limiter does. X-Widget-Id is
-  // sent on every widget upstream call (packages/widget/src/routes/chat.ts:121).
-  skip: (req) => Boolean(req.headers["x-widget-id"]),
+  // Same Fase-169 testability gate as the auth limiter: under E2E the 27
+  // parallel workers saturate the 2000/min global bucket mid-run and the
+  // every subsequent spec fails with a 429 cascade (debug 2026-09-30,
+  // full-battery-triage-v028.md) — harness-only skip, prod posture intact.
+  // Merged with the SEC-02 D-08 widget skip (single `skip` predicate — an
+  // object literal cannot carry two `skip` keys, TS1117): widget-originated
+  // upstream calls are throttled by the widget service's widgetChatLimiter
+  // (30/min per hashed apiKey) — the server's per-IP 200/min bucket would
+  // otherwise throttle first because all widget traffic shares the widget
+  // service's IP, and with 7+ active widgets the shared bucket exhausts
+  // before the per-widget limiter does. X-Widget-Id is sent on every widget
+  // upstream call (packages/widget/src/routes/chat.ts:121).
+  skip: (req) => isE2ERun || Boolean(req.headers["x-widget-id"]),
   store: createRedisStore("rl:api:"),
 });
 
@@ -107,6 +121,24 @@ export const probeRateLimiter: RateLimitRequestHandler = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   store: createRedisStore("rl:probe:"),
+});
+
+// Phase 208 (AUTH-01, D-08): dedicated password-reset limiter — stricter than
+// authRateLimiter (5/15min per IP) because forgot/reset endpoints trigger
+// outbound mail and consume single-use tokens; OWASP Forgot Password Cheat
+// Sheet mandates per-IP + per-account throttling on recovery surfaces. The
+// per-account counter lives in the forgot-password handler (identifier-keyed
+// in-memory window; the authRateLimiter is layered beneath). Mounted
+// per-route in routes/auth.ts so it composes with the global apiRateLimiter.
+// E2E-skip mirrors authRateLimiter (trusted single-operator harness).
+export const resetLimiter: RateLimitRequestHandler = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: { error: "Too many password-reset requests, please try again later" },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => isE2ERun,
+  store: createRedisStore("rl:reset:"),
 });
 
 // NOTE: `chatRateLimiter` was removed as part of the Variante A refactor.

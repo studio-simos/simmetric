@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -38,6 +38,20 @@ describe("WelcomeScreen seam (Phase 129 QST-03)", () => {
     "../widget/components/WelcomeScreen.tsx",
   );
   const source = fs.readFileSync(welcomeScreenPath, "utf-8");
+
+  it("the avatar circle is flex-shrink-immune and the column grows instead of clipping (20261015-icon-squash)", () => {
+    // Reproduced defect: on short panels (admin preview ~430px iframe / small
+    // phones / the at-open PII prompt eating height) the welcome column was
+    // h-full while its content overflowed — the flex-col then COMPRESSED the
+    // avatar circle to 0px tall (headless repro: welcomeIcon [48,0]). Pin BOTH
+    // halves of the fix: the root is min-h-full (grows to fit, scroll area
+    // scrolls — never clips) and the avatar container carries shrink-0 (the
+    // icon is exempt from flex compression in every layout).
+    expect(source).toMatch(/className="flex flex-col items-center justify-center min-h-full px-6 py-6"/);
+    expect(source).toMatch(/className="w-12 h-12 shrink-0 rounded-full flex items-center justify-center mb-4 overflow-hidden"/);
+    // The old collapsed form must never return.
+    expect(source).not.toMatch(/justify-center h-full px-6 py-6/);
+  });
 
   it("clamps the question text on an inner span, not the chip button (CR-01 — line-clamp-2 must not share an element with flex)", () => {
     // CR-01 fix (G-129-1): line-clamp-2 renders on an inner span wrapping the

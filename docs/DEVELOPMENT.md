@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # Development Guide
 
-This guide covers local development setup, build commands, code style, testing, migrations, and the conventions enforced across the Simmetric Chat monorepo (pnpm + Turborepo, five packages under `packages/*`).
+This guide covers local development setup, build commands, code style, testing, migrations, Rust/WASM artifacts, and the conventions enforced across the Simmetric Chat monorepo — pnpm + Turborepo with five TypeScript packages and two Rust crates under `packages/*`.
 
 ## Table of Contents
 
@@ -10,22 +10,28 @@ This guide covers local development setup, build commands, code style, testing, 
 - [Testing Strategy](#testing-strategy)
 - [Database and Migrations](#database-and-migrations)
 - [Code Style](#code-style)
+- [Rust, WASM and Native Artifacts](#rust-wasm-and-native-artifacts)
 - [i18n Requirements](#i18n-requirements)
 - [Zod Schemas and API Error Shape](#zod-schemas-and-api-error-shape)
 - [RBAC and License Middleware](#rbac-and-license-middleware)
 - [Monorepo Gotchas](#monorepo-gotchas)
 - [Dev-Mode Quirks](#dev-mode-quirks)
+- [Air-Gap Mode](#air-gap-mode)
 - [Branch Conventions](#branch-conventions)
 - [PR Process](#pr-process)
 
 ## Local Setup
 
-Prerequisites: Node.js `>=24.0.0` (enforced by `engines.node` in root `package.json`), pnpm `11.24.0` (pinned via `packageManager`), PostgreSQL 16. For full setup from scratch — clone, root `.env`, Postgres, Prisma client, seed — see [GETTING_STARTED.md](./GETTING_STARTED.md). The short version:
+Prerequisites: Node.js `>=26.0.0` (enforced by `engines.node` in root `package.json`), pnpm `12.25.1` (pinned via `packageManager`), PostgreSQL 16 with the pgvector extension (`pgvector/pgvector:pg16`), and a stable Rust toolchain (`cargo`) on `PATH`. The server imports the native RRF addon `packages/wasm-core-node/native/rrf.node` at module load, so `build`/`test`/`dev` compile it first; no TypeScript fallback exists. Building the WASM crate additionally needs `wasm-pack` 0.15.1 (the version CI pins) and the `wasm32-unknown-unknown` target. For full setup from scratch — clone, root `.env`, Postgres, Prisma client, seed — see [GETTING_STARTED.md](./GETTING_STARTED.md). The short version:
 
 ```bash
-git clone <repo-url> simmetric-chat
+git clone git@github.com:studio-simos/simmetric.git simmetric-chat
 cd simmetric-chat
 pnpm install
+rustup target add wasm32-unknown-unknown          # once, for the WASM crate
+cargo install wasm-pack --version 0.15.1 --locked # pinned like CI
+pnpm --filter @simmetric-chat/wasm-core-node build   # native RRF addon (Rust); turbo also does this for server build/test/dev
+pnpm wasm:build                                   # WASM core → packages/wasm-core/pkg
 cp .env.example .env   # repo-root .env is THE single runtime config
 pnpm db:generate
 pnpm db:migrate
@@ -33,69 +39,97 @@ pnpm db:seed
 pnpm dev
 ```
 
-`pnpm dev` (`turbo dev`) boots all four services concurrently:
+`pnpm wasm:build` populates `packages/wasm-core/pkg/` only. `pnpm dev` copies that package into `packages/frontend/public/wasm/` when it exists and prints a warning without failing when it does not, so run `pnpm wasm:build` first for WASM-backed client-side DLP (pre-filter, normalizers). Without the binary the loader reports `wasm-load-failed` and consumers render the localized error state; the frontend `build` and `build:dev` scripts still hard-fail when `packages/wasm-core/pkg/` has no `.wasm`.
+
+`pnpm dev` (`turbo dev`) builds the native RRF addon first (`@simmetric-chat/wasm-core-node#build` is a dependency of the server `dev` task) and then boots the four services concurrently, plus shared's `tsc --watch`:
 
 | Service | Port | Dev command |
 |---------|------|-------------|
 | Server (Express 5 API) | `3000` | `tsx watch src/index.ts` |
-| Frontend (Vite + React 19 SPA) | `5173` | `vite` |
+| Frontend (TanStack Start SSR; Nitro plugin is off in dev and registered only for build/preview) | `5173` | `node scripts/copy-wasm.mjs --if-present && vite dev` (`strictPort`, so an occupied 5173 fails loudly) |
 | Collector (parse/chunk/embed) | `3210` | `tsx watch src/index.ts` |
 | Widget (embeddable service) | `3211` | `tsx watch src/index.ts` |
 
-Scope any command to one package with `pnpm --filter <pkg> <script>`, e.g. `pnpm --filter server test`.
+Scope any command to one package with `pnpm --filter <pkg> <script>`, e.g. `pnpm --filter server test`. The two Rust crates have no `dev` task; `wasm-core` is built on demand by its consumers, `wasm-core-node` only when the server needs the addon.
 
 Environment notes:
 
-- The per-package `.env` override layer was removed — `packages/{server,collector,widget}/.env` do not exist and are never read. All three Node services load the repo-root `.env` via `loadRootEnv()` in `packages/shared/src/config/loadEnv.ts`. Precedence: `process.env` > root `.env` > Zod default.
+- The per-package `.env` override layer is not part of the config model — collector and widget have no package-local file, and all three Node services load the repo-root `.env` via `loadRootEnv()` in `packages/shared/src/config/loadEnv.ts`. Precedence: `process.env` > root `.env` > Zod default. Caveat: a gitignored `packages/server/.env` can exist on disk as a local leftover, and Prisma CLI paths do read it — `packages/server/prisma/seed.ts` and `packages/server/prisma.config.ts` both `import "dotenv/config"`, which loads the cwd `.env`, so `pnpm --filter server db:seed` may consume it. The service runtime never does.
 - Strictly required by the server's Zod env schema: `JWT_SECRET` and `COLLECTOR_SECRET`. `DATABASE_URL` has a code default; `LICENSE_KEY` is optional (missing key falls back to Community tier).
 - Server tests read the tracked `packages/server/.env.test` (points at `localhost:5434`); it carries test secrets only and no `LICENSE_KEY`.
 
 ## Build Commands
 
-All scripts live in the root `package.json` (Turborepo-orchestrated unless noted). `pnpm db:generate` must run before build/lint/typecheck/test — turbo's `build` task depends on it, and the server's `db:generate` also applies the Prisma 7 + pnpm symlink workaround (`scripts/fix-prisma-pnpm.cjs`).
+All scripts live in the root `package.json` (Turborepo-orchestrated unless noted). `pnpm db:generate` must run before build/lint/typecheck/test — turbo's `build` task depends on it, and the server's `db:generate` also applies the Prisma 7 + pnpm symlink workaround (`packages/server/scripts/fix-prisma-pnpm.cjs`).
+
+Because of the package-level turbo edges, `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test` and the frontend/widget `build` tasks require a **Rust toolchain + `wasm-pack` 0.15.1**; `pnpm dev` needs only Rust (for the native addon). Direct `pnpm --filter …` runs bypass turbo and need the artifacts pre-built (see [Rust, WASM and Native Artifacts](#rust-wasm-and-native-artifacts)).
 
 | Command | Description |
 |---------|-------------|
-| `pnpm dev` | Start all services via Turborepo (server `:3000`, frontend `:5173`, collector `:3210`, widget `:3211`) |
-| `pnpm build` | Production build all packages (depends on `^build` + `db:generate`, outputs `dist/**`) |
-| `pnpm lint` | ESLint across all packages |
-| `pnpm typecheck` | TypeScript strict-mode checking across all packages |
-| `pnpm test` | Unit tests across all 5 packages via Turborepo (Postgres-free) |
-| `pnpm test:all` | Same 5-project suite via the root `jest.config.cjs` aggregator (plain Jest, no Turborepo) |
-| `pnpm test:e2e` | Playwright E2E browser tests |
+| `pnpm dev` | Start all services via Turborepo (server `:3000`, frontend `:5173`, collector `:3210`, widget `:3211`). Builds `@simmetric-chat/wasm-core-node#build` first; does not rebuild the WASM pkg |
+| `pnpm build` | Production build all packages (depends on `^build` + `db:generate`). Turbo builds `@simmetric-chat/wasm-core#build` for frontend/widget and `@simmetric-chat/wasm-core-node#build` for server. The frontend writes `.output/**` (Nitro `node-server`: `.output/server/index.mjs` + `.output/public/`) and then runs the `check-plugin-runtime.mjs` and `check-community-bundle.mjs` bundle guards; the other TypeScript packages write `dist/**` (`build:widget` emits the preact bundle into `dist-widget/`) |
+| `pnpm lint` | ESLint across all packages. The frontend cascade pulls in `@simmetric-chat/wasm-core#build`, so `wasm-pack` is required |
+| `pnpm typecheck` | TypeScript strict-mode checking across all packages; same frontend → wasm build cascade |
+| `pnpm test` | Workspace test run via Turborepo: vitest for the frontend, Jest for shared/server/collector/widget, and `cargo test` for `wasm-core`. Turbo builds the WASM pkg and the native addon first — Rust + `wasm-pack` required. Postgres-free (DB mocked) |
+| `pnpm test:all` | Alias of `pnpm test` (Turborepo). The root multi-project `jest.config.cjs` aggregator was removed on 2026-10-24: `jest` is not a root dependency, so the file was not runnable |
+| `pnpm test:e2e` | Playwright E2E browser tests (see prerequisites below) |
+| `pnpm test:e2e:community` | Playwright with `E2E_PROFILE=community` (pins `LICENSE_KEY` to the CI literal so Enterprise-gated specs self-skip) |
+| `pnpm test:e2e:spec e2e/<file>.spec.ts` | Run exactly one Playwright spec (under the pinned pnpm, `pnpm test:e2e -- <file>` forwards the separator verbatim and runs the whole suite) |
+| `pnpm --filter @simmetric-chat/shared build` | Rebuild shared → `dist/` after editing `packages/shared/src/**` (server/collector and their jest runs resolve the built output) |
+| `pnpm wasm:build` | Build the Rust WASM core (`wasm-pack build --target web --out-dir pkg`) → `packages/wasm-core/pkg/` (gitignored). Frontend `build` copies the `.wasm` into `public/wasm/` same-origin |
+| `pnpm check:wasm` | Assert the expected wasm-pack artifacts exist in `packages/wasm-core/pkg/` (JS glue, `.wasm`, `.d.ts`) after `pnpm wasm:build` |
+| `pnpm check:widget-beacon -- --url <widget-document-url>` | Fail-closed check of a deployed widget loader document: no third-party script sources and no `script-src` widening. No Cloudflare credentials required |
+| `pnpm cf-analytics:doctor` | Read-only Cloudflare token/account/Web Analytics diagnostics; requires `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment |
+| `pnpm cf-analytics:off -- --host <hostname> --dry-run` | Preview disabling Cloudflare Web Analytics for one hostname; omit `--dry-run` only for the deliberate account-scoped change |
+| `pnpm --filter @simmetric-chat/wasm-core test` | Rust unit suite (`cargo test`) for the WASM crate; also runs inside `pnpm test` |
+| `pnpm --filter @simmetric-chat/wasm-core-node build` | Build the native napi RRF addon (`packages/wasm-core-node/native/rrf.node`) from Rust. Turbo runs it first for server `build`/`test`/`dev`; a direct `pnpm --filter server test`, `test:integration` or an E2E run (plain `tsx`) bypasses turbo and needs this pre-built. `TARGET=<triple>` cross-builds; musl targets get `-C target-feature=-crt-static` automatically |
 | `pnpm db:generate` | Regenerate the Prisma client (`turbo db:generate`) |
 | `pnpm db:migrate` | Apply/create migrations interactively (`prisma migrate dev`) |
-| `pnpm db:seed` | Seed default roles, permissions, templates, config (`admin` / `admin123`, `mustChangePassword` set) |
+| `pnpm db:seed` | Seed default roles, permissions, MCP/provider catalog, DLP patterns, and system config (`admin` / `admin123`, `mustChangePassword` set). Built-in templates are seeded at server boot by `seedTemplates()`, not by this command |
 | `pnpm audit:migrations` | Audit migrations for destructive ops; writes `docs/MIGRATION_AUDIT.md` |
 | `pnpm db:migrate:guard` / `pnpm db:migrate:reset:guard` | Consent guards for destructive migrate/reset |
-| `pnpm i18n:check` | Validate 8-locale translation parity (frontend + widget) |
+| `pnpm i18n:check` | Validate 8-locale translation parity and usage (frontend + widget) |
 | `pnpm license:check` | Verify the configured license without booting the server (exit `0` valid or no key → Community, `1` token doesn't entitle, `2` env-load error) |
-| `pnpm version:check` / `pnpm version:bump` | Root `package.json` major.minor vs latest git tag sync |
+| `pnpm version:check` / `pnpm version:bump <ver>` | Root `package.json` major.minor vs the latest git tag; `bump` updates the root + five TypeScript package manifests (6 files) + CHANGELOG (the Rust crates keep their own `0.1.0`) |
 | `pnpm changelog:check` | Requires a `[Unreleased]` CHANGELOG.md entry when `packages/*/src/**` changed (excluding `__tests__/` at any depth) |
-| `pnpm license:check-self` | Asserts root + all 5 package `license` fields stay `AGPL-3.0-or-later` |
+| `pnpm license:check-self` | Asserts the root + five TypeScript package manifests stay `AGPL-3.0-or-later`, with `packages/shared` keeping `AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial` |
+| `pnpm deps:check` | Offline dependency-policy gate: npm license allowlist plus `THIRD_PARTY_NOTICES.md` / `docs/LICENSE_AUDIT.md` drift; included in `pnpm check` |
+| `pnpm deps:check:audit` | Network-only production vulnerability audit (`pnpm audit --prod --audit-level=high`); fails closed on registry errors or a malformed report and is deliberately not part of `pnpm check` |
 | `pnpm knip` | Dead-code gate (exit 1 on new unused files/deps/exports) |
+| `pnpm check` | Every local pre-commit gate: hygiene, docs, script self-tests, `db:generate`, shared build, typecheck, lint, knip, changelog, version, i18n, deps:check, license-self, secret audit |
+| `pnpm check:full` | `pnpm check` plus the workspace test run (`pnpm test`, including `cargo test`) |
+| `pnpm check:docs` | Doc gates: `repo-boundary-check`, `check-doc-facts`, `check-license-language`, `verify-protocol-table`, `verify-doc-commands --dry-run`, `tier-boundary-check`, `check-doc-links`, `security-pins-check` |
+| `pnpm check:hygiene` | Tracked-generated-artifact check plus broken-windows ledger consistency |
+| `pnpm hooks:install` | One-time per clone: copies `scripts/git-hooks/pre-commit` into the untracked `.git/hooks/pre-commit`. The pre-commit hook runs `check-windows-ledger.cjs` whenever `.planning/WINDOWS.md` is staged (CI runs the same gate via `check:hygiene`; the hook only saves a round-trip). The tracked copy lives at a fixed path on purpose — never point `core.hooksPath` at a tracked directory, or merged PRs could alter auto-executing hook code (pinned by `scripts/git-hooks-selftest.test.cjs`) |
+| `pnpm check:scripts` | Script self-tests: `run-script-selftests.cjs` over every `scripts/*.test.cjs`, plus `selftest:smoke-multi-instance` and `selftest:preflight-json` (both also runnable individually) |
 | `pnpm smoke:ollama` | Smoke-test Ollama connectivity from both the server and the collector |
 | `pnpm seed:reranker` | Seed the CrossEncoder reranker models (collector) |
 | `pnpm smoke:license-e2e` | License E2E smoke test (server) |
 | `pnpm smoke:multi-instance` | Multi-instance Redis scale smoke — needs Redis on `localhost:6379` |
 | `pnpm audit:secrets` | Publication secret audit over all tracked files (complements the CI gitleaks job) |
-| `pnpm tauri:dev` / `pnpm tauri:build` | Tauri v2 desktop shell |
+| `pnpm tauri:dev` / `pnpm tauri:build` | Tauri v2 desktop shell — **frozen in v0.32**, so both commands fail loudly by design (see `src-tauri/FROZEN.md`) |
+
+> **Desktop (Tauri) — frozen in v0.32.** The desktop build is not supported: the frontend now writes `.output/` while Tauri's `frontendDist` still points at the removed `dist/`. Both Tauri hooks run the fail-closed guard (`node scripts/tauri-frozen.cjs`) first, so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` exit non-zero before any compile. Reactivation conditions are in `src-tauri/FROZEN.md`.
 
 ## Testing Strategy
 
-Jest 30.x with `@swc/jest` as the active TypeScript transform (`ts-jest` is retained only as a documented rollback path). The root `jest.config.cjs` aggregates 5 projects: shared, server, frontend, collector, widget.
+Three runners: **vitest 5** for the frontend (`packages/frontend/vitest.config.ts` — jsdom, `src/test/setup.ts`, include glob `src/**/*.{test,spec}.{ts,tsx}`), **Jest 30** with `@swc/jest` for shared, server, collector and widget (`ts-jest` is retained only as a documented rollback path), and **`cargo test`** for the Rust `wasm-core` crate. Turborepo runs each package's own script; there is no root aggregator config since 2026-10-24.
+
+`pnpm test` therefore also builds artifacts before the suites run: `@simmetric-chat/wasm-core#build` (wasm-pack) for the frontend, and `@simmetric-chat/wasm-core-node#build` (napi) for the server. CI installs a Rust toolchain (with `wasm32-unknown-unknown`) and pinned `wasm-pack` 0.15.1 before `pnpm test`; a clean checkout has no `pkg/` or `native/` (both gitignored), and the frontend suites fail to resolve `@wasm-core` without them.
 
 - **Unit suites (`pnpm test`)** run Postgres-free. Server unit tests load `packages/server/.env.test` via `src/__tests__/helpers/setupEnv.ts` and mock heavy deps through jest `moduleNameMapper` (`uuid`, `jsdom`, `pdfjs-dist`, `puppeteer`, `pg-boss`, etc.). Server tests map `@simmetric-chat/shared` to `shared/dist/index.js` — see the shared-rebuild gotcha below.
-- **Integration suites (`pnpm --filter server test:integration`)** hit real Postgres on `localhost:5434` (per `packages/server/.env.test`), matching `*.integration.test.ts` files. Requires a Postgres user with CREATEDB — `jest.globalSetup.js` builds a template database (`simmetricchat_test_template`), each test file gets a cloned worker DB, and `jest.globalTeardown.js` cleans up. The collector has its own integration suite (`pnpm --filter collector test:integration`) against a `pgvector_test` DB on port `5433` (separate jest config, `jest.config.integration.cjs`).
+- **Integration suites (`pnpm --filter server test:integration`)** hit real Postgres on `localhost:5434` (per `packages/server/.env.test`), matching `*.integration.test.ts` files. Requires a Postgres user with CREATEDB — `jest.globalSetup.js` builds a template database (`simmetricchat_test_template`), each test file gets a cloned worker DB, and `jest.globalTeardown.js` cleans up. It also needs the native RRF addon pre-built (`pnpm --filter @simmetric-chat/wasm-core-node build`) because the direct run bypasses turbo. A no-database subset (`pnpm --filter server exec jest --config jest.config.integration-nodb.js`) runs the integration-pattern suites that need no Postgres (e.g. `migrateGuard.integration`). The collector has its own integration suite (`pnpm --filter collector test:integration`) against a `pgvector_test` DB on port `5433` (separate jest config, `jest.config.integration.cjs`).
+- **Rust crate tests:** `pnpm --filter @simmetric-chat/wasm-core test` (`cargo test`) covers the DLP patterns, normalizers and RRF core; it also runs as part of `pnpm test`. The cross-language parity gates are documented in [WASM.md](./WASM.md).
 - **Single test:**
 
 ```bash
 pnpm --filter server test -- src/__tests__/auth.test.ts   # by file (positional args pass through)
 pnpm --filter server test -- -t "test name"               # by name
+pnpm --filter @simmetric-chat/wasm-core test              # Rust unit tests
 ```
 
-- **Exclusions:** the root `jest.config.cjs` excludes the `check-build-freshness` and `restoreSymlinkTraversal` suites from local runs (environmental `/tmp` quota + path issues, not regressions; they may pass on CI).
-- **E2E (`pnpm test:e2e`)** needs local Postgres with `prisma migrate deploy` applied, plus built `@simmetric-chat/shared` and `frontend` (Playwright boots the server and widget via plain `tsx` and the frontend via `vite preview`). The gitignored root `.env` must carry the Enterprise license JWT (read by the E2E `globalSetup`) **plus `WIDGET_API_KEY` and `API_KEY_HMAC_SECRET`** — the widget webServer fails loud at boot without the key (Zod `.min(1)`) and the plaintext must match the `api_keys` row `e2e/globalSetup.ts` seeds.
+- **Exclusions:** `packages/server` and `packages/collector` ignore only `*.integration.test.ts`; the frontend's vitest run includes `src/**/*.{test,spec}.{ts,tsx}`, while shared and widget Jest configs use `**/__tests__/**/*.test.ts`. `check-build-freshness.test.ts` runs with the server suite and passes locally.
+- **E2E (`pnpm test:e2e`)** needs local Postgres with `prisma migrate deploy` applied, plus built `@simmetric-chat/shared`, the WASM pkg (`pnpm wasm:build` — the frontend `build` script's `copy-wasm.mjs` hard-fails without it, and Playwright boots the frontend via `vite preview`), the native RRF addon (`pnpm --filter @simmetric-chat/wasm-core-node build` — Playwright boots the server with plain `tsx`, bypassing turbo, and the server fails loud without it), `frontend` (Playwright boots the server and widget via plain `tsx` and the frontend via `vite preview`) and the widget iframe bundle (`pnpm --filter widget build:widget` — the service serves the gitignored `packages/widget/dist-widget/app.js`; a stale bundle makes the embed arms fail for an artifact reason). The widget webServer fails loud at boot without `WIDGET_API_KEY` (Zod `.min(1)`), and the plaintext must match the `api_keys` row `e2e/globalSetup.ts` seeds. `playwright.config.ts` supplies a CI-class throwaway `API_KEY_HMAC_SECRET` when the dev `.env` lacks it, rewrites `host.docker.internal` to loopback, and routes the run at the dedicated `simmetricchat_e2e` database. The Enterprise license JWT belongs in the gitignored root `.env`; enterprise-gated specs self-skip in Community, and `pnpm test:e2e:community` pins the CI posture. Run a single spec with `pnpm test:e2e:spec e2e/<file>.spec.ts`; under the pinned pnpm, `pnpm test:e2e -- <file>` does not filter and runs the whole suite.
 
 Full details: [TESTING.md](./TESTING.md).
 
@@ -106,10 +140,10 @@ Schema lives at `packages/server/prisma/schema.prisma`. Workflow:
 1. Edit the schema.
 2. `pnpm db:generate` — regenerate the Prisma client (server script also runs the pnpm symlink fix).
 3. `pnpm --filter server db:migrate` — create/apply the migration interactively.
-4. `pnpm db:seed` — seed roles, permissions, templates, config.
+4. `pnpm db:seed` — seed roles, permissions, MCP/provider catalog, DLP patterns, and system config. Template rows are not created here: `seedTemplates()` runs at server boot (`packages/server/src/index.ts`).
 5. `pnpm audit:migrations` — regenerate `docs/MIGRATION_AUDIT.md` and **commit it in the same PR** (CI's `migration-safety-check` job fails on drift).
 
-**Additive-only policy:** migrations must not contain `DROP TABLE` / `DROP COLUMN` / `DROP INDEX`. Destructive migrations require explicit consent via the `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION` repo variable (accepted values: `yes`, `1`, `true`). Full policy: [MIGRATION_SAFETY.md](./MIGRATION_SAFETY.md).
+**Additive-only policy:** migrations must not contain `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, a table-level `ALTER TABLE … DROP`, or an unfiltered `DELETE FROM`. Prisma's foreign-key `DROP CONSTRAINT` / re-add, `DROP INDEX` and `ALTER COLUMN … DROP DEFAULT` are metadata-only (no data loss) and are not flagged by the audit. Destructive migrations require explicit consent via the `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION` repo variable (accepted values: `yes`, `1`, `true`). Full policy: [MIGRATION_SAFETY.md](./MIGRATION_SAFETY.md).
 
 Prisma rules: never call `new PrismaClient()` — import the singleton from `packages/server/src/utils/prisma.ts` (driver-adapter pool + `withSoftDelete()`). Soft deletes via `deletedAt` are the norm; hard deletes are the exception (`MCPConnection` uninstall, `ChatMCPPin` unpin).
 
@@ -123,6 +157,9 @@ Key rules (verified in `eslint.config.mjs`):
 |------|---------|
 | `@typescript-eslint/no-explicit-any` | `warn` |
 | `@typescript-eslint/no-unused-vars` | `warn` (`_`-prefixed args/vars ignored) |
+| `@typescript-eslint/no-require-imports` | `off` (server, collector, shared, and widget are CommonJS) |
+| `@typescript-eslint/no-unsafe-function-type` | `warn` |
+| `no-async-promise-executor` | `warn` |
 | `no-empty` | `error` with `allowEmptyCatch: true` |
 | `no-control-regex` | `off` (deliberate control-char sanitization in `fileUtils.ts`) |
 | `preserve-caught-error` | `error` |
@@ -133,76 +170,131 @@ Key rules (verified in `eslint.config.mjs`):
 
 `projectService` is intentionally not enabled (syntax-only rules). Run with `pnpm lint` (all packages) or `pnpm --filter <pkg> lint`.
 
-**TypeScript:** `strict: true` in all five packages; target `ES2022`; frontend additionally enables `noUnusedLocals` and `noUnusedParameters`. Run `pnpm typecheck`.
+**TypeScript:** `strict: true` and `noUncheckedIndexedAccess: true` in all five TypeScript packages; target `ES2022`. `exactOptionalPropertyTypes` is enabled in **frontend and shared**. The frontend additionally enables `noPropertyAccessFromIndexSignature`, `noImplicitOverride`, `noImplicitReturns` and `noFallthroughCasesInSwitch` (its `noUnusedLocals` / `noUnusedParameters` are `false`). Root tooling pins TypeScript `^6.0.3`. Run `pnpm typecheck`.
 
 **Module formats differ per package** — root and frontend are ESM (`"type": "module"`); server, collector, shared, and widget are CommonJS. Respect each package's tsconfig `module` setting.
 
-**Naming:** camelCase files for routes/services (`authService.ts`), PascalCase for React components (`ChatPanel.tsx`), `.schema.ts` suffix for shared schemas, `.test.ts` / `.integration.test.ts` co-located in `__tests__/`, SCREAMING_SNAKE_CASE for module constants, no `React.FC`. New source files under `packages/*/src/**` carry the AGPL-3.0-or-later SPDX header — `node scripts/add-headers.cjs` adds it idempotently.
+**Naming:** camelCase files for routes/services (`authService.ts`), PascalCase for React components (`ChatPanel.tsx`), `.schema.ts` suffix for shared schemas, `.test.ts` / `.integration.test.ts` co-located in `__tests__/`, SCREAMING_SNAKE_CASE for module constants, no `React.FC`.
 
-## i18n
+**SPDX headers:** every TypeScript source under `packages/*/src/**` carries the AGPL-3.0-or-later SPDX header (the dual expression `AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial` under `packages/shared/src/**`). `node scripts/add-headers.cjs` adds it idempotently, but that script only walks `.ts`/`.tsx` files. The Rust sources (`packages/wasm-core/src/**`, `packages/wasm-core-node/src/**`) and both `Cargo.toml` files carry the same AGPL header manually — keep it when editing them. Deliberately headerless, and documented in that script: `routeTree.gen.ts` (generated), the two CSS files (no `//` comments), the server `__mocks__` stubs, and the collector integration `globalSetup`/`globalTeardown` helpers. The vendored shadcn/ui primitives under `packages/frontend/src/components/ui/` (except the custom `form-field.tsx`) and `lib/utils.ts` carry `SPDX-License-Identifier: MIT` — see `THIRD_PARTY_NOTICES.md`.
+
+## Rust, WASM and Native Artifacts
+
+The Rust crates are build-time dependencies of the TypeScript packages, not workspace dependencies imported from TS:
+
+- `packages/wasm-core` — the Rust source of the client-side DLP pre-filter, the structural normalizers, and the RRF fusion core. `crate-type = ["cdylib", "rlib"]`: the `cdylib` feeds the browser build, the `rlib` is linked by the native crate.
+- `packages/wasm-core-node` — a private napi-rs crate that links `wasm-core` and builds `native/rrf.node` for the server. `packages/server/src/services/rrfNative.ts` loads it with `createRequire` and throws at import time when it is missing — there is no TypeScript fallback.
+
+Prerequisites and commands:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack --version 0.15.1 --locked
+pnpm wasm:build                                        # → packages/wasm-core/pkg (gitignored)
+pnpm check:wasm                                        # asserts js/wasm/d.ts artifacts
+pnpm --filter @simmetric-chat/wasm-core test           # cargo test
+pnpm --filter @simmetric-chat/wasm-core-node build     # → packages/wasm-core-node/native/rrf.node (gitignored)
+```
+
+Both artifact directories are gitignored (`packages/wasm-core/pkg/`, `packages/wasm-core-node/native/`, and the copied `packages/frontend/public/wasm/`), so a clean checkout always rebuilds them.
+
+**Turbo wiring — one edge per artifact, never duplicate the tasks.** The graph has exactly one `@simmetric-chat/wasm-core#build` edge (declared in `packages/frontend/turbo.json` for frontend `build`/`lint`/`typecheck`/`test`, and in `packages/widget/turbo.json` for the widget `build`) and exactly one `@simmetric-chat/wasm-core-node#build` edge (`packages/server/turbo.json` for server `build`/`test`/`dev`). The root `pnpm wasm:build` is a plain `pnpm --filter` script, not a turbo task; the root `turbo.json` also declares a `native:build` task (outputs `native/**`) that no `dependsOn` references, so it is inert and not part of the `build`/`test`/`dev` graph. Do not wire a second `wasm:build`/`native:build` invocation into that graph — a duplicate task would run the same Rust build twice per CI job. The package-level `turbo.json` files declare the outputs (`pkg/**`, `native/**`); `packages/wasm-core-node/turbo.json` also lists `$TURBO_ROOT$/packages/wasm-core/{src,Cargo.toml,Cargo.lock}` as inputs so a change to the shared Rust core invalidates the addon.
+
+**Direct package runs bypass turbo.** `pnpm --filter server test`, `pnpm --filter server test:integration`, Playwright (plain `tsx`) and `pnpm --filter @simmetric-chat/frontend build` (its `copy-wasm.mjs` pre-step) do not trigger the turbo edges. Pre-build the artifact they need first. `pnpm build`, `pnpm test`, `pnpm lint`, `pnpm typecheck` and `pnpm dev` do run the edges (turbo only; `dev` needs the addon, not `wasm-pack`).
+
+**Frontend consumption.** The wasm-bindgen JS glue is bundled via the `@wasm-core` Vite alias (`packages/frontend/vite.config.ts` → `packages/wasm-core/pkg/`); the `.wasm` binary is fetched same-origin from `<base>/wasm/simmetric_wasm_core_bg.wasm` by `packages/frontend/src/lib/wasm-loader.ts`. `copy-wasm.mjs` is a hard gate in the frontend `build` script: with no `.wasm` in `pkg/` the build exits 1, because the loader has no fallback and would break client-side scanning silently. On failure the loader returns `{ ok: false, error: "wasm-load-failed" }` and consumers render `wasm.loadError` in all 8 locales.
+
+**Containers.** `docker/Dockerfile.frontend` builds the pkg in a digest-pinned `rust:1.99-alpine` stage with `wasm-pack` 0.15.1 and the matching `wasm-bindgen-cli` (`--mode no-install`, so no helper binary is fetched at build time); `.dockerignore` excludes `pkg/` so a host artifact cannot mask a broken in-image build. `docker/Dockerfile.server` builds the native addon in its own `rust:1.99-alpine` stage (the musl host triple needs no `rustup target add`) and copies only `native/rrf.node` into the runtime image.
+
+**Rust dependency licenses** are enforced by `scripts/cargo-license-check.cjs` (run in CI's `license-policy-check` job) against the same 8-license allowlist as the npm gate. When adding a crate outside the allowlist, document the exception in the script header; do not add a silent pass. Full architecture and parity details: [WASM.md](./WASM.md).
+
+## i18n Requirements
 
 New UI strings must exist in **all 8 locales**: `en`, `it`, `ru`, `de`, `es`, `fr`, `zh`, `pt`. EN is the baseline; parity is strict — no locale may lag.
 
-- `pnpm i18n:check` runs the frontend check (`packages/frontend/scripts/i18n-check.cjs` + `i18n-usage-check.cjs`) and the widget check (`packages/widget/scripts/i18n-check.cjs`). It exits 1 on any missing **or extra** key in any locale relative to `en`.
-- The frontend check is scoped to the `--namespaces=` list in `packages/frontend/package.json` — **that list is the source of truth**; add new namespaces there. The usage check additionally fails on `t()` keys absent from `en` (allowlist exists for pre-existing debt — do not add entries to it).
-- The widget check also fails on empty-string values.
-- Shared's `widgetLocalesParity.test.ts` pins the widget locale set against the frontend `ALL_LANGUAGES` — add/remove locales in both places together.
+- `pnpm i18n:check` runs the frontend gate (`packages/frontend/scripts/i18n-check.mjs`, preceded by its `--self-test`) and the widget gate (`packages/widget/scripts/i18n-check.cjs --self-test`). It exits 1 on any missing **or extra** base key in any locale relative to `en`.
+- The frontend gate is plural-aware and derives everything from the shipped catalogues (`packages/frontend/src/i18n/locales/*.json`) plus `Intl.PluralRules`: base-key parity (`_zero|one|two|few|many|other` suffixes stripped), plural-form validity per locale, and a usage check that every literal `t("…")` / `i18n.t("…")` key resolves against English (template prefixes must match at least one key; calls with a safe fallback are skipped). There is no per-namespace allowlist to register — the locale set and rules live in the gate script.
+- The widget gate mirrors the same locale set over `packages/widget/src/widget/i18n/`: exact flat key-set parity with `en.json` (no missing, no extra) and it also fails on empty-string values.
+- Shared's `widgetLocalesParity.test.ts` pins the widget locale set against the `resources` map in `packages/frontend/src/i18n/resources.ts` — add/remove locales in both gates, that resource map, and the test together.
+- `UI_LANGUAGE_CODES` in `packages/shared/src/constants/uiLanguages.ts` is the canonical ordered locale tuple for the instance language policy, SSR and the frontend. Use `resolveUiLanguagePolicy()` / `normalizeUiLanguagePolicy()` instead of reimplementing fallback rules.
+- SSR language rendering is request-scoped: `packages/frontend/src/server.ts` resolves the instance policy and the `simmetric-language` cookie, and the root route renders through a `createRequestI18n()` clone inside `I18nextProvider`. Never mutate the shared i18next singleton during a server render or read `localStorage` at module scope. Only an explicit user selection persists the cookie and `localStorage`; policy re-alignment must not write either one.
 
 ## Zod Schemas and API Error Shape
 
 **Schemas** are defined once in `packages/shared/src/schemas/` and re-exported from `schemas/index.ts`. Never re-declare schemas per-package. Export the inferred type alongside (`export type LoginInput = z.infer<typeof loginSchema>`). Validate with **`safeParse` (not `parse`)** in route handlers so validation failures return 400 instead of throwing 500.
 
-**Error shape** (consistent across the API):
+**Error shape.** New endpoints and touched handlers use the canonical envelope from `packages/server/src/utils/httpError.ts` — `sendError` for handled errors and `sendInternalServerError` for every 500 (it logs the real error server-side and never echoes internal text):
 
-| Case | Response |
-|------|----------|
-| Generic error | `{ error: string }` |
-| Validation (400) | `{ error, details }` |
-| License/feature-gated (402) | `{ error, feature, tier }` (optionally `limit`, `current`) |
-| Settings `PUT` | `{ updated, rejected }` — partial success is normal; refetch after save |
-| Auth / RBAC / conflict | `401` / `403` / `409` with `{ error }` |
+```json
+{ "error": { "code": "snake_case_code", "message": "human-readable text", "details": {}, "requestId": "…" } }
+```
 
-SSE chat streams emit events `token`, `status`, `citations`, `done`, `error`; errors arrive as `event: error` with `{ error }` data.
+- `code` is machine-readable and stable; `message` may change; `details` carries structured context (e.g. Zod field errors); `requestId` matches the `X-Request-Id` response header assigned by `requestIdMiddleware`.
+- Legacy `{ error: "<string>" }` sites still exist on older routes and migrate as they are touched; the frontend reader (`packages/frontend/src/lib/api.ts`) accepts both shapes.
+- License/feature-gated failures return `402` with `{ error, feature, tier }` (optionally `limit`, `current`) — `packages/server/src/middleware/license.ts` still emits this legacy shape.
+- Settings `PUT` returns `{ updated, rejected }` — partial success is normal; refetch after save.
+- Auth / RBAC / conflict return `401` / `403` / `409`.
+
+SSE chat streams emit `chat`, `token`, `status`, `citations`, `done` and `error`, plus the agent/opt-in events `thinking`, `plan` and `wiki_edit`; errors arrive as `event: error` with `{ error }` data.
 
 ## RBAC and License Middleware
 
-- **RBAC:** new endpoints must declare their permission requirement via `packages/server/src/middleware/rbac.ts` (`requirePermission(...)`). The 36 permissions are defined in `packages/shared/src/constants/permissions.ts`.
+- **RBAC:** new endpoints must declare their permission requirement via `packages/server/src/middleware/rbac.ts` (`requirePermission(...)`). The 48 permissions and 16 menu sections (`MENU_SECTIONS`) are defined in `packages/shared/src/constants/permissions.ts` — **every count-sentinel pin bumps in the SAME change** (permission-count pin in `packages/shared/src/__tests__/dlpDocumentScanSchemas.test.ts`, envExampleParity sentinels, the seed twin-entry in `packages/server/prisma/seed.ts` — stale pins have broken the suite three times; seed twin drift also makes `npx prisma db seed` throw mid-seed).
 - **License gating:** enterprise features gate through `packages/server/src/middleware/license.ts` (`requireFeature`, `requireFeatureLimit`) and the feature flags in `packages/shared/src/constants/license.ts`. Gated failures return `402 { error, feature, tier }`.
 - Typical handler stack: `authMiddleware` → `requirePermission("...")` → workspace/project access check → handler.
 
 ## Monorepo Gotchas
 
-- **Dependency graph is strictly unidirectional:** `shared` (Zod schemas, constants, types; only dependency `zod`) is the ONLY cross-package import. Server and collector never import each other — they communicate over HTTP with the `COLLECTOR_SECRET` shared secret.
-- **Turbo caching — shared rebuild:** turbo caches `build`/`lint`/`typecheck`/`test` on `^build`. After editing `packages/shared/src/`, server and collector jest runs resolve `@simmetric-chat/shared` from `shared/dist/index.js` (via each package's jest `moduleNameMapper`) and may run against a **stale `shared/dist`**. Rebuild with `pnpm --filter @simmetric-chat/shared build`, or run the task through turbo (which replays the `^build` dependency). Frontend and widget jest map shared to **source** (`shared/src/index.ts`), so their tests are unaffected; the frontend also aliases shared source in Vite.
+- **TypeScript dependency graph is strictly unidirectional:** `shared` (Zod schemas, constants, types; only dependency `zod`) is the ONLY TypeScript cross-package import. Server and collector never import each other — they communicate over HTTP with the `COLLECTOR_SECRET` shared secret. Two edges sit outside that TS graph: the Rust crates (`wasm-core-node` links `wasm-core` as an `rlib`) and the built artifacts (frontend bundles the WASM glue via the `@wasm-core` alias and fetches the binary same-origin; the server `createRequire`s `native/rrf.node`). Neither is an npm workspace import.
+- **Turbo caching — shared rebuild:** turbo caches `build`/`lint`/`typecheck`/`test` on `^build`. After editing `packages/shared/src/`, server and collector jest runs resolve `@simmetric-chat/shared` from `shared/dist/index.js` (via each package's jest `moduleNameMapper`) and may run against a **stale `shared/dist`**. Rebuild with `pnpm --filter @simmetric-chat/shared build`, or run the task through turbo (which replays the `^build` dependency). The widget's Jest config and the frontend's vitest config map shared to **source** (`shared/src/index.ts`), so their tests are unaffected; the frontend also aliases shared source in Vite.
+- **Turbo caching — Rust artifacts:** `pkg/**` and `native/**` are cached outputs. Editing `packages/wasm-core/src/**` invalidates the addon through the explicit `$TURBO_ROOT$` inputs in `packages/wasm-core-node/turbo.json`; if a cached artifact looks stale, re-run `pnpm wasm:build` / `pnpm --filter @simmetric-chat/wasm-core-node build` or `turbo … --force`. Never "fix" a stale artifact by checking it in — both directories are gitignored.
 - **No phantom dependencies:** every import must be declared in the consuming package's `package.json` (pnpm strictness enforces this).
 
 ## Dev-Mode Quirks
 
-- **Vite proxy retry hook:** the server (`tsx watch`) boots slower than Vite (~1s) — Prisma + Postgres + auto-seed + license/FTS/schedulers. `packages/frontend/vite.config.ts` installs a proxy `onError` handler that retries `ECONNREFUSED` up to 8 times over ~4 seconds (GET/HEAD only — POST/SSE bodies are never replayed), then falls back to a single concise 502. Repeated 502s after that window mean the backend is genuinely down. **Do not remove this hook** — the default handler dumps an `AggregateError` stack on every cold start.
+- **Vite proxy retry hook:** the server (`tsx watch`) boots slower than Vite (~1s) — Prisma + Postgres + auto-seed + license/FTS/schedulers. `packages/frontend/src/lib/dev-proxy.ts` (wired from `vite.config.ts`) installs a proxy `onError` handler that retries `ECONNREFUSED` up to 8 times over ~4 seconds (GET/HEAD only — POST/SSE bodies are never replayed), then falls back to a single concise 502. The same map drives the `vite preview` proxy, which must be registered before the Nitro plugin (Nitro's preview middleware answers every request without calling `next()`). Repeated 502s after that window mean the backend is genuinely down. **Do not remove this hook** — the default handler dumps an `AggregateError` stack on every cold start.
+- **WASM in dev:** the frontend `dev` task runs `node scripts/copy-wasm.mjs --if-present` before `vite dev`. A fresh clone has no `packages/wasm-core/pkg/*.wasm`, so the copy step exits 0 with a warning and the loader shows the `wasm-load-failed` state until you run `pnpm wasm:build` and restart `pnpm dev` (or run `node packages/frontend/scripts/copy-wasm.mjs` directly). `pnpm build` and `build:dev` run the same pre-step without `--if-present`, so they hard-fail instead.
 - **Docker template seeding:** seed templates are copied into the server image (`docker/Dockerfile.server` copies `src/templates/` to `dist/templates/`; `templateService.ts` resolves them `__dirname`-relative). A stale image silently seeds no templates — rebuild with `--no-cache` to fix.
 - **`tsx watch` boot time:** the server takes several seconds to bind; this is expected, not a hang.
-- **`pnpm start` freshness guard:** the server refuses to start if `dist/` is stale relative to `src/` (`check-build-freshness`); CI enforces the same.
-- **Root `jest.config.cjs` exclusions:** the `check-build-freshness` and `restoreSymlinkTraversal` suites are excluded from local runs for environmental reasons (`/tmp` quota, path issues) — not code regressions.
+- **`pnpm --filter server start` freshness guard:** the server refuses to start if `dist/` is stale relative to `src/` (`check-build-freshness`); CI enforces the same. There is no root `start` script — `pnpm start` at the repo root fails with a missing-script error.
+- **Jest cache location:** every Jest package sets `cacheDirectory` to `.jest-cache/<pkg>/` in the repo root. The `/tmp` default is tmpfs on some hosts and fails with SIGBUS / quota-full — do not redirect it back to `/tmp`. The frontend runs vitest and has no such cache.
+- **Port 5173 is a contract, not a preference:** both `vite dev` and `vite preview` bind `5173` with `strictPort: true`. A second Vite process (or the Docker `frontend` container) fails loudly on the occupied port instead of silently starting an undiscoverable server — the Playwright base URL, `ALLOWED_ORIGINS` and the E2E listener preflight all assume 5173.
+- **Jest exclusions:** the server and collector configs ignore `*.integration.test.ts`; there is no root aggregator config, so no suite-level local exclusions apply.
+
+## Air-Gap Mode
+
+The air-gap guarantee is enforced at test time with `NETWORK_EGRESS_BLOCKED=1`: unit suites must stay green with the flag set, so any outbound call introduced by a dependency or a new test fails the run instead of silently reaching the network.
+
+- CI runs this as a separate `test-airgap` job: it installs Rust + pinned `wasm-pack`, builds `packages/wasm-core/pkg/` and `native/rrf.node` **with network available**, then runs `pnpm --filter shared test`, `pnpm --filter server test`, `pnpm --filter frontend test` and `pnpm --filter @simmetric-chat/collector test` with `NETWORK_EGRESS_BLOCKED=1`. The parity tests read both artifacts from disk, so the proof is artifact-complete.
+- The primary enforcement is the `airgap-grep` gate in the `test-unit` job (no outgoing HTTP primitives in the license service); the env flag is the runtime proof.
+- Locally, run the same with the artifacts pre-built: `NETWORK_EGRESS_BLOCKED=1 pnpm test`. The frontend also exposes `pnpm --filter @simmetric-chat/frontend airgap:check` for its own static scan.
+- The WASM binary is served from the app's own origin (`<base>/wasm/simmetric_wasm_core_bg.wasm`); there is no CDN or runtime fetch to a cross-origin host. See [WASM.md](./WASM.md) for the full chain.
 
 ## Branch Conventions
 
 The default branch is `main`. Use descriptive branch names prefixed with the change type: `feat/widget-embed`, `fix/auth-token-expiry`, `docs/api-update`. Long-lived working branches may use prefixes like `docs/dev-guide`.
 
-Commit messages follow the conventional format `type(scope): description` (`feat`, `fix`, `test`, `refactor`, `ci`, `chore`, `docs`; quick tasks use a `quick-<YYMMDD>-<id>` scope). One logical change per commit.
+Commit messages follow the conventional format `type(scope): description` (`feat`, `fix`, `test`, `refactor`, `ci`, `chore`, `docs`). Keep descriptions concise and in the imperative mood, with one logical change per commit.
 
 ## PR Process
 
 All PRs require CI to pass before merging. Per [CONTRIBUTING.md](../CONTRIBUTING.md):
 
 1. Branch from `main` with a type-prefixed name; commit as `type(scope): description`.
-2. Add or update tests for any behavioral change (co-located in `__tests__/`; `.integration.test.ts` for real-Postgres suites).
+2. Add or update tests for any behavioral change (co-located in `__tests__/`; `.integration.test.ts` for real-Postgres suites; `cargo test` cases in the Rust module for WASM changes).
 3. Touching `packages/*/src/**` (excluding `__tests__/` at any depth) requires a `[Unreleased]` bullet in `CHANGELOG.md` (`pnpm changelog:check`).
 4. Schema changes require `pnpm audit:migrations` plus the regenerated `docs/MIGRATION_AUDIT.md` committed in the same PR.
 5. String changes require all 8 locales (`pnpm i18n:check`).
+6. New or updated dependencies must pass the npm allowlist (`scripts/license-policy-check.cjs`); Rust dependencies must pass `scripts/cargo-license-check.cjs`. After an npm dependency change, run `node scripts/generate-notices.cjs` and commit the regenerated `THIRD_PARTY_NOTICES.md` and `docs/LICENSE_AUDIT.md` in the same PR.
+7. Include the CLA acceptance line from [CLA.md](../CLA.md) in the PR description — the `cla-check` job fails the PR otherwise (maintainers use the `cla-signed` label for off-platform signatures).
+8. Never run `git push` on a contributor's or agent's behalf — commits stay local and publication is an explicit user action.
 
 Pre-PR checklist:
 
 ```bash
+pnpm check:docs       # fast doc/boundary gate first (repo + tier boundaries, doc facts, license language, protocol table, doc commands, security pins, published links)
+pnpm check            # every local gate (hygiene + docs + scripts + db:generate/shared build + typecheck/lint/knip + changelog/version/i18n/deps:check/license/secrets)
+pnpm check:full       # the above + the workspace test run (vitest + Jest + cargo test)
 pnpm lint
 pnpm typecheck
 pnpm test
@@ -214,12 +306,14 @@ pnpm i18n:check       # if strings changed
 pnpm license:check-self
 ```
 
-CI (`.github/workflows/ci.yml`) runs on push to `main` (docs-only pushes — markdown, `docs/**`, LICENSE/SECURITY/CLA — skip CI; mixed code+docs commits always run) and PRs targeting `main`: `lint-and-typecheck` (includes `knip` + `changelog:check`), `test-unit` (with a MinIO service container for the S3 conformance arm, plus the air-gap-grep, FTS-locale-grep, and test-count-cap gates), `test-airgap` (the unit suite re-run with `NETWORK_EGRESS_BLOCKED=1`), `migration-safety-check`, `license-policy-check` (regenerates `THIRD_PARTY_NOTICES.md` + `docs/LICENSE_AUDIT.md` and fails on drift), `test-e2e` (Playwright against `pgvector/pgvector:pg16`), `build` (with a dist-freshness check), and `security` (gitleaks scan).
+CI (`.github/workflows/ci.yml`) runs on push to `main` (docs-only pushes — markdown, `docs/**`, LICENSE/SECURITY/CLA, `THIRD_PARTY_NOTICES.md`, `.gitignore` — skip the build/test workflow and are covered by `.github/workflows/docs-guard.yml`, which runs the repo-boundary, tier-boundary, tracked-generated, windows-ledger, check-doc-facts, protocol-table, doc-commands dry-run, license-language, doc-links, security-pins and gitleaks gates; mixed code+docs commits run both) and PRs targeting `main`: `lint-and-typecheck` (installs Rust + wasm-pack because frontend lint/typecheck cascade into the WASM build; includes `check:scripts`, the publication secret audit, the security-pins and doc-facts gates, `lint`, `typecheck`, `knip`, `i18n:check`, `changelog:check`), `cla-check` (PR-only), `test-unit` (MinIO service container for the S3 conformance arm; builds the WASM pkg and native addon, runs the Rust `cargo test` suite, the DLP/normalizer parity gates, the router-dedup and nginx-parity checks, plus the air-gap-grep, frontend air-gap, raw-500, FTS-locale-grep and test-count-cap gates), `test-integration-server`, `test-integration-collector`, `test-airgap` (the unit suite re-run with `NETWORK_EGRESS_BLOCKED=1`), `migration-safety-check`, `test-e2e` (Playwright against `pgvector/pgvector:pg16`), `license-policy-check` (regenerates `THIRD_PARTY_NOTICES.md` + `docs/LICENSE_AUDIT.md` and fails on drift; runs the cargo license gate), `repo-boundary-check` (`repo-boundary-check.cjs` + `tier-boundary-check.cjs`, then the publication assembly gate `prepare-public-release.cjs` and a tier scan of the assembled `.public-release` tree), `compose-config` (validates the main compose file and the Coolify template), `audit-prod` (the network-only production audit that gates `build`), `build` (with a dist-freshness check), and `security` (gitleaks scan).
 
 ## See also
 
 - [Documentation index](./INDEX.md)
 - [Getting Started](./GETTING_STARTED.md) — prerequisites, install, first run
 - [Testing Guide](./TESTING.md) — test framework, integration harness, E2E
+- [WASM Pipeline](./WASM.md) — rust crates, parity gates, same-origin loader
 - [Architecture](./ARCHITECTURE.md) — system overview and data flow
+- [Repository Boundaries](./REPO_BOUNDARIES.md) — the 4-repo map: what may reference the private sibling packages, and where the loader seams are
 - [Contributing Guide](../CONTRIBUTING.md) — full conventions, CLA, security/RBAC/license details

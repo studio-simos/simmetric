@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -273,6 +273,22 @@ describe("synthesis Pass-4 schemaPrompt injection (Phase 187, D-03 verdict)", ()
     // And the advisory text never appears in ANY summary-stage prompt.
     for (const msgs of summaries) {
       expect(msgs.some((m) => m.content.includes("Guideline that must NOT reach the summary pass."))).toBe(false);
+    }
+  });
+
+  it("(d) the Pass 4 prompt asks for wikilinks by slug before the JSON contract", async () => {
+    await runSynthesisPipeline(ARCHIVE_ID, "user-test");
+
+    const p4 = pass4Calls();
+    expect(p4.length).toBeGreaterThanOrEqual(1);
+    for (const msgs of p4) {
+      const user = msgs.find((m) => m.role === "user");
+      expect(user).toBeDefined();
+      const content = user!.content;
+      expect(content).toContain("Related existing pages");
+      expect(content).toContain("[[slug]]");
+      expect(content).toContain("p1 (Title p1)");
+      expect(content.indexOf("[[slug]]")).toBeLessThan(content.indexOf("Return JSON:"));
     }
   });
 });

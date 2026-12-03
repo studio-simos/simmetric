@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -45,6 +45,7 @@ import {
   type DlpEvalClassRow,
 } from "@simmetric-chat/shared";
 import { scanWithPatterns } from "./dlpFilter";
+import { upsertSystemConfigRow } from "./systemConfigService";
 import { getActiveCompiledPatterns } from "./dlpPatternService";
 import {
   buildPlaceholderMap,
@@ -55,8 +56,18 @@ import {
 } from "./dlpDocumentService";
 import { isValidCodiceFiscale, isValidPartitaIva, isValidIban } from "./dlpChecksum";
 
-/** Default committed corpus dir (D-11: synthetic only — real docs never enter the repo). */
-const DEFAULT_EVAL_CORPUS_DIR = join(__dirname, "..", "__tests__", "fixtures", "dlp-eval");
+/**
+ * Default committed corpus dir (D-11: synthetic only — real docs never enter
+ * the repo).
+ *
+ * The committed corpus under `src/__tests__/fixtures/dlp-eval` is the SINGLE
+ * SOURCE OF TRUTH. `packages/server/package.json` copies it into
+ * `dist/__tests__/fixtures/dlp-eval` at build time; keep the two in sync. This
+ * constant resolves `<dist>/services/../__tests__/fixtures/dlp-eval` at
+ * runtime, so the eval can only pass in a running server when the build copied
+ * the dir (otherwise `runEval()` answers `{ passed: false, noRun: true }`).
+ */
+export const DEFAULT_EVAL_CORPUS_DIR = join(__dirname, "..", "__tests__", "fixtures", "dlp-eval");
 
 /** SystemConfig row key persisting the last run (NOT admin-editable — internal). */
 export const DLP_EVAL_LAST_RUN_KEY = "DLP_EVAL_LAST_RUN";
@@ -296,11 +307,16 @@ export async function persistEvalResult(result: unknown): Promise<void> {
     throw new Error("dlpEval: refusing to persist a result that fails the shared schema");
   }
   const value = JSON.stringify(parsed.data);
-  await prisma.systemConfig.upsert({
-    where: { key: DLP_EVAL_LAST_RUN_KEY },
-    update: { value },
-    create: { key: DLP_EVAL_LAST_RUN_KEY, value },
-  });
+  // Phase 183 invariant (quick 260930-l4q — Postgres 42P10): SystemConfig has
+  // NO plain unique on `key` anymore (composite @@unique([organizationId, key])
+  // + a PARTIAL unique for global rows); partial indexes cannot arbitrate
+  // ON CONFLICT (schema comment: "every writer is find-first-then-write").
+  // persistEvalResult was the one call site missed by the Phase-183 sweep
+  // (raw `upsert({ where: { key } })` → 42P10 on DLP eval run) — route
+  // through the same helper (global row: no organizationId; the eval result
+  // must UPDATE on re-run → default overwrite arm; the P2002 race backstop
+  // is inherited).
+  await upsertSystemConfigRow(prisma, { key: DLP_EVAL_LAST_RUN_KEY, value });
 }
 
 /** readEvalResult — parse + safeValidate the persisted run (null when never run). */

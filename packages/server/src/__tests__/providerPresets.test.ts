@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -88,11 +88,21 @@ jest.mock("../services/providerService", () => ({
     type === "xiaomi" || type === "minimax"),
 }));
 
+// Phase 257 (PROV-01) — delegate to the real staleness module but expose it as
+// a mock so the route wiring can be proven without duplicating the threshold
+// arithmetic. The real boundary coverage lives in
+// providerPresetVerification.test.ts.
+jest.mock("../services/providerPresetVerification", () => {
+  const actual = jest.requireActual("../services/providerPresetVerification");
+  return { ...actual, isVerificationStale: jest.fn(actual.isVerificationStale) };
+});
+
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
 import { refreshModels, isNativeHandlerPending } from "../services/providerService";
+import { isVerificationStale } from "../services/providerPresetVerification";
 import { logEvent } from "../services/eventLogService";
 import { encrypt } from "../services/encryptionService";
 
@@ -114,6 +124,22 @@ const openaiPreset = {
   requiresOAuth: false,
   category: "OpenAI-compatible",
   description: "DeepSeek chat & reasoning models.",
+  createdAt: new Date("2026-01-01"),
+  updatedAt: new Date("2026-01-01"),
+};
+
+const lmstudioPreset = {
+  id: "550e8400-e29b-41d4-a716-446655440003",
+  slug: "lm-studio",
+  name: "LM Studio",
+  type: "openai",
+  baseUrl: "http://llmster:1234/v1",
+  defaultModel: null,
+  authMethod: "none",
+  docsUrl: "https://lmstudio.ai/docs/api/openai-api",
+  requiresOAuth: false,
+  category: "Local",
+  description: "Headless LM Studio container (llmster) on the compose network.",
   createdAt: new Date("2026-01-01"),
   updatedAt: new Date("2026-01-01"),
 };
@@ -168,6 +194,27 @@ const xiaomiPreset = {
   updatedAt: new Date("2026-01-01"),
 };
 
+// Phase 257 (PROV-01, D-09) — rows carry REAL constant slugs: the route now
+// filters the served list through PROVIDER_PRESETS, so synthetic `preset-N`
+// slugs would all be dropped (RESEARCH Pitfall 2).
+const catalogRows = [
+  { ...openaiPreset, id: "p-deepseek", slug: "deepseek", name: "DeepSeek" },
+  { ...openaiPreset, id: "p-mistral", slug: "mistral", name: "Mistral" },
+  { ...openaiPreset, id: "p-kimi", slug: "kimi-moonshot", name: "Kimi / Moonshot" },
+  { ...nativePreset, id: "p-gemini", slug: "gemini", name: "Gemini (Google native)" },
+  { ...lmstudioPreset, id: "p-lm-studio", slug: "lm-studio", name: "LM Studio" },
+];
+
+// A slug that exists in `provider_presets` but not in the constant. The
+// literal is deliberately outside the 18 current ids and any future ones,
+// and must never collide with a preset a later plan introduces.
+const orphanRow = {
+  ...openaiPreset,
+  id: "p-orphan",
+  slug: "orphan-fixture-not-in-constant",
+  name: "Orphan Fixture",
+};
+
 const installedProvider = {
   id: "prov-installed-001",
   name: "DeepSeek",
@@ -191,15 +238,8 @@ describe("Provider preset catalog", () => {
   // ===== GET /api/provider-presets =====
 
   describe("GET /api/provider-presets", () => {
-    it("returns 20 presets augmented with isInstalled flag", async () => {
-      // Build 20 mock presets
-      const presets = Array.from({ length: 20 }, (_, i) => ({
-        ...openaiPreset,
-        id: `p-${i}`,
-        slug: `preset-${i}`,
-        name: i === 0 ? "DeepSeek" : `Preset ${i}`,
-      }));
-      (prisma.providerPreset.findMany as jest.Mock).mockResolvedValue(presets);
+    it("serves only slugs present in the constant, augmented with supported and verification", async () => {
+      (prisma.providerPreset.findMany as jest.Mock).mockResolvedValue(catalogRows);
       // Only "DeepSeek" is installed
       (prisma.provider.findMany as jest.Mock).mockResolvedValue([{ name: "DeepSeek" }]);
 
@@ -208,9 +248,73 @@ describe("Provider preset catalog", () => {
         .set(adminAuth());
 
       expect(res.status).toBe(200);
-      expect(res.body).toHaveLength(20);
-      expect(res.body[0].isInstalled).toBe(true);
-      expect(res.body[1].isInstalled).toBe(false);
+      expect(res.body.map((p: { slug: string }) => p.slug)).toEqual([
+        "deepseek",
+        "mistral",
+        "kimi-moonshot",
+        "gemini",
+        "lm-studio",
+      ]);
+      expect(prisma.providerPreset.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { slug: { in: expect.arrayContaining(["deepseek", "lm-studio"]) } },
+        }),
+      );
+
+      const deepseek = res.body.find((p: { slug: string }) => p.slug === "deepseek");
+      expect(deepseek.isInstalled).toBe(true);
+      expect(deepseek.supported).toBe(true);
+      // Shape-only assertions: 257-02 may promote deepseek to `method: "probe"`
+      // with a run date, and this contract must stay green either way (D-03).
+      expect(deepseek.verification.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(Number.isNaN(Date.parse(deepseek.verification.date))).toBe(false);
+      expect(typeof deepseek.verification.stale).toBe("boolean");
+      expect(["probe", "doc"]).toContain(deepseek.verification.method);
+      expect(deepseek.verification.source.startsWith("https://")).toBe(true);
+
+      const mistral = res.body.find((p: { slug: string }) => p.slug === "mistral");
+      expect(mistral.isInstalled).toBe(false);
+      // 257-02 gave every surviving preset a dated verification, so the merge
+      // now attaches one by slug instead of leaving it null. Shape-only
+      // assertions for the same reason as deepseek above (D-03).
+      expect(mistral.verification.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(mistral.verification.source.startsWith("https://")).toBe(true);
+      expect(["probe", "doc"]).toContain(mistral.verification.method);
+      expect(typeof mistral.verification.stale).toBe("boolean");
+    });
+
+    it("drops a row whose slug is absent from the constant (D-09 — no DELETE needed)", async () => {
+      (prisma.providerPreset.findMany as jest.Mock).mockResolvedValue([
+        ...catalogRows,
+        orphanRow,
+      ]);
+      (prisma.provider.findMany as jest.Mock).mockResolvedValue([]);
+
+      const res = await request(app)
+        .get("/api/provider-presets")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(catalogRows.length);
+      expect(
+        res.body.some(
+          (p: { slug: string }) => p.slug === "orphan-fixture-not-in-constant",
+        ),
+      ).toBe(false);
+    });
+
+    it("computes verification.stale through the shared staleness module", async () => {
+      (prisma.providerPreset.findMany as jest.Mock).mockResolvedValue([catalogRows[0]]);
+      (prisma.provider.findMany as jest.Mock).mockResolvedValue([]);
+      (isVerificationStale as jest.Mock).mockReturnValueOnce(true);
+
+      const res = await request(app)
+        .get("/api/provider-presets")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body[0].verification.stale).toBe(true);
+      expect(isVerificationStale).toHaveBeenCalled();
     });
 
     it("returns empty array when no presets exist", async () => {
@@ -218,6 +322,8 @@ describe("Provider preset catalog", () => {
       const res = await request(app).get("/api/provider-presets").set(adminAuth());
       expect(res.status).toBe(200);
       expect(res.body).toEqual([]);
+      // The empty catalog short-circuits before the install lookup.
+      expect(prisma.provider.findMany).not.toHaveBeenCalled();
     });
   });
 
@@ -247,6 +353,22 @@ describe("Provider preset catalog", () => {
         .set(adminAuth());
       expect(res.status).toBe(200);
       expect(res.body.slug).toBe("deepseek");
+      expect(res.body.supported).toBe(true);
+      expect(res.body.verification.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(typeof res.body.verification.stale).toBe("boolean");
+    });
+
+    it("returns 404 for a preset whose slug is no longer in the constant (D-09)", async () => {
+      (prisma.providerPreset.findUnique as jest.Mock).mockResolvedValue({
+        ...openaiPreset,
+        id: "550e8400-e29b-41d4-a716-446655440077",
+        slug: "orphan-fixture-not-in-constant",
+      });
+      const res = await request(app)
+        .get("/api/provider-presets/550e8400-e29b-41d4-a716-446655440077")
+        .set(adminAuth());
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBe("Provider preset not found");
     });
   });
 
@@ -288,6 +410,32 @@ describe("Provider preset catalog", () => {
       );
     });
 
+    it("returns 201 and refreshes models for the keyless LM Studio preset (authMethod none — Phase 218)", async () => {
+      (prisma.providerPreset.findUnique as jest.Mock).mockResolvedValue(lmstudioPreset);
+      (prisma.provider.findFirst as jest.Mock).mockResolvedValue(null);
+      const created = { ...installedProvider, id: "prov-llmster-001", models: [], apiKey: null };
+      (prisma.provider.create as jest.Mock).mockResolvedValue(created);
+      (prisma.provider.findUnique as jest.Mock).mockResolvedValue(created);
+      (refreshModels as jest.Mock).mockResolvedValue(3);
+
+      const res = await request(app)
+        .post("/api/provider-presets/550e8400-e29b-41d4-a716-446655440003/install")
+        .set(adminAuth())
+        .send({}); // NO apiKey — keyless install is the D-04 contract
+
+      expect(res.status).toBe(201);
+      expect(prisma.provider.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          name: "LM Studio",
+          type: "openai",
+          baseUrl: "http://llmster:1234/v1",
+          apiKey: null,
+        }),
+      }));
+      expect(encrypt).not.toHaveBeenCalled();
+      expect(refreshModels).toHaveBeenCalledWith("prov-llmster-001");
+    });
+
     it("returns 422 for an OAuth preset", async () => {
       (prisma.providerPreset.findUnique as jest.Mock).mockResolvedValue(oauthPreset);
 
@@ -297,8 +445,58 @@ describe("Provider preset catalog", () => {
         .send({});
 
       expect(res.status).toBe(422);
+      // D-06/UI-SPEC: the OAuth arm is byte-identical — `error` stays a string
+      // so the client's ApiError keeps mapping it to `installOAuthError`.
+      expect(typeof res.body.error).toBe("string");
       expect(res.body.error).toContain("OAuth");
       expect(res.body.docsUrl).toBe(oauthPreset.docsUrl);
+      expect(res.body.error.code).toBeUndefined();
+      expect(prisma.provider.create).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 for a retired slug even when its DB row still exists (D-09/T-257-09)", async () => {
+      // `opencode-go` left the constant in Phase 257 (superseded by `opencode`);
+      // its `provider_presets` row survives as a trace. Knowing the UUID must
+      // not open an install path the catalog already hides.
+      (prisma.providerPreset.findUnique as jest.Mock).mockResolvedValue({
+        ...openaiPreset,
+        id: "550e8400-e29b-41d4-a716-446655440066",
+        slug: "opencode-go",
+        name: "OpenCode Go",
+      });
+
+      const res = await request(app)
+        .post("/api/provider-presets/550e8400-e29b-41d4-a716-446655440066/install")
+        .set(adminAuth())
+        .send({ apiKey: "sk-test" });
+
+      expect(res.status).toBe(404);
+      // Same body as an unknown UUID — the response must not reveal whether
+      // the row exists but was retired.
+      expect(res.body.error).toBe("Provider preset not found");
+      expect(prisma.provider.create).not.toHaveBeenCalled();
+    });
+
+    it("returns 422 with code 'unsupported' for a preset marked supported: false (D-06)", async () => {
+      (prisma.providerPreset.findUnique as jest.Mock).mockResolvedValue({
+        ...openaiPreset,
+        id: "550e8400-e29b-41d4-a716-446655440067",
+        slug: "openai-codex",
+        name: "OpenAI Codex",
+        baseUrl: "https://api.openai.com/v1",
+        defaultModel: null,
+      });
+
+      const res = await request(app)
+        .post("/api/provider-presets/550e8400-e29b-41d4-a716-446655440067/install")
+        .set(adminAuth())
+        .send({ apiKey: "sk-test" });
+
+      expect(res.status).toBe(422);
+      expect(typeof res.body.error).toBe("object");
+      expect(res.body.error.code).toBe("unsupported");
+      expect(typeof res.body.error.message).toBe("string");
+      expect(res.body.error.message.length).toBeGreaterThan(0);
       expect(prisma.provider.create).not.toHaveBeenCalled();
     });
 

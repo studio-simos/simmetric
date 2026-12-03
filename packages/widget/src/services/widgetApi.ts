@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -6,6 +6,7 @@
 import axios from "axios";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
+import { isWidgetId } from "../utils/widgetId";
 import type { WidgetConfigResponse } from "@simmetric-chat/shared";
 
 // 151-02 (Task 7): a 402 from the internal API means the widget runtime is
@@ -20,11 +21,33 @@ function isWidgetDisabledError(err: unknown): boolean {
   );
 }
 
-export async function getWidgetConfig(widgetId: string): Promise<WidgetConfigResponse> {
+/**
+ * Quick 261117-fqz: the visitor origin the server checks against the widget's
+ * `allowedOrigins`. Omitted entirely when null — the server treats a missing
+ * header as "cannot decide" (admitted), and an absent header keeps the wire
+ * shape identical for unrestricted widgets.
+ */
+function originHeaders(visitorOrigin: string | null): Record<string, string> {
+  return visitorOrigin ? { "X-Widget-Origin": visitorOrigin } : {};
+}
+
+export async function getWidgetConfig(
+  widgetId: string,
+  visitorOrigin: string | null = null,
+): Promise<WidgetConfigResponse> {
+  // Phase 252 review hardening: the id is interpolated into the internal URL
+  // (authenticated with WIDGET_API_KEY), so a path/query-shaped value must
+  // never reach it. Widget ids are UUIDs by schema.
+  if (!isWidgetId(widgetId)) {
+    throw new Error("Invalid widget id");
+  }
   const env = getEnv();
   try {
     const { data } = await axios.get(`${env.SERVER_URL}/api/internal/widget/${widgetId}/config`, {
-      headers: { "X-Api-Key": env.WIDGET_API_KEY },
+      headers: {
+        "X-Api-Key": env.WIDGET_API_KEY,
+        ...originHeaders(visitorOrigin),
+      },
     });
     return data;
   } catch (err: unknown) {
@@ -35,22 +58,32 @@ export async function getWidgetConfig(widgetId: string): Promise<WidgetConfigRes
   }
 }
 
-export async function validateSession(sessionToken: string) {
+export async function validateSession(sessionToken: string, visitorOrigin: string | null) {
   const env = getEnv();
   const { data } = await axios.get(`${env.SERVER_URL}/api/internal/widget/session/${sessionToken}`, {
-    headers: { "X-Api-Key": env.WIDGET_API_KEY },
+    headers: {
+      "X-Api-Key": env.WIDGET_API_KEY,
+      ...originHeaders(visitorOrigin),
+    },
   });
   return data;
 }
 
-export async function createSession(widgetId: string, ipAddress?: string) {
+export async function createSession(
+  widgetId: string,
+  ipAddress: string | undefined,
+  visitorOrigin: string | null,
+) {
   const env = getEnv();
   try {
     const { data } = await axios.post(`${env.SERVER_URL}/api/internal/widget/session`, {
       widgetId,
       ipAddress,
     }, {
-      headers: { "X-Api-Key": env.WIDGET_API_KEY },
+      headers: {
+        "X-Api-Key": env.WIDGET_API_KEY,
+        ...originHeaders(visitorOrigin),
+      },
     });
     return data;
   } catch (err: unknown) {
@@ -61,26 +94,41 @@ export async function createSession(widgetId: string, ipAddress?: string) {
   }
 }
 
-export async function incrementSessionCounters(sessionToken: string, field: "messageCount" | "conversationCount") {
+export async function incrementSessionCounters(
+  sessionToken: string,
+  field: "messageCount" | "conversationCount",
+  visitorOrigin: string | null,
+) {
   const env = getEnv();
   const { data } = await axios.patch(`${env.SERVER_URL}/api/internal/widget/session/${sessionToken}/increment`, {
     field,
   }, {
-    headers: { "X-Api-Key": env.WIDGET_API_KEY },
+    headers: {
+      "X-Api-Key": env.WIDGET_API_KEY,
+      ...originHeaders(visitorOrigin),
+    },
   });
   return data;
 }
 
 // Search widget's linked workspaces via internal API (RAG-02, RAG-03)
 // Sends widgetId (not workspaceIds) -- server resolves workspaceIds from DB whitelist (IDOR prevention)
-export async function searchWidgetWorkspaces(query: string, widgetId: string, limit: number = 10) {
+export async function searchWidgetWorkspaces(
+  query: string,
+  widgetId: string,
+  visitorOrigin: string | null,
+  limit: number = 10,
+) {
   const env = getEnv();
   const { data } = await axios.post(`${env.SERVER_URL}/api/internal/widget/search`, {
     query,
     widgetId,
     limit,
   }, {
-    headers: { "X-Api-Key": env.WIDGET_API_KEY },
+    headers: {
+      "X-Api-Key": env.WIDGET_API_KEY,
+      ...originHeaders(visitorOrigin),
+    },
     timeout: 30000,
   });
   return data;
@@ -94,7 +142,8 @@ export async function submitLead(
   email: string,
   name: string | undefined,
   transcript: Array<{ role: string; content: string; timestamp?: string }>,
-  sessionId: string | null
+  sessionId: string | null,
+  visitorOrigin: string | null,
 ): Promise<{ id: string; email: string; createdAt: string }> {
   const env = getEnv();
   const { data } = await axios.post(`${env.SERVER_URL}/api/internal/widget/lead`, {
@@ -107,6 +156,7 @@ export async function submitLead(
     headers: {
       "X-Api-Key": env.WIDGET_API_KEY,
       "Content-Type": "application/json",
+      ...originHeaders(visitorOrigin),
     },
     timeout: 10000,
   });

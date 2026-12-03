@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -23,6 +23,8 @@ import type { AgentPlan, ProviderConfig } from "@simmetric-chat/shared";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { getOllamaClient } from "../services/ollamaClient";
+import { buildProviderUrl } from "../services/providerUrl";
+import { buildGeminiRequestBody, extractGeminiText } from "../services/geminiRequest";
 import { parsePlan } from "./planParser";
 import { parseToolCall } from "./llmStreaming";
 import type { AgentSkillDefinition } from "./skills";
@@ -135,7 +137,7 @@ async function callLLM(
         const client = getOllamaClient(providerConfig.baseUrl, {
           timeoutMs: getEnv().LLM_TIMEOUT,
           apiKey: providerConfig.apiKey ?? undefined,
-        });
+        }, { pipeline: "plan" });
         const response = await client.chat({
           model: providerConfig.model,
           messages,
@@ -188,16 +190,23 @@ async function callLLM(
     }
     case "openai":
     case "openrouter": {
+      // Phase 218 (D-04): local OpenAI-compat servers (LM Studio/llmster)
+      // chat KEYLESS — no Authorization header when no key is stored, no
+      // pre-call throw. A cloud attempt without a key surfaces the same
+      // legacy message (mapped from the remote 401/403 — RESEARCH §3/P2:
+      // never regress the cloud fail-fast UX). Keyed requests stay
+      // byte-identical.
       const apiKey = providerConfig.apiKey;
-      if (!apiKey) throw new Error(`${providerConfig.type === "openrouter" ? "OpenRouter" : "OpenAI"} API key not configured`);
 
       try {
-        const response = await axios.post(`${providerConfig.baseUrl}/v1/chat/completions`, {
+        const response = await axios.post(buildProviderUrl(providerConfig.baseUrl, "openai", "/chat/completions"), {
           model: providerConfig.model,
           messages,
           temperature: providerConfig.temperature,
         }, {
-          headers: { Authorization: `Bearer ${apiKey}` },
+          headers: {
+            ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          },
           timeout: getEnv().LLM_TIMEOUT,
         });
 
@@ -222,6 +231,16 @@ async function callLLM(
           }
         }
       } catch (err) {
+        // Phase 218 (D-04/RESEARCH P2): keyless cloud attempts map the remote
+        // 401/403 to the SAME legacy message (fail-fast cloud UX parity).
+        // Duck-typed status probe (probeProviderKey idiom — mock-safe).
+        const status401 = (err as { response?: { status?: number } }).response?.status;
+        if (!apiKey && (status401 === 401 || status401 === 403)) {
+          throw new Error(
+            `${providerConfig.type === "openrouter" ? "OpenRouter" : "OpenAI"} API key not configured`,
+            { cause: err },
+          );
+        }
         if (err instanceof AxiosError && err.response?.status === 400) {
           const apiError = (err instanceof Error ? err.message : String(err));
           throw new Error(
@@ -238,7 +257,7 @@ async function callLLM(
       if (!apiKey) throw new Error("Anthropic API key not configured");
 
       try {
-        const response = await axios.post(`${providerConfig.baseUrl}/v1/messages`, {
+        const response = await axios.post(buildProviderUrl(providerConfig.baseUrl, "anthropic", "/messages"), {
           model: providerConfig.model,
           max_tokens: providerConfig.maxTokens ?? 4096,
           temperature: providerConfig.temperature,
@@ -266,6 +285,40 @@ async function callLLM(
         }
         throw err;
       }
+      break;
+    }
+    case "gemini": {
+      // todo 2026-11-29 (258 WR-05): the native Gemini protocol — reached by a
+      // native row or by a `generic` provider whose endpointType is gemini —
+      // had no arm here, so planning failed twice and degraded to direct
+      // execution in silence. Request shape mirrors the non-streaming call in
+      // providerService (shared helpers, one URL rule).
+      const apiKey = providerConfig.apiKey;
+      if (!apiKey) throw new Error("Gemini API key not configured");
+
+      const response = await axios.post(
+        buildProviderUrl(
+          providerConfig.baseUrl,
+          "gemini",
+          `/models/${providerConfig.model}:generateContent`,
+        ),
+        buildGeminiRequestBody(messages, providerConfig),
+        {
+          headers: {
+            "x-goog-api-key": apiKey,
+            "Content-Type": "application/json",
+          },
+          timeout: getEnv().LLM_TIMEOUT,
+        },
+      );
+
+      responseText = extractGeminiText(response.data);
+      const usage = (response.data?.usageMetadata ?? {}) as {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+      };
+      promptTokens = usage.promptTokenCount || 0;
+      completionTokens = usage.candidatesTokenCount || 0;
       break;
     }
     default:

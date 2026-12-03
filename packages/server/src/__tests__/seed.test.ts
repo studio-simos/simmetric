@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -11,7 +11,7 @@
  * per-permission upsert loop, and that the permission list in the procedure
  * body matches PERMISSION_NAMES.length (36 after the Phase 192 dlp:unmask
  * row) from @simmetric-chat/shared, and the user-role grant list mirrors
- * DEFAULT_USER_ROLE.permissions (15 after WR-04's skill:delete grant).
+ * DEFAULT_USER_ROLE.permissions (16 after WR-04 + the 261005-scn widget:manage grant).
  *
  * The DB is fully mocked — no live Postgres required. We mock @prisma/client
  * so the module-level `new PrismaClient()` in seed.ts returns a mock.
@@ -99,7 +99,7 @@ describe("seedRbac", () => {
     expect(allSql).toContain('ON CONFLICT ("roleId", "permissionName") DO NOTHING');
   });
 
-  it("Test 4: the number of INSERT INTO \"permissions\" value tuples matches PERMISSION_NAMES.length (41, runtime-derived)", async () => {
+  it("Test 4: the number of INSERT INTO \"permissions\" value tuples matches PERMISSION_NAMES.length (48, runtime-derived)", async () => {
     const calls = captureExecuteRaw();
     await seedRbac();
     const allSql = calls.join("\n");
@@ -110,10 +110,15 @@ describe("seedRbac", () => {
     // Phase 198 (ECCO-01 D-04): 37 → 39 with connector:manage + connector:view.
     // Phase 202 (PLGM-05 D-08): 39 → 40 with plugins:manage.
     // Phase 206 (AGENCY-03 D-07): 40 → 41 with agency:users:manage.
-    expect(permissionNames.length).toBe(41);
+    // Phase 209 (COSTS-02/03 D-09): 41 → 42 with user:costs:manage.
+    // Quick 261005-scn (WOWN-01 D-02): 44 → 45 with widget:manage.
+    // Phase 221 (PRIVLOG-03/04): 45 → 46 with privacy:ledger:read (the seed.ts
+    // twin-entry fix surfaced by the v0.29 map/UAT — the same-change bump rule).
+    // Phase 2 (CORE-04): 46 → 48 with webstudio:read + webstudio:write appended.
+    expect(permissionNames.length).toBe(48); // ledger pin: 46 (221) + 2 Web Studio grants (Phase 2)
   });
 
-  it("Test 5: the admin role is linked to all 41 permissions, the user role to 15 (11 base + 4 Phase 190 skill grants — WR-04 includes skill:delete, DEFAULT_USER_ROLE.permissions length; Phase 192 dlp:unmask, Phase 195 mcp:oauth:manage, Phase 198 connector:manage/connector:view and Phase 202 plugins:manage stay admin-only)", async () => {
+  it("Test 5: the admin role is linked to all permissions, the user role to 18 (11 base + 4 Phase 190 skill grants + the 261005-scn widget:manage own-widget grant + the Phase 2 webstudio:read/webstudio:write grants — quota/gate enforcement is Phase 3; Phase 192 dlp:unmask, Phase 195 mcp:oauth:manage, Phase 198 connector:manage/connector:view, Phase 202 plugins:manage and Phase 209 user:costs:manage stay admin-only)", async () => {
     const calls = captureExecuteRaw();
     await seedRbac();
     const allSql = calls.join("\n");
@@ -125,11 +130,17 @@ describe("seedRbac", () => {
       "workspace:create", "memory:read", "memory:write",
       // Phase 190 skill grants (WR-04: delete rides the user role).
       "skill:create", "skill:read", "skill:write", "skill:delete",
+      // Quick 261005-scn (WOWN-01 D-02): own-widget lifecycle rides the user
+      // role — fail-closed until an admin assigns a per-owner ceiling.
+      "widget:manage",
+      // Phase 2 (CORE-04): the default user edits their own Web Studio site;
+      // the per-project gate and the freemium limit remain Phase 3.
+      "webstudio:read", "webstudio:write",
     ];
     for (const p of userPerms) {
       expect(allSql).toContain(p);
     }
-    expect(userPerms.length).toBe(15);
+    expect(userPerms.length).toBe(18);
     // The elevated dlp:unmask grant (Phase 192), the mcp:oauth:manage grant
     // (Phase 195) and the connector:manage/connector:view grants (Phase 198)
     // ride the ADMIN role only: they appear in the seed SQL and are NOT part
@@ -144,7 +155,9 @@ describe("seedRbac", () => {
     expect(userGrantBlock).not.toContain("connector:manage");
     expect(userGrantBlock).not.toContain("connector:view");
     const userRole = DEFAULT_ROLES.find((r) => r.name === "user");
-    expect(userRole?.permissions).toHaveLength(15);
+    // 18 = 16 pre-Phase-2 + the two Web Studio grants (CORE-04).
+    expect(userRole?.permissions).toHaveLength(18);
+    expect(userRole?.permissions).toContain("widget:manage");
     expect(userRole?.permissions).toContain("skill:delete");
     expect(userRole?.permissions).not.toContain("dlp:unmask");
     expect(userRole?.permissions).not.toContain("mcp:oauth:manage");

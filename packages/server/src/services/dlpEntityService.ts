@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -22,7 +22,16 @@
 import prisma from "../utils/prisma";
 import * as encryptionService from "./encryptionService";
 import { logger } from "../utils/logger";
-import type { DlpEntityClass } from "@simmetric-chat/shared";
+import { DLP_ENTITY_CLASSES, type DlpEntityClass } from "@simmetric-chat/shared";
+
+/**
+ * The fixed five-class vocabulary as a membership set. `dlpEntityClassSchema`
+ * is deliberately NOT re-exported through the shared barrel (knip sweep
+ * quick-260921-o5z — zero consumers), so the parser validates against
+ * `DLP_ENTITY_CLASSES` directly: the vocabulary still has exactly one
+ * definition point and is never re-declared per package.
+ */
+const DLP_ENTITY_CLASS_SET: ReadonlySet<string> = new Set(DLP_ENTITY_CLASSES);
 
 /** One entity occurrence entry produced by the scan pipeline (plan 02). */
 export interface DlpEntityMapEntry {
@@ -167,4 +176,63 @@ export function buildPlaceholderRegex(placeholder: string): RegExp {
   const clsPattern = cls.split("").join("\\s*");
   const numPattern = num.split("").join("\\s*");
   return new RegExp(`\\[\\s*${clsPattern}\\s*_\\s*${numPattern}\\s*\\]`, "gi");
+}
+
+/**
+ * Phase 248 (D-16) — resolve the entity class of a placeholder token.
+ *
+ * The class/number split rides the LAST underscore, exactly as
+ * buildPlaceholderRegex does: `GOV_ID` itself contains an underscore, so a
+ * first-underscore split would return "GOV" (the plan-03 latent bug this
+ * helper must not reintroduce). Returns null for an unknown class rather
+ * than guessing — callers forward only real vocabulary members.
+ */
+export function placeholderEntityClass(
+  placeholder: string,
+): DlpEntityClass | null {
+  const inner = placeholder.slice(1, -1); // strip [ ]
+  const lastUnderscore = inner.lastIndexOf("_");
+  if (lastUnderscore <= 0) return null;
+  const cls = inner.slice(0, lastUnderscore).trim();
+  return DLP_ENTITY_CLASS_SET.has(cls) ? (cls as DlpEntityClass) : null;
+}
+
+/**
+ * Phase 248 (D-16) — map placeholders to their distinct entity classes,
+ * preserving the incoming order (the substitution report's ascending token
+ * order) and dropping unknowns.
+ */
+export function entityClassesOf(placeholders: string[]): DlpEntityClass[] {
+  const seen = new Set<DlpEntityClass>();
+  const out: DlpEntityClass[] = [];
+  for (const placeholder of placeholders) {
+    const cls = placeholderEntityClass(placeholder);
+    if (cls && !seen.has(cls)) {
+      seen.add(cls);
+      out.push(cls);
+    }
+  }
+  return out;
+}
+
+/**
+ * Phase 248 (D-15) — does `text` still contain a placeholder token of a
+ * KNOWN DLP class? Drives the `full` / `partial` outcome.
+ *
+ * Class-bounded and state-free: a FRESH regex is compiled per call from
+ * `DLP_ENTITY_CLASSES` (never a module-level `g` regex — Pitfall 4's
+ * alternating `lastIndex` answer), and `String.match` is used rather than
+ * `.test` so no regex state can survive the call. Ordinary bracketed prose
+ * ("an ordinary [note]") is not a residual token: the scan requires one of
+ * the five classes plus a numeric suffix.
+ */
+export function hasResidualPlaceholder(text: string): boolean {
+  const classAlternation = DLP_ENTITY_CLASSES.map((cls) =>
+    cls.split("").join("\\s*"),
+  ).join("|");
+  const regex = new RegExp(
+    `\\[\\s*(?:${classAlternation})\\s*_\\s*\\d+\\s*\\]`,
+    "i",
+  );
+  return text.match(regex) !== null;
 }

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,11 +8,13 @@ import { t } from "../i18n";
 interface ChatFabProps {
   isOpen: boolean;
   position: "left" | "right";
-  logoUrl: string | null;
   onClick: () => void;
 }
 
-export default function ChatFab({ isOpen, position, logoUrl, onClick }: ChatFabProps) {
+// Quick 261116-mdw: the closed FAB always shows the generic chat glyph — no
+// branding logo and no bot-name initial. Only the open state swaps to the
+// close glyph.
+export default function ChatFab({ isOpen, position, onClick }: ChatFabProps) {
   const positionClasses = position === "left"
     ? "left-5"
     : "right-5";
@@ -27,8 +29,8 @@ export default function ChatFab({ isOpen, position, logoUrl, onClick }: ChatFabP
       className={`
         fixed bottom-5 ${positionClasses}
         w-14 h-14
-        rounded-full
-        shadow-[0_4px_12px_rgba(0,0,0,0.15)]
+        rounded-full sc-fab-in
+        shadow-[var(--widget-shadow-lift)]
         cursor-pointer
         z-[999999]
         flex items-center justify-center
@@ -41,13 +43,7 @@ export default function ChatFab({ isOpen, position, logoUrl, onClick }: ChatFabP
         transition: "transform 150ms ease, opacity 150ms ease",
       }}
     >
-      {isOpen ? <CloseIcon /> : logoUrl ? (
-        <img
-          src={logoUrl}
-          alt={t("fab.alt")}
-          className="w-7 h-7 rounded-full object-contain"
-        />
-      ) : <ChatIcon />}
+      {isOpen ? <CloseIcon /> : <ChatIcon />}
     </button>
   );
 }

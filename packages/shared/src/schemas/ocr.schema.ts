@@ -1,9 +1,19 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { z } from "zod";
+
+/** The four OCR modes a model may support (and the only ones a default may name). */
+export const OCR_MODE_VALUES = ["text", "table", "figure", "generic"] as const;
+
+/**
+ * Hard ceiling for OCR instructions (matches `ocrJobRequestSchema` below). The
+ * global `OCR_DEFAULT_CUSTOM_INSTRUCTIONS` setting is injected into every OCR
+ * prompt, so an unbounded value would inflate each request.
+ */
+export const OCR_CUSTOM_INSTRUCTIONS_MAX = 10_000;
 
 // ===== OCR Job Schemas =====
 

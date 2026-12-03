@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,14 +12,18 @@
  * (baseUrl/type/defaultModel precompiled), encrypts the admin-supplied
  * apiKey via encryptionService, and triggers `refreshModels` for
  * OpenAI-compatible types. OAuth presets reject with 422 (manual-only);
- * native types (gemini/xiaomi/minimax) create the record but surface a
- * "handler pending" lastError from refreshModels.
+ * Phase 257 adds two more install gates that read the shared constant rather
+ * than the DB row: a retired slug answers 404 (D-09) and a preset marked
+ * `supported: false` answers 422 with `error.code === "unsupported"`
+ * (D-06, T-257-09). Native types (gemini/xiaomi/minimax) create the record but
+ * surface a "handler pending" lastError from refreshModels.
  */
 import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requirePermission } from "../middleware/rbac";
 import {
+  PROVIDER_PRESETS,
   providerPresetIdParamSchema,
   installProviderPresetSchema,
 } from "@simmetric-chat/shared";
@@ -28,8 +32,21 @@ import { logger } from "../utils/logger";
 import { logEvent } from "../services/eventLogService";
 import { encrypt } from "../services/encryptionService";
 import { refreshModels, isNativeHandlerPending } from "../services/providerService";
+import { isVerificationStale } from "../services/providerPresetVerification";
 
 const router = Router();
+
+type ProviderPresetEntry = (typeof PROVIDER_PRESETS)[number];
+
+/**
+ * Phase 257 (PROV-01, D-01/D-09) — slug → constant entry. The constant is the
+ * single source of the verification metadata (`verification` lives here, not
+ * in a Prisma column) and the filter for retired slugs: a row whose slug is
+ * absent here is invisible to the API without any DELETE on the DB.
+ */
+const PRESETS_BY_SLUG = new Map<string, ProviderPresetEntry>(
+  PROVIDER_PRESETS.map((preset) => [preset.id, preset] as const),
+);
 
 // All catalog routes require authentication
 router.use(authMiddleware);
@@ -39,9 +56,11 @@ router.use(authMiddleware);
 router.use(tenantContextMiddleware);
 
 // GET / — list all presets, augmented with `isInstalled` (Provider with same name exists)
+// plus `supported` and `verification.stale` merged from the shared constant.
 router.get("/", requirePermission("provider:read"), async (_req: Request, res: Response) => {
   try {
     const presets = await prisma.providerPreset.findMany({
+      where: { slug: { in: [...PRESETS_BY_SLUG.keys()] } },
       orderBy: { name: "asc" },
     });
     if (presets.length === 0) {
@@ -55,7 +74,26 @@ router.get("/", requirePermission("provider:read"), async (_req: Request, res: R
       select: { name: true },
     });
     const installedSet = new Set(installedProviders.map((p) => p.name));
-    res.json(presets.map((p) => ({ ...p, isInstalled: installedSet.has(p.name) })));
+    // The JS filter is not redundant with the `where`: a mock or an unexpected
+    // row with an unknown slug must never reach the client (D-09, T-257-02).
+    // Slugs compare by exact string equality — no trim, no case folding.
+    res.json(
+      presets.flatMap((row) => {
+        const preset = PRESETS_BY_SLUG.get(row.slug);
+        if (!preset) return [];
+        const verification = preset.verification;
+        return [
+          {
+            ...row,
+            isInstalled: installedSet.has(row.name),
+            supported: preset.supported,
+            verification: verification
+              ? { ...verification, stale: isVerificationStale(verification.date) }
+              : null,
+          },
+        ];
+      }),
+    );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[providerPresets] Error listing presets", { error: message });
@@ -84,7 +122,23 @@ router.get("/:presetId", requirePermission("provider:read"), async (req: Request
       res.status(404).json({ error: "Provider preset not found" });
       return;
     }
-    res.json(preset);
+    // Phase 257 (D-09): a retired slug is no longer readable — the constant is
+    // the catalog, the DB row is only a trace.
+    const presetDefinition = PRESETS_BY_SLUG.get(preset.slug);
+    if (!presetDefinition) {
+      res.status(404).json({ error: "Provider preset not found" });
+      return;
+    }
+    // Phase 257 (D-01): the detail carries the same constant-owned fields as
+    // the list; `isInstalled` is not computed here today and stays that way.
+    const verification = presetDefinition.verification;
+    res.json({
+      ...preset,
+      supported: presetDefinition.supported,
+      verification: verification
+        ? { ...verification, stale: isVerificationStale(verification.date) }
+        : null,
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[providerPresets] Error fetching preset", { error: message });
@@ -125,11 +179,36 @@ router.post("/:presetId/install", requirePermission("provider:write"), async (re
       return;
     }
 
+    // Phase 257 (D-09, T-257-09): the constant is the catalog. A retired slug
+    // leaves its `provider_presets` row behind as a trace, but knowing the
+    // UUID must not open an install path the list already hides. Same body as
+    // an unknown id — the response never reveals that the row exists.
+    const presetDefinition = PRESETS_BY_SLUG.get(preset.slug);
+    if (!presetDefinition) {
+      res.status(404).json({ error: "Provider preset not found" });
+      return;
+    }
+
     // OAuth presets are manual-only — no install path.
     if (preset.requiresOAuth) {
       res.status(422).json({
         error: "OAuth provider — manual configuration required",
         docsUrl: preset.docsUrl,
+      });
+      return;
+    }
+
+    // Phase 257 (D-06, T-257-09): a preset marked unsupported (no first-party
+    // verification) stays visible in the catalog but cannot be installed. The
+    // nested body shape is what lets `ApiError` populate `code` — the client
+    // branches on `code === "unsupported"`, never on the message text. Keep
+    // the OAuth arm above a plain string: it is a different contract.
+    if (presetDefinition.supported === false) {
+      res.status(422).json({
+        error: {
+          message: "Provider preset is marked as not supported and cannot be installed",
+          code: "unsupported",
+        },
       });
       return;
     }

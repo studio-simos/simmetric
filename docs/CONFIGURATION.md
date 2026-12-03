@@ -2,7 +2,7 @@
 
 # Configuration
 
-Simmetric Chat uses a **single runtime configuration file**: the repository-root `.env` (gitignored). Every Node service — server, collector, and widget — reads the same file. There is no per-package `.env` layer: `packages/server/.env`, `packages/collector/.env`, and `packages/widget/.env` do not exist and are never read. The only other tracked env file is `packages/server/.env.test`, which exists solely for the test suites.
+Simmetric Chat uses a **single runtime configuration file**: the repository-root `.env` (gitignored). Every Node service — server, collector, and widget — reads the same file. There is no per-package runtime `.env` layer: no per-package env file is tracked or read by the loaders, and a stray local `packages/server/.env` (gitignored, if present) is ignored. The only tracked per-package env file is `packages/server/.env.test`, which exists solely for the test suites.
 
 Template: [`/.env.example`](../.env.example) is the single exhaustive file. It documents every schema key of every package, organized in per-package sections with `[server]` / `[collector]` / `[widget]` applicability markers. Copy it to `.env` and fill in the secrets:
 
@@ -39,37 +39,78 @@ On top of the env loading above, the server manages admin-editable settings in t
 
 | Key class | Resolution | UI-editable |
 |---|---|---|
-| `ALWAYS_READONLY` infra keys: `JWT_SECRET`, `DATABASE_URL`, `SERVER_PORT`, `COLLECTOR_PORT`, `SERVER_URL`, `COLLECTOR_URL` | **ENV > default — never the DB.** These keys are `readOnly: true` in the settings API, and `PUT /api/system/settings` rejects them. | No |
+| `ALWAYS_READONLY` infra keys: `JWT_SECRET`, `DATABASE_URL`, `SERVER_PORT`, `COLLECTOR_PORT`, `SERVER_URL`, `COLLECTOR_URL` | **Settings reads and org-scoped `getSetting()`: ENV > default — no DB read.** The global (no-org) `getSetting()` retains a legacy fallback to the global DB row when ENV is absent; `getAllSettings()` does not. These keys are `readOnly: true` in the settings API, and `PUT /api/system/settings` rejects them. | No |
 | Every other UI-editable key | **DB > ENV > default.** A DB row (set from the Settings UI) wins over an env value; the settings GET marks such keys with `envOverridden: true` so the UI can show that the env var is currently ineffective. UI edits take effect immediately (Redis cache is invalidated on write). | Yes |
 
 A third class — the `STORAGE_PROVIDER` / `S3_*` storage keys (Phase 184) — is *not* in the server Zod schema but rides `getSetting`'s generic ENV tier (raw `process.env` bracket access, same doctrine as `upload_draft_reaper_*`). They resolve per-org through the Phase 183 cascade (`tenant > global > ENV > default`), so a tenant can use S3 while the community default stays LocalFS.
 
 Practical consequence: setting an env var for a UI-editable key only acts as a *fallback* — as soon as an admin saves that key in Settings, the DB value wins.
 
+## Config file format
+
+The only file-based runtime configuration is the root `.env`, using the minimal `KEY=VALUE` parser format described above — there is no YAML/TOML/JSON runtime-config layer. Tooling files (`package.json`, `turbo.json`, `eslint.config.mjs`) are build-time only and are not read by the services. Admin-editable runtime settings live in the Postgres `SystemConfig` table (see below), not in a config file.
+
+## Build-time toolchain configuration (Rust / WASM)
+
+Two Rust toolchains are configured in files rather than environment variables. Neither is read by a running service — their output artifacts are, so a missing or wrong-artifact build fails the service at import time (see the native addon note below).
+
+### `@simmetric-chat/wasm-core` — frontend WASM
+
+- `packages/wasm-core/Cargo.toml` declares `crate-type = ["cdylib", "rlib"]`: the `cdylib` is emitted by `wasm-pack` for the frontend, and the `rlib` is what the native napi crate links against.
+- The release profile uses `opt-level = "z"`.
+- `[package.metadata.wasm-pack.profile.release] wasm-opt = false` deliberately disables wasm-pack's binaryen post-processing step. wasm-pack downloads the `wasm-opt` binary at build time and that fetch is not reliable on CI runners (it surfaces as `Optimizing wasm binaries with wasm-opt... Error: No such file or directory`); the unoptimized release artifact is already size-optimized by `opt-level = "z"`.
+- Build: `pnpm wasm:build` (root) or `pnpm --filter @simmetric-chat/wasm-core build` runs `wasm-pack build --target web --out-dir pkg`. Output lands in `packages/wasm-core/pkg/` (gitignored). `pnpm check:wasm` (`scripts/check-wasm-build.cjs`) asserts the expected artifacts exist.
+- Turbo wiring: the `frontend` `build` / `lint` / `typecheck` / `test` tasks depend on `@simmetric-chat/wasm-core#build`; the `widget` `build` task does too, while its `lint` / `typecheck` / `test` inherit the root tasks. A clean checkout therefore has no `pkg/` until that task runs.
+- CI pins **wasm-pack 0.15.1** (`cargo install wasm-pack --version 0.15.1 --locked`) and installs the `wasm32-unknown-unknown` target via `dtolnay/rust-toolchain`. Every CI job whose turbo graph reaches a wasm build installs both — the pin is repeated in the `lint-and-typecheck`, `test-unit`, `test-airgap`, `test-e2e`, and `build` jobs.
+
+### `@simmetric-chat/wasm-core-node` — native server addon
+
+- `packages/wasm-core-node/Cargo.toml` is a `cdylib`-only napi 2 crate (`napi` / `napi-derive`, with `napi-build` for the platform linker flags). Node loads the cargo artifact as a plain `.node` shared library.
+- `packages/wasm-core-node/build.mjs` is deliberately **not** a bundler-driven build (no `@napi-rs/cli`): it runs `cargo build --release` and copies the artifact to `packages/wasm-core-node/native/rrf.node`. Failures are fatal — there is no TypeScript fallback.
+- Cross-compilation: pass `TARGET=<rust-triple>` in the environment or `--target <triple>` / `--target=<triple>`. Omitted = host target. The host triple is read from `rustc -vV` (not `process.platform`, which reports `linux` for both glibc and musl).
+- **musl targets require `-C target-feature=-crt-static`.** A musl target (cross target or musl host such as `rust:1.99-alpine`) defaults to `crt-static`, and cargo refuses to emit a `cdylib` under it. When the effective target contains `musl`, `build.mjs` appends that flag to `RUSTFLAGS` (appended to any caller-provided value, never clobbered).
+- `build.mjs` prepends `$CARGO_HOME/bin` and `~/.cargo/bin` to `PATH`, because `cargo` is not on `PATH` in every CI/Docker shell that invokes pnpm.
+- Turbo wiring: the server's `build`, `test`, and `dev` tasks depend on `@simmetric-chat/wasm-core-node#build`; the root `native:build` turbo task caches `native/**`.
+- **The server requires the addon at import.** `packages/server/src/services/hybridSearchService.ts` imports `./rrfNative` at module load, and `rrfNative.ts` resolves `packages/wasm-core-node/native/rrf.node` from the repo root (with cwd-relative fallbacks) and throws a build-command-bearing error when it is absent — no fallback ranking path exists. Consequently a clean checkout must build the addon before running the server or its tests; turbo inserts the dependency automatically for the server's `build`, `test`, and `dev` tasks (the `lint`/`typecheck` tasks do not load the addon, so they do not require it).
+
+### Docker server image
+
+`docker/Dockerfile.server` builds the native addon in a dedicated stage, `rrf-builder`:
+
+- The stage starts from a **digest-pinned** `rust:1.99-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383` (no floating tag, and no `curl https://sh.rustup.rs | sh`). The image is multi-arch and its host triple is `<arch>-unknown-linux-musl`, so BuildKit builds the matching architecture natively — **no `TARGETARCH`→triple mapping and no `rustup target add`** are needed.
+- It installs `nodejs` (the Rust image ships no Node runtime), copies only `packages/wasm-core/` and `packages/wasm-core-node/`, and runs `node build.mjs && test -s native/rrf.node`. The musl `-crt-static` flag is applied by `build.mjs` itself (detected from the host triple).
+- The resulting `native/rrf.node` is copied into both the builder and runtime stages at `packages/wasm-core-node/native/rrf.node`. `.dockerignore` excludes `**/wasm-core/target`, `**/wasm-core/pkg`, `**/wasm-core-node/target`, and `**/wasm-core-node/native`, so a developer's glibc artifact can never leak into the build context or an image.
+- The toolchain is build-time only; the runtime image stays air-gapped.
+
+### Cargo license gate
+
+CI job `license-policy-check` runs `node scripts/cargo-license-check.cjs`, which evaluates `cargo metadata` on `packages/wasm-core` against an SPDX-expression allowlist (with a documented `Unicode-3.0` exception for `unicode-ident`). Adding a crate with a new license expression fails the gate until the script's allowlist is updated.
+
 ## Environment variables reference
 
-Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 94 keys, `packages/collector/src/config/env.ts` — 15 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
+Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 131 keys, `packages/collector/src/config/env.ts` — 17 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
 
 ### Shared / bootstrap (cross-service)
 
 | Variable | Applies to | Required | Default | Description |
 |---|---|---|---|---|
 | `NODE_ENV` | server, widget | No | `development` | `development` / `production` / `test`. |
-| `LOG_LEVEL` | server, collector, widget | No | `info` | Server schema is a 4-value enum (`debug`/`info`/`warn`/`error`). The collector and widget loggers read it raw as a plain string. |
+| `LOG_LEVEL` | server, collector, widget | No | `info` | Server schema is a 4-value enum (`debug`/`info`/`warn`/`error`); the widget schema holds it as a plain string, and the collector has no schema key at all. All three loggers read `process.env.LOG_LEVEL` raw at module load, so the schema declaration only documents/validates the value for `getEnv()` callers. |
 | `SERVER_URL` | server, collector, widget | No | `http://localhost:3000` | Canonical server URL. Infra key (`ALWAYS_READONLY` on the server). |
 | `COLLECTOR_URL` | server, collector | No | `http://localhost:3210` | Collector ingest service URL. Infra key. |
-| `WIDGET_SERVICE_URL` | server | No | `http://localhost:3211` | Widget service URL for push cache-busts. When unset on the server, the push cache-bust is a no-op (a 5-min TTL is the safety net). |
+| `WIDGET_SERVICE_URL` | server | No | `http://localhost:3211` | Widget service URL for push cache-busts. Has a Zod default, so it is never unset; the push cache-bust no-op gate is `WIDGET_API_KEY` (when that is unset the helper returns early and the 5-min TTL is the safety net). |
 | `SERVER_PORT` | server | No | `3000` | Server HTTP port. Infra key. |
 | `COLLECTOR_PORT` | server, collector | No | `3210` | Collector HTTP port. Infra key. |
 | `WIDGET_PORT` | widget | No | `3211` | Widget service HTTP port. |
 | `DATABASE_URL` | server | No | `postgresql://simmetricchat:simmetricchat@host.docker.internal:5432/simmetricchat` | Postgres connection. Infra key — always env, never DB. Pick the host that matches your setup: `host.docker.internal:5432` (server on host, Postgres in Docker), `localhost:5432` (everything on host), or `postgres:5432` (server inside the compose network). The collector has **no** `DATABASE_URL` by design. |
-| `JWT_SECRET` | server | **Yes** | — | Signs JWTs and cookies. Zod `.min(1)`, no default — the server refuses to boot without it. Infra key (never DB). |
-| `COLLECTOR_SECRET` | server, collector | **Yes** | — | Shared secret sent by the server on the `X-Collector-Secret` header (HTTP-only server↔collector boundary). Zod `.min(1)` in both packages. |
-| `WIDGET_API_KEY` | widget (required), server (optional) | widget: **Yes** | — | Shared secret sent on `X-Api-Key` to the server's internal widget API. Required on the widget (Zod `.min(1)`). Generate server-side with `pnpm --filter server generate-apikey`; when unset on the server, the push cache-bust is a no-op. |
-| `API_KEY_HMAC_SECRET` | server | No | — | Base64 32-byte HMAC-SHA256 signing key for local API keys. Optional in the schema, but **fail-loud at use**: if an API key is actually used without it, the middleware returns 500 rather than silently accepting. |
+| `JWT_SECRET` | server | **Yes** | — | Signs JWTs and cookies. Zod `.min(1)`, no default — the server refuses to boot without it. Infra key (never DB). The shipped scaffolding placeholder is refused unless `ALLOW_PLACEHOLDER_SECRETS=1` and `NODE_ENV` is explicitly `development`/`test`. |
+| `COLLECTOR_SECRET` | server, collector | **Yes** | — | Shared secret sent by the server on the `X-Collector-Secret` header (HTTP-only server↔collector boundary). Zod `.min(1)` in both packages, with the same scaffold-placeholder refusal as `JWT_SECRET`. |
+| `WIDGET_API_KEY` | widget (required), server (optional) | widget: **Yes** | — | Shared secret sent on `X-Api-Key` to the server's internal widget API. Required on the widget (Zod `.min(1)`). Set any high-entropy value: the server mints the matching row at boot (`seedWidgetApiKey()`), signing it with `API_KEY_HMAC_SECRET` — so that secret must also be set. That boot seeder is the widget runtime key path. `pnpm --filter server generate-apikey` is a separate, current CLI that mints general user-scoped API keys with the same HMAC-SHA256 digests; it requires an admin/superuser user and `API_KEY_HMAC_SECRET`, and it does not replace the boot seeder. When unset on the server, the push cache-bust is a no-op. |
+| `API_KEY_HMAC_SECRET` | server | No | — | Base64 32-byte HMAC-SHA256 signing key for local API keys. Optional in the schema, but **fatal at boot when `WIDGET_API_KEY` is set**: `seedWidgetApiKey()` mints the widget service key by HMAC during startup, so a missing or wrongly sized secret aborts the process (the outer handler reports it as a startup failure). With no API key in play it is **fail-loud at use**: the middleware returns 500 rather than silently accepting. In a production container the Docker entrypoint auto-provisions and persists one at `/app/storage/.api-key-hmac-secret` when not supplied (and refuses to boot if provisioning fails). |
 | `ENCRYPTION_KEY` | server | Prod: **Yes** | — | Base64 32-byte AES-256-GCM data-at-rest key (provider API keys, backup destination configs). When unset, falls back to legacy `scryptSync(JWT_SECRET)` derivation — **but is required in production** (`NODE_ENV=production` throws at boot). Docker entrypoint auto-generates and persists one at `/app/storage/.encryption-key` when not supplied. |
-| `REDIS_URL` | server, widget | No | — | Enables horizontal scaling (auth/config caches, SSE fan-out, distributed rate limits, Bree mutex). Absent = graceful single-instance fallback. Env-only key. |
-| `LICENSE_KEY` | server | No | — | RS256 JWT granting Enterprise features. Absent = Community build (graceful degradation). |
+| `REDIS_URL` | server, widget | No | — | Enables horizontal scaling across the Redis consumers: auth/config caches, SSE pub/sub fan-out, rate-limit stores, the JWT `jti` revocation list, the chat-stop bus, connector leases, redlock, the `cache:invalidate` cache-invalidation bus (DLP-pattern and widget-origin caches), and instance-license convergence. Absent = graceful single-instance fallback (see [`docs/SCALING.md`](SCALING.md)). Env-only key. |
+| `INSTANCE_ID` | server | No | (UUID generated on first use) | This replica's identity in distributed-lock logs and connector lease values. Absent = one UUID generated on first use and shared by every lock log and lease for the process lifetime. Changing it invalidates only in-flight connector leases (existing leases expire with their TTL). Env-only key — not UI-editable. |
+| `LICENSE_KEY` | server | No | — | RS256 JWT granting Enterprise features. Absent = Community build (graceful degradation). Alternative without any `.env` (Phase 221 INSTLIC): paste a vendor-issued Enterprise license JWT in the admin UI (`PUT /api/license/instance`) — stored in the `INSTANCE_LICENSE` SystemConfig key and re-armed at boot. With `REDIS_URL`, that admin write also converges every replica within ~30 s (the `license:instance:version` key probed by `licenseConvergence.ts`); without Redis only the replica that served the request changes. |
 
 ### `[server]` — Express API :3000
 
@@ -87,7 +128,10 @@ Everything below mirrors the root `.env.example` and the Zod schemas (`packages/
 | `OLLAMA_BASE_URL` | No | `http://ollama:11434` | Ollama endpoint. Host-native dev typically wants `http://localhost:11434`; docker compose uses `http://ollama:11434`. |
 | `OLLAMA_MODEL`, `OLLAMA_API_KEY` | No | — | Ollama-specific overrides. |
 | `OLLAMA_CONTAINER_NAME` | No | `simmetric-chat-ollama` | Container name for the `docker exec ... ollama login` cloud-auth flow (infra config only). |
-| `OLLAMA_KEEP_ALIVE` | server, collector | No | `10m` | ollama-js keep_alive for warm KV cache (5–30 min guidance; never `-1`/infinite). |
+| `OLLAMA_KEEP_ALIVE` | No | `10m` | Shared with the collector. ollama-js keep_alive for warm KV cache (5–30 min guidance; never `-1`/infinite). |
+| `PRIVACY_LEDGER_RETENTION_DAYS` | No | `30` | Privacy-ledger (Phase 221) retention window in days — the hourly prune job deletes rows older than the window; `0` = never prune (explicit posture, the ledger keeps growing). |
+| `DLP_UNMASK_RETENTION_DAYS` | No | `365` (effective) | DLP unmask-history retention in days (Phase 248, `SystemConfig` key). Global scope (one prune job, no per-organization iteration — organization-scoped writes are rejected); resolution is **DB > ENV > default** through `getSetting`, so the uppercase name doubles as a free env override for air-gapped deployments without a UI. The stored/seeded value is the empty-string sentinel (the `chat_message_retention_days` precedent) and resolves to the effective 365-day default; an explicitly saved empty value keeps the sentinel so the ENV tier stays reachable. **Floor 90, ceiling 3650, no off-switch:** empty or non-numeric → 365 with a warning; below 90 (including `0` and negatives) → clamped to 90 with a warning; above 3650 → clamped to 3650 with a warning — `0` does NOT mean "never prune". Parsing is canonical integers only (no exponents or trailing prose); the same parser is shared by the write seam and the prune job. |
+| `AVATAR_MAX_SIZE_KB` | No | `512` (effective) | Profile-image upload size cap in KB (Phase 259, `SystemConfig` key). Global scope — one instance-wide wall, no per-organization override; resolution is **DB > ENV > default** through `getSetting`, so the uppercase name doubles as a raw env override for air-gapped deployments without a UI (a `configKeySchema` key, but **not** a Zod `env.ts` key). The stored/seeded value is the empty-string sentinel (the `chat_message_retention_days` precedent): an empty value falls back to the ENV tier and then the 512 KB default. **Floor 64 KB, ceiling 5 MiB (5120 KB), integer KB only:** empty or non-canonical → 512 KB; below 64 (including `0` and negatives) → clamped to 64; above 5120 → clamped to 5120. The sole admin write path is `PUT /api/system/settings/avatar-cap` (`{ maxSizeKb: number | null }`; `null` resets to the ENV/default tier by writing the empty sentinel, never deleting the row); the generic bulk `PUT /api/system/settings` rejects the key. The effective byte cap is served on `GET /api/auth/auth-config` as `maxAvatarBytes`, and the upload wall returns `413 file_too_large` with `details.maxBytes` past it. |
 | `OPENROUTER_API_KEY` | No | — | OpenRouter credentials. |
 | `OPENROUTER_BASE_URL` | No | `https://openrouter.ai/api` | OpenRouter API base URL. |
 | `OPENROUTER_MODEL` | No | — | OpenRouter model override. |
@@ -105,24 +149,27 @@ Everything below mirrors the root `.env.example` and the Zod schemas (`packages/
 | `OCR_TIMEOUT` | No | `600000` | OCR timeout (10 min — vision models are slow). |
 | `COLLECTOR_INGEST_TIMEOUT_MS` | No | unset — no cap | Optional server→collector ingest POST wait cap. Default is UNLIMITED (quick 260918-p3h): large PDFs + local embedding legitimately exceed any fixed limit, and the per-document cancel endpoints are the relief valve. Set the key (ms) to restore a wait cap; `0` also disables it. ENV-only infra key (never DB/UI). |
 | `WIKI_EMBED_TIMEOUT_MS` | No | `1800000` | Server→collector `POST /api/ingest/wiki-pages` wait cap (30 min). Used by the hourly wiki-consistency reindex; the old hardcoded 60s aborted large wiki pages mid-embedding (2026-09-21 incident). Raise for very large pages on slow hosts; `0` disables the cap. ENV-only infra key. |
+| `MAX_UPLOAD_SIZE_MB` | No | `100` | Upload size cap in MB (range 1–2048). Runtime-configurable evolution of the historical hardcoded 100 MB walls — ONE key drives every gate: server multer (documents + upload drafts + plugin .zip), collector multer (ingest), the `express.json` body limit, the shared `createUploadDraftSchema` fileSize cap, `CONNECTOR_INGEST_MAX_BYTES` (connector ingest pre-dispatch wall), the nginx `client_max_body_size` (compose derives `NGINX_MAX_UPLOAD_SIZE` from it for the envsubst template — set it ≥ this value when running nginx another way), and the frontend client wall (served live on `GET /api/auth/auth-config` as `maxUploadBytes`). Restart re-seeds (ENV-only infra key, never DB/UI). Behind the 2048 ceiling: multer buffers multipart in RAM (plugins route memoryStorage) and nginx buffers the body — for bigger payloads use a streaming/presigned flow. |
 | `OCR_NUM_PREDICT` | No | `8192` | Max output tokens for the OCR model (min 256). |
 | `OCR_NUM_CTX` | No | `0` | Runtime num_ctx override for vision OCR; `0` = registry fallback (`contextWindow`: glm-ocr 4096, glm-ocr-optimized 16384); `> 0` wins. Trained GGUF cap audited at runtime via `client.show()` (silent-clamp warn — see [`docs/OCR_RELIABILITY.md`](OCR_RELIABILITY.md)). |
 | `SYNTHESIS_LLM_MODEL` | No | `gemma4:latest` | Model for the auto-synthesis pipeline. |
-| `EMBEDDING_PROVIDER` | server, collector | No | `local` | `local` / `openai` / `ollama` / `hf-local` (shared schema). |
-| `EMBEDDING_MODEL`, `EMBEDDING_API_KEY` | server, collector | No | — | Embedding model override / credentials. |
-| `VECTOR_DB_PROVIDER` | server, collector | No | `lancedb` | `lancedb` / `qdrant` / `pgvector` / `chroma`. The pgvector URL is served from `DATABASE_URL` via `/api/system/vector-db-config`. |
-| `VECTOR_DB_URL`, `VECTOR_DB_API_KEY` | server, collector | No | — | Qdrant/Chroma connection settings. |
+| `EMBEDDING_PROVIDER` | No | `local` | Shared with the collector. `local` / `openai` / `ollama` / `hf-local` (shared schema). |
+| `EMBEDDING_MODEL`, `EMBEDDING_API_KEY` | No | — | Shared with the collector. Embedding model override / credentials. |
+| `VECTOR_DB_PROVIDER` | No | `lancedb` | Shared with the collector. `lancedb` / `qdrant` / `pgvector` / `chroma` / `milvus`. The pgvector URL is served from `DATABASE_URL` via `/api/system/settings/vector-db-config`. |
+| `VECTOR_DB_URL`, `VECTOR_DB_API_KEY` | No | — | Shared with the collector. Qdrant/Chroma connection settings; for `milvus` these carry the gRPC endpoint and (optionally) the token (`user:password`). |
+| `MILVUS_URL` | No | — | Shared with the collector. Milvus gRPC endpoint (Phase 223) — address form `http(s)://host:19530` (9091 = health/metrics/WebUI only). Resolution: the runtime-config `VECTOR_DB_URL` (Impostazioni, DB > ENV) wins, then this env/compose alias. **No compose file sets it** — the `milvus` profile exposes the port but wires no env; set `MILVUS_URL=http://milvus:19530` yourself when using `docker compose --profile milvus up` (`.env.example` carries it commented out). Test connection: `POST /api/system/settings/vector-db-test` or the Settings button — the admin-gated test accepts loopback/LAN endpoints (SSRF guard `allowPrivate` opt-in — UAT F6-A); the wizard probe stays remote-only. |
 | `ALLOW_REGISTRATION` | No | `false` | Self-service registration gate. |
 | `ALLOW_WEB_SEARCH` | No | `false` | Web search hard gate. |
 | `SEARXNG_URL` | No | `http://localhost:8888` | SearXNG endpoint. |
 | `TAVILY_API_KEY` | No | — | Optional Tavily fallback key. |
 | `SEED_BOOTSTRAP_ADMIN` | No | `true` | Auto-seed a bootstrap admin on first startup when no admin exists (idempotent). Disabled by `false` / `0` / `no` / `off` / empty. |
 | `SEED_ADMIN_USERNAME` | No | `admin` | Bootstrap admin username. |
-| `SEED_ADMIN_PASSWORD` | No | `admin123` | One-shot bootstrap credential (min 8 chars) — the seeded account carries `mustChangePassword=true` and must be rotated at first login. Override in production / air-gap deployments. |
+| `SEED_ADMIN_PASSWORD` | No | `admin123` | One-shot bootstrap credential (min 8 chars) — the seeded account carries `mustChangePassword=true` and must be rotated at first login. Override in production / air-gap deployments. With `NODE_ENV=production` the default literal is refused: the admin is created only from an explicit non-default value (or the setup wizard), and a pre-existing admin row still carrying it is rotated to a random one-time password at seed time. |
 | `SEED_ADMIN_EMAIL` | No | `admin@example.com` | Bootstrap admin email. |
 | `DISABLE_TELEMETRY` | No | `true` | No phone-home by default. |
 | `SCIM_BEARER_TOKEN` | No | — | SCIM 2.0 Bearer token. Unset = all SCIM endpoints return 404 (stealth mode). |
-| `MCP_API_KEY` | No | — | MCP shared-secret Bearer token for `/api/mcp/sse` + `/api/mcp/message`. Unset = localhost-only fallback plus a boot-time warning. Empty string = unset. |
+| `MCP_API_KEY` | No | — | MCP shared-secret Bearer token for `POST /api/mcp/mcp`. Unset = localhost-only fallback plus a boot-time warning. Empty string = unset. |
+| `MCP_PROBE_ALLOW_PRIVATE` | No | `false` | Operator-only SSRF relaxation for the two MCP probe routes (`POST /api/mcp-connections/:connectionId/test` and `POST /api/mcp-marketplace/:entryId/test`): when `true`, those probes may reach loopback / RFC1918 targets (self-hosted MCP server on localhost or LAN). It does not widen install or live connections, and link-local, IPv6 ULA and cloud-metadata targets stay blocked unconditionally. ENV-only (not a `configKeySchema` key). Disabled by `false` / `0` / `no` / `off` / empty. |
 | `OIDC_ENABLED` | No | — | OIDC/SSO toggle (Enterprise). Env overrides the DB `SsoConfig` row; disabled by `false` / `0` / `no` / `off` / empty. |
 | `OIDC_PROVIDER` | No | — | `google` / `github` / `microsoft` / `oidc` (`oidc` = custom IdP via discovery URL). |
 | `OIDC_DISCOVERY_URL` | No | — | Valid URL; https-only is enforced at the consumption site by openid-client. |
@@ -137,7 +184,7 @@ Everything below mirrors the root `.env.example` and the Zod schemas (`packages/
 | `LDAP_SEARCH_FILTER` | No | `(uid={{username}})` | User search filter; `{{username}}` substituted at login with the RFC-4515-escaped entered username. AD default `(sAMAccountName={{username}})`. |
 | `LDAP_GROUP_SEARCH_BASE` | No | — | Group search base DN. |
 | `LDAP_GROUP_SEARCH_FILTER` | No | `(member={{dn}})` | Group-side membership filter; `{{dn}}` = the user's DN. AD nested groups need `(member:1.2.840.113556.1.4.1941:={{dn}})`. |
-| `LDAP_USE_TLS` | No | `true` | STARTTLS upgrade on `ldap://` URLs (`ldaps://` ignores it — mutual exclusivity enforced by the config validator). Disabled by `false` / `0` / `no` / `off` / empty. |
+| `LDAP_USE_TLS` | No | Scheme-dependent: `true` for `ldap://`, `false` for `ldaps://` | STARTTLS upgrade on `ldap://` URLs. Default resolved as `LDAP_USE_TLS ?? ldapUseTls ?? !ldapsScheme`. An explicit `true` alongside an `ldaps://` URL is rejected by the config validator (mutual exclusivity). Disabled by `false` / `0` / `no` / `off` / empty. |
 | `LDAP_ACCEPT_CERT` | No | — | Custom CA PEM (concatenate blocks for chains) for certificate-validated TLS. Strict validation by default — there is no TLS-bypass switch. |
 | `LDAP_FALLBACK_TO_LOCAL` | No | `true` | Break-glass: fall back to local auth when LDAP is unreachable/bind-fails. Disabled by `false` / `0` / `no` / `off` / empty. See [`docs/LDAP.md`](LDAP.md). |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | No | — | VAPID web-push keypair. Unset = ephemeral dev keys generated with a warning. |
@@ -145,6 +192,29 @@ Everything below mirrors the root `.env.example` and the Zod schemas (`packages/
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | No | — | SMTP for password reset + backup notifications. Unset = the related features log-and-skip instead of failing. `SMTP_PORT` validated 1–65535. |
 | `PUPPETEER_EXECUTABLE_PATH` | No | `/usr/bin/chromium-browser` | Chromium executable for archive PDF export (consumption-site default in `archiveExportService.ts`). |
 | `ALLOWED_ORIGINS` | No | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000` | CORS allowlist (comma-separated). Trimmed, empties dropped; empty/absent falls back to the dev-friendly default list. |
+
+#### Web Studio plugin keys (`@simmetric-chat/web-studio`)
+
+Eight `WEBSTUDIO_*` keys are declared in the **server Zod schema** (pinned by `packages/server/src/__tests__/envSchema.webstudio.test.ts`). The security keys are **optional in the core schema** — a community install without the plugin must keep booting — but `WEBSTUDIO_ROOT_DIR` and `WEBSTUDIO_PREVIEW_TOKEN_SECRET` are **required inside the plugin's `register()`**, which fails loud naming the missing key. `WEBSTUDIO_AGENT_CLAIM_SECRET` is a third, independent optional key: its absence is a missing capability, not a boot failure. Empty/whitespace-only values parse to `undefined`, so an operator writing `WEBSTUDIO_ROOT_DIR=` does not take a community boot down.
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `WEBSTUDIO_ROOT_DIR` | No (core) / **Yes** (plugin) | — | Filesystem jail root for Web Studio project directories. The plugin requires an **absolute** path; an empty value is treated as unset. |
+| `WEBSTUDIO_PREVIEW_TOKEN_SECRET` | No (core) / **Yes** (plugin) | — | HMAC secret for preview tokens; the plugin requires at least 32 characters. Never derived from `JWT_SECRET` (a derived fallback would turn a JWT rotation into silent credential loss). |
+| `WEBSTUDIO_AGENT_CLAIM_SECRET` | No | — | Optional HMAC secret for the per-call actor claim (`X-WS-Actor`) signed on MCP tool calls whose connection `source === "plugin"`. Signs `{ v, userId, workspaceId, chatId, runId, iat, exp }` (5-minute TTL) and is never derived from `JWT_SECRET` or `WEBSTUDIO_PREVIEW_TOKEN_SECRET`, so rotating one does not invalidate the other. Unset = the core exposes `agentActorSeam: false` and the plugin answers `ws_agent_unavailable` instead of authorizing on a weaker signal. Use >= 32 characters; empty string is treated as unset. |
+| `WEBSTUDIO_PREVIEW_PORT_RANGE` | No | `41000-41999` | Preview port range in `"<start>-<end>"` form (4–5 digits each); the schema regex rejects malformed values at boot. |
+| `WEBSTUDIO_MAX_CONCURRENT_PREVIEWS` | No | `4` | Maximum number of concurrently running previews (min 1). |
+| `WEBSTUDIO_PREVIEW_IDLE_TTL_MS` | No | `1800000` | Preview idle TTL before teardown (30 min). |
+| `WEBSTUDIO_CHAT_LOCALE` | No | `it` | IDE chat locale, `it` / `en` (the IDE ships only these two, outside the community locale set). |
+| `WEBSTUDIO_LICENSE_KEY` | No | — | Web Studio licence (license mode `self` — verified by the plugin itself). |
+
+`docker/docker-compose.yml` overrides `WEBSTUDIO_ROOT_DIR` with the container path `/app/webstudio` (a named volume) and additionally sets `WEBSTUDIO_PREVIEW_BIND=0.0.0.0` and `WEBSTUDIO_PREVIEW_PROXY_PORT=41400` for the plugin's preview listener. Those two are **not** core schema keys and do not appear in `.env.example`; `WEBSTUDIO_PREVIEW_HTTP_PORT` is deliberately absent in the compose topology (nginx fronts preview subdomains and proxies to `41400`). The compose service also interpolates `WEBSTUDIO_PREVIEW_TOKEN_SECRET=${WEBSTUDIO_PREVIEW_TOKEN_SECRET:-dev-webstudio-preview-secret-change-me}`: the dev fallback exists so a fresh clone boots, but because compose `environment:` wins over `env_file`, override it for anything shared.
+
+**LM Studio embeddings via a provider record (Phase 218):** the embedding source can also be a configured provider record (Settings → Embedding): pick an **openai-typed provider** — e.g. the LM Studio preset (`http://llmster:1234/v1`, keyless) — plus an `isEmbedding` model from its JIT listing. No env change is involved: the collector uses the record's `baseUrl` (Bearer only when a key is set) and the model's REAL vector dimension after the first batch (a dimension change requires re-index). Legacy env-arm (`EMBEDDING_PROVIDER=openai`) stays bound to the official OpenAI endpoint with `EMBEDDING_API_KEY`.
+
+**Ollama baseUrl precedence (quick 260930-l4q):** a UI-typed Ollama baseUrl (provider record / system settings) WINS over `OLLAMA_BASE_URL`; the env value is consulted only when the DB value is empty or equals the docker alias placeholder.
+
+Provider `baseUrl` values are admin-trusted and are not filtered by the SSRF guard — an air-gapped deployment legitimately points a provider at a LAN model server — whereas the URL-ingestion fetch and the PDF export are the surfaces that pass through SSRF defences.
 
 **Vision OCR runbook (Phase 205).** `glm-ocr-optimized` is recommended for
 reliability (deterministic sampling + wide context): create it with
@@ -156,7 +226,37 @@ daemon's model store is the only relevant runtime state (full runbook +
 measured reliability tables in [`docs/OCR_RELIABILITY.md`](OCR_RELIABILITY.md)).
 The standardized OCR prompt is admin-editable at runtime via the `OCR_PROMPT`
 SystemConfig key (default `Text recognition:`; `PUT /api/system/settings`, or
-plain `OCR_PROMPT=` in the env — both work; the key is not ENV-only).
+plain `OCR_PROMPT=` in the env — **in practice only the DB/Settings path works**: the read is `getDbValue(key) || env`, and `CONFIG_DEFAULTS.OCR_PROMPT` is non-empty (`"Text recognition:"`), so the default shadows any env value; set it in the UI or in the DB).
+
+#### Chat connectors (Telegram / Discord / Slack / WhatsApp)
+
+All keys in this group are **env-only** (they are not `configKeySchema` keys, so the Settings UI cannot edit them) and exist as air-gap levers: each defaults to the public cloud endpoint and can be pointed at a self-hosted mirror/proxy. No phone-home occurs beyond the calls the connector feature itself requires.
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `TELEGRAM_API_URL` | No | `https://api.telegram.org` | Telegram Bot API base URL (Phase 198). |
+| `CONNECTOR_POLL_INTERVAL_MS` | No | `3000` | Shared ticker cadence (ms) for the ONE per-process interval scheduler that iterates all enabled polling-mode connectors (not a per-connector timer). |
+| `DISCORD_API_URL` | No | `https://discord.com/api/v10` | Discord REST API base URL (Phase 199). |
+| `DISCORD_GATEWAY_URL` | No | `wss://gateway.discord.gg` | Discord Gateway WSS host used by the raw-ws Gateway client. |
+| `SLACK_API_URL` | No | `https://slack.com/api` | Slack Web API base URL (Phase 200). |
+| `WHATSAPP_API_URL` | No | `https://graph.facebook.com/v18.0` | WhatsApp Cloud API base URL (Graph API version root). |
+
+#### Outbound MCP OAuth and connector endpoint overrides (air-gap levers)
+
+These keys configure the OAuth 2.0 authorization-code flow toward external providers (Google / Microsoft / Slack) used by MCP connections and the first-party connector tools. All are **env-only** and optional: unset means the provider is not configurable (the OAuth start route answers a clear 400) and the registry's built-in endpoint is used. Client credentials are env-only in v1; the `*_SECRET` values are plaintext env secrets (never logged, no at-rest encryption on the env path — the env file's secrecy is the operator's responsibility).
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | No | — | Google OAuth client credentials for the MCP outbound flow. |
+| `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | No | — | Microsoft OAuth client credentials. |
+| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | No | — | Slack OAuth client credentials (Phase 200). Unset = the Connect button hides and the static-token path is the only install surface. |
+| `OAUTH_GOOGLE_AUTH_URL`, `OAUTH_GOOGLE_TOKEN_URL` | No | registry defaults | Google authorization/token endpoint overrides (valid URL). |
+| `OAUTH_MICROSOFT_AUTH_URL`, `OAUTH_MICROSOFT_TOKEN_URL` | No | registry defaults | Microsoft endpoint overrides (valid URL). |
+| `OAUTH_MICROSOFT_TENANT` | No | `common` (consumption site) | Tenant path segment for the Microsoft v2.0 endpoints — `organizations` or a tenant-id for enterprise deployments. |
+| `OAUTH_SLACK_AUTH_URL`, `OAUTH_SLACK_TOKEN_URL` | No | registry defaults | Slack endpoint overrides (valid URL). |
+| `GDRIVE_API_BASE_URL` | No | `https://www.googleapis.com` (consumption site) | Google Drive API base URL for the `gdrive_*` connector tools. |
+| `GRAPH_API_BASE_URL` | No | `https://graph.microsoft.com` (consumption site) | Microsoft Graph base URL for the `graph_*` connector tools. |
+| `GMAIL_API_BASE_URL` | No | `https://gmail.googleapis.com` (consumption site) | Gmail API base URL for the `gmail_*` connector tools. |
 
 #### Storage provider keys (SystemConfig ENV tier — not Zod schema keys)
 
@@ -173,7 +273,7 @@ Documented in the `[server]` section of `.env.example` but deliberately **outsid
 
 ### `[collector]` — ingest pipeline :3210
 
-The collector reads the shared keys above (`COLLECTOR_PORT`, `COLLECTOR_URL`, `SERVER_URL`, `EMBEDDING_*`, `VECTOR_DB_*`, `OLLAMA_BASE_URL`, `OLLAMA_KEEP_ALIVE`, `COLLECTOR_SECRET`, `LOG_LEVEL`) plus:
+The collector schema has 17 keys. It reads the shared keys above (`COLLECTOR_PORT`, `COLLECTOR_URL`, `SERVER_URL`, `EMBEDDING_*`, `VECTOR_DB_*`, `MILVUS_URL`, `OLLAMA_BASE_URL`, `OLLAMA_KEEP_ALIVE`, `COLLECTOR_SECRET`, `MAX_UPLOAD_SIZE_MB`) plus `LOG_LEVEL` (read raw by its logger at module load, not a schema key), and:
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -187,27 +287,33 @@ The widget reads exactly **6** schema keys: `NODE_ENV`, `WIDGET_PORT`, `SERVER_U
 
 ## Raw-read keys (outside the Zod schemas)
 
-A small set of keys is deliberately read raw from `process.env` and is **not** part of any package schema. They are documented as pointer comments at the bottom of `.env.example` and pinned by the collector's `rawEnvReads.test.ts` (its `RAW_ENV_EXCEPTIONS` set fails if any of them is absorbed into a Zod schema):
+A small set of keys is deliberately read raw from `process.env` and is **not** part of any package schema. Most are documented as pointer comments at the bottom of `.env.example`; the frontend-only `SSR_API_ORIGIN` is declared in the frontend image and compose files instead. The raw-read sets are pinned by the per-package `rawEnvReads.test.ts` suites (the collector's `RAW_ENV_EXCEPTIONS` set covers `HF_ALLOW_REMOTE_MODELS`, `HF_CACHE_DIR`, `XENOVA_CACHE_DIR`, `OPENAI_API_KEY`; the server's covers its own raw-reader and test-mock gates) — each suite fails if one of its keys is absorbed into that package's Zod schema:
 
 | Variable | Applies to | Purpose |
 |---|---|---|
 | `LEGACY_PREVIOUS_ENCRYPTION_KEYS` | server | Comma-separated base64 key-chain tail used to decrypt old ciphertexts during `ENCRYPTION_KEY` rotation. See `docs/ENCRYPTION_KEY_ROTATION.md`. |
-| `E2E_RUN` | server | Set to `1` by Playwright (`playwright.config.ts`) to skip the auth rate limiter during E2E runs. |
+| `E2E_RUN` | server | Set to `1` by Playwright (`playwright.config.ts`) to skip the auth, general-API and password-reset rate limiters during E2E runs. Honored only when `NODE_ENV !== "production"`; a production boot with `E2E_RUN=1` refuses to start (fail-loud — never a silent weakening). |
 | `HF_CACHE_DIR` / `XENOVA_CACHE_DIR` | collector | Hugging Face / Xenova model cache directories. **Air-gap landmine:** never leave them inside `node_modules` — `pnpm install` wipes the `@huggingface/transformers` cache contents. Point them at a persistent path outside `node_modules`. |
-| `HF_ALLOW_REMOTE_MODELS` | collector | Remote model-download gate for the local/reranker providers (`false` closes it for air-gapped deployments with a pre-seeded cache; anything other than the exact string `false` keeps it open). |
+| `HF_ALLOW_REMOTE_MODELS` | collector | Remote model-download gate for the local/reranker providers (`false` closes it for air-gapped deployments with a pre-seeded cache; anything other than the exact string `false` keeps it open). The compose collector interpolates it with a `true` fallback (`HF_ALLOW_REMOTE_MODELS=${HF_ALLOW_REMOTE_MODELS:-true}`), so a compose air-gap deployment must set `false` explicitly. |
 | `OPENAI_API_KEY` | collector (raw only) | Dual-path channel: it *is* a server schema key (documented in the `[server]` LLM section), but on the collector it is raw-only (used by `embeddings.ts`). |
+| `SSR_API_ORIGIN` | frontend (SSR, raw only) | Origin the Nitro SSR process uses for the one fetch it makes per document request: `GET /api/auth/auth-config` (Phase 256, LANG-04), so the first paint is already in the effective language. Default dev `http://localhost:3000`; l'immagine frontend dichiara `ENV SSR_API_ORIGIN=http://127.0.0.1:3000` (immagine all-in-one: server e SSR nello stesso container) ed entrambi i compose file la sovrascrivono con `http://server:3000` (`SSR_API_ORIGIN=${SSR_API_ORIGIN:-http://server:3000}`) per lo stack separato — un URL interno, **non** un segreto, quindi il container frontend non vede mai la `.env` root; in produzione un valore assente produce un warning una sola volta. The fetch has a short TTL cache, a ~300 ms timeout, a last-good snapshot and, when the origin is absent or unreachable, a fail-open to all 8 languages with `it` — the language never turns into a 500/503. Not a Zod key and not a server setting: do not add it to the server's schema/`.env` surface. |
 
 Note: `STORAGE_PROVIDER` / `S3_*` are a related-but-different class — they are not Zod schema keys either, but they *are* DB-backed `configKeySchema` keys with a generic ENV tier (see the storage-provider table above), so they do not belong to this raw-only set.
 
+`ALLOW_PLACEHOLDER_SECRETS` is another raw read, but not a configuration value: the server and collector Zod schemas consult `process.env.ALLOW_PLACEHOLDER_SECRETS` inside the shared placeholder guard for `JWT_SECRET` / `COLLECTOR_SECRET`. It is not a schema key and is deliberately absent from both `rawEnvReads.test.ts` sentinel sets; it is a development-only escape hatch (`1` plus `NODE_ENV` explicitly `development` or `test`), documented at the top of `.env.example`.
+
+`GSD_TEST_MOCK_PLUGIN` is also in the server's sentinel set but is **not a configuration key**: the production env-var seam was removed, and the constant exists only so the suite can assert the variable is a no-op (setting it changes nothing).
+
 ## DB-backed system settings (Settings UI)
 
-Beyond env vars, admins configure 75 settings keys at runtime through the Settings UI (`GET`/`PUT /api/system/settings`, admin-only). The canonical key list is the `configKeySchema` enum in `packages/shared/src/schemas/config.schema.ts` (LLM, embedding, vector DB, storage provider + S3, agent watchdogs, branding, DLP, feature flags, OCR, synthesis, upload drafts, retention, RAG reranker, auto title/tags, web search, and more). Fallback values for these keys live in `CONFIG_DEFAULTS` (`packages/shared/src/constants/permissions.ts`) and are seeded into the DB on first boot.
+Beyond env vars, admins configure **97** settings keys at runtime through the Settings UI (`PUT /api/system/settings` is admin-only; `GET` is open to any authenticated user but returns only the `NON_ADMIN_SETTINGS_READ_KEYS` whitelist with `readOnly` forced — the org-scoped branch is the one that 403s). The canonical key list is the `configKeySchema` enum in `packages/shared/src/schemas/config.schema.ts` (LLM, embedding, vector DB, storage provider + S3, agent watchdogs, branding, DLP, feature flags, OCR engine/language/prompt, synthesis, upload drafts, retention, RAG reranker, auto title/tags, web search, quota/cost presets, SMTP, and more). Fallback values for the keys that define one live in `CONFIG_DEFAULTS` (`packages/shared/src/constants/permissions.ts`) and are seeded into the DB on first boot; a key without a default resolves to the empty string until an admin writes it.
 
 Behavioral rules (verified in `systemConfigService.ts` and `routes/settings.ts`):
 
-- `PUT /api/system/settings` returns `{ updated, rejected }` — partial success is normal; the frontend refetches after save.
-- Rejected keys include: keys not in `configKeySchema`, `ALWAYS_READONLY` infra keys, `chat_message_retention_days` (it has a dedicated write route in `routes/chatRetention.ts` enforcing data-loss confirmation), and `BRANDING_*` keys when no Enterprise plugin is loaded (the config-key-validator hook rejects them when the plugin registers a validator; community builds reject unconditionally).
-- When Redis is configured, changed keys invalidate the `config:{key}` cache so other instances see the new value immediately (5-minute TTL as secondary expiry).
+- `PUT /api/system/settings` returns `{ updated, rejected }` — partial success is normal; the frontend refetches after save. A request that lists the same config key twice is rejected with 400 before any write (`bulkSetConfigSchema` duplicates guard); its additive `message` field names the duplicated key.
+- An `organizationId` that does not resolve to a live organization is rejected with 400 `Organization not found` on both the GET and PUT routes, so a uuid-shaped unknown tenant never surfaces as a driver-level 500.
+- Rejected keys include: keys not in `configKeySchema`, `ALWAYS_READONLY` infra keys, `chat_message_retention_days` (it has a dedicated write route in `routes/chatRetention.ts` enforcing data-loss confirmation), `INSTANCE_LICENSE` (dedicated route `PUT /api/license/instance`, which verifies before persisting and encrypts the JWT), `UI_LANGUAGES_ENABLED` / `UI_DEFAULT_LANGUAGE` (dedicated route `PUT /api/system/settings/languages`, rejected at the bulk-schema boundary), `AVATAR_MAX_SIZE_KB` (dedicated route `PUT /api/system/settings/avatar-cap`, rejected at the bulk-schema boundary and again in the service), and `BRANDING_*` keys when no Enterprise plugin is loaded (the config-key-validator hook rejects them when the plugin registers a validator; community builds reject unconditionally).
+- When Redis is configured, changed keys invalidate the `config:{key}` cache so other instances see the new value immediately (5-minute TTL as secondary expiry). Per-service caches are separate: the DLP-pattern and widget-origin caches use the `cache:invalidate` pub/sub bus described under `REDIS_URL` (topic-only payloads; their 5-minute / 60-second TTLs remain the fallback).
 
 ## Fail-loud behavior and diagnostics
 
@@ -220,21 +326,21 @@ Summary of hard requirements per package:
 
 | Package | Required keys | Additional runtime enforcement |
 |---|---|---|
-| server | `JWT_SECRET`, `COLLECTOR_SECRET` | `ENCRYPTION_KEY` required when `NODE_ENV=production`; `API_KEY_HMAC_SECRET` required at first API-key use (500, not 401 — a 401 would mask the misconfiguration as a spoofing vector); `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` required when `STORAGE_PROVIDER=s3` |
+| server | `JWT_SECRET`, `COLLECTOR_SECRET` | `ENCRYPTION_KEY` required when `NODE_ENV=production` (the Docker entrypoint provisions and persists it if absent); `API_KEY_HMAC_SECRET` required at boot whenever `WIDGET_API_KEY` is set (boot-time widget-key seeding signs with it and aborts the process when it is missing or not 32 base64 bytes) and required at first API-key use otherwise (500, not 401 — a 401 would mask the misconfiguration as a spoofing vector); auto-provisioned by the production entrypoint; `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` required when `STORAGE_PROVIDER=s3` |
 | collector | `COLLECTOR_SECRET` | — |
 | widget | `WIDGET_API_KEY` | — |
 
 ## Per-environment overrides
 
 - **Precedence channel:** to override any `.env` value for a single process (CI, systemd, compose), set a real environment variable — `process.env` always wins and is never overwritten by the file.
-- **Docker Compose:** `docker/docker-compose.yml` passes `env_file: ../.env` (`required: false` — the stack boots with image defaults if the file is absent) to all three services, and sets container-network values (`postgres:5432`, `http://server:3000`, `redis://redis:6379`) in its `environment:` blocks, which win over `env_file`. Do **not** redeclare `LICENSE_KEY` or `ENCRYPTION_KEY` as `${VAR:-}` interpolations in compose `environment:` — shell interpolation resolves to an empty string and silently overrides the `env_file` value (downgrading to Community / disabling at-rest encryption). See the guard comments in `docker-compose.yml`.
-- **Production:** set `NODE_ENV=production`, provide `ENCRYPTION_KEY` (hard requirement), and override `SEED_ADMIN_PASSWORD` / `SEED_BOOTSTRAP_ADMIN` to avoid shipping the well-known bootstrap credential.
-- **Tests:** server unit tests load the tracked `packages/server/.env.test` (via the test setup helper) and mock the DB; they never read the root `.env`. The Enterprise `LICENSE_KEY` JWT lives only in the gitignored root `.env` and is consumed by the E2E `globalSetup`.
+- **Docker Compose:** `docker/docker-compose.yml` passes `env_file: ../.env` (`required: false` — the stack boots with image defaults if the file is absent) to all three services, and sets its own container-network values (`postgres:5432`, `http://server:3000`, `redis://redis:6379`) in the `environment:` blocks, which win over `env_file`. Those blocks also interpolate a number of application keys as `${VAR:-fallback}` (resolved from the shell, or from the root `.env` when compose is invoked with `--env-file .env`), so the resolved value — not the `env_file` one — reaches the container. Notable fallbacks: `ALLOW_REGISTRATION` defaults to `true` in compose (the schema default is `false`), `JWT_SECRET` and `COLLECTOR_SECRET` to `change-me-in-production`, `WIDGET_API_KEY` to `sk-default-widget-key`, `WEBSTUDIO_PREVIEW_TOKEN_SECRET` to `dev-webstudio-preview-secret-change-me`, and the collector's `HF_ALLOW_REMOTE_MODELS` to `true`. `JWT_SECRET` and `COLLECTOR_SECRET` remain interpolated as those defaults, but the service **refuses the placeholder at boot** whenever `NODE_ENV=production` (the error names the key, never the value), so production must override them; `ALLOW_PLACEHOLDER_SECRETS=1` is a development-only override, honoured only when `NODE_ENV` is explicitly `development` or `test` (fail-closed: an unset `NODE_ENV` or `production` refuses the placeholder). Set these explicitly for production / air-gap deployments. Do **not** redeclare `LICENSE_KEY` or `ENCRYPTION_KEY` as `${VAR:-}` interpolations in compose `environment:` — shell interpolation resolves to an empty string and silently overrides the `env_file` value (downgrading to Community / disabling at-rest encryption). See the guard comments in `docker-compose.yml`.
+- **Production:** set `NODE_ENV=production`, provide `ENCRYPTION_KEY` (hard requirement), and override `SEED_ADMIN_PASSWORD` / `SEED_BOOTSTRAP_ADMIN` to avoid shipping the well-known bootstrap credential (a production install refuses to create the admin from the default literal).
+- **Tests:** server unit tests load the tracked `packages/server/.env.test` first (via the `setupEnv.ts` jest `setupFiles` helper) and mock the DB. The package's `loadRootEnv()` call still runs at import, but it is fill-only and never overwrites keys already present, so `.env.test` (plus its per-test fallbacks and module mocks) wins; the root `.env` can still supply any key the test env leaves unset. The E2E Enterprise `LICENSE_KEY` comes from the gitignored root `.env`; `.env.test` carries only a test-signed license token for the license smoke path.
 - **Tauri desktop:** the packaged layout has no `pnpm-workspace.yaml` marker, so `loadRootEnv()` is a graceful no-op and configuration arrives through real environment variables supplied by the shell.
 
 ## Tripwires: schema ↔ `.env.example` parity
 
-Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (94-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (15 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
+Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (131-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (17 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
 
 ## Related docs
 
@@ -244,6 +350,9 @@ Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (
 - [`docs/ENCRYPTION_KEY_ROTATION.md`](ENCRYPTION_KEY_ROTATION.md) — `ENCRYPTION_KEY` / `LEGACY_PREVIOUS_ENCRYPTION_KEYS` rotation procedure.
 - [`docs/ENTERPRISE_PLUGIN.md`](ENTERPRISE_PLUGIN.md) — `LICENSE_KEY` JWT shape and air-gap install.
 - [`docs/LDAP.md`](LDAP.md) — per-IdP LDAP connection guides (AD/OpenLDAP/FreeIPA): cert trust, filters, group mapping, reachability, and the fallback semantics for the `LDAP_*` keys above.
+- [`docs/QUOTAS.md`](QUOTAS.md) — token quotas + cost-quota engine (Phase 207/216 system-settings keys) + the tier catalog and kind-token metering wall.
+- [`docs/PRIVACY_LEDGER.md`](PRIVACY_LEDGER.md) — the online/local request ledger (choke-point, masking, retention, surfaces).
+
 ## Model pricing
 
 See [docs/MODEL_COSTS.md](MODEL_COSTS.md) — per-model per-token pricing via the Plugin/Providers settings UI (Phase 203).

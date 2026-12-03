@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,6 +8,7 @@ import fs from "node:fs";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { checkCollectorHealth } from "../services/hybridSearchService";
+import { getJobQueueState } from "../services/jobQueue";
 
 const router = Router();
 
@@ -68,13 +69,29 @@ router.get("/api/health", async (_req: Request, res: Response) => {
   const collector = collectorResult.status === "fulfilled" ? collectorResult.value : { ok: false, error: "Collector check threw an unhandled exception" };
   const disk = diskResult.status === "fulfilled" ? diskResult.value : { ok: false, error: "Disk check threw an unhandled exception" };
 
-  const allOk = db.ok && collector.ok && disk.ok;
+  // Job queue: a synchronous state read, not a probe. `failed` means pg-boss
+  // threw at boot and the start latch never retries — the scheduled jobs and
+  // every one-shot enqueue are dead for this process until a restart, and this
+  // is the only place that says so. `not-started` (a process that never ran the
+  // boot sequence: tests, one-off scripts) is not a failure.
+  const queueState = getJobQueueState();
+  const queueOk = queueState !== "failed";
+
+  const allOk = db.ok && collector.ok && disk.ok && queueOk;
   const status = allOk ? "ok" : "degraded";
 
   const details: Array<{ check: string; error: string }> = [];
   if (!db.ok) details.push({ check: "database", error: db.error || "Unknown database error" });
   if (!collector.ok) details.push({ check: "collector", error: collector.error || "Unknown collector error" });
   if (!disk.ok) details.push({ check: "disk", error: disk.error || "Unknown disk error" });
+  if (!queueOk) {
+    details.push({
+      check: "queue",
+      error:
+        "pg-boss failed to start at boot — scheduled jobs and one-shot enqueues " +
+        "are offline until this process restarts",
+    });
+  }
 
   const response: Record<string, unknown> = {
     status,
@@ -88,6 +105,7 @@ router.get("/api/health", async (_req: Request, res: Response) => {
         free: disk.ok ? (disk.free ?? 0) : 0,
         percentFree: disk.ok ? (disk.percentFree ?? 0) : 0,
       },
+      queue: { ok: queueOk, state: queueState },
     },
   };
 

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -304,6 +304,36 @@ describe("runReaperCycle", () => {
       mockProviderDelete.mock.invocationCallOrder[0]!,
     );
     // The legacy physical unlink did NOT run for the new-layout row
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+  });
+
+  it("Phase 210: v2 user-scoped draft reaped via provider.delete with the SAME v2 key (D-04)", async () => {
+    // Mirror of the 184 case — ONLY the key string changes to the per-user
+    // layout. The third isDraftStorageKey arm classifies the row, so the
+    // reaper MUST NOT skip it (a silent skip would leak the bytes).
+    const ORG = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const v2Key = `${ORG}/users/alice-a1b2c3/uploads/drafts/uuid-1234-gone.pdf`;
+    mockPrisma.uploadDraft.findMany.mockResolvedValue([
+      { id: "nd210", filePath: "storage/uploads/drafts/gone.pdf", storageKey: v2Key, organizationId: ORG },
+    ]);
+    (mockPrisma.uploadDraft.update as jest.Mock).mockResolvedValue({});
+
+    const result = await runReaperCycle();
+
+    expect(result).toEqual({ reaped: 1, skipped: 0, errors: 0 });
+    // Row's-org rule preserved: the provider resolves with the ROW's org.
+    expect(mockGetStorageProvider).toHaveBeenCalledWith(ORG);
+    expect(mockProviderDelete).toHaveBeenCalledTimes(1);
+    // NO key mangling: the consumer deletes the exact string the row carries.
+    expect(mockProviderDelete).toHaveBeenCalledWith(v2Key);
+    // Soft-delete ordering + shape byte-identical to the 184 case.
+    expect(mockPrisma.uploadDraft.update).toHaveBeenCalledWith({
+      where: { id: "nd210" },
+      data: { deletedAt: expect.any(Date) },
+    });
+    expect(mockPrisma.uploadDraft.update.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockProviderDelete.mock.invocationCallOrder[0]!,
+    );
     expect(fs.unlinkSync).not.toHaveBeenCalled();
   });
 

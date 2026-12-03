@@ -27,7 +27,7 @@ curl -H "Authorization: Bearer <admin-jwt>" http://localhost:3000/api/system/dlp
 
 1. Run the eval (button in Settings → the DlpDocumentScanPanel, or the POST endpoint).
 2. Result panel shows pass/fail + per-class rates + FP rate + last-run date.
-3. When `passed: true`, the per-workspace toggles unblock (the `gateBlocked` helper clears).
+3. When `passed: true`, the per-workspace toggles unblock (the panel's derived `gatePassed` flips to true).
 4. The legacy backfill (DLP-06) likewise refuses to run until the gate is green.
 
 ## Extending the corpus

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -8,7 +8,7 @@
  *
  * 7 RBAC-gated routes over the tracer-proven service (202-01/02/05):
  *   GET    /api/plugins              — list: managed rows + probe-only native detection
- *   POST   /api/plugins              — upload/install (.zip ≤100MB, multer memoryStorage)
+ *   POST   /api/plugins              — upload/install (.zip ≤ MAX_UPLOAD_SIZE_MB, multer memoryStorage)
  *   PUT    /api/plugins/:id          — enable/disable toggle (restart-deferred effect)
  *   DELETE /api/plugins/:id          — uninstall (D-08: disabled rows ONLY)
  *   PUT    /api/plugins/:id/license  — paste license (verify → encrypt → persist)
@@ -28,6 +28,7 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import multer, { MulterError } from "multer";
 import prisma from "../utils/prisma";
+import { getEnv } from "../config/env";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requirePermission } from "../middleware/rbac";
@@ -40,6 +41,7 @@ import {
   setPluginLicenseSchema,
   verifyPluginLicenseSchema,
   type PluginRow,
+  DEFAULT_UPLOAD_SIZE_MB,
 } from "@simmetric-chat/shared";
 import {
   installFromZip,
@@ -54,10 +56,12 @@ import {
 import { gracefulShutdown } from "../services/shutdownSequence";
 
 // Multer for the plugin zip upload (chatImport.ts memoryStorage precedent —
-// the archive lives in RAM only, no disk residue; D-02 cap 100MB).
+// the archive lives in RAM only, no disk residue; the D-02 cap is now the
+// operator-settable MAX_UPLOAD_SIZE_MB env var, default 100 — RAM is the
+// reason for the schema's 2048 ceiling).
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB (D-02)
+  limits: { fileSize: (getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     // ZIP-only filter (documents.ts:103-118 fileFilter shape, keyed on the
     // original filename — mimetype is client-asserted and NOT trusted).
@@ -78,7 +82,7 @@ function uploadSingle(field: string) {
   return (req: Request, res: Response, next: NextFunction) => {
     upload.single(field)(req, res, (err: unknown) => {
       if (err instanceof MulterError && err.code === "LIMIT_FILE_SIZE") {
-        return res.status(413).json({ error: "File too large", limit: "100MB" });
+        return res.status(413).json({ error: "File too large", limit: `${getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB}MB` });
       }
       if (err) {
         return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });

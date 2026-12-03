@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -17,6 +17,7 @@ import {
   testSkillSchema,
   skillCallSchema,
   RESERVED_SLUGS,
+  RESERVED_SLUG_PREFIXES,
 } from "../schemas/skill.schema";
 import { chatRequestSchema } from "../schemas/chat.schema";
 
@@ -137,6 +138,33 @@ describe("RESERVED_SLUGS (D-08)", () => {
         "document_temp_process", "wiki_query", "wiki_write",
       ]),
     );
+  });
+});
+
+describe("RESERVED_SLUG_PREFIXES — plugin builtin namespace (D-277)", () => {
+  it("is exactly ['webstudio-'], and RESERVED_SLUGS keeps its twelve values", () => {
+    expect([...RESERVED_SLUG_PREFIXES]).toEqual(["webstudio-"]);
+    expect(RESERVED_SLUGS).toHaveLength(12);
+  });
+
+  it("createSkillSchema rejects slug 'webstudio-animation' with path ['slug'] and the reserved message", () => {
+    const result = createSkillSchema.safeParse({
+      ...translateBody,
+      slug: "webstudio-animation",
+    });
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      const issue = result.error.issues.find((i) => i.path.join(".") === "slug");
+      expect(issue).toBeDefined();
+      expect(issue!.message).toBe("This slug is reserved");
+    }
+  });
+
+  it("accepts slug 'webstudio' without the hyphen — the reserved unit is the prefix", () => {
+    expect(
+      createSkillSchema.safeParse({ ...translateBody, slug: "webstudio" }).success,
+    ).toBe(true);
   });
 });
 

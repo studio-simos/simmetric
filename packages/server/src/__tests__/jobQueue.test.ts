@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -137,5 +137,43 @@ describe("jobQueue — singleton lifecycle, stop, degradation", () => {
     // D-05: the degradation path logs at error level (the queue is unavailable,
     // not merely a transient warning).
     expect(jqLogger.error).toHaveBeenCalled();
+  });
+});
+
+// The start latch is deliberate and never retries, so a failed start leaves the
+// queue offline for the lifetime of the process. `getJobQueueState()` is the
+// signal /api/health reports — without it the only trace was one boot-log line.
+describe("jobQueue — getJobQueueState() (health observability)", () => {
+  // freshJobQueue() resets the module registry, which discards `startFailed`;
+  // the shared mock instance survives, so its implementation must be re-armed
+  // here (jest.clearAllMocks() clears calls, not implementations).
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.resetModules();
+    mockPgBossConstructor.mockClear();
+    mockBossInstance.start.mockClear();
+    mockBossInstance.start.mockResolvedValue(undefined);
+  });
+
+  it("reports not-started before the boot sequence attempts a start", () => {
+    const { getJobQueueState } = freshJobQueue();
+    expect(getJobQueueState()).toBe("not-started");
+  });
+
+  it("reports started after a successful start", async () => {
+    const { startJobQueue, getJobQueueState } = freshJobQueue();
+    await startJobQueue();
+    expect(getJobQueueState()).toBe("started");
+  });
+
+  it("reports failed after a rejected start, and stays failed (the latch does not retry)", async () => {
+    mockBossInstance.start.mockRejectedValueOnce(new Error("permission denied for schema pgboss"));
+    const { startJobQueue, getJobQueueState } = freshJobQueue();
+    await startJobQueue();
+    expect(getJobQueueState()).toBe("failed");
+    // A second call is a no-op on the latch — the state must not flip back to
+    // not-started just because nothing was attempted again.
+    await startJobQueue();
+    expect(getJobQueueState()).toBe("failed");
   });
 });

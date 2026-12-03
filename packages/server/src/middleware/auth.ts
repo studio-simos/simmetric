@@ -1,12 +1,63 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import type { Request, Response, NextFunction } from "express";
-import { verifyToken, getUserWithRoles, getCachedUserWithRoles } from "../services/authService";
+import {
+  verifyToken,
+  getUserWithRoles,
+  getCachedUserWithRoles,
+  isTokenBeforeCredentialEpoch,
+} from "../services/authService";
 import { isTokenRevoked } from "../services/tokenRevocation";
 import { validateApiKey } from "../services/apiKeyService";
+import { sendError } from "../utils/httpError";
+
+/**
+ * Paths a user with `mustChangePassword=true` may still call: the identity
+ * bootstrap (the client needs the flag + username to render the rotation
+ * screen), logout, and the two rotation endpoints. Everything else answers
+ * 403 until the rotation is done, so the flag is an actual server-side control
+ * instead of a UI hint. Matched on the FULL request path because authMiddleware
+ * is mounted inside routers whose prefix varies.
+ */
+const PASSWORD_ROTATION_ALLOWED = new Set([
+  "GET /api/auth/me",
+  "POST /api/auth/logout",
+  "POST /api/auth/change-password",
+  "POST /api/auth/set-initial-password",
+]);
+
+function isPasswordRotationAllowed(req: Request): boolean {
+  const raw = req.originalUrl ?? req.url ?? "";
+  const path = (raw.split("?")[0] ?? "").replace(/\/+$/, "");
+  return PASSWORD_ROTATION_ALLOWED.has(`${req.method} ${path}`);
+}
+
+/**
+ * The ONE rotation-refusal response, shared by authMiddleware and the two
+ * paths that verify a user JWT outside it (the closed-registration admin
+ * branch and the OCR `?token=` route), so the status/code/message can never
+ * drift between sites.
+ */
+export function sendPasswordRotationRequired(res: Response): void {
+  sendError(
+    res,
+    403,
+    "password_rotation_required",
+    "A password change is required before continuing",
+  );
+}
+
+/**
+ * The ONE disabled-account refusal, shared by authMiddleware and the two paths
+ * that verify a user JWT outside it, so the disabled gate cannot be forgotten
+ * on a new verification site.
+ */
+export function sendAccountDisabled(res: Response): void {
+  res.status(401).json({ error: "Account is disabled" });
+}
 
 declare global {
   namespace Express {
@@ -47,7 +98,29 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
     // the agency disable arm (subuser.disabled) and admin actions set
     // User.disabledAt; re-enabling clears it.
     if (user.disabledAt) {
-      res.status(401).json({ error: "Account is disabled" });
+      sendAccountDisabled(res);
+      return;
+    }
+
+    // Credential-epoch gate: every password write stamps User.tokensValidAfter
+    // in the same update, so a token whose `iat` predates it was minted under
+    // the rotated credential and must die.
+    //
+    // The decision (second granularity, strictly-before, fail-closed on a
+    // missing/non-numeric `iat`, Date-or-ISO cache shape) lives in
+    // `isTokenBeforeCredentialEpoch` so the direct `verifyToken` callers (the
+    // auth routes and the OCR `?token=` route) enforce the SAME semantics.
+    if (isTokenBeforeCredentialEpoch(user, payload.iat)) {
+      res.status(401).json({ error: "Token issued before credential rotation" });
+      return;
+    }
+
+    // Forced first-login rotation: the account is usable ONLY for the identity
+    // bootstrap, logout and the two rotation endpoints until the password is
+    // changed. Without this gate the flag is advisory (the client could ignore
+    // it and keep using the default credential over the API).
+    if (user.mustChangePassword && !isPasswordRotationAllowed(req)) {
+      sendPasswordRotationRequired(res);
       return;
     }
 
@@ -93,6 +166,16 @@ export async function apiKeyMiddleware(req: Request, res: Response, next: NextFu
   const user = await getCachedUserWithRoles(keyPrincipal.createdBy);
   if (!user) {
     res.status(401).json({ error: "API key owner not found" });
+    return;
+  }
+
+  // quick 261116-pe7 (security review): the JWT arm above has enforced
+  // `User.disabledAt` since Phase 206, but this arm did not — a suspended or
+  // soft-removed account kept full access through its API keys even though
+  // login was refused. Same fail-closed contract as authMiddleware, so the
+  // agency disable/remove lifecycle revokes EVERY credential path.
+  if (user.disabledAt) {
+    res.status(401).json({ error: "Account is disabled" });
     return;
   }
 

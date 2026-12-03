@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -14,6 +14,7 @@ import {
   chatKeyGenerator,
   sessionKeyGenerator,
   dailyKeyGenerator,
+  leadKeyGenerator,
 } from "../middleware/rateLimit";
 
 // Minimal Request shape chatKeyGenerator reads: originalUrl + headers + ip.
@@ -108,6 +109,32 @@ describe("Widget Rate Limiters", () => {
     expect(dailyKeyGenerator(chatReq("/api/other", { ip: undefined }))).toBe("unknown");
   });
 
+  // ─── 20261014-ipfix: CF-Connecting-IP precedence (real visitor vs ingress) ──
+
+  it("dailyKeyGenerator composite prefers CF-Connecting-IP over the collapsed req.ip", () => {
+    expect(
+      dailyKeyGenerator(
+        chatReq("/api/chat/wid-abc/stream", { ip: "10.0.3.2", headers: { "cf-connecting-ip": "203.0.113.7" } }),
+      ),
+    ).toBe("widget:wid-abc:203.0.113.7");
+  });
+
+  it("sessionKeyGenerator prefers CF-Connecting-IP over the collapsed req.ip", () => {
+    expect(
+      sessionKeyGenerator(chatReq("/api/sessions", { ip: "10.0.3.2", headers: { "cf-connecting-ip": "198.51.100.9" } })),
+    ).toBe("198.51.100.9");
+  });
+
+  it("different CF visitor IPs on the same collapsed req.ip produce DIFFERENT buckets (per-visitor restored)", () => {
+    const k1 = dailyKeyGenerator(
+      chatReq("/api/chat/wid-abc/stream", { ip: "10.0.3.2", headers: { "cf-connecting-ip": "203.0.113.1" } }),
+    );
+    const k2 = dailyKeyGenerator(
+      chatReq("/api/chat/wid-abc/stream", { ip: "10.0.3.2", headers: { "cf-connecting-ip": "203.0.113.2" } }),
+    );
+    expect(k1).not.toBe(k2);
+  });
+
   it("widgetDailyMessageLimiter is defined", () => {
     expect(widgetDailyMessageLimiter).toBeDefined();
   });
@@ -145,5 +172,19 @@ describe("Widget Rate Limiters", () => {
     // isolation that was missing in production (CR-01).
     const resB = await request(app).post("/api/chat/wid-b/stream").set(headers);
     expect(resB.status).toBe(200);
+  });
+});
+
+// ─── 20261014-ipfix: lead limiter keying (was Express-default req.ip) ────────
+
+describe("leadKeyGenerator (20261014-ipfix)", () => {
+  it("keys on CF-Connecting-IP when present (real visitor, not the ingress)", () => {
+    expect(
+      leadKeyGenerator(chatReq("/api/lead", { ip: "10.0.3.2", headers: { "cf-connecting-ip": "203.0.113.5" } })),
+    ).toBe("203.0.113.5");
+  });
+
+  it("falls back to req.ip when Cloudflare is not in the chain", () => {
+    expect(leadKeyGenerator(chatReq("/api/lead", { ip: "10.0.3.2" }))).toBe("10.0.3.2");
   });
 });

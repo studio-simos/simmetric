@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -15,6 +15,7 @@ import { renameChatSchema, updateChatModelSchema, moveChatSchema, editMessageSch
 import { z } from "zod";
 import { linkArchive } from "../services/chatArchiveService";
 import { parseMetadata } from "../utils/parseMetadata";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 router.use(authMiddleware);
@@ -29,7 +30,12 @@ router.put("/:workspaceId/chats/:chatId", requireWorkspaceWriteAccess(), async (
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const validated = renameChatSchema.parse(req.body);
+    const parsed = renameChatSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const chat = await prisma.chat.findFirst({
       where: { id: chatId, workspaceId },
@@ -59,7 +65,12 @@ router.patch("/:workspaceId/chats/:chatId/model", requireWorkspaceWriteAccess(),
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const validated = updateChatModelSchema.parse(req.body);
+    const parsed = updateChatModelSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const chat = await prisma.chat.findFirst({
       where: { id: chatId, workspaceId },
@@ -87,7 +98,7 @@ router.patch("/:workspaceId/chats/:chatId/model", requireWorkspaceWriteAccess(),
       res.status(400).json({ error: "Invalid request body", details: err.flatten().fieldErrors });
       return;
     }
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -103,7 +114,12 @@ router.patch(
     const workspaceId = req.params.workspaceId as string;
 
     try {
-      const validated = linkArchiveSchema.parse(req.body);
+      const parsed = linkArchiveSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+        return;
+      }
+      const validated = parsed.data;
 
       const result = await linkArchive({
         chatId,
@@ -129,7 +145,7 @@ router.patch(
         res.status(400).json({ error: "Invalid request body", details: err.flatten().fieldErrors });
         return;
       }
-      res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -166,7 +182,7 @@ router.delete("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspac
 
     res.json({ id: messageId, status: "deleted" });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -177,7 +193,12 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const validated = editMessageSchema.parse(req.body);
+    const parsed = editMessageSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     const chat = await prisma.chat.findFirst({
       where: { id: chatId, workspaceId },
@@ -220,7 +241,7 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
       res.status(400).json({ error: "Invalid request body", details: err.flatten().fieldErrors });
       return;
     }
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -248,7 +269,7 @@ router.delete("/:workspaceId/chats/:chatId", requireWorkspaceWriteAccess(), asyn
 
     res.json({ id: chatId, status: "deleted" });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -258,7 +279,12 @@ router.put("/:workspaceId/chats/:chatId/move", requireWorkspaceWriteAccess(), as
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const validated = moveChatSchema.parse(req.body);
+    const parsed = moveChatSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+    const validated = parsed.data;
 
     // Verify chat belongs to workspace
     const chat = await prisma.chat.findFirst({
@@ -313,7 +339,7 @@ router.post("/:workspaceId/chats/:chatId/pin", requireWorkspaceWriteAccess(), as
 
     res.json({ pinned: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -338,7 +364,7 @@ router.delete("/:workspaceId/chats/:chatId/pin", requireWorkspaceWriteAccess(), 
 
     res.json({ pinned: false });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err instanceof Error ? err.message : String(err)) });
+    sendInternalServerError(res, err);
   }
 });
 

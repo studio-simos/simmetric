@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -9,8 +9,12 @@ import {
   embeddingProviderSchema,
   vectorDbProviderSchema,
   ollamaKeepAliveSchema,
+  milvusUrlSchema,
   loadRootEnv,
   resolveRootEnvPath,
+  setUploadSizeLimit,
+  isPlaceholderSecret,
+  allowsPlaceholderSecrets,
 } from "@simmetric-chat/shared";
 import { logger } from "../utils/logger";
 
@@ -28,8 +32,41 @@ export const ENV_PATH = resolveRootEnvPath(__dirname);
 // diagnostics print, keeping the contract byte-identical.
 loadRootEnv(__dirname);
 
+// Phase 2 (CORE-03, WR-01): "empty means unset" for the optional plugin
+// security keys. `.min(1).optional()` rejects "" and whitespace-only values,
+// which makes the WHOLE core fail its boot (`getEnv()` → `process.exit(1)`)
+// over a key it does not itself require — inverted from D-02 ("a community
+// install must keep booting; the plugin is the component that requires the
+// keys"). Mapping empty/whitespace to `undefined` keeps that promise: the
+// plugin's `requireSecurityEnv` is then the barrier that NAMES the key, on
+// the fail-loud native path, before anything is mounted.
+const optionalSecurityKey = z
+  .string()
+  .optional()
+  .transform((value) =>
+    value === undefined || value.trim().length === 0 ? undefined : value,
+  );
+
 // Phase 178.1 (CF-08): exported for the envExampleParity tripwire's shape
 // introspection only — do not mutate (.shape is mutable in Zod).
+/**
+ * An environment boolean, parsed EXPLICITLY.
+ *
+ * Every value that comes from the environment is a string, and `Boolean("false")`
+ * is `true` — so `z.coerce.boolean()` INVERTS every literal "false". That is not
+ * academic: `ALLOW_REGISTRATION: z.coerce.boolean().default(false)` turned the
+ * literal `ALLOW_REGISTRATION=false` shipped in `.env.example` into an OPEN public
+ * registration, and the same inversion enabled `ALLOW_WEB_SEARCH` past its air-gap
+ * gate (code review 249 CR-03). The four toggles that already used this transform
+ * were right; the three that did not are the defect. One helper, so a new toggle
+ * cannot pick the broken spelling by accident.
+ */
+const envBoolean = z
+  .union([z.boolean(), z.string()])
+  .transform((v) =>
+    typeof v === "boolean" ? v : !["false", "0", "no", "off", ""].includes(v.trim().toLowerCase()),
+  );
+
 export const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "production", "test"])
@@ -57,6 +94,34 @@ export const envSchema = z.object({
   // local CPU embedding of a chunk batch is slow but bounded); 0 disables
   // the cap entirely. ENV-only infra key (never DB/UI).
   WIKI_EMBED_TIMEOUT_MS: z.coerce.number().int().min(0).default(1800000),
+  // Upload size cap (MB) — runtime-configurable evolution of the historical
+  // hardcoded 100 MB walls (multer D-04/D-02 cap, express.json D-09, nginx
+  // client_max_body_size, CONNECTOR_INGEST_MAX_BYTES, shared
+  // createUploadDraftSchema fileSize cap, nginx client_max_body_size).
+  // Gated simultaneously by:
+  //   - multer walls: documents.ts + uploads.ts + plugins.ts (here),
+  //     collector ingest.ts (collector env schema — same key, same default);
+  //   - express.json body limit (index.ts — coherence with multer per D-09);
+  //   - the shared Zod cap — synced into packages/shared's uploadSizePolicy
+  //     after THIS parse (setUploadSizeLimit below) so the Zod gate reads the
+  //     CURRENT value at parse time;
+  //   - CONNECTOR_INGEST_MAX_BYTES (connector ingest bridge pre-dispatch wall);
+  //   - nginx client_max_body_size — docker compose passes the same key to the
+  //     frontend image (envsubst template, NGINX_MAX_UPLOAD_SIZE) so the outer
+  //     wall never under-trims the inner one;
+  //   - the frontend client-cap: served live on GET /api/auth/auth-config as
+  //     maxUploadBytes (no Vite rebuild needed to change it).
+  // Upper bound 2048 (2 GB): multer buffers multipart in RAM (plugins route
+  // memoryStorage) and nginx buffers the body — beyond that a streaming/
+  // presigned flow is the right tool, not a bigger cap.
+  // ENV-only infra key (NOT in ALWAYS_READONLY, not registered in
+  // systemConfigService — same posture as REDIS_URL; restart re-seeded).
+  MAX_UPLOAD_SIZE_MB: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(2048)
+    .default(100),
   // WID-04: widget service URL + shared secret for push HTTP cache-bust.
   // WIDGET_SERVICE_URL points at the widget Express service (default :3211).
   // WIDGET_API_KEY is the symmetric shared secret matching the widget
@@ -70,7 +135,26 @@ export const envSchema = z.object({
     .default(
       "postgresql://simmetricchat:simmetricchat@host.docker.internal:5432/simmetricchat",
     ),
-  JWT_SECRET: z.string().min(1, "JWT_SECRET is required"),
+  // Phase 252 (SEC-06 / S-251-09): a scaffolding placeholder shipped by the
+  // compose (`${JWT_SECRET:-change-me-in-production}`) forges JWTs if the
+  // service boots with it. Reject it in production; the explicit override is
+  // honoured only outside production.
+  JWT_SECRET: z
+    .string()
+    .min(1, "JWT_SECRET is required")
+    .refine(
+      (value) =>
+        !isPlaceholderSecret(value) ||
+        allowsPlaceholderSecrets(
+          process.env.NODE_ENV,
+          process.env.ALLOW_PLACEHOLDER_SECRETS,
+        ),
+      {
+        message:
+          "JWT_SECRET is set to a scaffolding placeholder; set a real secret. " +
+          "ALLOW_PLACEHOLDER_SECRETS=1 only permits it outside production.",
+      },
+    ),
   // Data-at-rest encryption key (provider API keys, backup destination configs).
   // Optional: when set, encryptionService uses this base64 32-byte key directly,
   // decoupling encryption from JWT_SECRET. When unset, falls back to the legacy
@@ -89,6 +173,13 @@ export const envSchema = z.object({
   // Env-only key (not in ALWAYS_READONLY, not UI-editable — follows the same
   // pattern as other infra keys like DATABASE_URL).
   REDIS_URL: z.string().optional(),
+  // Phase 249 (LOCK-04 / D-09): this process's identity in distributed-lock
+  // logs and connector lease values. Optional: when absent, one UUID is
+  // generated on first use and shared by every lock log and connector lease
+  // for the process lifetime (utils/instanceId.ts). Changing it only
+  // invalidates in-flight connector leases. Env-only key (not in
+  // ALWAYS_READONLY, not UI-editable — same pattern as REDIS_URL).
+  INSTANCE_ID: z.string().min(1).optional(),
   LLM_PROVIDER: z
     .enum(["openai", "anthropic", "ollama", "openrouter"])
     .default("ollama"),
@@ -178,6 +269,8 @@ export const envSchema = z.object({
   // OCR Configuration — admin-configurable, supports model:version format per D-03
   OCR_MODEL: z.string().default("glm-ocr:latest"),
   OCR_TIMEOUT: z.coerce.number().default(600000), // 10 min — vision models are slow
+  // Phase 221 (PRIVLOG-03/D-08): ledger retention window in days (0 = never prune).
+  PRIVACY_LEDGER_RETENTION_DAYS: z.coerce.number().default(30),
   // Max output tokens for the vision OCR model. Admins raise this for dense
   // documents that trip the default cap (the resulting truncation is surfaced
   // via OcrPageResult.truncated). Min 256 guards against pathological typos.
@@ -204,10 +297,15 @@ export const envSchema = z.object({
   VECTOR_DB_PROVIDER: vectorDbProviderSchema,
   VECTOR_DB_URL: z.string().optional(),
   VECTOR_DB_API_KEY: z.string().optional(),
-  ALLOW_REGISTRATION: z.coerce.boolean().default(false),
+  // Phase 223: Milvus gRPC endpoint (env/compose alias) — served through
+  // GET /api/system/settings/vector-db-config (milvus arm) and consumed by
+  // the server-side connection-test helper. Single source of truth:
+  // packages/shared/src/schemas/env.schema.ts.
+  MILVUS_URL: milvusUrlSchema,
+  ALLOW_REGISTRATION: envBoolean.default(false),
   // Phase 99 (WEB-01 D-07): web search env keys — ALLOW_WEB_SEARCH hard gate
   // (default false), SEARXNG_URL default localhost:8888, TAVILY_API_KEY optional.
-  ALLOW_WEB_SEARCH: z.coerce.boolean().default(false),
+  ALLOW_WEB_SEARCH: envBoolean.default(false),
   SEARXNG_URL: z.string().default("http://localhost:8888"),
   TAVILY_API_KEY: z.string().optional(),
   // Bootstrap admin — auto-seeded on first startup when no admin user exists
@@ -219,26 +317,37 @@ export const envSchema = z.object({
   // NOTE: parsed via an explicit transform rather than z.coerce.boolean(),
   // because Boolean("false") is true — a literal "false" in the env must
   // actually disable the toggle.
-  SEED_BOOTSTRAP_ADMIN: z
-    .union([z.boolean(), z.string()])
-    .transform((v) => {
-      if (typeof v === "boolean") return v;
-      return !["false", "0", "no", "off", ""].includes(v.trim().toLowerCase());
-    })
+  SEED_BOOTSTRAP_ADMIN: envBoolean
     .default(true),
   SEED_ADMIN_USERNAME: z.string().default("admin"),
   SEED_ADMIN_PASSWORD: z.string().min(8).default("admin123"),
   SEED_ADMIN_EMAIL: z.string().default("admin@example.com"),
-  DISABLE_TELEMETRY: z.coerce.boolean().default(true),
+  DISABLE_TELEMETRY: envBoolean.default(true),
   LICENSE_KEY: z.string().optional(),
+  // Phase 252 (SEC-06 / S-251-09): same guard as the collector's own boot —
+  // a server that boots with the compose placeholder would send it on every
+  // X-Collector-Secret header. Parity keeps the two processes from diverging.
   COLLECTOR_SECRET: z
     .string()
-    .min(1, "COLLECTOR_SECRET is required"),
+    .min(1, "COLLECTOR_SECRET is required")
+    .refine(
+      (value) =>
+        !isPlaceholderSecret(value) ||
+        allowsPlaceholderSecrets(
+          process.env.NODE_ENV,
+          process.env.ALLOW_PLACEHOLDER_SECRETS,
+        ),
+      {
+        message:
+          "COLLECTOR_SECRET is set to a scaffolding placeholder; set a real secret. " +
+          "ALLOW_PLACEHOLDER_SECRETS=1 only permits it outside production.",
+      },
+    ),
   // SCIM 2.0 provisioning — Bearer token secret used by scimAuth middleware.
   // When unset, all SCIM endpoints return 404 (stealth mode — don't advertise).
   SCIM_BEARER_TOKEN: z.string().optional(),
   // MCP-03 (D-05 / Phase 150): MCP server shared-secret Bearer token for
-  // /api/mcp/sse + /api/mcp/message. This is a SHARED SECRET, NOT a user JWT
+  // POST /api/mcp/mcp. This is a SHARED SECRET, NOT a user JWT
   // — IDE clients (Cursor/VS Code) cannot mint user JWTs, so the model is a
   // single admin-level integration secret set by the operator. When unset
   // (empty or absent), the MCP server falls back to localhost-only
@@ -246,6 +355,16 @@ export const envSchema = z.object({
   // with Cursor keeps working without configuration. No `.min(1)` — empty
   // string = unset (matches the SCIM_BEARER_TOKEN precedent above).
   MCP_API_KEY: z.string().optional(),
+  // quick 261117-stu: operator-only SSRF relaxation for the TWO MCP probe
+  // routes (POST /api/mcp-connections/:id/test and
+  // POST /api/mcp-marketplace/:entryId/test). When true those probes may
+  // reach loopback and RFC1918 targets — the self-hosted-server case. It does
+  // NOT affect install or live connections, and link-local, IPv6 ULA and
+  // cloud-metadata targets stay blocked unconditionally.
+  // Explicit transform (SEED_BOOTSTRAP_ADMIN/OIDC_ENABLED precedent): a
+  // literal "false" must stay false, which z.coerce.boolean() would break.
+  MCP_PROBE_ALLOW_PRIVATE: envBoolean
+    .default(false),
   // OIDC / OAuth provider configuration (Enterprise). Env overrides the DB
   // SsoConfig row; see docs/CONFIGURATION.md "OIDC via environment variables".
   // All optional — when unset, the admin SSO settings panel (DB) remains the
@@ -254,12 +373,7 @@ export const envSchema = z.object({
   // NOTE: parsed via an explicit transform rather than z.coerce.boolean(),
   // because Boolean("false") is true — a literal "false" in the env must
   // actually disable the toggle. Same precedent as SEED_BOOTSTRAP_ADMIN above.
-  OIDC_ENABLED: z
-    .union([z.boolean(), z.string()])
-    .transform((v) => {
-      if (typeof v === "boolean") return v;
-      return !["false", "0", "no", "off", ""].includes(v.trim().toLowerCase());
-    })
+  OIDC_ENABLED: envBoolean
     .optional(),
   // Built-in providers get a hardcoded discovery URL (getProviderDiscoveryUrl
   // in the enterprise package); "oidc" = custom IdP via OIDC_DISCOVERY_URL.
@@ -300,23 +414,13 @@ export const envSchema = z.object({
   // NOTE: parsed via an explicit transform rather than z.coerce.boolean(),
   // because Boolean("false") is true — a literal "false" in the env must
   // actually disable the toggle. Same precedent as OIDC_ENABLED above.
-  LDAP_USE_TLS: z
-    .union([z.boolean(), z.string()])
-    .transform((v) => {
-      if (typeof v === "boolean") return v;
-      return !["false", "0", "no", "off", ""].includes(v.trim().toLowerCase());
-    })
+  LDAP_USE_TLS: envBoolean
     .optional(),
   // Custom CA PEM (certificate-validated TLS per D-08 — never
   // rejectUnauthorized:false). Max length guard keeps operator-supplied PEM
   // blobs bounded.
   LDAP_ACCEPT_CERT: z.string().max(20000).optional(),
-  LDAP_FALLBACK_TO_LOCAL: z
-    .union([z.boolean(), z.string()])
-    .transform((v) => {
-      if (typeof v === "boolean") return v;
-      return !["false", "0", "no", "off", ""].includes(v.trim().toLowerCase());
-    })
+  LDAP_FALLBACK_TO_LOCAL: envBoolean
     .optional(),
   // MCP OAuth (outbound) — Phase 195 (MCPO-01 D-05/D-06). OAuth 2.0
   // authorization-code flow toward external providers (Google/Microsoft) for
@@ -415,6 +519,52 @@ export const envSchema = z.object({
   LOG_LEVEL: z
     .enum(["debug", "info", "warn", "error"])
     .default("info"),
+  // ── Web Studio plugin (@simmetric-chat/web-studio) — Phase 2 (CORE-03) ──
+  // D-01: these keys MUST live in THIS schema — `ctx.env` is `getEnv()` and
+  // Zod 4 removes undeclared keys, so a plugin-local parse would be invisible
+  // to the plugin while the operator documented the key in .env.example.
+  // D-02 interpretation (registered in 02-02-PLAN): security keys are
+  // OPTIONAL HERE ("absent" or "empty" both parse to `undefined` —
+  // `optionalSecurityKey` below) so every existing community install keeps
+  // booting (`getEnv()` runs on every boot); they are REQUIRED inside the
+  // plugin's `register()`, where a missing key throws naming the key and the
+  // fail-loud loader turns that into `process.exit(1)`. Tuning keys carry
+  // their defaults in code.
+  //
+  // Security keys — no default, no fallback:
+  //   WEBSTUDIO_ROOT_DIR is the filesystem jail root for project directories.
+  //   WEBSTUDIO_PREVIEW_TOKEN_SECRET is the HMAC secret for preview tokens.
+  // WR-01: `optionalSecurityKey` maps ""/whitespace-only to `undefined`, so an
+  // operator who writes `WEBSTUDIO_ROOT_DIR=` (the most likely slip) does not
+  // take the whole community boot down; the plugin refuses it by name.
+  // D-03: neither is, nor ever will be, derived from JWT_SECRET — a secret
+  // with a derived fallback turns a JWT rotation into silent credential loss
+  // (the ENCRYPTION_KEY lesson measured in Phase 1).
+  WEBSTUDIO_ROOT_DIR: optionalSecurityKey,
+  WEBSTUDIO_PREVIEW_TOKEN_SECRET: optionalSecurityKey,
+  // Phase 10 (D-135.a): HMAC secret the core uses to sign the per-call actor
+  // claim on the `X-WS-Actor` header for `source === "plugin"` MCP calls.
+  // Optional and independent: never derived from JWT_SECRET nor from
+  // WEBSTUDIO_PREVIEW_TOKEN_SECRET, so rotating one does not silently
+  // invalidate the other. Absence is a missing capability (the plugin answers
+  // `ws_agent_unavailable`), never a boot failure.
+  WEBSTUDIO_AGENT_CLAIM_SECRET: optionalSecurityKey,
+  // Tuning keys — defaults in code (D-02).
+  // Preview port range: "<start>-<end>", 4-5 digits each.
+  WEBSTUDIO_PREVIEW_PORT_RANGE: z
+    .string()
+    .regex(/^\d{4,5}-\d{4,5}$/)
+    .default("41000-41999"),
+  WEBSTUDIO_MAX_CONCURRENT_PREVIEWS: z.coerce.number().int().min(1).default(4),
+  WEBSTUDIO_PREVIEW_IDLE_TTL_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(1800000),
+  // IDE chat locale — the IDE ships it/en only (outside the community ×8).
+  WEBSTUDIO_CHAT_LOCALE: z.enum(["it", "en"]).default("it"),
+  // D-08: the licence is verified by the plugin itself (licenseMode: "self").
+  WEBSTUDIO_LICENSE_KEY: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -447,6 +597,12 @@ export function getEnv(): Env {
       process.exit(1);
     }
     parsedEnv = result.data;
+    // Shared policy sync (MAX_UPLOAD_SIZE_MB above): push the resolved upload
+    // cap into packages/shared's uploadSizePolicy BEFORE any consumer parses
+    // drafts (createUploadDraftSchema reads the CURRENT holder value at parse
+    // time). Idempotent on re-parse (clearEnvCache in tests) — same value,
+    // same holder.
+    setUploadSizeLimit(parsedEnv.MAX_UPLOAD_SIZE_MB * 1024 * 1024);
   }
   return parsedEnv;
 }
@@ -454,3 +610,20 @@ export function getEnv(): Env {
 export function clearEnvCache(): void {
   parsedEnv = null;
 }
+
+// ─── MAX_UPLOAD_SIZE_MB — upload cap consumption convention ──────────────
+// The runtime-configurable upload wall: multer (documents/uploads/plugins),
+// express.json (index.ts), the shared Zod cap (synced in getEnv above),
+// CONNECTOR_INGEST_MAX_BYTES, nginx envsubst, the /auth/auth-config payload.
+//
+// CONSUMERS MUST READ IT AS `(getEnv().MAX_UPLOAD_SIZE_MB ??
+// DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024` — never via a new config/env export,
+// never a bare read:
+//   1. Zod (min(1)/max(2048)/default 100) makes `undefined` unreachable in
+//      production — the ?? fallback is NEVER a prod masking path;
+//   2. 154 test suites partially mock the ../config/env module (getEnv only)
+//      — a missing key would NaN-poison multer 2.4's construction-time limits
+//      validation ("Expected limits.fileSize to be a non-negative integer");
+//   3. the fallback constant comes from @simmetric-chat/shared, NOT from this
+//      module — module mocks don't erase it.
+

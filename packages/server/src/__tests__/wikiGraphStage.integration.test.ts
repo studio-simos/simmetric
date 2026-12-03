@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -131,13 +131,18 @@ async function createRunRow(archiveId: string): Promise<string> {
   return run.id;
 }
 
+/**
+ * Registry invariant: the Prisma client and the Prisma runtime used to build
+ * the raw fragment must come from ONE evaluation of the module graph —
+ * `_Sql` flattening is an `instanceof` check, so a module-registry reset
+ * between client construction and `Prisma.raw()` silently turns the fragment
+ * into a bind parameter (SQLSTATE 42804, tsvector vs text). Production has a
+ * single registry (tsx-watch restarts the process); do not reintroduce a
+ * per-test reset here. `jest.setup.integration.ts` pins DATABASE_URL at
+ * module-evaluation time, before this file loads, so the reset was never what
+ * selected the worker database.
+ */
 describe("runWikiGraphPipeline — integration (Plan 153-02)", () => {
-  beforeEach(() => {
-    // Avoid stale module cache between tests so runWikiGraphPipeline picks
-    // up the worker DATABASE_URL set by jest.setup.integration.ts.
-    jest.resetModules();
-  });
-
   it("end-to-end: creates graph-wiki ArchivePage rows with generated frontmatter + searchVectorMulti", async () => {
     // 3 pages with a wikilink triangle (A→B, B→C, C→A) — guarantees ≥1
     // community + ≥1 god node + the index article (the pipeline writes
@@ -207,6 +212,8 @@ describe("runWikiGraphPipeline — integration (Plan 153-02)", () => {
       `;
       expect(sv[0]?.v).not.toBeNull();
       expect(sv[0]?.v).not.toBe("");
+      // tsvector text carries lexeme positions ('word':1); a bound or cast value would not.
+      expect(sv[0]?.v).toMatch(/':\d+/);
     }
   });
 

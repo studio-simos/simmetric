@@ -1,0 +1,391 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import "@/i18n";
+import { McpConnectionsPage } from "@/components/mcp/mcp-connections-page";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { setToken } from "@/lib/auth-token";
+import { routeTree } from "@/routeTree.gen";
+
+const toastSuccess = vi.fn();
+const toastError = vi.fn();
+vi.mock("sonner", () => ({
+  toast: {
+    success: (message: string) => toastSuccess(message),
+    error: (message: string) => toastError(message),
+  },
+}));
+
+const fetchMock = vi.fn();
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockReset();
+  toastSuccess.mockReset();
+  toastError.mockReset();
+  setToken("jwt");
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const ok = (body: unknown, status = 200) =>
+  ({ ok: true, status, json: async () => body }) as Response;
+
+const me = (permissions: string[]) => ({
+  id: "u1",
+  username: "anna",
+  email: "anna@b.it",
+  firstName: "Anna",
+  lastName: null,
+  avatar: null,
+  customInstructions: null,
+  textSize: null,
+  mustChangePassword: false,
+  hasOnboarded: true,
+  roles: [],
+  permissions,
+});
+
+interface ConnectionFixture {
+  id: string;
+  name: string;
+  url: string;
+  transportType: string;
+  enabled: boolean;
+  projectId: string | null;
+  workspaceId: string | null;
+  liveStatus: string;
+  toolCount: number;
+  lastError: string | null;
+  headers: Record<string, string>;
+  authType: string;
+}
+
+function defaultConnections(): ConnectionFixture[] {
+  return [
+    {
+      id: "c1",
+      name: "Documenti",
+      url: "https://mcp.example/sse",
+      transportType: "sse",
+      enabled: true,
+      projectId: "p1",
+      workspaceId: null,
+      liveStatus: "connected",
+      toolCount: 7,
+      lastError: null,
+      headers: {},
+      authType: "static",
+    },
+    {
+      id: "c2",
+      name: "Wiki",
+      url: "https://wiki.example/mcp",
+      transportType: "streamable-http",
+      enabled: false,
+      projectId: null,
+      workspaceId: "w1",
+      liveStatus: "disconnected",
+      toolCount: 0,
+      lastError: "Connection refused",
+      headers: {},
+      authType: "none",
+    },
+  ];
+}
+
+let connections: ConnectionFixture[] = defaultConnections();
+const projects = [{ id: "p1", name: "Progetto A" }];
+const workspaces = [{ id: "w1", name: "Workspace B", projectId: "p1" }];
+
+type Handler = (url: string, init: RequestInit) => Promise<Response> | undefined;
+
+function wrapperClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+}
+
+/**
+ * Mounts the page on real routes so the row and header links resolve like they
+ * do in the app and `navigate` has a history to move.
+ */
+function renderPage() {
+  const client = wrapperClient();
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const routes = [
+    { path: "/mcp-connections", element: <McpConnectionsPage /> },
+    { path: "/mcp-connections/new", element: <p>nuova connessione</p> },
+    {
+      path: "/mcp-connections/$connectionId/edit",
+      element: <p>modifica connessione</p>,
+    },
+  ].map((route) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: route.path,
+      component: () => <SidebarProvider>{route.element}</SidebarProvider>,
+    }),
+  );
+  const router = createRouter({
+    routeTree: rootRoute.addChildren(routes),
+    history: createMemoryHistory({ initialEntries: ["/mcp-connections"] }),
+    context: { queryClient: client },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+function setup(handler: Handler = () => undefined, permissions = ["admin:settings"]) {
+  fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
+    const handled = handler(url, init);
+    if (handled) return handled;
+    if (url === "/api/auth/me") return ok(me(permissions));
+    if (url === "/api/mcp-connections/statuses") return ok(connections);
+    if (url === "/api/projects") return ok(projects);
+    if (url === "/api/workspaces") return ok(workspaces);
+    return ok({});
+  });
+  return renderPage();
+}
+
+async function card(name: string): Promise<HTMLElement> {
+  const node = await screen.findByText(name);
+  const item = node.closest("li");
+  if (!item) throw new Error(`no card for ${name}`);
+  return item;
+}
+
+/** The redirect runs in the route loader, before any component is rendered. */
+async function loadAt(path: string) {
+  const router = createRouter({
+    routeTree,
+    context: { queryClient: new QueryClient(), i18nLanguage: "it" },
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  await router.load();
+  return router;
+}
+
+describe("McpConnectionsPage", () => {
+  beforeEach(() => {
+    connections = defaultConnections();
+  });
+
+  it("lists connections and links to the form pages", async () => {
+    const router = setup();
+    const documenti = await card("Documenti");
+
+    expect(within(documenti).getByRole("link", { name: "Modifica Documenti" })).toHaveAttribute(
+      "href",
+      "/mcp-connections/c1/edit",
+    );
+    expect(screen.getByRole("link", { name: "Nuova connessione" })).toHaveAttribute(
+      "href",
+      "/mcp-connections/new",
+    );
+
+    fireEvent.click(within(documenti).getByRole("link", { name: "Modifica Documenti" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections/c1/edit"));
+  });
+
+  it("redirects the old settings URL", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const router = await loadAt("/settings/connessioni-mcp");
+
+    expect(router.state.location.pathname).toBe("/mcp-connections");
+  });
+
+  it("spiega che la sezione è riservata senza admin:settings e non legge nulla", async () => {
+    setup(undefined, ["chat:read"]);
+    expect(await screen.findByText(/riservata agli amministratori/i)).toBeInTheDocument();
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls).not.toContain("/api/mcp-connections/statuses");
+    // The destination lists are admin data too: nothing else may be fetched.
+    expect(urls).not.toContain("/api/projects");
+    expect(urls).not.toContain("/api/workspaces");
+  });
+
+  it("distingue un profilo illeggibile da un permesso mancante", async () => {
+    setup((url) =>
+      url === "/api/auth/me"
+        ? Promise.resolve({
+            ok: false,
+            status: 500,
+            statusText: "Error",
+            json: async () => ({ error: "boom" }),
+          } as Response)
+        : undefined,
+    );
+    expect(
+      await screen.findByText(/Non è stato possibile leggere il tuo profilo/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/riservata agli amministratori/i)).toBeNull();
+  });
+
+  it("mostra le connessioni con stato, trasporto, destinazione e strumenti", async () => {
+    setup();
+    const documenti = await card("Documenti");
+    expect(within(documenti).getByText(/Collegata/)).toBeInTheDocument();
+    expect(within(documenti).getByText(/Progetto A/)).toBeInTheDocument();
+    expect(within(documenti).getByText(/7 strumenti/)).toBeInTheDocument();
+    expect(within(documenti).getByText(/SSE/)).toBeInTheDocument();
+  });
+
+  it("dice quando non ci sono connessioni", async () => {
+    connections = [];
+    setup();
+    expect(await screen.findByText(/Nessuna connessione/)).toBeInTheDocument();
+  });
+
+  it("distingue una risposta illeggibile da una lista vuota", async () => {
+    setup((url) => (url === "/api/mcp-connections/statuses" ? Promise.resolve(ok({})) : undefined));
+
+    expect(await screen.findByText(/non so quali connessioni esistono/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nessuna connessione/)).toBeNull();
+  });
+
+  it("mostra l'errore della lista con la possibilità di riprovare", async () => {
+    let attempts = 0;
+    setup((url) => {
+      if (url !== "/api/mcp-connections/statuses") return undefined;
+      attempts += 1;
+      if (attempts === 1)
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          statusText: "Error",
+          json: async () => ({ error: "boom" }),
+        } as Response);
+      return Promise.resolve(ok(connections));
+    });
+
+    expect(
+      await screen.findByText(/Non è stato possibile leggere le connessioni/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Riprova" }));
+    expect(await screen.findByText("Documenti")).toBeInTheDocument();
+  });
+
+  it("attiva e disattiva una connessione", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c1/toggle" && init.method === "POST") {
+        connections = connections.map((row) =>
+          row.id === "c1" ? { ...row, enabled: false, liveStatus: "disconnected" } : row,
+        );
+        return Promise.resolve(ok({ id: "c1", enabled: false }));
+      }
+      return undefined;
+    });
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByLabelText("Documenti"));
+
+    await waitFor(() =>
+      expect(
+        JSON.parse(
+          String(fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/toggle"))?.[1].body),
+        ),
+      ).toEqual({
+        enabled: false,
+      }),
+    );
+  });
+
+  it("prova una connessione e riporta il numero di strumenti", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: true, toolCount: 4 }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+    expect(String(toastSuccess.mock.calls[0]?.[0])).toMatch(/4/);
+  });
+
+  it("riporta l'errore della prova", async () => {
+    setup((url) =>
+      url === "/api/mcp-connections/c1/test"
+        ? Promise.resolve(ok({ success: false, error: "Connection timed out" }))
+        : undefined,
+    );
+    const documenti = await card("Documenti");
+    fireEvent.click(within(documenti).getByRole("button", { name: "Prova Documenti" }));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Connection timed out"));
+  });
+
+  it("elimina una connessione dopo conferma", async () => {
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c2" && init.method === "DELETE") {
+        connections = connections.filter((row) => row.id !== "c2");
+        return Promise.resolve(ok({ message: "deleted" }));
+      }
+      return undefined;
+    });
+    const wiki = await card("Wiki");
+    fireEvent.click(within(wiki).getByRole("button", { name: "Elimina Wiki" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/strumenti/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Elimina" }));
+
+    await waitFor(() => expect(screen.queryByText("Wiki")).toBeNull());
+  });
+});
+
+it("filtra sul workspace attivo e nomina le destinazioni eliminate quando mostra tutti", async () => {
+  connections = [
+    {
+      ...defaultConnections()[1]!,
+      id: "c-deleted",
+      name: "Vecchia",
+      workspaceId: "w-deleted",
+      projectId: null,
+      enabled: true,
+      liveStatus: "connected",
+    },
+  ];
+  setup((url) => {
+    if (url === "/api/workspaces?deleted=true") {
+      return Promise.resolve(ok([{ id: "w-deleted", name: "Elegregio", projectId: "p1" }]));
+    }
+    return undefined;
+  });
+
+  // The active workspace is w1: a connection attached to another workspace is
+  // not part of its surface.
+  expect(await screen.findByText("Nessuna connessione MCP.")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("switch", { name: "Mostra tutti i workspace" }));
+
+  expect(await screen.findByText("Vecchia")).toBeInTheDocument();
+  expect(screen.getByText("Workspace · Elegregio (eliminato)")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Connessioni disponibili" })).toHaveAttribute(
+    "href",
+    "/mcp-marketplace",
+  );
+});

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -7,23 +7,18 @@
  * Echo MCP Server — lightweight test fixture for E2E marketplace lifecycle tests.
  *
  * Provides deterministic tools (echo, list_files) so the E2E test can predict
- * exactly which MCP sources appear in SSE done events.
+ * exactly which MCP sources appear in streamed responses.
  *
- * Uses the MCP v2 stateless Streamable HTTP transport (POST /mcp) as primary,
- * with a legacy SSE surface (GET /sse + POST /message) for the SSE-declared
- * connections still under test.
+ * Serves the MCP v2 stateless Streamable HTTP transport (POST /mcp) only.
  */
 
 import { Server } from "@modelcontextprotocol/server";
 import type { ListToolsResult } from "@modelcontextprotocol/server";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
-import { SSEServerTransport } from "@modelcontextprotocol/server-legacy";
 import express from "express";
 import type { Server as HttpServer } from "http";
 
 let httpServer: HttpServer | null = null;
-let server: Server | null = null;
-let transport: SSEServerTransport | null = null;
 
 export function createEchoServer(): Server {
   const srv = new Server(
@@ -88,9 +83,8 @@ export function start(port?: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const app = express();
     app.use(express.json());
-    server = createEchoServer();
 
-    // v2 stateless Streamable HTTP (primary).
+    // v2 stateless Streamable HTTP — one Server + transport per request.
     app.post("/mcp", async (req, res) => {
       const srv = createEchoServer();
       const t = new NodeStreamableHTTPServerTransport({
@@ -102,21 +96,6 @@ export function start(port?: number): Promise<number> {
       });
       await srv.connect(t);
       await t.handleRequest(req, res, req.body);
-    });
-
-    // Legacy SSE (grace period).
-    app.get("/sse", (_req, res) => {
-      transport = new SSEServerTransport("/message", res);
-      server!.connect(transport);
-      res.on("close", () => { transport = null; });
-    });
-
-    app.post("/message", (req, res) => {
-      if (transport) {
-        transport.handlePostMessage(req, res);
-      } else {
-        res.status(400).json({ error: "No active SSE connection" });
-      }
     });
 
     httpServer = app.listen(port || 0, () => {
@@ -137,10 +116,6 @@ export function start(port?: number): Promise<number> {
  */
 export function stop(): Promise<void> {
   return new Promise((resolve) => {
-    if (server) {
-      server.close();
-      server = null;
-    }
     if (httpServer) {
       httpServer.close(() => {
         httpServer = null;

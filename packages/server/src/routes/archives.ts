@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -10,9 +10,11 @@ import { requirePermission } from "../middleware/rbac";
 import {
   createArchiveSchema,
   updateArchiveSchema,
+  createFromTemplateSchema,
 } from "@simmetric-chat/shared";
 import type { CreateArchiveInput } from "@simmetric-chat/shared";
 import { createArchive, getArchive, getArchives, updateArchive, deleteArchive, createArchiveFromTemplate } from "../services/archiveService";
+import { getVisibilityScope } from "../services/visibilityScopeService";
 import { rebuildIndex } from "../services/archivePageService";
 import { rebuildAllIndexFiles } from "../services/archiveIndexService";
 import { logEvent } from "../services/eventLogService";
@@ -20,19 +22,20 @@ import { logger } from "../utils/logger";
 
 const router = Router();
 
-// Template name validation schema
-import { z } from "zod";
-const createFromTemplateSchema = z.object({
-  templateName: z.enum(["research", "project", "personal"], {
-    message: "Template name must be one of: research, project, personal",
-  }),
-  name: z.string().min(1, "Archive name is required").max(200, "Archive name must be at most 200 characters"),
-});
+// Phase 252 (S-251-14): the template-create contract lives in the shared
+// barrel (createFromTemplateSchema) — no local declaration here.
 
-// GET / — List all archives (global visibility per D-02)
+// GET / — List archives scoped per user.
+// Phase 215 (VIS-06, D-04): non-admins list only their own + sub-users'
+// archives; admin (visibleUserIds null) lists the org unfiltered
+// (byte-invariant). The Phase-70 D-02 global-visibility decision is
+// superseded. Reads stay WITHOUT a permission gate (auth+tenant only —
+// D-04: the user scope is ADDED, the gate is NOT changed).
 router.get("/", authMiddleware, tenantContextMiddleware, async (req: Request, res: Response) => {
   try {
-    const archives = await getArchives();
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
+    const archives = await getArchives(scope.visibleUserIds);
     res.json(archives);
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
@@ -90,7 +93,8 @@ router.get("/:archiveId", authMiddleware, tenantContextMiddleware, async (req: R
     }
 
     try {
-      const archive = await getArchive(archiveId);
+      const scope = await getVisibilityScope(req.userId!, req.user);
+      const archive = await getArchive(archiveId, scope.visibleUserIds);
       res.json(archive);
     } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
@@ -128,7 +132,14 @@ router.put("/:archiveId", authMiddleware, tenantContextMiddleware, requirePermis
       return;
     }
 
+    // Phase 215 (VIS-06, D-04/D-06): the scoped ownership resolve precedes
+    // the permission gate's write (A3/Q3) — non-admin foreign id → 404
+    // "Archive not found" (the catch mapping below, non-enumerating D-04b);
+    // admin (null) resolves any org archive — byte-invariant.
+    const scope = await getVisibilityScope(req.userId!, req.user);
+
     try {
+      await getArchive(archiveId, scope.visibleUserIds);
       const updated = await updateArchive(archiveId, result.data);
       res.json(updated);
     } catch (err: unknown) {
@@ -162,7 +173,14 @@ router.delete("/:archiveId", authMiddleware, tenantContextMiddleware, requirePer
       return;
     }
 
+    // Phase 215 (VIS-06, D-04/D-06): the scoped ownership resolve precedes
+    // the permission gate's write (A3/Q3) — non-admin foreign id → 404
+    // "Archive not found" (the catch mapping below, non-enumerating D-04b);
+    // admin (null) resolves any org archive — byte-invariant.
+    const scope = await getVisibilityScope(req.userId!, req.user);
+
     try {
+      await getArchive(archiveId, scope.visibleUserIds);
       const result = await deleteArchive(archiveId);
       res.json(result);
     } catch (err: unknown) {
@@ -229,8 +247,12 @@ router.post("/:archiveId/reindex", authMiddleware, tenantContextMiddleware, requ
     }
 
     // Verify archive exists (rebuildIndex also checks, but explicit guard
-    // lets the catch block return 404 before any FS operations start)
-    await getArchive(archiveId);
+    // lets the catch block return 404 before any FS operations start).
+    // Phase 215 (VIS-06, D-04/D-06): the resolve is SCOPED (A3/Q3) —
+    // non-admin foreign id → 404 "Archive not found" before any FS
+    // operations start; admin (null) byte-invariant.
+    const scope = await getVisibilityScope(req.userId!, req.user);
+    await getArchive(archiveId, scope.visibleUserIds);
 
     // Rebuild DB index from filesystem
     const reindexResult = await rebuildIndex(archiveId);

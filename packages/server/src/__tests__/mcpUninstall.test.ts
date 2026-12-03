@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -7,16 +7,19 @@
  * mcpUninstallService unit tests
  *
  * Tests the atomic uninstall sequence: find -> disconnect -> unregister skills -> hard delete.
- * Covers IDOR protection, D-12 pin survival, and error recovery paths.
+ * Covers IDOR protection, pin cleanup (quick 20261007-mcp-pin-fk), and error recovery paths.
  */
 
 // --- Module mocks (must be before all imports) ---
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
-  const mock = createMockPrisma().prisma;
-  delete (mock as any).chatMCPPin;
-  return { __esModule: true, default: mock };
+  return { __esModule: true, default: createMockPrisma().prisma };
+  // quick 20261007-mcp-pin-fk: chatMCPPin is NO LONGER pruned from the mock —
+  // the prior mock deleted it to pin the old "D-12 pins survive" contract,
+  // which conflicts with the ChatMCPPin.connection onDelete: NoAction FK
+  // (keeping the pins made the hard delete throw P2003 → uninstall 500). The
+  // service now deletes the pins; the pin-cleanup describe below pins it.
 });
 
 jest.mock("../utils/logger", () => ({
@@ -223,8 +226,8 @@ describe("uninstallMcpServer", () => {
     });
   });
 
-  describe("D-12 compliance: pins survive uninstall", () => {
-    test("does not interact with ChatMCPPin model", async () => {
+  describe("pin cleanup (quick 20261007-mcp-pin-fk — quick-mcp-delete-500)", () => {
+    test("deletes the connection's pins BEFORE the hard delete (NoAction FK forbids leaving them)", async () => {
       (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue({
         id: mockConnectionId,
         name: mockConnectionName,
@@ -233,12 +236,17 @@ describe("uninstallMcpServer", () => {
         source: "marketplace",
       });
       (disconnectMCPServer as jest.Mock).mockResolvedValue(undefined);
+      (prisma.chatMCPPin.deleteMany as jest.Mock).mockResolvedValue({ count: 2 });
       (prisma.mCPConnection.delete as jest.Mock).mockResolvedValue({ id: mockConnectionId });
 
       await uninstallMcpServer(mockCatalogEntryId, mockWorkspaceId);
 
-      // Verify ChatMCPPin model was never accessed — pins survive per D-12
-      expect(prisma.chatMCPPin).toBeUndefined();
+      // Pins deleted for THIS connection only...
+      expect(prisma.chatMCPPin.deleteMany).toHaveBeenCalledWith({ where: { connectionId: mockConnectionId } });
+      // ...and ALWAYS before the connection delete (FK order is load-bearing).
+      const pinCallOrder = (prisma.chatMCPPin.deleteMany as jest.Mock).mock.invocationCallOrder[0] as number;
+      const deleteCallOrder = (prisma.mCPConnection.delete as jest.Mock).mock.invocationCallOrder[0] as number;
+      expect(pinCallOrder).toBeLessThan(deleteCallOrder);
     });
   });
 });

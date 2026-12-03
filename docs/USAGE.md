@@ -6,9 +6,9 @@ This guide covers how to use Simmetric Chat as an end user or administrator.
 
 ## Getting Started
 
-First login: sign in with the bootstrap admin account seeded on first startup (default `admin` / `admin123` / `admin@example.com`, configurable via `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_EMAIL`); the seeded password is single-use and must be changed at first login (or sign in if registration is gated). After login, create a workspace from the sidebar, then upload your first document in the Documents section. Once a workspace is active, open the Chat panel to start conversing with the AI assistant.
+First login on a **fresh install** goes through the setup wizard, not the login form: while no admin exists the server derives `setup_wizard_mode="active"`, which makes the bootstrap-admin seeding return early, and the frontend renders the wizard instead of the login page. The wizard creates the admin account, then you pick an LLM provider and a vector DB. Once an admin exists the bootstrap path is what `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_EMAIL` control (defaults `admin` / `admin123` / `admin@example.com`), and the seeded password is single-use — it must be changed at first login. After login, create a workspace from the sidebar, then upload your first document in the Documents section. Once a workspace is active, open the Chat panel to start conversing with the AI assistant.
 
-The system is initialized automatically on first startup: a bootstrap admin account is seeded (see above) and default roles are created, so no manual setup step is required.
+The default roles are created automatically at first startup, so no manual configuration step is required beyond the wizard.
 
 Workspaces are the primary unit of knowledge isolation. Each workspace has its own documents, chat history, and agent configuration. Projects group related workspaces together for organizational purposes. You can switch workspaces at any time from the sidebar selector, and the chat panel will load the corresponding context and history.
 
@@ -18,17 +18,17 @@ Workspaces are the primary unit of knowledge isolation. Each workspace has its o
 
 Simmetric Chat provides a streaming chat experience with real-time token delivery via Server-Sent Events (SSE). Messages appear word-by-word with an abort button to stop generation at any time.
 
-**Model Selection:** Use the `ChatModelBadge` in the chat input area to switch models mid-conversation (opens the Cmd+K quick-switch palette). The palette groups models by provider and shows capability badges. Press **Cmd+K** (Mac) or **Ctrl+K** (Windows) to open the model palette directly for faster navigation.
+**Model Selection:** Use the `ModelSelector` in the chat input area to switch models mid-conversation. Clicking the selector opens a searchable popover that groups models by provider and flags the default model; OCR and embedding models are listed but not selectable for chat. There is no global keyboard shortcut for the selector. If the chat's saved model is no longer available, a static notice appears under the selector and the chat uses the fallback model.
 
 **Capability Badges:** Models display badges such as `local-only` (runs on-premise), `fastest` (lowest latency), `smartest` (highest quality), and `reasoning` (chain-of-thought capable). These are derived automatically from model metadata and provider configuration.
 
-**`/model` Command:** Type `/model <name>` in the input box to instantly switch to a matching model. If no exact match is found, a filtered palette opens. The command text is stripped before sending to prevent it from appearing in the chat history.
+**Skills Palette:** Type `/` at the start of the input box to open the skills palette. It filters the invocable skills by slug, name, or description as you type; pick one with the arrow keys and Enter or a click to insert `/slug `. A space after a complete slug closes the palette so you can type the skill's arguments. The invocation runs through the skill's argument schema; if required parameters are missing the message is not sent and the composer reports the error instead of silently falling back to a plain send.
 
 **Model Comparison:** Press **Cmd+Shift+M** (Mac) or **Ctrl+Shift+M** (Windows) to open side-by-side model comparison. Two panes stream responses from different models simultaneously for the same prompt. You can select which response to keep, send to a single pane, or close the comparison and continue with one model.
 
-**Graceful Fallback:** If the selected model becomes unavailable, the system automatically falls back to the workspace default, then the global default, then any available model. A toast notifies you of the switch with an Undo option. This graceful fallback triggers on both periodic polling (every 30 seconds) and SSE errors during streaming.
+**Graceful Fallback:** If the selected model is no longer available, the chat resolves the effective model silently: the chat's saved choice wins while it still exists, then the global default, then the first usable model. A static notice appears beneath the model selector while the saved choice is stale; there is no toast or Undo control. The model list is cached for 30 seconds (no periodic refetch interval), and the fallback is applied wherever the effective model is resolved rather than through a separate SSE-error path.
 
-**Citations:** When RAG search retrieves relevant documents, citation badges appear inline in the response with source links. Click a citation to view the source document and chunk.
+**Citations:** When RAG search retrieves relevant documents, a collapsible citation list appears beneath the answer. Expanding it shows one numbered row per source with the document name, page number, relevance score, and a short excerpt from the matched chunk. The rows are informational only — they are not links and are not clickable; clicking the toggle collapses or expands the list.
 
 **Message History:** Previous conversations are listed in the chat sidebar. Click any chat to resume. You can rename or delete chats from the sidebar menu.
 
@@ -51,15 +51,15 @@ Supported formats include:
 | CSV | `.csv` | Tabular parsing |
 | YouTube | URL | Transcript extraction |
 
-RAG queries use hybrid search: vector similarity (LanceDB/Qdrant/pgvector/Chroma) combined with PostgreSQL full-text search (tsvector/tsquery), merged via Reciprocal Rank Fusion. Relevant sources appear as citation badges in chat responses.
+RAG queries use hybrid search: vector similarity (LanceDB/Qdrant/pgvector/Chroma/Milvus) combined with PostgreSQL full-text search (tsvector/tsquery), merged via Reciprocal Rank Fusion. Relevant sources appear as citation badges in chat responses.
 
 ---
 
 ## Admin Dashboard
 
-**Widgets:** Navigate to Settings → Widgets to create and manage embeddable chat widgets. Configure branding (primary color, bot name, logo, avatar), workspace whitelist, and allowed CORS origins. Widget creation is license-gated. See [WIDGET.md](WIDGET.md) for integration details.
+**Widgets:** Navigate to the **Widget** entry in the sidebar (platform group, path `/widgets`) to create and manage embeddable chat widgets. Configure branding (primary color, bot name, logo, avatar), workspace whitelist, and allowed CORS origins. All widget management writes (create, update, delete, whitelists, grants, ceilings) are license-gated: on Community an expired license leaves the existing widgets as a read-only list, unserved to websites. See [WIDGET.md](WIDGET.md) for integration details.
 
-**MCP Connections:** Settings → MCP Connections lets you create, edit, test, and enable/disable external MCP servers that act as agent skills. Each connection specifies a transport type (`sse` or `streamable-http`), a URL, and optional headers.
+**MCP Connections:** The **MCP Connections** entry under the sidebar's Platform group (path `/mcp-connections`) lets you create, edit, test, and enable/disable external MCP servers that act as agent skills. The old settings address `/settings/connessioni-mcp` redirects to this page. Each connection specifies a transport type (`sse` or `streamable-http`), a URL, and optional headers.
 
 **Analytics:** View token usage dashboards including daily usage, usage by model, and top users. Analytics help administrators monitor consumption and identify patterns.
 
@@ -75,19 +75,19 @@ RAG queries use hybrid search: vector similarity (LanceDB/Qdrant/pgvector/Chroma
 
 **Embedding Provider:** Use local Xenova/Transformers (air-gap compatible) or OpenAI embeddings. Local embeddings run entirely offline.
 
-**Vector Database:** LanceDB (default, local), Qdrant (remote), pgvector (reuses PostgreSQL), or Chroma (embedded). LanceDB requires no external server and works fully air-gapped. pgvector stores vectors in the same PostgreSQL instance used for structured data.
+**Vector Database:** LanceDB (default, local), Qdrant (remote), pgvector (reuses PostgreSQL), Chroma (embedded), or Milvus (`--profile milvus` compose trio; set `MILVUS_URL` yourself). LanceDB requires no external server and works fully air-gapped. pgvector stores vectors in the same PostgreSQL instance used for structured data.
 
 **API Keys:** Create and revoke `sk-` prefixed API keys for programmatic access. API keys are verified via a deterministic HMAC-SHA256 digest and a single indexed lookup on the key hash, with the Postgres unique index providing constant-time comparison.
 
 **User Management:** Admins can list users, create accounts, and assign roles. Open registration is controlled by the `ALLOW_REGISTRATION` environment variable.
 
-**Roles & Permissions:** Create custom roles, assign from 31 permissions, and map menu sections to control sidebar visibility. Menu sections include dashboard, chat, documents, knowledgeBase, workspaces, projects, marketplace, mcpConnections, eventLog, analytics, widget, settings, and uploads.
+**Roles & Permissions:** Create custom roles and assign permissions from the 48 the platform defines; the role editor presents them as 22 capability groups (workspace, project, chat, document, backup, webstudio, and others) so the list stays readable. You can also map menu sections to control sidebar visibility. The 16 menu sections are dashboard, chat, documents, knowledgeBase, workspaces, projects, marketplace, mcpConnections, eventLog, analytics, widget, settings, uploads, skills, plugins, and webStudio.
 
 ---
 
 ## Widget Embedding
 
-Admins create widgets in Settings → Widgets, then copy the embed code (script tag or iframe). External websites include the script tag to load a floating chat widget powered by the platform's RAG knowledge. Each widget can be scoped to specific workspaces and customized with branding fields such as primary color, bot name, and avatar.
+Admins create widgets on the top-level **Widget** page (sidebar → Widget, path `/widgets`), then copy the embed code (script tag or iframe). External websites include the script tag to load a floating chat widget powered by the platform's RAG knowledge. Each widget can be scoped to specific workspaces and customized with branding fields such as primary color, bot name, and avatar.
 
 Widgets use a two-step embedding pattern: a loader JavaScript file creates an iframe pointing to the widget panel HTML. This isolates the widget from the host page and prevents XSS risks. For full integration details, see [WIDGET.md](WIDGET.md).
 

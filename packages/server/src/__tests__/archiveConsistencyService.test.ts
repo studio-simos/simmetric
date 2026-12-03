@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,14 @@ jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
   return { __esModule: true, default: createMockPrisma().prisma };
 });
+
+// The existence probe talks to the collector over the EXISTING
+// GET /api/ingest/chunks/:documentId endpoint (no new channel). Stub axios so
+// the unit suite never opens a socket.
+jest.mock("axios", () => ({
+  __esModule: true,
+  default: { get: jest.fn() },
+}));
 
 jest.mock("../services/wikiEmbeddingService", () => ({
   indexWikiPage: jest.fn().mockResolvedValue(undefined),
@@ -44,6 +52,7 @@ jest.mock("../services/jobQueue", () => ({
 }));
 
 import prisma from "../utils/prisma";
+import axios from "axios";
 import { indexWikiPage } from "../services/wikiEmbeddingService";
 import { getBoss, createQueue, schedule } from "../services/jobQueue";
 import { logger } from "../utils/logger";
@@ -52,6 +61,8 @@ import {
   reindexDriftedPages,
   initWikiConsistencyScheduler,
 } from "../services/archiveConsistencyService";
+
+const mockAxiosGet = axios.get as jest.Mock;
 
 const mockGetBoss = getBoss as jest.Mock;
 const mockCreateQueue = createQueue as jest.Mock;
@@ -68,6 +79,10 @@ const PAGE_SLUG = "acme-corporation";
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Default: the collector reports one stored chunk, so a page whose
+  // bookkeeping is clean is confirmed present (no existence drift).
+  mockAxiosGet.mockReset();
+  mockAxiosGet.mockResolvedValue({ data: { chunkCount: 1, chunks: [] } });
 });
 
 describe("runWikiConsistencyCheck", () => {
@@ -264,6 +279,94 @@ describe("runWikiConsistencyCheck", () => {
       expect(results).toHaveLength(1);
       expect(results[0]!.drifted).toBe(true);
     });
+  });
+});
+
+describe("runWikiConsistencyCheck — existence-aware drift (2026-10-30 wiki-search incident)", () => {
+  // Bookkeeping can say "indexed" forever while the vector store holds nothing
+  // for the page (volume recreated, table wiped or rebuilt at another
+  // embedding dimension). Before this probe, such a page reported
+  // drifted:false and the hourly healer never recreated its vectors — the
+  // exact state that produced "wiki search returns zero results".
+
+  const cleanPage = (bodyText: string) => {
+    const hash = require("crypto").createHash("sha256").update(bodyText).digest("hex");
+    return {
+      id: PAGE_ID,
+      slug: PAGE_SLUG,
+      bodyText,
+      contentHash: hash,
+      vectorContentHash: hash,
+      vectorProvider: "lancedb",
+      lastIndexedAt: new Date(),
+    };
+  };
+
+  it("probes the EXISTING collector chunks endpoint with the archive pseudo-workspace", async () => {
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue([cleanPage("Some page body.")]);
+
+    const results = await runWikiConsistencyCheck(ARCHIVE_ID);
+
+    expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    const [url, options] = mockAxiosGet.mock.calls[0];
+    expect(String(url)).toContain(`/api/ingest/chunks/${PAGE_ID}`);
+    expect(options.params).toEqual({ workspaceId: `archive:${ARCHIVE_ID}` });
+    expect(options.headers["X-Collector-Secret"]).toBe(process.env.COLLECTOR_SECRET);
+    expect(results[0]).toMatchObject({ drifted: false, vectorsPresent: true });
+  });
+
+  it("bookkeeping clean + collector reports 0 chunks → existence drift", async () => {
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue([cleanPage("Some page body.")]);
+    mockAxiosGet.mockResolvedValue({ data: { chunkCount: 0, chunks: [] } });
+
+    const results = await runWikiConsistencyCheck(ARCHIVE_ID);
+
+    expect(results[0]).toMatchObject({ drifted: true, vectorsPresent: false });
+    // Aggregated warn (one per cycle, not one per page).
+    const warns = mockedLogger.warn.mock.calls.map((c) => String(c[0]));
+    expect(warns.some((m) => m.includes("existence drift"))).toBe(true);
+  });
+
+  it("collector unreachable → bookkeeping-only verdict (no false drift, no throw)", async () => {
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue([cleanPage("Some page body.")]);
+    mockAxiosGet.mockRejectedValue(new Error("connect ECONNREFUSED"));
+
+    const results = await runWikiConsistencyCheck(ARCHIVE_ID);
+
+    expect(results[0]).toMatchObject({ drifted: false });
+    expect(results[0]!.vectorsPresent).toBeUndefined();
+    const warns = mockedLogger.warn.mock.calls.map((c) => String(c[0]));
+    expect(warns.some((m) => m.includes("existence probe unavailable"))).toBe(true);
+  });
+
+  it("no probe when bookkeeping already proves drift (saves a round-trip per page)", async () => {
+    const bodyText = "Some page body.";
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: PAGE_ID,
+        slug: PAGE_SLUG,
+        bodyText,
+        contentHash: "currenthash",
+        vectorContentHash: "oldhash",
+        vectorProvider: "lancedb",
+        lastIndexedAt: new Date(),
+      },
+    ]);
+
+    const results = await runWikiConsistencyCheck(ARCHIVE_ID);
+
+    expect(results[0]!.drifted).toBe(true);
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("no probe for an empty body (zero chunks is legitimate there)", async () => {
+    (prisma.archivePage.findMany as jest.Mock).mockResolvedValue([cleanPage("   \n  ")]);
+
+    const results = await runWikiConsistencyCheck(ARCHIVE_ID);
+
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    expect(results[0]!.drifted).toBe(false);
+    expect(results[0]!.vectorsPresent).toBeUndefined();
   });
 });
 

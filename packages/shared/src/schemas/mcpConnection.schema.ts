@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -13,6 +13,45 @@ import { z } from "zod";
 
 // Internal transport type enum -- D-01: stdio excluded at schema level
 const mcpTransportTypeEnum = z.enum(["sse", "streamable-http"]);
+
+// Header-name grammar -- D-12. Declared BEFORE any schema object because
+// `z.string().regex(headerNameRegex)` in a catalog/connection field is
+// evaluated at module load: a later `const` would hit the TDZ.
+const headerNameRegex = /^[A-Za-z0-9-]+$/;
+
+// Write-only static credential -- quick 261117-stu. The value is accepted on
+// create/update/install and never returned by any route; the only
+// credential-derived response field is `hasCredential`.
+
+// Non-secret injection shape for a static credential: the header the value is
+// injected under and the prefix concatenated before it.
+const authHeaderNameSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(headerNameRegex, { message: "Invalid header name" })
+  // quick 261117-stu (security review): the injected header must obey the same
+  // hop-by-hop blocklist as mcpHeadersSchema — an admin-supplied injection name
+  // must not smuggle `Connection`/`Transfer-Encoding` past the gate.
+  .refine((name) => !HOP_BY_HOP_BLOCKLIST.has(name.toLowerCase()), {
+    message: "Hop-by-hop headers are blocked",
+  });
+// CR/LF/NUL in a header value is the injection vector; everything else
+// (including UTF-8 secrets and prefixes) is left untouched.
+const headerValueHasInjection = (value: string): boolean => /[\r\n\0]/.test(value);
+const authValuePrefixSchema = z
+  .string()
+  .max(64)
+  .refine((value) => !headerValueHasInjection(value), {
+    message: "Invalid header value prefix",
+  });
+const credentialSchema = z
+  .string()
+  .min(1, "Credential must not be empty")
+  .max(4096, "Credential max 4096 chars")
+  .refine((value) => !headerValueHasInjection(value), {
+    message: "Credential contains invalid characters",
+  });
 
 // Health status enum -- D-04: operational status of MCP server connectivity
 const healthStatusSchema = z.enum(["healthy", "stale", "down"]);
@@ -66,12 +105,28 @@ export const createMcpConnectionSchema = z
     oauthProvider: z.string().optional(),
     oauthScopes: z.string().optional(),
     oauthClientId: z.string().optional(),
+    // quick 261117-stu: write-only static credential + its non-secret
+    // injection shape. CREATE treats an absent authType as "none", so these
+    // are only meaningful with an explicit "static".
+    credential: credentialSchema.optional(),
+    authHeaderName: authHeaderNameSchema.optional(),
+    authValuePrefix: authValuePrefixSchema.optional(),
   })
   .refine(
     (data) =>
       (data.projectId && !data.workspaceId) ||
       (!data.projectId && data.workspaceId),
     { message: "Exactly one of projectId or workspaceId is required" }
+  )
+  // quick 261117-stu: a credential / header shape is only meaningful for
+  // static auth. Absent authType = "none" default, so it is rejected too.
+  .refine(
+    (data) =>
+      data.authType === "static" ||
+      (data.credential === undefined &&
+        data.authHeaderName === undefined &&
+        data.authValuePrefix === undefined),
+    { message: "credential and header shape are only allowed when authType is static" }
   )
   // Phase 195 (D-03): authType "oauth" requires a provider (registry key).
   .refine(
@@ -109,10 +164,25 @@ export const updateMcpConnectionSchema = z
     oauthProvider: z.string().optional(),
     oauthScopes: z.string().optional(),
     oauthClientId: z.string().optional(),
+    // quick 261117-stu: write-only static credential + injection shape.
+    credential: credentialSchema.optional(),
+    authHeaderName: authHeaderNameSchema.optional(),
+    authValuePrefix: authValuePrefixSchema.optional(),
   })
   .refine(
     (data) => Object.keys(data).length > 0,
     { message: "At least one field must be provided for update" }
+  )
+  // quick 261117-stu: rejected only when authType is EXPLICITLY non-static;
+  // an absent authType is allowed because the route must compare it with the
+  // row it loads.
+  .refine(
+    (data) =>
+      !(data.authType !== undefined && data.authType !== "static") ||
+      (data.credential === undefined &&
+        data.authHeaderName === undefined &&
+        data.authValuePrefix === undefined),
+    { message: "credential and header shape are only allowed when authType is static" }
   )
   .refine(
     (data) => {
@@ -147,9 +217,10 @@ export type McpConnectionUpdateInput = z.infer<typeof updateMcpConnectionSchema>
 
 // --- Catalog Entry Schemas (Phase 197, MCPO-03 D-04) ---
 
-// Catalog entries are "none" | "oauth" — entries never carry "static":
-// static auth rides the headers column (D-04 column comment parity).
-const mcpCatalogAuthTypeEnum = z.enum(["none", "oauth"]);
+// Catalog entries are "none" | "static" | "oauth" (quick 261117-stu makes
+// "static" legal: a static entry describes how its install credential is
+// injected). Legacy entries remain "none" | "oauth".
+const mcpCatalogAuthTypeEnum = z.enum(["none", "static", "oauth"]);
 
 export const createMcpCatalogEntrySchema = z
   .object({
@@ -163,10 +234,14 @@ export const createMcpCatalogEntrySchema = z
     verificationTier: verificationTierSchema.optional(),
     headers: z.record(z.string(), z.string()).optional(),
     // Phase 197 (D-04): additive OAuth fields — catalog entries are
-    // none|oauth (static lives in the headers column; no "static" authType
-    // on entries).
+    // none|static|oauth (quick 261117-stu adds "static"; the header shape
+    // below describes how the install credential is injected).
     authType: mcpCatalogAuthTypeEnum.optional(),
     oauthProvider: z.string().optional(),
+    // quick 261117-stu: non-secret injection shape for static entries. The
+    // route applies the "Authorization" / "Bearer " defaults.
+    authHeaderName: authHeaderNameSchema.optional(),
+    authValuePrefix: authValuePrefixSchema.optional(),
   })
   // Phase 197 (D-04, 195 D-03 refine conventions): oauth requires a provider.
   .refine(
@@ -200,6 +275,8 @@ export const updateMcpCatalogEntrySchema = z
     headers: z.record(z.string(), z.string()).optional(),
     authType: mcpCatalogAuthTypeEnum.optional(),
     oauthProvider: z.string().optional(),
+    authHeaderName: authHeaderNameSchema.optional(),
+    authValuePrefix: authValuePrefixSchema.optional(),
   })
   .refine(
     (data) => Object.keys(data).length > 0,
@@ -250,6 +327,9 @@ export const installMcpServerSchema = z.object({
   workspaceId: z.string().uuid("Invalid workspace ID"),
   name: z.string().min(1).max(200).optional(),
   headers: z.record(z.string(), z.string()).optional(),
+  // quick 261117-stu: write-only credential for a static catalog entry. The
+  // route requires it for authType "static" and encrypts it (never echoed).
+  credential: z.string().min(1, "Credential must not be empty").max(4096, "Credential max 4096 chars").optional(),
 });
 type InstallMcpServerInput = z.infer<typeof installMcpServerSchema>;
 
@@ -259,6 +339,16 @@ export const uninstallMcpServerSchema = z.object({
   workspaceId: z.string().uuid("Invalid workspace ID"),
 });
 type UninstallMcpServerInput = z.infer<typeof uninstallMcpServerSchema>;
+
+// --- Marketplace Read Query Schema (quick 261117-s7p review) ---
+// Both catalog reads (list and detail) resolve `isInstalled` for this
+// workspace. The id arrives as a query string, so it is validated here and
+// authorized in the route before any connection lookup.
+
+export const mcpMarketplaceQuerySchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID").optional(),
+});
+type McpMarketplaceQuery = z.infer<typeof mcpMarketplaceQuerySchema>;
 
 // --- MCP Headers Schema (D-12) ---
 // Per D-12: hop-by-hop blocklist + name regex + size limits.
@@ -277,8 +367,6 @@ const HOP_BY_HOP_BLOCKLIST = new Set([
   "upgrade",
 ]);
 
-const headerNameRegex = /^[A-Za-z0-9-]+$/;
-
 export const mcpHeadersSchema = z
   .record(z.string(), z.string())
   .refine((rec) => Object.keys(rec).length <= 20, { message: "Max 20 headers" })
@@ -288,6 +376,12 @@ export const mcpHeadersSchema = z
   .refine((rec) => Object.values(rec).every((v) => v.length <= 4096), {
     message: "Header values max 4096 chars",
   })
+  // quick 261117-stu (security review): reject CR/LF/NUL in every header value,
+  // not just the injected credential — the merged record is built from both.
+  .refine(
+    (rec) => Object.values(rec).every((v) => !headerValueHasInjection(v)),
+    { message: "Header values must not contain control characters" }
+  )
   .refine(
     (rec) => !Object.keys(rec).some((k) => HOP_BY_HOP_BLOCKLIST.has(k.toLowerCase())),
     { message: "Hop-by-hop headers are blocked" }

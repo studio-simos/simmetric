@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -80,7 +80,15 @@ export async function runVectorCleanupCycle(): Promise<{
       vectorCleanupAt: null,
       vectorCleanupFailedAt: null, // IN-02: skip tombstoned docs
     },
-    select: { id: true, workspaceId: true, vectorCleanupAttempts: true },
+    select: {
+      id: true,
+      workspaceId: true,
+      vectorCleanupAttempts: true,
+      // Phase 13 GDPR (D-21): the purge URL must carry the workspace NAME so
+      // the collector's buildCollectionName() resolves the SAME collection
+      // used at ingest time (ws_<sanitizedName>_<shortId>).
+      workspace: { select: { name: true } },
+    },
   });
 
   if (pending.length === 0) {
@@ -110,7 +118,11 @@ export async function runVectorCleanupCycle(): Promise<{
   };
 
   for (const doc of pending) {
-    const purgeUrl = `${env.COLLECTOR_URL}/api/ingest/${encodeURIComponent(doc.id)}?workspaceId=${encodeURIComponent(doc.workspaceId)}`;
+    // Phase 13 GDPR (D-21): `workspaceName` is REQUIRED — without it the
+    // collector falls back to ws_<fullUuid>, a collection that was never
+    // written to, and the purge 404s on Qdrant leaving vectors orphaned.
+    // Same URL shape as routes/documents.ts:1751.
+    const purgeUrl = `${env.COLLECTOR_URL}/api/ingest/${encodeURIComponent(doc.id)}?workspaceId=${encodeURIComponent(doc.workspaceId)}&workspaceName=${encodeURIComponent(doc.workspace?.name ?? "")}`;
     // WR-03: 30s AbortController so a hung collector can't stall the sequential
     // cycle (the overlap guard would then also block the next 5-minute
     // cycle). Cleared in a `finally` after the await resolves.

@@ -1,7 +1,60 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+
+  // Phase 232 (COST-02, D-01): the widget session attaches to the chat (the
+  // cost-per-widget link) — the X-Widget-Session-Id header carries the session
+  // ID; the stamp resolves it and updates the chat ONCE (idempotent on reuse).
+  it("attaches the widgetSession to the chat (link for the cost-per-widget aggregation)", async () => {
+    seedPrismaForStream();
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue({ id: SESSION_ID });
+    (prisma.chat.update as jest.Mock).mockResolvedValue({});
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "hi" });
+
+    expect(res.status).toBe(200);
+    console.log("DEBUG findUnique calls:", (prisma.widgetSession.findUnique as jest.Mock).mock.calls.length, (prisma.widgetSession.findUnique as jest.Mock).mock.calls[0]);
+    console.log("DEBUG findUnique RESULT:", (prisma.widgetSession.findUnique as jest.Mock).mock.results[0]);
+    console.log("DEBUG chat.findFirst result:", (prisma.chat.findFirst as jest.Mock).mock.results[0]?.value);
+    console.log("DEBUG chat.update calls:", (prisma.chat.update as jest.Mock).mock.calls.length);
+    expect(prisma.widgetSession.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: SESSION_ID } }),
+    );
+    // The chat update: the link stamped (the seeded chat has NO session id)
+    expect(prisma.chat.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: CHAT_ID },
+        data: { widgetSessionId: SESSION_ID },
+      }),
+    );
+  });
+
+  it("stamp is IDEMPOTENT: an already-linked chat is NOT re-updated", async () => {
+    seedPrismaForStream();
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue({ id: SESSION_ID });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null, widgetSessionId: SESSION_ID,
+    });
+    (prisma.chat.update as jest.Mock).mockClear();
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+
+    // The REUSE arm: the widget continues its OWN chat (chatId in the body) —
+    // the found chat already carries this session's link → NO update.
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "second message, chat already linked", chatId: CHAT_ID });
+
+    expect(res.status).toBe(200);
+    expect(prisma.chat.update).not.toHaveBeenCalled();
+  });
 
 /**
  * Widget chat stream — internal API integration test (260809-tuw).
@@ -178,9 +231,11 @@ function mockAgentResult() {
 });
 
 function seedPrismaForStream() {
-  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
-    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
-  });
+  // 261020-jaf: the stream route now RESOLVES by session before create (one
+  // thread per visitor session) — the seed represents a FIRST turn for a
+  // fresh session: both get-or-create arms (by-id + by-session) MISS and the
+  // create path runs. Tests pinning the REUSE arms mock findFirst explicitly.
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
   // 260809-uxk T3: the created row echoes the archiveId from the create data
   // (real DB behavior — runAgentStreaming reads chat.archiveId from the row).
   (prisma.chat.create as jest.Mock).mockImplementation(({ data }: { data: Record<string, unknown> }) => ({
@@ -361,6 +416,26 @@ describe("POST /api/internal/widget/chat/stream — SSE happy path", () => {
     // prisma.chat.create receives the whitelisted workspace too
     const createCall = (prisma.chat.create as jest.Mock).mock.calls[0];
     expect(createCall[0].data.workspaceId).toBe(WORKSPACE_ID);
+  });
+
+  // 20261014-wtc: widget chats are created with the bracketed title
+  // "[nome-widget-data-messaggio(gg-mm-aaaa-hh:mm)]" — the chatName override
+  // rides the 7th arg of handleChatStream (only the CREATE arm; reused chats
+  // keep their original title).
+  it("widget chat title = [widget-name-dd-mm-yyyy-hh:mm] (chat create override)", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue({ ...mockWidget, name: "Ollama" });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.chat.create as jest.Mock).mockResolvedValue({ id: "chat-new-1" });
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "Prima domanda" });
+
+    expect(res.status).toBe(200);
+    const createData = (prisma.chat.create as jest.Mock).mock.calls[0][0].data;
+    expect(String(createData.name)).toMatch(/^\[Ollama-\d{2}-\d{2}-\d{4}-\d{2}:\d{2}\]$/);
   });
 
   it("passes ragContext and disableRagSearch through to runAgentStreaming", async () => {
@@ -1024,5 +1099,94 @@ describe("POST /api/internal/widget/chat/stream — widget systemPrompt (260917-
     });
     const params = (runAgentStreaming as jest.Mock).mock.calls[0][0];
     expect(params.widgetSystemPrompt).toBe("DEFAULT GROUNDING PROMPT");
+  });
+});
+
+// ── 261020-jaf: one-thread-per-visitor-session — the session arm of chat
+// get-or-create. The widget client does not always know the chatId at POST
+// time (a second send outruns the `chat` event; a restored session may lack
+// the chat map) — creating on a missing chatId forked one chat per question.
+// The proxy always sends X-Widget-Session-Id, so the session's LATEST chat is
+// now resolved BEFORE create. JWT parity: no header → byte-identical. The
+// mocked prisma surface is the SAME seedPrismaForStream idiom as above
+describe("chat stream — session-thread reuse (261020-jaf)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    seedPrismaForStream();
+  });
+
+  it("(a) no chatId + session header → the session's LATEST chat is reused, never created", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+    // seedPrismaForStream arms findFirst for the by-id arm — re-arm it as the
+    // SESSION arm's return (no chatId in the body → the by-id findFirst NEVER runs).
+    (prisma.chat.findFirst as jest.Mock).mockReset();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null, widgetSessionId: SESSION_ID,
+    });
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "second question, no chatId in the body" });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+    // The session resolution ran with the session id + workspace scope and the
+    // LATEST thread first (updatedAt desc).
+    const findFirstCalls = (prisma.chat.findFirst as jest.Mock).mock.calls;
+    expect(findFirstCalls.length).toBe(1);
+    expect(findFirstCalls[0][0]).toEqual({
+      where: { widgetSessionId: SESSION_ID, workspaceId: WORKSPACE_ID },
+      orderBy: { updatedAt: "desc" },
+    });
+    // The thread CONTINUES — no fork.
+    expect(prisma.chat.create).not.toHaveBeenCalled();
+  });
+
+  it("(b) client chatId does not resolve (deleted/foreign) → still falls back to the session thread, no fork", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+    (prisma.chat.findFirst as jest.Mock).mockReset();
+    (prisma.chat.findFirst as jest.Mock)
+      // arm 1: by-id lookup misses
+      .mockResolvedValueOnce(null)
+      // arm 2: session resolution finds the visitor's thread
+      .mockResolvedValueOnce({ id: CHAT_ID, workspaceId: WORKSPACE_ID, widgetSessionId: SESSION_ID });
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "hi", chatId: "00000000-0000-4000-8000-0000000000ff" }); // schema-valid UUID that never resolves
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+    expect(prisma.chat.create).not.toHaveBeenCalled();
+    // The by-id arm stayed IDOR-scoped to the workspace...
+    expect((prisma.chat.findFirst as jest.Mock).mock.calls[0][0].where).toEqual({
+      id: "00000000-0000-4000-8000-0000000000ff",
+      workspaceId: WORKSPACE_ID,
+    });
+  });
+
+  it("(c) NO session header (JWT parity) → missing chatId still CREATES, byte-identical", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+    (prisma.chat.findFirst as jest.Mock).mockReset();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.chat.create as jest.Mock).mockImplementation(({ data }: { data: Record<string, unknown> }) => ({
+      id: "chat-created-1", workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    }));
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set({ "X-Api-Key": "sk-test-key", "X-Widget-Id": WIDGET_ID }) // NO session id
+      .send({ message: "hi" });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('"chatId":"chat-created-1"');
+    // No header = no resolution arm — the by-id findFirst never ran either.
+    expect(prisma.chat.findFirst).not.toHaveBeenCalled();
+    expect(prisma.chat.create).toHaveBeenCalledTimes(1);
   });
 });

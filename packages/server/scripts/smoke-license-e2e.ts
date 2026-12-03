@@ -36,13 +36,13 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-export interface SmokeCheck {
+interface SmokeCheck {
   name: string;
   ok: boolean;
   detail?: string;
 }
 
-export interface SmokeResult {
+interface SmokeResult {
   checks: SmokeCheck[];
   exitCode: 0 | 1;
 }
@@ -177,7 +177,7 @@ async function runCli(env: Record<string, string>): Promise<{ stdout: string; ex
 // runSmokeChecks
 // ---------------------------------------------------------------------------
 
-export async function runSmokeChecks(): Promise<SmokeResult> {
+async function runSmokeChecks(): Promise<SmokeResult> {
   const checks: SmokeCheck[] = [];
   let proc: ReturnType<typeof spawn> | null = null;
 

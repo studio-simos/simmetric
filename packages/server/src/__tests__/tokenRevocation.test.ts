@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -6,10 +6,11 @@
 // Unit tests for the token revocation store (TEC-03b, D-03) — Redis SET+TTL
 // jti blacklist backed by getRedis(). Mirrors the distributedLock test harness:
 // redisService is mocked directly (the store's only dependency is getRedis()).
-// Covers the nine store behaviors: revoked → true, not-revoked → false, Redis
+// Covers the store behaviors: revoked → true, not-revoked → false, Redis
 // absent → false, Redis error → false + [redis] warn, undefined jti → false
 // (getRedis NOT called), revokeToken key/EX/ttl args (default 86400 + explicit),
-// Redis absent → no-op, set rejection → warn + no throw.
+// and the honest result union: { revoked: true } on a landed write,
+// { revoked: false, reason } on the absent / failing arms (I61).
 
 const mockGetRedis = jest.fn();
 
@@ -98,7 +99,7 @@ describe("tokenRevocation — revokeToken", () => {
     mockGetRedis.mockReturnValue(redis);
     const { revokeToken } = freshTokenRevocation();
 
-    await revokeToken("j1");
+    await expect(revokeToken("j1")).resolves.toEqual({ revoked: true });
     expect(redis.set).toHaveBeenCalledWith("rev:jti:j1", "1", "EX", 86400);
   });
 
@@ -107,23 +108,53 @@ describe("tokenRevocation — revokeToken", () => {
     mockGetRedis.mockReturnValue(redis);
     const { revokeToken } = freshTokenRevocation();
 
-    await revokeToken("j1", 3600);
+    await expect(revokeToken("j1", 3600)).resolves.toEqual({ revoked: true });
     expect(redis.set).toHaveBeenCalledWith("rev:jti:j1", "1", "EX", 3600);
   });
 
-  it("is a no-op when Redis is absent (set NOT called, no throw)", async () => {
+  // Redis rejects `SET … EX 0`, so the service is the last clamp for direct
+  // callers (the route already clamps its remaining TTL).
+  it("clamps an explicit zero TTL to 1 (Redis rejects EX 0)", async () => {
+    const redis = { get: jest.fn(), set: jest.fn().mockResolvedValue("OK") };
+    mockGetRedis.mockReturnValue(redis);
     const { revokeToken } = freshTokenRevocation();
 
-    await expect(revokeToken("j1")).resolves.toBeUndefined();
+    await expect(revokeToken("j1", 0)).resolves.toEqual({ revoked: true });
+    expect(redis.set).toHaveBeenCalledWith("rev:jti:j1", "1", "EX", 1);
   });
 
-  it("warns with a [redis] prefix and does not throw when redis.set rejects", async () => {
+  it("clamps a sub-second SESSION_EXPIRY default to 1", async () => {
+    const original = trMockEnv.SESSION_EXPIRY;
+    trMockEnv.SESSION_EXPIRY = 500;
+    try {
+      const redis = { get: jest.fn(), set: jest.fn().mockResolvedValue("OK") };
+      mockGetRedis.mockReturnValue(redis);
+      const { revokeToken } = freshTokenRevocation();
+
+      await expect(revokeToken("j1")).resolves.toEqual({ revoked: true });
+      expect(redis.set).toHaveBeenCalledWith("rev:jti:j1", "1", "EX", 1);
+    } finally {
+      // Restore the shared fixture so later suites do not inherit 500ms.
+      trMockEnv.SESSION_EXPIRY = original;
+    }
+  });
+
+  it("reports redis-unavailable (not a silent success) when Redis is absent", async () => {
+    const { revokeToken } = freshTokenRevocation();
+
+    await expect(revokeToken("j1")).resolves.toEqual({
+      revoked: false,
+      reason: "redis-unavailable",
+    });
+  });
+
+  it("warns with a [redis] prefix and reports redis-error when redis.set rejects", async () => {
     const redis = { get: jest.fn(), set: jest.fn().mockRejectedValue(new Error("timeout")) };
     mockGetRedis.mockReturnValue(redis);
     const { revokeToken } = freshTokenRevocation();
     const { logger } = require("../utils/logger");
 
-    await expect(revokeToken("j1")).resolves.toBeUndefined();
+    await expect(revokeToken("j1")).resolves.toEqual({ revoked: false, reason: "redis-error" });
     expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/^\[redis\]/), expect.any(Object));
   });
 });

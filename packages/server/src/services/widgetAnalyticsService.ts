@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -52,6 +52,9 @@ export async function recordWidgetEvent(data: {
 
     // Sync WidgetSession.conversationCount to match actual event count (D-06)
     if (data.sessionId) {
+      // scope-gate: allow (Phase 214 D-04 — write-path session-count sync
+      // keyed by a server-derived sessionId, NOT an analytics read; the ONE
+      // documented opt-out of analyticsScopeGrepGate)
       const count = await prisma.widgetEvent.count({
         where: { sessionId: data.sessionId },
       });
@@ -81,17 +84,25 @@ export async function recordWidgetEvent(data: {
 export async function getWidgetAnalyticsDaily(
   widgetId: string | null,
   days: number,
+  visibleWidgetIds: string[] | null,
 ): Promise<DailyWidgetAnalytics[]> {
   const since = new Date();
   since.setDate(since.getDate() - days);
 
+  // Phase 214 (VIS-05, D-06): the user dimension of widget analytics IS
+  // widget ownership (Widget.createdBy) — WidgetEvent/WidgetSession carry no
+  // user. null = admin/terminal (org-wide; the Widget org AND-merge of the
+  // tenantScope stays the layer BELOW — WidgetEvent itself has NO org column
+  // and NO automatic scoping). The explicit widgetId param coexists in the
+  // same AND (a foreign id is a natural no-match; the route owns the D-07
+  // early-return).
   const where: Record<string, unknown> = {
     createdAt: { gte: since },
+    ...(widgetId ? { widgetId } : {}),
+    ...(visibleWidgetIds !== null ? { widgetId: { in: visibleWidgetIds } } : {}),
   };
-  if (widgetId) {
-    where.widgetId = widgetId;
-  }
 
+  // visibleSet: widgetId in visible widgets (Phase 214 D-04 — grep-gate site)
   const events = await prisma.widgetEvent.findMany({
     where,
     orderBy: { createdAt: "asc" },
@@ -142,17 +153,19 @@ export async function getWidgetAnalyticsDaily(
 export async function getWidgetTopicDistribution(
   widgetId: string | null,
   days: number,
+  visibleWidgetIds: string[] | null,
 ): Promise<TopicDistribution[]> {
   const since = new Date();
   since.setDate(since.getDate() - days);
 
+  // Phase 214 (VIS-05, D-06): ownership scoping — see getWidgetAnalyticsDaily.
   const where: Record<string, unknown> = {
     createdAt: { gte: since },
+    ...(widgetId ? { widgetId } : {}),
+    ...(visibleWidgetIds !== null ? { widgetId: { in: visibleWidgetIds } } : {}),
   };
-  if (widgetId) {
-    where.widgetId = widgetId;
-  }
 
+  // visibleSet: widgetId in visible widgets (Phase 214 D-04 — grep-gate site)
   const events = await prisma.widgetEvent.findMany({
     where,
     select: { topicCategory: true },
@@ -177,6 +190,7 @@ export async function getWidgetTopicDistribution(
 export async function getWidgetAnalyticsSummary(
   widgetId: string | null,
   days: number,
+  visibleWidgetIds: string[] | null,
 ): Promise<{
   totalConversations: number;
   unansweredRate: number;
@@ -185,13 +199,14 @@ export async function getWidgetAnalyticsSummary(
   const since = new Date();
   since.setDate(since.getDate() - days);
 
+  // Phase 214 (VIS-05, D-06): ownership scoping — see getWidgetAnalyticsDaily.
   const where: Record<string, unknown> = {
     createdAt: { gte: since },
+    ...(widgetId ? { widgetId } : {}),
+    ...(visibleWidgetIds !== null ? { widgetId: { in: visibleWidgetIds } } : {}),
   };
-  if (widgetId) {
-    where.widgetId = widgetId;
-  }
 
+  // visibleSet: widgetId in visible widgets (Phase 214 D-04 — grep-gate site)
   const events = await prisma.widgetEvent.findMany({
     where,
     select: {

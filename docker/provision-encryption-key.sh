@@ -104,7 +104,7 @@ provision_secret() {
   fi
 
   # 3) Generate path (node crypto — the openssl CLI is not guaranteed on
-  #    node:24-alpine, while node itself is).
+  #    node:26-alpine, while node itself is).
   new_key="$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64"))')"
   if [ -z "$new_key" ] || ! is_valid_key "$new_key"; then
     echo "ERROR: generated $name failed validation — refusing to persist an invalid value." >&2

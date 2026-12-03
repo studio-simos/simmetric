@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -18,10 +18,11 @@
  *   max_memories_per_user, lead_export, widget_analytics,
  *   auto_title_enabled, synthesis_rate_limit, priority_support
  *
- * The 11 current flags (enterprise surface):
+ * The 15 current flags (enterprise surface):
  *   sso_enabled, audit_log_immutable, white_label, max_workspaces,
- *   max_projects, custom_agents, widget_enabled, max_widgets,
- *   backup_enabled, max_backup_destinations, widget_credits_editing
+ *   max_projects, max_users, custom_agents, widget_enabled, max_widgets,
+ *   backup_enabled, max_backup_destinations, widget_credits_editing,
+ *   max_skills, saas_pricing_markup, web_studio_enabled
  *
  * `COMMUNITY_FEATURE_DEFAULTS` and `ENTERPRISE_FEATURE_DEFAULTS` are typed
  * `Record<FeatureFlag, boolean | number>` — TypeScript enforces that their
@@ -35,8 +36,13 @@ import {
 } from "../constants/license";
 
 describe("FEATURE_FLAGS regression guard (Phase 140)", () => {
-  it("contains exactly 12 entries after commodity flag removal + widget_credits_editing + max_skills (Phase 190)", () => {
-    expect(FEATURE_FLAGS).toHaveLength(12);
+  // quick 261026-1yv (audit 261026-1ib TB-09, decision 3A): +1 → 16
+  // (web_studio_enabled, the explicit tier gate for the Web Studio fragment —
+  // community false / enterprise true).
+  // Phase 247 (D-06): the connectors tier flag was removed — the connector
+  // platform is a community feature again. 16 → 15.
+  it("contains exactly 15 entries after commodity flag removal + widget_credits_editing + max_skills (Phase 190) + max_users (261001-wgv) + saas_pricing_markup (261015-gou) + web_studio_enabled (261026-1yv) minus the Phase 247 connectors flag removal", () => {
+    expect(FEATURE_FLAGS).toHaveLength(15);
   });
 
   it("does NOT contain any of the 10 removed flags", () => {
@@ -71,5 +77,13 @@ describe("FEATURE_FLAGS regression guard (Phase 140)", () => {
     expect(typeof COMMUNITY_FEATURE_DEFAULTS.custom_agents).toBe("number");
     expect(COMMUNITY_FEATURE_DEFAULTS.custom_agents).toBe(3);
     expect(ENTERPRISE_FEATURE_DEFAULTS.custom_agents).toBe(Infinity);
+  });
+
+  // quick 261026-1yv (audit 261026-1ib TB-09, decision 3A): the Web Studio
+  // fragment stays on main by decision 2A, so the tier must be explicit —
+  // Community never loads the plugin, Enterprise does.
+  it("web_studio_enabled is false for Community and true for Enterprise (decision 3A)", () => {
+    expect(COMMUNITY_FEATURE_DEFAULTS.web_studio_enabled).toBe(false);
+    expect(ENTERPRISE_FEATURE_DEFAULTS.web_studio_enabled).toBe(true);
   });
 });

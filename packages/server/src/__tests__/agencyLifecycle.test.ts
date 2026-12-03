@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -16,11 +16,19 @@ jest.mock("../utils/prisma", () => {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn(),
+      // quick 261116-pe7: the removal battery pins "nothing deleted" —
+      // the delegates must exist for the not-called assertion to mean anything.
+      delete: jest.fn(),
+      deleteMany: jest.fn(),
     },
     userSponsorship: {
       findFirst: jest.fn(),
       count: jest.fn(),
       findMany: jest.fn(),
+      update: jest.fn(),
+      // quick 261116-pe7: soft removal only tombstones — never deletes.
+      delete: jest.fn(),
+      deleteMany: jest.fn(),
     },
     organizationMember: { findFirst: jest.fn() },
   });
@@ -32,6 +40,13 @@ jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn(async () => 
 
 let AUTH_USER_PAYLOAD: unknown = null;
 jest.mock("../services/authService", () => ({
+  // quick 261117-jwt-epoch: authMiddleware imports the epoch predicate from
+  // this module — delegate to the REAL one, resolved lazily: an eager
+  // requireActual during factory evaluation re-enters the
+  // authService → agencyUserService → authService cycle and leaves
+  // agencyUserService holding a partially initialized export.
+  isTokenBeforeCredentialEpoch: (user: { tokensValidAfter?: Date | string | null }, iat: unknown) =>
+    jest.requireActual("../services/authService").isTokenBeforeCredentialEpoch(user, iat),
   verifyToken: jest.fn((token: string) => JSON.parse(Buffer.from(token, "base64").toString("utf8"))),
   generateToken: jest.fn((userId: string) => Buffer.from(JSON.stringify({ userId })).toString("base64")),
   getCachedUserWithRoles: jest.fn(async () => AUTH_USER_PAYLOAD),
@@ -134,7 +149,13 @@ describe("POST /api/agency/users/:id/reset-password (D-06)", () => {
     expect(p.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: SUB_ID },
-        data: expect.objectContaining({ mustChangePassword: true, passwordHash: expect.any(String), salt: expect.any(String) }),
+        data: expect.objectContaining({
+          mustChangePassword: true,
+          passwordHash: expect.any(String),
+          salt: expect.any(String),
+          // quick 261117-jwt-epoch: the agency reset revokes pre-rotation tokens.
+          tokensValidAfter: expect.any(Date),
+        }),
       }),
     );
     // V7/V2 discipline: no temp-password value in the event log or logs
@@ -147,6 +168,63 @@ describe("POST /api/agency/users/:id/reset-password (D-06)", () => {
       .post("/api/agency/users/foreign-sub/reset-password")
       .set("Authorization", `Bearer ${tokenFor(AGENCY_ID)}`);
     expect(res.status).toBe(404);
+  });
+});
+
+describe("DELETE /api/agency/users/:id — rimozione soft (quick 261116-pe7)", () => {
+  it("tombstone della sponsorship e utente disabilitato nella stessa transazione, con cache invalidata", async () => {
+    const res = await request(makeApp())
+      .delete(`/api/agency/users/${SUB_ID}`)
+      .set("Authorization", `Bearer ${tokenFor(AGENCY_ID)}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: SUB_ID, removed: true });
+    expect(p.userSponsorship.findFirst).toHaveBeenCalledWith({
+      where: { subUserId: SUB_ID, sponsorId: AGENCY_ID, deletedAt: null },
+    });
+    expect(p.userSponsorship.update).toHaveBeenCalledWith({
+      where: { id: "sp-life" },
+      data: { deletedAt: expect.any(Date) },
+    });
+    expect(p.user.update).toHaveBeenCalledWith({
+      where: { id: SUB_ID },
+      data: { disabledAt: expect.any(Date) },
+    });
+    expect(authService.invalidateAuthCache).toHaveBeenCalledWith(SUB_ID);
+    expect(logEvent).toHaveBeenCalledWith("user", SUB_ID, "subuser.removed", AGENCY_ID, {});
+  });
+
+  it("non elimina niente: nessuna cancellazione di utente o sponsorship", async () => {
+    const res = await request(makeApp())
+      .delete(`/api/agency/users/${SUB_ID}`)
+      .set("Authorization", `Bearer ${tokenFor(AGENCY_ID)}`);
+    expect(res.status).toBe(200);
+    expect(p.user.delete).not.toHaveBeenCalled();
+    expect(p.user.deleteMany).not.toHaveBeenCalled();
+    expect(p.userSponsorship.delete).not.toHaveBeenCalled();
+    expect(p.userSponsorship.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("un id non proprietario o già rimosso → 404 e nessuna scrittura", async () => {
+    // null covers both arms: a foreign id and a tombstoned row (the query
+    // filters deletedAt: null, so an already-removed sponsorship misses too).
+    (p.userSponsorship.findFirst as jest.Mock).mockResolvedValue(null);
+    const res = await request(makeApp())
+      .delete("/api/agency/users/foreign-sub")
+      .set("Authorization", `Bearer ${tokenFor(AGENCY_ID)}`);
+    expect(res.status).toBe(404);
+    expect(p.userSponsorship.update).not.toHaveBeenCalled();
+  });
+
+  it("senza agency:users:manage → 403", async () => {
+    AUTH_USER_PAYLOAD = {
+      id: AGENCY_ID,
+      roles: [{ role: { permissions: [{ permissionName: "chat:write" }] } }],
+    };
+    const res = await request(makeApp())
+      .delete(`/api/agency/users/${SUB_ID}`)
+      .set("Authorization", `Bearer ${tokenFor(AGENCY_ID)}`);
+    expect(res.status).toBe(403);
+    expect(p.userSponsorship.update).not.toHaveBeenCalled();
   });
 });
 

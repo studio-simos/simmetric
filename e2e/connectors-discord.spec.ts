@@ -61,10 +61,10 @@
  */
 
 import { test, expect, type APIRequestContext } from "./fixtures";
+import { SERVER_ORIGIN } from "./lib/endpoints";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio" (globalSetup-seeded, admin-owned)
-const SERVER_URL = "http://localhost:3000";
-const HELPER_BASE = `${SERVER_URL}/api/__tests__/discord-fake`;
+const HELPER_BASE = `${SERVER_ORIGIN}/api/__tests__/discord-fake`;
 /** The canned reply the agent-seam stub returns for every turn (D-03 analog). */
 const CANNED_REPLY = "Canned E2E reply 199-05";
 /** The main connector's explicit welcomeMessage (connector column wins). */
@@ -79,7 +79,7 @@ const FAKE_BOT_DISPLAY = "Fake Discord Bot";
 
 /** Admin login via API → JWT (mcp-pin-use pattern). */
 async function adminLoginToken(request: APIRequestContext): Promise<string> {
-  const res = await request.post(`${SERVER_URL}/api/auth/login`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/auth/login`, {
     data: { username: "admin", password: "admin123" },
     timeout: 8000,
   });
@@ -124,7 +124,7 @@ async function createConnector(
   token: string,
   overrides: Record<string, unknown> = {}
 ): Promise<Record<string, unknown>> {
-  const res = await request.post(`${SERVER_URL}/api/connectors`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/connectors`, {
     headers: { Authorization: `Bearer ${token}` },
     data: {
       platform: "discord",
@@ -145,7 +145,7 @@ async function validateToken(
   token: string,
   botToken: string
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const res = await request.post(`${SERVER_URL}/api/connectors/discord/validate`, {
+  const res = await request.post(`${SERVER_ORIGIN}/api/connectors/discord/validate`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { platform: "discord", botToken },
     timeout: 8000,
@@ -262,10 +262,13 @@ test.describe("199-05 — Discord connector E2E full-mock (D-11)", () => {
     // Teardown: clear overrides + stop fakes FIRST (module reset — must not
     // survive other tests), then delete the connector rows created by this run.
     await request.post(`${HELPER_BASE}/stop`, { timeout: 8000 }).catch(() => {});
+    // EE move (260930-l4q): agent-seam explicit clear (see telegram spec).
+    await request.post(`${HELPER_BASE}/agent-stub`, { data: { reply: null }, timeout: 8000 }).catch(() => {});
+
     if (setup?.adminToken) {
       for (const id of [setup.connectorId, ...createdConnectorIds]) {
         await request
-          .delete(`${SERVER_URL}/api/connectors/${id}`, {
+          .delete(`${SERVER_ORIGIN}/api/connectors/${id}`, {
             headers: { Authorization: `Bearer ${setup.adminToken}` },
             timeout: 8000,
           })
@@ -292,7 +295,7 @@ test.describe("199-05 — Discord connector E2E full-mock (D-11)", () => {
     expect(status.gwPort).toBeGreaterThan(0);
 
     // (b) serializeConnector discipline: hasBotToken true, NO token material.
-    const res = await request.get(`${SERVER_URL}/api/connectors/${setup!.connectorId}`, {
+    const res = await request.get(`${SERVER_ORIGIN}/api/connectors/${setup!.connectorId}`, {
       headers: { Authorization: `Bearer ${setup!.adminToken}` },
       timeout: 8000,
     });
@@ -314,7 +317,7 @@ test.describe("199-05 — Discord connector E2E full-mock (D-11)", () => {
     expect(body.botDisplayName).toBe(FAKE_BOT_DISPLAY);
 
     // D-05: validate is side-effect-free — NOTHING persists.
-    const detail = await request.get(`${SERVER_URL}/api/connectors/${setup!.connectorId}`, {
+    const detail = await request.get(`${SERVER_ORIGIN}/api/connectors/${setup!.connectorId}`, {
       headers: { Authorization: `Bearer ${setup!.adminToken}` },
       timeout: 8000,
     });
@@ -475,7 +478,7 @@ test.describe("199-05 — Discord connector E2E full-mock (D-11)", () => {
       "a guild message must never reach the REST fake (no reply)"
     ).toBe(false);
 
-    const chatsRes = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats`, {
+    const chatsRes = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, {
       headers: { Authorization: `Bearer ${setup!.adminToken}` },
       timeout: 8000,
     });
@@ -507,7 +510,7 @@ test.describe("199-05 — Discord connector E2E full-mock (D-11)", () => {
   test("(i) chat list → the connector chat carries connectorPlatform 'discord' + the 'Discord: ' name prefix", async ({ request }) => {
     test.skip(!setup, skipReason ?? "setup incomplete");
     // The (d) row's chat already exists — assert on the workspace chat list.
-    const res = await request.get(`${SERVER_URL}/api/workspaces/${WORKSPACE_ID}/chats`, {
+    const res = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, {
       headers: { Authorization: `Bearer ${setup!.adminToken}` },
       timeout: 8000,
     });
@@ -557,7 +560,7 @@ test.describe("199-05 — Discord connector E2E full-mock (D-11)", () => {
     const deadline = Date.now() + 15_000;
     let flipped: Record<string, unknown> | null = null;
     while (Date.now() < deadline) {
-      const res = await request.get(`${SERVER_URL}/api/connectors/${connectorId}`, {
+      const res = await request.get(`${SERVER_ORIGIN}/api/connectors/${connectorId}`, {
         headers: { Authorization: `Bearer ${setup!.adminToken}` },
         timeout: 8000,
       });

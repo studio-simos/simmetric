@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -13,10 +13,12 @@ import { simpleGit } from "simple-git";
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
+import { SLUG_PATTERN } from "@simmetric-chat/shared";
 import type { CreatePageInput, UpdatePageInput } from "@simmetric-chat/shared";
 import { deriveTitle, UUID_RE, PLACEHOLDERS } from "../utils/deriveTitle";
 import { validateWritablePath } from "../utils/archivePath";
 import { MULTI_CONFIG_TSVECTOR } from "./ftsService";
+import { withPageLock } from "./wikiLockService";
 
 const ARCHIVES_BASE = path.resolve(process.cwd(), "storage/archives");
 
@@ -189,98 +191,118 @@ export async function createPage(
   // deterministic article slugs), honor it as the starting point instead of
   // deriving from the title — the generated god-node/community/index slugs are
   // part of the determinism contract and must not be re-derived or suffixed.
-  let slug = input.slug ?? slugify(resolvedTitle, "page");
+  //
+  // Phase 249 (WR-01): `createPageSchema` deliberately accepts `slug: ""` as
+  // the "derive at the service layer" signal, but `input.slug ?? slugify(...)`
+  // kept the empty string because it is a defined value. The row was then
+  // persisted with slug "" and its file addressed as `wiki/<category>/.md`,
+  // which no `/pages/:slug` route can reach and the backlink sink refuses.
+  // Truthiness on the trimmed value routes empty AND whitespace-only slugs
+  // through the same derivation as an omitted one, while a supplied canonical
+  // slug is still honoured verbatim.
+  const requestedSlug = input.slug?.trim();
+  let slug = requestedSlug ? requestedSlug : slugify(resolvedTitle, "page");
 
-  for (let attempt = 0; attempt < MAX_SLUG_RETRIES; attempt++) {
-    slug = await resolveCollision(archiveDir, archiveId, slug, category);
+  // Scaling follow-up: EVERY write to an archive's git repository is
+  // serialized on the archive — the page routes, OCR, synthesis, import and
+  // the wiki approval path all land here, and an unlocked commit let two of
+  // them race on `index.lock`. Re-entrant, so a caller that already holds the
+  // lock (the wiki approval path) nests instead of deadlocking.
+  return withPageLock(archiveId, slug, async () => {
+    for (let attempt = 0; attempt < MAX_SLUG_RETRIES; attempt++) {
+      slug = await resolveCollision(archiveDir, archiveId, slug, category);
 
-    const relativeFilePath = path.join("wiki", category, `${slug}.md`);
-    const filePath = path.join(archiveDir, relativeFilePath);
+      const relativeFilePath = path.join("wiki", category, `${slug}.md`);
+      const filePath = path.join(archiveDir, relativeFilePath);
 
-    validateWritablePath(archiveDir, relativeFilePath);
+      validateWritablePath(archiveDir, relativeFilePath);
 
-    const fileDir = path.dirname(filePath);
-    await fs.mkdir(fileDir, { recursive: true });
-    await fs.writeFile(filePath, input.content, "utf-8");
+      const fileDir = path.dirname(filePath);
+      await fs.mkdir(fileDir, { recursive: true });
+      await fs.writeFile(filePath, input.content, "utf-8");
 
-    try {
-      page = await prisma.archivePage.create({
-        data: {
-          archiveId,
-          slug,
-          title: resolvedTitle,
-          category,
-          frontmatter: (Object.keys(frontmatterData).length > 0 ? frontmatterData : undefined) as Prisma.InputJsonValue,
-          bodyText,
-          contentHash,
-          wikilinks,
-          createdBy: userId,
-        },
-      });
-      break; // Success — exit retry loop
-    } catch (err: unknown) {
-      const error = err as { code?: string };
-      if (error.code === "P2002" && attempt < MAX_SLUG_RETRIES - 1) {
-        // Unique constraint violation — slug was claimed concurrently.
-        // Clean up the file we just wrote (the winner owns the file).
-        try {
-          await fs.unlink(filePath);
-        } catch { /* best-effort cleanup */ }
-        logger.warn("[archive] Slug collision detected, retrying", {
-          archiveId,
-          slug,
-          attempt,
+      try {
+        page = await prisma.archivePage.create({
+          data: {
+            archiveId,
+            slug,
+            title: resolvedTitle,
+            category,
+            frontmatter: (Object.keys(frontmatterData).length > 0 ? frontmatterData : undefined) as Prisma.InputJsonValue,
+            bodyText,
+            contentHash,
+            wikilinks,
+            createdBy: userId,
+          },
         });
-        // Continue from the suffixed candidate — resetting to the base slug
-        // would re-probe the exact slug that just collided (and re-write its
-        // file). The next resolveCollision() pass suffixes it further.
-        continue;
+        break; // Success — exit retry loop
+      } catch (err: unknown) {
+        const error = err as { code?: string };
+        if (error.code === "P2002" && attempt < MAX_SLUG_RETRIES - 1) {
+          // Unique constraint violation — slug was claimed concurrently.
+          // Clean up the file we just wrote (the winner owns the file).
+          try {
+            await fs.unlink(filePath);
+          } catch { /* best-effort cleanup */ }
+          logger.warn("[archive] Slug collision detected, retrying", {
+            archiveId,
+            slug,
+            attempt,
+          });
+          // Continue from the suffixed candidate — resetting to the base slug
+          // would re-probe the exact slug that just collided (and re-write its
+          // file). The next resolveCollision() pass suffixes it further.
+          continue;
+        }
+        throw err;
       }
-      throw err;
     }
-  }
 
-  if (!page) {
-    throw new Error(`Failed to create page after ${MAX_SLUG_RETRIES} retries`);
-  }
+    if (!page) {
+      throw new Error(`Failed to create page after ${MAX_SLUG_RETRIES} retries`);
+    }
+    // Narrowed once: `page` is a mutable binding captured by the logEvent
+    // callback below, and TS drops the narrowing across a closure boundary.
+    const createdPage = page;
 
-  // Maintain the tsvector FTS column (quick 260811-lxh) — best-effort,
-  // non-blocking: the page row is already committed.
-  await setSearchVector(page.id, bodyText);
+    // Maintain the tsvector FTS column (quick 260811-lxh) — best-effort,
+    // non-blocking: the page row is already committed.
+    await setSearchVector(page.id, bodyText);
 
-  logger.info("[archive] Page created", {
-    archiveId,
-    slug,
-    title: resolvedTitle,
-    category,
-  });
-
-  try {
-    const relativeFilePath = path.join("wiki", category, `${slug}.md`);
-    const git = simpleGit(archiveDir);
-    await git.add(relativeFilePath);
-    await git.commit(`page:create ${relativeFilePath}`);
-  } catch (err: unknown) {
-    logger.error("[archive] Git commit failed for page create", {
-      error: (err as Error).message,
+    logger.info("[archive] Page created", {
       archiveId,
       slug,
+      title: resolvedTitle,
+      category,
     });
-  }
 
-  logEvent("archive_page", page.id, "archive_page.created", userId, {
-    archiveId,
-    slug,
-    title: resolvedTitle,
-    category,
-  }).catch((err) => {
-    logger.error("[archive] Failed to log event", {
-      error: (err as Error).message,
-      pageId: page.id,
+    try {
+      const relativeFilePath = path.join("wiki", category, `${slug}.md`);
+      const git = simpleGit(archiveDir);
+      await git.add(relativeFilePath);
+      await git.commit(`page:create ${relativeFilePath}`);
+    } catch (err: unknown) {
+      logger.error("[archive] Git commit failed for page create", {
+        error: (err as Error).message,
+        archiveId,
+        slug,
+      });
+    }
+
+    logEvent("archive_page", createdPage.id, "archive_page.created", userId, {
+      archiveId,
+      slug,
+      title: resolvedTitle,
+      category,
+    }).catch((err) => {
+      logger.error("[archive] Failed to log event", {
+        error: (err as Error).message,
+        pageId: createdPage.id,
+      });
     });
+
+    return createdPage;
   });
-
-  return page;
 }
 
 /**
@@ -337,6 +359,9 @@ async function maybeMigrateFonti<
     if (archive) {
       const archiveDir = path.join(ARCHIVES_BASE, archive.slug);
       const relativePath = path.join("wiki", page.category, `${page.slug}.md`);
+      // DB-derived path: same containment gate as every other write sink. The
+      // surrounding catch logs the rejection and keeps the in-memory migration.
+      validateWritablePath(archiveDir, relativePath);
       const filePath = path.join(archiveDir, relativePath);
       const migratedContent = matter.stringify(page.bodyText, migratedFm);
       await fs.writeFile(filePath, migratedContent, "utf-8");
@@ -446,78 +471,107 @@ export async function updatePage(
     effectiveContent = matter.stringify(preParsed.content, migratedFm);
   }
 
-  const newFileDir = path.dirname(newFilePath);
-  await fs.mkdir(newFileDir, { recursive: true });
-  await fs.writeFile(newFilePath, effectiveContent, "utf-8");
-
-  if (oldCategory !== newCategory || slugChanged) {
-    const oldFilePath = path.join(archiveDir, oldRelativePath);
+  // One containment decision for BOTH old-path sinks (T-249-19/T-249-20):
+  // `fs.unlink` and `git.rm` are driven by the same DB-derived relative path,
+  // so a poisoned `category`/`slug` must be refused at both or at neither.
+  // The check is a pure string operation taken before the lock body, so a
+  // concurrent writer cannot change its outcome.
+  const moving = oldCategory !== newCategory || slugChanged;
+  let oldPathWritable = false;
+  if (moving) {
     try {
-      await fs.unlink(oldFilePath);
+      validateWritablePath(archiveDir, oldRelativePath);
+      oldPathWritable = true;
     } catch (err: unknown) {
-      logger.warn(
-        "[archive] Could not remove old page file after move",
-        { error: (err as Error).message, oldPath: oldFilePath },
-      );
+      logger.warn("[archive] Refusing DB-derived old path outside wiki/", {
+        error: (err as Error).message,
+        oldPath: oldRelativePath,
+      });
     }
   }
 
-  const contentHash = crypto
-    .createHash("sha256")
-    .update(effectiveContent)
-    .digest("hex");
+  // The file move, the row update and the commit are ONE critical section:
+  // a peer replica committing into the same repository meanwhile is exactly
+  // the interleaving this lock exists to prevent. `propagateRename` below is
+  // deliberately OUTSIDE it — it updates other pages through this same
+  // function, and re-entrancy only covers one chain, not sibling page locks.
+  const updated = await withPageLock(archiveId, slug, async () => {
+    const newFileDir = path.dirname(newFilePath);
+    await fs.mkdir(newFileDir, { recursive: true });
+    await fs.writeFile(newFilePath, effectiveContent, "utf-8");
 
-  const parsed = matter(effectiveContent);
-  const frontmatterData = parsed.data;
-  const bodyText = parsed.content;
-  const wikilinks = extractWikilinks(bodyText);
-
-  const updated = await prisma.archivePage.update({
-    where: { id: existing.id, updatedAt: existing.updatedAt },
-    data: {
-      title: input.title ?? existing.title,
-      slug: newSlug,
-      category: newCategory,
-      frontmatter:
-        (Object.keys(frontmatterData).length > 0 ? frontmatterData : undefined) as Prisma.InputJsonValue,
-      bodyText,
-      contentHash,
-      wikilinks,
-    },
-  }).catch((err: unknown) => {
-    const error = err as { code?: string };
-    if (error.code === "P2025") {
-      throw new Error(`Conflict: page was modified concurrently (${archiveId}/${slug})`);
+    if (moving && oldPathWritable) {
+      const oldFilePath = path.join(archiveDir, oldRelativePath);
+      try {
+        await fs.unlink(oldFilePath);
+      } catch (err: unknown) {
+        logger.warn(
+          "[archive] Could not remove old page file after move",
+          { error: (err as Error).message, oldPath: oldFilePath },
+        );
+      }
     }
-    throw err;
-  });
 
-  logger.info("[archive] Page updated", {
-    archiveId,
-    slug: newSlug,
-    oldCategory,
-    newCategory,
-    slugChanged,
-  });
+    const contentHash = crypto
+      .createHash("sha256")
+      .update(effectiveContent)
+      .digest("hex");
 
-  // Maintain the tsvector FTS column (quick 260811-lxh) — best-effort,
-  // non-blocking: the page row is already committed.
-  await setSearchVector(updated.id, bodyText);
+    const parsed = matter(effectiveContent);
+    const frontmatterData = parsed.data;
+    const bodyText = parsed.content;
+    const wikilinks = extractWikilinks(bodyText);
 
-  try {
-    const git = simpleGit(archiveDir);
-    if (oldCategory !== newCategory || slugChanged) {
-      await git.rm(oldRelativePath);
-    }
-    await git.add(newRelativePath);
-    await git.commit(`page:update ${newRelativePath}`);
-  } catch (err: unknown) {
-    logger.error("[archive] Git commit failed for page update", {
-      error: (err as Error).message,
+    const updated = await prisma.archivePage.update({
+      where: { id: existing.id, updatedAt: existing.updatedAt },
+      data: {
+        title: input.title ?? existing.title,
+        slug: newSlug,
+        category: newCategory,
+        frontmatter:
+          (Object.keys(frontmatterData).length > 0 ? frontmatterData : undefined) as Prisma.InputJsonValue,
+        bodyText,
+        contentHash,
+        wikilinks,
+      },
+    }).catch((err: unknown) => {
+      const error = err as { code?: string };
+      if (error.code === "P2025") {
+        throw new Error(`Conflict: page was modified concurrently (${archiveId}/${slug})`);
+      }
+      throw err;
+    });
+
+    logger.info("[archive] Page updated", {
       archiveId,
       slug: newSlug,
+      oldCategory,
+      newCategory,
+      slugChanged,
     });
-  }
+
+    // Maintain the tsvector FTS column (quick 260811-lxh) — best-effort,
+    // non-blocking: the page row is already committed.
+    await setSearchVector(updated.id, bodyText);
+
+    try {
+      const git = simpleGit(archiveDir);
+      // The SAME containment decision drives the git sink: an old path
+      // refused for `fs.unlink` must never be removed from the index either.
+      if (moving && oldPathWritable) {
+        await git.rm(oldRelativePath);
+      }
+      await git.add(newRelativePath);
+      await git.commit(`page:update ${newRelativePath}`);
+    } catch (err: unknown) {
+      logger.error("[archive] Git commit failed for page update", {
+        error: (err as Error).message,
+        archiveId,
+        slug: newSlug,
+      });
+    }
+    return updated;
+  });
 
   logEvent("archive_page", updated.id, "archive_page.updated", userId, {
     archiveId,
@@ -589,48 +643,63 @@ export async function deleteGeneratedPages(
   // MCPConnection uninstall hard-delete exception (AGENTS.md). NOT a soft
   // delete — soft-deleted rows hold the (archiveId, slug) unique index and
   // accumulate (Pitfall 6). deleteMany bypasses withSoftDelete().
-  await prisma.archivePage.deleteMany({ where: { archiveId, category } });
+  // Bulk variant of the same critical section: the deleteMany and the single
+  // cleanup commit belong to the archive repository, so another replica's
+  // commit must not land between them.
+  await withPageLock(archiveId, category, async () => {
+    await prisma.archivePage.deleteMany({ where: { archiveId, category } });
 
-  // File + git cleanup — best-effort. A failure here MUST NOT throw; the DB
-  // delete is the load-bearing step. Mirrors deletePage:566-580 but bulk.
-  const archive = await prisma.archive.findFirst({
-    where: { id: archiveId },
-    select: { slug: true },
-  });
-  if (archive) {
-    const archiveDir = path.join(ARCHIVES_BASE, archive.slug);
-    let git: ReturnType<typeof simpleGit> | null = null;
-    try {
-      git = simpleGit(archiveDir);
-    } catch {
-      git = null;
-    }
-    let removedAnyFile = false;
-    for (const p of prior) {
-      const relativePath = path.join("wiki", category, `${p.slug}.md`);
-      const filePath = path.join(archiveDir, relativePath);
+    // File + git cleanup — best-effort. A failure here MUST NOT throw; the DB
+    // delete is the load-bearing step. Mirrors deletePage:566-580 but bulk.
+    const archive = await prisma.archive.findFirst({
+      where: { id: archiveId },
+      select: { slug: true },
+    });
+    if (archive) {
+      const archiveDir = path.join(ARCHIVES_BASE, archive.slug);
+      let git: ReturnType<typeof simpleGit> | null = null;
       try {
-        await fs.unlink(filePath);
-        removedAnyFile = true;
+        git = simpleGit(archiveDir);
       } catch {
-        /* best-effort — file may already be gone */
+        git = null;
       }
-      if (git) {
+      let removedAnyFile = false;
+      for (const p of prior) {
+        const relativePath = path.join("wiki", category, `${p.slug}.md`);
         try {
-          await git.rm(relativePath);
+          validateWritablePath(archiveDir, relativePath);
+        } catch (err: unknown) {
+          logger.warn("[archive] Skipping delete of an unsafe page path", {
+            archiveId,
+            slug: p.slug,
+            error: (err as Error).message,
+          });
+          continue;
+        }
+        const filePath = path.join(archiveDir, relativePath);
+        try {
+          await fs.unlink(filePath);
+          removedAnyFile = true;
         } catch {
-          /* best-effort — git rm fails if the file was never tracked */
+          /* best-effort — file may already be gone */
+        }
+        if (git) {
+          try {
+            await git.rm(relativePath);
+          } catch {
+            /* best-effort — git rm fails if the file was never tracked */
+          }
+        }
+      }
+      if (git && removedAnyFile) {
+        try {
+          await git.commit("wiki-graph: cleanup prior generated pages");
+        } catch {
+          /* best-effort — nothing to commit if no tracked files changed */
         }
       }
     }
-    if (git && removedAnyFile) {
-      try {
-        await git.commit("wiki-graph: cleanup prior generated pages");
-      } catch {
-        /* best-effort — nothing to commit if no tracked files changed */
-      }
-    }
-  }
+  });
 
   logger.info("[archive] deleteGeneratedPages hard-deleted rows", {
     archiveId,
@@ -657,50 +726,56 @@ export async function deletePage(archiveId: string, slug: string) {
   }
 
   // Soft-delete the DB record
-  await prisma.archivePage.update({
-    where: { id: existing.id },
-    data: { deletedAt: new Date() },
-  });
+  // Same critical-section rule as the create/update paths: the row flip and
+  // the `git rm` commit must not interleave with another replica's commit.
+  return withPageLock(archiveId, slug, async () => {
+    await prisma.archivePage.update({
+      where: { id: existing.id },
+      data: { deletedAt: new Date() },
+    });
 
-  // Remove the .md file from disk
-  const archive = await prisma.archive.findFirst({
-    where: { id: archiveId, deletedAt: null },
-  });
-  if (archive) {
-    const archiveDir = path.join(ARCHIVES_BASE, archive.slug);
-    const relativePath = path.join("wiki", existing.category, `${slug}.md`);
-    const filePath = path.join(archiveDir, relativePath);
+    // Remove the .md file from disk
+    const archive = await prisma.archive.findFirst({
+      where: { id: archiveId, deletedAt: null },
+    });
+    if (archive) {
+      const archiveDir = path.join(ARCHIVES_BASE, archive.slug);
+      const relativePath = path.join("wiki", existing.category, `${slug}.md`);
+      // Fail closed: a DB-derived path outside wiki/ must never be unlinked.
+      validateWritablePath(archiveDir, relativePath);
+      const filePath = path.join(archiveDir, relativePath);
 
-    try {
-      await fs.unlink(filePath);
-
-      // Git rm the deleted file
       try {
-        const git = simpleGit(archiveDir);
-        await git.rm(relativePath);
-        await git.commit(`page:delete ${relativePath}`);
-      } catch (gitErr: unknown) {
-        logger.error("[archive] Git rm failed for page delete", {
-          error: (gitErr as Error).message,
-          archiveId,
-          slug,
+        await fs.unlink(filePath);
+
+        // Git rm the deleted file
+        try {
+          const git = simpleGit(archiveDir);
+          await git.rm(relativePath);
+          await git.commit(`page:delete ${relativePath}`);
+        } catch (gitErr: unknown) {
+          logger.error("[archive] Git rm failed for page delete", {
+            error: (gitErr as Error).message,
+            archiveId,
+            slug,
+          });
+        }
+      } catch (fsErr: unknown) {
+        logger.warn("[archive] Could not remove page file during delete", {
+          error: (fsErr as Error).message,
+          filePath,
         });
       }
-    } catch (fsErr: unknown) {
-      logger.warn("[archive] Could not remove page file during delete", {
-        error: (fsErr as Error).message,
-        filePath,
-      });
     }
-  }
 
-  logger.info("[archive] Page deleted", {
-    archiveId,
-    slug,
-    title: existing.title,
+    logger.info("[archive] Page deleted", {
+      archiveId,
+      slug,
+      title: existing.title,
+    });
+
+    return { message: "Page deleted successfully" };
   });
-
-  return { message: "Page deleted successfully" };
 }
 
 /**
@@ -773,6 +848,23 @@ export async function rebuildIndex(
           typeof frontmatterData.slug === "string"
         ) {
           recordSlug = frontmatterData.slug;
+        }
+        // The frontmatter slug (and the on-disk filename) is UNTRUSTED input,
+        // and this value is written to the DB and later joined into file
+        // paths. Phase 249 (WR-04): `SLUG_PATTERN` is the ONE page-slug
+        // charset the create/update schemas, the `/pages/:slug` routes and the
+        // backlink sink enforce — a local literal that also blessed dots and
+        // underscores produced rows that were unreadable and silently lost
+        // their backlinks. Anything outside the shared charset falls back to
+        // the SLUGIFIED filename, so the fallback itself is canonical.
+        if (!SLUG_PATTERN.test(recordSlug)) {
+          const fallbackSlug = slugify(pageSlug, "page");
+          logger.warn("[archive] Ignoring unsafe frontmatter slug during reindex", {
+            archiveId,
+            frontmatterSlug: recordSlug,
+            fallback: fallbackSlug,
+          });
+          recordSlug = fallbackSlug;
         }
 
         const upserted = await prisma.archivePage.upsert({

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -13,6 +13,7 @@ import { Router } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requirePermission } from "../middleware/rbac";
+import { assertSectionModify } from "../services/visibilityService"; // Phase 219 (SETP-02): section-modify gate
 import {
   createSubUserSchema,
   resetSubUserPasswordSchema,
@@ -28,9 +29,11 @@ import {
   replaceSubUserPermissions,
   setSubUserDisabled,
   resetSubUserPassword,
+  removeSubUser,
 } from "../services/agencyUserService";
 import { logEvent } from "../services/eventLogService";
 import prisma from "../utils/prisma";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 
@@ -50,7 +53,7 @@ router.use(tenantContextMiddleware);
  *           schema:
  *             $ref: '#/components/schemas/CreateSubUserInput'
  */
-router.post("/users", requirePermission("agency:users:manage"), async (req, res) => {
+router.post("/users", requirePermission("agency:users:manage"), assertSectionModify("team"), async (req, res) => {
   try {
     const parsed = createSubUserSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -83,7 +86,7 @@ router.get("/ceiling", requirePermission("agency:users:manage"), async (req, res
   try {
     res.json(await getSponsorCeiling(req.userId!));
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -105,7 +108,7 @@ router.get(
         res.status(err.status).json(err.payload);
         return;
       }
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -148,7 +151,7 @@ router.put(
         res.status(err.status).json(err.payload);
         return;
       }
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -173,7 +176,7 @@ router.post(
         res.status(err.status).json(err.payload);
         return;
       }
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -198,10 +201,31 @@ router.post(
         res.status(err.status).json(err.payload);
         return;
       }
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      sendInternalServerError(res, err);
     }
   },
 );
+
+/**
+ * @openapi
+ * /agency/users/{id}:
+ *   delete:
+ *     tags: [Agency]
+ *     summary: Soft-remove a sub-user — tombstones the sponsorship (frees the seat) and disables the account; deletes no data
+ */
+router.delete("/users/:id", requirePermission("agency:users:manage"), async (req, res) => {
+  try {
+    const result = await removeSubUser(req.userId!, req.params.id as string);
+    logEvent("user", result.id, "subuser.removed", req.userId!, {}).catch(() => {});
+    res.json(result);
+  } catch (err: unknown) {
+    if (err instanceof AgencyError) {
+      res.status(err.status).json(err.payload);
+      return;
+    }
+    sendInternalServerError(res, err);
+  }
+});
 
 /**
  * @openapi
@@ -225,7 +249,7 @@ router.post(
         res.status(err.status).json(err.payload);
         return;
       }
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -242,7 +266,7 @@ router.get("/users", requirePermission("agency:users:manage"), async (req, res) 
     const users = await listSubUsers(req.userId!);
     res.json({ users });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    sendInternalServerError(res, err);
   }
 });
 
@@ -263,7 +287,7 @@ router.get("/users/:id", requirePermission("agency:users:manage"), async (req, r
     }
     res.json({ user });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    sendInternalServerError(res, err);
   }
 });
 

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -72,13 +72,9 @@ describe("applyTenantReadScope — SCOPED OPS (group 1)", () => {
 
 describe("applyTenantReadScope — UNTOUCHED OPS (group 2)", () => {
   const untouchedOps = [
-    "findUnique",
-    "findUniqueOrThrow",
     "upsert",
     "create",
     "createMany",
-    "update",
-    "delete",
   ] as const;
 
   for (const operation of untouchedOps) {
@@ -89,6 +85,51 @@ describe("applyTenantReadScope — UNTOUCHED OPS (group 2)", () => {
       expect(out).toBeNull(); // skip signal — args returned unmodified downstream
       // Byte-equal check on the caller's object: untouched.
       expect(args).toEqual({ where: { id: "w1" }, data: { name: "x" } });
+    });
+  }
+});
+
+describe("applyTenantReadScope — PK-KEYED READS (group 2b)", () => {
+  for (const operation of ["findUnique", "findUniqueOrThrow", "update", "delete"] as const) {
+    it(`${operation} spreads the store org beside the unique key`, () => {
+      const out = applyTenantReadScope({
+        model: "Workspace",
+        operation,
+        args: { where: { id: "w1" } },
+        store: ORG_STORE,
+      });
+
+      // No top-level AND (WhereUniqueInput): org rides as an extra scalar.
+      expect(out).toEqual({ where: { id: "w1", organizationId: "org-a" } });
+    });
+
+    it(`${operation} overrides a caller-supplied organizationId (fail closed)`, () => {
+      const out = applyTenantReadScope({
+        model: "Workspace",
+        operation,
+        args: { where: { id: "w1", organizationId: "org-x" } },
+        store: ORG_STORE,
+      });
+
+      expect(out).toEqual({ where: { id: "w1", organizationId: "org-a" } });
+    });
+
+    it(`${operation} with no caller where still carries the org filter`, () => {
+      const out = applyTenantReadScope({
+        model: "Workspace",
+        operation,
+        args: {},
+        store: ORG_STORE,
+      });
+
+      expect(out).toEqual({ where: { organizationId: "org-a" } });
+    });
+
+    it(`${operation} on a NON-tenant model is untouched`, () => {
+      const args: any = { where: { id: "u1" } };
+      const out = applyTenantReadScope({ model: "User", operation, args, store: ORG_STORE });
+      expect(out).toBeNull();
+      expect(args.where).toEqual({ id: "u1" });
     });
   }
 });
@@ -139,7 +180,7 @@ describe("applyTenantReadScope — CALLER ORG COEXISTS (group 4)", () => {
 });
 
 describe("applyTenantReadScope — BYPASS STORE (group 5, D-05)", () => {
-  const scopedOps = ["findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy", "updateMany", "deleteMany"];
+  const scopedOps = ["findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy", "updateMany", "deleteMany", "findUnique", "findUniqueOrThrow", "update", "delete"];
 
   for (const operation of scopedOps) {
     it(`${operation} with bypass store → args unmodified`, () => {
@@ -152,7 +193,7 @@ describe("applyTenantReadScope — BYPASS STORE (group 5, D-05)", () => {
 });
 
 describe("applyTenantReadScope — ABSENT STORE (group 6, jobs/boot)", () => {
-  const scopedOps = ["findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy", "updateMany", "deleteMany"];
+  const scopedOps = ["findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy", "updateMany", "deleteMany", "findUnique", "findUniqueOrThrow", "update", "delete"];
 
   for (const operation of scopedOps) {
     it(`${operation} with store undefined → args unmodified (Pitfall-8-safe skip)`, () => {
@@ -186,7 +227,7 @@ describe("applyTenantReadScope — NON-TENANT MODELS (group 7)", () => {
 });
 
 describe("TENANT_READ_MODELS INVENTORY (group 8)", () => {
-  it("contains exactly the 26 direct non-null-org models (spot-assert all 26)", () => {
+  it("contains exactly the 28 direct non-null-org models (spot-assert all 28)", () => {
     const expected = [
       "ApiKey",
       "AgentSkill",
@@ -195,18 +236,23 @@ describe("TENANT_READ_MODELS INVENTORY (group 8)", () => {
       "Chat",
       "ChatFolder",
       "ChatMessage",
-      // Phase 198 (ECCO-01, D-01): chat-connector org-carrying models join
-      // the AND-merge (the webhook tenant slot runs inside runInTenant;
-      // ConnectorMessage stays OUT — no org column, Tier-B transitive via
-      // the session's connector row).
+      // Phase 198 (ECCO-01, D-01): the org-carrying ChatConnector joins the
+      // AND-merge (the webhook tenant slot runs inside runInTenant).
+      // ConnectorSession and ConnectorMessage stay OUT — neither has an
+      // organizationId column, so both are Tier-B, scoped transitively via
+      // the org-owned connector row.
       "ChatConnector",
-      "ConnectorSession",
       // DlpPattern EXCLUDED as of 185-05 CR-02: the extension's outer AND
       // would drop the default-org built-in rows from every non-default
       // org's scan (DLP fail-open); dlpPatternService carries the
       // org-explicit contract (orgs' customs OR isBuiltIn) itself —
       // documented class exemption (ProviderPreset/McpCatalogEntry pattern).
       "Document",
+      // Phase 248 (CORE-02 / UNMASK-06): the unmask audit table carries a
+      // direct non-null organizationId column, so non-admin reads AND-merge
+      // the org. The admin-gated plugin mount bypasses this extension and
+      // therefore adds its own explicit organizationId filter (plan 07).
+      "DlpUnmaskEvent",
       "MCPConnection",
       "OcrJob",
       "OrganizationMember",
@@ -217,6 +263,8 @@ describe("TENANT_READ_MODELS INVENTORY (group 8)", () => {
       "PushSubscription",
       "SynthesisRun",
       "UploadDraft",
+      // Web Studio models are plugin-owned (schema-webstudio.prisma) and not
+      // in the core tenant-scoped set.
       "Webhook",
       "Widget",
       "WidgetWorkspace",
@@ -227,7 +275,11 @@ describe("TENANT_READ_MODELS INVENTORY (group 8)", () => {
       "WorkspaceTokenUsage",
     ];
     // Phase 190 (SKIL-01 A1): AgentSkill joins the AND-merge (26 models).
-    // Phase 198 (ECCO-01): 26 → 28 with ChatConnector + ConnectorSession.
+    // Phase 198 (ECCO-01): 26 → 27 with ChatConnector. ConnectorSession was
+    // briefly listed too, but it has no organizationId column: the extension
+    // injected a nonexistent scalar into findUnique and Prisma rejected the
+    // query at runtime (connector session resolution 500).
+    // Phase 248 (CORE-02 / UNMASK-06): 27 → 28 with DlpUnmaskEvent.
     expect(TENANT_READ_MODELS.size).toBe(28);
     for (const name of expected) {
       expect(TENANT_READ_MODELS.has(name)).toBe(true);

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -143,9 +143,12 @@ describe("ocrPage", () => {
 
     await ocrPage(testImageBuffer, 1, 1, testModelConfig.name, testModelConfig);
 
-    expect(mockGetOllamaClient).toHaveBeenCalledWith("http://ollama:11434", {
-      timeoutMs: 600000,
-    });
+    expect(mockGetOllamaClient).toHaveBeenCalledWith(
+      "http://ollama:11434",
+      { timeoutMs: 600000 },
+      // Phase 221 (D-04): the third ledgerCtx arg (pipeline: "ocr").
+      { pipeline: "ocr" },
+    );
   });
 
   // Test: Calls the generate endpoint with correct body structure
@@ -252,6 +255,28 @@ describe("ocrPage", () => {
   });
 
   // Test: sets truncated=false for normal done_reason "stop" (no truncation log)
+  // quick FT-2 (20261006-ocr-pricing): the prompt-side split
+  it("captures prompt_eval_count as promptTokens (the image+prompt billing side)", async () => {
+    mockGenerate.mockResolvedValueOnce(
+      createFakeStream([
+        { response: "text", done: false },
+        { response: "more", done: true, eval_count: 30, prompt_eval_count: 5100 },
+      ]),
+    );
+    const result = await ocrPage(testImageBuffer, 1, 1, testModelConfig.name, testModelConfig);
+    expect(result.tokensUsed).toBe(30);
+    expect(result.promptTokens).toBe(5100);
+  });
+
+  it("promptTokens = 0 when the stream carries no prompt_eval_count (backward-compatible chunks)", async () => {
+    mockGenerate.mockResolvedValueOnce(
+      createFakeStream([{ response: "ok", done: true, eval_count: 1 }]),
+    );
+    const result = await ocrPage(testImageBuffer, 1, 1, testModelConfig.name, testModelConfig);
+    expect(result.tokensUsed).toBe(1);
+    expect(result.promptTokens).toBe(0);
+  });
+
   it("sets truncated=false (or undefined) for normal done_reason stop", async () => {
     mockShow.mockResolvedValueOnce({ model_info: {} });
     mockGenerate.mockResolvedValueOnce(

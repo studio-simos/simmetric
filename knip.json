@@ -14,8 +14,10 @@
   //    (`path.resolve(...)`), which knip's vite plugin does NOT auto-detect —
   //    without the manual entry all 15 `src/widget/**` files false-flag as
   //    unused (observed in the config-less run).
-  //  - `src/App.tsx` is a manual frontend entry (auto-detection only covers
-  //    main.tsx via index.html).
+  //  - `src/router.tsx`, `src/start.ts` and `src/server.ts` are the manual
+  //    frontend entries: TanStack Start/Nitro load them at boot by file
+  //    convention (`src/start.ts` is auto-installed when absent, `server.ts`
+  //    is the Nitro entry), so no static import connects them to the graph.
   //  - Root `scripts/*` + `turbo.json` are root workspace entries or the
   //    utility scripts flag as unused files.
   //  - `src-tauri/` has no package.json (only tauri.conf.json) — there is
@@ -31,9 +33,16 @@
   // SettingsPage imports DlpAuditPanel default while its test imports the
   // named binding. A style choice, not dead code — excluded via CLI
   // --exclude duplicateExports in the package.json knip script.
-  // pdftoppm: system binary (Poppler) installed in Docker images
-  // (apk poppler-utils — Dockerfile.server/collector); not an npm dep.
-  "ignoreBinaries": ["pdftoppm", "jest"],
+  // pdftoppm / pdfinfo: system binaries (Poppler) installed in Docker images
+  // (apk poppler-utils — Dockerfile.server/collector); pdfinfo is the OCR
+  // pre-measurement (Phase 252). Not npm deps.
+  // ss: system binary (iproute2) spawned by playwright.config.ts to tell a
+  // stale listener from a boot race (`execFileSync("ss", ["-ltnH"])`); it has
+  // no npm package and is present on every Linux runner/Docker image.
+  // rustc: Rust toolchain probe spawned by packages/wasm-core-node/build.mjs
+  // (`rustc -vV` host detection for the musl CRT flag); system binary, no
+  // npm package.
+  "ignoreBinaries": ["pdftoppm", "pdfinfo", "ss", "wasm-pack", "rustc"],
   // Exports tagged `/** @enterpriseConsumed */` are excluded from the report.
   // The tag marks the 12-name import surface consumed by the PRIVATE
   // enterprise sibling repo (root `link:` dep — knip cannot see it, and it
@@ -55,6 +64,23 @@
   // the named consumer — TODO/MODEL_COST_CONTROL_SPEC.md §2.7). Unlike the
   // enterprise tag, this one is time-boxed: when the consumer lands (or the
   // phase is descoped), REMOVE the tag and let the gate decide.
+  //
+  // Tag hints disposition (quick 261031-um9, knip 6.44.1) — `pnpm knip` passes
+  // `--no-tag-hints`, which suppresses the "Tag hints" REPORT CLASS only; it is
+  // exit-code-neutral. Tag hints (6.38.0+) fire when a tagged export is still
+  // referenced in-repo, and every hinted name appears TWICE because 6.39.0
+  // began reading entry export tags under the re-exported names — once at the
+  // `packages/shared/src/schemas/index.ts` `export *` barrel, once at its
+  // source schema file. They never change the exit code unless
+  // `--treat-tag-hints-as-errors` is passed (knip cli.js exit-code branch;
+  // printTagHints is a console.warn), and there is no config key for them.
+  // The `tags` exclusions below stay ACTIVE and are still load-bearing: the
+  // probe `knip --tags=-latentByDesign` (enterprise exclusion disabled)
+  // surfaces exactly one extra finding, `S3Provider`
+  // (packages/server/src/services/storageProvider.ts). Trade-off: a tag that
+  // stops doing work is now silent — the follow-up is to retire
+  // `@latentByDesign` tags whose consumer has landed when that inventory is
+  // re-audited (probe with the same `--tags=-…` override).
   "tags": ["-enterpriseConsumed", "-latentByDesign"],
   "ignore": [
     // Test trees are not production surface.
@@ -72,7 +98,54 @@
       // quick-task-triage-check.cjs exports are consumed by its own .test.cjs (root
     // trees are knip-entry-untraceable via relative require); both scripts are
     // manual/CI utility entry points — ignore file-level.
-    "ignore": ["scripts/prepare-public-release.cjs", "scripts/quick-task-triage-check.cjs"],
+    "ignore": ["scripts/prepare-public-release.cjs", "scripts/quick-task-triage-check.cjs",
+      // quick 261026-kmj (TB-05 E2E): both fixtures are resolved as STRING
+      // paths by e2e/plugin-ui-delivery.spec.ts — the bootstrap is the `tsx -r`
+      // argument of a spawned child and the fake plugin is required by THAT
+      // bootstrap's resolver override. No static import exists, so knip cannot
+      // trace them (same string-seam class as the createRequire entries in
+      // ignoreDependencies below).
+      "e2e/fixtures/plugin-ui-bootstrap.cts", "e2e/fixtures/plugin-ui-fake.cjs",
+      // quick 261031-um9 (knip 6.44 triage, trace-verified): these CLI scripts
+      // are root `scripts/*` entries, so `includeEntryExports: true` reports
+      // every named export of their `module.exports`. Each file is consumed
+      // ONLY by its sibling `.test.cjs`, and those consumers are untraceable
+      // to knip: they build the require path at runtime (`const gate =
+      // path.join(__dirname, …); require(gate)`), require inside a function
+      // body after `delete require.cache`, or read `mod.main` as a property.
+      // Tags cannot rescue them either — knip registers the members of an
+      // all-shorthand CJS `module.exports = { … }` with EMPTY_TAGS, so a
+      // `/** @public */` here is dead text. Suppression stays per-file (a
+      // `scripts/*` glob would exempt future dead code from the gate).
+      "scripts/changelog-check.cjs", // main -> changelog-check.test.cjs (mod.main)
+      "scripts/check-doc-facts.cjs", // extract*/checkClaims -> check-doc-facts.test.cjs (computed path)
+      "scripts/check-license-language.cjs", // findStaleReferences/EXCLUDES -> check-license-language.test.cjs (computed path)
+      "scripts/check-tracked-generated.cjs", // classify/SKIP_PREFIXES -> check-tracked-generated.test.cjs (computed path)
+      "scripts/check-windows-ledger.cjs", // validateLedger -> check-windows-ledger.test.cjs (computed path)
+      "scripts/license-check-self.cjs", // main -> license-check-self.test.cjs (mod.main)
+      "scripts/repo-boundary-check.cjs", // scanFiles/PRIVATE_PATTERNS/SKIP_PREFIXES -> repo-boundary-check.test.cjs (computed path)
+      "scripts/tier-boundary-check.cjs", // six exports -> tier-boundary-check.test.cjs (computed path)
+      "scripts/version-bump.cjs", // main -> version-bump.test.cjs + version-bump.idempotency-gap.test.cjs (mod.main)
+      "scripts/version-check.cjs", // main -> version-check.test.cjs (mod.main)
+      // cargo-license-check.cjs: licenseIds/verdictFor/ALLOWLIST/EXCEPTIONS ->
+      // cargo-license-check.test.cjs (computed require path, after
+      // `delete require.cache`) — same untraceable-seam class as the entries
+      // above. Consumed ONLY by its sibling self-test.
+      "scripts/cargo-license-check.cjs",
+      // Phase 242: normalizeConfig/collectLocations/checkParity are consumed only
+      // by its sibling nginx-parity-check.test.cjs, which builds the require path
+      // at runtime — same untraceable seam class as the entries above. Per-file,
+      // never a glob.
+      "scripts/nginx-parity-check.cjs",
+      // 999.10: checkStructure/checkRendered/normalizeEnvironment/TEMPLATE_REL
+      // are consumed only by coolify-template-check.test.cjs, which builds the
+      // require path at runtime — same untraceable seam class as the entries
+      // above. Per-file, never a glob.
+      "scripts/coolify-template-check.cjs",
+      // Phase 252: checkPins/RULES/COLLECTOR_EGRESS_ALLOWED are consumed only by
+      // security-pins-check.test.cjs, which builds the require path at runtime —
+      // same untraceable seam class. Per-file, never a glob.
+      "scripts/security-pins-check.cjs"],
     "entry": ["turbo.json", "scripts/*"],
       // Root production deps:
       //  - @simmetric-chat/enterprise: the loader require.resolve()s this
@@ -102,7 +175,6 @@
         // resolved via the server package's deps through pnpm node_modules.
         "@prisma/adapter-pg",
         "pg",
-        "jest",
         // e2e specs resolve these via `createRequire(requireFromServer("…"))`
         // STRING seams (e2e/globalSetup.ts:62, custom-skills.spec.ts:127,
         // workspace-access.spec.ts:143, schema-prompt.spec.ts:83) — knip
@@ -122,21 +194,80 @@
       // `specifier: "@simmetric-chat/saas"`) — no static import exists,
       // identical seam to the root @simmetric-chat/enterprise ignore entry
       // (knip cannot follow require.resolve of a file: sibling).
-      "ignoreDependencies": ["@simmetric-chat/saas"],
+      "ignoreDependencies": [
+        "@simmetric-chat/saas",
+        // web-studio risk spike (CORE-01): declared here for the v3 upgrade
+        // dispatcher that WILL consume it; today only the dispatcher's own
+        // primitives are wired (upgradeDispatcher.ts), so no import exists
+        // yet. Drop this entry when the web-studio loader lands.
+        "http-proxy-middleware"
+      ],
       // jest.config.integration-nodb.js: consumed via `npx jest --config
       // jest.config.integration-nodb.js` (a CLI flag knip cannot see) —
       // file-level ignore covers its module.exports (knip false-flags the
       // default export of entry config files it cannot trace).
-      "ignore": ["prisma/prisma.config.ts", "jest.config.integration-nodb.js"]
+      "ignore": ["jest.config.integration-nodb.js",
+        // quick 261031-um9: `findStaleFiles` is consumed only by
+        // packages/server/src/__tests__/check-build-freshness.test.ts, which the
+        // global `**/__tests__/**` ignore keeps outside knip's graph. The script
+        // is a `scripts/*` entry, so `includeEntryExports` reports its export;
+        // same untraceable-seam class as the root script ignores above.
+        "scripts/check-build-freshness.cjs"]
     },
     "packages/collector": {
       "entry": []
     },
+    "packages/wasm-core": {
+      // Rust crate: package.json scripts shell out to wasm-pack/cargo (not
+      // npm binaries), src/lib.rs is a Cargo entry, and pkg/ + target/ are
+      // build outputs. Nothing for knip's JS graph to trace — the entry
+      // list alone keeps the workspace from reporting dead files.
+      "entry": []
+    },
     "packages/frontend": {
-      "entry": ["src/App.tsx"],
+      // The four `src/plugin-runtime/*.ts` facades are build entries in
+      // practice but are referenced only as path strings by
+      // `vite/plugin-runtime.ts`, so knip cannot see the edge. Their exports
+      // carry `@public` tags (plugin chunks consume them at runtime).
+      "entry": [
+        "src/router.tsx",
+        "src/start.ts",
+        "src/server.ts",
+        "src/plugin-runtime/react.ts",
+        "src/plugin-runtime/jsx-runtime.ts",
+        "src/plugin-runtime/react-dom.ts",
+        "src/plugin-runtime/react-dom-client.ts",
+      ],
+      // Each entry below is consumed ONLY by a file under
+      // `src/components/ui/**`, which the `ignore` block excludes from the
+      // graph (the shadcn primitive surface is regenerated by the CLI). One
+      // entry per package name — never a glob — so a package that loses its
+      // last real consumer still surfaces as dead code.
+      "ignoreDependencies": [
+        "@hookform/resolvers",
+        "@radix-ui/react-accordion",
+        "@radix-ui/react-aspect-ratio",
+        "@radix-ui/react-context-menu",
+        "@radix-ui/react-hover-card",
+        "@radix-ui/react-menubar",
+        "@radix-ui/react-navigation-menu",
+        "@radix-ui/react-scroll-area",
+        "@radix-ui/react-slider",
+        "embla-carousel-react",
+        "input-otp",
+        "react-day-picker",
+        "react-hook-form",
+        "react-resizable-panels",
+        "recharts",
+        "vaul",
+      ],
       "ignore": [
-        // Runtime-registered by URL string (main.tsx serviceWorker.register).
-        "public/sw.js",
+        // Type declarations for the Node-native air-gap gate. Knip traces
+        // scripts/airgap-check.mjs through the package.json `airgap:check`
+        // entry, but not its `.d.mts` companion — and `allowJs` is off, so the
+        // declarations must stay for the vitest import to typecheck. Exact
+        // path, one reason (no glob): remove it if the scanner ever moves.
+        "scripts/airgap-check.d.mts",
         // shadcn/ui primitive library surface (21 files): the CLI generates
         // the FULL Radix sub-component export set on every `shadcn add` —
         // pruning unused sub-exports fights the generator and regenerates
@@ -146,10 +277,25 @@
         // future dead FILES under ui/ are not knip-detected (cheap to
         // re-audit by hand — the directory is small and generated).
         "src/components/ui/**",
-      ]
+        // Phase 242: the service-worker tombstone is fetched by the browser at
+        // /sw.js (an HTTP path, never an import) and served from .output/public;
+        // knip cannot trace a URL. Exact path only — remove it if sw.js moves.
+        "public/sw.js",
+        // 261116-kmy: the push-only worker is registered by URL under the
+        // /push-sw/ scope, so it is never imported either. Exact path only.
+        "public/push-sw.js",
+      ],
     },
     "packages/widget": {
       "entry": ["src/widget/index.tsx"]
+      // @fontsource-variable/inter needs NO ignoreDependencies entry: knip
+      // 6.42.1+ tracks packages referenced from CSS `url()` (release note:
+      // "track packages referenced from CSS url()"), and
+      // packages/widget/src/widget/index.css:85,93 reference the woff2 through
+      // `url("@fontsource-variable/inter/files/…")` (vendored, inlined as a
+      // data-URI by vite.widget.config.mts). The package must stay declared
+      // because the font is vendored at build time — the old override is gone
+      // because the finding it suppressed no longer exists (quick 261031-um9).
     }
   }
 }

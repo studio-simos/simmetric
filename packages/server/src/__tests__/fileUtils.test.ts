@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -70,5 +70,57 @@ describe("isDraftStorageKey (Phase 184 D-08)", () => {
     // mirrors the A5 base + path.sep rule (a "drafts" key with no file part
     // is not a draft file).
     expect(isDraftStorageKey(`${ORG}/uploads/drafts`)).toBe(false);
+  });
+});
+
+describe("isDraftStorageKey — Phase 210 v2 user-scoped arm (FILEORG-01, D-04)", () => {
+  const ORG = "00000000-0000-0000-0000-000000000001";
+
+  it("v2 user-scoped drafts key → true", () => {
+    expect(isDraftStorageKey(`${ORG}/users/alice-a1b2c3/uploads/drafts/abc-def-report.pdf`)).toBe(true);
+  });
+
+  it("v2 sibling-prefix 'drafts-evil' → false (trailing-sep guard)", () => {
+    expect(isDraftStorageKey(`${ORG}/users/alice-a1b2c3/uploads/drafts-evil/x`)).toBe(false);
+  });
+
+  it("v2 bare drafts prefix (no trailing separator) → false", () => {
+    expect(isDraftStorageKey(`${ORG}/users/alice-a1b2c3/uploads/drafts`)).toBe(false);
+  });
+
+  it("v2 non-drafts purpose under same user → false", () => {
+    expect(isDraftStorageKey(`${ORG}/users/alice-a1b2c3/uploads/file.pdf`)).toBe(false);
+    expect(isDraftStorageKey(`${ORG}/users/alice-a1b2c3/documents/file.pdf`)).toBe(false);
+  });
+
+  it("v2 hostile folder names never panic (the folder segment is inert data)", () => {
+    // A folder named storage-* stays in the v2 arm — the code6 suffix keeps
+    // it out of the legacy arm (T-210-02).
+    expect(isDraftStorageKey(`${ORG}/users/storage-a1b2c3/uploads/drafts/x.pdf`)).toBe(true);
+    // ".." as folder: the classifier only ever matches keys MINTED by
+    // buildUserStorageKey (whose slug never yields ".."); the v2 arm's
+    // truth table mirrors the 184 arm's "classify the mint, ignore the
+    // hostile payload" doctrine — string match, never a path resolution.
+    expect(isDraftStorageKey(`${ORG}/users/../uploads/drafts/x.pdf`)).toBe(true);
+  });
+
+  it("URL sentinel → false (every arm — 184 no-delete doctrine preserved under v2)", () => {
+    expect(isDraftStorageKey("https://example.com/a.pdf")).toBe(false);
+    expect(isDraftStorageKey("http://example.com/a.pdf")).toBe(false);
+  });
+
+  it("null/undefined/empty → false", () => {
+    expect(isDraftStorageKey(null)).toBe(false);
+    expect(isDraftStorageKey(undefined)).toBe(false);
+    expect(isDraftStorageKey("")).toBe(false);
+  });
+
+  it("legacy + 184 + 210 + URL sentinel — side-by-side classification", () => {
+    expect(isDraftStorageKey("storage/uploads/drafts/x.pdf")).toBe(true); // legacy
+    expect(isDraftStorageKey(`${ORG}/uploads/drafts/x.pdf`)).toBe(true); // 184
+    expect(isDraftStorageKey(`${ORG}/users/alice-a1b2c3/uploads/drafts/x.pdf`)).toBe(true); // 210
+    expect(isDraftStorageKey("https://example.com/a.pdf")).toBe(false); // URL sentinel
+    expect(isDraftStorageKey(`${ORG}/uploads/file.pdf`)).toBe(false); // non-drafts 184
+    expect(isDraftStorageKey(`${ORG}/users/alice-a1b2c3/uploads/file.pdf`)).toBe(false); // non-drafts 210
   });
 });

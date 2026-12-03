@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -258,18 +258,30 @@ describe("tenantScope spike — prisma#3398 empirical verdict on the REAL compos
     // parent filter alone excludes cross-org parents.
   });
 
-  it("probe 5 — findUnique ESCAPE: PK-keyed lookup resolves the cross-org row (documented escape hatch, Plan 02 grep-gate justification)", async () => {
+  it("probe 5 — findUnique SCOPED: PK-keyed lookup does NOT resolve the cross-org row", async () => {
     if (!dbAvailable) return;
     const { runInTenant } = await import("../utils/tenantContext");
 
+    // The extension spreads the store's organizationId beside the unique key
+    // (extendedWhereUnique), so an org-b PK under an org-a store matches
+    // nothing. This is the empirical verdict the escape hatch waited for: it
+    // requires Prisma to accept the extra scalar in WhereUniqueInput.
     const row = await runInTenant({ organizationId: ORG_A_ID, bypass: false }, async () =>
       await prisma.workspace.findUnique({ where: { id: orgBWorkspaceId } }),
     );
+    expect(row).toBeNull();
 
-    // THE ESCAPE HATCH, pinned: findUnique is not scoped — the org-b row
-    // RESOLVES under an org-a store.
-    expect(row).not.toBeNull();
-    expect(row?.organizationId).toBe(ORG_B_ID);
+    // Same-org read still resolves (the gate is scoping, not breakage).
+    const own = await runInTenant({ organizationId: ORG_A_ID, bypass: false }, async () =>
+      await prisma.workspace.findUnique({ where: { id: orgAWorkspaceId } }),
+    );
+    expect(own?.organizationId).toBe(ORG_A_ID);
+
+    // Bypass store still opens the PK-keyed read (jobs/boot semantics).
+    const bypassed = await runInTenant({ organizationId: ORG_A_ID, bypass: true }, async () =>
+      await prisma.workspace.findUnique({ where: { id: orgBWorkspaceId } }),
+    );
+    expect(bypassed?.organizationId).toBe(ORG_B_ID);
   });
 
   it("probe 6 — updateMany SCOPED: org-a scratch renamed, org-b scratch untouched (count + findFirst proof)", async () => {

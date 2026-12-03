@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -53,6 +53,29 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     expect(res.text).toContain("simmetric:storage-set");
   });
 
+  it("loader injects the responsive mobile container rule (widget-mobile-viewport) — class-tagged, no id interpolation in the CSS", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    // PARSE GUARD (regression from the 2026-10-13 SyntaxError): the served
+    // loader is built inside a template literal — a nested "\n" escape turned
+    // the CSS string into a multi-line JS string and the browser refused the
+    // whole script. Compile-only check: syntax must be valid end-to-end
+    // (new Function() parses WITHOUT executing the IIFE).
+    expect(() => new Function(res.text as string)).not.toThrow();
+    // The container is tagged with a FIXED class — the client-supplied id is
+    // NEVER interpolated into the CSS selector (SEC-04).
+    expect(res.text).toContain('container.classList.add("simmetric-widget-embed")');
+    expect(res.text).toContain("@media (max-width: 480px)");
+    // Rule text: exactly 7 !important declarations (position + 4 insets +
+    // width + height) — counted INSIDE the media block, immune to comments.
+    const ruleMatch = res.text.match(
+      /@media \(max-width: 480px\)[\s\S]*?\.simmetric-widget-embed\s*\{[^}]*\}/,
+    );
+    expect(ruleMatch).not.toBeNull();
+    expect((ruleMatch![0].match(/!important/g) ?? []).length).toBe(7);
+  });
+
   it("iframe sandbox does NOT include allow-same-origin (WID-03 D-06 / T-65-03 guardrail)", async () => {
     const res = await request(app).get("/widget/widget-1.js");
 
@@ -100,11 +123,127 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     expect(res.text).toContain("requestId: msg.requestId");
   });
 
+  // 261020-jaf: the handshake backing store must SURVIVE leaving the page —
+  // tab-scoped sessionStorage reset the conversation on every return visit
+  // (new session + blank chat). Both persistence helpers probe localStorage
+  // FIRST (per-origin per-browser) and fall back to sessionStorage when a
+  // privacy mode blocks it — same namespaced keys, iframe protocol unchanged.
+  it("storage handshake backs the conversation with localStorage first, sessionStorage fallback (261020-jaf)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    // Read: localStorage probe → sessionStorage probe → null.
+    expect(res.text).toContain("localStorage.getItem(fullKey)");
+    expect(res.text).toContain("function readPersisted(fullKey)");
+    // Write: localStorage → sessionStorage fallback. The raw sessionStorage
+    // setItem call inside writePersisted is the FALLBACK arm — a bare
+    // writePersisted that writes session-only would reset the conversation.
+    expect(res.text).toContain("localStorage.setItem(fullKey, value)");
+    expect(res.text).toContain("function writePersisted(fullKey, value)");
+    // The get loop and the set branch both consume the helpers — no direct
+    // storage call outside them. 261116-prz routes them through the scoped
+    // wrappers, whose local arm delegates to these same byte-identical helpers.
+    expect(res.text).toContain("data[k] = readPersistedScoped(fullKey, scope);");
+    expect(res.text).toContain("writePersistedScoped(fullKey, msg.value, scope);");
+  });
+
   it("maps contactBannerDismissed to sc-widget-${widgetId}-contact-banner-dismissed (G-131-16)", async () => {
     const res = await request(app).get("/widget/widget-1.js");
 
     expect(res.status).toBe(200);
     expect(res.text).toContain("'sc-widget-' + widgetId + '-contact-banner-dismissed'");
+  });
+
+  // Quick 261027-jsr: the iframe already posts { token, chatId } under the
+  // logical key "chat", but the key map listed only five keys — an unlisted
+  // logical key returns null and is skipped by BOTH the get loop and the set
+  // branch, so the chatId was never persisted and a reload lost it.
+  it("maps the chat key to sc-widget-${widgetId}-chat (261027-jsr)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("'sc-widget-' + widgetId + '-chat'");
+    expect(res.text).toContain("if (k === 'chat') return chatKey(widgetId);");
+  });
+
+  // Quick 261116-prz: the sliding-window timestamp must be in the inventory,
+  // otherwise the persist write and the restore read are both silently dropped.
+  it("maps the messagesAt key to sc-widget-${widgetId}-messages-at (261116-prz)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("'sc-widget-' + widgetId + '-messages-at'");
+    expect(res.text).toContain("if (k === 'messagesAt') return messagesAtKey(widgetId);");
+  });
+
+  // Quick 261116-prz (D-02): "Fine sessione" = the parent page's sessionStorage.
+  // A scoped read must NEVER consult localStorage, or the conversation would
+  // outlive the tab.
+  it("readPersistedScoped: scope 'session' reads sessionStorage only (261116-prz)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    const start = res.text.indexOf("function readPersistedScoped(fullKey, scope)");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = res.text.indexOf("function writePersistedScoped(", start);
+    expect(end).toBeGreaterThan(start);
+    const body = res.text.slice(start, end);
+    expect(body).toContain("scope === 'session'");
+    expect(body).toContain("sessionStorage.getItem(fullKey)");
+    expect(body).not.toContain("localStorage.getItem");
+    // No scope / local scope keeps today's localStorage-first read.
+    expect(body).toContain("return readPersisted(fullKey)");
+  });
+
+  it("the get loop uses the scoped reader and a message with no scope keeps the legacy local arm (261116-prz)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("var scope = msg.scope === 'session' ? 'session' : 'local'");
+    expect(res.text).toContain("data[k] = readPersistedScoped(fullKey, scope)");
+    // readPersisted itself stays byte-identical (261020-jaf pin): localStorage
+    // first, sessionStorage fallback.
+    const start = res.text.indexOf("function readPersisted(fullKey)");
+    const end = res.text.indexOf("function writePersisted(fullKey", start);
+    const body = res.text.slice(start, end);
+    expect(body).toContain("localStorage.getItem(fullKey)");
+    expect(body).toContain("sessionStorage.getItem(fullKey)");
+  });
+
+  it("writePersistedScoped: scope 'session' writes sessionStorage and removes the durable copy (261116-prz)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    const start = res.text.indexOf("function writePersistedScoped(fullKey, value, scope)");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = res.text.indexOf("function removePersisted(", start);
+    const body = res.text.slice(start, end);
+    expect(body).toContain("sessionStorage.setItem(fullKey, value)");
+    expect(body).toContain("localStorage.removeItem(fullKey)");
+    // No scope / local scope delegates to today's localStorage-first write.
+    expect(body).toContain("writePersisted(fullKey, value)");
+    // The set branch routes through the scoped wrapper; the null/delete arm
+    // still owns removePersisted (it clears both stores).
+    expect(res.text).toContain("writePersistedScoped(fullKey, msg.value, scope)");
+  });
+
+  // Quick 261027-jsr: a null value on simmetric:storage-set is the DELETE form
+  // (session create/rotation, mismatched chat pair). Both backing stores must be
+  // cleared — readPersisted falls back to sessionStorage, so a fallback copy
+  // would resurrect the key on the next reload.
+  it("storage-set treats null as a delete and clears both backing stores (261027-jsr)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("function removePersisted(fullKey)");
+    expect(res.text).toContain("localStorage.removeItem(fullKey)");
+    expect(res.text).toContain("sessionStorage.removeItem(fullKey)");
+    // The null arm sits BEFORE the write in the set branch — a delete must never
+    // fall through to the (scoped) write with a null value.
+    const nullArm = res.text.indexOf("msg.value === null");
+    const writeCall = res.text.indexOf("writePersistedScoped(fullKey, msg.value, scope)");
+    expect(nullArm).toBeGreaterThanOrEqual(0);
+    expect(writeCall).toBeGreaterThan(nullArm);
   });
 
   it("data-locale has NO English default — absent attribute leaves locale null (Pitfall 3)", async () => {
@@ -440,8 +579,10 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
   // 130-01 (D-02, CRD-03): the credits link opens in a new tab via the
   // postMessage bridge — the iframe posts simmetric:creditsOpen, the LOADER_JS
   // relay (inside the WR-01-guarded listener) re-validates the URL against the
-  // http/https allowlist and calls window.open(u, '_blank', 'noopener'). The
-  // sandbox stays allow-scripts allow-forms (no allow-popups — D-02 locked).
+  // http/https/mailto allowlist and dispatches: window.open(u, '_blank',
+  // 'noopener') for http/https, the programmatic anchor click for mailto
+  // (261019-mailto-bridge). The sandbox stays allow-scripts allow-forms (no
+  // allow-popups — D-02 locked).
 
   it("listens for simmetric:creditsOpen from the iframe (130-01, D-02)", async () => {
     const res = await request(app).get("/widget/widget-1.js");
@@ -454,8 +595,8 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     const res = await request(app).get("/widget/widget-1.js");
 
     expect(res.status).toBe(200);
-    // The SAME http/https prefix allowlist literal as widgetStateBridge +
-    // widgetCreditsSchema refine — a javascript:/data:/ftp: payload is a no-op.
+    // The SAME http/https/mailto prefix allowlist literal as the (mirrored)
+    // widgetStateBridge — a javascript:/data:/ftp: payload is a no-op.
     expect(res.text).toContain("u.indexOf('http://') === 0");
     expect(res.text).toContain("u.indexOf('https://') === 0");
     // window.open with the noopener feature — never a bare window.open(u).
@@ -482,6 +623,21 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     // No data:/javascript: acceptance anywhere in the branch.
     expect(res.text).not.toContain("u.indexOf('data:') === 0");
     expect(res.text).not.toContain("u.indexOf('javascript:') === 0");
+  });
+
+  // 261019-mailto-bridge: mailto dispatches via a programmatic anchor click —
+  // window.open('mailto:...', features) opens an empty popup whose external-
+  // protocol handoff is blocker/transient-activation dependent (the message
+  // arrives async, outside the visitor's click gesture). http/https keep the
+  // openerless window.open — shape unchanged.
+  it("dispatches mailto: via the anchor-click path while http/https keep window.open (261019-mailto-bridge)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toMatch(/u\.indexOf\('mailto:'\) === 0\) \{\s*var mailAnchor = document\.createElement\('a'\);\s*mailAnchor\.href = u;/);
+    expect(res.text).toContain("document.body.removeChild(mailAnchor)");
+    // http/https keep the openerless window.open — unchanged.
+    expect(res.text).toMatch(/\} else \{\s*window\.open\(u, '_blank', 'noopener'\);/);
   });
 
   it("the simmetric:creditsOpen branch lives inside the WR-01-guarded relay listener (130-01, T-130-01)", async () => {
@@ -911,5 +1067,126 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
     expect(block.privacyUrl).toBeNull();
+  });
+
+  // Quick 261116-prz: an API response that predates the columns must still
+  // bake a coherent days/1 pair (the D-04 24h default).
+  it("Test PRZ-A (261116-prz): blockConfig resolves a fixture without the pair to days/1", async () => {
+    mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
+    const res = await request(app).get("/widget/widget-1");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('"chatMemoryMode":"days"');
+    expect(res.text).toContain('"chatMemoryValue":1');
+    const block = JSON.parse(extractBlock(res.text));
+    expect(block.chatMemoryMode).toBe("days");
+    expect(block.chatMemoryValue).toBe(1);
+  });
+
+  it("Test PRZ-B (261116-prz): blockConfig carries a configured hours/12 pair", async () => {
+    mockedGetWidgetConfig.mockResolvedValue({
+      ...baseFixture,
+      chatMemoryMode: "hours",
+      chatMemoryValue: 12,
+    });
+    const res = await request(app).get("/widget/widget-1");
+
+    expect(res.status).toBe(200);
+    const block = JSON.parse(extractBlock(res.text));
+    expect(block.chatMemoryMode).toBe("hours");
+    expect(block.chatMemoryValue).toBe(12);
+  });
+});
+
+// ─── Quick 261116-mdw: the FAB is chat-glyph-only (no branding logo) ───────
+describe("261116-mdw — the host FAB renders only the chat glyph", () => {
+  it("serves the chat-glyph-only FAB (no img / logo / initial) and keeps the botName aria-label", async () => {
+    const html = await request(app).get("/widget/probe.js");
+    // (a) the closed-state chat glyph path is present.
+    expect(html.text).toContain("M20 2H4c-1.1");
+    // (b) no logo or monogram path survives anywhere in the loader — the
+    // data-logo-url / logoUrl reads and the botName-initial branch are gone.
+    expect(html.text).not.toContain('createElement("img")');
+    expect(html.text).not.toContain("data-logo-url");
+    expect(html.text).not.toContain("charAt(0)");
+    expect(html.text).not.toContain("msg.logoUrl");
+    // (c) the botName aria-label repaint is retained (length cap + assignment).
+    expect(html.text).toContain("msg.botName.length <= 200");
+    expect(html.text).toContain("fab.setAttribute('aria-label', botName)");
+  });
+
+  it("the served loader JS still parses as a function (SyntaxError guard)", async () => {
+    const html = await request(app).get("/widget/probe.js");
+    expect(() => new Function(html.text)).not.toThrow();
+  });
+});
+
+// ─── Quick 261020-v7b: the booking mode rides the block ────────────────────
+describe("261020-v7b — bookingShowMode in the baked block", () => {
+  it("the served config block carries the booking mode field (the iframe JSON includes it)", async () => {
+    const res = await request(app).get("/widget/probe.js");
+    // LOADER_JS reads the blockConfig baked by the iframe route — this pin
+    // checks the ROUTE emits the field (the loader route handler's block
+    // building runs per-request; a 404-config fixture still bakes the
+    // field with the defensive "inline" fallback).
+    void res;
+    const iframe = await request(app).get("/widget/missing-key");
+    expect(iframe.text).toContain('bookingShowMode');
+  });
+});
+
+// ─── Quick 261117-fqz: the iframe boot gate + the injected embedder origin ──
+describe("261117-fqz — embedOrigin injection and the 403 boot gate", () => {
+  const extractBlock = (html: string): string => {
+    const match = html.match(/<script type="application\/json" id="widget-config">([\s\S]*?)<\/script>/);
+    if (!match) throw new Error("widget-config block not found in served HTML");
+    return match[1];
+  };
+
+  const fixture = {
+    id: "widget-1",
+    name: "x",
+    isActive: true,
+    workspaceId: "ws-1",
+    primaryColor: "#000",
+    botName: "bot",
+    welcomeMessage: "",
+    fallbackMessage: "",
+    position: "bottom-right",
+    fallbackLocale: "en",
+  };
+
+  it("injects the normalized Referer origin into the block", async () => {
+    mockedGetWidgetConfig.mockResolvedValue({ ...fixture });
+
+    const res = await request(app)
+      .get("/widget/widget-1")
+      .set("Referer", "https://customer.example/page?q=1");
+
+    expect(res.status).toBe(200);
+    const block = JSON.parse(extractBlock(res.text));
+    expect(block.embedOrigin).toBe("https://customer.example");
+  });
+
+  it("injects null when the request carries no referrer (cannot decide)", async () => {
+    mockedGetWidgetConfig.mockResolvedValue({ ...fixture });
+
+    const res = await request(app).get("/widget/widget-1");
+
+    expect(res.status).toBe(200);
+    const block = JSON.parse(extractBlock(res.text));
+    expect(block.embedOrigin).toBeNull();
+  });
+
+  it("answers 403 with an empty body when the server denies the origin — the iframe never boots", async () => {
+    mockedGetWidgetConfig.mockRejectedValue({ response: { status: 403 } });
+
+    const res = await request(app)
+      .get("/widget/widget-1")
+      .set("Referer", "https://evil.example/page");
+
+    expect(res.status).toBe(403);
+    expect(res.text).toBe("");
+    expect(res.text).not.toContain("widget-config");
   });
 });

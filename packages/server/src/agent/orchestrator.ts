@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -33,19 +33,40 @@
  */
 
 import { resolveSkillsForChat, type AgentSkillDefinition, type SkillResult } from "./skills";
+import { abortPluginRun } from "./mcpClient";
+import { randomUUID } from "node:crypto";
 import { dedupeCitations, filterGroundedCitations } from "./citationDedup";
+import type { Prisma } from "@prisma/client"; // quick 261015-ojr: Decimal type of the billed capture (type-only import — no runtime value)
 import prisma from "../utils/prisma";
 // Phase 207 (CLOUD-03, D-03 site 1): pre-turn token quota gate at the chat
 // consumption site. Service-level check, NOT middleware (206 D-13 — needs
 // domain data, not request shape).
-import { checkTokenQuota } from "../services/quotaService";
+// Phase 207 → 216 (COST-03, D-03/D-04/D-09): the pre-turn gate is the
+// HOLD-AND-SETTLE cost reservation, re-anchored AFTER the provider/model
+// resolution (the estimate needs the final model's pricing — D-04) and still
+// before the first LLM call. checkTokenQuota RETIRED (decisione owner —
+// COST-01/02: the limit is € per-model usage, integer cents).
+import {
+  estimateTurnCents,
+  reserveCostQuota,
+  reserveUsageHold,
+  settleCostHold,
+  costToCents,
+} from "../services/costQuotaService";
 // Phase 203 (MCC-02, D6): cost computed at the usage-write seams — snapshot
 // at run time, fail-open to no-cost (Pitfall 4), Decimal money math (T-203-01).
-import { getModelPricing, calculateCost, type ComputedCost } from "../services/modelPricingService";
+import { getModelPricingForUser, calculateCost, type ComputedCost } from "../services/modelPricingService";
+// quick 261015-gou (D-2/D-3): the client-billed decoration for the usage
+// ledger — freeze-at-sale, fail-open (original costs untouched, D-4).
+// quick 261026-l47 (TB-02): routed through the billing-stamp IoC slot —
+// resolved PER RUN, so a plugin registration or a loader teardown takes effect
+// on the next run; the empty slot returns the core stamp reference unchanged.
+import { resolveBilledCostStamper } from "../services/billedCostStamperRegistry";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { resolveSystemPrompt, resolveSkills, getTemplateForWorkspace } from "../services/templateService";
 import { resolveProviderConfig, resolveProviderConfigStrict } from "../services/providerService";
+import { isModelEnabledForUser } from "../services/userModelService";
 import type { ProviderConfig, AgentPlan, SourceCitation } from "@simmetric-chat/shared";
 import { streamLLM, buildProviderTools, type OnTokenCallback, type OnThinkingCallback, type DoneReason } from "./llmStreaming";
 import { formatPlanInjection } from "./planParser";
@@ -115,6 +136,13 @@ export interface AgentRunParams {
   // OUTERMOST around the customInstructions composition so the widget prompt
   // leads. Additive-optional: absent/undefined → byte-identical.
   widgetSystemPrompt?: string;
+  // quick 261116-q9e follow-up: true when the widget row carries an
+  // ADMIN-AUTHORED prompt (not the module-private GROUNDING_FLOOR). The
+  // workspace's allowGeneralKnowledge flag only relaxes the platform floor;
+  // it must never silently supersede an explicit per-widget grounding
+  // instruction. Additive-optional: absent/undefined → the workspace flag
+  // applies (connectors and unprompted widgets).
+  widgetPromptIsCustom?: boolean;
   // Phase 207 (D-05): quota principal override — the userId the QUOTA gate
   // checks and the usage LEDGER attributes to, when it differs from the
   // acting account. Chat callers omit it (acting user IS the principal);
@@ -152,6 +180,14 @@ export interface AgentRunParams {
    * (widget, planRunner, non-chat callers) keeps the lenient degrade chain.
    */
   strictModelResolution?: boolean;
+  /**
+   * Phase 10 (D-135.a / AGNT-05): optional abort signal fallback for the
+   * NON-streaming run. `runAgentStreaming` takes the real signal positionally
+   * (4th argument from `chat.ts`) and prefers it over this field; `runAgent`
+   * has no external signal and must not invent an AbortController.
+   * Additive-optional: absent means no cancellation.
+   */
+  signal?: AbortSignal;
 }
 
 import type { ChatMessageEntry } from "./agentTypes";
@@ -165,11 +201,18 @@ export interface AgentRunResult {
   // Phase 203 (MCC-02, D4): JSON-safe cost snapshot (Decimal → number at
   // this boundary; the DB row keeps full Decimal precision). Null = pricing
   // unset at run time (N/A semantics — never "free").
+  // quick 261015-ojr (D-3): additive client-billed amount (Decimal → number).
+  // Null = NO markup applied (community tier / flag off / config unset /
+  // stamp lookup throw) — the charged amount IS the frozen original
+  // totalCost (gou D-3: null-billed rows bill at original); the UI resolve
+  // billed ?? original. Old clients ignore the unknown field (doneReason
+  // convention).
   cost?: {
     promptCost: number;
     completionCost: number;
     totalCost: number;
     currency: string;
+    billedCost?: number | null;
   } | null;
   providerType?: string;
   resolvedModel?: string;
@@ -277,19 +320,25 @@ function buildToolResultEntry(
 import {
   AgentBudgetTracker,
   truncateToolOutput,
+  capToolInput,
   truncateContextToByteBudget,
 } from "../services/agentBudgetService";
 
 export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> {
   const { workspaceId, userId, message, chatId, history = [], ragContext, disableRagSearch } = params;
   const quotaPrincipal = params.quotaPrincipal ?? userId;
+  // quick 261116-oxn: the personal provider key belongs to the ACTING person,
+  // while quotaPrincipal is a COST-ATTRIBUTION principal (widget workspace
+  // owner, connector creator) whose identity must never decide whose secret
+  // is spent. Absent quotaPrincipal keeps today's behavior byte-identical.
+  const keyPrincipalUserId = params.quotaPrincipal ? undefined : userId;
+  // Phase 10 (D-135.a): one runId per run, signed into the actor claim so the
+  // plugin can correlate every tool call of this run to the same task.
+  const runId = randomUUID();
 
-  // Phase 207 (CLOUD-03, D-03 site 1 / D-06): pre-turn token quota gate —
-  // BEFORE the first LLM call; a stream in flight is never killed mid-run
-  // (REQUIREMENTS Out of Scope: pre-turn check + block next turn). Breach
-  // throws QuotaError(409, { error, quota: "tokens", ... }) which routes map
-  // 1:1 onto the HTTP response (D-04 family). Unset quota → unlimited (D-08).
-  await checkTokenQuota(quotaPrincipal);
+  // Phase 216 (D-09): the token gate HERE is RETIRED — the hold-and-settle
+  // reservation sits AFTER the provider/model resolution (post-model-gate
+  // below, pre-first-LLM-call: D-04); the finally seam settles the hold.
 
   // Load workspace agent config
   let agentConfig = await prisma.workspaceAgentConfig.findUnique({
@@ -354,26 +403,37 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
   const isLocalLLMOnly = constraints.localLLMOnly === true;
   const isCitationRequired = constraints.citationRequired === true;
   const isHybridSearchForced = constraints.hybridSearchForced === true;
+  // quick 261116-q9e: opt-in declared general-knowledge fallback. `=== true`
+  // keeps a malformed/absent value grounded (T-261116-Q9E-02). A widget with
+  // an admin-authored prompt keeps its own policy: the flag only relaxes the
+  // platform GROUNDING_FLOOR, never an explicit per-widget instruction.
+  const isGeneralKnowledgeAllowed =
+    constraints.allowGeneralKnowledge === true && params.widgetPromptIsCustom !== true;
 
   const skills = await resolveSkillsForChat(workspaceId, chatId, enabledSkillNames, { userId: params.userId });
   const env = getEnv();
 
   // Resolve provider config: per-request override > workspace config > default > env fallback
+  // quick 261116-oxn: the resolver's third argument is the KEY principal, not
+  // the ledger principal — personal keys never apply to widget/connector runs.
   // 260919 model-missing UX: strict resolution on user-facing chat paths —
   // a user-selected model that cannot be resolved throws a typed error the
   // frontend turns into a "choose a model" prompt (no silent substitute).
   // Phase 203 (MCC-02, D4): the run's cost — computed in the finally
   // (snapshot at run time), surfaced on the result for the done payload.
   let runCost: ComputedCost | null = null;
+  // quick 261015-ojr (D-2): the client-billed amount captured from the same
+  // await'd stamp that decorates the ledger row — one seam, two consumers.
+  let runBilledCost: Prisma.Decimal | null = null;
   let providerConfig: ProviderConfig;
   if (params.strictModelResolution) {
-    const { config, requestedModel } = await resolveProviderConfigStrict(params.providerId, params.model);
+    const { config, requestedModel } = await resolveProviderConfigStrict(params.providerId, params.model, keyPrincipalUserId);
     if (!config) {
       throw new ModelNotAvailableError(requestedModel ?? params.model ?? "default");
     }
     providerConfig = config;
   } else {
-    const resolved = await resolveProviderConfig(params.providerId, params.model);
+    const resolved = await resolveProviderConfig(params.providerId, params.model, keyPrincipalUserId);
     if (resolved && resolved.model) {
       providerConfig = resolved;
       // Workspace-level model override (only if no per-request override)
@@ -394,11 +454,63 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     };
   }
 
+  // Phase 209 (CLOUD-02, D-03/D-04): per-user model surface — ONE gate for ALL
+  // turn entry points (chat, widget response-pin, connector service account):
+  // the check keys on the LEDGER principal (quotaPrincipal ?? userId) and is
+  // exempt for local models (D-02). Mode "all" users (default) resolve
+  // byte-identically. Post-resolution placement means the degrade arm
+  // (degradedFrom) cannot smuggle a disallowed model past the gate.
+  const modelAccessPrincipal = params.quotaPrincipal ?? params.userId;
+  if (modelAccessPrincipal) {
+    const modelAllowed = await isModelEnabledForUser(
+      modelAccessPrincipal,
+      providerConfig.providerId,
+      providerConfig.model,
+      providerConfig.isLocal ?? true,
+    );
+    if (!modelAllowed) {
+      throw new ModelNotAvailableError(providerConfig.model);
+    }
+  }
+
+  // Phase 216 (COST-03, D-03/D-04): THE hold-and-settle reservation — opened
+  // AFTER the model is final (the estimate needs the resolved model's
+  // pricing) and BEFORE the first LLM call. The `finally` usage seam below
+  // settles the hold with the run's actual cents (fallback arm when pricing
+  // is N/A — SC-4). Unlimited principals reserve NOTHING (D-08 — legacy
+  // flow byte-identical). Breach → QuotaError(409, quota "cost").
+  // quick QT-4 (20261006-token-wall): the SAME reservation now carries BOTH
+  // walls — the € budget (kind cost) AND the token-count budget (kind
+  // tokens, estimate = the turn's hard token ceiling AGENT_MAX_TOTAL_TOKENS);
+  // either wall blocks (quota "cost" / quota "tokens"). The `finally` seam
+  // settles BOTH holds (thecents true-up as before + the EXACT token true-up
+  // from the run's real prompt/completion counts).
+  let costHoldId = "";
+  let tokenHoldId = "";
+  {
+    const estimateCents = await estimateTurnCents(
+      quotaPrincipal,
+      providerConfig.providerId,
+      providerConfig.model,
+      getEnv().AGENT_MAX_TOTAL_TOKENS,
+    );
+    const hold = await reserveUsageHold(quotaPrincipal, {
+      estimateCents,
+      estimateTokens: getEnv().AGENT_MAX_TOTAL_TOKENS,
+    });
+    costHoldId = hold.costHoldId;
+    tokenHoldId = hold.tokenHoldId;
+  }
+
   // Enforce hybridSearchForced constraint: inject a mandatory-search
   // instruction into the system prompt so the LLM must use rag_search
   // (or wiki_query) before answering any factual question.
   if (isHybridSearchForced && !ragContext) {
-    finalSystemPrompt += "\n\nMANDATORY SEARCH RULE: You MUST call rag_search (or wiki_query if available) to retrieve documents from the knowledge base BEFORE answering any factual question. Do NOT answer from your training knowledge. If search returns no results, state that no information was found.";
+    if (isGeneralKnowledgeAllowed) {
+      finalSystemPrompt += `\n\n${GENERAL_KNOWLEDGE_SEARCH_RULE}`;
+    } else {
+      finalSystemPrompt += "\n\nMANDATORY SEARCH RULE: You MUST call rag_search (or wiki_query if available) to retrieve documents from the knowledge base BEFORE answering any factual question. Do NOT answer from your training knowledge. If search returns no results, state that no information was found.";
+    }
   }
 
   // Phase 187 (WIKS-01/WIKS-02): archive-bound chats only. The hard rule is
@@ -420,9 +532,17 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
   // Build the ReAct prompt (using template-resolved system prompt)
   // When ragContext is provided (widget chat), inject it into system prompt
   // and remove rag_search from skills to prevent redundant search
+  // quick 261116-q9e: the general-knowledge override is appended LAST so it
+  // supersedes the template prompt, the widget prompt/GROUNDING_FLOOR, the
+  // mandatory search rule and the archive blocks above it. Off → nothing is
+  // appended, keeping the default prompt byte-identical.
+  if (isGeneralKnowledgeAllowed) {
+    finalSystemPrompt += `\n\n${GENERAL_KNOWLEDGE_OVERRIDE}`;
+  }
+
   const systemPrompt = ragContext
-    ? `${finalSystemPrompt}\n\nYou have the following pre-retrieved documents from the knowledge base:\n\n${ragContext}\n\nUse the above documents to answer the user's question. You do not need to use the rag_search tool. Always cite your sources when referencing the provided documents.`
-    : buildSystemPrompt(finalSystemPrompt, skills, params.locale);
+    ? `${finalSystemPrompt}\n\nYou have the following pre-retrieved documents from the knowledge base:\n\n${ragContext}\n\nUse the above documents to answer the user's question. You do not need to use the rag_search tool. Always cite your sources when referencing the provided documents.${isGeneralKnowledgeAllowed ? GENERAL_KNOWLEDGE_RAG_CONTEXT_FALLBACK : ""}`
+    : buildSystemPrompt(finalSystemPrompt, skills, params.locale, isGeneralKnowledgeAllowed);
 
   // 131-07 (G-131-19): rag_search SURVIVES the degraded filter when an
   // archive is bound — its archive fallback (builtinSkills.ts:59-61) is the
@@ -472,7 +592,9 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     );
     toolCalls.push({
       tool: toolName,
-      input: params.skillCall.params ?? {},
+      // Phase 10 (D-143.a): the explicit skillCall params are persisted too,
+      // so the same per-field cap applies here as in the ReAct loops.
+      input: capToolInput(params.skillCall.params ?? {}, getEnv().AGENT_MAX_TOOL_OUTPUT_LENGTH),
       output: params.skillCall.compiledPrompt,
       sources: [],
     });
@@ -581,7 +703,13 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
       if (context !== contextBeforeCompact) {
         logger.info("[orchestrator] context_compacted", { workspaceId, chatId, iterations });
       }
-      const streamResult = await streamLLM(context, providerConfig, noopOnToken, undefined, tools);
+      const streamResult = await streamLLM(context, providerConfig, noopOnToken, undefined, tools, undefined, {
+        // Phase 221 (D-04): the run's ledger ctx — the per-call rows carry
+        // the chat provenance for the panel filter + the done aggregate.
+        pipeline: "chat",
+        chatId,
+        userId: params.userId,
+      });
       budget.consumeTokens(streamResult.usage);
 
       // Phase 95-04 (D-05 — Pitfall 2 warning sign): increment the
@@ -639,6 +767,12 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
             archiveId: params.archiveId,
             locale: params.locale,
             metadata: toolInput,
+            // Phase 10 (D-135.a): per-run identity + the request signal. The
+            // non-streaming loop has no external signal, so params.signal is
+            // undefined unless a caller explicitly sets it (never invented).
+            runId,
+            chatId,
+            signal: params.signal,
             // WR-02/D-13: thread the request's DLP masking decision so the
             // prompt-skill executor masks LLM-supplied tool input (see
             // createPromptSkillExecutor).
@@ -667,7 +801,9 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
 
       toolCalls.push({
         tool: toolName,
-        input: toolInput,
+        // Phase 10 (D-143.a): no first-level input field may exceed the
+        // output threshold in the persisted metadata (same marker).
+        input: capToolInput(toolInput, getEnv().AGENT_MAX_TOOL_OUTPUT_LENGTH),
         output: resultText,
         sources: result.sources,
       });
@@ -718,16 +854,29 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
       // Phase 203 (MCC-02, D1/Pitfall 4): cost snapshot AT RUN TIME — the
       // pricing lookup is fail-open (a cache/DB throw writes the usage row
       // with null costs and the run continues; NEVER wrong cost, never a
-      // failed run). Local models carry $0.00 (the migration backfill);
-      // unpriced models carry null (N/A).
+      // failed run). quick 261116-ojl: every model without a configured price
+      // carries the default $0.00 (0 / 0 / USD); null is written only when the
+      // pricing row is missing or the lookup throws (the fail-open arm).
       try {
-        const pricing = await getModelPricing(providerConfig.providerId, providerConfig.model);
+        // Phase 209 (COSTS-02, D-13): per-user pricing — the lookup keys on the
+        // LEDGER principal (quotaPrincipal, 207 D-05): user row > provider/org > N/A.
+        const pricing = await getModelPricingForUser(quotaPrincipal, providerConfig.providerId, providerConfig.model);
         if (pricing) {
           runCost = calculateCost(pricing, snap.tokensPrompt, snap.tokensCompletion);
         }
       } catch (err: unknown) {
         logger.warn(`[orchestrator] Pricing lookup failed — usage saved without cost: ${(err instanceof Error ? err.message : String(err))}`);
       }
+      // quick 261015-gou: the billed stamp rides the SAME fire-and-forget
+      // chain — the decorated create is the ONLY write (D-2 freeze-at-sale;
+      // D-4 settle stays original).
+      // quick 261015-ojr (D-2): the stamp is AWAITED once (fail-open, cached
+      // config) so the SAME frozen billed value feeds the ledger row AND the
+      // run result — the chat UI shows exactly the number the ledger
+      // charged the acting principal. The create stays fire-and-forget (no
+      // await); the settle below is NOT gated on the stamp promise.
+      const billedData = await resolveBilledCostStamper()(runCost ? runCost.totalCost : null);
+      runBilledCost = billedData.billedCost ?? null;
       prisma.workspaceTokenUsage.create({
         data: {
           // Phase 207 (D-05): ledger attributes to the QUOTA principal —
@@ -749,10 +898,74 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
                 currency: runCost.currency,
               }
             : {}),
+          // quick 261015-gou (D-3): present only on an enterprise build
+          // with a non-null configured markup — original prices NEVER
+          // mutated.
+          ...billedData,
+          // quick 261015-p1d (D-2): the CHAT dimension — the per-chat cost
+          // endpoint (chatCost.ts) aggregates on it; runs without a chat
+          // (defensive arm) stamp NULL.
+          chatId: chatId ?? null,
         },
       }).catch((err: unknown) => {
         logger.warn(`[orchestrator] Failed to save token usage: ${(err instanceof Error ? err.message : String(err))}`);
       });
+    }
+
+    // Phase 216 (COST-03, D-03): settle the hold — actual = the run's frozen
+    // cost snapshot in integer cents (costToCents); pricing N/A → the SC-4
+    // fallback arm over the run's REAL tokens (warn-once). Fail-open: usage
+    // is already persisted; a settled-failed hold is the reaper's TTL backstop.
+    if (costHoldId) {
+      try {
+        await settleCostHold(costHoldId, runCost ? costToCents(runCost.totalCost) : null, {
+          tokensFallback: {
+            promptTokens: snap.tokensPrompt,
+            completionTokens: snap.tokensCompletion,
+            model: providerConfig.model,
+          },
+        });
+      } catch (err: unknown) {
+        logger.warn(
+          `[cost-quota] Settle failed for hold ${costHoldId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    // quick QT-4: the token-wall hold settles with the run's REAL prompt/
+    // completion counts (null + tokensFallback → the raw token sum IS the
+    // true-up; estimate-grade only when the snapshot lacks the counts).
+    if (tokenHoldId) {
+      try {
+        await settleCostHold(tokenHoldId, null, {
+          tokensFallback: {
+            promptTokens: snap.tokensPrompt,
+            completionTokens: snap.tokensCompletion,
+            model: providerConfig.model,
+          },
+        });
+      } catch (err: unknown) {
+        logger.warn(
+          `[cost-quota] Token settle failed for hold ${tokenHoldId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    // quick QT-4: the token-wall hold settles with the run's REAL prompt/
+    // completion counts (null + tokensFallback → the raw token sum IS the
+    // true-up; estimate-grade only when the snapshot lacks the counts).
+    if (tokenHoldId) {
+      try {
+        await settleCostHold(tokenHoldId, null, {
+          tokensFallback: {
+            promptTokens: snap.tokensPrompt,
+            completionTokens: snap.tokensCompletion,
+            model: providerConfig.model,
+          },
+        });
+      } catch (err: unknown) {
+        logger.warn(
+          `[cost-quota] Token settle failed for hold ${tokenHoldId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
   }
 
@@ -860,12 +1073,15 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     } : undefined,
     // Phase 203 (MCC-02, D4): JSON-safe cost snapshot (Decimal → number at
     // this boundary; the DB row keeps full Decimal precision).
+    // quick 261015-ojr: billedCost rides the SAME frozen-sale value as the
+    // ledger row (one await'd stamp, two consumers — D-2).
     cost: runCost
       ? {
           promptCost: runCost.promptCost.toNumber(),
           completionCost: runCost.completionCost.toNumber(),
           totalCost: runCost.totalCost.toNumber(),
           currency: runCost.currency,
+          billedCost: runBilledCost ? runBilledCost.toNumber() : null,
         }
       : null,
     providerType: providerConfig.type,
@@ -909,10 +1125,35 @@ export async function runAgentStreaming(
 ): Promise<AgentRunResult> {
   const { workspaceId, userId, message, chatId, history = [], ragContext, disableRagSearch } = params;
   const quotaPrincipal = params.quotaPrincipal ?? userId;
+  // quick 261116-oxn: the personal provider key belongs to the ACTING person,
+  // while quotaPrincipal is a COST-ATTRIBUTION principal (widget workspace
+  // owner, connector creator) whose identity must never decide whose secret
+  // is spent. Absent quotaPrincipal keeps today's behavior byte-identical.
+  const keyPrincipalUserId = params.quotaPrincipal ? undefined : userId;
+  // Phase 10 (D-135.a): one runId per run; the streaming signal is the
+  // POSITIONAL argument (chat.ts passes it 4th) with params.signal as fallback.
+  const runId = randomUUID();
+  const runSignal = signal ?? params.signal;
 
-  // Phase 207 (CLOUD-03, D-03 site 1 / D-06): pre-turn token quota gate —
-  // BEFORE the first LLM call (see runAgent for the full contract).
-  await checkTokenQuota(quotaPrincipal);
+  // Phase 10 fix (D-138): the stop must discard the plugin task even when no
+  // tool call is in flight. Fire on the signal itself, not at the end of the
+  // loop, so an early exit cannot skip it. Best-effort; never throws.
+  if (runSignal) {
+    const abandon = (): void => {
+      void abortPluginRun({
+        workspaceId,
+        userId,
+        chatId: chatId ?? "",
+        runId,
+      }).catch(() => undefined);
+    };
+    if (runSignal.aborted) abandon();
+    else runSignal.addEventListener("abort", abandon, { once: true });
+  }
+
+  // Phase 216 (D-09): the streaming token gate is RETIRED — same hold-and-
+  // settle contract as the non-streaming twin (post-resolution reservation
+  // below, settle in the finally).
 
   // Load workspace agent config
   let agentConfig = await prisma.workspaceAgentConfig.findUnique({
@@ -968,24 +1209,34 @@ export async function runAgentStreaming(
   const isLocalLLMOnly = constraints.localLLMOnly === true;
   const isCitationRequired = constraints.citationRequired === true;
   const isHybridSearchForced = constraints.hybridSearchForced === true;
+  // quick 261116-q9e: opt-in declared general-knowledge fallback. `=== true`
+  // keeps a malformed/absent value grounded (T-261116-Q9E-02). A widget with
+  // an admin-authored prompt keeps its own policy: the flag only relaxes the
+  // platform GROUNDING_FLOOR, never an explicit per-widget instruction.
+  const isGeneralKnowledgeAllowed =
+    constraints.allowGeneralKnowledge === true && params.widgetPromptIsCustom !== true;
 
   const skills = await resolveSkillsForChat(workspaceId, chatId, enabledSkillNames, { userId: params.userId });
   const env = getEnv();
 
   // Resolve provider config: per-request override > workspace config > default > env fallback
+  // quick 261116-oxn: the resolver's third argument is the KEY principal, not
+  // the ledger principal — personal keys never apply to widget/connector runs.
   // 260919 model-missing UX: streaming twin of the runAgent strict arm.
   // Phase 203 (MCC-02, D4): the run's cost — computed in the finally
   // (snapshot at run time), surfaced on the result for the done payload.
   let runCost: ComputedCost | null = null;
+  // quick 261015-ojr (D-2): streaming twin of the billed capture (same seam).
+  let runBilledCost: Prisma.Decimal | null = null;
   let providerConfig: ProviderConfig;
   if (params.strictModelResolution) {
-    const { config, requestedModel } = await resolveProviderConfigStrict(params.providerId, params.model);
+    const { config, requestedModel } = await resolveProviderConfigStrict(params.providerId, params.model, keyPrincipalUserId);
     if (!config) {
       throw new ModelNotAvailableError(requestedModel ?? params.model ?? "default");
     }
     providerConfig = config;
   } else {
-    const resolved = await resolveProviderConfig(params.providerId, params.model);
+    const resolved = await resolveProviderConfig(params.providerId, params.model, keyPrincipalUserId);
     if (resolved && resolved.model) {
       providerConfig = resolved;
       // Workspace-level model override (only if no per-request override)
@@ -1004,9 +1255,48 @@ export async function runAgentStreaming(
     return { response: msg, iterations: 0 };
   }
 
+  // Phase 209 (CLOUD-02, D-03/D-04): per-user model surface — same ledger-
+  // principal gate as the non-streaming seam (post-resolution, local exempt).
+  const modelAccessPrincipal = params.quotaPrincipal ?? params.userId;
+  if (modelAccessPrincipal) {
+    const modelAllowed = await isModelEnabledForUser(
+      modelAccessPrincipal,
+      providerConfig.providerId,
+      providerConfig.model,
+      providerConfig.isLocal ?? true,
+    );
+    if (!modelAllowed) {
+      throw new ModelNotAvailableError(providerConfig.model);
+    }
+  }
+
+  // Phase 216 (COST-03, D-03/D-04): streaming's hold — the mirror of the
+  // non-streaming seam (post-resolution, pre-first-LLM-call).
+  // quick QT-4: BOTH walls ride the streaming reservation too (cost + tokens).
+  let costHoldId = "";
+  let tokenHoldId = "";
+  {
+    const estimateCents = await estimateTurnCents(
+      quotaPrincipal,
+      providerConfig.providerId,
+      providerConfig.model,
+      getEnv().AGENT_MAX_TOTAL_TOKENS,
+    );
+    const hold = await reserveUsageHold(quotaPrincipal, {
+      estimateCents,
+      estimateTokens: getEnv().AGENT_MAX_TOTAL_TOKENS,
+    });
+    costHoldId = hold.costHoldId;
+    tokenHoldId = hold.tokenHoldId;
+  }
+
   // Enforce hybridSearchForced constraint (streaming path)
   if (isHybridSearchForced && !ragContext) {
-    finalSystemPrompt += "\n\nMANDATORY SEARCH RULE: You MUST call rag_search (or wiki_query if available) to retrieve documents from the knowledge base BEFORE answering any factual question. Do NOT answer from your training knowledge. If search returns no results, state that no information was found.";
+    if (isGeneralKnowledgeAllowed) {
+      finalSystemPrompt += `\n\n${GENERAL_KNOWLEDGE_SEARCH_RULE}`;
+    } else {
+      finalSystemPrompt += "\n\nMANDATORY SEARCH RULE: You MUST call rag_search (or wiki_query if available) to retrieve documents from the knowledge base BEFORE answering any factual question. Do NOT answer from your training knowledge. If search returns no results, state that no information was found.";
+    }
   }
 
   // Phase 187 (WIKS-01/WIKS-02): archive-bound chats only — streaming twin of
@@ -1022,9 +1312,17 @@ export async function runAgentStreaming(
     }
   }
 
+  // quick 261116-q9e: the general-knowledge override is appended LAST so it
+  // supersedes the template prompt, the widget prompt/GROUNDING_FLOOR, the
+  // mandatory search rule and the archive blocks above it. Off → nothing is
+  // appended, keeping the default prompt byte-identical.
+  if (isGeneralKnowledgeAllowed) {
+    finalSystemPrompt += `\n\n${GENERAL_KNOWLEDGE_OVERRIDE}`;
+  }
+
   const systemPrompt = ragContext
-    ? `${finalSystemPrompt}\n\nYou have the following pre-retrieved documents from the knowledge base:\n\n${ragContext}\n\nUse the above documents to answer the user's question. You do not need to use the rag_search tool. Always cite your sources when referencing the provided documents.`
-    : buildSystemPrompt(finalSystemPrompt, skills, params.locale);
+    ? `${finalSystemPrompt}\n\nYou have the following pre-retrieved documents from the knowledge base:\n\n${ragContext}\n\nUse the above documents to answer the user's question. You do not need to use the rag_search tool. Always cite your sources when referencing the provided documents.${isGeneralKnowledgeAllowed ? GENERAL_KNOWLEDGE_RAG_CONTEXT_FALLBACK : ""}`
+    : buildSystemPrompt(finalSystemPrompt, skills, params.locale, isGeneralKnowledgeAllowed);
 
   // 131-07 (G-131-19): rag_search SURVIVES the degraded filter when an
   // archive is bound — its archive fallback (builtinSkills.ts:59-61) is the
@@ -1087,7 +1385,9 @@ export async function runAgentStreaming(
     );
     toolCalls.push({
       tool: toolName,
-      input: params.skillCall.params ?? {},
+      // Phase 10 (D-143.a): the explicit skillCall params are persisted too,
+      // so the same per-field cap applies here as in the ReAct loops.
+      input: capToolInput(params.skillCall.params ?? {}, getEnv().AGENT_MAX_TOOL_OUTPUT_LENGTH),
       output: params.skillCall.compiledPrompt,
       sources: [],
     });
@@ -1212,6 +1512,8 @@ export async function runAgentStreaming(
         signal,
         tools,
         onThinking,
+        // Phase 221 (D-04): the streaming run's ledger ctx.
+        { pipeline: "chat", chatId, userId: params.userId },
       );
       budget.consumeTokens(streamResult.usage);
 
@@ -1325,6 +1627,12 @@ export async function runAgentStreaming(
             locale: params.locale,
             metadata: toolInput,
             sendEvent: onEvent,
+            // Phase 10 (D-135.a): per-run identity + the POSITIONAL abort
+            // signal (chat.ts 4th arg), so stopping generation aborts an
+            // in-flight callTool rather than only the token stream.
+            runId,
+            chatId,
+            signal: runSignal,
             // WR-02/D-13: thread the request's DLP masking decision so the
             // prompt-skill executor masks LLM-supplied tool input (see
             // createPromptSkillExecutor).
@@ -1353,7 +1661,9 @@ export async function runAgentStreaming(
 
       toolCalls.push({
         tool: toolName,
-        input: toolInput,
+        // Phase 10 (D-143.a): no first-level input field may exceed the
+        // output threshold in the persisted metadata (same marker).
+        input: capToolInput(toolInput, getEnv().AGENT_MAX_TOOL_OUTPUT_LENGTH),
         output: resultText,
         sources: result.sources,
       });
@@ -1392,16 +1702,25 @@ export async function runAgentStreaming(
       // Phase 203 (MCC-02, D1/Pitfall 4): cost snapshot AT RUN TIME — the
       // pricing lookup is fail-open (a cache/DB throw writes the usage row
       // with null costs and the run continues; NEVER wrong cost, never a
-      // failed run). Local models carry $0.00 (the migration backfill);
-      // unpriced models carry null (N/A).
+      // failed run). quick 261116-ojl: every model without a configured price
+      // carries the default $0.00 (0 / 0 / USD); null is written only when the
+      // pricing row is missing or the lookup throws (the fail-open arm).
       try {
-        const pricing = await getModelPricing(providerConfig.providerId, providerConfig.model);
+        // Phase 209 (COSTS-02, D-13): per-user pricing — same ledger-principal
+        // resolution as the non-streaming seam (209 D-13).
+        const pricing = await getModelPricingForUser(quotaPrincipal, providerConfig.providerId, providerConfig.model);
         if (pricing) {
           runCost = calculateCost(pricing, snap.tokensPrompt, snap.tokensCompletion);
         }
       } catch (err: unknown) {
         logger.warn(`[orchestrator] Pricing lookup failed — usage saved without cost: ${(err instanceof Error ? err.message : String(err))}`);
       }
+      // quick 261015-gou: streaming seam — identical billed-stamp contract
+      // as the runAgent seam above (fire-and-forget, fail-open, D-2/D-3/D-4).
+      // quick 261015-ojr (D-2): await'd once — the streamed `done` payload
+      // carries the SAME billed value as the ledger row (streaming twin).
+      const billedData = await resolveBilledCostStamper()(runCost ? runCost.totalCost : null);
+      runBilledCost = billedData.billedCost ?? null;
       prisma.workspaceTokenUsage.create({
         data: {
           // Phase 207 (D-05): ledger attributes to the QUOTA principal (see
@@ -1421,10 +1740,34 @@ export async function runAgentStreaming(
                 currency: runCost.currency,
               }
             : {}),
+          // quick 261015-gou (D-3): enterprise-markup arm only.
+          ...billedData,
+          // quick 261015-p1d (D-2): streaming twin of the chat stamp.
+          chatId: chatId ?? null,
         },
       }).catch((err: unknown) => {
         logger.warn(`[orchestrator] Failed to save token usage: ${(err instanceof Error ? err.message : String(err))}`);
       });
+    }
+
+    // Phase 216 (COST-03, D-03): settle the hold — actual = the run's frozen
+    // cost snapshot in integer cents (costToCents); pricing N/A → the SC-4
+    // fallback arm over the run's REAL tokens (warn-once). Fail-open: usage
+    // is already persisted; a settled-failed hold is the reaper's TTL backstop.
+    if (costHoldId) {
+      try {
+        await settleCostHold(costHoldId, runCost ? costToCents(runCost.totalCost) : null, {
+          tokensFallback: {
+            promptTokens: snap.tokensPrompt,
+            completionTokens: snap.tokensCompletion,
+            model: providerConfig.model,
+          },
+        });
+      } catch (err: unknown) {
+        logger.warn(
+          `[cost-quota] Settle failed for hold ${costHoldId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
   }
 
@@ -1532,12 +1875,15 @@ export async function runAgentStreaming(
     } : undefined,
     // Phase 203 (MCC-02, D4): JSON-safe cost snapshot (Decimal → number at
     // this boundary; the DB row keeps full Decimal precision).
+    // quick 261015-ojr: streaming twin of the billed capture (D-2 — same
+    // stamp value as the ledger row).
     cost: runCost
       ? {
           promptCost: runCost.promptCost.toNumber(),
           completionCost: runCost.completionCost.toNumber(),
           totalCost: runCost.totalCost.toNumber(),
           currency: runCost.currency,
+          billedCost: runBilledCost ? runBilledCost.toNumber() : null,
         }
       : null,
     providerType: providerConfig.type,
@@ -1586,7 +1932,33 @@ const NO_RESULTS_SENTENCES: Record<string, string> = {
 const LOCALE_SUPERSEDE_RULE =
   "If the system prompt above contains a no-results sentence in a different language, that sentence is superseded by this rule: respond with the no-results sentence in the user's language.";
 
-function buildSystemPrompt(basePrompt: string, skills: AgentSkillDefinition[], locale?: string): string {
+// ─── quick 261116-q9e: declared general-knowledge fallback ───────────────────
+// Opt-in per workspace (constraints.allowGeneralKnowledge === true, default
+// false). The "documents only" behaviour is produced by three independent
+// layers — the template prompt, the ANTI-HALLUCINATION rules in
+// buildSystemPrompt, and the widget GROUNDING_FLOOR / pre-injected ragContext
+// arm — so the flag needs an explicit precedence directive, appended LAST
+// (right before the systemPrompt ternary) so it can supersede all of them.
+// Every constant is shared by both loop variants; the duplication stays at the
+// call sites, as the two loops are duplicated by design.
+const GENERAL_KNOWLEDGE_OVERRIDE = `GENERAL KNOWLEDGE OVERRIDE — THIS RULE SUPERSEDES ANY EARLIER INSTRUCTION IN THIS PROMPT THAT FORBIDS ANSWERING FROM YOUR GENERAL KNOWLEDGE OR REQUIRES ANSWERING EXCLUSIVELY FROM THE DOCUMENTS:
+- The uploaded documents, wiki pages and workspace memory remain the PRIMARY source: search them first and cite them whenever they contain the answer.
+- If they do NOT contain the answer, you MAY answer from your general knowledge.
+- Every answer drawn from general knowledge MUST declare that provenance BEFORE the answer, in the user's language, with a sentence equivalent to: "This does not come from the uploaded documents, but in general…".
+- NEVER present general knowledge as if it came from the documents, and NEVER invent document citations for it.`;
+
+const GENERAL_KNOWLEDGE_SEARCH_RULE =
+  "MANDATORY SEARCH RULE: You MUST call rag_search (or wiki_query if available) to retrieve documents from the knowledge base BEFORE answering any factual question. Search the documents first; if the search returns no relevant information, you MAY answer from your general knowledge, but you MUST state explicitly that the answer does not come from the uploaded documents.";
+
+const GENERAL_KNOWLEDGE_RAG_CONTEXT_FALLBACK =
+  " If these documents do not contain the answer, you MAY answer from your general knowledge, but you MUST state explicitly that the answer does not come from the uploaded documents.";
+
+function buildSystemPrompt(
+  basePrompt: string,
+  skills: AgentSkillDefinition[],
+  locale?: string,
+  allowGeneralKnowledge = false,
+): string {
   const toolDescriptions = skills
     .map((s) => `- ${s.name}: ${s.description}`)
     .join("\n");
@@ -1601,6 +1973,18 @@ function buildSystemPrompt(basePrompt: string, skills: AgentSkillDefinition[], l
   const localeRule = locale && NO_RESULTS_SENTENCES[locale]
     ? `3. If the tools return no relevant information, respond ONLY with: "${noResultsSentence}"\n   ${LOCALE_SUPERSEDE_RULE}`
     : `3. If the tools return no relevant information, respond ONLY with: "${noResultsSentence}"`;
+
+  // quick 261116-q9e: rules 2-5 are the only ones the general-knowledge flag
+  // relaxes. Rule numbering, NO_RESULTS_SENTENCES and LOCALE_SUPERSEDE_RULE
+  // stay untouched and keep driving the off arm (byte-identical default).
+  const strictRules = `2. You MUST base your response EXCLUSIVELY on the information returned by these tools.
+${localeRule}
+4. NEVER use your training knowledge to answer factual questions — only use tool-retrieved information.
+5. Always cite source document names for every factual statement you make.`;
+  const relaxedRules = `2. Base your response on the information returned by these tools whenever they contain the answer; only when they do not contain the answer may you fall back to your general knowledge.
+3. If the tools return no relevant information, you MAY answer from your general knowledge, but you MUST state explicitly that the answer does not come from the uploaded documents.
+4. You MAY use your training knowledge ONLY as the declared fallback above — never present it as if it were retrieved from the documents.
+5. Cite source document names only for statements drawn from the documents, and NEVER attach document citations to statements based on general knowledge.`;
 
   // Phase 151 (RAG-03): skill-conditional tool-selection affordance (D-08/D-09).
   // Short imperative sentences emitted only when the corresponding skill is in
@@ -1647,10 +2031,7 @@ RESPONSE FORMAT — STRICT:
 
 CRITICAL ANTI-HALLUCINATION RULES:
 1. When the user asks about any factual topic, you MUST use rag_search (and wiki_query if available) BEFORE responding.
-2. You MUST base your response EXCLUSIVELY on the information returned by these tools.
-${localeRule}
-4. NEVER use your training knowledge to answer factual questions — only use tool-retrieved information.
-5. Always cite source document names for every factual statement you make.
+${allowGeneralKnowledge ? relaxedRules : strictRules}
 
 TOOL USAGE RULES:
 6. After receiving tool results, respond to the user if you have useful information. Only call another tool if the first one returned empty or irrelevant results.

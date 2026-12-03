@@ -1,0 +1,11 @@
+-- BackupLog.fileSize: INTEGER -> BIGINT
+--
+-- A backup archive can exceed the int4 ceiling (2,147,483,647 bytes). The
+-- Phase 10 live UAT recorded a 2,147,483,796-byte archive rejected with
+-- "integer out of range": the worker's success-path
+-- backupLog.update({ fileSize }) throws AFTER a successful pipeline and
+-- upload, so the catch arm marks the run failed. BIGINT preserves the true
+-- size for multi-GB archives.
+--
+-- Widening is lossless and safe on existing rows (Postgres implicit cast).
+ALTER TABLE "backup_logs" ALTER COLUMN "fileSize" TYPE BIGINT;

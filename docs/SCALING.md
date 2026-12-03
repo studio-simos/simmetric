@@ -56,9 +56,12 @@ otherwise live in process memory is externalised:
 |---------|-----------------|--------------------------|
 | JWT sessions | stateless JWT (no server-side session store) | n/a |
 | Rate-limit counters | Redis (if `REDIS_URL` set) | per-process `Map` |
-| JWT `jti` revocation list | Redis | none — revocation no-ops without Redis (token stays valid until JWT exp) |
+| JWT `jti` revocation list | Redis (written by `POST /api/auth/logout`) | none — the write is not performed and the response reports `redis-unavailable` (token stays valid until JWT exp) |
 | SSE fan-out (cross-instance) | Redis pub/sub relay | in-process only (no relay) |
-| Distributed locks (reapers) | Redis `redlock` | `withDistributedLock` is a no-op |
+| Chat stop (cross-instance) | Redis pub/sub `run:abort:*` | in-process abort only — a stop routed to another replica is a 404 |
+| Connector ownership | Redis lease `poll:connector:*` (Telegram) and `gateway:connector:*` (Discord) | every replica polls every connector and opens every gateway session (duplicate `getUpdates`, racing offsets, every DM answered twice) |
+| Distributed locks (wiki pages, connector sessions, MCP token refresh) | Redis `redlock` | the lock is skipped and the body runs locally |
+| Instance-license convergence | Redis version key + 30s probe | in-process only — a license change reaches the replica that served the admin request |
 | Auth/config caches | Redis | none — falls through to a DB query per read |
 | Background jobs | Postgres `pgboss` schema | none — schedulers offline when pg-boss unavailable (no fallback timer) |
 
@@ -79,6 +82,12 @@ least-connections routing for the SSE path, that is the most efficient choice
 (long-lived connections should be balanced by open-connection count, not
 round-robin).
 
+The MCP transport needs no affinity either. `POST /api/mcp/mcp` is Streamable
+HTTP in stateless mode (`sessionIdGenerator` disabled, `enableJsonResponse`):
+each request is self-contained, no `Mcp-Session-Id` is issued, and any
+instance can serve any request. There is no server-side MCP session state to
+pin — a load balancer may use plain round-robin.
+
 ### 1.2 Instance count
 
 Start with 2 instances and scale horizontally as load requires. There is no
@@ -94,18 +103,37 @@ sizing `DATABASE_URL`'s pool and the Postgres `max_connections` against
 `REDIS_URL` is **optional** by design — `packages/server/AGENTS.md` states
 explicitly: *"don't make Redis required."* The server boots and serves
 requests with or without it. **Multi-instance, however, REQUIRES `REDIS_URL`
-to be set on every instance**, because five consumers otherwise silently
+to be set on every instance**, because nine consumers otherwise silently
 fall back to a per-process state that diverges across instances.
 
-### The five Redis consumers
+### The nine Redis consumers
 
 | Consumer | What it does with Redis | Multi-instance failure mode if `REDIS_URL` absent |
 |----------|-------------------------|---------------------------------------------------|
 | **Rate-limit stores** (`rateLimit` middleware) | Stores hit counters in Redis so all instances see the same window | Each instance counts independently → effective rate limit is `N × limit` |
-| **JWT `jti` revocation** (`authMiddleware`) | Checks the revocation list in Redis | A token revoked on instance A is still valid on instance B until its JWT exp |
+| **JWT `jti` revocation** (`authMiddleware`, written by `POST /api/auth/logout`) | Logout writes the caller's `jti` with its remaining TTL; every instance checks the revocation list in Redis | Logout reports `{ revoked: false, reason: "redis-unavailable" }` instead of claiming success, and the token stays valid until its JWT exp — a token revoked on instance A would otherwise be valid on instance B anyway |
 | **SSE pub/sub fan-out** (`publishSSEEvent` + `setupSSESubscriber` in `routes/chat.ts`) | Publishes SSE events to a Redis channel; every instance subscribes and re-emits to its own SSE clients | A client on instance B never sees an event emitted on instance A ( SF-01 regression) |
-| **`redlock`** (`withDistributedLock`) | Acquires a cross-instance mutex for the reaper schedulers | The lock is a no-op → reapers double-execute across instances ( DR-01/02/03 was the interim fix; pg-boss dedup in is the permanent fix; the 2 non-migrated pollers dedup via DB-level claim, not a lock wrap) |
+| **Chat stop bus** (`activeRunRegistry`) | The stop route publishes `run:abort:<chatId>`; every instance subscribes to the pattern and the one holding the run aborts it | A stop only aborts a run on the instance that served the stream: a stop routed elsewhere finds no local run and answers 404 while the generation keeps running |
+| **Cache invalidation bus** (`cacheInvalidationBus`, published by `dlpPatternService` and `widgetOriginAllowlistService`) | A DLP-pattern write and a widget write publish `{ "topic": "dlp-patterns" }` / `{ "topic": "widget-origins" }` on the `cache:invalidate` channel; every instance subscribes and drops the matching per-process cache, so the next scan or request reloads from Postgres | Each instance keeps its per-process cache until its TTL — up to 5 min for DLP patterns (a newly added pattern is not enforced on peers, so data that should be redacted is not) and 60 s for the widget-origin union (a removed origin stays allowed) |
+| **Connector lease** (`connectorLease`: `connectorPoller`, `discordGateway`) | One Lua round trip per connector that either renews this replica's lease or takes a free one — `poll:connector:<id>` for the Telegram poller, `gateway:connector:<id>` for the Discord gateway — so exactly one replica drives each connector | Every replica polls every connector (duplicate long-polls, racing offset advances, health counters fighting) and every replica opens a Discord gateway session (each DM answered twice, identify budget spent twice) |
+| **`redlock`** (`withExclusiveLock`; `withDistributedLock` is now exercised only by `scripts/smoke-multi-instance.ts` and its unit tests) | Acquires a cross-instance mutex for the write-path locks (one archive repository via `withPageLock`, one connector session via `withSessionLock`, one MCP OAuth refresh at a time via `mcpRefreshCoordination`). The reaper schedulers no longer use it — they are pg-boss cron jobs whose dedup is the queue's job. | The lock is a no-op → the write-path locks lose their cross-replica exclusion, so two replicas can interleave a wiki page's file write + git commit, or both read the same `messageCount` and overshoot a connector session's daily limit. The 7 migrated reapers do not double-execute without Redis (pg-boss dedup), and the 2 non-migrated pollers dedup via DB-level claim, not a lock wrap |
+| **Instance-license convergence** (`licenseConvergence`) | A version key (`license:instance:version`) written by the admin license route; each replica probes it every 30s and re-derives its cached license when it moved | An admin's license paste/clear applies only to the replica that served the request — peers keep their boot-time license until restarted |
 | **Auth/config caches** (`getSetting`/`getAllSettings`, user/role caches) | Shares the cached config blob across instances | Without Redis there is no cache — every read is a DB query (Postgres read amplification) |
+
+#### Per-cache freshness
+
+| Cache | With `REDIS_URL` | Without it |
+|-------|------------------|------------|
+| DLP patterns (`dlpPatternService`, rows + compiled regex) | immediate across replicas via `cache:invalidate`; peers reload on the next scan | 5 min TTL |
+| Widget-origin union (`widgetOriginAllowlistService`) | immediate across replicas via `cache:invalidate`; peers reload on the next request | 60 s TTL |
+| Model pricing (`modelPricingService`) | 5 min TTL, not invalidation-wired | 5 min TTL |
+| OCR model catalog (`routes/ocr.ts`) | 60 s TTL, not invalidation-wired | 60 s TTL |
+| Widget config cache (`packages/widget/src/services/widgetConfigCache.ts`) | the payload lives under a Redis key and widget writes push a cache-bust to the widget service, but the 5-min in-process layer is still node-local | 5 min TTL |
+
+Pub/sub is fire-and-forget — a message published while a subscriber is
+reconnecting (or before a replica has served its first cached read) is lost,
+so the TTL remains the correctness fallback, and ioredis re-subscribes
+automatically after a reconnect.
 
 **Setting `REDIS_URL`:** point every instance at the same Redis instance (or
 Redis cluster / sentinel). The clients use `ioredis` and accept any
@@ -118,8 +146,51 @@ REDIS_URL=redis://redis-host:6379
 # REDIS_URL=rediss://redis-host:6379
 ```
 
-Restart the server after changing env (`pnpm dev` re-reads env on boot; env
-vars override DB settings).
+Restart the server after changing env (`pnpm dev` re-reads env on boot. Note the
+precedence is per-key: the six `ALWAYS_READONLY` infra keys are ENV-authoritative,
+while every other key resolves DB > ENV > default — see §Environment variable
+reference).
+
+### Lock acquisition order
+
+The write-path locks form one nestable pair, not a chain:
+
+| Position | Namespace | Taken by |
+|----------|-----------|----------|
+| outer | `connector:session` | `withSessionLock` in `services/connectors/messageRouter.ts` — one message pipeline per connector session |
+| inner | `mcp:refresh` | reached from a connector turn's MCP tool call that hits a 401: `withConnectionLock` → `withMcpRefreshLock` |
+| unranked | `wiki:repo` | independent; never nests with either |
+
+Earlier wording (and the D-12 decision text) listed the order as
+"wiki → MCP refresh → session". That described a **conceptual risk hierarchy**,
+not acquisition order: the wiki lock is taken on its own path and never
+encloses a connector turn, and `connector:session` is acquired BEFORE the
+refresh. Asserting the literal sequence would fire on every legitimate
+connector turn that refreshes a token. `services/distributedLock.ts` therefore
+ranks only `connector:session` (0) and `mcp:refresh` (1), leaves `wiki:repo`
+unranked, and logs `held → next` when an acquisition inverts or repeats that
+order.
+
+The assertion is **development- and test-only** (`NODE_ENV !== "production"`).
+In production it costs one boolean check per acquisition and allocates no
+tracking state.
+
+### What a lock site does: posture × availability
+
+Every `withExclusiveLock` call site declares two orthogonal axes: `posture`
+governs PROVEN contention, `onUnavailable` governs a configured-but-no-lease
+outage. Neither axis decides the other.
+
+| Condition | Declared choice | Outcome |
+|-----------|-----------------|---------|
+| A peer provably holds the lease (contention) | `posture: "fail-closed"` | 409 `lock_busy` (`DistributedLockBusyError`) |
+| A peer provably holds the lease (contention) | `posture: "run-local"` | runs locally |
+| `REDIS_URL` set, no lease available (unreachable) | `onUnavailable: "fail"` | 503 `lock_unavailable` (`LockUnavailableError`) |
+| `REDIS_URL` set, no lease available (unreachable) | `onUnavailable: "run"` | runs locally |
+| `REDIS_URL` unset (single-instance) | either | always runs locally — `onUnavailable` does not apply |
+
+Current call sites: wiki archive writes `fail-closed`/`fail`, MCP OAuth refresh
+`fail-closed`/`fail`, connector session `run-local`/`run`.
 
 ### What "degrades to single-instance" means in practice
 
@@ -166,15 +237,28 @@ auto-creates the `pgboss` schema if absent.
 the server's graceful-shutdown sequence (Q-04) — in-flight jobs are drained
 (4.5s pg-boss grace timeout) before `prisma.$disconnect()`, and the entire
 shutdown sequence runs under a single 5s outer `Promise.race` cap
-(`packages/server/src/index.ts`).
+(`packages/server/src/services/shutdownSequence.ts`, whose `gracefulShutdown`
+is imported by `packages/server/src/index.ts`).
 
 ### Graceful degradation (Q-05)
 
-If Postgres is unavailable at boot or goes down mid-run, pg-boss jobs are
-**skipped** (the error is logged, the server does **not** crash-loop). The
-server still boots and serves any request that does not require the queue.
-This is a deliberate design choice (Q-05) — a queue outage must not take
-the chat API offline.
+Three cases, and they behave differently. The shared rule is that the queue
+must never be the reason a boot fails or a process dies.
+
+- **Postgres unreachable at boot.** The Prisma connect guard runs first and
+  exits the process, so the server does **not** boot degraded: the
+  orchestrator restarts it and the queue comes up with it. `startJobQueue()`
+  deliberately sits outside that guard, so a *queue-specific* failure can
+  never reach `process.exit`.
+- **Postgres goes down mid-run.** pg-boss's own pool retries internally; jobs
+  are delayed, not lost.
+- **pg-boss cannot start for a non-connection reason** (a corrupted `pgboss`
+  schema, missing privileges). The error is logged and the queue stays `null`
+  for the lifetime of the process: `startJobQueue()` latches on the first
+  attempt and is not retried, so every scheduler logs "offline" and returns,
+  and the remedy is a restart. The queue-table self-heal runs **before** the
+  start for exactly this reason — repairing after it would leave the queue
+  offline on a process that had already failed to start it.
 
 ---
 
@@ -188,17 +272,20 @@ The API-key verification path was rewritten from a bcrypt-loop lookup
 **This is a breaking, irreversible migration** — it is the ONE documented
 additive-only exception (CC-02; case #2 of
 [`docs/MIGRATION_SAFETY.md`](./MIGRATION_SAFETY.md): "Schema refactor with
-explicit consent"). `pnpm audit:migrations` flags it as destructive; the CI
-`migration-safety-check` job blocks the PR unless
+explicit consent"). The current `docs/MIGRATION_AUDIT.md` reports 63
+migrations, **63 additive and 0 destructive** — `key_hash` (and the unique
+index on it) ships in `00000000000000_init`, so no destructive auth-migration
+remains in the tree. The CI `migration-safety-check` job still blocks any PR
+that introduces a destructive change unless
 `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION` is set.
 
 **Operator action required:** bcrypt hashes **cannot** be converted to
 HMAC-SHA256 digests (different algorithms — bcrypt is adaptive-cost + salted;
 HMAC is deterministic + keyed). All existing `api_keys` rows are
-invalidated. Operators must **re-issue** all widget and collector API keys
-after deploying the migration. The widget service-account key is
-re-seeded automatically on the next server boot; only admin-created keys
-require manual re-issue.
+invalidated. Only admin-created API keys require manual re-issue after
+deploying the migration — the widget service-account key is re-seeded
+automatically on the next server boot, and the collector authenticates with
+`COLLECTOR_SECRET` (not `api_keys`), so it needs no re-issue.
 
 **Full operator runbook:** [`docs/API_KEY_MIGRATION.md`](./API_KEY_MIGRATION.md)
 
@@ -252,7 +339,7 @@ and were NOT migrated to pg-boss:
 
 | Poller | Interval | Why it stayed |
 |--------|----------|---------------|
-| **OCR pipeline reaper** | 10s | Latency-sensitive — picks up OCR jobs and dispatches them to the collector. pg-boss cron's minimum granularity is 1 minute, which would make OCR pickup 6× slower. |
+| **OCR pipeline reaper** | 10s | Latency-sensitive — picks up OCR jobs and runs the pipeline in-process (`ocr/ocrStages.ts`), no collector round-trip. pg-boss cron's minimum granularity is 1 minute, which would make OCR pickup 6× slower. |
 | **Synthesis pipeline reaper** | 10s | Latency-sensitive — same rationale for the synthesis pipeline. |
 
 Migrating these would require either a 1-minute cron (6× slower pickup) or
@@ -266,7 +353,8 @@ These pollers run **per-instance**. Because they are idempotent
 reaper-style cycles (claim-pending-job-then-dispatch, not
 execute-the-same-job), the absence of cross-instance dedup is acceptable —
 if two instances both pick up the same pending OCR job within the same 10s
-window, the second dispatch is a no-op at the collector (the job is already
+window, the second run is a no-op: the job row is already claimed in Postgres and
+the pipeline short-circuits on a completed job.
 in-flight). This is the documented trade-off: lower latency at the cost of
 occasional redundant dispatches, which are cheap to absorb.
 
@@ -274,8 +362,8 @@ Neither poller uses a `withDistributedLock` wrap — the lock-wrap
 was removed in . Instead both dedup at the database level: the OCR
 poller claims jobs with an atomic `updateMany` PENDING→PROCESSING count
 check, and the synthesis poller claims with `SELECT ... FOR UPDATE SKIP
-LOCKED` — concurrent instances cannot double-claim the same job, and the
-collector dedups any redundant dispatch.
+LOCKED` — concurrent instances cannot double-claim the same job, so a redundant
+poll finds nothing to do.
 
 ---
 
@@ -285,7 +373,14 @@ The server is designed to boot and serve requests even when its
 optional dependencies are unavailable. There are two degradation
 scenarios operators should understand.
 
-### 7.1 `REDIS_URL` absent (or Redis unreachable)
+### 7.1 `REDIS_URL` absent or Redis unreachable
+
+These are two different failures and the lock call sites treat them
+differently. "Absent" means the deployment is single-instance by declaration;
+"configured but unreachable" means the replicas expect coordination and
+Redis is not answering.
+
+#### Redis absent (`REDIS_URL` unset)
 
 | Behaviour | Status |
 |-----------|--------|
@@ -294,32 +389,132 @@ scenarios operators should understand.
 | SSE (clients on THIS instance) | ✅ normal — events emit to local clients |
 | SSE (cross-instance fan-out) | ❌ events emitted on this instance do NOT reach clients on other instances |
 | Rate-limiting | ⚠️ per-process (effective limit = N × configured limit) |
-| JWT `jti` revocation | ⚠️ per-process (revocation only takes effect on the instance that revoked) |
+| JWT `jti` revocation | ⚠️ `POST /api/auth/logout` answers `{ revoked: false, reason: "redis-unavailable" }`; the token stays valid until its JWT exp (per-process revocation) |
+| Chat stop (cross-instance) | ⚠️ `POST /:workspaceId/chat/:chatId/stop` answers 404 when the run lives on another instance — the run is only abortable where it runs |
+| Cache invalidation (DLP patterns, widget origins) | ⚠️ per-process TTL only: a write on this instance reaches peers after up to 5 min (DLP patterns) / 60 s (widget-origin union) |
 | Reaper locks | ⚠️ no-op (reapers run per-instance; pg-boss still dedups the 7 migrated jobs) |
+| Wiki page / connector session locks | ⚠️ per-process only: the page write and the session turn run locally, so two replicas editing one page can interleave their git commit and a burst on two replicas can overshoot a session's daily limit |
+| MCP OAuth refresh | ⚠️ per-process only: two replicas can present the same refresh token, and a provider that rotates tokens then invalidates the loser's freshly stored blob (re-authorize needed) |
+| Connector poll ownership / gateway sessions | ⚠️ every replica polls every connector and holds a gateway client for it — duplicate long-polls, racing offset advances, conflicting health counters, and every Discord DM answered twice |
+| Instance license | ⚠️ an admin's `PUT`/`DELETE /api/license/instance` applies in-process only; other replicas keep their boot-time tier/limits until restart |
 | Auth/config caches | ⚠️ no cache — plain DB query per read (higher Postgres read amplification) |
 
 **Recommendation:** for any deployment with N > 1, set `REDIS_URL`. Running
 multi-instance without Redis is *possible* but silently degrades several
-guarantees (rate-limiting, revocation, cross-instance SSE). The boot log
+guarantees (rate-limiting, revocation, cross-instance SSE, cache
+invalidation). The boot log
 warns whenever `NODE_ENV=production` + `REDIS_URL` unset (DR-04, ;
 no multi-instance detection — a single-instance prod server gets the same
 warning) — heed that warning.
+
+#### Redis configured but unreachable
+
+Redis is declared but no lease can be obtained, and no peer is provably doing
+anything. Each `withExclusiveLock` call site applies its declared
+`onUnavailable` policy (see §2, "What a lock site does"), so the lock behaviour
+differs from the absent case above:
+
+| Behaviour | Status |
+|-----------|--------|
+| Wiki archive writes (`withPageLock`, `fail-closed` + `onUnavailable: "fail"`) | ❌ `503 lock_unavailable` with `Retry-After` — the edit is refused instead of being written unsynchronized |
+| MCP OAuth refresh (`withMcpRefreshLock`, `fail-closed` + `onUnavailable: "fail"`) | ❌ `503 lock_unavailable` with `Retry-After` — no refresh is attempted; the connection keeps its existing token |
+| Connector session turns (`withSessionLock`, `run-local` + `onUnavailable: "run"`) | ⚠️ the turn still runs locally, exactly as with Redis absent |
+| Every other consumer (rate limiting, revocation, SSE relay, caches, leases) | as in the absent case above — the cross-replica channel is unusable either way |
+
+**This is a deliberate availability regression, limited to the fail-closed
+call sites.** A Redis outage now refuses the two writes whose concurrent
+execution destroys state (a wiki page's file write plus git commit, a rotating
+OAuth credential) rather than silently running them unsynchronized.
 
 ### 7.2 Postgres unavailable (or `pgboss` schema inaccessible)
 
 | Behaviour | Status |
 |-----------|--------|
-| Server boots | ✅ normal (Q-05 — no crash-loop) |
+| Server boots | ❌ a boot-time outage exits the process — the Prisma connect guard runs before the queue is started; the orchestrator restarts it and the queue comes up with it. Only a **queue-specific** failure past that guard degrades instead of exiting |
 | REST API (requests that don't need the queue) | ✅ normal |
 | REST API (requests that need the queue — e.g. enqueue a job) | ❌ error logged, request fails gracefully |
-| Background jobs (7 migrated schedulers) | ❌ jobs skipped (error logged, no crash) |
-| 2 non-migrated pollers (OCR, synthesis) | ⚠️ run per-instance; dispatch will fail at the collector (Postgres-backed) |
+| Background jobs (7 migrated schedulers) | ⚠️ delayed while the pool retries, then resume — pg-boss reconnects on its own. If pg-boss never started (queue-specific failure), the schedulers logged "offline" at boot and never registered: they stay offline until a restart |
+| 2 non-migrated pollers (OCR, synthesis) | ⚠️ run per-instance; both are Postgres-backed row claims, so duplicate work is prevented by the claim, not by the poller |
 
 **Recommendation:** Postgres is a hard dependency for app data — you cannot
-run the server without it for any meaningful length of time. The graceful
-degradation here is about **boot resilience**: a transient Postgres outage
-at boot does not crash-loop the server; it comes up and serves what it can,
-and the queue heals when Postgres returns.
+run the server without it for any meaningful length of time. The degradation
+that matters operationally is therefore not "boot without Postgres" (the
+process does not do that), but "a queue that failed to start stays offline
+until a restart". `GET /api/health` reports it as
+`checks.queue = { ok: false, state: "failed" }` plus a `queue` entry in
+`details`. The degradation is carried by the **payload**, not the status
+code: the endpoint keeps answering 200, so the container healthcheck (which
+runs `wget --spider`) cannot turn a queue outage into a restart loop.
+
+---
+
+## 8. Vector DB: Milvus (Phase 223 — VDB-01..04)
+
+Milvus is the 5th selectable vector-store provider (`VECTOR_DB_PROVIDER=milvus`,
+SDK `@zilliz/milvus2-sdk-node` **^3.0.10 in the collector** (which hosts the
+provider) and **^2.6.17 in the server** (which hosts the connection probe),
+against **Milvus 2.6 LTS** — the compose profile pins `milvusdb/milvus:v2.6.22`).
+
+### When to choose Milvus
+
+- **Choose it when**: your corpus outgrows LanceDB's local-disk story and you
+  want a self-hosted, horizontally-scalable vector database on a dedicated
+  store; or you standardize the platform stack on Milvus.
+- **Cost**: 3 containers (milvus + etcd + minio) and higher memory footprint
+  (the collection is LOADED in memory for search); LanceDB remains the
+  zero-ops default, Qdrant and Chroma the single-container middle grounds
+  (Chroma for mid-scale), pgvector the
+  "your Postgres already holds the vectors" option.
+
+### Setup
+
+1. Start the services: `docker compose -f docker/docker-compose.infra.yml --profile milvus up -d` (the block is
+   opt-in: nothing in the base stack depends on it). Three services come up
+   with pinned tags + healthchecks: `milvus` (gRPC 19530 + healthz 9091),
+   `milvus-etcd` (metadata), `milvus-minio` (object storage — a DEDICATED
+   Milvus-internal instance, never the app's MinIO). The dev-container
+   infra file has the same profile with loopback-published ports.
+2. Pick **Milvus** in Impostazioni → Vector DB. Resolution order: settings
+   URL → env `VECTOR_DB_URL` → env `MILVUS_URL`. `MILVUS_URL` is optional with
+   **no default** (the compose file does not set it for the app services); if
+   none of the three is set the provider throws `Milvus provider requires
+   VECTOR_DB_URL (settings or env) or MILVUS_URL`. For the compose network,
+   set `MILVUS_URL=http://milvus:19530` explicitly.
+3. Click **Test connection** (`POST /api/system/settings/vector-db-test`,
+   test-before-save): an explicit SDK `checkHealth()` over gRPC; failures
+   return the real sanitized cause (never fail-silent, the token is never
+   echoed). The admin-gated test accepts local/LAN endpoints (loopback and
+   private ranges — your compose/bridge instance at `http://127.0.0.1:19530`
+   or its LAN address); the wizard's `probe-vector` milvus arm stays
+   remote-only by design (unauthenticated wizard window, strict SSRF guard).
+4. Restart the collector after switching (the vector-store singleton is
+   resolved once, like every provider).
+
+### Differences from the other providers
+
+- **Read-after-write**: the provider sends `consistency_level: "Strong"` on
+  every search/query/get — Milvus' Bounded default can hide freshly inserted
+  chunks (a real indexing pitfall; the integration twin proves it on a live
+  container).
+- **Load lifecycle**: a collection must be LOADED before search/query; the
+  provider loads on first use and memoizes the state. Loaded collections
+  consume memory proportional to corpus size.
+- **Key model**: the primary key IS the logical chunk id
+  (`${documentId}-${chunkIndex}`) — the Qdrant uuidv5 mapping does not exist
+  here; upsert semantics make re-ingesting a chunk idempotent.
+- **Contract parity**: `VectorStoreProvider` (addDocuments / search /
+  deleteByDocumentId / deleteByWorkspaceId / getByDocumentId) behaves
+  identically to Qdrant — metadata filters only NARROW, with the workspaceId
+  arm always present.
+
+### Air-gap note
+
+No outbound traffic beyond the Milvus endpoint itself: the SDK 2.6.x line
+ships no client telemetry, the provider never sets `trace`/OTel options, and
+no phone-home exists anywhere in the stack. Keep the Milvus endpoint on the
+trusted internal network (the compose network or your LAN) — the token
+(`VECTOR_DB_API_KEY` runtime config, form `user:password`) protects a
+reachable instance.
 
 ---
 
@@ -331,9 +526,9 @@ layer was removed — the root `.env` is the only runtime env file):
 
 | Variable | Required? | Multi-instance? | Default / behaviour |
 |----------|-----------|-----------------|---------------------|
-| `REDIS_URL` | optional | **required for N > 1** | absent → all 5 consumers degrade to single-instance |
+| `REDIS_URL` | optional | **required for N > 1** | absent → all 9 consumers degrade to single-instance |
 | `ENCRYPTION_KEY` | required in production (`NODE_ENV=production`) | same value on every instance | absent in prod → fail-loud boot; absent in dev → scrypt fallback |
-| `DATABASE_URL` | required | same value on every instance | code default `postgresql://simmetricchat:simmetricchat@host.docker.internal:5432/simmetricchat` |
+| `DATABASE_URL` | optional (code default; set it in production) | same value on every instance | code default `postgresql://simmetricchat:simmetricchat@host.docker.internal:5432/simmetricchat` |
 | `JWT_SECRET` | required (Zod `.min(1)`) | same value on every instance (stateless JWT validation) | n/a |
 | `COLLECTOR_SECRET` | required (Zod `.min(1)`) | same value on every instance | shared secret for server↔collector HTTP |
 | `NODE_ENV` | `production` triggers the `ENCRYPTION_KEY` hard-default + DR-04 boot warning | — | dev/test preserves the scrypt fallback |
@@ -359,8 +554,9 @@ with an `envOverridden` hint.
 | Boot warning "[server] REDIS_URL is unset in production — running in single-instance mode…" | `NODE_ENV=production` + `REDIS_URL` unset (DR-04) | §2 of this document — set `REDIS_URL` |
 | API key auth fails after deploy | bcrypt `hashedKey` rows invalidated by SCALE-03 migration | [`docs/API_KEY_MIGRATION.md`](./API_KEY_MIGRATION.md) — re-issue keys |
 | SSE client on instance B misses events emitted on instance A | `REDIS_URL` unset, or Redis pub/sub channel mismatch | §2 of this document — set `REDIS_URL` on every instance; verify Redis connectivity |
+| DLP pattern added or disabled on one instance is not enforced on another | `REDIS_URL` unset, or the cache-invalidation subscriber never connected (subscribe failed at boot) | §2 of this document — set `REDIS_URL` on every instance; verify Redis connectivity |
 | Rate limit appears N× too high | `REDIS_URL` unset → per-process counters | §2 of this document — set `REDIS_URL` |
-| `pnpm start` fails with stale-`dist/` guard | `check-build-freshness` detected `dist/` older than `src/` | `pnpm --filter server build` before deploy (pre-existing guard, not v1.4-specific) |
+| `pnpm --filter @simmetric-chat/server start` fails with stale-`dist/` guard | `check-build-freshness` detected `dist/` older than `src/` (the root `package.json` has no `start` script; only the server package's `start` runs the guard) | `pnpm --filter @simmetric-chat/server build` before deploy (pre-existing guard, not v1.4-specific) |
 
 ---
 
@@ -377,7 +573,7 @@ migration policy + the SCALE-03 exception (case #2: "Schema refactor with
 explicit consent"). Required reading before any destructive migration.
 - [`docs/MIGRATION_AUDIT.md`](./MIGRATION_AUDIT.md) — current migration
 audit (regenerated by `pnpm --filter server audit:migrations`). Shows
-8 migrations: 7 additive + 1 destructive (the SCALE-03 exception).
+63 migrations: 63 additive + 0 destructive.
 - [`docs/DEPLOYMENT.md`](./DEPLOYMENT.md) — single-container, multi-container
 Docker Compose, and air-gapped deployment modes. This document is the
 multi-instance (horizontal scale) complement to that guide.

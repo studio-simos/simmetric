@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -207,6 +207,9 @@ describe("POST /api/widgets localization tri-state passthrough", () => {
 describe("PUT /api/widgets/:id localization tri-state passthrough", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Route-level widget_enabled gate (Community freeze) — PUT needs the
+    // flag ON even in this migration suite (module default is false).
+    (isFeatureEnabled as jest.Mock).mockReturnValue(true);
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
     (prisma.widget.update as jest.Mock).mockImplementation(({ data }: any) => ({
       ...mockWidget,

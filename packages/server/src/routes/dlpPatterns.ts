@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -42,6 +42,7 @@ import {
   MAX_CUSTOM_PATTERNS,
   testPattern,
 } from "../services/dlpPatternService";
+import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 
@@ -62,7 +63,7 @@ router.get(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error("[dlp-patterns] list failed", { error: message });
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -128,7 +129,7 @@ router.post(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error("[dlp-patterns] create failed", { error: message });
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -217,7 +218,7 @@ router.put(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error("[dlp-patterns] update failed", { error: message });
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -256,7 +257,7 @@ router.delete(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error("[dlp-patterns] delete failed", { error: message });
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );
@@ -305,7 +306,7 @@ router.post(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error("[dlp-patterns] test failed", { error: message });
-      res.status(500).json({ error: message });
+      sendInternalServerError(res, err);
     }
   },
 );

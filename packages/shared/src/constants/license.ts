@@ -1,5 +1,5 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
@@ -25,6 +25,13 @@ export const FEATURE_FLAGS = [
   "white_label",
   "max_workspaces",
   "max_projects",
+  // quick 261001-wgv (max_users enforcement, server-side follow-up of the
+  // license tool's 261001-lx3): numeric license seat limit — community 5,
+  // enterprise Infinity. Enforced at USER CREATION via
+  // checkUserSeatLimit() (authService.register + agencyUserService.createSubUser
+  // TOCTOU tx arms); bootstrap seeding is NOT gated. Position after
+  // max_projects mirrors the license tool's vendored FEATURE_FLAGS order.
+  "max_users",
   "custom_agents",
   "widget_enabled",
   "max_widgets",
@@ -34,6 +41,22 @@ export const FEATURE_FLAGS = [
   // Phase 190 (SKIL-05 D-17): numeric limit for custom prompt skills —
   // community 3 / enterprise Infinity (mirrors custom_agents below).
   "max_skills",
+  // quick 261015-gou (SaaS pricing markup): the admin-configurable client
+  // markup (percent + fixed per-request fee) stamped onto model prices at
+  // ledger-write time, with original prices preserved (D-3) and the
+  // cost-billed-earnings dashboard. Community: flag false — routes 402,
+  // UI UpgradePrompt arm, no billedCost stamped anywhere (D-1). Enterprise:
+  // true — licenses issued without the flag inherit the tier default via
+  // the tierFeatures overlay (max_users precedent, D-8).
+  "saas_pricing_markup",
+  // quick 261026-1yv (tier boundary audit 261026-1ib TB-09, decision 3A): the
+  // explicit tier gate for the Web Studio fragment, which stays on main by
+  // decision 2A. Before this flag the ONLY gate was module presence
+  // (`MODULE_NOT_FOUND`), which made the tier implicit and unreviewable.
+  // Community: false — the loader skips Web Studio and logs an info message
+  // distinct from the shared loader's no-op. Enterprise: true — the loader
+  // proceeds to load/register and its fail-loud arms are unchanged.
+  "web_studio_enabled",
 ] as const;
 
 export type FeatureFlag = (typeof FEATURE_FLAGS)[number];
@@ -45,6 +68,12 @@ export const COMMUNITY_FEATURE_DEFAULTS: Record<FeatureFlag, boolean | number> =
   white_label: false,
   max_workspaces: 3,
   max_projects: 3,
+  // quick 261001-wgv: per-license user seat limit — community allows 5
+  // user accounts; enforced at user creation (authService.register /
+  // agencyUserService.createSubUser), NOT at bootstrap seeding. Old JWTs
+  // without the flag inherit this default via the tierFeatures overlay in
+  // licenseService rebuildLicenseFromEnv.
+  max_users: 5,
   /**
    * Phase 148 (EPA-09) verdict: custom_agents is a NUMERIC LIMIT (config-only),
    * NOT an enterprise orchestration feature. Community: up to 3 custom agents;
@@ -69,6 +98,14 @@ export const COMMUNITY_FEATURE_DEFAULTS: Record<FeatureFlag, boolean | number> =
   backup_enabled: false,
   max_backup_destinations: 1,
   widget_credits_editing: false,
+  // quick 261015-gou (D-1): the SaaS pricing markup is an enterprise-only
+  // feature — community never stamps billedCost, the admin routes 402 and
+  // the settings panel renders the UpgradePrompt arm.
+  saas_pricing_markup: false,
+  // quick 261026-1yv (decision 3A): the community build never loads Web
+  // Studio — the loader skips it when the flag is off, before any
+  // resolve/load/register attempt.
+  web_studio_enabled: false,
 };
 
 /** Enterprise defaults — everything unlocked */
@@ -78,6 +115,11 @@ export const ENTERPRISE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean | number> 
   white_label: true,
   max_workspaces: Infinity,
   max_projects: Infinity,
+  // quick 261001-wgv: enterprise licenses are seat-unlimited. The integer
+  // 999999 a pre-flag enterprise JWT carries from the license tool's
+  // Infinity serialization is practically the same; old JWTs lacking the
+  // flag keep Infinity via the plugin's boot-time overrideFeatureLimit.
+  max_users: Infinity,
   custom_agents: Infinity,
   // Phase 190 (SKIL-05 D-17): enterprise = unlimited custom skills
   // (mirror of custom_agents; raiseable further via overrideFeatureLimit).
@@ -87,7 +129,13 @@ export const ENTERPRISE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean | number> 
   backup_enabled: true,
   max_backup_destinations: Infinity,
   widget_credits_editing: true,
+  // quick 261015-gou (D-1/D-8): markup unlocked on every enterprise license —
+  // old licenses lacking the flag pick this up through the tierFeatures
+  // overlay (absent-flag → tier default).
+  saas_pricing_markup: true,
+  // quick 261026-1yv (decision 3A): an enterprise license unlocks the Web
+  // Studio loader. Licenses issued without the flag inherit this tier default
+  // through the tierFeatures overlay — the same absent-flag → tier-default
+  // rule as `saas_pricing_markup` and `max_users`.
+  web_studio_enabled: true,
 };
-
-const LICENSE_TIERS = ["community", "enterprise"] as const;
-type LicenseTier = (typeof LICENSE_TIERS)[number];

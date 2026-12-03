@@ -1,12 +1,23 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
+
+// Subpath, not the barrel: the schema module imports only zod, so this
+// type-only dependency stays acyclic.
+import type { EndpointType } from "../schemas/provider.schema";
 
 export interface Provider {
   id: string;
   name: string;
-  type: "ollama" | "openai" | "anthropic" | "openrouter" | "gemini" | "xiaomi" | "minimax";
+  type: "ollama" | "openai" | "anthropic" | "openrouter" | "gemini" | "xiaomi" | "minimax" | "generic";
+  /**
+   * Phase 258 (PROV-04, D-08): the concrete protocol of a `generic` provider.
+   * Null for every other type; the dispatch normalizes generic → endpointType
+   * before `ProviderConfig` is built, so `ProviderConfig["type"]` stays a
+   * concrete handler name and never carries `generic`.
+   */
+  endpointType: EndpointType | null;
   baseUrl: string;
   apiKey: string | null;
   isEnabled: boolean;

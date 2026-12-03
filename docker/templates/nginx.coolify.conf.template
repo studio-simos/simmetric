@@ -1,0 +1,247 @@
+# ⚠ TEMPLATE (Coolify HTTP-only variant) — THIS IS THE EFFECTIVE CONFIG.
+# At container start the supervised nginx program (docker/supervisord.frontend.
+# conf) renders it over /etc/nginx/http.d/default.conf with an EXPLICIT
+# allow-list:
+#   envsubst '$NGINX_MAX_UPLOAD_SIZE' < this file > /etc/nginx/http.d/default.conf
+# so ONLY the upload-size token is substituted and every nginx variable
+# ($host, $request_uri, $scheme, $uri …) survives. There is no official-image
+# template-rendering entrypoint any more (Phase 242 / MC-4, D-06). The distro
+# package includes `http.d/*.conf` inside `http` context; its root-context
+# include directory would reject a `server` block under `nginx -t`.
+#
+# Source of truth for the shape: the static docker/nginx.coolify.conf — keep
+# the two in step (scripts/nginx-parity-check.cjs is the gate). Editing the
+# static file alone changes nothing at runtime: that mistake cost a full
+# rebuild.
+#
+# HTTP-only variant for Coolify: the Coolify proxy (Traefik) terminates TLS
+# in front of this container, so nginx must NOT redirect to its own :443
+# (which the proxy never forwards). Same proxying rules as nginx.conf.
+#
+# Phase 242: nginx serves NO static file. Every application path is proxied to
+# the Nitro node-server process on 127.0.0.1:3000; the SPA
+# `try_files … /index.html` fallback is gone.
+
+# `$scheme` is WRONG downstream of a TLS-terminating proxy. This nginx only
+# ever sees plain HTTP, so forwarding `$scheme` told the Express app that
+# every request arrived in the clear — even when the browser, Traefik and
+# Cloudflare all spoke https. The core runs `app.set("trust proxy", 1)`, so
+# `req.protocol` follows `X-Forwarded-Proto`; with `http` reaching it, the
+# Web Studio preview builds an `http://` iframe inside an `https://` page
+# and the browser blocks it as mixed content (blank preview, no server-side
+# error anywhere).
+#
+# Forward the proto the EDGE declared, falling back to `$scheme` only when
+# no proxy is in front (a direct hit on :8080 in development).
+map $http_x_forwarded_proto $forwarded_proto {
+    default $http_x_forwarded_proto;
+    ''      $scheme;
+}
+
+server {
+    listen 8080;
+    server_name _;
+
+    # D-09 — root cause DOC-04: nginx default 1MB blocked uploads.
+    # Aligned with multer (100MB) and express.json (100mb).
+    client_max_body_size ${NGINX_MAX_UPLOAD_SIZE};
+
+    # Docker internal DNS resolver — re-resolves hostnames every 5s
+    # so upstream container IP changes after restart do not cause 502s.
+    resolver 127.0.0.11 valid=5s;
+
+    # Gzip compression
+    gzip on;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/javascript image/svg+xml;
+    gzip_min_length 256;
+
+    # Hashed assets — proxied to Nitro, which ALREADY emits the immutable
+    # long-lived cache policy for /assets/** (Phase 242 / MC-1: do NOT add a
+    # cache policy here — that would emit a duplicate response header; the
+    # measured single header is asserted by scripts/smoke-ssr.mjs).
+    # /plugin-runtime/ stays OUTSIDE /assets/ on purpose: its four ESM URLs are
+    # stable and unhashed, and an immutable cache would freeze them.
+    location /assets/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
+    # Application liveness — answered by the SSR entry (packages/frontend/src/
+    # server.ts) as a constant JSON body, without rendering a page. Kept out of
+    # the access log so a k8s/compose probe cannot inflate it (Phase 242 D-13).
+    location = /healthz {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        access_log off;
+    }
+
+    # Widget static + loader routes — proxy to the widget service. The widget
+    # bundle is same-origin-relative (API_BASE "/api", loader builds its iframe
+    # src from the script URL), so serving it behind the app origin requires no
+    # widget-code changes (151-02, G-151-1a/1b). Variable upstream + resolver
+    # (127.0.0.11 valid=5s above) re-resolve the container hostname at request
+    # time — never a literal proxy_pass http://widget:3211 (nginx resolves
+    # literal upstreams at config load and nginx -t fails without a widget DNS
+    # entry). No trailing slash on the proxy_pass value: the full URI
+    # /widget/<id>.js / /widget/<id> is preserved.
+    location /widget/ {
+        set $widget_backend http://widget:3211;
+        proxy_pass $widget_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+
+        # Widget chat is SSE through this origin
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # Widget API routes — regex location wins over the plain /api/ prefix
+    # below for EXACTLY the widget's four path prefixes (sessions, config,
+    # chat, lead). The admin API (no /api/sessions|config|chat|lead paths) and
+    # the MCP pin routes (/api/chats, /api/chats/:id/pins) are untouched — the
+    # (/|$) terminator bounds the match to these prefixes. The widget iframe's
+    # fetch calls (API_BASE "/api") resolve against the app origin and land on
+    # the widget service.
+    location ~ ^/api/(sessions|config|chat|lead)(/|$) {
+        set $widget_backend http://widget:3211;
+        proxy_pass $widget_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+
+        # Widget chat SSE through this origin
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # Web Studio IDE — the plugin's Express mount at /webstudio, a full page
+    # with its own Vite bundle and its own SSE stream per project.
+    # WITHOUT THIS RULE the SPA fallback in `location /` answers the request
+    # with index.html and React Router redirects to "/": the IDE never loads
+    # behind the production ingress, even though the plugin serves it fine
+    # on :3000. Prefix match (`/webstudio`) covers the page and its
+    # `/webstudio/assets/*` bundle in one rule; no trailing slash on
+    # proxy_pass keeps the full URI, which is what the Express mount expects.
+    location /webstudio {
+        set $server_backend http://server:3000;
+        proxy_pass $server_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+
+        # One long-lived event stream per open project.
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # API proxy — forward to server container
+    # Variables force Nginx to use the resolver at request time,
+    # preventing stale IPs when the server container restarts.
+    location /api/ {
+        set $server_backend http://server:3000;
+        proxy_pass $server_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+
+        # SSE support for chat streams (the MCP transport has its own block below)
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # MCP transport (Streamable HTTP) — keep alive
+    location /api/mcp/ {
+        set $server_backend http://server:3000;
+        proxy_pass $server_backend;
+        proxy_http_version 1.1;
+        # Same forwarded-header set as /api/: without it nginx passes a
+        # client-supplied X-Forwarded-For through to a `trust proxy` server,
+        # letting a forged header bypass the IP-keyed rate limiter and falsify
+        # audit IPs on the live /api/mcp/* routes.
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+    }
+
+    # Avatar proxy — forward to server container
+    location /avatars/ {
+        set $server_backend http://server:3000;
+        proxy_pass $server_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    }
+
+    # Branding assets (app icon) — served by the backend via
+    # express.static("storage/branding"); mirror /avatars so the <img
+    # src="/branding/..."> resolves in production too.
+    location /branding/ {
+        set $server_backend http://server:3000;
+        proxy_pass $server_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    }
+
+    # Every application path — rendered by Nitro (SSR) on loopback. nginx
+    # serves no static file: the SPA fallback is gone (Phase 242 / D-04), so a
+    # deep link still reaches the SSR entry. `proxy_pass` carries NO URI part,
+    # so the original request URI is forwarded verbatim (a trailing slash would
+    # strip the prefix and turn /assets/x.js into /x.js).
+    #
+    # The admin app is the ONLY response that must refuse framing
+    # (clickjacking protection), so X-Frame-Options lives here — NOT in the
+    # server-level block (151-02 G-151-1a/1b: the widget iframe page under
+    # /widget/ must stay embeddable in third-party sites; a global SAMEORIGIN
+    # header would refuse it). Defining add_header here blocks inheritance of
+    # the server-level headers for this location, so the full set is repeated.
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-XSS-Protection "1; mode=block" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    }
+
+    # Service worker — served by Nitro from the built app (the Phase 242
+    # tombstone in packages/frontend/public/sw.js), never cached, and limited
+    # to the site root scope.
+    location /sw.js {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header Service-Worker-Allowed "/" always;
+    }
+}

@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -41,6 +41,14 @@ jest.mock("../utils/prisma", () => ({
     workspaceTokenUsage: { aggregate: jest.fn() },
     workspace: {
       findFirst: jest.fn(),
+    },
+    // Phase 215 (VIS-06): the widened resolvers resolve getVisibilityScope on
+    // EVERY non-admin enforced-gate request — without this delegate the
+    // sponsorship query hands back undefined and the enforced arm 500s (the
+    // missing-delegate class documented in server AGENTS.md). [] ⇒ visibleSet
+    // [self] — byte-identical to the pre-215 literal arms (D-01 floor).
+    userSponsorship: {
+      findMany: jest.fn().mockResolvedValue([]),
     },
     workspaceAccess: {
       findFirst: jest.fn(),

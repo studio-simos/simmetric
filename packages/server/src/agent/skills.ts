@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -12,6 +12,11 @@
 
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+// D-277 (Phase 18): the reserved `webstudio-*` prefix that marks a builtin
+// skill contributed by the Web Studio plugin. Shared is the source of truth —
+// a second literal here would drift (and `createSkillSchema` must reject the
+// same prefix on the custom-skill create path).
+import { RESERVED_SLUG_PREFIXES } from "@simmetric-chat/shared";
 // MCP-02 (D-03 / Phase 150): wire the workspace-scoped IDOR-mitigation filter
 // into the agent skill resolution path. `getMCPToolsForWorkspace` was
 // previously "INTENTIONALLY LATENT" (mcpClient.ts WR-04) — only the test
@@ -87,6 +92,16 @@ export interface SkillParams {
   // them (retrieval union over archive:<id> pseudo-workspaces); other skills
   // ignore the field (additive-optional — byte-identical).
   attachedArchiveIds?: string[];
+  // Phase 10 (D-135.a): per-run identity for the MCP actor claim. The core
+  // signs `{ userId, workspaceId, chatId, runId }` into X-WS-Actor on every
+  // `source === "plugin"` callTool; the plugin resolves the task from runId.
+  // Additive-optional: existing skills compile and behave identically.
+  runId?: string;
+  chatId?: string;
+  // Phase 10 (D-135.a / AGNT-05): the request's abort signal, threaded from
+  // the orchestrator loop so a `callTool` in flight is aborted when the user
+  // stops generation. Additive-optional — absent means no cancellation.
+  signal?: AbortSignal;
 }
 
 export interface SkillResult {
@@ -121,11 +136,37 @@ export function getAllBuiltinSkills(): AgentSkillDefinition[] {
   return Array.from(builtinSkills.values());
 }
 
+/**
+ * D-277 (Phase 18) — builtin skills registered by a plugin under the reserved
+ * `webstudio-*` namespace.
+ *
+ * These are definitions the plugin handed to the process through
+ * `ctx.registerSkill`; no user input and no workspace config participate. The
+ * Phase 18 definition is a read-only guide with no tenant data (T-18-02), which
+ * is why making it available to every workspace is not an elevation of
+ * privilege in practice.
+ */
+export function getReservedPluginSkills(): AgentSkillDefinition[] {
+  return Array.from(builtinSkills.values()).filter((skill) =>
+    RESERVED_SLUG_PREFIXES.some((prefix) => skill.name.startsWith(prefix)),
+  );
+}
+
 export function getSkillsForWorkspace(enabledSkillNames: string[]): AgentSkillDefinition[] {
   const skills: AgentSkillDefinition[] = [];
   for (const name of enabledSkillNames) {
     const skill = builtinSkills.get(name);
     if (skill) {
+      skills.push(skill);
+    }
+  }
+  // D-277 (Phase 18) — a plugin builtin under a reserved prefix is available
+  // to EVERY workspace without editing `WorkspaceAgentConfig.enabledSkills`.
+  // That list remains the gate for community builtins; this union is strictly
+  // additive and skips a name that is already enabled (no duplicates).
+  const present = new Set(skills.map((skill) => skill.name));
+  for (const skill of getReservedPluginSkills()) {
+    if (!present.has(skill.name)) {
       skills.push(skill);
     }
   }
@@ -225,18 +266,36 @@ export async function resolveSkillsForChat(
 
   // MCP-02 (D-03): compute the workspace-scoped MCP tools ONCE. A registry
   // skill `mcp_<connId>_<toolName>` is in-scope iff `getMCPToolsForWorkspace`
-  // returns a DiscoveredTool with the same `toolName`. `getMCPToolsForWorkspace`
-  // already honors the D-14 scope filter (workspaceId match OR global both-null
-  // scope) AND the `connected` flag — so this is the source of truth for "which
-  // MCP tools can this workspace see right now".
+  // returned that EXACT (connectionId, toolName) pair. Matching on the tool
+  // name alone was the Phase 10 live bug: several connections expose the same
+  // names (five webstudio workspaces, the same 15 tools), so the first
+  // connection registered shadowed the others and the plugin answered
+  // `ws_agent_forbidden` because the signed claim's workspaceId did not match
+  // the connection that was actually invoked. `getMCPToolsForWorkspace` already
+  // honors the D-14 scope filter (workspaceId match OR global both-null scope)
+  // AND the `connected` flag — so this is the source of truth for "which MCP
+  // tools can this workspace see right now".
   const workspaceMcpTools = getMCPToolsForWorkspace(workspaceId);
-  const inScopeToolNames = new Set(workspaceMcpTools.map((t) => t.name));
+  const inScopeSkillNames = new Set(
+    workspaceMcpTools
+      .filter(
+        (t): t is typeof t & { connectionId: string } =>
+          typeof t.connectionId === "string" && t.connectionId.length > 0,
+      )
+      .map((t) => `mcp_${t.connectionId}_${t.name}`),
+  );
+  // Legacy/test path: a discovered tool without a connectionId can only be
+  // matched by name. Real connections always carry the id (`connectMCPServer`
+  // sets it), so this set stays empty in production.
+  const inScopeToolNames = new Set(
+    workspaceMcpTools.filter((t) => !t.connectionId).map((t) => t.name),
+  );
 
   // D-15: no pins -> use workspace defaults
   if (pins.length === 0) {
     const base = getSkillsForWorkspace(enabledSkillNames);
     const gated = await filterConnectorSkills(base, workspaceId);
-    return mergeCustomSkills(unionWorkspaceMcpSkills(gated, inScopeToolNames), workspaceId, opts?.userId);
+    return mergeCustomSkills(unionWorkspaceMcpSkills(gated, inScopeSkillNames, inScopeToolNames), workspaceId, opts?.userId);
   }
 
   // D-13: intersection — pinned AND enabled AND (workspace-matching OR global).
@@ -259,7 +318,7 @@ export async function resolveSkillsForChat(
     );
     const base = getSkillsForWorkspace(enabledSkillNames);
     const gated = await filterConnectorSkills(base, workspaceId);
-    return mergeCustomSkills(unionWorkspaceMcpSkills(gated, inScopeToolNames), workspaceId, opts?.userId);
+    return mergeCustomSkills(unionWorkspaceMcpSkills(gated, inScopeSkillNames, inScopeToolNames), workspaceId, opts?.userId);
   }
 
   // D-13: Collect active connection IDs (UUIDs) for prefix matching.
@@ -296,7 +355,7 @@ export async function resolveSkillsForChat(
   // Phase 196: the connector palette gate applies to the assembled base (all
   // return paths above get the same treatment before their union).
   const gated = await filterConnectorSkills(base, workspaceId);
-  return mergeCustomSkills(unionWorkspaceMcpSkills(gated, inScopeToolNames), workspaceId, opts?.userId);
+  return mergeCustomSkills(unionWorkspaceMcpSkills(gated, inScopeSkillNames, inScopeToolNames), workspaceId, opts?.userId);
 }
 
 /**
@@ -318,14 +377,24 @@ export async function resolveSkillsForChat(
  */
 function unionWorkspaceMcpSkills(
   base: AgentSkillDefinition[],
+  inScopeSkillNames: Set<string>,
   inScopeToolNames: Set<string>,
 ): AgentSkillDefinition[] {
-  if (inScopeToolNames.size === 0) return base;
+  if (inScopeSkillNames.size === 0 && inScopeToolNames.size === 0) return base;
   const present = new Set(base.map((s) => s.name));
   const additions: AgentSkillDefinition[] = [];
   for (const skillName of builtinSkills.keys()) {
     if (!skillName.startsWith("mcp_")) continue;
     if (present.has(skillName)) continue;
+    // Preferred match: the full `mcp_<connId>_<toolName>` name. This is what
+    // keeps two connections that expose the same tool names apart.
+    if (inScopeSkillNames.has(skillName)) {
+      const skill = builtinSkills.get(skillName);
+      if (skill) additions.push(skill);
+      continue;
+    }
+    // Legacy/test fallback: only id-less discovered tools match by tool name.
+    if (inScopeToolNames.size === 0) continue;
     // Strip `mcp_` then split on the FIRST underscore → [connId, toolName].
     // toolName may contain underscores; connId (UUID) never does.
     const rest = skillName.slice(4);

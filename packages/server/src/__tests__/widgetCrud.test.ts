@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -328,6 +328,8 @@ describe("Widget CRUD API", () => {
 
   describe("PUT /api/widgets/:id", () => {
     it("updates widget branding fields", async () => {
+      // Route-level widget_enabled gate (Community freeze) — flip ON.
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
       (prisma.widget.update as jest.Mock).mockResolvedValue({
         ...mockWidget,
@@ -353,6 +355,8 @@ describe("Widget CRUD API", () => {
     });
 
     it("returns 404 when widget not found", async () => {
+      // Route-level widget_enabled gate (Community freeze) — flip ON.
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(null);
 
       const res = await request(app)
@@ -367,9 +371,15 @@ describe("Widget CRUD API", () => {
     // `widget_credits_editing`. The gate is INLINE in the PUT handler — it
     // fires ONLY when the body's `credits` field differs from the stored
     // value. A no-op credits write (same value) or absent credits must keep
-    // working so non-credits PUTs are not blocked on Community.
+    // working. Layering since the Community freeze: requireFeature
+    // (widget_enabled) gates the WHOLE PUT — so this scenario is now a
+    // license where widget_enabled=true but widget_credits_editing=false
+    // (JWT payload overrides), NOT Community — the mocked isFeatureEnabled is
+    // flag-aware to model exactly that shape.
     it("returns 402 when credits differ and widget_credits_editing is off", async () => {
-      (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+      (isFeatureEnabled as jest.Mock).mockImplementation(
+        (flag: string) => flag !== "widget_credits_editing",
+      );
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
 
       const res = await request(app)
@@ -384,7 +394,12 @@ describe("Widget CRUD API", () => {
     });
 
     it("succeeds when credits is unchanged even if widget_credits_editing is off", async () => {
-      (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+      // Flag-aware license mock: widget_enabled ON (the whole-PUT route gate
+      // passes), widget_credits_editing OFF (the inline credits gate would 402
+      // a REAL change but a no-op stays exempt).
+      (isFeatureEnabled as jest.Mock).mockImplementation(
+        (flag: string) => flag !== "widget_credits_editing",
+      );
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
       (prisma.widget.update as jest.Mock).mockResolvedValue(mockWidget);
 
@@ -397,7 +412,10 @@ describe("Widget CRUD API", () => {
     });
 
     it("succeeds when credits is absent (non-credits PUT) regardless of the flag", async () => {
-      (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+      // Same flag-aware license shape as the no-op test above.
+      (isFeatureEnabled as jest.Mock).mockImplementation(
+        (flag: string) => flag !== "widget_credits_editing",
+      );
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
       (prisma.widget.update as jest.Mock).mockResolvedValue({ ...mockWidget, name: "Renamed" });
 
@@ -513,6 +531,8 @@ describe("Widget CRUD API", () => {
 
   describe("DELETE /api/widgets/:id", () => {
     it("soft-deletes widget (sets deletedAt)", async () => {
+      // Route-level widget_enabled gate (Community freeze) — flip ON.
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
       (prisma.widget.update as jest.Mock).mockResolvedValue({
         ...mockWidget,
@@ -533,6 +553,8 @@ describe("Widget CRUD API", () => {
     });
 
     it("returns 404 when widget not found", async () => {
+      // Route-level widget_enabled gate (Community freeze) — flip ON.
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(null);
 
       const res = await request(app)
@@ -547,6 +569,8 @@ describe("Widget CRUD API", () => {
 
   describe("PUT /api/widgets/:id/workspaces", () => {
     it("sets workspace whitelist", async () => {
+      // Route-level widget_enabled gate (Community freeze) — flip ON.
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
       (prisma.widgetWorkspace.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
       (prisma.widgetWorkspace.createMany as jest.Mock).mockResolvedValue({ count: 2 });
@@ -563,6 +587,9 @@ describe("Widget CRUD API", () => {
     });
 
     it("returns 400 when workspaceIds is not an array", async () => {
+      // Route-level widget_enabled gate — the body validation is INSIDE the
+      // handler, so the license flip must precede it for a 400 to be reached.
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       const res = await request(app)
         .put("/api/widgets/widget-001/workspaces")
         .set(adminAuth())
@@ -572,6 +599,8 @@ describe("Widget CRUD API", () => {
     });
 
     it("returns 404 when widget not found", async () => {
+      // Route-level widget_enabled gate (Community freeze) — flip ON.
+      (isFeatureEnabled as jest.Mock).mockReturnValue(true);
       (prisma.widget.findFirst as jest.Mock).mockResolvedValue(null);
 
       const res = await request(app)
@@ -631,6 +660,99 @@ describe("Widget CRUD API", () => {
     });
   });
 });
+
+// ─── Community freeze: the widgets router is STRICTLY read-only ─────────
+// The read-only-list fix (gap 2/3 of the community-widget checklist): on
+// Community tier (widget_enabled=false — includes any Enterprise install
+// whose license expired: SC-1 degrades the tier at request time) EVERY
+// non-GET route on this router 402s while GETs stay open so the read-only
+// list of previously-created widgets keeps rendering. Frozen widgets remain
+// a historical record until the license is renewed.
+describe("Widget CRUD API — Community freeze (read-only write surface)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+    (getFeatureLimit as jest.Mock).mockReturnValue(1);
+  });
+
+  it("PUT /api/widgets/:id returns 402 widget_enabled and never writes", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+
+    const res = await request(app)
+      .put("/api/widgets/widget-001")
+      .set(adminAuth())
+      .send({ name: "Renamed Under Expired License" });
+
+    expect(res.status).toBe(402);
+    expect(res.body.feature).toBe("widget_enabled");
+    expect(res.body.tier).toBe("community");
+    // The gate runs BEFORE the handler — no settings-access query, no write.
+    expect(prisma.widget.findFirst).not.toHaveBeenCalled();
+    expect(prisma.widget.update).not.toHaveBeenCalled();
+  });
+
+  it("DELETE /api/widgets/:id returns 402 and never writes", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+
+    const res = await request(app)
+      .delete("/api/widgets/widget-001")
+      .set(adminAuth());
+
+    expect(res.status).toBe(402);
+    expect(res.body.feature).toBe("widget_enabled");
+    expect(prisma.widget.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT /api/widgets/:id/workspaces returns 402 (bindings are frozen too)", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+
+    const res = await request(app)
+      .put("/api/widgets/widget-001/workspaces")
+      .set(adminAuth())
+      .send({ workspaceIds: ["workspace-001"] });
+
+    expect(res.status).toBe(402);
+    expect(res.body.feature).toBe("widget_enabled");
+    expect(prisma.widgetWorkspace.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.widgetWorkspace.createMany).not.toHaveBeenCalled();
+  });
+
+  it("PUT /api/widgets/:id/users returns 402 (grants are frozen too)", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+
+    const res = await request(app)
+      .put("/api/widgets/widget-001/users")
+      .set(adminAuth())
+      .send({ userIds: ["user-001"] });
+
+    expect(res.status).toBe(402);
+    expect(res.body.feature).toBe("widget_enabled");
+    // The gate runs BEFORE the owner-access resolver — no grant table write.
+    expect(prisma.widget.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("PUT /api/widgets/quotas returns 402 (admin ceilings are frozen too)", async () => {
+    const res = await request(app)
+      .put("/api/widgets/quotas")
+      .set(adminAuth())
+      .send({ userId: "550e8400-e29b-41d4-a716-446655440000", limit: 2 });
+
+    expect(res.status).toBe(402);
+    expect(res.body.feature).toBe("widget_enabled");
+  });
+
+  it("GET /api/widgets stays open on Community (the read-only list must render)", async () => {
+    (prisma.widget.findMany as jest.Mock).mockResolvedValue([mockWidget]);
+
+    const res = await request(app)
+      .get("/api/widgets")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0].name).toBe("Test Widget");
+  });
+});
 // ─── 260917-mz6: systemPrompt / contactConfig / leadCaptureTiming / ────
 //     leadCaptureTimeoutSeconds — create + update paths.
 
@@ -663,12 +785,34 @@ describe("Widget CRUD API — 260917-mz6 grounding + contact + timing fields", (
     expect(res.body.systemPrompt).toBe(longPrompt);
   });
 
-  it("POST rejects systemPrompt over 4000 chars (400)", async () => {
+  // quick 261014-ut1: the SAVE cap was raised 4000 → 16000 (the widget
+  // form-wide textarea + 16k save limit — the shared widget schema carries
+  // systemPrompt z.string().max(16000)); the test pins the CURRENT cap.
+  it("POST accepts a systemPrompt at the 16000-cap boundary", async () => {
+    (prisma.widget.count as jest.Mock).mockResolvedValue(0);
+    (prisma.widget.create as jest.Mock).mockImplementation(({ data }: any) => ({
+      ...mockWidget,
+      ...data,
+    }));
+    const longPrompt = "x".repeat(16000);
+    const res = await request(app)
+      .post("/api/widgets")
+      .set(adminAuth())
+      .send({ name: "AtCap", systemPrompt: longPrompt });
+    expect(res.status).toBe(201);
+    expect(prisma.widget.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ systemPrompt: longPrompt }),
+      }),
+    );
+  });
+
+  it("POST rejects systemPrompt over 16000 chars (400)", async () => {
     (prisma.widget.count as jest.Mock).mockResolvedValue(0);
     const res = await request(app)
       .post("/api/widgets")
       .set(adminAuth())
-      .send({ name: "Too Long", systemPrompt: "x".repeat(4001) });
+      .send({ name: "Too Long", systemPrompt: "x".repeat(16001) });
     expect(res.status).toBe(400);
   });
 
@@ -937,5 +1081,72 @@ describe("Widget CRUD API — 260917-qoh privacyUrl", () => {
     expect(res.status).toBe(200);
     const updateData = (prisma.widget.update as jest.Mock).mock.calls[0][0].data;
     expect(updateData.privacyUrl).toBeUndefined();
+  });
+});
+
+// ─── Quick 261116-prz — configurable chat-memory window ─────────────────────
+describe("261116-prz — the chat-memory pair on create/update", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (isFeatureEnabled as jest.Mock).mockReturnValue(true);
+    (getFeatureLimit as jest.Mock).mockReturnValue(1);
+  });
+
+  it("create accepts a coherent pair and rejects an incoherent one", async () => {
+    (prisma.widget.count as jest.Mock).mockResolvedValue(0);
+    (prisma.widget.create as jest.Mock).mockImplementation(({ data }: any) => ({
+      ...mockWidget,
+      ...data,
+    }));
+
+    const ok = await request(app)
+      .post("/api/widgets")
+      .set(adminAuth())
+      .send({ name: "Memory", chatMemoryMode: "hours", chatMemoryValue: 12 });
+
+    expect(ok.status).toBe(201);
+    expect(prisma.widget.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ chatMemoryMode: "hours", chatMemoryValue: 12 }),
+      }),
+    );
+
+    // hours/days without a count is incoherent — the issue lands on the value
+    // so details.fieldErrors.chatMemoryValue names the field.
+    const bad = await request(app)
+      .post("/api/widgets")
+      .set(adminAuth())
+      .send({ name: "Memory", chatMemoryMode: "days" });
+
+    expect(bad.status).toBe(400);
+    expect(bad.body.details.chatMemoryValue).toBeDefined();
+  });
+
+  it("update persists a valid pair and rejects a count out of bounds", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.widget.update as jest.Mock).mockImplementation(({ data }: any) => ({
+      ...mockWidget,
+      ...data,
+    }));
+
+    const ok = await request(app)
+      .put("/api/widgets/widget-001")
+      .set(adminAuth())
+      .send({ chatMemoryMode: "days", chatMemoryValue: 30 });
+
+    expect(ok.status).toBe(200);
+    expect(prisma.widget.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ chatMemoryMode: "days", chatMemoryValue: 30 }),
+      }),
+    );
+
+    const bad = await request(app)
+      .put("/api/widgets/widget-001")
+      .set(adminAuth())
+      .send({ chatMemoryMode: "hours", chatMemoryValue: 721 });
+
+    expect(bad.status).toBe(400);
+    expect(bad.body.details.chatMemoryValue).toBeDefined();
   });
 });

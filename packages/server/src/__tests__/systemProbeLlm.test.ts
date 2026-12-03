@@ -1,0 +1,185 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 258 (PROV-05, D-04; T-258-02) — the setup-wizard LLM probe URL.
+ *
+ * The route is unauthenticated and issues a server-side outbound request to a
+ * wizard-supplied baseUrl, so `assertSafeProbeUrl` is the only SSRF defence.
+ * The order is contract: COMPOSE the full URL with `buildProviderUrl` first,
+ * then let the guard validate and pin the hostname (it never touches the
+ * path), then call axios with the pinned href. Composing after the guard, or
+ * rebuilding the path as an absolute URL against the base, would drop every
+ * non-version prefix (`/api/paas/v4` → `/v1/models`).
+ *
+ * Air-gap safe (RESEARCH Pitfall 8): the guard and axios are mocked — no DNS
+ * resolution, no outbound request.
+ */
+import "./helpers/setupEnv";
+
+jest.mock("../utils/prisma", () => ({
+  __esModule: true,
+  default: {
+    role: { findFirst: jest.fn() },
+    userRole: { count: jest.fn(async () => 0) },
+  },
+}));
+
+jest.mock("../config/env", () => ({
+  __esModule: true,
+  getEnv: jest.fn(() => ({
+    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+    NODE_ENV: "test",
+    SERVER_PORT: 3000,
+    SESSION_EXPIRY: 86400000,
+    ALLOW_REGISTRATION: true,
+  })),
+}));
+
+jest.mock("../utils/logger", () => ({
+  __esModule: true,
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+jest.mock("../services/systemConfigService", () => ({
+  __esModule: true,
+  seedConfigDefaults: jest.fn(),
+  upsertSystemConfigRow: jest.fn(),
+  getSetting: jest.fn(async () => ({ value: "active" })),
+}));
+
+jest.mock("../services/organizationService", () => ({
+  __esModule: true,
+  ensureDefaultOrgMembership: jest.fn(),
+}));
+
+jest.mock("../services/redisService", () => ({
+  __esModule: true,
+  getRedis: jest.fn(),
+}));
+
+jest.mock("../ocr/prewarm", () => ({
+  __esModule: true,
+  prewarmModel: jest.fn(),
+}));
+
+jest.mock("../services/dlpEvalService", () => ({
+  __esModule: true,
+  DLP_EVAL_LAST_RUN_KEY: "dlp:eval:last-run",
+}));
+
+jest.mock("../services/dlpBackfillService", () => ({
+  __esModule: true,
+  assertEvalGatePassed: jest.fn(),
+  countEligibleDocuments: jest.fn(),
+  enqueueDlpBackfillBatch: jest.fn(),
+}));
+
+jest.mock("../services/ftsService", () => ({
+  __esModule: true,
+  initPostgreSQLFTS: jest.fn(),
+  MULTI_CONFIG_TSVECTOR: "",
+}));
+
+jest.mock("../utils/ssrfGuard", () => {
+  const assertSafeProbeUrl = jest.fn(async (raw: string) => new URL(raw));
+  return { __esModule: true, assertSafeProbeUrl };
+});
+
+jest.mock("axios", () => {
+  const get = jest.fn();
+  return {
+    __esModule: true,
+    default: { get },
+    AxiosError: jest.requireActual("axios").AxiosError,
+  };
+});
+
+jest.mock("../middleware/auth", () => ({
+  __esModule: true,
+  authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
+  apiKeyMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+
+jest.mock("../middleware/tenantContext", () => ({
+  __esModule: true,
+  tenantContextMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+
+jest.mock("../middleware/rbac", () => ({
+  __esModule: true,
+  requireAdmin: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+
+jest.mock("../middleware/rateLimit", () => ({
+  __esModule: true,
+  probeRateLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+
+import express from "express";
+import request from "supertest";
+import axios from "axios";
+import systemRoutes from "../routes/system";
+import { getSetting } from "../services/systemConfigService";
+import { assertSafeProbeUrl } from "../utils/ssrfGuard";
+
+const mockGetSetting = getSetting as jest.Mock;
+const mockAssertSafeProbeUrl = assertSafeProbeUrl as jest.Mock;
+const mockAxiosGet = (axios as unknown as { get: jest.Mock }).get;
+
+const app = express();
+app.use(express.json());
+app.use("/api/system", systemRoutes);
+
+describe("POST /api/system/probe-llm — URL composition (PROV-05, D-04)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetSetting.mockResolvedValue({ value: "active" });
+    mockAssertSafeProbeUrl.mockImplementation(async (raw: string) => new URL(raw));
+    mockAxiosGet.mockResolvedValue({ data: { data: [{ id: "glm-4" }] } });
+  });
+
+  it("preserves a non-version prefix: /api/paas/v4 → /api/paas/v4/models", async () => {
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4", apiKey: "key" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, models: ["glm-4"] });
+
+    expect(mockAssertSafeProbeUrl).toHaveBeenCalledTimes(1);
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![0]).toBe(
+      "https://open.bigmodel.cn/api/paas/v4/models",
+    );
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![1]).toEqual({ allowLoopback: false });
+    // The guard pins the hostname and does not touch the path, so the href it
+    // returns is the URL axios must call — never a recomposed one.
+    expect(mockAxiosGet.mock.calls[0]![0]).toBe(
+      "https://open.bigmodel.cn/api/paas/v4/models",
+    );
+  });
+
+  it("adds the default version for a bare host: api.openai.com → /v1/models", async () => {
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "openai", baseUrl: "https://api.openai.com" });
+
+    expect(res.status).toBe(200);
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![0]).toBe("https://api.openai.com/v1/models");
+    expect(mockAxiosGet.mock.calls[0]![0]).toBe("https://api.openai.com/v1/models");
+  });
+
+  it("when the wizard is not active: 404 and no outbound path is touched", async () => {
+    mockGetSetting.mockResolvedValue({ value: "complete" });
+
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "openai", baseUrl: "https://api.openai.com" });
+
+    expect(res.status).toBe(404);
+    expect(mockAssertSafeProbeUrl).not.toHaveBeenCalled();
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+});

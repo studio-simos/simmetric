@@ -1,128 +1,299 @@
 <!-- generated-by: gsd-doc-writer -->
-
 # @simmetric-chat/frontend
 
-React 19 single-page application for Simmetric Chat. Provides the end-user web interface with real-time SSE chat streaming, workspace and document management, admin settings panels, model palette with keyboard shortcuts, side-by-side model comparison, MCP marketplace browsing, archive/synthesis/OCR UI, skills management, and backup management.
+Interfaccia web **SSR** di Simmetric Chat — React 19, TanStack Start/Router/Query,
+Vite 8 (rolldown), Tailwind CSS 4 e componenti in stile shadcn/ui (Radix). È il
+pannello interno e di amministrazione: chat con streaming SSE, RAG con citazioni,
+knowledge base, DLP, analytics, widget, MCP e impostazioni.
 
-**Part of the [Simmetric Chat](../../README.md) monorepo.**
+Fa parte del monorepo [Simmetric Chat](../../README.md). Il pacchetto è **privato**
+(`"private": true`): non viene pubblicato su npm e si esegue solo dal workspace.
 
-## Overview
+## Stack
 
-This package is the browser-facing UI of the platform. It communicates exclusively with the backend server (`@simmetric-chat/server`) via HTTP and Server-Sent Events. The frontend is built with Vite, styled with Tailwind CSS, and uses a three-tier state management architecture: TanStack Query for REST/CRUD server state, React Context for UI lifecycle/navigation state, and `fetchEventSource` + `useState`/`useRef` for SSE streaming. It supports dark/light themes, internationalization (8 languages: English, Italian, Russian, German, French, Spanish, Chinese, Portuguese), and responsive layouts for desktop and mobile.
+| Ambito | Tecnologia |
+|---|---|
+| UI | React `19.3.1`, React Compiler (plugin Babel) |
+| Routing / SSR | TanStack Start `1.168.61`, TanStack Router `1.170.46`, TanStack Query `5` |
+| Build | Vite `8.3.8` con rolldown, Nitro (`node-server`) per il bundle di produzione |
+| Stili | Tailwind CSS `4` + `@tailwindcss/vite`, lightningcss, primitive Radix |
+| Stato | Zustand (`persist`) per gli store client, React Context per lo stato UI |
+| i18n | i18next + react-i18next |
+| Contratti | `@simmetric-chat/shared` consumato **dal sorgente**, non dal build |
 
-Zustand was fully removed on 2026-05-24. The `src/stores/` directory no longer exists — all server state lives in TanStack Query, UI state in React Context, and SSE streaming state in `useChat`'s `useState`/`useRef`.
+`@simmetric-chat/shared` è risolto via alias Vite/tsconfig su `../shared/src/…`,
+quindi una modifica a `packages/shared` non richiede un rebuild per il frontend.
 
-## Entry Points
+## Prerequisiti
 
-- `src/main.tsx` — Application bootstrap. Creates the React root (inside `StrictMode`) and mounts the tree as `ErrorBoundary > QueryClientProvider > BrowserRouter > ThemeProvider > ChatProvider > PageMetaProvider > EnterpriseModulesProvider`. Side-effect imports apply FOUC-safe UI preferences (`./lib/uiFontScale`, `./lib/uiDensity`) plus i18n, `index.css`, and the Inter/Geist/JetBrains Mono fonts before `App` renders. Also registers the push-notification service worker (`/sw.js`) on window load.
-- `src/App.tsx` — Root component. Handles auth initialization, sidebar navigation, route guards, menu-section gating, and global keyboard shortcuts.
-- `index.html` — Vite entry HTML. `window.__APP_VERSION__` is injected by a custom Vite plugin (reads the monorepo root `package.json` version).
+- **Node.js** `>= 26.0.0` (campo `engines` della root `package.json`).
+- **pnpm** `12.25.1` (campo `packageManager` della root; `corepack enable` se manca).
+- Il backend `packages/server` raggiungibile su `http://localhost:3000`.
+- Per l'anteprima della sezione Embed, il widget service su `http://localhost:3211`.
+- Rust + `wasm-pack 0.15.1` **solo** se devi ricostruire il core WASM
+  (`pnpm wasm:build`).
 
-## Scripts
+## Sviluppo
 
-Run these from the monorepo root or within this package directory:
+Installa le dipendenze dalla root del monorepo:
 
-| Command | Description |
-|---------|-------------|
-| `pnpm dev` | Start the Vite dev server on port 5173 |
-| `pnpm build` | Type-check (`tsc --noEmit`) and build for production to `dist/` |
-| `pnpm preview` | Preview the production build locally |
-| `pnpm lint` | Run ESLint on `src/` |
-| `pnpm typecheck` | Run TypeScript without emitting |
-| `pnpm test` | Run Jest test suite (config `jest.config.cjs`, `@swc/jest` transform) |
-| `pnpm i18n:check` | Validate translation key parity across all 8 locales (EN baseline) for the `--namespaces=` list in `package.json` (currently 28 namespaces incl. `chat.palette`, `chat.comparison`, `chat.modelSelector`, `wiki`, `config`, `archives`, `documents`, `synthesis`, `ocr`, `widgets`, `setup.wizard`, `skills`, `onboarding`, `login`, `chat.skillsPalette`, `settings.sso.ldap`, `settings.dlpDocs`); `i18n-usage-check.cjs` additionally fails on `t()` keys absent from `en` |
-
-## Key Directories
-
-- `src/components/` — React components (PascalCase, ~143 files), with `chat/`, `sidebar/`, and `ui/` (shadcn primitives) subdirectories. Includes `ChatPanel` (chat orchestrator with citations, ModelSelector, `/model` slash command, and comparison mode), `ChatSidebar` (chat list with rename/delete, mounted by `AppSidebar`; 10s staleTime via `useChats()`), `ModelSelector` / `ModelPalette` (Cmd+K Spotlight-style switcher) / `ModelComparisonView` (side-by-side grid layout), `SettingsPage` (5 deep-linkable tabs: `profile`, `llm`, `appearance`, `security`, `advanced` — each containing permissioned sub-sections; admin sections lazy-loaded via `React.lazy`), `SettingsRoles`, `SettingsProviders`, `SettingsOcr`, `SettingsMaintenance`, `WidgetsPage` (widget admin UI — SettingsPage redirects `tab=widgets` to `/widgets`), `SkillsPage` / `SkillsPalette` (skills management + palette), `LoginPage` / `OnboardingWizard`, DLP panels (`DlpAuditPanel`, `DlpDocumentScanPanel`), `MarketplacePage` / `MarketplaceDetail` / `MarketplaceCard`, archive UI (`ArchivesPage`, `ArchiveDetailPage`, `ArchiveGraphView`, `ArchiveConfigPanel`), synthesis UI, OCR UI, and backup management.
-- `src/queries/` — TanStack Query hooks (30 hook modules, 168 exported hooks) for REST/CRUD server state: `useAuth`, `useChats`, `useChatTokens`, `useWorkspaces`, `usePersonalWorkspace`, `useProjects`, `useProviders`, `useProviderPresets`, `useSettings`, `useDocuments`, `useArchives`, `useSynthesis`, `useMarketplace`, `useMcpConnections`, `useWidgets`, `useWidgetWorkspaceArchive`, `useLicense`, `useOcrJobs`, `useOcrModels`, `useDlpPatterns`, `useDlpDocs`, `useBackupDestinations`, `useBackupJobs`, `useBackupLogs`, `useUploadDrafts`, `useFilters`, `useSso`, `useSkills`, `useTemplates`, `useSystem`. Centralized key registry in `queries/keys.ts`; client in `queries/queryClient.ts`.
-- `src/contexts/` — React Context providers for UI lifecycle state: `ChatContext` (workspace/chat navigation with imperative setters), `PageMetaContext` (page metadata), `ThemeContext` (dark/light theme, persisted to localStorage), `EnterpriseModulesContext` (enterprise module manifest, mounted innermost).
-- `src/hooks/` — Custom React hooks. Key hooks: `useChat` (SSE streaming via `@microsoft/fetch-event-source`, split into `useChatStreaming` / `useChatPersistence` / `useChatModelSelection` / `useChatPanelState` / `useMessageHistory` siblings; per-chat model persistence, `resolveEffectiveModel` with three-tier fallback), `useFeature` / `useFeatureLimit` / `useLicenseTier` (license gating), `useEnterpriseModules` (enterprise module manifest), `useKeyboardShortcuts` (global Cmd+K / Cmd+Shift+M / Cmd+/ via `useEffectEvent`), `useModelPalette`, `useModelAvailability` (30s poll), `useSpeechRecognition` (Web Speech API wrapper), `usePushNotifications` (web push), `useIsMobile`, `useBackupPermission`, `usePageMeta`, `usePaletteCallbacks`.
-- `src/utils/` — API utilities (`api.ts`: `apiGet` / `apiPost` / `apiPut` / `apiPatch` / `apiDelete` / `apiUpload` prepend `/api` and inject `Authorization: Bearer <token>` from localStorage; `handleResponse<T>` throws `ApiError` on non-2xx; session validation is handled by the `useMe()`/`useAuth()` TanStack Query hooks hitting `/auth/me`, not by a util function), markdown rendering (`markdown.ts` — markdown-it + highlight.js + DOMPurify), widget embed helpers (`widgetSnippet.ts`, `widgetServiceUrl.ts`), and other utilities.
-- `src/lib/` — Shared library utilities: `toast.ts` (sonner helpers `showSuccess` / `showError` / `showInfo` / `toastWithAction`), `uiFontScale.ts` and `uiDensity.ts` (FOUC-safe module-init), `synthesisReason.ts` (maps synthesis run errors to localized i18n keys), `utils.ts`.
-- `src/i18n/` — Translation JSON files for 8 languages: `en` (parity baseline) plus `it`, `ru`, `de`, `fr`, `es`, `zh`, `pt` (all must stay in parity — run `pnpm i18n:check`).
-- `src/types/` — Frontend-only TypeScript types. Shared types are imported from `@simmetric-chat/shared`.
-- `src/__tests__/` — Co-located component and utility tests (Jest + React Testing Library + jsdom).
-
-## Dev Server and Proxy
-
-The Vite dev server runs on **port 5173** and proxies API, avatar, and branding requests to the backend at `http://localhost:3000`, plus widget service routes to the widget at `http://localhost:3211`:
-
-```ts
-// vite.config.ts (excerpt)
-server: {
-  port: 5173,
-  proxy: {
-    "^/widget/":                    { target: "http://localhost:3211", changeOrigin: true, configure: configureDevProxy },
-    "^/api/(sessions|config|chat|lead)(/|$)": { target: "http://localhost:3211", changeOrigin: true, configure: configureDevProxy },
-    "/api":      { target: "http://localhost:3000", changeOrigin: true, configure: configureDevProxy },
-    "/avatars":  { target: "http://localhost:3000", changeOrigin: true, configure: configureDevProxy },
-    "/branding": { target: "http://localhost:3000", changeOrigin: true, configure: configureDevProxy },
-  },
-}
+```bash
+pnpm install
 ```
 
-The widget regex keys are declared BEFORE the generic `/api` key — Vite matches proxy keys in insertion order with `startsWith()`, so the SPA's `/widgets` admin routes and MCP pin routes (`/api/chats`, `/api/chats/:id/pins`) are not hijacked. The same proxy table is applied to `vite preview`.
+### Core WASM in sviluppo
 
-`configureDevProxy` retries `ECONNREFUSED` up to 8 times with a 500ms backoff on GET/HEAD only (POST and SSE bodies are never replayed) to absorb the dev backend's slower boot (Prisma client + Postgres + auto-seed + license/FTS/scheduler init). Once the server binds, the retry succeeds; if it stays down, a single concise 502 is returned instead of a stack dump. In production, the frontend is served as static files by Nginx, which also handles API routing.
+`packages/wasm-core/pkg/` e `packages/frontend/public/wasm/` sono in
+`.gitignore`. Lo script `dev` esegue `node scripts/copy-wasm.mjs --if-present`
+prima di `vite dev`: su un clone pulito senza build WASM il server parte
+comunque, la copia viene saltata con un warning e le schermate DLP e
+normalizzatori mostrano lo stato localizzato `wasm.loadError` (il server resta
+autoritativo). Per la scansione client reale compila il core una volta e
+riavvia il dev server:
 
-Vite resolves a `@` path alias to `./src` and `@simmetric-chat/shared` to `../shared/src/index.ts`.
-
-## State Management
-
-Three-tier architecture (full boundary document in `docs/STATE_MANAGEMENT.md`):
-
-- **TanStack Query** (`src/queries/`, 30 hook modules) — REST/CRUD server state. Query client defaults: 30s staleTime, refetch on window focus, 1 retry (skipped for 401/403/429), no mutation retries. Centralized cache key registry in `queries/keys.ts`.
-- **React Context** (`src/contexts/`) — UI lifecycle/navigation state. `ChatContext` exposes imperative setters so non-React callbacks (SSE handlers) can update navigation.
-- **fetchEventSource + useState/useRef** (`src/hooks/useChat.ts`) — SSE streaming. NOT TanStack Query; SSE is an open persistent connection, not request/response.
-
-Golden rule: REST data → TanStack Query. SSE data → `fetchEventSource` + `useState`/`useRef`. Pure UI state (selected tab, theme, navigation) → React Context.
-
-## Model UI
-
-- `ModelSelector` — popover + command list with search, provider grouping, Local/Cloud badges, default indicator, and capability badges (plain `<Badge variant="outline">` chips, no per-capability colors).
-- `ModelPalette` — Spotlight-style `CommandDialog` triggered by **Cmd+K**. ArrowUp/ArrowDown to move selection, Enter to select, Escape to close. Footer advertises the comparison shortcut.
-- `ModelComparisonView` — side-by-side CSS Grid 50/50 layout (stacked on mobile). Two independently-selectable panes, each running its own `useChat` instance with isolated message history and a separate `AbortController`. Toggled via `window.dispatchEvent(new CustomEvent("toggle-comparison"))`.
-- `/model` slash command — intercepted in `ChatPanel.handleKeyDown` on Enter before `handleSend()`. Empty args open the palette; exact match (against `model.name` and `model.displayName`) switches immediately; partial match opens a pre-filtered palette; no match shows an error toast.
-- Cross-component palette open uses `CustomEvent("open-palette")` with optional `detail.filter`.
-
-### Keyboard Shortcuts
-
-- **Cmd+K / Ctrl+K** — open model palette.
-- **Cmd+Shift+M / Ctrl+Shift+M** — open model comparison mode.
-- **Cmd+/ or Ctrl+/** — toggle the navigation overlay.
-- **Esc** — close palette or comparison mode.
-
-Registered in `App` via `useKeyboardShortcuts` (listens on `document`, prevents default browser behavior, skips key repeats and Alt-modified keys). The nav-overlay shortcut (`Cmd+/`) was added to avoid conflicts with macOS Cmd+M (minimize) and Chromium Cmd+J (devtools).
-
-## Dependencies
-
-- **Framework**: React 19.2.8 (with `babel-plugin-react-compiler` 1.0.0, `target: "19"`), react-router-dom 7.18.2, Vite 8.2.2, TypeScript 6
-- **Styling**: Tailwind CSS 4.3.3 (`darkMode: "class"`; shadcn-style tokens (`--background`, `--foreground`, `--card`, `--primary`, `--border`, etc.) defined in `src/index.css` `:root` / `.dark` and mapped through `@theme inline`; `tailwind.config.ts` contains only `content` + `darkMode` — no custom color scale; 150ms transitions on bg/border/color), Radix UI primitives + `radix-ui` umbrella (Slot.Root pattern), shadcn 4.19.1, Lucide, `@tailwindcss/typography`, `tw-animate-css`, `class-variance-authority`, `clsx`, `tailwind-merge`
-- **State**: TanStack Query 5.102.3, React Context (no Zustand — removed 2026-05-24)
-- **HTTP / Streaming**: Native fetch (`src/utils/api.ts`), `@microsoft/fetch-event-source` 2.0.1
-- **Markdown / Code**: markdown-it 14.3.0, highlight.js 11.12.0, dompurify 3.4.14
-- **Charts**: Recharts 3.10.1, D3 7.9.0
-- **Forms / DnD**: react-hook-form 7.86 + `@hookform/resolvers` 5.9 (Zod), `@dnd-kit/core` 6.3.1, react-dropzone 15, zod 4.4
-- **TTS / Voice**: native `speechSynthesis` API (read-aloud on assistant messages), `useSpeechRecognition` (Web Speech API wrapper)
-- **i18n**: react-i18next 17.0.12 + i18next 26.4.0 (8 locales)
-- **UI extras**: sonner 2.0.8 (toasts), cmdk 1.1.1 (command palette), diff-match-patch 1.0.5, `@fontsource-variable/inter` / `@fontsource-variable/geist` / `@fontsource/jetbrains-mono`
-- **Compiler / Lint**: `babel-plugin-react-compiler` 1.0.0, `eslint-plugin-react-compiler` + `eslint-plugin-react-hooks` (registered manually in the root flat config)
-- **Shared**: `@simmetric-chat/shared` (types, schemas, constants) — only cross-package import
-
-## Build Configuration
-
-- Module system: ESM (`"type": "module"`, `"module": "ESNext"`); target `ES2022`; TypeScript `strict: true` plus `noUnusedLocals` / `noUnusedParameters` / `noUncheckedIndexedAccess`.
-- No runtime env injection — Vite bakes `import.meta.env` at build time. The only build-time global injected into `index.html` is `window.__APP_VERSION__` (from the monorepo root `package.json`).
-- `vite build` emits to `dist/` with hashed asset filenames and source maps (disable source maps for air-gapped deployments). Code splitting via dynamic imports is used for Settings tabs to reduce initial load.
-- ESLint flat config lives at the monorepo root (`eslint.config.mjs`); frontend-specific `react-compiler` and `react-hooks` plugins are registered there.
-
-## How It Fits into the Monorepo
-
-```text
-shared ← frontend
+```bash
+pnpm wasm:build
+pnpm --filter @simmetric-chat/frontend dev
 ```
 
-The frontend imports **only** from `@simmetric-chat/shared` and communicates with the server via HTTP/SSE. It does not import server or collector code directly. This keeps the dependency graph unidirectional and enforces clean package boundaries.
+La copia manuale del binario, se serve, è
+`node packages/frontend/scripts/copy-wasm.mjs`.
 
-The frontend package is marked `private: true` — it is not published and is consumed as part of the monorepo workspace.
+Lo script `build` del package **non** compila il core: esegue solo
+`node scripts/copy-wasm.mjs`, poi `vite build` e le guardie finali. Via turbo è
+l'edge `@simmetric-chat/wasm-core#build` dichiarato in
+`packages/frontend/turbo.json` a produrre il `.wasm` prima di `frontend#build`;
+in produzione il binario lo compila lo stage dedicato di
+`docker/Dockerfile.frontend` (Stage 0). Poiché il frontend non è una dipendenza
+workspace di `wasm-core`, un `pnpm --filter @simmetric-chat/frontend build`
+lanciato fuori da turbo richiede `pnpm wasm:build` eseguito prima. Senza il
+binario in `public/wasm/`, le schermate che usano
+DLP e normalizzatori mostrano lo stato localizzato `wasm.loadError` (il server
+resta comunque autoritativo).
+
+### Avvio
+
+```bash
+# backend (terminale separato)
+pnpm --filter @simmetric-chat/server dev
+
+# frontend
+pnpm --filter @simmetric-chat/frontend dev
+```
+
+Il dev server ascolta su **http://localhost:5173** con `strictPort`: se la porta
+è occupata Vite fallisce invece di ripiegare su un'altra, perché Playwright e la
+preflight del listener dipendono da quel contratto. Senza token vieni
+reindirizzato a `/login`; dopo il login la shell mostra l'utente reale. Il token
+è salvato in `localStorage` con la chiave `token`.
+
+Servizi locali: frontend `:5173` · server `:3000` · collector `:3210` · widget
+`:3211`.
+
+### Collegamento al backend
+
+La UI parla con il server via REST su `/api` e SSE per la chat. In sviluppo
+Vite fa da proxy (`src/lib/dev-proxy.ts`):
+
+| Prefisso | Destinazione |
+|---|---|
+| `/api`, `/avatars`, `/branding`, `/webstudio` | API server (`:3000`) |
+| `/widget/` | widget service (`:3211`) |
+| `/api/(sessions\|config\|chat\|lead)` | widget service (`:3211`) |
+
+Le prime due regole del widget precedono il generico `/api`; le regex tengono
+`/widgets` (la superficie admin della SPA) sull'origine dell'app. Il proxy
+riprova le richieste idempotenti per assorbire la race di avvio del backend.
+
+Override disponibili:
+
+- `VITE_BACKEND_TARGET` (default `http://localhost:3000`).
+- `VITE_WIDGET_TARGET` (default `http://localhost:3211`). Con lo stack Docker,
+  nginx serve il widget in HTTPS con certificato self-signed:
+  `VITE_WIDGET_TARGET=https://localhost`. La verifica TLS viene disattivata solo
+  per un target **loopback** con certificato self-signed.
+
+## Core WASM (DLP e normalizzatori)
+
+Il core Rust è compilato una volta e usato da browser e server. Nel frontend:
+
+- `src/lib/wasm-loader.ts` importa il glue wasm-bindgen tramite l'alias
+  `@wasm-core` e scarica `simmetric_wasm_core_bg.wasm` **same-origin** da
+  `/wasm/…` (base-aware via `import.meta.env.BASE_URL`). Prova
+  `WebAssembly.compileStreaming` e ripiega sulla compilazione manuale se il
+  server non risponde con `application/wasm`. Non lancia mai: ogni errore
+  (rete, status non-OK, MIME errato, compilazione) restituisce il tipo
+  `{ ok: false, error: "wasm-load-failed" }`.
+- `src/lib/wasm-normalizers.ts` espone `getWasmNormalizers()`, un'unica promessa
+  condivisa e tipizzata sugli **11 normalizzatori strutturali + `chatTimestamp`**
+  (`normalizeChatList`, `normalizeChatMessage`, `normalizeChatMessages`,
+  `normalizeChatTokens`, `normalizeMetadata`, `normalizeTodayTokens`,
+  `chatTimestamp`, `normalizeDlpPattern`, `normalizeDlpPatterns`,
+  `normalizeDlpPatternEnvelope`, `normalizeDlpEvalResult`,
+  `normalizeDlpBackfill`). Il risultato — successo o fallimento — resta sticky
+  per la sessione della pagina: un errore costa un solo fetch e un reload
+  completo ritenta; non esiste un reset. I tre formatter analytics basati su `Intl`
+  (`formatTokens`, `formatRate`, `formatAnalyticsDate`) restano in TypeScript.
+- **Nessun fallback TS** per il caricamento WASM: per progettazione il gate DLP
+  lato server resta autoritativo e l'interfaccia mostra la chiave i18n
+  `wasm.loadError`, presente in tutte le 8 locale.
+- `scripts/copy-wasm.mjs` copia **solo** i file `*.wasm` da
+  `packages/wasm-core/pkg/` a `public/wasm/` e fallisce la build se il binario
+  manca, evitando di spedire un bundle con scansione client silenziosamente
+  rotta.
+- Le suite di parità `src/lib/__tests__/{dlp,normalizers,rrf}-parity.test.ts`
+  confrontano l'output TS di riferimento con il binding WASM. La suite RRF
+  mocka `services/rrfNative` (e le altre dipendenze server) per restare
+  Postgres-free e indipendente dall'addon nativo.
+
+## Comandi
+
+Tutti i comandi si eseguono dalla root con `pnpm --filter @simmetric-chat/frontend`.
+
+| Comando | Cosa fa |
+|---|---|
+| `dev` | `copy-wasm --if-present` → `vite dev` su `:5173` (`strictPort`) |
+| `build` | `copy-wasm` → `vite build` → guardie `check-plugin-runtime` e `check-community-bundle` |
+| `build:dev` | `copy-wasm` → `vite build --mode development` |
+| `preview` | `vite preview` (serve l'output SSR di produzione) |
+| `start` | `node .output/server/index.mjs` |
+| `lint` | `eslint .` |
+| `typecheck` | `tsc --noEmit` |
+| `test` | `vitest run` |
+| `test:watch` | `vitest` |
+| `i18n:check` | self-test + parità delle locale, plurali e chiavi `t("…")` |
+| `airgap:check` | verifica dei vincoli air-gap |
+| `smoke:build` | smoke test del bundle |
+| `smoke:ssr-language` | smoke test della lingua SSR al primo render (richiede una build in `.output/`) |
+
+Il build di produzione scrive in **`.output/`**: `.output/server/index.mjs` più
+l'albero statico in `.output/public/` (incluso quanto copiato da `public/`).
+Nitro usa il preset `node-server` e non gira in `vite dev`.
+
+Build destinata al reverse proxy sotto `/next`:
+
+```bash
+VITE_BASE_PATH=/next pnpm --filter @simmetric-chat/frontend build
+```
+
+La `docker/nginx.conf` inclusa serve l'app dalla radice `/`; una build sotto
+`/next` richiede di adattare nginx (asset da `/next`, proxy di `/api`,
+`/avatars`, `/branding` e `/webstudio` al server).
+<!-- VERIFY: la configurazione nginx per il base path `/next` non è nel repository; va fornita dall'installazione. -->
+Per l'offerta di sorgente AGPL §13, un'installazione
+modificata deve impostare `VITE_SOURCE_CODE_URL` al proprio Corresponding
+Source.
+
+## Test
+
+Il frontend è l'unico package sulla suite **vitest**.
+`vitest.config.ts` usa `environment: "jsdom"`, `globals: true`,
+`src/test/setup.ts` (matcher jest-dom e shim jsdom per Radix) e include
+`src/**/*.{test,spec}.{ts,tsx}`; i test sono co-locati nel sorgente.
+
+```bash
+pnpm --filter @simmetric-chat/frontend test
+pnpm --filter @simmetric-chat/frontend test:watch
+pnpm --filter @simmetric-chat/frontend typecheck
+pnpm --filter @simmetric-chat/frontend lint
+```
+
+Oltre alle suite di parità WASM, i test coprono reducer, trasporto SSE, cache,
+rigenerazione e i18n. `tsconfig.json` è severo (`exactOptionalPropertyTypes`,
+`noUncheckedIndexedAccess`, `noPropertyAccessFromIndexSignature`): un errore di
+tipo non è un warning.
+
+## Verifiche manuali
+
+### Chat realtime
+
+Con il backend su `:3000`:
+
+1. accedi e apri una chat esistente (o invia il primo messaggio da `/`);
+2. invia un messaggio: i token compaiono in streaming, lo stato del server appare
+   sopra il composer e il piano, se presente, sopra la risposta;
+3. durante lo streaming il pulsante di invio diventa "stop" e interrompe la
+   generazione;
+4. su una risposta conclusa, "Rigenera" elimina l'ultima risposta e la richiede
+   di nuovo;
+5. ricarica la pagina: la cronologia è quella persistita dal server, senza
+   messaggi duplicati.
+
+### Superfici del messaggio
+
+Apri una chat con risposte già presenti e controlla:
+
+1. sotto una risposta con fonti, il pulsante "Fonti (n)" espande documento,
+   pagina, score e snippet;
+2. nella riga azioni compaiono il costo (solo se il server lo ha valorizzato) e
+   il badge Online/Air-gapped;
+3. una risposta con match DLP mostra l'avviso ambra con il conteggio;
+4. i messaggi senza metadata non mostrano nessuna superficie, anche dopo un
+   reload.
+
+### Conoscenza
+
+Con il backend su `:3000`:
+
+1. apri `/uploads` (voce "Caricamenti" nella sidebar se hai la sezione
+   `uploads`) e carica un file;
+2. segui la coda: progresso di caricamento, poi `In attesa → In elaborazione →
+   Pronto` nella pagina `/documents`;
+3. elimina un documento dalla tabella e conferma la rimozione;
+4. senza la sezione `uploads` o `documents` nelle `menuSections`, le rotte
+   corrispondenti riportano a `/` e le voci spariscono dalla sidebar.
+
+### Allegati in chat
+
+Con il backend su `:3000`:
+
+1. in una chat, clicca la graffetta e scegli un file: la chip mostra il progresso
+   e poi l'elaborazione;
+2. finché l'ingestion non è completata il pulsante di invio resta disabilitato;
+3. invia: la bolla utente mostra il documento allegato e la risposta può usarlo
+   come fonte;
+4. l'allegato resta sul messaggio successivo finché non lo rimuovi con la X;
+5. ricarica la pagina: la chip ricompare e l'allegato è ancora attivo; "Rigenera"
+   rimanda lo stesso documento.
+
+## i18n
+
+- Ogni stringa visibile vive in `src/i18n/locales/{it,en,es,fr,de,pt,ru,zh}.json`
+  con chiavi piatte puntate; `{{...}}` è interpolazione.
+- Parità **stretta** su tutte le 8 locale: una nuova chiave deve esistere in ogni
+  file. `pnpm --filter @simmetric-chat/frontend i18n:check` verifica chiavi base,
+  plurali (derivati da `Intl.PluralRules`) e che ogni `t("…")` letterale risolva.
+- Il fallback dei bundle è `en`; il ripiego finale della lingua UI è `it`. Per le
+  richieste HTML, `src/server.ts` risolve la lingua effettiva **prima del
+  render**: override valido e abilitato nel cookie `simmetric-language`, default
+  dell'istanza, prima lingua abilitata, infine `it`. Il fetch della policy usa
+  `SSR_API_ORIGIN` (default `http://127.0.0.1:3000`) ed è fail-open.
+- Lato server, `src/routes/__root.tsx` renderizza ogni richiesta con un clone
+  i18next dedicato; il client si inizializza da `<html lang>`, evitando
+  divergenze di idratazione. La selezione esplicita persiste sia nella chiave
+  localStorage `simmetric-language` sia nel cookie omonimo; una preferenza
+  preesistente solo in localStorage viene copiata nel cookie all'avvio e vale
+  dalla richiesta successiva.
+- `src/i18n/resources.ts` è l'unico elenco delle locale incluse: aggiungere un
+  bundle lì (e l'endonimo nel menu) è l'unico modo per offrire una lingua.
+
+## Convenzioni
+
+- Niente `localStorage` a import-time: l'app è renderizzata sul server e gli
+  store Zustand `persist` si reidratano dopo il mount.
+- Un modulo client che importa `server/**` o `server-only` fa fallire la build
+  (`importProtection.behavior: "error"`). Usa `*.server.ts` o
+  `@tanstack/react-start/server-only`.
+- `src/routeTree.gen.ts` è generato dal plugin TanStack Router a ogni build:
+  non modificarlo a mano (ESLint lo ignora).
+- Ogni file sotto `src/**` inizia con l'header SPDX AGPL-3.0-or-later; crea i
+  file e lancia `node scripts/add-headers.cjs` dalla root.
+- ESLint 10 flat config vive in questo package (`eslint.config.js`); niente
+  Prettier/Biome. Alcune rule sono `warn` intenzionalmente: non "sistemarle"
+  come drive-by.
+
+## Contributing e licenza
+
+Le linee guida complete sono in [CONTRIBUTING.md](../../CONTRIBUTING.md). Il
+progetto è distribuito sotto **AGPL-3.0-or-later**: vedi [LICENSE](../../LICENSE)
+e [NOTICE](../../NOTICE) alla root del repository.

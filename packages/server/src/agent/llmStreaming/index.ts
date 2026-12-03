@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -26,6 +26,9 @@ import { streamOpenAI } from "./openaiParser";
 import { streamAnthropic } from "./anthropicParser";
 import { streamGemini } from "./geminiParser";
 
+// Phase 221 (D-03/D-06): the privacy ledger — one row per provider call.
+import { maskPayload, recordProviderCall, truncateHead } from "../../services/privacyLedgerService";
+
 // Re-export the full public surface of the split modules. The order matches
 // the original file's declaration order so the facade's export map is stable.
 export * from "./types";
@@ -49,36 +52,62 @@ export async function streamLLM(
   // sites (per-provider cast, never `as any`).
   tools?: unknown[],
   onThinking?: OnThinkingCallback,
+  // Phase 221 (D-04): the caller-declared pipeline tag + provenance — the
+  // caller (orchestrator: chat) knows chatId/userId; unknown callers pass
+  // nothing and the row keeps pipeline "other".
+  ledgerCtx?: { pipeline?: string; chatId?: string; userId?: string; providerId?: string },
 ): Promise<StreamingLLMResult> {
   const messages = context.map((m) => ({
     role: m.role as string,
     content: m.content,
   }));
 
-  switch (providerConfig.type) {
-    case "ollama":
-      return streamOllama(messages, providerConfig, onToken, signal, tools as Tool[] | undefined, onThinking);
-    case "openai":
-    case "openrouter":
-      // Plan 02 (D-08): thread tools before onThinking (matches streamOllama
-      // param order at line 784-791).
-      return streamOpenAI(messages, providerConfig, onToken, signal, tools as Tool[] | undefined, onThinking);
-    case "anthropic":
-      // Plan 03 (D-08): thread tools before onThinking (matches streamOllama
-      // and streamOpenAI param order). streamAnthropic accepts unknown[]
-      // because the Anthropic tool shape differs from the ollama-js Tool
-      // type (see AnthropicTool interface + buildAnthropicTools).
-      return streamAnthropic(messages, providerConfig, onToken, signal, tools, onThinking);
-    case "gemini":
-      return streamGemini(context, providerConfig, onToken, signal);
-    case "xiaomi":
-    case "minimax":
-      // Native handler pending — fail fast with a clear, actionable error
-      // instead of silently falling through to the OpenAI stream path.
-      throw new Error(
-        `Native handler for ${providerConfig.type} not yet implemented — install the OpenAI-compatible variant or wait for the handler follow-up task`,
-      );
-    default:
-      throw new Error(`Unsupported LLM provider: ${providerConfig.type}`);
+  // Phase 221 (D-03): the OLLAMA arm records via the client-method wrapper
+  // (getOllamaClient — one row per call incl. streaming); this dispatch
+  // wrapper records ONLY the non-ollama cases (never two rows for one call:
+  // prohibition P3).
+  if (providerConfig.type !== "ollama") {
+    const outbound = JSON.stringify(messages.map((m) => ({ role: m.role, content: m.content })));
+    try {
+      const result = await ((): Promise<StreamingLLMResult> => {
+        switch (providerConfig.type) {
+          case "openai":
+          case "openrouter":
+            return streamOpenAI(messages, providerConfig, onToken, signal, tools as Tool[] | undefined, onThinking);
+          case "anthropic":
+            return streamAnthropic(messages, providerConfig, onToken, signal, tools, onThinking);
+          case "gemini":
+            return streamGemini(context, providerConfig, onToken, signal);
+          default:
+            throw new Error(
+              providerConfig.type === "xiaomi" || providerConfig.type === "minimax"
+                ? `Native handler for ${providerConfig.type} not yet implemented — install the OpenAI-compatible variant or wait for the handler follow-up task`
+                : `Unsupported LLM provider: ${providerConfig.type}`,
+            );
+        }
+      })();
+      void recordProviderCall({
+        destinationUrl: providerConfig.baseUrl,
+        isCloudModel: false,
+        ctx: ledgerCtx,
+        model: providerConfig.model,
+        statusCode: 200,
+        // The transmitted prompt/context — masked + capped by the service.
+        payload: truncateHead(maskPayload(outbound)),
+      });
+      return result;
+    } catch (err: unknown) {
+      void recordProviderCall({
+        destinationUrl: providerConfig.baseUrl,
+        ctx: ledgerCtx,
+        model: providerConfig.model,
+        payload: truncateHead(maskPayload(outbound)),
+      });
+      throw err;
+    }
   }
+
+  // Only the ollama case remains — the non-ollama cases returned inside the
+  // dispatch wrapper above (one ledger row per call, prohibition P3).
+  return streamOllama(messages, providerConfig, onToken, signal, tools as Tool[] | undefined, onThinking, ledgerCtx);
 }

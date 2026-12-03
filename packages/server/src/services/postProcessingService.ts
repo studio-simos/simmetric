@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -80,6 +80,9 @@ export async function generateAutoTitle(
       providerConfig,
       messages,
       TITLE_TIMEOUT_MS,
+      // Phase 221 (D-04): the pipeline tag — the ollama arm threads into the
+      // client-wrapper row; the non-ollama arms record at the sink.
+      { pipeline: "title", chatId },
     );
 
     const title = sanitizeTitle(result.content);
@@ -153,6 +156,8 @@ export async function generateTagsAndFollowUps(
       providerConfig,
       messages,
       TAGS_TIMEOUT_MS,
+      // Phase 221 (D-04): pipeline tag (tags+follow-ups share one call).
+      { pipeline: "tags", chatId },
     );
 
     // D-06: Parse + validate JSON (Zod autoTagsSchema). Silent skip on failure.
@@ -265,6 +270,8 @@ export async function generateBatchedTitleTagsAndFollowUps(
       providerConfig,
       messages,
       TITLE_TIMEOUT_MS,
+      // Phase 221 (D-04): batched title+tags+follow-ups (one call).
+      { pipeline: "title", chatId },
     );
 
     // D-08: Parse + Zod validate the batched JSON. Silent skip on failure.

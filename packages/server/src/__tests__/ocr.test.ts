@@ -1,4 +1,4 @@
-// Simmetric Chat — Copyright (C) 2026 Simmetric Chat
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
@@ -87,6 +87,12 @@ jest.mock("../services/ocrJobService", () => ({
 }));
 
 jest.mock("../middleware/auth", () => ({
+  // The route imports the real rotation-refusal helper (shared with
+  // authMiddleware so the envelope cannot drift); a wholesale mock would leave
+  // it undefined and turn the refusal into a 401 from the catch.
+  sendPasswordRotationRequired: jest.requireActual("../middleware/auth")
+    .sendPasswordRotationRequired,
+  sendAccountDisabled: jest.requireActual("../middleware/auth").sendAccountDisabled,
   authMiddleware: (req: any, res: any, next: any) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith("Bearer ")) {
@@ -505,6 +511,48 @@ describe("OCR Routes", () => {
       expect(prisma.organizationMember.findFirst).not.toHaveBeenCalled();
     });
 
+    it("job-scoped raw layout: the page image resolves under raw_sources/<jobId>/ — the preview side-by-side image|text contract", async () => {
+      seedUser("orga-user");
+      (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+        organizationId: ORG_A,
+      });
+      // The job-scoped raw layout (the cross-job overwrite fix): the
+      // pipeline stores the page file's ARCHIVE-RELATIVE path per
+      // pageResult — nested under the job's own dir. The image endpoint
+      // (the LEFT pane) must resolve the nested dir the same way the text
+      // side binds to the SAME pageResult's markdown — image and extracted
+      // text ride one page record, across jobs immune to name reuse.
+      const nestedRel = `raw_sources/${validJobId}/page-0001.png`;
+      const nestedAbs = path.join(probeDir, nestedRel);
+      fs.mkdirSync(path.dirname(nestedAbs), { recursive: true });
+      fs.writeFileSync(nestedAbs, "job-scoped-image-bytes");
+      try {
+        (mockOcrJobService.getOcrJob as jest.Mock).mockResolvedValue({
+          id: validJobId,
+          archiveId: validArchiveId,
+          organizationId: ORG_A,
+          result: {
+            pageResults: [{
+              pageNumber: 1,
+              markdown: "page 1 extracted text",
+              imagePath: nestedRel,
+            }],
+          },
+        });
+
+        const token = jwt.sign({ userId: "orga-user" }, "test-jwt-secret-for-unit-tests-32ch");
+        const res = await request(app)
+          .get(`/api/archives/${validArchiveId}/jobs/${validJobId}/pages/1/image?token=${token}`)
+          .responseType("blob")
+          .expect(200);
+        // The REAL job-scoped bytes reached the wire — the LEFT pane serves
+        // THIS job's page file, never a foreign job's overwrite.
+        expect((res.body as Buffer).toString("utf8")).toContain("job-scoped-image-bytes");
+      } finally {
+        try { fs.rmSync(path.join(probeDir, "raw_sources"), { recursive: true, force: true }); } catch { /* best-effort */ }
+      }
+    });
+
     it("membershipless non-admin requester → 404 (fail-closed, D-02)", async () => {
       seedUser("lonely-user");
       (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue(null);
@@ -521,6 +569,88 @@ describe("OCR Routes", () => {
         .expect(404);
 
       expect(res.body.error).toBe("Job not found");
+    });
+  });
+
+  // ─── quick 261117-jwt-epoch: credential epoch on the ?token= auth tier ───
+  // queryTokenAuth authenticates a user JWT outside authMiddleware. Before the
+  // residual-bypass fix it checked only the per-jti blacklist, so a token
+  // minted under a rotated password could still fetch OCR page images.
+  describe("GET /api/archives/:id/jobs/:jobId/pages/:pageNumber/image — credential epoch", () => {
+    const epoch = new Date("2026-11-16T12:00:00.000Z");
+    const epochSeconds = Math.floor(epoch.getTime() / 1000);
+    const JWT_SECRET = "test-jwt-secret-for-unit-tests-32ch";
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      mockGetRedis.mockReturnValue(null);
+    });
+
+    function seedUserWithEpoch() {
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: "admin-001",
+        username: "admin",
+        roles: [],
+        tokensValidAfter: epoch,
+      });
+    }
+
+    it("rejects a ?token= minted before the password rotation (401)", async () => {
+      seedUserWithEpoch();
+      const token = jwt.sign({ userId: "admin-001", iat: epochSeconds - 1 }, JWT_SECRET);
+
+      const res = await request(app)
+        .get(`/api/archives/${validArchiveId}/jobs/${validJobId}/pages/1/image?token=${token}`)
+        .expect(401);
+
+      expect(res.body.error).toBe("Token issued before credential rotation");
+    });
+
+    it("accepts a ?token= minted in the SAME second as the rotation (downstream 404)", async () => {
+      seedUserWithEpoch();
+      (mockOcrJobService.getOcrJob as jest.Mock).mockResolvedValue(null);
+      const token = jwt.sign({ userId: "admin-001", iat: epochSeconds }, JWT_SECRET);
+
+      const res = await request(app)
+        .get(`/api/archives/${validArchiveId}/jobs/${validJobId}/pages/1/image?token=${token}`)
+        .expect(404);
+
+      expect(res.body.error).toBe("Job not found");
+    });
+
+    it("rejects a ?token= whose account still needs a password rotation (403)", async () => {
+      seedUserWithEpoch();
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: "admin-001",
+        username: "admin",
+        roles: [],
+        tokensValidAfter: null,
+        mustChangePassword: true,
+      });
+      const token = jwt.sign({ userId: "admin-001", iat: epochSeconds }, JWT_SECRET);
+
+      const res = await request(app)
+        .get(`/api/archives/${validArchiveId}/jobs/${validJobId}/pages/1/image?token=${token}`)
+        .expect(403);
+
+      expect(res.body.error).toMatchObject({ code: "password_rotation_required" });
+    });
+
+    it("rejects a ?token= for a DISABLED account (401, fail closed)", async () => {
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: "admin-001",
+        username: "admin",
+        roles: [],
+        tokensValidAfter: null,
+        disabledAt: new Date("2026-01-01T00:00:00Z"),
+      });
+      const token = jwt.sign({ userId: "admin-001", iat: epochSeconds }, JWT_SECRET);
+
+      const res = await request(app)
+        .get(`/api/archives/${validArchiveId}/jobs/${validJobId}/pages/1/image?token=${token}`)
+        .expect(401);
+
+      expect(res.body.error).toBe("Account is disabled");
     });
   });
 });

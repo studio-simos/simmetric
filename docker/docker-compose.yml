@@ -6,12 +6,34 @@ services:
       dockerfile: docker/Dockerfile.frontend
     container_name: simmetric-chat-frontend
     ports:
-      - "${FRONTEND_PORT:-80}:80"
-      - "443:443"
+      - "${FRONTEND_PORT:-80}:8080"
+      - "443:8443"
+    # Upload wall (nginx client_max_body_size): expose ONLY the size key to the
+    # frontend — never the whole root .env. This container is the published
+    # edge (nginx + Nitro) and must not see JWT_SECRET, DATABASE_URL,
+    # COLLECTOR_SECRET, API_KEY_HMAC_SECRET, LICENSE_KEY, etc. The image's
+    # boot script (docker/nginx-boot.sh) maps MAX_UPLOAD_SIZE_MB to
+    # NGINX_MAX_UPLOAD_SIZE at start. Compose interpolation reads the root
+    # .env only when invoked with `--env-file .env` (the documented
+    # invocations do); otherwise the image ENV fallback (100m) applies.
+    environment:
+      - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}
+      # SSR language policy origin (Phase 256, LANG-04): the only thing the
+      # Nitro SSR process uses it for is `GET /api/auth/auth-config`, so the
+      # frontend paints the right language on the first response. It is an
+      # INTERNAL URL, not a secret — no root .env passthrough (see the note
+      # above). Absent/unreachable is fail-open: all 8 languages, `it`.
+      - SSR_API_ORIGIN=${SSR_API_ORIGIN:-http://server:3000}
     depends_on:
       server:
         condition: service_healthy
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   # ─── Server (Express API) ──────────────────────────
   server:
@@ -51,6 +73,20 @@ services:
       # down` if you want community-only mode (the saasLoader no-ops on
       # MODULE_NOT_FOUND).
       - ../../simmetric-saas:/simmetric-saas:ro
+      # ─── Web Studio plugin (v3 facade, apiVersion 3) ────────────────
+      # Same whole-sibling-repo pattern as enterprise/saas. Without this mount
+      # `webstudioLoader` answers MODULE_NOT_FOUND and the v3 facade takes the
+      # documented community no-op: no /webstudio routes at all (the SPA 404s
+      # and drops you on /). The tree carries its own self-link
+      # (node_modules/@simmetric-chat/web-studio -> ../..) — that is what makes
+      # the package name resolvable through the NODE_PATH entry below.
+      - ../../simmetric-web-studio:/simmetric-web-studio:ro
+      # Project jail root (WEBSTUDIO_ROOT_DIR). A NAMED volume on purpose, for
+      # the reason the Coolify compose documents: Docker creates it writable by
+      # the container user, which is what the jail's realpath/writability probe
+      # at register() time expects. A host bind mount ships the host's
+      # ownership and can fail that probe.
+      - webstudio-data:/app/webstudio
     environment:
       - NODE_ENV=production
       - SERVER_PORT=3000
@@ -85,7 +121,25 @@ services:
       # express/shared deps from the server's own node_modules, and the
       # plugin-only deps (passport, openid-client, ...) from the mounted
       # /simmetric-enterprise/node_modules.
-      - NODE_PATH=/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules
+      - NODE_PATH=/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules:/simmetric-web-studio/node_modules
+      # Web Studio jail root + preview-token HMAC secret (v3 facade). Neither
+      # key has a derived fallback (D-03: deriving from JWT_SECRET would turn a
+      # JWT rotation into silent credential loss), and a missing secret is
+      # fail-LOUD: the loader exits the process rather than degrading quietly.
+      # The dev default below only exists so a fresh clone boots; override it
+      # in the environment for anything shared.
+      - WEBSTUDIO_ROOT_DIR=/app/webstudio
+      - WEBSTUDIO_PREVIEW_TOKEN_SECRET=${WEBSTUDIO_PREVIEW_TOKEN_SECRET:-dev-webstudio-preview-secret-change-me}
+      # Preview listener. LITERAL values on purpose: a `${VAR:-}` passthrough
+      # would resolve to "" and OVERRIDE env_file (the LICENSE_KEY trap above).
+      # Binding the container interface is what lets nginx reach server:41400
+      # for the `preview-<id>.<baseHost>` vhost in the nginx template — without
+      # it the preview would only listen on loopback and the ingress would 502.
+      # WEBSTUDIO_PREVIEW_HTTP_PORT stays deliberately ABSENT: the iframe URL is
+      # the scheme-default 443 that `resolvePreviewView` derives from the IDE's
+      # own host, and nginx fronts that 443 and proxies to 41400 internally.
+      - WEBSTUDIO_PREVIEW_BIND=0.0.0.0
+      - WEBSTUDIO_PREVIEW_PROXY_PORT=41400
       - COLLECTOR_SECRET=${COLLECTOR_SECRET:-change-me-in-production}
       # WIDGET_API_KEY: shared secret with the widget service (must match the
       # widget service env below). The server uses it to (a) auto-seed the
@@ -110,7 +164,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
+      start_period: 120s
 
   # ─── Collector (Document Ingestion) ────────────────
   collector:
@@ -148,7 +202,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 30s
 
   # ─── Widget Service (Embeddable Chat) ──────────────
   widget:
@@ -179,7 +233,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 30s
 
   # ─── PostgreSQL (Default Database) ───────────────
   postgres:
@@ -209,7 +263,14 @@ services:
   # src/__tests__/storage` with S3_AVAILABLE=true). Pinned RELEASE tag —
   # never :latest (pinned-tag convention, postgres/qdrant precedent).
   minio:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # 2026-10-23: minio/minio:RELEASE.2025-09-07... is DEAD on Docker Hub
+    # (MinIO purged its community images from the Hub in 2025 — every fresh
+    # clone hits 'pull access denied' at compose up and the default profile
+    # dies at creation). Pinned to the same-registry copy the file already
+    # ships for the milvus arm (milvusdb/minio — the 2024-12 release family,
+    # S3-API identical at conformance usage); retag upstream when an official
+    # post-purge channel exists.
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
     container_name: simmetric-chat-minio
     expose:
       - "9000"
@@ -237,7 +298,7 @@ services:
   # One-shot bucket init: creates ${S3_BUCKET:-simmetricchat} if missing so
   # dev/CI conformance runs find the bucket ready without manual steps.
   minio-init:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z # minio-init mirrors the minio pin (see the minio block note)
     container_name: simmetric-chat-minio-init
     depends_on:
       minio:
@@ -249,6 +310,45 @@ services:
       sh -c 'mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" &&
              mc mb --ignore-existing local/${S3_BUCKET:-simmetricchat}'
     restart: "no"
+
+  # ─── LM Studio headless (llmster — Phase 218, optional profile) ───
+  # Headless LM Studio daemon (llmster) exposing the OpenAI-compatible API
+  # on port 1234 INSIDE the compose network only — the service name IS the
+  # endpoint (http://llmster:1234/v1). Opt-in via `docker compose
+  # --profile lmstudio up` (NOT in the server's depends_on: the base stack
+  # stays byte-identical without the profile). The image is a CPU-only x86
+  # PREVIEW (pinned-tag doctrine — never :latest); GPU requires host-native
+  # llmster (see docs/DEPLOYMENT.md). Download models with the `lms` CLI —
+  # the container volume is its own: host-downloaded models do NOT appear
+  # (`docker exec simmetric-chat-llmster lms get <model>` or from the host
+  # `lms --host --port 1234 get <model>`); `docker compose down -v`
+  # destroys them. JIT model loading: /v1/models lists every downloaded
+  # model and inference loads on demand.
+  # llmster:
+  #   image: lmstudio/llmster-preview:cpu
+  #   container_name: simmetric-chat-llmster
+  #   profiles:
+  #     - lmstudio
+  #   # The daemon binds 127.0.0.1 INSIDE the container by default (probed at
+  #   # build-authoring time) — sibling containers on the compose network get
+  #   # ECONNREFUSED. Same fix as ollama's OLLAMA_HOST=0.0.0.0: bind all
+  #   # interfaces; exposure stays controlled by the compose port posture
+  #   # (expose-only — nothing is published to the host).
+  #   environment:
+  #     - LMS_SERVER_HOST=0.0.0.0
+  #   expose:
+  #     - "1234"
+  #   volumes:
+  #     - llmster-data:/root/.lmstudio
+  #   healthcheck:
+  #     # The image ships curl (probed at build-authoring time: curl/wget/lms
+  #     # present, no node) — the REST daemon answers /v1/models once up.
+  #     test: ["CMD-SHELL", "curl -f http://localhost:1234/v1/models >/dev/null 2>&1 || exit 1"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 3
+  #     start_period: 40s
+  #   restart: unless-stopped
 
   # ─── Ollama (Local LLM) ──────────────────────────
   # Activated 2026-09-08 (owner decision): the provider "fetch failed" and the
@@ -375,16 +475,115 @@ services:
   #     start_period: 10s
   #   restart: unless-stopped
 
+  # ─── Milvus standalone (Phase 223, optional profile) ───
+  # 4th vector-DB provider (VECTOR_DB_PROVIDER=milvus). Opt-in via
+  # `docker compose --profile milvus up` (NOT in any service's depends_on:
+  # the base stack stays byte-identical without the profile). Milvus
+  # standalone = THREE containers (milvus+etcd+minio) — etcd (metadata) and
+  # a DEDICATED milvus-minio (object storage) are Milvus-internal and are
+  # NEVER shared with the app's minio service (no app-storage entanglement).
+  # Pinned RELEASE tags — never :latest (pinned-tag convention, minio/qdrant
+  # precedent): v2.6.22 + etcd v3.5.25 + milvusdb/minio
+  # RELEASE.2024-12-18T13-15-44Z are the Milvus 2.6 LTS reference set and
+  # match the SDK pin `@zilliz/milvus2-sdk-node` ^2.6.x (compat table).
+  # Ports: the SDK connects over gRPC 19530 ONLY (expose-only — nothing
+  # published to the host); HTTP 9091 = health/metrics/WebUI (internal).
+  # Telemetry: the SDK 2.6.x line ships NO client-telemetry feature and the
+  # provider sets no trace/OTel options (air-gap posture, grep-pinned).
+  # Healthchecks: the official Milvus reference set — curl healthz (the
+  # image ships curl; qdrant's wget idiom does NOT apply here),
+  # `etcdctl endpoint health`, `mc ready local` (app-minio idiom A1).
+  # Vector data lives in the milvus-data volume; `docker compose down -v`
+  # destroys it (re-index with the existing reindex scripts if needed).
+  # milvus-etcd:
+  #   image: quay.io/coreos/etcd:v3.5.25
+  #   container_name: simmetric-chat-milvus-etcd
+  #   profiles:
+  #     - milvus
+  #   environment:
+  #     - ETCD_AUTO_COMPACTION_MODE=revision
+  #     - ETCD_AUTO_COMPACTION_RETENTION=1000
+  #     - ETCD_QUOTA_BACKEND_BYTES=4294967296
+  #     - ETCD_SNAPSHOT_COUNT=50000
+  #   volumes:
+  #     - milvus-etcd-data:/etcd
+  #   command: etcd -advertise-client-urls=http://milvus-etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+  #   healthcheck:
+  #     test: ["CMD", "etcdctl", "endpoint", "health"]
+  #     interval: 30s
+  #     timeout: 20s
+  #     retries: 3
+  #   restart: unless-stopped
+
+  # milvus-minio:
+  #   image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
+  #   container_name: simmetric-chat-milvus-minio
+  #   profiles:
+  #     - milvus
+  #   environment:
+  #     MINIO_ROOT_USER: ${MILVUS_MINIO_ROOT_USER:-minioadmin}
+  #     MINIO_ROOT_PASSWORD: ${MILVUS_MINIO_ROOT_PASSWORD:-minioadmin}
+  #   volumes:
+  #     - milvus-minio-data:/minio_data
+  #   command: minio server /minio_data --console-address ":9001"
+  #   healthcheck:
+  #     # `mc ready local` is the image's own healthcheck idiom (A1 parity
+  #     # with the app's minio service).
+  #     test: ["CMD", "mc", "ready", "local"]
+  #     interval: 30s
+  #     timeout: 20s
+  #     retries: 3
+  #   restart: unless-stopped
+
+  # milvus:
+  #   image: milvusdb/milvus:v2.6.22
+  #   container_name: simmetric-chat-milvus
+  #   profiles:
+  #     - milvus
+  #   command: ["milvus", "run", "standalone"]
+  #   environment:
+  #     ETCD_ENDPOINTS: milvus-etcd:2379
+  #     MINIO_ADDRESS: milvus-minio:9000
+  #   volumes:
+  #     - milvus-data:/var/lib/milvus
+  #   healthcheck:
+  #     # Official reference healthcheck — the milvus image ships curl
+  #     # (curl/wget note: unlike qdrant, curl IS present; wget is not).
+  #     test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+  #     interval: 30s
+  #     timeout: 20s
+  #     retries: 3
+  #     start_period: 90s
+  #   expose:
+  #     - "19530"
+  #   depends_on:
+  #     milvus-etcd:
+  #       condition: service_healthy
+  #     milvus-minio:
+  #       condition: service_healthy
+  #   restart: unless-stopped
+
 volumes:
   server-storage:
+  # Web Studio project jail root (WEBSTUDIO_ROOT_DIR=/app/webstudio).
+  webstudio-data:
   collector-storage:
   xenova-cache:
   widget-storage:
   pgdata:
   ollama-data:
+  # Phase 218: headless LM Studio (llmster) models/home — /root/.lmstudio
+  # (LM_HOME default resolution, verified against the image).
+  llmster-data:
   redis-data:
   minio-data:
   searxng-config:
   searxng-data:
+  # Phase 223: Milvus standalone internals — milvus + etcd + a DEDICATED
+  # milvus-minio (object storage) — opt-in via --profile milvus. NEVER
+  # shared volumes with the app's minio-data (no entanglement).
+  milvus-data:
+  milvus-etcd-data:
+  milvus-minio-data:
 #  qdrant-storage:
 #  chroma-data:
