@@ -190,6 +190,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Restore any spyOn (e.g. the deterministic Math.random in the heartbeat
+  // test) so a stubbed jitter cannot leak into the rest of the suite.
+  jest.restoreAllMocks();
   // Drain every socket the suite opened with the operator close code (1000):
   // a client constructed directly in a test is NOT in the manager Map, so
   // resetGatewayState() cannot reach it — a real-timer heartbeat armed by
@@ -623,6 +626,10 @@ describe("GatewayClient heartbeat (Pitfall 2)", () => {
 
   it("the first heartbeat fires after interval × jitter (inside the interval window)", () => {
     jest.useFakeTimers();
+    // First heartbeat = interval × Math.random(), uniform in [0, interval).
+    // Pin the jitter to the midpoint: with the real RNG a value < 100ms (a
+    // ~0.24% draw) would fire inside the window and flake the assertion below.
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
     const client = freshClient();
     lastSocket!.driverOpen();
     lastSocket!.driverText({ op: 10, d: { heartbeat_interval: 41250 } });

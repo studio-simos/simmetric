@@ -252,6 +252,34 @@ describe("POST /api/system/probe-llm — Ollama private-target opt-in", () => {
 
     expect(res.status).toBe(200);
     expect(mockAssertSafeProbeUrl.mock.calls[0]![1]).toEqual({
+      allowLoopback: false,
+      allowPrivate: false,
+    });
+  });
+
+  it("arbitrary loopback target: rejected (no port scan of the server's loopback)", async () => {
+    mockGetEnv.mockReturnValue(envWith(true));
+
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "ollama", baseUrl: "http://127.0.0.1:6379" });
+
+    expect(res.status).toBe(200);
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![1]).toEqual({
+      allowLoopback: false,
+      allowPrivate: false,
+    });
+  });
+
+  it("localhost:11434 default: loopback stays open without the flag", async () => {
+    mockGetEnv.mockReturnValue(envWith(false));
+
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "ollama", baseUrl: "http://localhost:11434" });
+
+    expect(res.status).toBe(200);
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![1]).toEqual({
       allowLoopback: true,
       allowPrivate: false,
     });

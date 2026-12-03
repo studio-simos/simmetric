@@ -89,13 +89,27 @@ const GUARD_IMPORT_RE =
 // quick 261203-llm: the Ollama arm gained the scoped `allowPrivate` block and
 // the hostOf helper, shifting every call site; pins recalibrated from grep:
 // 434→454, 451→472, 468→489, 543→564, 554→575, 578→599. All 6 present.
+// 999.10-02 (setup provider seed): the post-commit seed block inserted 32
+// lines above the probe block — all 6 guard calls present (grep-verified),
+// pins shifted +32: 454→486, 472→504, 489→521, 564→596, 575→607, 599→631.
+// SSRF review fix (same day): the seed's base URL gained its own guard call
+// (1 new site) and the validation block added 17 lines above the probe:
+// seed at 307, probe pins +17 → 503, 521, 538, 613, 624, 648. 7 sites total.
+// Review follow-up: the seed block's trust-boundary comment grew by 4 lines,
+// so every pin shifted +4 (recomputed from grep): seed 311, probe 507, 525,
+// 542, 617, 628, 652.
+// probe-llm scoped loopback (review follow-up 2): the Ollama arm now calls the
+// shared ollamaGuardOptions helper and the local hostOf helper was removed,
+// net -11 lines; pins recomputed from grep: seed 312, probe 491, 513, 530,
+// 605, 616, 640.
 const KNOWN_CALL_SITES: Array<{ file: string; line: number }> = [
-  { file: "system.ts", line: 454 },
-  { file: "system.ts", line: 472 },
-  { file: "system.ts", line: 489 },
-  { file: "system.ts", line: 564 },
-  { file: "system.ts", line: 575 },
-  { file: "system.ts", line: 599 },
+  { file: "system.ts", line: 312 },
+  { file: "system.ts", line: 491 },
+  { file: "system.ts", line: 513 },
+  { file: "system.ts", line: 530 },
+  { file: "system.ts", line: 605 },
+  { file: "system.ts", line: 616 },
+  { file: "system.ts", line: 640 },
 ];
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");

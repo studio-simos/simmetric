@@ -99,6 +99,9 @@ describe("server envSchema ↔ root .env.example parity", () => {
     // Phase 249 (LOCK-04 / D-09): 130 → 131 with INSTANCE_ID (optional
     // process identity for distributed-lock logs and connector leases;
     // documented in the optional-infra block).
-    expect(schemaKeys.length).toBe(131);
+    // quick 261203-llm: 131 → 132 with LLM_PROBE_ALLOW_PRIVATE (probe-only
+    // SSRF relaxation scoped to the configured OLLAMA_BASE_URL host,
+    // .default(false); documented in the setup-wizard section).
+    expect(schemaKeys.length).toBe(132);
   });
 });

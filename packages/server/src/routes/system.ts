@@ -27,6 +27,7 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
 import { probeRateLimiter } from "../middleware/rateLimit";
 import { assertSafeProbeUrl } from "../utils/ssrfGuard";
+import { ollamaGuardOptions } from "../utils/ollamaGuardPolicy";
 import { buildProviderUrl } from "../services/providerUrl";
 import { getRedis } from "../services/redisService";
 import { prewarmModel } from "../ocr/prewarm";
@@ -295,6 +296,27 @@ router.post("/initialize", async (req: Request, res: Response) => {
     try {
       const seed = buildSetupProviderSeed(config, getEnv().OLLAMA_BASE_URL);
       if (seed) {
+        // SSRF guard (defense-in-depth): `/initialize` is wizard-gated and the
+        // base URL comes from the caller. This block runs AFTER the admin row
+        // is committed, so the caller is already the first admin — and an
+        // admin's provider base URL is a trusted surface (Settings → Provider
+        // performs the same discovery without a guard). The guard still
+        // rejects private/metadata targets and scopes the Ollama loopback to
+        // the configured host or the localhost default, so an attacker racing
+        // setup cannot aim the discovery at the server's own loopback before
+        // the instance is configured. A rejected URL skips the seed
+        // (best-effort: the setup itself stays committed). The original URL
+        // is persisted, not the guard's IP-pinned URL — pinning into the DB
+        // would break TLS and go stale.
+        const env = getEnv();
+        await assertSafeProbeUrl(
+          seed.baseUrl,
+          ollamaGuardOptions(
+            seed,
+            env.OLLAMA_BASE_URL,
+            env.LLM_PROBE_ALLOW_PRIVATE === true,
+          ),
+        );
         const existing = await prisma.provider.findFirst({
           where: { type: seed.type, baseUrl: seed.baseUrl },
         });
@@ -414,15 +436,6 @@ router.post("/initialize", async (req: Request, res: Response) => {
 // Failed probes are non-blocking (D-06): 200 with { ok: false, error } so the
 // wizard can show the error but still let the user proceed.
 
-/** Host (hostname:port) of an absolute URL, or null when it does not parse. */
-function hostOf(raw: string): string | null {
-  try {
-    return new URL(raw).host;
-  } catch {
-    return null;
-  }
-}
-
 // POST /api/system/probe-llm — list available models from the configured LLM
 // provider. Reuses the existing provider model-availability logic (the
 // Ollama /api/tags listing via getOllamaClient, and the OpenAI-compatible
@@ -465,28 +478,24 @@ router.post("/probe-llm", probeRateLimiter, async (req: Request, res: Response) 
 
       if (provider === "ollama") {
         const ollamaHost = baseUrl || "http://localhost:11434";
-        // G-152-2 (CR-01): SSRF guard with allowLoopback=true so the local
-        // Ollama default (http://localhost:11434) keeps working. The guard
-        // rejects RFC1918/loopback-non-allowlisted/link-local/cloud-metadata
-        // and PINS the resolved IP into the returned URL so the outbound
-        // request does not re-resolve the hostname (DNS-rebinding defense).
-        // Throwing is caught by the inner catch below and mapped to the
-        // generic non-leaking error.
-        // Scoped relaxation: only the operator-configured Ollama endpoint
-        // (OLLAMA_BASE_URL, e.g. http://ollama:11434 in the Coolify compose)
-        // may resolve into RFC1918. An arbitrary private target supplied by
-        // the unauthenticated wizard stays rejected even when the flag is on.
+        // G-152-2 (CR-01): SSRF guard before any outbound request. The guard
+        // rejects RFC1918/link-local/cloud-metadata and PINS the resolved IP
+        // into the returned URL (DNS-rebinding defense). Loopback opens only
+        // for the configured Ollama endpoint or the documented localhost
+        // default; an arbitrary loopback/private target from the
+        // unauthenticated wizard stays rejected (no loopback port scan).
+        // RFC1918 opens only for the configured host with
+        // LLM_PROBE_ALLOW_PRIVATE=true. Throwing is caught below and mapped
+        // to the generic non-leaking error.
         const env = getEnv();
-        const requestedHost = hostOf(ollamaHost);
-        const configuredHost = hostOf(env.OLLAMA_BASE_URL);
-        const allowPrivateOllama =
-          env.LLM_PROBE_ALLOW_PRIVATE === true &&
-          requestedHost !== null &&
-          requestedHost === configuredHost;
-        const validated = await assertSafeProbeUrl(ollamaHost, {
-          allowLoopback: true,
-          allowPrivate: allowPrivateOllama,
-        });
+        const validated = await assertSafeProbeUrl(
+          ollamaHost,
+          ollamaGuardOptions(
+            { type: "ollama", baseUrl: ollamaHost },
+            env.OLLAMA_BASE_URL,
+            env.LLM_PROBE_ALLOW_PRIVATE === true,
+          ),
+        );
         // Reuse the shared getOllamaClient factory (Phase 92-01). Short
         // timeout so an unreachable host fails fast (wizard UX). The pinned
         // validatedUrl.href is passed so getOllamaClient connects to the

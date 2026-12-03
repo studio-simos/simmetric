@@ -27,6 +27,15 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+## [v0.36.3] — 2026-12-03
+
+### Security
+- **Il seed del provider LLM nel wizard setup non può più essere dirottato su un target interno (SSRF).** La riga `Provider` creata in `POST /api/system/initialize` nasceva con il `baseUrl` fornito dal wizard e il refresh dei modelli eseguiva subito una richiesta in uscita senza passare dal guard SSRF. Ora l'URL viene validato con `assertSafeProbeUrl` e la stessa policy del probe: loopback solo per l'host di `OLLAMA_BASE_URL` o per il default `localhost:11434`, RFC1918 solo per l'host configurato con `LLM_PROBE_ALLOW_PRIVATE=true`; un URL rifiutato salta il seed e lascia intatto il setup.
+- **`POST /api/system/probe-llm` non è più un oracolo sul loopback del server.** Il braccio Ollama apriva `allowLoopback` per qualsiasi URL fornito dal wizard, quindi `http://127.0.0.1:<porta>` poteva rivelare se quella porta parla Ollama. La policy è ora unica e condivisa (`utils/ollamaGuardPolicy.ts`) fra probe e seed: loopback solo per l'endpoint configurato o per il default `localhost:11434`.
+
+### Fixed
+- **Il primo heartbeat del gateway Discord non è più flaky.** Il jitter è `interval × Math.random()`, uniforme in `[0, interval)`: il test che asseriva «nessun heartbeat entro 100 ms» falliva su circa lo 0,24% delle estrazioni e ha fatto cadere `test-airgap` in CI. Il test ora fissa `Math.random` a 0.5 e `afterEach` ripristina gli spy.
+
 ## [v0.36.2] — 2026-12-03
 
 ### Added
