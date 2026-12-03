@@ -66,8 +66,14 @@ assert.notStrictEqual(code, 0, `main() must return non-zero, got ${code}`);
 console.log('PASS (b) main() returns a non-zero code without exiting the test process');
 
 // (c) the hooks run the guard first, from the repository root.
-const conf = JSON.parse(fs.readFileSync(TAURI_CONF, 'utf8'));
-const build = conf.build || {};
+// `src-tauri/` is excluded from the publication tree (prepare-public-release.cjs),
+// so this half is a loud skip there; the fail-closed guard itself is still
+// exercised by (a) and (b) above.
+if (!fs.existsSync(TAURI_CONF)) {
+  console.log('SKIP (c) src-tauri/tauri.conf.json is not part of the publication tree');
+} else {
+  const conf = JSON.parse(fs.readFileSync(TAURI_CONF, 'utf8'));
+  const build = conf.build || {};
 
 assert.ok(
   Object.prototype.hasOwnProperty.call(build, 'beforeBuildCommand'),
@@ -98,5 +104,6 @@ for (const key of ['beforeBuildCommand', 'beforeDevCommand']) {
 console.log(
   'PASS (c) beforeBuildCommand exists, beforeBuild is gone, both hooks start with the guard from the repo root'
 );
+}
 
 console.log('\ntauri-frozen self-test: OK');

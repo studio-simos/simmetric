@@ -39,7 +39,9 @@ function makeScript(stubBuilder) {
   let mainCode = null
   try {
     mod = require('./changelog-check.cjs')
-    if (typeof mod.main === 'function') mainCode = mod.main()
+    // Pin the dev behaviour: this suite tests the changelog rules, not whether
+    // the current tree is a publication snapshot (that branch is a no-op).
+    if (typeof mod.main === 'function') mainCode = mod.main({ publicationSnapshot: false })
   } finally {
     process.exit = origExit
     realFs.readFileSync = orig.readFileSync

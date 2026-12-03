@@ -20,8 +20,13 @@
  * (git status --porcelain empty after sync), nothing is committed or pushed.
  *
  * Usage:
- *   node scripts/sync-public-release.cjs [--dry-run]
- *   node scripts/sync-public-release.cjs --check   # assemble+gate only, no git
+ *   node scripts/sync-public-release.cjs --check              # assemble+gate only, no git
+ *   node scripts/sync-public-release.cjs --dry-run            # preview the diff, no commit/push
+ *   node scripts/sync-public-release.cjs --confirm-publish    # assemble, commit, PUSH
+ *
+ * Publication is opt-in on purpose: any invocation without --confirm-publish
+ * stops before touching git. Unknown arguments are a hard error — `--help`
+ * once ran the full publish because it was silently ignored (HART, 2026-12-03).
  */
 
 const fs = require('fs');
@@ -36,9 +41,38 @@ const PUBLIC_REPO_URL = 'git@github.com:studio-simos/simmetric.git';
 const PUBLIC_CLONE = path.resolve(DEV_ROOT, '..', 'simmetric-public');
 const OUT_DIR = path.join(DEV_ROOT, '.public-release');
 
-const args = process.argv.slice(2);
-const DRY_RUN = args.includes('--dry-run');
-const CHECK_ONLY = args.includes('--check');
+const KNOWN_ARGS = new Set(['--help', '--dry-run', '--check', '--confirm-publish']);
+
+const USAGE = `Usage:
+  node scripts/sync-public-release.cjs --check              # assemble+gate only, no git
+  node scripts/sync-public-release.cjs --dry-run            # preview the diff, no commit/push
+  node scripts/sync-public-release.cjs --confirm-publish    # assemble, commit, PUSH
+
+Without --confirm-publish no git operation runs. Unknown arguments are rejected.`;
+
+function parseArgs(argv) {
+  const unknown = argv.filter((arg) => !KNOWN_ARGS.has(arg));
+  if (unknown.length > 0) {
+    throw new Error(`unknown argument(s): ${unknown.join(', ')} (see --help)`);
+  }
+  const opts = {
+    help: argv.includes('--help'),
+    dryRun: argv.includes('--dry-run'),
+    checkOnly: argv.includes('--check'),
+    confirmPublish: argv.includes('--confirm-publish'),
+  };
+  if (opts.confirmPublish && (opts.dryRun || opts.checkOnly)) {
+    throw new Error('--confirm-publish cannot be combined with --dry-run or --check');
+  }
+  return opts;
+}
+
+/** Which mode a parsed invocation runs in. Only 'publish' reaches `git push`. */
+function plan({ checkOnly, dryRun, confirmPublish }) {
+  if (checkOnly) return 'assemble-only';
+  if (!confirmPublish) return dryRun ? 'dry-run' : 'assemble-only';
+  return 'publish';
+}
 
 function sh(cmd, opts = {}) {
   return execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...opts });
@@ -58,7 +92,8 @@ function ensurePublicClone() {
   sh(`git clone --single-branch ${PUBLIC_REPO_URL} ${JSON.stringify(PUBLIC_CLONE)}`);
 }
 
-function main() {
+function main(opts) {
+  const mode = plan(opts);
   // ── Step 1: assemble + gate the clean tree (reuses the PUB-01 gates) ──
   const prepare = path.join(__dirname, 'prepare-public-release.cjs');
   sh(`node ${JSON.stringify(prepare)}`, { stdio: 'inherit' });
@@ -67,8 +102,11 @@ function main() {
   }
   console.log(`${TOOL} assembly + gates OK`);
 
-  if (CHECK_ONLY) {
-    console.log(`${TOOL} --check: stopping before git operations`);
+  if (mode === 'assemble-only') {
+    console.log(`${TOOL} ${opts.checkOnly ? '--check' : 'no --confirm-publish'}: stopping before any git operation`);
+    if (!opts.checkOnly) {
+      console.log(`${TOOL} re-run with --confirm-publish to publish, or --dry-run to preview the diff`);
+    }
     return;
   }
 
@@ -107,13 +145,16 @@ function main() {
   console.log(`${TOOL} ${changed} path(s) changed vs public/main`);
 
   const msg = `chore(release): sync from dev ${devSha.slice(0, 11)} — v${version} (${ts})`;
-  if (DRY_RUN) {
+  if (mode === 'dry-run') {
     console.log(`${TOOL} DRY RUN — changed paths:`);
     console.log(status.split('\n').slice(0, 40).join('\n'));
     if (changed > 40) console.log(`${TOOL} ... and ${changed - 40} more`);
     console.log(`${TOOL} DRY RUN — would commit: ${msg}`);
     console.log(`${TOOL} DRY RUN — would push: git push origin main (in ${PUBLIC_CLONE})`);
     return;
+  }
+  if (mode !== 'publish' || !opts.confirmPublish) {
+    fail('refusing to commit/push without --confirm-publish');
   }
   sh(`git commit -m ${JSON.stringify(msg)}`, repo);
   console.log(`${TOOL} committed snapshot: ${msg}`);
@@ -127,4 +168,19 @@ function main() {
   console.log(`${TOOL} OK`);
 }
 
-main();
+if (require.main === module) {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`${TOOL} ${err.message}`);
+    process.exit(2);
+  }
+  if (opts.help) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  main(opts);
+}
+
+module.exports = { parseArgs, plan };

@@ -15,6 +15,11 @@ on:
       - ".gitignore"
   pull_request:
     branches: [main]
+  # A docs-only push skips CI (paths-ignore above), so a code fix that landed
+  # in a docs-only commit would otherwise sit unverified. Manual dispatch is
+  # the only way to run the full gate chain on an existing commit without
+  # inventing a change.
+  workflow_dispatch:
 
 # Least-privilege default (Phase 137 D-03a): no job needs write.
 # Apply to all jobs unless a job explicitly overrides.

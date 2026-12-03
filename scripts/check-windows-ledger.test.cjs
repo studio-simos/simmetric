@@ -19,10 +19,12 @@
 
 const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const gate = path.join(__dirname, 'check-windows-ledger.cjs');
 const { validateLedger } = require(gate);
+const LEDGER = path.join(__dirname, '..', '.planning', 'WINDOWS.md');
 
 const header = (counts) => `---
 schema_version: 1
@@ -42,10 +44,15 @@ last_updated: 2026-10-25T00:00:00.000Z
 const row = (id, status, reason, recorded, resolved, description = 'desc') =>
   `| ${id} | quick | deviation | packages/x.ts |  | ${description} | ${status} | ${reason} | ${recorded} | ${resolved} |\n`;
 
-// (a) real-repo run
-const stdout = execFileSync('node', [gate], { encoding: 'utf8' });
-assert.match(stdout, /windows ledger: \d+ rows consistent/);
-console.log('PASS (a) real-repo ledger is consistent: ' + stdout.trim());
+// (a) real-repo run — skipped in the publication tree, where prepare-public-release.cjs
+// excludes `.planning/`. The pure-function cases below still run everywhere.
+if (fs.existsSync(LEDGER)) {
+  const stdout = execFileSync('node', [gate], { encoding: 'utf8' });
+  assert.match(stdout, /windows ledger: \d+ rows consistent/);
+  console.log('PASS (a) real-repo ledger is consistent: ' + stdout.trim());
+} else {
+  console.log('SKIP (a) .planning/WINDOWS.md is not part of the publication tree');
+}
 
 // (b) counter drift
 {

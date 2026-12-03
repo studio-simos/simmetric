@@ -79,6 +79,11 @@ test('master LICENSE_EE.md keeps the proprietary copyright line', () => {
 });
 
 test('master path resolves inside the community repository', () => {
+  // Location-independent: the public snapshot checks out into
+  // `.../studio-simos/simmetric`, so the directory NAME is not the contract.
+  // The contract is that the master is the repo-root LICENSE_EE.md.
+  const repoRoot = path.resolve(__dirname, '..');
   assert.strictEqual(path.basename(MASTER), 'LICENSE_EE.md');
-  assert.strictEqual(path.basename(path.dirname(MASTER)), 'simmetric-chat');
+  assert.strictEqual(MASTER, path.join(repoRoot, 'LICENSE_EE.md'));
+  assert.ok(!path.relative(repoRoot, MASTER).startsWith('..'));
 });

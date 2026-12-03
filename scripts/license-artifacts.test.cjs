@@ -30,6 +30,14 @@ function exists(rel) {
   return fs.existsSync(path.join(ROOT, rel))
 }
 
+// A publication-tree omission is a loud SKIP, not a failure: the community
+// snapshot excludes `src-tauri/` (prepare-public-release.cjs EXCLUDE), and the
+// self-test runs there too.
+const SKIP = Symbol('publication-skip')
+const skip = (reason) => {
+  throw Object.assign(new Error(reason), { [SKIP]: true })
+}
+
 // LIC-01 — the community repo LICENSE carries the project copyright notice
 // and the GNU AGPL-3.0 text verbatim (FSF canonical form; the license text
 // itself must not be modified). The body AFTER the title is the unit whose
@@ -321,6 +329,9 @@ function test_contributing_cla_section() {
 // headers are manual; the test pins them (and the Cargo license field) so a
 // new .rs file cannot ship unmarked.
 function test_tauri_shell_license_metadata() {
+  if (!exists('src-tauri/Cargo.toml')) {
+    skip('src-tauri/ is not part of the publication tree (prepare-public-release.cjs EXCLUDE)')
+  }
   assert.match(
     read('src-tauri/Cargo.toml'),
     /^license\s*=\s*"AGPL-3\.0-or-later"\s*$/m,
@@ -359,6 +370,7 @@ const tests = [
 
 if (require.main === module) {
   let passed = 0
+  let skipped = 0
   let failed = 0
   for (const [name, fn] of tests) {
     try {
@@ -366,11 +378,16 @@ if (require.main === module) {
       console.log('  ✓', name)
       passed++
     } catch (e) {
+      if (e && e[SKIP]) {
+        console.log('  - SKIP:', name, '—', e.message)
+        skipped++
+        continue
+      }
       console.error('  ✗', name)
       console.error('   ', e.message)
       failed++
     }
   }
-  console.log(`\n${passed} passed, ${failed} failed`)
+  console.log(`\n${passed} passed, ${skipped} skipped, ${failed} failed`)
   process.exit(failed === 0 ? 0 : 1)
 }

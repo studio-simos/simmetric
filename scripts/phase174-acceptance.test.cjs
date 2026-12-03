@@ -51,9 +51,18 @@ const ABSENT_INTERNAL = Symbol('absent-internal-doc')
 const absentInternal = (rel) =>
   Object.assign(new Error('internal artifact not published: ' + rel), { [ABSENT_INTERNAL]: true })
 
+// `.planning/` is excluded from the publication snapshot, so the archived
+// v1.5 phase records do not exist there. Their absence is the same loud SKIP
+// as an internal doc: the code-citation assertions still run, the archive
+// assertions do not apply to a tree that never publishes the archive.
+const PLANNING_ABSENT = !fs.existsSync(path.join(ROOT, '.planning'))
+const isPlanningPath = (rel) => rel === '.planning' || rel.startsWith('.planning/')
+const absentHere = (rel) =>
+  INTERNAL_DOCS.has(rel) || (PLANNING_ABSENT && isPlanningPath(rel))
+
 const read = (rel) => {
   const file = path.join(ROOT, rel)
-  if (!fs.existsSync(file) && INTERNAL_DOCS.has(rel)) throw absentInternal(rel)
+  if (!fs.existsSync(file) && absentHere(rel)) throw absentInternal(rel)
   return fs.readFileSync(file, 'utf8')
 }
 
@@ -61,7 +70,7 @@ const read = (rel) => {
 function grep(rel, pattern, flags) {
   const file = path.join(ROOT, rel)
   if (!fs.existsSync(file)) {
-    if (INTERNAL_DOCS.has(rel)) throw absentInternal(rel)
+    if (absentHere(rel)) throw absentInternal(rel)
     return []
   }
   const content = read(rel)

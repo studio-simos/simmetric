@@ -171,7 +171,7 @@ function getChangedFiles() {
  * Does NOT call `process.exit` — the CLI wrapper does that.
  * @returns {number} 0 on pass, 1 on failure
  */
-function main() {
+function main(options = {}) {
   const clPath = path.resolve(__dirname, '..', CHANGELOG)
   let changelog
   try {
@@ -188,6 +188,25 @@ function main() {
       console.error('✗ ' + CHANGELOG + ': ' + err)
     }
     return 1
+  }
+
+  // The public release repository is a whole-tree SNAPSHOT: every sync commit
+  // rewrites packages/*/src/** relative to HEAD~1, and [Unreleased] is
+  // intentionally empty because `pnpm version:bump` moved those bullets into
+  // the released section. The "diff touches src" heuristic is meaningless
+  // there. The private repo tracks `.planning/`; the publication snapshot
+  // excludes it (prepare-public-release.cjs EXCLUDE), which is the marker.
+  // `options.publicationSnapshot` lets the unit test pin the dev behaviour
+  // from either tree.
+  const publicationSnapshot =
+    options.publicationSnapshot !== undefined
+      ? options.publicationSnapshot
+      : !fs.existsSync(path.resolve(__dirname, '..', '.planning'))
+  if (publicationSnapshot) {
+    console.log(
+      '· publication snapshot (no .planning/): the src-diff changelog rule does not apply; format is valid'
+    )
+    return 0
   }
 
   const changed = getChangedFiles()

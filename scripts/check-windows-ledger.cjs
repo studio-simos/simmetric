@@ -124,20 +124,37 @@ function validateLedger(text, options = {}) {
 }
 
 function main() {
-  const ledgerPath = process.argv[2] ? path.resolve(process.argv[2]) : DEFAULT_LEDGER;
+  const explicitPath = process.argv[2];
+  const ledgerPath = explicitPath ? path.resolve(explicitPath) : DEFAULT_LEDGER;
+  if (!fs.existsSync(ledgerPath)) {
+    // `.planning/` is excluded from the publication snapshot, where this gate
+    // is also invoked by the Docs Guard. An absent DEFAULT ledger is a loud
+    // skip; an explicitly named path that does not exist is still an error.
+    if (!explicitPath) {
+      console.log(
+        `· windows ledger: skipped — ${path.relative(REPO_ROOT, ledgerPath)} is not part of the publication tree.`
+      );
+      return 0;
+    }
+    console.error(`✗ ${ledgerPath}: ledger not found`);
+    return 1;
+  }
   const text = fs.readFileSync(ledgerPath, 'utf8');
   const { errors, counters, rows } = validateLedger(text);
   if (errors.length) {
     console.error(`✗ ${path.relative(REPO_ROOT, ledgerPath)} — ${errors.length} violation(s):`);
     for (const error of errors) console.error(`  ${error}`);
-    process.exit(1);
+    return 1;
   }
   console.log(
     `✓ windows ledger: ${rows.length} rows consistent ` +
       `(open ${counters.open_count}, waived ${counters.waived_count}, fixed ${counters.fixed_count})`
   );
+  return 0;
 }
 
-if (require.main === module) main();
+if (require.main === module) {
+  process.exit(main());
+}
 
 module.exports = { validateLedger };

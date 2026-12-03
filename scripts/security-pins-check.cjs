@@ -171,9 +171,14 @@ function isGitRepo(rootDir) {
 /**
  * Run every static pin over `rootDir`. Returns an array of
  * `[rule-N] file: detail` strings (empty = green).
+ *
+ * `notices` collects rules that do not apply because the scanned tree is the
+ * PUBLICATION snapshot (`prepare-public-release.cjs` excludes `.planning/`).
+ * The dev checkout keeps `.planning/`, so the rules still fail there.
  */
-function checkPins(rootDir = REPO_ROOT) {
+function checkPins(rootDir = REPO_ROOT, notices = []) {
   const failures = [];
+  const hasPlanning = fs.existsSync(path.join(rootDir, '.planning'));
 
   // ── rule-1: app CSP + nonce ──────────────────────────────────────────────
   const appServer = requireFile(rootDir, 'packages/frontend/src/server.ts', 'rule-1', failures);
@@ -242,13 +247,20 @@ function checkPins(rootDir = REPO_ROOT) {
   requireAbsent(dlpPlugin, 'packages/server/src/filters/plugins/dlp.ts', /matchedText/, 'rule-9', 'reads the textual DLP field at the sink', failures);
 
   // ── rule-10: 245 retroactive artifact ────────────────────────────────────
-  const securityArtifact = findFileNamed(path.join(rootDir, '.planning'), '245-SECURITY.md');
-  if (!securityArtifact) {
-    failures.push('[rule-10] .planning: 245-SECURITY.md does not exist');
+  // `.planning/` is excluded from the publication tree by design. Absent
+  // directory = not applicable; an EXISTING planning tree missing the
+  // artifact is still a dev-tree regression and fails.
+  if (!hasPlanning) {
+    notices.push('[rule-10] skipped: .planning/ is not part of the publication tree');
   } else {
-    const content = fs.readFileSync(securityArtifact, 'utf8');
-    if (!/^register_authored_at_plan_time: false$/m.test(content)) {
-      failures.push(`[rule-10] ${path.relative(rootDir, securityArtifact)}: does not declare register_authored_at_plan_time: false`);
+    const securityArtifact = findFileNamed(path.join(rootDir, '.planning'), '245-SECURITY.md');
+    if (!securityArtifact) {
+      failures.push('[rule-10] .planning: 245-SECURITY.md does not exist');
+    } else {
+      const content = fs.readFileSync(securityArtifact, 'utf8');
+      if (!/^register_authored_at_plan_time: false$/m.test(content)) {
+        failures.push(`[rule-10] ${path.relative(rootDir, securityArtifact)}: does not declare register_authored_at_plan_time: false`);
+      }
     }
   }
 
@@ -295,10 +307,14 @@ function checkPins(rootDir = REPO_ROOT) {
       });
       const output = `${run.stdout || ''}${run.stderr || ''}`;
       const scanned = /(\d+) tracked files scanned/.exec(output);
+      // The 5000-file floor proves the dev audit walks `.planning/` too. The
+      // publication snapshot excludes it, so only its own (nonzero) count is
+      // meaningful there.
+      const floor = hasPlanning ? 5000 : 1;
       if (run.status !== 0) {
         failures.push('[rule-12] the publication secret audit exits non-zero on the real tree');
-      } else if (!scanned || Number(scanned[1]) < 5000) {
-        failures.push(`[rule-12] the publication secret audit scanned only ${scanned ? scanned[1] : 'an unknown number of'} files (floor 5000) — the planning tree is not being scanned`);
+      } else if (!scanned || Number(scanned[1]) < floor) {
+        failures.push(`[rule-12] the publication secret audit scanned only ${scanned ? scanned[1] : 'an unknown number of'} files (floor ${floor}) — the planning tree is not being scanned`);
       }
     }
   }
@@ -322,7 +338,10 @@ function checkPins(rootDir = REPO_ROOT) {
 }
 
 function main() {
-  const failures = checkPins(REPO_ROOT);
+  const notices = [];
+  const failures = checkPins(REPO_ROOT, notices);
+
+  for (const notice of notices) console.log(`  · ${notice}`);
 
   if (failures.length) {
     console.error(`✗ security pin gate — ${failures.length} drift(s):`);
