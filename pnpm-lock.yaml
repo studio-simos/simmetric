@@ -212,8 +212,6 @@ overrides:
   zod@4.5.4: 4.6.7
   glob@11.1.0: 14.0.3
   minimatch@10.2.6: 11.0.9
-  '@simmetric-chat/enterprise': link:../simmetric-enterprise
-  '@simmetric-chat/saas': link:../simmetric-saas
   nwsapi: 2.2.24
   effect@3.20.0: 3.22.1
   cross-spawn@>=7.0.0 <7.1.0: 7.1.0
@@ -230,9 +228,6 @@ importers:
       '@prisma/client':
         specifier: ^7.10.1
         version: 7.10.1(prisma@7.10.1(@types/node@26.6.11)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3))(typescript@6.0.3)
-      '@simmetric-chat/enterprise':
-        specifier: link:../simmetric-enterprise
-        version: link:../simmetric-enterprise
       dotenv:
         specifier: ^18.0.10
         version: 18.0.10
@@ -668,9 +663,6 @@ importers:
       '@prisma/client-runtime-utils':
         specifier: ^7.10.1
         version: 7.10.1
-      '@simmetric-chat/saas':
-        specifier: link:../../../simmetric-saas
-        version: link:../../../simmetric-saas
       '@simmetric-chat/shared':
         specifier: workspace:*
         version: link:../shared

@@ -81,6 +81,8 @@ const ALLOWLIST_FILES = {
   'pnpm-workspace.yaml': 'catalog link entries for the two private packages (Phase 142 D-04 documented in-file)',
   'pnpm-lock.yaml': 'lockfile mirror of the workspace links (generated)',
   'knip.json': 'knip ignores sibling-consumed exports (contract surface)',
+  // ── Publication assembler (names what it strips) ──
+  'scripts/prepare-public-release.cjs': 'strips the private sibling link deps from the published tree — it must name them (2026-12-03 Coolify build fix)',
   // ── Boot wiring (loader CALL SITES, not new seams) ──
   'packages/server/src/index.ts': 'boot order calls loadEnterprisePlugin/loadSaaSPlugin (documented mount chain)',
   'packages/server/src/__tests__/bootOrder.test.ts': 'boot-order invariant pins the plugin-load chain',

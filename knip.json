@@ -206,13 +206,7 @@
       // jest.config.integration-nodb.js` (a CLI flag knip cannot see) —
       // file-level ignore covers its module.exports (knip false-flags the
       // default export of entry config files it cannot trace).
-      "ignore": ["jest.config.integration-nodb.js",
-        // quick 261031-um9: `findStaleFiles` is consumed only by
-        // packages/server/src/__tests__/check-build-freshness.test.ts, which the
-        // global `**/__tests__/**` ignore keeps outside knip's graph. The script
-        // is a `scripts/*` entry, so `includeEntryExports` reports its export;
-        // same untraceable-seam class as the root script ignores above.
-        "scripts/check-build-freshness.cjs"]
+      "ignore": ["jest.config.integration-nodb.js"]
     },
     "packages/collector": {
       "entry": []

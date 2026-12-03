@@ -163,6 +163,8 @@ const ALLOWLIST_RAW = {
   'scripts/repo-boundary-check.cjs': 'the sibling gate owns the private-package pattern literals by design',
   'scripts/coolify-template-check.cjs':
     'negative-pattern gate: names the plugin package names its Community template must reject (contract level)',
+  'scripts/prepare-public-release.cjs':
+    'publication assembler strips the private sibling link deps from the published tree — it names the tier packages by design (2026-12-03 Coolify build fix)',
   '.env.example': 'the single exhaustive env template documents the WEBSTUDIO_* plugin keys (deployment contract)',
   'packages/frontend/docs/boundary/pending-move.json':
     'machine-readable Phase 241 contract — names the tier token per surface by design; validated by verifyManifest in this gate',

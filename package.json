@@ -70,7 +70,6 @@
   },
   "dependencies": {
     "@prisma/client": "^7.10.1",
-    "@simmetric-chat/enterprise": "link:../simmetric-enterprise",
     "dotenv": "^18.0.10",
     "typescript": "^6.0.3"
   }

@@ -154,6 +154,129 @@ function isEnvExcluded(relPath) {
   return base === '.env' || base.startsWith('.env.');
 }
 
+// Private sibling packages resolved through `link:` in the dev workspace.
+// The sibling repos are private and absent from the publication tree, where
+// pnpm would materialise a dangling symlink and turbo's package traversal
+// aborts with ENOENT (Coolify, 2026-12-03:
+// /app/packages/server/node_modules/@simmetric-chat/saas: No such file or
+// directory). Strip them from the published manifests; the optional
+// enterprise peer declaration stays — it is the plugin seam, not a link.
+const PRIVATE_LINK_PACKAGES = ['@simmetric-chat/enterprise', '@simmetric-chat/saas'];
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const PRIVATE_NAMES = PRIVATE_LINK_PACKAGES.map(escapeRegExp).join('|');
+// YAML override lines (`'@simmetric-chat/saas': link:../simmetric-saas`) and
+// JSON dependency lines (`"@simmetric-chat/saas": "link:../../../simmetric-saas"`).
+const PRIVATE_LINK_LINE_RE = new RegExp(String.raw`^\s*['"]?(${PRIVATE_NAMES})['"]?:\s*"?link:`);
+// pnpm-lock importers: a bare key followed by specifier/version link entries.
+const PRIVATE_BLOCK_HEADER_RE = new RegExp(String.raw`^\s*['"]?(${PRIVATE_NAMES})['"]?:\s*$`);
+
+function hasPrivateImporterBlock(lines, index) {
+  return (
+    PRIVATE_BLOCK_HEADER_RE.test(lines[index]) &&
+    /^\s*specifier:\s*link:/.test(lines[index + 1] || '') &&
+    /^\s*version:\s*link:/.test(lines[index + 2] || '')
+  );
+}
+
+/** Remove every private sibling `link:` entry from a manifest or lockfile. */
+function stripPrivateLinks(text) {
+  const lines = text.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const isBlock = hasPrivateImporterBlock(lines, i);
+    if (!isBlock && !PRIVATE_LINK_LINE_RE.test(lines[i])) {
+      out.push(lines[i]);
+      continue;
+    }
+    if (isBlock) i += 2;
+    // Drop a comment block directly above that documents the removed entry.
+    while (
+      out.length > 0 &&
+      /^\s*#/.test(out[out.length - 1]) &&
+      /saas|enterprise/i.test(out[out.length - 1])
+    ) {
+      out.pop();
+    }
+  }
+  return out.join('\n');
+}
+
+function sanitizePackageJson(file) {
+  if (!fs.existsSync(file)) return [];
+  const raw = fs.readFileSync(file, 'utf8');
+  const pkg = JSON.parse(raw);
+  const removed = [];
+  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+    const deps = pkg[section];
+    if (!deps) continue;
+    for (const name of PRIVATE_LINK_PACKAGES) {
+      if (Object.prototype.hasOwnProperty.call(deps, name)) {
+        delete deps[name];
+        removed.push(name);
+      }
+    }
+  }
+  if (removed.length > 0) {
+    const trailing = raw.endsWith('\n') ? '\n' : '';
+    fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + trailing);
+  }
+  return removed;
+}
+
+/**
+ * Strip private sibling `link:` references from the assembled tree.
+ * @param {string} outDir absolute path to the output tree
+ * @returns {string[]} human-readable removals
+ */
+function sanitizePrivateLinks(outDir) {
+  const removed = [];
+  for (const rel of ['package.json', 'packages/server/package.json']) {
+    for (const name of sanitizePackageJson(path.join(outDir, rel))) {
+      removed.push(`${rel}: ${name}`);
+    }
+  }
+  for (const rel of ['pnpm-workspace.yaml', 'pnpm-lock.yaml']) {
+    const file = path.join(outDir, rel);
+    if (!fs.existsSync(file)) continue;
+    const before = fs.readFileSync(file, 'utf8');
+    const after = stripPrivateLinks(before);
+    if (after !== before) {
+      fs.writeFileSync(file, after);
+      removed.push(`${rel}: private link entries`);
+    }
+  }
+  return removed;
+}
+
+/**
+ * List private sibling `link:` references still present in the tree.
+ * @param {string} outDir absolute path to the output tree
+ * @returns {string[]} `file:line` hits
+ */
+function findPrivateLinks(outDir) {
+  const hits = [];
+  for (const rel of [
+    'package.json',
+    'packages/server/package.json',
+    'pnpm-workspace.yaml',
+    'pnpm-lock.yaml',
+  ]) {
+    const file = path.join(outDir, rel);
+    if (!fs.existsSync(file)) continue;
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (PRIVATE_LINK_LINE_RE.test(line) || hasPrivateImporterBlock(lines, i)) {
+        hits.push(`${rel}:${i + 1}`);
+      }
+    });
+  }
+  return hits;
+}
+
 /**
  * Assemble the publication tree: copy every tracked file (git ls-files) that
  * is not excluded into `outDir`, preserving relative paths.
@@ -300,6 +423,13 @@ function runGates(outDir) {
     }
   }
 
+  // (e) private sibling links — a `link:` target outside the published tree
+  // makes pnpm materialise a dangling symlink and turbo abort the build.
+  const privateLinks = findPrivateLinks(outDir);
+  if (privateLinks.length > 0) {
+    failures.push('private sibling link(s) present in output tree:\n' + privateLinks.join('\n'));
+  }
+
   return failures;
 }
 
@@ -316,6 +446,11 @@ function main() {
   console.log(`${TOOL} copied ${copied} tracked files to ${OUT}`);
   console.log(`${TOOL} skipped ${skipped.length} excluded paths`);
 
+  const stripped = sanitizePrivateLinks(OUT);
+  if (stripped.length > 0) {
+    console.log(`${TOOL} stripped ${stripped.length} private sibling link reference(s): ${stripped.join(', ')}`);
+  }
+
   const failures = runGates(OUT);
   if (failures.length) {
     console.error(`${TOOL} ${failures.length} gate failure(s):\n` + failures.join('\n'));
@@ -326,4 +461,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { assemble, runGates, isExcluded, isEnvKept, isEnvExcluded, EXCLUDE, PERSONAL_PATTERNS, BRANDING_PATTERNS };
+module.exports = { assemble, runGates, isExcluded, isEnvKept, isEnvExcluded, EXCLUDE, PERSONAL_PATTERNS, BRANDING_PATTERNS, sanitizePrivateLinks, findPrivateLinks, PRIVATE_LINK_PACKAGES };

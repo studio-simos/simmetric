@@ -37,7 +37,6 @@
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@prisma/client-runtime-utils": "^7.10.1",
-    "@simmetric-chat/saas": "link:../../../simmetric-saas",
     "@simmetric-chat/shared": "workspace:*",
     "@tavily/core": "^1.1.0",
     "@zilliz/milvus2-sdk-node": "^2.6.17",
