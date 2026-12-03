@@ -83,6 +83,7 @@ const ALLOWLIST_FILES = {
   'knip.json': 'knip ignores sibling-consumed exports (contract surface)',
   // ── Publication assembler (names what it strips) ──
   'scripts/prepare-public-release.cjs': 'strips the private sibling link deps from the published tree — it must name them (2026-12-03 Coolify build fix)',
+  'scripts/prepare-public-release.test.cjs': 'self-test fixture for the publication sanitizer — its assertions name the private link deps the sanitizer strips (same basis as the script entry)',
   // ── Boot wiring (loader CALL SITES, not new seams) ──
   'packages/server/src/index.ts': 'boot order calls loadEnterprisePlugin/loadSaaSPlugin (documented mount chain)',
   'packages/server/src/__tests__/bootOrder.test.ts': 'boot-order invariant pins the plugin-load chain',

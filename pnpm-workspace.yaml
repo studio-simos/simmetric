@@ -94,12 +94,14 @@ overrides:
   # parsing, fixed 7.1.6. Transitive via @npmcli/query (dev tooling).
   postcss-selector-parser@7.1.5: 7.1.6
   # EXPERIMENT (branch chore/dependabot-overrides): force the dev toolchain
-  # above GHSA-3g3m-2fjr-6pw4 (glob <= 14.0.1) and
+  # above GHSA-3g3m-2fjr-6pw4 (glob <= 14.0.1),
+  # GHSA-qxr8-q827-836c (glob >= 13.0.5 <= 14.0.5, fixed 14.0.6 — Dependabot
+  # alert 22, 2026-12-03) and
   # GHSA-g3hv-75wg-m249 (minimatch < 11.0.1). Consumers: jest-config/
   # jest-runtime/@jest/reporters, babel-plugin-istanbul -> test-exclude,
   # license-checker-rseidelsohn -> @npmcli/arborist. Revert if the suite fails.
-  glob@10.5.0: 14.0.3
-  glob@13.0.6: 14.0.3
+  glob@10.5.0: 14.0.6
+  glob@13.0.6: 14.0.6
   minimatch@9.0.9: 11.0.9
   test-exclude@7.0.2: 8.0.0
   # quick 261031-rvn (SECURITY): express 5.3.0 asks for ^2.3.0 but the pinned
@@ -139,12 +141,14 @@ overrides:
   # copy in the dev tree; zod 3 under chromium-bidi moves with puppeteer.
   zod@4.5.4: 4.6.7
   # quick 261031-rvn (SECURITY follow-up): the last two production moderates.
-  # glob >=9.0.0 <=14.0.1 (1244013) is fixed at 14.0.2. swagger-jsdoc's exact
+  # glob >=9.0.0 <=14.0.1 (1244013) is fixed at 14.0.2; GHSA-qxr8-q827-836c
+  # (alert 22, 2026-12-03) is fixed at 14.0.6, so the pin tracks the latest
+  # 14.0.x patch. swagger-jsdoc's exact
   # 11.1.0 pin is the only PRODUCTION instance (the 10.5.0 and 13.0.6 copies
   # are dev/jest chains outside the --prod audit); glob 14 still ships the CJS
   # build and the legacy `glob.sync` alias that swagger-jsdoc's
   # convertGlobPaths calls, so the major is safe for that one consumer.
-  glob@11.1.0: 14.0.3
+  glob@11.1.0: 14.0.6
   # minimatch <11.0.1 (1244012) is fixed at 11.0.1. The 10.2.6 instance is the
   # one under glob (swagger-jsdoc) and readdir-glob (archiver); 11 keeps the
   # `Minimatch` class both consumers instantiate with `new`.

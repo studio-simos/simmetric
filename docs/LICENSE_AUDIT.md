@@ -1,6 +1,6 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-03T00:20:48+01:00
+**Generated:** 2026-12-03T16:20:02+01:00
 **Command:** `pnpm licenses list --json --prod`
 **Total packages:** 969
 
@@ -121,7 +121,7 @@ misdetected SPDX strings) are justified in
 | Apache-2.0 | webdriver-bidi-protocol | 1.0.2 | https://github.com/GoogleChromeLabs/webdriver-bidi-protocol#readme | The Chromium Authors |
 | Apache-2.0 | xml-name-validator | 5.0.0 | https://github.com/jsdom/xml-name-validator#readme | Domenic Denicola |
 | BlueOak-1.0.0 | @isaacs/nonrecursive-glob-match | 1.1.0 | — | — |
-| BlueOak-1.0.0 | glob | 14.0.3 | https://github.com/isaacs/node-glob#readme | Isaac Z. Schlueter |
+| BlueOak-1.0.0 | glob | 14.0.6 | https://github.com/isaacs/node-glob#readme | Isaac Z. Schlueter |
 | BlueOak-1.0.0 | graceful-fs | 4.2.12 | https://github.com/isaacs/node-graceful-fs#readme | — |
 | BlueOak-1.0.0 | lru-cache | 11.5.4 | https://github.com/isaacs/node-lru-cache#readme | Isaac Z. Schlueter |
 | BlueOak-1.0.0 | minimatch | 11.0.9 | https://github.com/isaacs/minimatch#readme | Isaac Z. Schlueter |

@@ -242,7 +242,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | Apache-2.0 | webdriver-bidi-protocol | 1.0.2 | https://github.com/GoogleChromeLabs/webdriver-bidi-protocol#readme |
 | Apache-2.0 | xml-name-validator | 5.0.0 | https://github.com/jsdom/xml-name-validator#readme |
 | BlueOak-1.0.0 | @isaacs/nonrecursive-glob-match | 1.1.0 | — |
-| BlueOak-1.0.0 | glob | 14.0.3 | https://github.com/isaacs/node-glob#readme |
+| BlueOak-1.0.0 | glob | 14.0.6 | https://github.com/isaacs/node-glob#readme |
 | BlueOak-1.0.0 | graceful-fs | 4.2.12 | https://github.com/isaacs/node-graceful-fs#readme |
 | BlueOak-1.0.0 | lru-cache | 11.5.4 | https://github.com/isaacs/node-lru-cache#readme |
 | BlueOak-1.0.0 | minimatch | 11.0.9 | https://github.com/isaacs/minimatch#readme |
