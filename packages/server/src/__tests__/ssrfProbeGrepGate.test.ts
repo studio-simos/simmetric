@@ -86,13 +86,16 @@ const GUARD_IMPORT_RE =
 // 539→543, 550→554, 574→578. All 6 guard calls present (grep-verified); the
 // guard-call semantics (allowLoopback per arm, pinned href to axios) are
 // unchanged.
+// quick 261203-llm: the Ollama arm gained the scoped `allowPrivate` block and
+// the hostOf helper, shifting every call site; pins recalibrated from grep:
+// 434→454, 451→472, 468→489, 543→564, 554→575, 578→599. All 6 present.
 const KNOWN_CALL_SITES: Array<{ file: string; line: number }> = [
-  { file: "system.ts", line: 434 },
-  { file: "system.ts", line: 451 },
-  { file: "system.ts", line: 468 },
-  { file: "system.ts", line: 543 },
-  { file: "system.ts", line: 554 },
-  { file: "system.ts", line: 578 },
+  { file: "system.ts", line: 454 },
+  { file: "system.ts", line: 472 },
+  { file: "system.ts", line: 489 },
+  { file: "system.ts", line: 564 },
+  { file: "system.ts", line: 575 },
+  { file: "system.ts", line: 599 },
 ];
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");

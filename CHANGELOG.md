@@ -27,6 +27,14 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+## [v0.36.2] — 2026-12-03
+
+### Added
+- **Il wizard setup crea subito la riga `Provider` del provider LLM scelto.** Fino a ora la scelta finiva solo nella `systemConfig` (`LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_BASE_URL` / `OLLAMA_BASE_URL`), invisibile in Impostazioni → Provider, che elenca le righe `Provider`. In `POST /api/system/initialize`, subito dopo il commit, il server crea (se non esiste già per tipo + base URL) la riga con l'URL del wizard o il default dell'API, cifra l'API key con lo stesso `encryptionService` dei provider normali e la marca `isDefault`; il refresh dei modelli resta best-effort, un suo fallimento non annulla il setup. La mappatura è isolata in `services/setupProviderSeed.ts` con test unit.
+
+### Fixed
+- **Il test di connessione del wizard setup può raggiungere un Ollama self-hosted sulla rete Docker.** In una topologia compose (Coolify, `docker/docker-compose.coolify.yml`) l'hostname `ollama` risolve su un IP RFC1918 e il guard SSRF di `POST /api/system/probe-llm` lo rifiutava; `http://localhost:11434`, d'altra parte, è il container server stesso. La nuova env opt-in `LLM_PROBE_ALLOW_PRIVATE` (default `false`, stesso pattern di `MCP_PROBE_ALLOW_PRIVATE`) consente al solo braccio Ollama del probe di raggiungere target privati, e **solo quando l'host richiesto coincide con quello di `OLLAMA_BASE_URL`** (il sibling compose); un target privato arbitrario fornito dal wizard resta rifiutato. Link-local, IPv6 ULA e cloud-metadata restano bloccati sempre, e le chiamate runtime al provider non passano dal guard. Documentata in `.env.example`, `docs/CONFIGURATION.md` e nel compose Coolify.
+
 ## [v0.36.1] — 2026-12-03
 
 ### Fixed

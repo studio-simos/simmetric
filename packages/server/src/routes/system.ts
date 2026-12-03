@@ -9,7 +9,8 @@ import crypto from "crypto";
 import axios from "axios";
 import { Prisma } from "@prisma/client";
 import { PrismaClientKnownRequestError } from "@prisma/client-runtime-utils";
-import { initializeSchema } from "@simmetric-chat/shared";
+import { DEFAULT_ORG_ID, initializeSchema } from "@simmetric-chat/shared";
+import { buildSetupProviderSeed } from "../services/setupProviderSeed";
 import type { SetConfigInput, ConfigKey } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
 
@@ -287,6 +288,37 @@ router.post("/initialize", async (req: Request, res: Response) => {
       }
     }
 
+    // (10b) Create the Provider row for the wizard's LLM choice so it is
+    //      visible in Settings → Providers right away (the systemConfig keys
+    //      alone are not listed there). Best-effort: a seed failure must not
+    //      undo the completed setup — the admin + config are already committed.
+    try {
+      const seed = buildSetupProviderSeed(config, getEnv().OLLAMA_BASE_URL);
+      if (seed) {
+        const existing = await prisma.provider.findFirst({
+          where: { type: seed.type, baseUrl: seed.baseUrl },
+        });
+        if (!existing) {
+          const { createProvider } = await import("../services/providerService");
+          const created = await createProvider(seed, DEFAULT_ORG_ID);
+          if (created) {
+            await prisma.provider.updateMany({
+              where: { isDefault: true },
+              data: { isDefault: false },
+            });
+            await prisma.provider.update({
+              where: { id: created.id },
+              data: { isDefault: true },
+            });
+          }
+        }
+      }
+    } catch (err: unknown) {
+      logger.warn("[system] setup provider seed failed (non-blocking)", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
     logger.info(`[system] Initialized with admin user "${username}"`);
 
     // (11) AFTER tx + Redis invalidation: generate the JWT (routed through
@@ -382,6 +414,15 @@ router.post("/initialize", async (req: Request, res: Response) => {
 // Failed probes are non-blocking (D-06): 200 with { ok: false, error } so the
 // wizard can show the error but still let the user proceed.
 
+/** Host (hostname:port) of an absolute URL, or null when it does not parse. */
+function hostOf(raw: string): string | null {
+  try {
+    return new URL(raw).host;
+  } catch {
+    return null;
+  }
+}
+
 // POST /api/system/probe-llm — list available models from the configured LLM
 // provider. Reuses the existing provider model-availability logic (the
 // Ollama /api/tags listing via getOllamaClient, and the OpenAI-compatible
@@ -431,8 +472,20 @@ router.post("/probe-llm", probeRateLimiter, async (req: Request, res: Response) 
         // request does not re-resolve the hostname (DNS-rebinding defense).
         // Throwing is caught by the inner catch below and mapped to the
         // generic non-leaking error.
+        // Scoped relaxation: only the operator-configured Ollama endpoint
+        // (OLLAMA_BASE_URL, e.g. http://ollama:11434 in the Coolify compose)
+        // may resolve into RFC1918. An arbitrary private target supplied by
+        // the unauthenticated wizard stays rejected even when the flag is on.
+        const env = getEnv();
+        const requestedHost = hostOf(ollamaHost);
+        const configuredHost = hostOf(env.OLLAMA_BASE_URL);
+        const allowPrivateOllama =
+          env.LLM_PROBE_ALLOW_PRIVATE === true &&
+          requestedHost !== null &&
+          requestedHost === configuredHost;
         const validated = await assertSafeProbeUrl(ollamaHost, {
           allowLoopback: true,
+          allowPrivate: allowPrivateOllama,
         });
         // Reuse the shared getOllamaClient factory (Phase 92-01). Short
         // timeout so an unreachable host fails fast (wizard UX). The pinned

@@ -365,6 +365,17 @@ export const envSchema = z.object({
   // literal "false" must stay false, which z.coerce.boolean() would break.
   MCP_PROBE_ALLOW_PRIVATE: envBoolean
     .default(false),
+  // quick 261203-llm: operator-only SSRF relaxation for the setup-wizard
+  // Ollama probe (POST /api/system/probe-llm). When true, the probe may reach
+  // RFC1918 targets ONLY when the requested host matches OLLAMA_BASE_URL's
+  // host (the self-hosted compose sibling, http://ollama:11434) — an arbitrary
+  // private target from the unauthenticated wizard stays rejected. Live
+  // provider calls are unaffected (they never pass through the probe guard);
+  // loopback stays governed by the arm's allowLoopback, and link-local, IPv6
+  // ULA and cloud-metadata targets stay blocked unconditionally. Default false
+  // keeps the strict posture.
+  LLM_PROBE_ALLOW_PRIVATE: envBoolean
+    .default(false),
   // OIDC / OAuth provider configuration (Enterprise). Env overrides the DB
   // SsoConfig row; see docs/CONFIGURATION.md "OIDC via environment variables".
   // All optional — when unset, the admin SSO settings panel (DB) remains the

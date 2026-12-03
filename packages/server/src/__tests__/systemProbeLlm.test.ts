@@ -88,6 +88,13 @@ jest.mock("../utils/ssrfGuard", () => {
   return { __esModule: true, assertSafeProbeUrl };
 });
 
+jest.mock("../services/ollamaClient", () => ({
+  __esModule: true,
+  getOllamaClient: jest.fn(() => ({
+    list: jest.fn(async () => ({ models: [{ name: "llama3" }] })),
+  })),
+}));
+
 jest.mock("axios", () => {
   const get = jest.fn();
   return {
@@ -124,8 +131,10 @@ import axios from "axios";
 import systemRoutes from "../routes/system";
 import { getSetting } from "../services/systemConfigService";
 import { assertSafeProbeUrl } from "../utils/ssrfGuard";
+import { getEnv } from "../config/env";
 
 const mockGetSetting = getSetting as jest.Mock;
+const mockGetEnv = getEnv as jest.Mock;
 const mockAssertSafeProbeUrl = assertSafeProbeUrl as jest.Mock;
 const mockAxiosGet = (axios as unknown as { get: jest.Mock }).get;
 
@@ -181,5 +190,70 @@ describe("POST /api/system/probe-llm — URL composition (PROV-05, D-04)", () =>
     expect(res.status).toBe(404);
     expect(mockAssertSafeProbeUrl).not.toHaveBeenCalled();
     expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+});
+
+// quick 261203-llm — self-hosted compose topology (Ollama on the Docker
+// bridge = RFC1918): the Ollama arm only accepts private targets when the
+// operator sets LLM_PROBE_ALLOW_PRIVATE. Default stays strict.
+describe("POST /api/system/probe-llm — Ollama private-target opt-in", () => {
+  const envWith = (allowPrivate: boolean) => ({
+    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+    NODE_ENV: "test",
+    SERVER_PORT: 3000,
+    SESSION_EXPIRY: 86400000,
+    ALLOW_REGISTRATION: true,
+    OLLAMA_BASE_URL: "http://ollama:11434",
+    LLM_PROBE_ALLOW_PRIVATE: allowPrivate,
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetSetting.mockResolvedValue({ value: "active" });
+    mockAssertSafeProbeUrl.mockImplementation(async (raw: string) => new URL(raw));
+  });
+
+  it("default: passes allowPrivate=false, so RFC1918 stays blocked", async () => {
+    mockGetEnv.mockReturnValue(envWith(false));
+
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "ollama", baseUrl: "http://ollama:11434" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, models: ["llama3"] });
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![1]).toEqual({
+      allowLoopback: true,
+      allowPrivate: false,
+    });
+  });
+
+  it("LLM_PROBE_ALLOW_PRIVATE=true: passes allowPrivate=true", async () => {
+    mockGetEnv.mockReturnValue(envWith(true));
+
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "ollama", baseUrl: "http://ollama:11434" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, models: ["llama3"] });
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![1]).toEqual({
+      allowLoopback: true,
+      allowPrivate: true,
+    });
+  });
+
+  it("flag on but a DIFFERENT private host: scoped off (arbitrary RFC1918 stays blocked)", async () => {
+    mockGetEnv.mockReturnValue(envWith(true));
+
+    const res = await request(app)
+      .post("/api/system/probe-llm")
+      .send({ provider: "ollama", baseUrl: "http://10.0.0.5:11434" });
+
+    expect(res.status).toBe(200);
+    expect(mockAssertSafeProbeUrl.mock.calls[0]![1]).toEqual({
+      allowLoopback: true,
+      allowPrivate: false,
+    });
   });
 });

@@ -210,6 +210,10 @@ services:
       - OLLAMA_MODEL=${LLM_MODEL:-gemma4:latest}
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
       - OLLAMA_CONTAINER_NAME=${OLLAMA_CONTAINER_NAME:-simmetric-chat-ollama}
+      # quick 261203-llm: the setup-wizard probe rejects RFC1918 by default.
+      # Set true so Test Connection can reach the compose sibling above; only
+      # that host (OLLAMA_BASE_URL) is relaxed, never arbitrary private IPs.
+      - LLM_PROBE_ALLOW_PRIVATE=${LLM_PROBE_ALLOW_PRIVATE:-false}
       # NODE_PATH quadruple (stock triple + Web Studio): the enterprise, saas
       # and web-studio bind mounts follow the image symlinks
       # (/simmetric-enterprise, /simmetric-saas, /simmetric-web-studio — outside
