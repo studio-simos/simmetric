@@ -27,6 +27,11 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+## [v0.36.4] — 2026-12-04
+
+### Changed
+- **Documentazione generata e verificata contro il codice (9 doc canonici + 7 README di pacchetto).** Fact-check delle affermazioni su 68 documenti esistenti (4453 claim; 30 corretti in 16 file), con `pnpm check:docs` verde. Sistemati anche due commenti sorgente stale (`chatMessageReaperJob.ts`: la scrittura non invalida la cache Redis da 300 s; `routes/settings.ts`: path reale `GET /api/system/settings/vector-db-config`). Nessun cambiamento funzionale.
+
 ## [v0.36.3] — 2026-12-03
 
 ### Security
