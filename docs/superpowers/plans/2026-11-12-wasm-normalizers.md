@@ -36,9 +36,9 @@
 **Interfaces:**
 - Produces: the list of ported function names (decided in this task — see the port set below), the corpus schema, and the parity test harness.
 
-**Port set (decided by profiling + call-site grep):** `chat-normalize.ts`, `chat-tokens-normalize.ts`, `dlp-pattern-normalize.ts`, `dlp-eval-normalize.ts`, `analytics-format.ts` (all consumed by chat view / composer / analytics charts / DLP panels — the hot paths). Everything else in `lib/*-normalize.ts` (~3.400 lines) stays TS for now.
+**Port set (decided by profiling + call-site grep):** `chat-normalize.ts`, `chat-tokens-normalize.ts`, `dlp-pattern-normalize.ts`, `dlp-eval-normalize.ts` (consumed by the chat view / composer / DLP panels — the hot paths). `analytics-format.ts` was explicitly left in TypeScript (the three Intl formatters stay TS, with empty-corpus stubs for parity). Everything else in `lib/*-normalize.ts` (~3.400 lines) stays TS for now.
 
-- [ ] **Step 1: Read the 5 chosen TS files + their tests, list exported pure functions with signatures.**
+- [ ] **Step 1: Read the 4 chosen TS files + their tests, list exported pure functions with signatures.**
 - [ ] **Step 2: Write corpus skeleton + parity test harness (0 entries).**
 - [ ] **Step 3: Run `pnpm --filter frontend test normalizers-parity`, verify green.**
 - [ ] **Step 4: Commit** — `test(wasm): normalizers parity harness + port set decision`
@@ -46,7 +46,7 @@
 ### Task 2: Port the 5 hot normalizers to Rust + parity corpus entries
 
 **Files:**
-- Create: `packages/wasm-core/src/normalizers.rs` — one `#[wasm_bindgen]` function per ported TS function, signatures mirroring the TS ones, serde-wasm-bindgen for object in/out.
+- Create: `packages/wasm-core/src/normalizers.rs` — one `#[wasm_bindgen]` function per ported TS function, signatures mirroring the TS ones, the manual JSON boundary in `json_value.rs` (js-sys + indexmap) for object in/out; serde-wasm-bindgen serves only the DLP engine.
 - Modify: `packages/wasm-core/src/lib.rs` — export the new module.
 - Modify: `packages/wasm-core/fixtures/normalizers-corpus.json` — ≥10 edge-case entries per function (null fields, wrong types, empty strings, Unicode, arrays).
 - Modify: `packages/frontend/src/lib/__tests__/normalizers-parity.test.ts` — run each corpus entry through TS and WASM, deep-equal assertion incl. key order.
@@ -66,7 +66,7 @@
 
 **Files:**
 - Create: `packages/frontend/src/lib/wasm-normalizers.ts` — typed wrapper: `getWasmNormalizers(): Promise<Result<Normalizers>>` via the loader; on `ok:false` surface the existing `wasm.loadError` i18n state (no TS fallback).
-- Modify: the hot consumers found by grep (`use-chats.ts`, `console-token-section.tsx`, `dlp-patterns-panel.tsx`, `dlp-document-scan-panel.tsx`, `analytics-charts.ts` + analytics tabs) — call the WASM normalizer when loaded, TS error state otherwise.
+- Modify: the hot consumers found by grep (`use-chats.ts`, `console-token-section.tsx`, `dlp-patterns-panel.tsx`, `dlp-document-scan-panel.tsx`, analytics tabs) — call the WASM normalizer when loaded, TS error state otherwise.
 - Test: `packages/frontend/src/lib/__tests__/wasm-normalizers.test.ts` — mocked loader: success path returns working normalizers, failure path yields typed error, no throw.
 
 **Interfaces:**

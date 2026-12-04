@@ -57,7 +57,7 @@ The collector calls back into the server with a timing-safe compared header:
 X-Collector-Secret: <COLLECTOR_SECRET>
 ```
 
-Used by the collector-callback routes: `PUT /api/documents/:documentId/status` (ingest status callback), `GET /api/documents/:documentId/status` (cancellation poll — response is limited to `{ status, progress }`), and `PUT /api/archives/import/:jobId/callback` (archive import callback). These routes intentionally have no JWT auth and run with the tenant-bypass sentinel.
+Used by the collector-facing routes: `PUT /api/documents/:documentId/status` (ingest status callback), `GET /api/documents/:documentId/status` (cancellation poll — response is limited to `{ status, progress }`), `PUT /api/archives/import/:jobId/callback` (archive import callback), and the internal config reads `GET /api/system/settings/embedding-config` / `GET /api/system/settings/vector-db-config` (they return decrypted provider credentials, so they cannot stay open). These routes intentionally have no JWT auth; the document/archive callbacks run with the tenant-bypass sentinel.
 
 ### Query-token auth (image serving)
 
@@ -180,8 +180,8 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 | PUT | `/api/license/instance` | Admin | Paste + verify + persist + apply the instance license WITHOUT restart (`{ licenseKey }` body; rejected keys never persist — `400 { error, reason }` closed enum: `invalid` / `expired` / `plugin_bound` / `community_tier`) |
 | DELETE | `/api/license/instance` | Admin | Clear the stored paste — the instance reverts to the next-boot state (ENV / plugin rows / Community) |
 | GET | `/api/system/is-initialized` | Public | Setup wizard state |
-| POST | `/api/system/initialize` | Public (wizard-gated) | First-run initialization |
-| POST | `/api/system/probe-llm` | Public (wizard-gated, rate limited) | Test LLM connectivity |
+| POST | `/api/system/initialize` | Public (wizard-gated) | First-run initialization; also seeds the LLM Provider row for the wizard's choice (best-effort — visible in Settings → Providers, and a seed failure never undoes the committed setup) |
+| POST | `/api/system/probe-llm` | Public (wizard-gated, rate limited) | Wizard LLM discovery — `{ ok, models?, error? }`, model names only (no internal topology); `404` once the wizard is completed. The Ollama arm's loopback opens only for the configured `OLLAMA_BASE_URL` host or the `localhost:11434` default; RFC1918/private targets open only when `LLM_PROBE_ALLOW_PRIVATE=true` **and** the host matches the configured Ollama host. Other providers stay remote-only |
 | POST | `/api/system/probe-vector` | Public (wizard-gated, rate limited) | Test vector DB connectivity |
 | POST | `/api/system/reset-db` | Admin | Reset database |
 | POST | `/api/system/reindex-documents` | Admin | Re-run indexing |
@@ -194,8 +194,8 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 | GET | `/api/system/settings?organizationId=` | Admin | Org-resolved settings view (cascade tenant > global > ENV > default, per-entry `source` flag) |
 | PUT | `/api/system/settings` | Admin | Partial-success settings update (`{ updated, rejected }`); items may carry `organizationId` for tenant-scoped rows. Rejects `AVATAR_MAX_SIZE_KB` (dedicated route below) |
 | PUT | `/api/system/settings/avatar-cap` | Admin | Dedicated global-only write for the profile-image size cap. Body `{ maxSizeKb: number \| null }` (`null` = reset to ENV/default); the server clamps into `[64, 5120]` KB before persisting and invalidates the config cache. `400` on a body or query `organizationId`. Echo `200 { maxSizeKb, maxAvatarBytes }` — the stored value (or `null`) and the effective byte cap |
-| GET | `/api/system/settings/embedding-config` | Public (collector service) | Embedding configuration |
-| GET | `/api/system/settings/vector-db-config` | Public (collector service) | Vector DB configuration |
+| GET | `/api/system/settings/embedding-config` | Collector secret (`X-Collector-Secret`) | Embedding provider configuration for the collector (returns decrypted credentials — never public) |
+| GET | `/api/system/settings/vector-db-config` | Collector secret (`X-Collector-Secret`) | Vector DB configuration for the collector (returns decrypted credentials — never public) |
 | POST | `/api/system/settings/mail-test` | Admin | Send one best-effort SMTP test message (`{ to: <email> }`); surfaces the SMTP error class, never credentials |
 | POST | `/api/system/settings/vector-db-test` | Admin | Explicit vector-DB connection test with the PENDING form values (test-before-save). Serves `milvus` (SDK `checkHealth` over gRPC); other providers → `400 { error: "Connection test not supported for this provider" }` — never a fake-green. Response `200 { ok, error? }`: failures carry the REAL sanitized cause; the token is never echoed (secret-echo-back forbidden). Admin-gated local topology: accepts loopback/LAN endpoints (`allowLoopback` + `allowPrivate`) so documented compose/LAN self-hosted setups can test-connect; the unauthenticated wizard `probe-vector` milvus arm stays remote-only (strict guard). |
 | PUT | `/api/system/chat-retention` | Admin (`admin:settings`, audited) | Chat message retention days (confirm-data-loss contract) |
@@ -220,7 +220,7 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 | POST | `/api/auth/login` | Public (rate limited) | Returns `{ user, token }`; `user` embeds roles + permissions. When a login guard is registered, the MFA arms above may answer instead (200 challenge / 403 / 503, never a token) |
 | POST | `/api/auth/logout` | Auth | Revokes the caller's own `jti` with its remaining lifetime — `{ revoked: true }`, or `{ revoked: false, reason }` (`redis-unavailable` / `redis-error` / `no-jti`); effective only where `REDIS_URL` is set |
 | GET | `/api/auth/sso/status` | Public | Whether SSO login is available (Enterprise) |
-| GET | `/api/auth/auth-config` | Public | Bootstrap contract: `resetViaEmail`, `allowSelfRegistration`, `maxUploadBytes` (the live upload cap; config-read failure fails closed to defaults), `maxAvatarBytes` (the effective profile-image cap resolved DB > ENV > 512 KB default; config-read failure fails closed to the default) |
+| GET | `/api/auth/auth-config` | Public | Bootstrap contract: `resetViaEmail`, `allowSelfRegistration`, `maxUploadBytes` (the live upload cap; config-read failure fails closed to defaults), `maxAvatarBytes` (the effective profile-image cap resolved DB > ENV > 512 KB default; config-read failure fails closed to the default), plus the UI language policy `enabledLanguages` (`UiLanguageCode[]`) and `defaultUiLanguage` (both fail open to all eight codes / `"it"` when the policy cannot be read) |
 | GET | `/api/auth/me` | Auth | Current user profile |
 | GET | `/api/auth/users` | Auth | User listing — visibility-scoped (admin = whole org; agency = self + sub-users; regular user = self only; the widget service account is hidden) |
 | POST | `/api/auth/change-password` | Auth | Change own password |
@@ -300,6 +300,7 @@ All chat routes are mounted under `/api/workspaces` (the chat routers and the wo
 |---|---|---|
 | POST | `/api/workspaces/:workspaceId/chat` | Non-streaming agent chat (response `content` is re-composed per-request for permitted DLP users; canonical persistence stays masked) |
 | POST | `/api/workspaces/:workspaceId/chat/stream` | SSE streaming agent chat (see protocol below) |
+| POST | `/api/workspaces/:workspaceId/chat/:chatId/stop` | Stop an in-flight generation (owner only; aborts the run, relaying over the Redis pub/sub bus in multi-instance deployments; `404` when no reachable run exists) |
 | GET | `/api/workspaces/:workspaceId/chats` | List chats (with pin + message counts) |
 | GET | `/api/workspaces/:workspaceId/chats/:chatId/messages` | List messages of a chat |
 | PUT | `/api/workspaces/:workspaceId/chats/:chatId` | Rename chat |
@@ -389,7 +390,7 @@ The `/api/wiki-edits` prefix is an alias of the same wikilinks router.
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/api/providers` | Auth (`provider:read`) | List LLM/embedding providers |
-| POST/PUT/DELETE | `/api/providers[...]` | Auth (`provider:write`) | Provider CRUD. `PUT`: a `type` change is allowed only while the provider has no models (409 otherwise, nothing is deleted); `endpointType` is required when the resulting type is `generic` and is reset to `null` when leaving `generic` |
+| POST/PUT/DELETE | `/api/providers[...]` | Auth (`provider:write`) | Provider CRUD. `PUT`: a `type` **or** `endpointType` change is allowed only while the provider has no models (409 otherwise, nothing is deleted); `endpointType` is required when the resulting type is `generic` and is reset to `null` whenever the resulting type is not `generic`. `POST` fails closed with `404 { "error": "Not found" }` when no tenant org resolves (never writes into the default org) |
 | POST | `/api/providers/probe` | Auth (`provider:write`) + llm section modify | Dry-run discovery: `{ endpointType, baseUrl, apiKey }` → `{ ok, models?, error? }`; the key is never persisted or returned |
 | GET | `/api/providers/models/available` | Auth (`provider:read`) | Models available for configuration |
 | GET | `/api/providers/:id/models` | Auth (`provider:read`) | Models of a provider |

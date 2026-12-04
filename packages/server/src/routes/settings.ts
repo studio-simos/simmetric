@@ -156,7 +156,7 @@ router.get("/embedding-config", async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/system/vector-db-config — returns the active vector database provider config
+// GET /api/system/settings/vector-db-config — returns the active vector database provider config
 // (internal: called by the collector, authenticated by X-Collector-Secret)
 router.get("/vector-db-config", async (req: Request, res: Response) => {
   if (!requireCollectorSecret(req, res)) return;

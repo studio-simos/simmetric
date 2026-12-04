@@ -34,7 +34,7 @@ The collector reads the repo-root `.env` (the single runtime config for all pack
 
 On a fresh clone, build `shared` before running the collector directly: both the compiled service and its Jest runs resolve `@simmetric-chat/shared` from `packages/shared/dist/index.js` (`pnpm --filter @simmetric-chat/shared build`, or run the task through turbo so the `^build` dependency is replayed).
 
-For containerized runs, the image is built from `docker/Dockerfile.collector` and started as the `collector` service in `docker/docker-compose.yml`. That service uses `expose: ["3210"]` — it is reachable from the compose network as `http://collector:3210`, not published to the host.
+For containerized runs, the image is built from `docker/Dockerfile.collector` (both stages on a `node:24-slim` base — the glibc-based image keeps the native dependencies, such as `@lancedb/lancedb` and `@huggingface/transformers`, working) and started as the `collector` service in `docker/docker-compose.yml`. That service uses `expose: ["3210"]` — it is reachable from the compose network as `http://collector:3210`, not published to the host.
 
 ## Quick start
 

@@ -250,7 +250,7 @@ The accepted values mirror the conventions used by Prisma's own tooling
 (verified: `packages/server/jest.globalSetup.js:54` sets `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION="yes"` for `prisma migrate deploy` on the template test DB). Adding `1` and `true` covers the common boolean idioms operators paste into CI variable UIs.
 The check is case-insensitive and whitespace-trimmed so accidental
 leading/trailing spaces from the GitHub UI do not silently fail the gate.
-Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:85` and `packages/server/scripts/migrate-reset-guard.ts:40` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:704`) trims via `xargs`, so `"YES "` becomes `"yes"`.
+Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:85` and `packages/server/scripts/migrate-reset-guard.ts:40` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:722`) trims via `xargs`, so `"YES "` becomes `"yes"`.
 
 ## Wrapper Scripts
 

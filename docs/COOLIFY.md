@@ -20,7 +20,7 @@ Le operazioni **manuali** (fuori dal alcance di un compose) sono raccolte qui pa
 | Montaggio plugin SaaS in `/simmetric-saas:ro` | `/opt/simmetric-saas` hardcoded — dir assente/vuota = `[saas] Community build — no SaaS package found (...) no-op` a log info = boot libero valido |
 | Risoluzione dipendenze plugin (`passport`, `node-saml`, … / SAAS billing) | `NODE_PATH` QUADRUPLO: `/app/packages/server/node_modules:/simmetric-enterprise/node_modules:/simmetric-saas/node_modules:/simmetric-web-studio/node_modules` |
 | Migrations + seed al boot | `docker/entrypoint-server.sh` (`prisma migrate deploy` + `db seed` — la chain applica TUTTE le migrazioni: core 63 + quelle del plugin, PG con `vector` richiesto: `pgvector/pgvector:pg16` ✓) |
-| Provisioning `ENCRYPTION_KEY` + `API_KEY_HMAC_SECRET` | entrypoint → file nel volume `server-storage` (NON interpolare mai queste due — trappola documentata in `docker/docker-compose.coolify.yml:28-30` e, per `ENCRYPTION_KEY`, in `docker/docker-compose.yml:110-113`) |
+| Provisioning `ENCRYPTION_KEY` + `API_KEY_HMAC_SECRET` | entrypoint → file nel volume `server-storage` (NON interpolare mai queste due — trappola documentata in `docker/docker-compose.coolify.yml:30-33` e, per `ENCRYPTION_KEY`, in `docker/docker-compose.yml:110-113`) |
 | Reverse proxy interno (SPA + `/api` + `/widget` + SSE) | nginx HTTP-only (`nginx.coolify.conf`) — il proxy Coolify termina il TLS davanti |
 | Secret obbligatori rifiutati se vuoti | sintassi `:?` — Coolify pre-compila e blocca il deploy se mancano |
 | Rete interna + nomi servizio (`postgres`, `redis`, `ollama`, …) | compose senza `container_name` (Coolify li possiede) |
@@ -142,9 +142,9 @@ Coolify mostra come "obbligatorie" le variabili con `${VAR:?}` nel compose, ma u
 | `WEBSTUDIO_PREVIEW_PROXY_PORT` | Era cablata a mano nella vecchia istanza; ora è il default in-code del plugin (`41400`) e matcha la label Traefik — non serve impostarla |
 | `NGINX_MAX_UPLOAD_SIZE` | Derivata: il compose la calcola da `MAX_UPLOAD_SIZE_MB` (`NGINX_MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE_MB:-100}m`, lijn 82) e `docker/nginx-boot.sh` la deriva a sua volta da `MAX_UPLOAD_SIZE_MB` se non è impostata — impostare solo `MAX_UPLOAD_SIZE_MB` basta |
 | `MAX_UPLOAD_SIZE_MB` | Ha default `100` nel compose (`:-100`) e nello schema Zod del server — mancante = 100 MB, non un buco |
-| `WEBSTUDIO_PREVIEW_BIND` | Default `0.0.0.0` nel compose (riga 272) proprio perché Traefik gira in un altro container e non può raggiungere `127.0.0.1` del server |
+| `WEBSTUDIO_PREVIEW_BIND` | Default `0.0.0.0` nel compose (riga 276) proprio perché Traefik gira in un altro container e non può raggiungere `127.0.0.1` del server |
 | `WEBSTUDIO_PREVIEW_PORT_RANGE`, `WEBSTUDIO_MAX_CONCURRENT_PREVIEWS`, `WEBSTUDIO_PREVIEW_IDLE_TTL_MS`, `WEBSTUDIO_CHAT_LOCALE` | Default in-code (`41000-41999`, `4`, `1800000`, `it`) e passate nel compose con `:-`; impostale solo per sovrascrivere i default |
-| `WEBSTUDIO_ROOT_DIR` | Default `/app/webstudio` (named volume, riga 250) — il jail root del plugin |
+| `WEBSTUDIO_ROOT_DIR` | Default `/app/webstudio` (named volume, riga 254) — il jail root del plugin |
 | `WEBSTUDIO_PREVIEW_TOKEN_SECRET` | **Unica eccezione: va SEMPRE reinserita** (`openssl rand -base64 32`, ≥32 char) se monti il plugin Web Studio — con il plugin attivo e la var vuota il boot fallisce fail-loud namando la chiave. Senza plugin resta vuota di proposito |
 | `WEBSTUDIO_LICENSE_KEY` | Vuota = quota community (2 progetti per org); impostala solo con licenza `self` |
 

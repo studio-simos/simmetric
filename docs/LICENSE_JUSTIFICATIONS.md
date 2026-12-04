@@ -41,7 +41,7 @@ third-party dependencies only.
 | `MIT*` | (none currently installed) | Retained in the allowlist as a defensive entry: `license-checker-rseidelsohn` appends `*` when it guesses MIT from a LICENSE file because the `package.json` license field is missing. No package in the current dependency tree reports this string — the former users (`combine-errors`, `pause`, `seq-queue`) have all been removed. The entry is kept so a future transitive dependency with a guessed MIT license does not fail the gate. |
 | `MIT-0` | `@csstools/color-helpers`, `@csstools/css-syntax-patches-for-csstree`, `nodemailer` | MIT zero-clause variant — public-domain-equivalent dedication. Permissive. |
 | `BSD` / `BSD*` | `duck` (via `lop`), `duck@0.1.12` | The `package.json` field is the invalid SPDX string `"BSD"`; the LICENSE file is a standard 2-clause BSD (verified in the installed package). Permissive. |
-| `MIT AND ISC` / `MIT and ISC` | `victory-vendor`, `@visx/vendor` | Conjunction of two permissive licenses; both grants are honored. The lowercase `and` variant exists because `--onlyAllow` is case-sensitive. |
+| `MIT AND ISC AND BSD-3-Clause` (`victory-vendor`) / `MIT and ISC` (`@visx/vendor`) | `victory-vendor`, `@visx/vendor` | Conjunction of permissive licenses; both grants are honored. `victory-vendor` reports the three-clause conjunction (also in [LICENSE_AUDIT.md](LICENSE_AUDIT.md)); `@visx/vendor` reports the lowercase `and` variant because `--onlyAllow` is case-sensitive. |
 | `(MIT OR CC0-1.0)` | `type-fest` | Disjunction of two permissive licenses. Used under MIT. |
 | `(MIT AND Zlib)` | `pako` | Conjunction of two permissive licenses. |
 

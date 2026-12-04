@@ -116,6 +116,7 @@ pnpm --filter @simmetric-chat/wasm-core-node build
 pnpm --filter server test
 ```
 
+- `packages/server/src/services/__tests__/rrfFuse.test.ts` pins the TypeScript reference semantics the native path must match — exact `1/(k + rank + 1)` scores, vector/fts source accumulation, duplicate-chunk handling, first-non-empty FTS fill, the score-DESC/documentId-ASC/chunkIndex-ASC tiebreaker, and the corpus-size `|| 1` guard. It does not load the addon.
 - `packages/server/src/services/__tests__/rrfNativeParity.test.ts` runs the shared corpus in `packages/wasm-core/fixtures/rrf-corpus.json` against both the native addon and the TypeScript reference, comparing `JSON.stringify` output (deep equality including key order and omitted optional keys).
 - `packages/server/src/services/__tests__/rrfNativeMissing.test.ts` pins the fail-loud loader contract: descriptive error, build command, checked paths, and rejection of modules missing `fuse` / `fuseWorkspaces`.
 

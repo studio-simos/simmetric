@@ -10,12 +10,13 @@ Both need (1) the enterprise package built and reachable, and (2) a valid RS256 
 |------|-------|-------|
 | Enterprise repo | `../simmetric-enterprise/` (sibling of this repo) | Private repo, IP-isolated |
 | License tool | `../simmetric-license-tool/` | Mints RS256 JWTs with the private key |
-| Private key | `../simmetric-license-tool/keys/license-private.pem` | The ONLY key that verifies against the embedded public key (`packages/server/src/services/license-public-key.ts`) |
+| Private key | `../simmetric-license-tool/keys/license-private.pem` | One of the keys that verifies: `LICENSE_PUBLIC_KEY_RING` embeds two keys (`2a3e8ed3` = this PEM; `a29e2c4d` = the registry's active key) and `verifyLicenseKey` selects the public key by JWT `kid` (`packages/server/src/services/license-public-key.ts`) |
 | Workspace link | `pnpm-workspace.yaml` → `'@simmetric-chat/enterprise': link:../simmetric-enterprise` | Already in place |
 
-> **License gotcha:** the server verifies with `algorithms: ["RS256"]` against the embedded public key.
-> A JWT signed with any other key (or the old HS256 scheme) fails with `bad-signature` and the server
-> silently falls back to Community. Always mint with `keys/license-private.pem`.
+> **License gotcha:** the server verifies with `algorithms: ["RS256"]` against the embedded key ring.
+> A JWT signed with a key outside `LICENSE_PUBLIC_KEY_RING` (or the old HS256 scheme) fails with `bad-signature`
+> and the server silently falls back to Community. Mint with `keys/license-private.pem` or the registry's
+> active key (`keys/registry.json`, `active: true`).
 
 ## 1. Build the enterprise package (both paths)
 

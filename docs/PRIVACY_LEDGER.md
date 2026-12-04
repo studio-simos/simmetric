@@ -42,7 +42,7 @@ The per-request surfaces share one helper: `packages/server/src/routes/chatPriva
 
 - `PRIVACY_LEDGER_RETENTION_DAYS` (env, default **30**, `0` = never prune) — the hourly pg-boss prune deletes rows older than the window (`privacyLedgerPruneJob.ts`).
 - Rows store: verdict kind, origin (`server`/`collector`), pipeline, providerId, model, userId, chatId, documentId, bytes, statusCode, masked payload.
-- There is no separate token/usage ledger retention env: `PRIVACY_LEDGER_RETENTION_DAYS` is the only `*_RETENTION_DAYS` knob, declared in [.env.example](../.env.example) (OCR section) and documented in [CONFIGURATION.md](CONFIGURATION.md).
+- There is no separate token/usage ledger retention env. Other retention knobs exist (`DLP_UNMASK_RETENTION_DAYS`, `chat_message_retention_days`, `upload_draft_retention_days`); `PRIVACY_LEDGER_RETENTION_DAYS` applies to ledger rows only, declared in [.env.example](../.env.example) (OCR section) and documented in [CONFIGURATION.md](CONFIGURATION.md).
 
 ## Verification story
 

@@ -114,7 +114,7 @@ Discovery URL (behind the TLS proxy): `https://localhost:8443/realms/simmetric-c
 > `unloadSamlStrategy()` instead. Boot-time init remains as a fallback
 > (`initSamlStrategy(ctx)` — `simmetric-enterprise/src/index.ts:186-188`).
 > The SSO routes moved to the enterprise package in Phase 143 (EPA-03; community
-> `packages/server/src/index.ts:160-163` (further move notes at `:194-197`, `:878-880`, `:978-980`) confirms the move).
+> `packages/server/src/index.ts:160-163` (further move notes at `:194-197`, `:881-882`, `:981-982`) confirms the move).
 > Lifecycle failures are fail-open: the config IS saved and the failure is logged — check for
 > `[sso] SAML strategy re-init failed after config save (strategy torn down, config saved)` in the server log, or the
 > boot-time `[enterprise] SAML strategy init failed`.

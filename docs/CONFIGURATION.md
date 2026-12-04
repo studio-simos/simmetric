@@ -88,7 +88,7 @@ CI job `license-policy-check` runs `node scripts/cargo-license-check.cjs`, which
 
 ## Environment variables reference
 
-Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 131 keys, `packages/collector/src/config/env.ts` — 17 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
+Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 132 keys, `packages/collector/src/config/env.ts` — 17 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
 
 ### Shared / bootstrap (cross-service)
 
@@ -341,7 +341,7 @@ Summary of hard requirements per package:
 
 ## Tripwires: schema ↔ `.env.example` parity
 
-Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (131-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (17 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
+Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (132-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (17 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
 
 ## Related docs
 

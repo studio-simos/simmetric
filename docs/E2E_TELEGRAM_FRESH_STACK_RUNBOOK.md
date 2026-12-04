@@ -24,7 +24,7 @@ WINDOWS #36 flips **only** with this run's evidence.
 |---|---|---|
 | 1 | Local Postgres 16 reachable (**CON pgvector** — l'immagine `pgvector/pgvector:pg16`, NON la postgres:16 plain: la migrazione-`init` richiede `CREATE EXTENSION vector`) | `pg_isready -h 127.0.0.1 -p 5432` → `accepting connections` (o exit code 0). Container di riferimento (per il DB di dev): `docker run -d --name simmetric-pg-dev -p 127.0.0.1:5432:5432 -e POSTGRES_USER=simmetricchat -e POSTGRES_PASSWORD=simmetricchat -v simmetric-pg-dev-data:/var/lib/postgresql/data pgvector/pgvector:pg16` — live-note 2026-10-18: con la postgres plain il migrate-deploy muore con P3009 (extension "vector" is not available) |
 | 2 | Migrations deployed | `pnpm db:generate && pnpm --filter server db:migrate` — note `db:migrate` is `prisma migrate dev`; for a non-interactive fresh stack use `prisma migrate deploy` (see prereq 9b) |
-| 3 | Seed state present (admin/admin123, workspace, widget key) | `pnpm db:seed` if the DB is fresh (E2E `globalSetup` seeds a session for admin, clears `mustChangePassword`, and re-seeds the widget API key on every run) |
+| 3 | Seed state present (admin/admin123, workspace, widget key) | `pnpm db:seed` if the DB is fresh (E2E `globalSetup` authenticates admin via `POST /api/auth/login` — JWT, no persisted session row — clears `mustChangePassword`, and re-seeds the widget API key on every run) |
 | 4 | Workspace dependencies installed | `pnpm install` |
 | 5 | `@simmetric-chat/shared` built | `pnpm --filter @simmetric-chat/shared build` (playwright boots server/widget with plain `tsx`, which resolves `shared/dist`) |
 | 6 | Frontend built | `pnpm --filter frontend build` (playwright boots the frontend via `vite preview`) |

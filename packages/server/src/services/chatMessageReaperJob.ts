@@ -31,8 +31,9 @@
  * Config (D-15): `getSetting("chat_message_retention_days")` is read every
  * tick. null/""/non-numeric/<=0 → Pass 1 is a no-op (retentionDays: null).
  * The value is writable only via the audited `PUT /api/system/chat-retention`
- * route (D-08/D-09); the cache is refreshed on write, so per-tick reads pick
- * up admin changes without a restart.
+ * route (D-08/D-09); the write does NOT invalidate the Redis config cache
+ * (300s TTL), so per-tick reads may lag an admin change by up to five
+ * minutes — no restart needed.
  *
  * Pitfall 5 (documented inline): Pass 1 vs concurrent insert race is
  * naturally guarded by `createdAt < now - retentionDays` — a message

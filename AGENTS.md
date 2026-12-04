@@ -4,7 +4,7 @@ Local-first, air-gap-capable AI chat workspace with RAG + RBAC + embeddable widg
 
 ## Repo layout
 
-Five packages, strict unidirectional deps — `@simmetric-chat/shared` is the ONLY cross-package import:
+Seven packages, strict unidirectional deps — `@simmetric-chat/shared` is the ONLY cross-package import:
 
 - `packages/shared` — Zod schemas, constants, types. Zero deps except `zod`. **Must be built** (`pnpm --filter @simmetric-chat/shared build`) for server/collector and their Jest runs (they map `@simmetric-chat/shared` to `shared/dist/index.js`). The frontend aliases shared **source** in vite and vitest and does not need the build; the widget's `jest.config.js` maps to `shared/src/index.ts`, but its vite bundle resolves `@simmetric-chat/shared` through the package exports to `shared/dist/index.js`, so the widget build still needs the shared build (turbo supplies it via `^build`).
 - `packages/server` — Express 5 API (port 3000). CJS. Entry `src/index.ts`. Prisma 7 (driver adapter `@prisma/adapter-pg`). **Never `new PrismaClient()`** — import the singleton from `packages/server/src/utils/prisma.ts` (adds `withSoftDelete()`); soft deletes via `deletedAt` are the norm. Server↔collector communicate over HTTP only (shared secret `COLLECTOR_SECRET`), never imports.

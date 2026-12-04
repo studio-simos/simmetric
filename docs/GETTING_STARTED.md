@@ -285,6 +285,17 @@ ollama list                    # is gemma4:latest present?
 ollama pull gemma4:latest      # if not
 ```
 
+### Docker setup wizard: Ollama probe returns `Could not reach the configured endpoint`
+
+In the Docker stack, `OLLAMA_BASE_URL` is the compose sibling `http://ollama:11434`, which resolves to an RFC1918 bridge IP. The setup wizard's `POST /api/system/probe-llm` applies an SSRF guard that rejects private targets by default — so the model list stays empty even though the Ollama container is healthy (from inside the server container, `localhost:11434` is the server itself). Opt in to the configured host in the root `.env` and recreate the server container:
+
+```bash
+echo "LLM_PROBE_ALLOW_PRIVATE=true" >> .env
+docker compose --env-file .env -f docker/docker-compose.yml up -d --force-recreate server
+```
+
+The flag relaxes only the host configured in `OLLAMA_BASE_URL`; an arbitrary private target entered in the wizard is still rejected, and link-local/IPv6-ULA/cloud-metadata targets stay blocked. See [CONFIGURATION.md](CONFIGURATION.md).
+
 ### `pnpm wasm:build` fails: `wasm-pack: not found` or a missing `wasm32-unknown-unknown` target
 
 The browser WASM core needs both `wasm-pack` 0.15.1 and the `wasm32-unknown-unknown` target. Install them and rebuild:

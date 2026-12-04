@@ -3,7 +3,7 @@
 
 A real Enterprise-grade, Local-First, Privacy-First AI chat Workspace with RAG, RBAC, and Full Air-Gap capability — for teams that need Strict Data Residency, Offline Operations, and Fine-Grained Access Control.
 
-[![Version](https://img.shields.io/badge/version-0.34.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.36.3-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D26-green)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-12.25.1-orange)](https://pnpm.io)
@@ -17,7 +17,7 @@ Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access con
 - **Privacy ledger (online vs local, verifiable)** — every LLM call is logged with an explicit **online** (data left the machine; payload DLP-masked) or **local** (metadata only) verdict; every message shows its server-truth badge, the admin gets a filterable ledger with retention, and the widget receives boolean-only verdicts. See [docs/PRIVACY_LEDGER.md](docs/PRIVACY_LEDGER.md).
 - **RAG with citations + RBAC** — hybrid vector + PostgreSQL full-text search fused with Reciprocal Rank Fusion (RRF), with source citations and relevance scores in every response. 48 permissions across 16 menu sections (incl. a per-role section-visibility lattice), workspace-level access grants, and IDOR prevention keep knowledge siloed by design.
 - **Embeddable widget** — iframe/script embeddable chat widgets for external websites, with isolated anonymous sessions, per-widget origin allowlists, rate limiting, layered knowledge-base access, and lead capture. Powered by the same RAG pipeline and agent infrastructure as the internal chat. (Enterprise tier.)
-- **Rust WASM core** — one Rust crate (`packages/wasm-core`, wasm-bindgen) built with `pnpm wasm:build` ships the client-side DLP PII pre-filter, 11 structural normalizers, and the RRF fusion core as a same-origin `.wasm` — air-gap safe, with no JS fallback (an explicit `wasm.loadError` state replaces it). The server runs the same RRF core through the `packages/wasm-core-node` napi-rs addon; TS-vs-WASM and TS-vs-native parity suites pin both bindings in CI.
+- **Rust WASM core** — one Rust crate (`packages/wasm-core`, wasm-bindgen) built with `pnpm wasm:build` ships the client-side DLP PII pre-filter, 12 structural normalizers, and the RRF fusion core as a same-origin `.wasm` — air-gap safe, with no JS fallback (an explicit `wasm.loadError` state replaces it). The server runs the same RRF core through the `packages/wasm-core-node` napi-rs addon; TS-vs-WASM and TS-vs-native parity suites pin both bindings in CI.
 - **Multi-LLM + MCP** — Ollama, OpenAI, Anthropic, and OpenRouter, plus 18 provider presets (Gemini, DeepSeek, Mistral, Kimi/Moonshot, NVIDIA NIM, Qwen, xAI, Z.AI/GLM, MiniMax, LM Studio/llmster, GitHub Copilot, and more) with per-chat model selection, a dedicated model-picker page, side-by-side model comparison (Ctrl/Cmd+Shift+M), and graceful fallback. Bidirectional MCP: expose RAG to IDEs, or connect external MCP servers as agent skills via the marketplace.
 
 ## Features at a glance
@@ -208,6 +208,8 @@ docker compose --env-file .env -f docker/docker-compose.yml up --build -d
 The server image compiles the native RRF addon in a digest-pinned `rust:1.99-alpine` stage and copies only `native/rrf.node` into the runtime image; the frontend image builds the `.wasm` in its own digest-pinned Rust stage before `copy-wasm.mjs` gates the bundle.
 
 Full guide (multi-container Compose, single-container all-in-one for air-gapped environments, Coolify stack, dev overrides): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+Community one-click Coolify Service template — six services (`frontend`, `server`, `collector`, `widget`, `postgres`, `redis`) with pinned prebuilt GHCR images and no build context: [templates/compose/simmetric-chat.yaml](templates/compose/simmetric-chat.yaml); operator runbook in [docs/COOLIFY_TEMPLATE.md](docs/COOLIFY_TEMPLATE.md).
 
 Horizontal scaling (N server instances behind a load balancer with shared Postgres + Redis, SSE fan-out, pg-boss job queue): [docs/SCALING.md](docs/SCALING.md).
 

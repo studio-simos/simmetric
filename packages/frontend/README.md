@@ -4,7 +4,7 @@
 Interfaccia web **SSR** di Simmetric Chat — React 19, TanStack Start/Router/Query,
 Vite 8 (rolldown), Tailwind CSS 4 e componenti in stile shadcn/ui (Radix). È il
 pannello interno e di amministrazione: chat con streaming SSE, RAG con citazioni,
-knowledge base, DLP, analytics, widget, MCP e impostazioni.
+knowledge base, DLP, privacy ledger, analytics, widget, MCP e impostazioni.
 
 Fa parte del monorepo [Simmetric Chat](../../README.md). Il pacchetto è **privato**
 (`"private": true`): non viene pubblicato su npm e si esegue solo dal workspace.

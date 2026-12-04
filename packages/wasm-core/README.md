@@ -43,7 +43,7 @@ pnpm check:wasm   # scripts/check-wasm-build.cjs asserts the JS glue, .d.ts, and
 
 `wasm-opt` is intentionally disabled in `Cargo.toml` (`[package.metadata.wasm-pack.profile.release] wasm-opt = false`) because wasm-pack's binaryen download is unreliable on CI; the release profile already uses `opt-level = "z"`. The Docker frontend image additionally pins `wasm-bindgen-cli` 0.2.130 and runs `wasm-pack ... --mode no-install`, so the build fetches no helper binary at build time.
 
-Turborepo wiring: this package's `build` task (outputs `pkg/**`) is a dependency of the frontend and widget builds via `@simmetric-chat/wasm-core#build`. The frontend's `copy-wasm.mjs` copies the `.wasm` into `packages/frontend/public/wasm/`, where `wasm-loader.ts` fetches it same-origin at runtime. There is no CDN fetch and no JavaScript fallback.
+Turborepo wiring: this package's `build` task (outputs `pkg/**`) is a dependency via `@simmetric-chat/wasm-core#build` of the frontend's `build`, `lint`, `typecheck`, and `test` tasks and of the widget's `build` task. The frontend's `copy-wasm.mjs` copies the `.wasm` into `packages/frontend/public/wasm/`, where `wasm-loader.ts` fetches it same-origin at runtime. There is no CDN fetch and no JavaScript fallback.
 
 ## Usage
 
@@ -52,7 +52,7 @@ App code consumes the module through two typed wrappers and never imports `@wasm
 - `loadWasmCore()` from `packages/frontend/src/lib/wasm-loader.ts` — loads the binary and returns `{ ok: true, module: { DlpEngine, normalizers, ping } }` on success (`normalizers` is a `Normalizers` instance created at load time); every failure collapses to `{ ok: false, error: "wasm-load-failed" }`.
 - `getWasmNormalizers()` from `packages/frontend/src/lib/wasm-normalizers.ts` — reuses `loadWasmCore()`, caches the single load promise for the page session, and returns `{ ok, normalizers }` without throwing.
 
-The loader, its unit test (`wasm-loader.test.ts`), the normalizers wrapper, and the three parity suites are the only source files that import from the `@wasm-core` alias; `tsconfig.json` and `vite.config.ts` only map the alias to the package.
+The loader, its unit test (`wasm-loader.test.ts`, which mocks the alias), the normalizers wrapper (a type-only import), and the three parity suites are the only source files that reference the `@wasm-core` alias; `tsconfig.json` and `vite.config.ts` map it for the build, and `vitest.config.ts` maps it again for the tests because vitest does not read `tsconfig` paths.
 
 ```ts
 import { loadWasmCore } from "@/lib/wasm-loader";

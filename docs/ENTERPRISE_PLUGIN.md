@@ -274,7 +274,7 @@ The `LICENSE_KEY` env var carries an **RS256 JWT** issued by the vendor's privat
 pnpm license:check
 # exit 0 = entitled (Enterprise) or Community (no JWT)
 # exit 1 = token invalid (bad signature, wrong alg, malformed)
-# exit 2 = env error (LICENSE_KEY set but unparseable)
+# exit 2 = env error (dotenv load failure / uncaught throw in main())
 ```
 
 The `licenseService.initLicense()` runs at boot (before `loadEnterprisePlugin`) and builds the `tierFeatures` map from the JWT payload. If `LICENSE_KEY` is unset or the JWT is invalid/expired, the server runs in Community tier (graceful degradation — the enterprise plugin still loads if present, but `overrideFeatureLimit` still applies in Community — it unconditionally forwards to `setLimitOverride`, and `getFeatureLimit()` consults `limitOverrides` first, ahead of the licensed tier — and enterprise routes return 402 for tier-gated features).

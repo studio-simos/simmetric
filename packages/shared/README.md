@@ -14,7 +14,7 @@ Everything below is importable from the package barrel (`@simmetric-chat/shared`
 |-------|------------------|----------------|
 | Types | Domain interfaces and unions: `Project`, `SourceCitation`/`normalizeSource`, `EntityType`, `LicenseInfo`, `Widget*`, provider types | `import { type Project, normalizeSource } from "@simmetric-chat/shared"` |
 | Schemas | 45 Zod schema modules for request/response validation, each typically shipping an inferred `*Input` type | `import { loginSchema, type LoginInput } from "@simmetric-chat/shared"` |
-| Constants | RBAC permissions, menu sections, license feature flags, `PROVIDER_PRESETS`, DLP retention, placeholder-secret guard | `import { PERMISSION_NAMES, DLP_UNMASK_RETENTION_DEFAULT_DAYS } from "@simmetric-chat/shared"` |
+| Constants | RBAC permissions, menu sections, license feature flags, `PROVIDER_PRESETS`, DLP retention, UI-language vocabulary, avatar cap vocabulary, placeholder-secret guard | `import { PERMISSION_NAMES, UI_LANGUAGE_CODES, DEFAULT_AVATAR_MAX_SIZE_KB } from "@simmetric-chat/shared"` |
 | Connectors | Cross-repo connector contract (`PlatformAdapter`, `IncomingMessage`, `PollBatch`, `ConnectorPipelineRow`) | `import { type PlatformAdapter } from "@simmetric-chat/shared"` |
 | Utils | `sanitizeFileName`, `deriveDocumentName`, `isLocalDestination` | `import { sanitizeFileName } from "@simmetric-chat/shared"` |
 | Config | `loadRootEnv`, `findRepoRoot`, `resolveRootEnvPath` (Node consumers only) | `import { loadRootEnv } from "@simmetric-chat/shared"` |
@@ -28,7 +28,7 @@ src/
 ├── types/          # Shared TypeScript interfaces and type aliases
 ├── schemas/        # Zod validation schemas and inferred input types
 ├── connectors/     # Cross-repo connector contract (platformAdapter.ts — PlatformAdapter, IncomingMessage, PollBatch, ConnectorPipelineRow)
-├── constants/      # RBAC permissions, license feature flags, provider presets, org constants, config defaults, DLP retention constants, scaffolding-secret guard
+├── constants/      # RBAC permissions, license feature flags, provider presets, org constants, config defaults, DLP retention constants, UI-language vocabulary, avatar cap vocabulary, scaffolding-secret guard
 ├── config/         # Zero-dependency root .env loader (Node-consumers only)
 ├── utils/          # Pure read-side helpers (sanitizeFileName, deriveDocumentName, isLocalDestination)
 └── index.ts        # Barrel export: re-exports types, schemas, constants, config loaders, and utils
@@ -108,7 +108,9 @@ Zod schemas for request/response validation. Many schema files export both the `
 - `license.ts` — `FEATURE_FLAGS` (**15 feature flags**: enterprise-only flags + numeric limits including `max_skills`, `max_users` (seat limit), `saas_pricing_markup` and `web_studio_enabled` (the explicit Web Studio tier gate); commodity flags were removed) + the regression-pin guard duty in `featureFlags.test.ts`, `FeatureFlag` type, `COMMUNITY_FEATURE_DEFAULTS`, `ENTERPRISE_FEATURE_DEFAULTS`. `LicenseTier` is declared in `src/types/license.ts` and re-exported from the package barrel (`LICENSE_TIERS` does not exist)
 - `dlp.ts` — DLP unmask-history retention contract: `DLP_UNMASK_RETENTION_DEFAULT_DAYS` (365), `DLP_UNMASK_RETENTION_MIN_DAYS` (90 — a hard floor with no off-switch; `0` does not mean "never prune"), `DLP_UNMASK_RETENTION_MAX_DAYS` (3650), and the canonical integer parsers `parseCanonicalRetentionDays()` / `parseUnmaskRetentionDays()` shared by the server resolver and the settings panel so their clamp and `min` can never disagree. The setting key `DLP_UNMASK_RETENTION_DAYS` is seeded as an empty sentinel in `CONFIG_DEFAULTS` so a `process.env` override is never shadowed; an empty/non-numeric value resolves to the 365-day default
 - `organization.ts` — Default-org tenancy constants: `DEFAULT_ORG_ID` (fixed all-zero UUID, the air-gap tenancy root), `ROLE_IN_ORG_VALUES` (owner/admin/member), `RoleInOrg` type. `DEFAULT_ORG_ID` is re-exported through `constants/index.ts`; `ROLE_IN_ORG_VALUES` is consumed only by `schemas/organization.schema.ts` and is deliberately not in the barrel
-- `providerPresets.ts` — `PROVIDER_PRESETS` (18 one-click LLM provider catalog entries: 14 OpenAI-compatible (including Xiaomi MiMo), 1 Local (LM Studio), 1 Native (Gemini), 2 OAuth (manual: GitHub Copilot, Copilot ACP)) and the exported `ProviderPresetCategory` type (the category list itself is file-private)
+- `providerPresets.ts` — `PROVIDER_PRESETS` (18 one-click LLM provider catalog entries: 14 OpenAI-compatible (including Xiaomi MiMo), 1 Local (LM Studio), 1 Native (Gemini), 2 OAuth (manual: GitHub Copilot, Copilot ACP)), `PROVIDER_VERIFICATION_MAX_AGE_DAYS` (90 — how long a probe-verified preset stays verified), and the exported `ProviderPresetCategory` / `ProviderPresetVerification` types (the category list itself is file-private)
+- `uiLanguages.ts` — Instance UI-language vocabulary (Phase 255, LANG-01/LANG-03): `UI_LANGUAGE_CODES` (canonical ordered 8-code tuple — `it`, `en`, `es`, `fr`, `de`, `pt`, `ru`, `zh`, the order of the language menu), the fail-open resolvers `resolveUiLanguagePolicy(rawEnabledCsv, rawDefault)` (trim + lowercase forgiving read path) and `normalizeUiLanguagePolicy(rawEnabled, rawDefault)` (defence-in-depth for untrusted client payloads), `formatUiLanguageCsv(codes)` for the write seam, plus the `UiLanguageCode` / `ResolvedUiLanguagePolicy` types. Empty or fully unknown input resolves to all 8 codes; a default outside the enabled set falls back to `it` when enabled, else the first enabled code. The write path is strict (`z.enum(UI_LANGUAGE_CODES)` in the config schema) and rejects uppercase/unknown codes with a 400
+- `avatar.ts` — Profile-image size-cap vocabulary (Phase 259, PROF-01): `DEFAULT_AVATAR_MAX_SIZE_KB` (512), `AVATAR_MAX_SIZE_FLOOR_KB` (64), `AVATAR_MAX_SIZE_CEILING_KB` (5120 = 5 MiB), and the one parse/clamp/resolve/bytes chain — `parseAvatarMaxSizeKb(raw)` (canonical decimal integers only, sign accepted so negatives clamp up), `clampAvatarMaxSizeKb(kb)`, `resolveAvatarMaxSizeKb(raw)` (DB > ENV > 512 KB; unparseable → default, out-of-range → clamped), `avatarMaxBytesFromKb(kb)`. The server wall, the public `auth-config` payload and the settings panel read this one source
 - `secrets.ts` — Scaffolding-secret guard (SEC-06): `PLACEHOLDER_SECRETS` (the two scaffold values the compose files and `.env.example` ship for `JWT_SECRET`/`COLLECTOR_SECRET`), `isPlaceholderSecret(value)` (whitespace-trimmed membership test), and `allowsPlaceholderSecrets(nodeEnv, allowFlag)` (fail-closed — honours the override only when `NODE_ENV` is explicitly `development` or `test`). Server and collector both import this module and reject the placeholders at boot in production; neither re-declares the set. Browser-safe by design (no Node imports)
 
 ### Config loaders (`src/config/`)
@@ -205,6 +207,7 @@ Tests run under Jest 30 with the `@swc/jest` transformer (`jest.config.js`: `tes
 - `agencySchema.test.ts` — Agency sub-user schema validation
 - `archiveSchemas.test.ts` — Archive schema validation
 - `authLifecycleSchemas.test.ts` — Auth lifecycle schema (password reset, mail config) validation
+- `avatar.test.ts` — Avatar cap resolver contract (parse/clamp/resolve/bytes bounds, negatives clamp to the floor)
 - `chatSchemaAttachedArchives.test.ts` — `chatRequestSchema.attachedArchiveIds` additive-optional transport boundary + the widget structural strip
 - `connectorSchema.test.ts` — External connector schema validation
 - `dlpDocumentScanSchemas.test.ts` — DLP document-scan/unmask schema validation
@@ -229,6 +232,7 @@ Tests run under Jest 30 with the `@swc/jest` transformer (`jest.config.js`: `tes
 - `slugSchemas.test.ts` — the single shared page-slug contract (`SLUG_PATTERN`) across archive create/update and wiki preview: rejects path traversal, path separators, and uppercase
 - `sourceCitation.test.ts` — `SourceCitation.source` 6-value union + `normalizeSource()` behavior
 - `ssoSchemasLdap.test.ts` — SSO schema additive-widening invariant for the LDAP provider additions
+- `uiLanguages.test.ts` — UI-language vocabulary and fail-open resolvers (CSV canonicalization, default fallback, write-seam formatting)
 - `userModelsSchemas.test.ts` — Per-user model-layer schemas (mode flag, allowlist, pricing conversion)
 - `widget-flags.test.ts` — Widget feature flag validation
 - `widget-schemas.test.ts` — Widget schema validation
