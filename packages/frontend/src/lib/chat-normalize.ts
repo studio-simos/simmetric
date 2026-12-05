@@ -41,22 +41,50 @@ export function normalizeChatMessage(raw: {
   createdAt?: string | Date;
   attachedDocumentId?: unknown;
   attachedDocumentName?: unknown;
+  attachedDocumentIds?: unknown;
+  attachedDocumentNames?: unknown;
 }): ChatMessage {
   const baseMetadata = normalizeMetadata(raw.metadata);
-  const attachedDocumentId =
+  const legacyDocumentId =
     typeof raw.attachedDocumentId === "string" && raw.attachedDocumentId
       ? raw.attachedDocumentId
       : null;
-  const attachedDocumentName =
+  const legacyDocumentName =
     typeof raw.attachedDocumentName === "string" && raw.attachedDocumentName
       ? raw.attachedDocumentName
       : null;
+
+  // 261205-hp8 (D-05): the array wins when it is a non-empty set of ids;
+  // otherwise the legacy single id becomes a one-element array.
+  const rawIds = Array.isArray(raw.attachedDocumentIds)
+    ? raw.attachedDocumentIds.filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      )
+    : [];
+  const attachedDocumentIds =
+    rawIds.length > 0 ? rawIds : legacyDocumentId ? [legacyDocumentId] : [];
+
+  const rawNames = Array.isArray(raw.attachedDocumentNames) ? raw.attachedDocumentNames : [];
+  const attachedDocumentNames = attachedDocumentIds.map((_, index) => {
+    const name = rawNames[index];
+    return typeof name === "string" && name ? name : null;
+  });
+  // A legacy payload carries the name beside the single id.
+  const firstDocumentId = attachedDocumentIds[0] ?? null;
+  if (firstDocumentId !== null && attachedDocumentNames[0] === null && legacyDocumentName) {
+    attachedDocumentNames[0] = legacyDocumentName;
+  }
+
   const metadata =
-    attachedDocumentId !== null
+    firstDocumentId !== null
       ? {
           ...(baseMetadata ?? {}),
-          attachedDocumentId,
-          ...(attachedDocumentName ? { attachedDocumentName } : {}),
+          attachedDocumentIds,
+          attachedDocumentNames,
+          attachedDocumentId: firstDocumentId,
+          ...(attachedDocumentNames[0]
+            ? { attachedDocumentName: attachedDocumentNames[0] }
+            : {}),
         }
       : baseMetadata;
   const createdAt =
@@ -86,6 +114,8 @@ export function normalizeChatMessages(raw: unknown[]): ChatMessage[] {
       createdAt?: string | Date;
       attachedDocumentId?: unknown;
       attachedDocumentName?: unknown;
+      attachedDocumentIds?: unknown;
+      attachedDocumentNames?: unknown;
     } = {
       id: record["id"],
       role: record["role"] as ChatRole,
@@ -102,6 +132,14 @@ export function normalizeChatMessages(raw: unknown[]): ChatMessage[] {
     }
     if (record["attachedDocumentName"] !== undefined) {
       message.attachedDocumentName = record["attachedDocumentName"];
+    }
+    // 261205-hp8: the additive multi-document fields travel beside the legacy
+    // single one and are forwarded to the normalizer unchanged.
+    if (record["attachedDocumentIds"] !== undefined) {
+      message.attachedDocumentIds = record["attachedDocumentIds"];
+    }
+    if (record["attachedDocumentNames"] !== undefined) {
+      message.attachedDocumentNames = record["attachedDocumentNames"];
     }
 
     return [normalizeChatMessage(message)];

@@ -94,7 +94,7 @@ Because of the package-level turbo edges, `pnpm build`, `pnpm lint`, `pnpm typec
 | `pnpm i18n:check` | Validate 8-locale translation parity and usage (frontend + widget) |
 | `pnpm license:check` | Verify the configured license without booting the server (exit `0` valid or no key → Community, `1` token doesn't entitle, `2` env-load error) |
 | `pnpm version:check` / `pnpm version:bump <ver>` | Root `package.json` major.minor vs the latest git tag; `bump` updates the root + five TypeScript package manifests (6 files) + CHANGELOG (the Rust crates keep their own `0.1.0`) |
-| `pnpm changelog:check` | Requires a `[Unreleased]` CHANGELOG.md entry when `packages/*/src/**` changed (excluding `__tests__/` at any depth) |
+| `pnpm changelog:check` | Requires a `[Unreleased]` CHANGELOG.md entry when `packages/*/src/**` changed (excluding `__tests__/` at any depth), and rejects Italian narrative prose (the changelog is the verbatim source of the GitHub release notes) |
 | `pnpm license:check-self` | Asserts the root + five TypeScript package manifests stay `AGPL-3.0-or-later`, with `packages/shared` keeping `AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial` |
 | `pnpm deps:check` | Offline dependency-policy gate: npm license allowlist plus `THIRD_PARTY_NOTICES.md` / `docs/LICENSE_AUDIT.md` drift; included in `pnpm check` |
 | `pnpm deps:check:audit` | Network-only production vulnerability audit (`pnpm audit --prod --audit-level=high`); fails closed on registry errors or a malformed report and is deliberately not part of `pnpm check` |
@@ -285,7 +285,7 @@ All PRs require CI to pass before merging. Per [CONTRIBUTING.md](../CONTRIBUTING
 
 1. Branch from `main` with a type-prefixed name; commit as `type(scope): description`.
 2. Add or update tests for any behavioral change (co-located in `__tests__/`; `.integration.test.ts` for real-Postgres suites; `cargo test` cases in the Rust module for WASM changes).
-3. Touching `packages/*/src/**` (excluding `__tests__/` at any depth) requires a `[Unreleased]` bullet in `CHANGELOG.md` (`pnpm changelog:check`).
+3. Touching `packages/*/src/**` (excluding `__tests__/` at any depth) requires a `[Unreleased]` bullet in `CHANGELOG.md` (`pnpm changelog:check`), written in English — the release workflow extracts it verbatim into the GitHub Release notes.
 4. Schema changes require `pnpm audit:migrations` plus the regenerated `docs/MIGRATION_AUDIT.md` committed in the same PR.
 5. String changes require all 8 locales (`pnpm i18n:check`).
 6. New or updated dependencies must pass the npm allowlist (`scripts/license-policy-check.cjs`); Rust dependencies must pass `scripts/cargo-license-check.cjs`. After an npm dependency change, run `node scripts/generate-notices.cjs` and commit the regenerated `THIRD_PARTY_NOTICES.md` and `docs/LICENSE_AUDIT.md` in the same PR.

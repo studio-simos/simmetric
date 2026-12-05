@@ -164,27 +164,92 @@ pub fn normalize_chat_message_impl(raw: &Value) -> Value {
             }
         });
 
-    let attached_id = record
+    let legacy_id = record
         .get("attachedDocumentId")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
-    let attached_name = record
+    let legacy_name = record
         .get("attachedDocumentName")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
 
-    let metadata: Option<Value> = match attached_id {
+    // 261205-hp8 (D-05): the id array wins when it is a non-empty set of
+    // strings; otherwise the legacy single id is read as a one-element array.
+    let raw_ids: Vec<String> = record
+        .get("attachedDocumentIds")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let attached_ids: Vec<String> = if !raw_ids.is_empty() {
+        raw_ids
+    } else {
+        legacy_id
+            .map(|id| vec![id.to_string()])
+            .unwrap_or_default()
+    };
+
+    // The names are aligned with the ids; missing/non-string/empty → null.
+    let raw_names: &[Value] = record
+        .get("attachedDocumentNames")
+        .and_then(|v| v.as_array())
+        .map(|items| items.as_slice())
+        .unwrap_or(&[]);
+    let mut attached_names: Vec<Option<String>> = attached_ids
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            raw_names
+                .get(index)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
+        .collect();
+    // A legacy payload carries the name beside the single id.
+    if attached_names.first().map_or(false, |name| name.is_none()) {
+        if let Some(name) = legacy_name {
+            attached_names[0] = Some(name.to_string());
+        }
+    }
+
+    let metadata: Option<Value> = match attached_ids.first() {
         Some(id) => {
-            // TS: { ...(baseMetadata ?? {}), attachedDocumentId, ...(name ? { attachedDocumentName } : {}) }
+            // TS: { ...(baseMetadata ?? {}), attachedDocumentIds,
+            //       attachedDocumentNames, attachedDocumentId,
+            //       ...(name ? { attachedDocumentName } : {}) }
             // Spread of an existing object preserves its key order; an existing
             // `attachedDocumentId` key keeps its position with the new value.
             let mut m = match &base_metadata {
                 Some(Value::Object(map)) => map.clone(),
                 _ => new_obj(),
             };
-            insert(&mut m, "attachedDocumentId", id);
-            if let Some(name) = attached_name {
-                insert(&mut m, "attachedDocumentName", name);
+            let ids_value = Value::Array(
+                attached_ids
+                    .iter()
+                    .map(|value| Value::String(value.clone()))
+                    .collect(),
+            );
+            insert(&mut m, "attachedDocumentIds", ids_value);
+            let names_value = Value::Array(
+                attached_names
+                    .iter()
+                    .map(|name| match name {
+                        Some(value) => Value::String(value.clone()),
+                        None => Value::Null,
+                    })
+                    .collect(),
+            );
+            insert(&mut m, "attachedDocumentNames", names_value);
+            insert(&mut m, "attachedDocumentId", id.as_str());
+            if let Some(Some(name)) = attached_names.first() {
+                insert(&mut m, "attachedDocumentName", name.as_str());
             }
             Some(Value::Object(m))
         }
@@ -249,6 +314,13 @@ pub fn normalize_chat_messages_impl(raw: &Value) -> Value {
         }
         if let Some(ad_name) = record.get("attachedDocumentName") {
             insert(&mut message, "attachedDocumentName", ad_name.clone());
+        }
+        // 261205-hp8: forward the additive multi-document fields unchanged.
+        if let Some(ad_ids) = record.get("attachedDocumentIds") {
+            insert(&mut message, "attachedDocumentIds", ad_ids.clone());
+        }
+        if let Some(ad_names) = record.get("attachedDocumentNames") {
+            insert(&mut message, "attachedDocumentNames", ad_names.clone());
         }
         out.push(normalize_chat_message_impl(&Value::Object(message)));
     }

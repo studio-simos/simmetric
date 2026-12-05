@@ -13,7 +13,7 @@ const { uploadDocument, fetchDocumentStatus } = vi.hoisted(() => ({
 vi.mock("@/lib/upload-transport", () => ({ uploadDocument, fetchDocumentStatus }));
 
 import { ApiError } from "@/lib/api";
-import { readAttachment, writeAttachment } from "@/lib/chat-attachment-storage";
+import { readAttachments, writeAttachments } from "@/lib/chat-attachment-storage";
 import { useChatAttachment } from "@/components/chat/use-chat-attachment";
 import "@/i18n";
 
@@ -23,92 +23,142 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-const file = () => new File(["contenuto"], "Manuale.pdf", { type: "application/pdf" });
+const file = (name = "Manuale.pdf") =>
+  new File(["contenuto"], name, { type: "application/pdf" });
 
-describe("useChatAttachment", () => {
-  it("uploads, polls and becomes ready", async () => {
-    uploadDocument.mockImplementation(
-      async ({ onProgress }: { onProgress?: (p: number) => void }) => {
-        onProgress?.(50);
-        return { id: "d1", name: "Manuale.pdf", status: "pending", progress: 0 };
-      },
+function uploadsById() {
+  uploadDocument.mockImplementation(async ({ file: uploaded }: { file: File }) => ({
+    id: `d-${uploaded.name}`,
+    name: uploaded.name,
+    status: "pending",
+    progress: 0,
+  }));
+  fetchDocumentStatus.mockResolvedValue({ name: "x", status: "completed", progress: 100 });
+}
+
+describe("useChatAttachment (multi-document)", () => {
+  it("turns two files into two independently tracked documents", async () => {
+    uploadsById();
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
+
+    act(() => result.current.attachFiles([file("A.pdf"), file("B.pdf")]));
+
+    await waitFor(() => expect(result.current.documents).toHaveLength(2));
+    await waitFor(() =>
+      expect(result.current.documents.map((doc) => doc.status)).toEqual(["ready", "ready"]),
     );
-    fetchDocumentStatus
-      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "processing", progress: 60 })
-      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "completed", progress: 100 });
-
-    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
-    act(() => result.current.attachFile(file()));
-
-    await waitFor(() => expect(result.current.document?.id).toBe("d1"));
-    await waitFor(() => expect(result.current.status).toBe("ready"));
-    expect(readAttachment("w1", "c1")).toEqual({ id: "d1", name: "Manuale.pdf" });
+    expect(result.current.documents.map((doc) => doc.name)).toEqual(["A.pdf", "B.pdf"]);
+    expect(result.current.canAttach).toBe(true);
+    expect(readAttachments("w1", "c1")).toEqual([
+      { id: "d-A.pdf", name: "A.pdf" },
+      { id: "d-B.pdf", name: "B.pdf" },
+    ]);
   });
 
-  it("keeps the document in error when ingestion fails", async () => {
-    uploadDocument.mockResolvedValue({
-      id: "d1",
-      name: "Manuale.pdf",
-      status: "pending",
-      progress: 0,
+  it("keeps a per-file failure from touching the other document", async () => {
+    uploadDocument.mockImplementation(async ({ file: uploaded }: { file: File }) => {
+      if (uploaded.name === "Bad.pdf") throw new Error("upload boom");
+      return { id: `d-${uploaded.name}`, name: uploaded.name, status: "pending", progress: 0 };
     });
-    fetchDocumentStatus.mockResolvedValue({ name: "Manuale.pdf", status: "failed", progress: 0 });
+    fetchDocumentStatus.mockResolvedValue({ name: "x", status: "completed", progress: 100 });
 
     const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
-    act(() => result.current.attachFile(file()));
+    act(() => result.current.attachFiles([file("Bad.pdf"), file("Good.pdf")]));
 
-    await waitFor(() => expect(result.current.status).toBe("error"));
-    expect(result.current.document?.id).toBe("d1");
-    expect(result.current.error).toBe("Ingestion non riuscita");
+    await waitFor(() => expect(result.current.documents).toHaveLength(2));
+    await waitFor(() =>
+      expect(result.current.documents.map((doc) => doc.status).sort()).toEqual(["error", "ready"]),
+    );
+    expect(result.current.documents.find((doc) => doc.name === "Bad.pdf")?.error).toBe(
+      "upload boom",
+    );
   });
 
-  it("drops the attachment on 404 without an error", async () => {
-    uploadDocument.mockResolvedValue({
-      id: "d1",
-      name: "Manuale.pdf",
-      status: "pending",
-      progress: 0,
-    });
-    fetchDocumentStatus.mockRejectedValue(new ApiError(404, "Document not found"));
-
+  it("refuses files past the five-document cap (D-01)", async () => {
+    uploadsById();
     const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
-    act(() => result.current.attachFile(file()));
 
-    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalled());
-    await waitFor(() => expect(result.current.status).toBe("idle"));
-    expect(result.current.document).toBeNull();
-    expect(readAttachment("w1", "c1")).toBeNull();
+    act(() =>
+      result.current.attachFiles(Array.from({ length: 6 }, (_, index) => file(`F${index}.pdf`))),
+    );
+
+    await waitFor(() => expect(result.current.documents).toHaveLength(5));
+    expect(result.current.canAttach).toBe(false);
+    expect(uploadDocument).toHaveBeenCalledTimes(5);
   });
 
-  it("keeps polling through a transient error", async () => {
-    uploadDocument.mockResolvedValue({
-      id: "d1",
-      name: "Manuale.pdf",
-      status: "pending",
-      progress: 0,
-    });
-    fetchDocumentStatus
-      .mockRejectedValueOnce(new ApiError(500, "boom"))
-      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "completed", progress: 100 });
-
+  it("removing one document keeps the others and rewrites storage (D-02)", async () => {
+    uploadsById();
     const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
-    act(() => result.current.attachFile(file()));
+    act(() => result.current.attachFiles([file("A.pdf"), file("B.pdf")]));
+    await waitFor(() =>
+      expect(result.current.documents.map((doc) => doc.status)).toEqual(["ready", "ready"]),
+    );
 
-    await waitFor(() => expect(result.current.status).toBe("ready"));
-    expect(fetchDocumentStatus).toHaveBeenCalledTimes(2);
+    const firstKey = result.current.documents[0]?.key as string;
+    act(() => result.current.remove(firstKey));
+
+    expect(result.current.documents).toHaveLength(1);
+    expect(result.current.documents[0]?.name).toBe("B.pdf");
+    expect(readAttachments("w1", "c1")).toEqual([{ id: "d-B.pdf", name: "B.pdf" }]);
   });
 
-  it("restores a stored attachment and resumes polling", async () => {
-    writeAttachment("w1", "c1", { id: "d1", name: "Manuale.pdf" });
-    fetchDocumentStatus.mockResolvedValue({
-      name: "Manuale.pdf",
-      status: "completed",
-      progress: 100,
+  it("restores an array draft and resumes polling each document", async () => {
+    writeAttachments("w1", "c1", [
+      { id: "d1", name: "A.pdf" },
+      { id: "d2", name: "B.pdf" },
+    ]);
+    fetchDocumentStatus.mockResolvedValue({ name: "x", status: "completed", progress: 100 });
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
+
+    await waitFor(() =>
+      expect(result.current.documents.map((doc) => doc.status)).toEqual(["ready", "ready"]),
+    );
+    expect(result.current.documents.map((doc) => doc.id)).toEqual(["d1", "d2"]);
+    expect(fetchDocumentStatus).toHaveBeenCalledWith("d1");
+    expect(fetchDocumentStatus).toHaveBeenCalledWith("d2");
+  });
+
+  it("drops only the 404 document and keeps the draft of the other", async () => {
+    writeAttachments("w1", "c1", [
+      { id: "d1", name: "A.pdf" },
+      { id: "d2", name: "B.pdf" },
+    ]);
+    fetchDocumentStatus.mockImplementation(async (id: string) => {
+      if (id === "d1") throw new ApiError(404, "Document not found");
+      return { name: "B.pdf", status: "completed", progress: 100 };
     });
 
     const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
-    await waitFor(() => expect(result.current.status).toBe("ready"));
-    expect(result.current.document?.id).toBe("d1");
+
+    await waitFor(() => expect(result.current.documents).toHaveLength(1));
+    expect(result.current.documents[0]?.id).toBe("d2");
+    expect(readAttachments("w1", "c1")).toEqual([{ id: "d2", name: "B.pdf" }]);
+  });
+
+  it("aborts the upload when the workspace changes", async () => {
+    let signal: AbortSignal | undefined;
+    uploadDocument.mockImplementation(
+      (args: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          signal = args.signal;
+          args.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ workspaceId }: { workspaceId: string }) =>
+        useChatAttachment(workspaceId, "c1", { pollIntervalMs: 1 }),
+      { initialProps: { workspaceId: "w1" } },
+    );
+    act(() => result.current.attachFiles([file()]));
+    rerender({ workspaceId: "w2" });
+
+    expect(signal?.aborted).toBe(true);
+    expect(result.current.documents).toHaveLength(0);
   });
 
   it("aborts the upload when the hook unmounts", async () => {
@@ -126,12 +176,12 @@ describe("useChatAttachment", () => {
     const { result, unmount } = renderHook(() =>
       useChatAttachment("w1", "c1", { pollIntervalMs: 1 }),
     );
-    act(() => result.current.attachFile(file()));
+    act(() => result.current.attachFiles([file()]));
     unmount();
     expect(signal?.aborted).toBe(true);
   });
 
-  it("shows the pending file name while uploading", async () => {
+  it("shows the file name while it is uploading", async () => {
     let resolveUpload: ((value: unknown) => void) | undefined;
     uploadDocument.mockImplementation(
       () =>
@@ -141,54 +191,15 @@ describe("useChatAttachment", () => {
     );
 
     const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
-    act(() => result.current.attachFile(file()));
+    act(() => result.current.attachFiles([file()]));
 
-    await waitFor(() => expect(result.current.status).toBe("uploading"));
-    expect(result.current.pendingName).toBe("Manuale.pdf");
-    expect(result.current.document).toBeNull();
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("uploading"));
+    expect(result.current.documents[0]?.name).toBe("Manuale.pdf");
+    expect(result.current.documents[0]?.id).toBeNull();
 
     act(() => {
       resolveUpload?.({ id: "d1", name: "Manuale.pdf", status: "pending", progress: 0 });
     });
-    await waitFor(() => expect(result.current.document?.id).toBe("d1"));
-  });
-
-  it("aborts and discards the upload when the workspace changes", async () => {
-    let signal: AbortSignal | undefined;
-    uploadDocument.mockImplementation(
-      (args: { signal?: AbortSignal }) =>
-        new Promise((_resolve, reject) => {
-          signal = args.signal;
-          args.signal?.addEventListener("abort", () =>
-            reject(new DOMException("Aborted", "AbortError")),
-          );
-        }),
-    );
-
-    const { result, rerender } = renderHook(
-      ({ workspaceId }: { workspaceId: string }) =>
-        useChatAttachment(workspaceId, "c1", { pollIntervalMs: 1 }),
-      { initialProps: { workspaceId: "w1" } },
-    );
-    act(() => result.current.attachFile(file()));
-    rerender({ workspaceId: "w2" });
-
-    expect(signal?.aborted).toBe(true);
-    expect(result.current.document).toBeNull();
-  });
-
-  it("removes the attachment and its storage", async () => {
-    writeAttachment("w1", "c1", { id: "d1", name: "Manuale.pdf" });
-    fetchDocumentStatus.mockResolvedValue({
-      name: "Manuale.pdf",
-      status: "completed",
-      progress: 100,
-    });
-
-    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
-    await waitFor(() => expect(result.current.status).toBe("ready"));
-    act(() => result.current.remove());
-    expect(result.current.document).toBeNull();
-    expect(readAttachment("w1", "c1")).toBeNull();
+    await waitFor(() => expect(result.current.documents[0]?.id).toBe("d1"));
   });
 });

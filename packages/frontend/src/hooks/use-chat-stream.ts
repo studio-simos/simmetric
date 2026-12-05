@@ -29,7 +29,8 @@ export interface UseChatStreamArgs {
 export interface SendInput {
   content: string;
   isRegeneration?: boolean;
-  attachment?: { id: string; name: string };
+  /** Ready documents attached to this turn (max 5, wire-validated). */
+  attachments?: Array<{ id: string; name: string }>;
   selection?: ModelSelection | null;
   /** Structured `/slug` invocation the composer parsed (D-09). */
   skillCall?: { slug: string; params: Record<string, string> };
@@ -123,7 +124,7 @@ export function useChatStream({
     async ({
       content,
       isRegeneration = false,
-      attachment,
+      attachments,
       selection,
       skillCall,
       attachedArchiveIds,
@@ -148,7 +149,7 @@ export function useChatStream({
           content,
           chatId: requestChatId,
           isRegeneration,
-          attachment: attachment ?? null,
+          ...(attachments !== undefined ? { attachments } : {}),
           selection: selection ?? null,
           ...(skillCall ? { skillCall } : {}),
           // Absent stays absent (regenerate keeps the mirror); `[]` is an

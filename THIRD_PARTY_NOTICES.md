@@ -245,7 +245,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | BlueOak-1.0.0 | glob | 14.0.6 | https://github.com/isaacs/node-glob#readme |
 | BlueOak-1.0.0 | graceful-fs | 4.2.12 | https://github.com/isaacs/node-graceful-fs#readme |
 | BlueOak-1.0.0 | lru-cache | 11.5.4 | https://github.com/isaacs/node-lru-cache#readme |
-| BlueOak-1.0.0 | minimatch | 11.0.9 | https://github.com/isaacs/minimatch#readme |
+| BlueOak-1.0.0 | minimatch | 11.0.10 | https://github.com/isaacs/minimatch#readme |
 | BlueOak-1.0.0 | minipass | 7.1.3 | https://github.com/isaacs/minipass#readme |
 | BlueOak-1.0.0 | path-scurry | 3.0.3 | https://github.com/isaacs/path-scurry#readme |
 | BlueOak-1.0.0 | tar | 8.0.4 | https://github.com/isaacs/node-tar#readme |
@@ -634,7 +634,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | cors | 2.8.6 | https://github.com/expressjs/cors#readme |
 | MIT | crc32-stream | 7.0.1 | https://github.com/archiverjs/node-crc32-stream |
 | MIT | cron-parser | 5.10.7 | https://github.com/harrisiirak/cron-parser#readme |
-| MIT | cross-spawn | 7.1.0 | https://github.com/moxystudio/node-cross-spawn |
+| MIT | cross-spawn | 7.1.1 | https://github.com/moxystudio/node-cross-spawn |
 | MIT | crossws | 0.4.17 | https://crossws.h3.dev |
 | MIT | css-tree | 3.2.1 | https://github.com/csstree/csstree#readme |
 | MIT | csstype | 3.2.4 | https://github.com/frenic/csstype#readme |

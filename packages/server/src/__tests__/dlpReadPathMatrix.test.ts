@@ -660,26 +660,38 @@ describe("Row 11 — Vector-search metadata (services/hybridSearchService.ts)", 
 
 // ─── Row 12 — Attach-document chat context ───────────────────────────────
 
-describe("Row 12 — Attach-document context (chat.ts doc.chunks.map)", () => {
+describe("Row 12 — Attach-document context (documentAttachmentService.ts)", () => {
   it("ragContext injection maps chunkText as stored — masked chunks reach the prompt as masked", async () => {
     const fs = require("fs");
     const path = require("path");
-    const src = fs.readFileSync(path.resolve(__dirname, "../routes/chat.ts"), "utf8");
-    const attachSite = src.indexOf("const docContext = doc.chunks.map");
+    // 261205-hp8: the single-document `doc.chunks.map` left chat.ts for the
+    // multi-document service; the DLP invariant moves with the injection site.
+    const src = fs.readFileSync(
+      path.resolve(__dirname, "../services/documentAttachmentService.ts"),
+      "utf8",
+    );
+    const attachSite = src.indexOf("chunks: doc.chunks.map");
     expect(attachSite).toBeGreaterThan(0);
-    expect(src).toContain("doc.chunks.map((c: { chunkText: string }) => c.chunkText).join(\"\\n\\n\")");
+    expect(src).toContain("doc.chunks.map((chunk) => chunk.chunkText).join(\"\\n\\n\")");
+    // chat.ts consumes the service output and never re-reads chunks itself.
+    const chatSrc = fs.readFileSync(path.resolve(__dirname, "../routes/chat.ts"), "utf8");
+    expect(chatSrc).toContain("buildAttachedDocumentsContext");
+    expect(chatSrc).not.toContain("doc.chunks.map");
   });
 
   it("behavioral pin: the attach pipeline feeds masked chunkText — no recompose call on the injection site", async () => {
     const fs = require("fs");
     const path = require("path");
-    const src = fs.readFileSync(path.resolve(__dirname, "../routes/chat.ts"), "utf8");
-    const attachSite = src.indexOf("const docContext = doc.chunks.map");
+    const src = fs.readFileSync(
+      path.resolve(__dirname, "../services/documentAttachmentService.ts"),
+      "utf8",
+    );
+    const attachSite = src.indexOf("chunks: doc.chunks.map");
     const tail = src.slice(attachSite, attachSite + 500);
-    expect(tail).toContain("effectiveRagContext");
-    expect(tail).not.toContain("buildRecompositionMap");
-    expect(tail).not.toContain("buildPlaceholderRegex");
-    expect(tail).not.toContain("recomposeForUser");
+    expect(tail).toContain("chunkText");
+    expect(src).not.toContain("buildRecompositionMap");
+    expect(src).not.toContain("buildPlaceholderRegex");
+    expect(src).not.toContain("recomposeForUser");
   });
 });
 

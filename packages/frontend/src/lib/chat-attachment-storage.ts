@@ -3,6 +3,26 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
+/**
+ * Per workspace+chat draft of the documents attached to the composer (D-02).
+ *
+ * 261205-hp8: the draft is now a LIST (up to `MAX_ATTACHED_DOCUMENTS`) instead
+ * of a single object. The stored payload is an array of `{ id, name }`; the
+ * pre-hp8 payload was a lone object, so `parse` accepts both (D-05) — a legacy
+ * draft is read as a one-element array.
+ *
+ * The draft is user-editable (localStorage), so `parse` is defensive: keep only
+ * entries with a non-empty string id and name, deduplicate by id, and clamp to
+ * the wire cap. The server re-validates the ids with the same `.max(5)`, so a
+ * tampered draft can never widen access or 400 the send.
+ */
+
+/**
+ * Mirrors `chatRequestSchema.attachedDocumentIds.max(5)`: the UI cap must equal
+ * the wire cap so a valid-looking selection can never fail on send.
+ */
+export const MAX_ATTACHED_DOCUMENTS = 5;
+
 export interface StoredAttachment {
   id: string;
   name: string;
@@ -40,28 +60,42 @@ function safeRemove(key: string): void {
   }
 }
 
-function parse(raw: string | null): StoredAttachment | null {
-  if (!raw) return null;
+function toAttachment(value: unknown): StoredAttachment | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const id = record["id"];
+  const name = record["name"];
+  if (typeof id !== "string" || !id) return null;
+  if (typeof name !== "string" || !name) return null;
+  return { id, name };
+}
+
+function parse(raw: string | null): StoredAttachment[] {
+  if (!raw) return [];
   try {
     const value: unknown = JSON.parse(raw);
-    if (!value || typeof value !== "object") return null;
-    const record = value as Record<string, unknown>;
-    const id = record["id"];
-    const name = record["name"];
-    if (typeof id !== "string" || !id) return null;
-    if (typeof name !== "string" || !name) return null;
-    return { id, name };
+    // D-05: the pre-hp8 draft was a single object — read it as one element.
+    const entries = Array.isArray(value) ? value : [value];
+
+    const attachments: StoredAttachment[] = [];
+    for (const entry of entries) {
+      const attachment = toAttachment(entry);
+      if (!attachment) continue;
+      if (attachments.some((current) => current.id === attachment.id)) continue;
+      attachments.push(attachment);
+    }
+    return attachments.slice(0, MAX_ATTACHED_DOCUMENTS);
   } catch {
-    return null;
+    return [];
   }
 }
 
-/** The draft of exactly this workspace+chat. Never adopts another slot. */
-export function readAttachment(
+/** The draft of exactly this workspace+chat. Never reads another slot. */
+export function readAttachments(
   workspaceId: string | null,
   chatId: string | null,
-): StoredAttachment | null {
-  if (!isBrowser() || !workspaceId) return null;
+): StoredAttachment[] {
+  if (!isBrowser() || !workspaceId) return [];
   return parse(safeGet(keyFor(workspaceId, chatId)));
 }
 
@@ -70,28 +104,30 @@ export function readAttachment(
  * created. Called only from the chat-creation path: an arbitrary chat must
  * never adopt a draft that belongs to a chat that was never sent.
  */
-export function adoptAttachment(workspaceId: string, chatId: string): void {
+export function adoptAttachments(workspaceId: string, chatId: string): void {
   if (!isBrowser()) return;
   const target = keyFor(workspaceId, chatId);
   if (safeGet(target)) return;
 
   const pending = parse(safeGet(keyFor(workspaceId, null)));
-  if (!pending) return;
+  if (pending.length === 0) return;
 
   safeSet(target, JSON.stringify(pending));
   safeRemove(keyFor(workspaceId, null));
 }
 
-export function writeAttachment(
+export function writeAttachments(
   workspaceId: string,
   chatId: string | null,
-  attachment: StoredAttachment,
+  attachments: StoredAttachment[],
 ): void {
   if (!isBrowser()) return;
-  safeSet(keyFor(workspaceId, chatId), JSON.stringify(attachment));
+  // `parse` deduplicates and clamps on read, so one canonical contract lives
+  // in one place; the write only has to serialize.
+  safeSet(keyFor(workspaceId, chatId), JSON.stringify(attachments));
 }
 
-export function clearAttachment(workspaceId: string | null, chatId: string | null): void {
+export function clearAttachments(workspaceId: string | null, chatId: string | null): void {
   if (!isBrowser() || !workspaceId) return;
   safeRemove(keyFor(workspaceId, chatId));
 }

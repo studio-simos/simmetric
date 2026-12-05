@@ -17,15 +17,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { i18n } from "@/i18n";
 import { Composer, type ComposerProps } from "@/components/chat/composer";
+import type { AttachedDocument } from "@/components/chat/use-chat-attachment";
 import type { CustomSkillRow } from "@/lib/skill-row-normalize";
 
 const idleAttachment = {
-  document: null,
-  pendingName: null,
-  status: "idle" as const,
-  progress: 0,
-  error: null,
+  documents: [] as AttachedDocument[],
+  canAttach: true,
 };
+
+function attachedDocument(overrides: Partial<AttachedDocument> = {}): AttachedDocument {
+  return {
+    key: "k1",
+    id: "d1",
+    name: "Manuale.pdf",
+    status: "ready",
+    progress: 100,
+    error: null,
+    ...overrides,
+  };
+}
 
 // cmdk/Radix measure their surfaces in the browser; jsdom has neither API.
 class NoopResizeObserver {
@@ -89,7 +99,7 @@ function baseProps(overrides: Partial<ComposerProps> = {}): ComposerProps {
     isStreaming: false,
     focusKey: "c1",
     attachment: idleAttachment,
-    onAttachFile: vi.fn(),
+    onAttachFiles: vi.fn(),
     onRemoveAttachment: vi.fn(),
     ...overrides,
   };
@@ -168,24 +178,38 @@ describe("Composer", () => {
     expect(props.onStop).toHaveBeenCalled();
   });
 
-  it("attaches a file and blocks the send until ingestion is ready", () => {
+  it("attaches every selected file through onAttachFiles", () => {
     const { props, container } = renderComposer();
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    const file = new File(["x"], "Manuale.pdf", { type: "application/pdf" });
-    fireEvent.change(input, { target: { files: [file] } });
-    expect(props.onAttachFile).toHaveBeenCalledWith(file);
+    expect(input.multiple).toBe(true);
+    const files = [
+      new File(["x"], "A.pdf", { type: "application/pdf" }),
+      new File(["y"], "B.pdf", { type: "application/pdf" }),
+    ];
+    fireEvent.change(input, { target: { files } });
+    expect(props.onAttachFiles).toHaveBeenCalledWith(files);
   });
 
-  it("blocks the send while the attachment is processing and allows it when ready", () => {
+  // 261205-jg3 (D-07): the picker hint advertises images alongside the
+  // document types — the server fileFilter remains the authority.
+  it("advertises the supported types on the file picker, images included", () => {
+    const { container } = renderComposer();
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.accept).toBe(
+      ".pdf,.md,.txt,.csv,.docx,.xls,.xlsx,image/png,image/jpeg,image/webp,image/tiff",
+    );
+    for (const mime of ["image/png", "image/jpeg", "image/webp", "image/tiff"]) {
+      expect(input.accept).toContain(mime);
+    }
+  });
+
+  it("blocks the send while any attachment is processing and allows it when ready", () => {
     const processing = vi.fn();
     const { unmount } = renderComposer({
       onSend: processing,
       attachment: {
-        document: { id: "d1", name: "Manuale.pdf" },
-        pendingName: null,
-        status: "processing",
-        progress: 50,
-        error: null,
+        documents: [attachedDocument({ id: null, status: "processing", progress: 50 })],
+        canAttach: true,
       },
     });
     const box = textarea();
@@ -198,13 +222,7 @@ describe("Composer", () => {
     const ready = vi.fn();
     renderComposer({
       onSend: ready,
-      attachment: {
-        document: { id: "d1", name: "Manuale.pdf" },
-        pendingName: null,
-        status: "ready",
-        progress: 100,
-        error: null,
-      },
+      attachment: { documents: [attachedDocument()], canAttach: true },
     });
     const readyBox = textarea();
     fireEvent.change(readyBox, { target: { value: "Ciao" } });
@@ -220,16 +238,33 @@ describe("Composer", () => {
     ).toBe(true);
   });
 
+  it("disables the paperclip once the five-document cap is reached", () => {
+    renderComposer({
+      attachment: {
+        documents: Array.from({ length: 5 }, (_, index) =>
+          attachedDocument({ key: `k${index}`, id: `d${index}`, name: `F${index}.pdf` }),
+        ),
+        canAttach: false,
+      },
+    });
+    expect(
+      (screen.getByRole("button", { name: i18n.t("chat.attachment.add") }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      screen.getByText(i18n.t("chat.attachment.maxReached", { max: 5 })),
+    ).toBeInTheDocument();
+  });
+
   it("shows the file and blocks the send while it is uploading", () => {
     const onSend = vi.fn();
     renderComposer({
       onSend,
       attachment: {
-        document: null,
-        pendingName: "Manuale.pdf",
-        status: "uploading",
-        progress: 30,
-        error: null,
+        documents: [
+          attachedDocument({ id: null, status: "uploading", progress: 30 }),
+        ],
+        canAttach: true,
       },
     });
     expect(screen.getByText("Manuale.pdf")).toBeTruthy();
@@ -253,11 +288,10 @@ describe("Composer", () => {
   it("keeps the shipped file-chip status text and remove control", () => {
     renderComposer({
       attachment: {
-        document: null,
-        pendingName: "Manuale.pdf",
-        status: "uploading",
-        progress: 30,
-        error: null,
+        documents: [
+          attachedDocument({ id: null, status: "uploading", progress: 30 }),
+        ],
+        canAttach: true,
       },
     });
     expect(screen.getByText("Manuale.pdf")).toBeInTheDocument();
@@ -267,6 +301,29 @@ describe("Composer", () => {
     expect(
       screen.getByRole("button", { name: i18n.t("chat.attachment.remove") }),
     ).toBeInTheDocument();
+  });
+
+  it("renders one removable chip per attached document and removes by key", () => {
+    const onRemoveAttachment = vi.fn();
+    renderComposer({
+      attachment: {
+        documents: [
+          attachedDocument({ key: "k1", id: "d1", name: "A.pdf" }),
+          attachedDocument({ key: "k2", id: "d2", name: "B.pdf" }),
+        ],
+        canAttach: true,
+      },
+      onRemoveAttachment,
+    });
+
+    expect(screen.getByText("A.pdf")).toBeInTheDocument();
+    expect(screen.getByText("B.pdf")).toBeInTheDocument();
+    const removeButtons = screen.getAllByRole("button", {
+      name: i18n.t("chat.attachment.remove"),
+    });
+    expect(removeButtons).toHaveLength(2);
+    fireEvent.click(removeButtons[1] as HTMLButtonElement);
+    expect(onRemoveAttachment).toHaveBeenCalledWith("k2");
   });
 
   it("opens the anchored knowledge picker from the trigger", async () => {
@@ -289,15 +346,9 @@ describe("Composer", () => {
     ).toBeNull();
   });
 
-  it("renders the file chip first, then archive chips in selection order", () => {
+  it("renders the file chips first, then archive chips in selection order", () => {
     renderComposer({
-      attachment: {
-        document: { id: "d1", name: "Manuale.pdf" },
-        pendingName: null,
-        status: "ready",
-        progress: 100,
-        error: null,
-      },
+      attachment: { documents: [attachedDocument()], canAttach: true },
       archiveIds: ["a1", "a2"],
     });
 

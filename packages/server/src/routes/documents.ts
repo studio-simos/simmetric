@@ -29,7 +29,14 @@ import prisma, { withSoftDelete } from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { logEvent } from "../services/eventLogService";
 import { getSetting } from "../services/systemConfigService";
-import { extractTextFromPdf, cleanupOcrTextFile } from "../services/ragOcrService";
+import { extractTextFromPdf, extractTextFromImage, cleanupOcrTextFile } from "../services/ragOcrService";
+// 261205-jg3 (D-04/D-05/D-06): images are accepted ONLY as OCR-to-text.
+import {
+  assertImageOcrEnabled,
+  isOcrImage,
+  OcrDisabledError,
+  OCR_IMAGE_EXT_RE,
+} from "../ocr/ocrSettings";
 import { logger } from "../utils/logger";
 import {
   sendError,
@@ -159,8 +166,23 @@ const upload = multer({
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "application/vnd.ms-excel",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      // 261205-jg3 (D-04/D-06): images are accepted, but ONLY as OCR-to-text
+      // (never embedded directly). The handler gate refuses them when OCR is
+      // disabled; forwardToCollector extracts the text and dispatches a .txt.
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "image/tiff",
     ];
-    if (allowedMimes.includes(file.mimetype) || file.originalname.endsWith(".md") || file.originalname.endsWith(".csv")) {
+    // Image extension fallback mirrors `isOcrImage` (the gate + dispatch
+    // predicate): clients that label an image `application/octet-stream` must
+    // reach the fail-closed OCR gate, not be rejected as an unknown MIME.
+    if (
+      allowedMimes.includes(file.mimetype) ||
+      file.originalname.endsWith(".md") ||
+      file.originalname.endsWith(".csv") ||
+      OCR_IMAGE_EXT_RE.test(file.originalname)
+    ) {
       cb(null, true);
     } else {
       cb(new Error(`Unsupported file type: ${file.mimetype}`));
@@ -595,7 +617,7 @@ router.get("/", async (req: Request, res: Response) => {
  *             type: object
  *             required: [file]
  *             properties:
- *               file: { type: string, format: binary, description: PDF, MD, TXT, CSV, DOCX, or XLSX (max 100MB) }
+ *               file: { type: string, format: binary, description: "PDF, MD, TXT, CSV, DOCX, XLSX, or an image (PNG/JPEG/WEBP/TIFF — OCR-to-text only) (max 100MB)" }
  *               workspaceId: { type: string, description: Target workspace ID }
  *               embeddingModel: { type: string, example: "Xenova/all-MiniLM-L6-v2" }
  *     responses:
@@ -695,6 +717,33 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
       unlinkUploadIfPresent(req);
       sendError(res, 403, "admin_only_uploads", "Uploads are restricted to admins in this workspace");
       return;
+    }
+
+    // 261205-jg3 (D-05): an image is OCR-to-text only — when OCR is disabled
+    // refuse BEFORE the storage-quota / ingest-hold block and BEFORE any
+    // Document row is created. The actionable message is user-facing and the
+    // multer tmp is cleaned so repeated requests cannot fill the disk (WR-01).
+    // Predicate parity with the dispatch path (`forwardToCollector` uses
+    // `isOcrImage`, MIME OR extension) so a client that labels an image
+    // `application/octet-stream` cannot slip past this fail-closed gate and
+    // only fail later, after a Document row exists.
+    if (isOcrImage(req.file.mimetype, req.file.originalname)) {
+      try {
+        await assertImageOcrEnabled();
+      } catch (err: unknown) {
+        unlinkUploadIfPresent(req);
+        if (err instanceof OcrDisabledError) {
+          sendError(res, 400, "image_ocr_disabled", err.message);
+        } else {
+          // Config-read failure: fail closed without echoing the driver
+          // message (security review — internal error disclosure).
+          logger.error("[documents] image OCR availability check failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          sendError(res, 503, "image_ocr_unavailable", "Image OCR is temporarily unavailable");
+        }
+        return;
+      }
     }
 
     // quick 260808-vzm: sanitize the client-supplied filename ONCE and use
@@ -878,6 +927,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
       // Phase 211 (DOCS-01, D-09): the row's exact display name rides the
       // dispatch so the collector's chunk metadata cites the stored name.
       documentName: documentDisplayName,
+      // 261205-jg3 (D-06): the MIME is authoritative for image detection
+      // (the extension-derived docType is never trusted for this decision).
+      sourceMimeType: req.file.mimetype,
     })
       .catch((e: unknown) => {
         const msg = e instanceof Error ? e.message : String(e);
@@ -1964,6 +2016,11 @@ export async function forwardToCollector(
      * stored name verbatim. Defaults to the (sanitized) upload name for callers
      * that do not pass it — legacy byte-identical behavior. */
     documentName?: string;
+    /** 261205-jg3 (D-06): the ORIGINAL upload MIME. Authoritative for image
+     * detection — the extension-derived `docType` is NOT trusted. When it names
+     * an image (or the name carries an image extension), the bytes are OCR'd to
+     * a temp .txt and dispatched as docType "txt" with ocrMode "skip". */
+    sourceMimeType?: string;
   },
 ) {
   // delete flag defaults to TRUE — the direct-upload caller (documents.ts
@@ -2011,6 +2068,34 @@ export async function forwardToCollector(
     if (sourceKey) {
       const provider = await getStorageProvider(sourceOrgId);
       sourceBuffer = await provider.get(sourceKey);
+    }
+
+    // 261205-jg3 (D-01/D-05/D-06): IMAGE branch — an uploaded image is never
+    // embedded directly; it is OCR'd to a temp .txt that the collector ingests
+    // as ordinary text. Shared by the direct chat upload and dispatchRagLeg.
+    // The gate is defense-in-depth: both route seams refuse an OCR-disabled
+    // image before dispatch, but a draft document row may already exist — this
+    // assert turns it into a "failed" row with the actionable message instead
+    // of an empty document.
+    if (isOcrImage(options?.sourceMimeType, originalName)) {
+      await assertImageOcrEnabled();
+      // Provider-backed rows read the staged bytes once; legacy rows fall
+      // back to the staged fs path (same D-06 split as the PDF block).
+      const imageBuffer = sourceBuffer ?? fs.readFileSync(filePath);
+      const imageOcrResult = await extractTextFromImage(imageBuffer, ocrModel);
+      uploadFilePath = imageOcrResult.textFilePath;
+      uploadOriginalName = OCR_IMAGE_EXT_RE.test(originalName)
+        ? originalName.replace(OCR_IMAGE_EXT_RE, ".txt")
+        : `${originalName}.txt`;
+      uploadDocType = "txt";
+      collectorOcrMode = "skip";
+      // REQUIRED: the later `sourceBuffer ?? fs.readFileSync(uploadFilePath)`
+      // would otherwise send the ORIGINAL IMAGE bytes under the .txt name and
+      // docType "txt" — the collector would parse image binary as text.
+      sourceBuffer = null;
+      logger.info(
+        `[documents] Image OCR complete for "${originalName}" — dispatching extracted text as .txt`,
+      );
     }
 
     // OCR routing decision tree (D-03/D-04/D-07/D-08) — replaces "eng" sentinel

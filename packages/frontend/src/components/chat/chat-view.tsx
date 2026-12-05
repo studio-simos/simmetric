@@ -36,7 +36,7 @@ import { useSkillCatalog } from "@/queries/use-skills";
 import { resolveEffectiveModel, type ModelSelection } from "@/lib/available-models";
 import { readActiveModel } from "@/lib/model-preference";
 import { isMacPlatform, shortcutLabel } from "@/lib/model-compare";
-import { adoptAttachment } from "@/lib/chat-attachment-storage";
+import { adoptAttachments } from "@/lib/chat-attachment-storage";
 import { flattenMessagePages } from "@/lib/chat-messages-cache";
 import {
   adoptArchiveDraft,
@@ -57,7 +57,7 @@ import { useRegenerateLast } from "@/queries/use-chat-mutations";
 import { useSendChatMessage } from "@/queries/use-chat-messages";
 import { useWorkspaces } from "@/queries/use-workspaces";
 import { ChatMessageItem } from "./chat-message";
-import { useChatAttachment } from "./use-chat-attachment";
+import { useChatAttachment, type AttachedDocument } from "./use-chat-attachment";
 import { Welcome } from "./welcome";
 
 /**
@@ -228,7 +228,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
     onChatCreated: (createdId) => {
       // The drafts attached before the chat existed belong to this chat.
       if (workspaceId) {
-        adoptAttachment(workspaceId, createdId);
+        adoptAttachments(workspaceId, createdId);
         adoptArchiveDraft(workspaceId, createdId);
       }
       void navigate({ to: "/chat/$threadId", params: { threadId: createdId } });
@@ -268,6 +268,12 @@ export function ChatView({ threadId }: { threadId?: string }) {
     selection: selectionForRequest,
   });
   const chatAttachment = useChatAttachment(workspaceId, threadId ?? null);
+  // 261205-hp8 (D-03): every READY document rides the turn; an entry still
+  // uploading/ingesting blocks the send in the composer instead.
+  const readyAttachments = chatAttachment.documents
+    .filter((doc): doc is AttachedDocument & { id: string } => doc.status === "ready" && doc.id !== null)
+    .map((doc) => ({ id: doc.id, name: doc.name }));
+  const firstReadyAttachment = readyAttachments[0];
   // D-05: the archive selection is per workspace+chat, independent of the
   // single-file attachment. The server record is authoritative; the
   // localStorage draft is the cache for a chat that does not exist yet.
@@ -337,11 +343,17 @@ export function ChatView({ threadId }: { threadId?: string }) {
             content: pendingPrompt,
             createdAt: pendingCreatedAt,
             status: "done",
-            ...(chatAttachment.document && chatAttachment.status === "ready"
+            ...(readyAttachments.length > 0
               ? {
                   metadata: {
-                    attachedDocumentId: chatAttachment.document.id,
-                    attachedDocumentName: chatAttachment.document.name,
+                    attachedDocumentIds: readyAttachments.map((attachment) => attachment.id),
+                    attachedDocumentNames: readyAttachments.map((attachment) => attachment.name),
+                    ...(firstReadyAttachment
+                      ? {
+                          attachedDocumentId: firstReadyAttachment.id,
+                          attachedDocumentName: firstReadyAttachment.name,
+                        }
+                      : {}),
                   },
                 }
               : {}),
@@ -482,9 +494,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
     if (threadId === undefined) setPendingPrompt(text);
     void sendChat.send({
       content: text,
-      ...(chatAttachment.document && chatAttachment.status === "ready"
-        ? { attachment: chatAttachment.document }
-        : {}),
+      ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
       ...(selectionForRequest ? { selection: selectionForRequest } : {}),
       ...(skillCall ? { skillCall } : {}),
       // D-06: context, never user text — `content` above stays byte-identical.
@@ -628,8 +638,11 @@ export function ChatView({ threadId }: { threadId?: string }) {
             }}
             isStreaming={sendChat.isStreaming}
             focusKey={threadId ?? "new"}
-            attachment={chatAttachment}
-            onAttachFile={chatAttachment.attachFile}
+            attachment={{
+              documents: chatAttachment.documents,
+              canAttach: chatAttachment.canAttach,
+            }}
+            onAttachFiles={chatAttachment.attachFiles}
             onRemoveAttachment={chatAttachment.remove}
             invocableSkills={invocableSkills}
             archiveIds={archiveIds}

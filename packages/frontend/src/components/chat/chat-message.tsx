@@ -76,12 +76,28 @@ export function ChatMessageItem({
   const privacyProps = onSelectPrivacy ? { onSelect: () => onSelectPrivacy(message) } : {};
 
   if (message.role === "user") {
+    const attachedIds = message.metadata?.attachedDocumentIds;
+    const attachedNames = message.metadata?.attachedDocumentNames;
+    const hasAttachedArray = Array.isArray(attachedIds) && attachedIds.length > 0;
     return (
       <div className="flex flex-col items-end gap-1 animate-in fade-in slide-in-from-bottom-2 duration-300">
         <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-5 py-2.5 text-bubble-foreground">
           {message.content}
         </div>
-        {message.metadata?.attachedDocumentId ? (
+        {hasAttachedArray ? (
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            {attachedIds.map((id, index) => (
+              <span
+                key={`${id}-${index}`}
+                className="inline-flex items-center gap-1 rounded-full border bg-surface px-2 py-0.5 text-[11px] text-muted-foreground"
+              >
+                <Paperclip className="h-3 w-3" aria-hidden="true" />
+                {attachedNames?.[index] ?? t("chat.attachment.document")}
+              </span>
+            ))}
+          </div>
+        ) : message.metadata?.attachedDocumentId ? (
+          // Legacy message (D-05): a single id with no array.
           <span className="inline-flex items-center gap-1 rounded-full border bg-surface px-2 py-0.5 text-[11px] text-muted-foreground">
             <Paperclip className="h-3 w-3" aria-hidden="true" />
             {message.metadata.attachedDocumentName || t("chat.attachment.document")}

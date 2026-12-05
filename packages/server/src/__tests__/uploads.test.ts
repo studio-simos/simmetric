@@ -13,7 +13,7 @@
  *   DST-04  — per-leg failure isolation (RAG rejects, KB fulfils)
  *   SC-3    — pending workspace-scoped IDOR (uploadedBy + workspaceId filter)
  *   D-69-08 — IDOR cross-user blocked (403)
- *   D-69-06 — image + rag rejected; KB MIME restricted
+ *   D-69-06 — image + rag accepted as OCR-to-text; OCR-disabled refused; KB MIME restricted
  *   INT-02  — KB leg reuses archiveImport (Buffer signature, Pitfall 2)
  *   C2      — expiresAt NaN-safe fallback (Pitfall 7)
  *   SC-5    — collector routes byte-identical, ingest.schema.ts unchanged
@@ -310,6 +310,9 @@ beforeEach(() => {
     if (key === "upload_draft_retention_days") return { key, value: "30" };
     if (key === "EMBEDDING_MODEL") return { key, value: "Xenova/all-MiniLM-L6-v2" };
     if (key === "OCR_DEFAULT_MODEL") return { key, value: "glm-ocr:latest" };
+    // 261205-jg3 (D-04/D-05): image + rag is accepted as OCR-to-text; the
+    // enabled default lets the flipped image→RAG tests reach dispatch.
+    if (key === "OCR_ENABLED") return { key, value: "true" };
     return { key, value: "" };
   });
   // Default workspace access: user-a owns the project → access granted
@@ -964,19 +967,94 @@ describe("POST /api/uploads/:id/assign", () => {
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
-  it("image rag rejected with 400", async () => {
+  // 261205-jg3 (D-04/D-06): image + rag is ACCEPTED as OCR-to-text — the
+  // shared forwardToCollector image branch extracts the text and dispatches a
+  // .txt Document. The old image→RAG 400 is gone.
+  it("image rag accepted as OCR-to-text (261205-jg3 D-04/D-06)", async () => {
     (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
       draftFixture({ mimeType: "image/png" }),
     );
+    (dispatchUploadDraft as jest.Mock).mockResolvedValue({
+      ragResult: { status: "fulfilled", value: { ragJobId: "doc-1" } },
+      kbResult: null,
+      parseStatus: "assigned",
+    });
+
+    const res = await request(app)
+      .post("/api/uploads/draft-1/assign")
+      .send({ rag: true, kb: false });
+
+    expect(res.status).toBe(200);
+    expect(dispatchUploadDraft).toHaveBeenCalledTimes(1);
+  });
+
+  // 261205-jg3 (D-05): OCR disabled → actionable 400 BEFORE dispatch, no
+  // empty Document.
+  it("image rag with OCR disabled → 400 actionable message, no dispatch", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({ mimeType: "image/png" }),
+    );
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "OCR_ENABLED") return { key, value: "false" };
+      if (key === "ALLOW_NON_ADMIN_UPLOAD") return { key, value: "true" };
+      if (key === "upload_draft_retention_days") return { key, value: "30" };
+      return { key, value: "" };
+    });
 
     const res = await request(app)
       .post("/api/uploads/draft-1/assign")
       .send({ rag: true, kb: false });
 
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe("Images can only be assigned to Knowledge Base, not RAG");
+    expect(res.body.error).toBe(
+      "Image OCR is disabled — enable OCR in Settings > LLM & Embedding to attach images for text extraction.",
+    );
     expect(res.body.details).toEqual({ mimeType: "image/png", rag: true });
-    // Rejection BEFORE dispatch
+    expect(dispatchUploadDraft).not.toHaveBeenCalled();
+  });
+
+  // Security review: predicate parity — the gate and the dispatch path must
+  // both recognize an image whose MIME lies (octet-stream) via the extension.
+  it("image rag with octet-stream MIME + .png name still hits the OCR gate", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({ mimeType: "application/octet-stream", originalName: "scan.png" }),
+    );
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "OCR_ENABLED") return { key, value: "false" };
+      if (key === "ALLOW_NON_ADMIN_UPLOAD") return { key, value: "true" };
+      if (key === "upload_draft_retention_days") return { key, value: "30" };
+      return { key, value: "" };
+    });
+
+    const res = await request(app)
+      .post("/api/uploads/draft-1/assign")
+      .send({ rag: true, kb: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Image OCR is disabled");
+    expect(dispatchUploadDraft).not.toHaveBeenCalled();
+  });
+
+  // Security review: a config-read failure must fail closed WITHOUT echoing
+  // the internal driver message to the client.
+  it("image rag with a config-read failure → generic 503, no dispatch", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({ mimeType: "image/png" }),
+    );
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "OCR_ENABLED") throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
+      if (key === "ALLOW_NON_ADMIN_UPLOAD") return { key, value: "true" };
+      if (key === "upload_draft_retention_days") return { key, value: "30" };
+      return { key, value: "" };
+    });
+
+    const res = await request(app)
+      .post("/api/uploads/draft-1/assign")
+      .send({ rag: true, kb: false });
+
+    expect(res.status).toBe(503);
+    expect(res.body.error).toBe("Image OCR is temporarily unavailable");
+    expect(JSON.stringify(res.body)).not.toContain("ECONNREFUSED");
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
@@ -1358,6 +1436,8 @@ describe("dispatchRagLeg → forwardToCollector keep-file contract (260829-fty)"
         deleteSourceOnFailure: false, // 260829-fty keep-file opt-out
         organizationId: "org-default",
         storageKey: undefined,
+        // 261205-jg3 (D-06): the MIME rides the seam for image detection.
+        sourceMimeType: "text/markdown",
       },
     );
   });
@@ -1487,6 +1567,8 @@ describe("Phase 184 — dispatch reads provider-branched (seam 3, D-06)", () => 
         deleteSourceOnFailure: false,
         storageKey: `${ORG}/uploads/drafts/uuid-1234-doc.pdf`,
         organizationId: ORG,
+        // 261205-jg3 (D-06): the MIME rides the seam for image detection.
+        sourceMimeType: "application/pdf",
       },
     );
   });
@@ -2021,19 +2103,24 @@ describe("71-02 Task2 assign route + URL stage", () => {
     expect(dispatchUploadDraft).toHaveBeenCalledTimes(1);
   });
 
-  // Test 4 (preserved): image + rag → 400 (D-69-06 rule 1)
-  it("Test 4 (preserved): {rag:true} on an image draft still returns 400 (images→RAG gap v0.13)", async () => {
+  // Test 4 (flipped, 261205-jg3 D-04): {rag:true} on an image draft is now
+  // ACCEPTED — images→RAG is OCR-to-text (shared forwardToCollector branch).
+  it("Test 4 (flipped): {rag:true} on an image draft returns 200 as OCR-to-text (261205-jg3)", async () => {
     (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
       draftFixture({ mimeType: "image/png", uploadedBy: "user-a" }),
     );
+    (dispatchUploadDraft as jest.Mock).mockResolvedValue({
+      ragResult: { status: "fulfilled", value: { ragJobId: "doc-1" } },
+      kbResult: null,
+      parseStatus: "assigned",
+    });
 
     const res = await request(app)
       .post("/api/uploads/draft-1/assign")
       .send({ rag: true, kb: false });
 
-    expect(res.status).toBe(400);
-    expect(res.body.error).toBe("Images can only be assigned to Knowledge Base, not RAG");
-    expect(dispatchUploadDraft).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(dispatchUploadDraft).toHaveBeenCalledTimes(1);
   });
 
   // Test 5 (D-17): URL stage body branch
@@ -3704,19 +3791,24 @@ describe("POST /api/uploads/:id/retry", () => {
     expect(dispatchUploadDraft).not.toHaveBeenCalled();
   });
 
-  // Test (f): image + rag → 400 (D-69-06 rule 1, mirrored from /assign)
-  it("image + rag=true → 400 'Images can only be assigned to Knowledge Base, not RAG'", async () => {
+  // Test (f) (flipped, 261205-jg3 D-04): image + rag=true is ACCEPTED as
+  // OCR-to-text on /retry too (mirror /assign, shared forwardToCollector seam).
+  it("image + rag=true → 200 as OCR-to-text (261205-jg3, mirrored from /assign)", async () => {
     (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
       draftFixture({ mimeType: "image/png" }),
     );
+    (dispatchUploadDraft as jest.Mock).mockResolvedValue({
+      ragResult: { status: "fulfilled", value: { ragJobId: "doc-1" } },
+      kbResult: null,
+      parseStatus: "assigned",
+    });
 
     const res = await request(app)
       .post("/api/uploads/draft-1/retry")
       .send({ rag: true, kb: false });
 
-    expect(res.status).toBe(400);
-    expect(res.body.error).toBe("Images can only be assigned to Knowledge Base, not RAG");
-    expect(dispatchUploadDraft).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(dispatchUploadDraft).toHaveBeenCalledTimes(1);
   });
 
   // Test (g): the CRITICAL difference from /assign — parseStatus "done" does
@@ -3982,8 +4074,9 @@ describe("POST /api/uploads/:id/retry", () => {
         kbEnabled: false,
         ragJobId: "doc-inflight",
         kbJobId: null,
-        // IMAGE + rag would 400 at the mime matrix — the in-flight refusal
-        // precedes it (the user's intent = re-click a running leg)
+        // IMAGE + rag (accepted as OCR-to-text since 261205-jg3) — the
+        // in-flight refusal precedes the OCR gate/dispatch (the user's
+        // intent = re-click a running leg)
         mimeType: "image/png",
       }),
     );

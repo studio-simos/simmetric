@@ -60,8 +60,13 @@ export interface MessageMetadata {
   modelProvider?: string;
   mcpSources?: string[];
   resolvedWikilinks?: ResolvedWikilink[];
+  /** Legacy single attachment (first id) — kept for older messages/consumers. */
   attachedDocumentId?: string;
   attachedDocumentName?: string;
+  /** 261205-hp8 (D-05): every document attached to the turn. */
+  attachedDocumentIds?: string[];
+  /** Aligned names; `null` for a missing or soft-deleted document. */
+  attachedDocumentNames?: Array<string | null>;
   tokenUsage?: TokenUsage | null;
   cost?: ChatCostData | null;
   plan?: AgentPlan;

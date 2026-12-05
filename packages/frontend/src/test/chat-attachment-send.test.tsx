@@ -31,22 +31,46 @@ const wrapper =
   );
 
 describe("attachment send path", () => {
-  it("sends attachedDocumentId in the stream body and the optimistic metadata", async () => {
+  it("sends attachedDocumentIds in the stream body and the optimistic metadata", async () => {
     fetchEventSource.mockResolvedValue(undefined);
     const client = createQueryClient();
     const { result } = renderHook(() => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }), {
       wrapper: wrapper(client),
     });
     await act(async () => {
-      await result.current.send({ content: "Ciao", attachment });
+      await result.current.send({ content: "Ciao", attachments: [attachment] });
     });
     const options = fetchEventSource.mock.calls[0]?.[1] as RequestInit & { body: string };
-    expect(JSON.parse(options.body)).toMatchObject({ message: "Ciao", attachedDocumentId: "d1" });
+    const body = JSON.parse(options.body);
+    expect(body).toMatchObject({ message: "Ciao", attachedDocumentIds: ["d1"] });
+    // The legacy single field is no longer emitted from the new path.
+    expect(body.attachedDocumentId).toBeUndefined();
 
     const messages = readMessages(client, "w1", "c1");
     expect(messages[0]?.metadata).toMatchObject({
+      attachedDocumentIds: ["d1"],
+      attachedDocumentNames: ["Manuale.pdf"],
       attachedDocumentId: "d1",
       attachedDocumentName: "Manuale.pdf",
+    });
+  });
+
+  it("sends every ready attachment and no field when none is attached", async () => {
+    fetchEventSource.mockResolvedValue(undefined);
+    const client = createQueryClient();
+    const { result } = renderHook(() => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }), {
+      wrapper: wrapper(client),
+    });
+    await act(async () => {
+      await result.current.send({
+        content: "Ciao",
+        attachments: [attachment, { id: "d2", name: "Altro.pdf" }],
+      });
+    });
+    const options = fetchEventSource.mock.calls[0]?.[1] as RequestInit & { body: string };
+    expect(JSON.parse(options.body)).toMatchObject({
+      message: "Ciao",
+      attachedDocumentIds: ["d1", "d2"],
     });
   });
 
@@ -83,17 +107,40 @@ describe("attachment send path", () => {
     expect(JSON.parse(options.body)).toMatchObject({
       message: "Domanda",
       isRegeneration: true,
-      attachedDocumentId: "d1",
+      attachedDocumentIds: ["d1"],
     });
     vi.unstubAllGlobals();
   });
 
-  it("shows the attached document in the user bubble", () => {
+  it("shows every attached document in the user bubble", () => {
     render(
       <TooltipProvider>
         <ChatMessageItem
           message={{
             id: "u2",
+            role: "user",
+            content: "Domanda",
+            createdAt: "2026-11-03T10:00:00Z",
+            metadata: {
+              attachedDocumentIds: ["d1", "d2"],
+              attachedDocumentNames: ["Manuale.pdf", "Altro.pdf"],
+              attachedDocumentId: "d1",
+              attachedDocumentName: "Manuale.pdf",
+            },
+          }}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText("Manuale.pdf")).toBeTruthy();
+    expect(screen.getByText("Altro.pdf")).toBeTruthy();
+  });
+
+  it("falls back to the legacy single chip when the array is absent", () => {
+    render(
+      <TooltipProvider>
+        <ChatMessageItem
+          message={{
+            id: "u3",
             role: "user",
             content: "Domanda",
             createdAt: "2026-11-03T10:00:00Z",

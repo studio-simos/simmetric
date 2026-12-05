@@ -21,6 +21,7 @@ on:
       - ".gitignore"
       # The gates below read these files; a change here must re-run them.
       - "scripts/check-doc-facts.cjs"
+      - "scripts/changelog-check.cjs"
       # Phase 254: the doc-facts gate now extracts Node/pnpm versions and the
       # MCP pins FROM these manifests — a change here must re-run it.
       - "package.json"
@@ -77,6 +78,7 @@ on:
       - "CLA.md"
       - ".gitignore"
       - "scripts/check-doc-facts.cjs"
+      - "scripts/changelog-check.cjs"
       # Phase 254: the doc-facts gate now extracts Node/pnpm versions and the
       # MCP pins FROM these manifests — a change here must re-run it.
       - "package.json"
@@ -163,6 +165,14 @@ jobs:
         # MENU_SECTIONS / PERMISSION_NAMES / VECTOR_DB_PROVIDERS / test cap —
         # the enumerations the 2026-10-25 sweep found stale in 214/4,543 claims.
         run: node scripts/check-doc-facts.cjs
+
+      - name: Changelog prose is English (release-notes source)
+        # CHANGELOG.md is extracted verbatim into the GitHub Release notes.
+        # This workflow owns docs-only pushes, where the main CI (and its full
+        # changelog:check) is skipped. Language-only mode keeps the English
+        # invariant without the src-diff rule: that rule needs history this
+        # checkout does not have (fetch-depth: 1).
+        run: CHANGELOG_LANGUAGE_ONLY=1 node scripts/changelog-check.cjs
 
       - name: Widget protocol table complete
         run: node scripts/verify-protocol-table.cjs

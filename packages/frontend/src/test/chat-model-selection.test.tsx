@@ -171,11 +171,11 @@ describe("buildStreamBody", () => {
       content: "Ciao",
       chatId: "c1",
       selection: { providerId: "p1", model: "claude-sonnet-5" },
-      attachment: { id: "d1" },
+      attachments: [{ id: "d1", name: "Manuale.pdf" }],
     });
     expect(body).toMatchObject({
       chatId: "c1",
-      attachedDocumentId: "d1",
+      attachedDocumentIds: ["d1"],
       providerId: "p1",
       model: "claude-sonnet-5",
     });
@@ -214,7 +214,7 @@ describe("buildStreamBody", () => {
     const body = buildStreamBody({
       content: "/translate Ciao",
       chatId: "c1",
-      attachment: { id: "d1" },
+      attachments: [{ id: "d1", name: "Manuale.pdf" }],
       selection: { providerId: "p1", model: "claude-sonnet-5" },
       skillCall: { slug: "translate", params: { input: "Ciao" } },
       attachedArchiveIds: ["a1"],
@@ -222,7 +222,7 @@ describe("buildStreamBody", () => {
     expect(body).toMatchObject({
       message: "/translate Ciao",
       chatId: "c1",
-      attachedDocumentId: "d1",
+      attachedDocumentIds: ["d1"],
       providerId: "p1",
       model: "claude-sonnet-5",
       skillCall: { slug: "translate", params: { input: "Ciao" } },

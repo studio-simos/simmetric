@@ -81,6 +81,9 @@ import {
 import { logEvent } from "../services/eventLogService";
 import { logger } from "../utils/logger";
 import { sendInternalServerError } from "../utils/httpError";
+// 261205-jg3 (D-04/D-05): images may be assigned to the RAG as OCR-to-text
+// only. The gate lives in the shared OCR-settings module.
+import { assertImageOcrEnabled, isOcrImage, OcrDisabledError } from "../ocr/ocrSettings";
 
 /**
  * Best-effort unlink of a multer upload that landed on disk before the
@@ -115,16 +118,12 @@ fs.mkdirSync(DRAFTS_DIR, { recursive: true });
 // per Pitfall 3). STORAGE_PATH is NOT consulted (B1 fix — not in env.ts Zod).
 const DRAFTS_BASE = path.resolve("storage/uploads/drafts") + path.sep;
 
-// D-69-06 rule 1: images can only be assigned to the KB leg, never RAG.
-// Kept local to mirror archiveImport.ts:47-52 (do NOT import from a sibling
-// route file — that creates a cross-route cycle). Must stay in sync with
-// archiveImport.ts when the KB MIME set changes.
-const IMAGE_MIME_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/tiff",
-]);
+// 261205-jg3 (D-04, D-69-06 revision): images may be assigned to the RAG as
+// OCR-to-text ONLY — the server extracts the image text and ingests it as an
+// ordinary persistent Document. Direct image embedding is not implemented.
+// The KB image path is unchanged (createOcrJob / KB_OCR_MIME below). When OCR
+// is disabled, the /assign and /retry gates refuse the image with the
+// actionable message before any dispatch.
 
 // D-69-06 rule 2 (Q1 correction): KB leg accepts the MIME in
 // ALLOWED_ARCHIVE_MIME (archiveImport.ts:47-52) — plus the OCR-eligible set
@@ -653,8 +652,9 @@ router.post(
  * `{rag:true, kb:false}` — defense-in-depth, more conservative than a
  * body-conditional check.
  *
- * D-69-06 MIME restriction (both rules) is enforced BEFORE any dispatch:
- *   - image + rag=true → 400
+ * D-69-06 checks are enforced BEFORE any dispatch (revised 261205-jg3, D-04):
+ *   - image + rag=true → accepted as OCR-to-text; 400 ONLY when OCR is
+ *     disabled (actionable message, no empty document)
  *   - kb=true + mimeType outside ALLOWED_ARCHIVE_MIME → 400 (Q1 correction)
  *
  * The dispatch response only reports the per-leg settle status. The
@@ -738,13 +738,32 @@ router.post(
         });
       }
 
-      // D-69-06 rule 1: image + rag → 400 (before any dispatch).
-      if (parsed.data.rag === true && IMAGE_MIME_TYPES.has(draft.mimeType)) {
-        res.status(400).json({
-          error: "Images can only be assigned to Knowledge Base, not RAG",
-          details: { mimeType: draft.mimeType, rag: true },
-        });
-        return;
+      // D-69-06 (revised 261205-jg3, D-04): image + rag is ACCEPTED as
+      // OCR-to-text. With OCR disabled refuse before dispatch with the
+      // actionable message (no empty document); enabled → dispatchUploadDraft
+      // below runs the shared forwardToCollector image branch.
+      if (parsed.data.rag === true && isOcrImage(draft.mimeType, draft.originalName)) {
+        try {
+          await assertImageOcrEnabled();
+        } catch (err: unknown) {
+          if (err instanceof OcrDisabledError) {
+            res.status(400).json({
+              error: err.message,
+              details: { mimeType: draft.mimeType, rag: true },
+            });
+          } else {
+            // Config-read failure: fail closed without echoing the driver
+            // message (security review — internal error disclosure).
+            logger.error("[uploads] image OCR availability check failed", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+            res.status(503).json({
+              error: "Image OCR is temporarily unavailable",
+              details: { mimeType: draft.mimeType, rag: true },
+            });
+          }
+          return;
+        }
       }
 
       // 71-02 D-13/D-14: KB accepts .md/.txt/.csv/.xlsx/.docx/.pptx (collector
@@ -930,13 +949,31 @@ router.post(
           return;
         }
       }
-      // D-69-06 rule 1: image + rag → 400 (mirror /assign).
-      if (parsed.data.rag === true && IMAGE_MIME_TYPES.has(draft.mimeType)) {
-        res.status(400).json({
-          error: "Images can only be assigned to Knowledge Base, not RAG",
-          details: { mimeType: draft.mimeType, rag: true },
-        });
-        return;
+      // D-69-06 (revised 261205-jg3, D-04): image + rag is accepted as
+      // OCR-to-text (mirror /assign). With OCR disabled refuse before
+      // dispatch with the actionable message.
+      if (parsed.data.rag === true && isOcrImage(draft.mimeType, draft.originalName)) {
+        try {
+          await assertImageOcrEnabled();
+        } catch (err: unknown) {
+          if (err instanceof OcrDisabledError) {
+            res.status(400).json({
+              error: err.message,
+              details: { mimeType: draft.mimeType, rag: true },
+            });
+          } else {
+            // Config-read failure: fail closed without echoing the driver
+            // message (security review — internal error disclosure).
+            logger.error("[uploads] image OCR availability check failed", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+            res.status(503).json({
+              error: "Image OCR is temporarily unavailable",
+              details: { mimeType: draft.mimeType, rag: true },
+            });
+          }
+          return;
+        }
       }
 
       // 71-02 D-13/D-14: KB MIME restriction (mirror /assign).

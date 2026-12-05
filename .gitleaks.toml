@@ -50,6 +50,12 @@ regexes = [
   # NOT match, so a genuine leaked key is still caught.
   "-----BEGIN (RSA|OPENSSH) PRIVATE KEY-----\\\\n(MIIBOg==|MIIBog==|abc123|😀)\\\\n-----END (RSA|OPENSSH) PRIVATE KEY-----",
   "-----(BEGIN (RSA|OPENSSH) PRIVATE KEY-----abc123-----END OPENSSH PRIVATE KEY|BEGIN EC PRIVATE KEY----- senza chiusura)",
+  # False positive (2026-12-05): the v0.30 widget-theming changelog entry lists
+  # token names and hex colors in a long comma-separated sentence; the
+  # generic-api-key heuristic reads the fragment as a high-entropy assignment.
+  # Narrow line fragment — a real secret elsewhere in the same file is still
+  # flagged (the whole CHANGELOG path is deliberately NOT allowlisted).
+  "bg-card/bg-muted/token borders",
 ]
 paths = [
   "packages/server/\\.env\\.test",

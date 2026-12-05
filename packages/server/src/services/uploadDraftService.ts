@@ -188,6 +188,11 @@ function isOcrEligible(mimeType: string): boolean {
  * existing `/api/documents/upload` handler so the RAG leg feeds the
  * collector the same `docType` it would receive on a direct upload
  * (INT-01 byte-identical contract).
+ *
+ * 261205-jg3 (D-06): image drafts intentionally fall back to "txt" here —
+ * the image decision is made inside `forwardToCollector` from the draft's
+ * `sourceMimeType`, NEVER from this extension-derived docType. An image
+ * therefore reaches the collector as the OCR-extracted `.txt`.
  */
 function deriveDocType(originalName: string): string {
   const ext = path.extname(originalName).toLowerCase().replace(".", "");
@@ -300,6 +305,10 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
       deleteSourceOnFailure: false,
       storageKey: draft.storageKey,
       organizationId: draft.organizationId,
+      // 261205-jg3 (D-06): the MIME is authoritative for the image branch —
+      // an image draft is OCR'd to text inside forwardToCollector instead of
+      // relying on the "txt" docType fallback above.
+      sourceMimeType: draft.mimeType,
     },
   );
 

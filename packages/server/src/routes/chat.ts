@@ -17,9 +17,12 @@ import { QuotaError, resolveWidgetQuotaPrincipal } from "../services/quotaServic
 import prisma from "../utils/prisma";
 import { logEvent } from "../services/eventLogService";
 import { scanContentAsync, progressiveDLPFlush } from "../services/dlpFilter";
-// Attached-file-before-ingest gap-close: the honest notice replaces the empty
-// chunk injection when the attachment has no chunks at ask time (see helper).
-import { buildAttachmentNoticeChunk } from "../utils/attachmentNotice";
+// 261205-hp8 (D-01/D-06): multi-document attachment resolver + context
+// composer (workspace-scoped silent filter, per-file ingest notice).
+import {
+  resolveAttachedDocuments,
+  buildAttachedDocumentsContext,
+} from "../services/documentAttachmentService";
 // Phase 192 (D-08/D-09): stream-end DLP re-composition (plan 03).
 // Phase 248 plan 04: both arms call the REPORT-returning twin and forward the
 // report to the audit seam — a gate miss or a zero-substitution pass returns
@@ -360,7 +363,11 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
     return;
   }
-  const { message, chatId, ragContext, providerId, model, attachedDocumentId } = parsed.data;
+  const { message, chatId, ragContext, providerId, model, attachedDocumentId, attachedDocumentIds } = parsed.data;
+  // 261205-hp8 (D-03): the array is authoritative when present; the legacy
+  // single field remains accepted for older clients.
+  const requestedDocumentIds =
+    attachedDocumentIds ?? (attachedDocumentId ? [attachedDocumentId as string] : []);
 
   try {
     // Get or create chat
@@ -403,13 +410,25 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       }
     }
 
+    // 261205-hp8 (D-03/D-06): resolve every attached document BEFORE the user
+    // row is written — the resolved ids are persisted on it. Workspace-scoped
+    // silent filter: foreign/unknown/soft-deleted ids simply vanish.
+    const resolvedDocuments = await resolveAttachedDocuments(requestedDocumentIds, workspaceId);
+    const effectiveDocumentIds = resolvedDocuments.map((doc) => doc.id);
+    const firstEffectiveDocumentId = effectiveDocumentIds[0];
+
     // Save user message
     await prisma.chatMessage.create({
       data: {
         chatId: chat.id,
         role: "user",
         content: message,
-        ...(attachedDocumentId && { attachedDocumentId: attachedDocumentId as string }),
+        // Legacy read-through: the column keeps the first effective id.
+        ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+        // D-05: the array is the canonical per-message record.
+        ...(effectiveDocumentIds.length > 0
+          ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
+          : {}),
         // CR-03 (185-05, D-04): explicit org stamp.
         organizationId: req.organizationId!,
       },
@@ -431,36 +450,10 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       content: m.content,
     }));
 
-    // Resolve attached document context (IDOR-safe: scoped to workspace + not soft-deleted)
-    let effectiveRagContext: string | undefined = ragContext;
-    if (attachedDocumentId) {
-      const doc = await prisma.document.findFirst({
-        where: { id: attachedDocumentId as string, workspaceId, deletedAt: null },
-        include: { chunks: true },
-      });
-      if (doc && doc.chunks.length > 0) {
-        const docContext = doc.chunks.map((c: { chunkText: string }) => c.chunkText).join("\n\n");
-        effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
-          ? `${ragContext}\n\n${docContext}`
-          : docContext;
-      } else if (doc) {
-        // Attachment resolved but ZERO chunks: ingest still in flight (or
-        // failed/cancelled) at ask time. Do NOT fall through to rag_search —
-        // the fresh doc is not in the store yet, so the no-workspace-results
-        // rule-3 sentence would answer a still-processing file with "verify
-        // the files were uploaded". Inject the truthful notice instead: the
-        // orchestrator strips rag_search from a non-empty ragContext, so the
-        // model answers from the notice (never via the store).
-        const notice = buildAttachmentNoticeChunk({
-          name: doc.name,
-          status: doc.status,
-          progress: doc.progress ?? null,
-        });
-        effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
-          ? `${ragContext}\n\n${notice}`
-          : notice;
-      }
-    }
+    // 261205-hp8 (D-06): ground the turn in EVERY resolved document. Documents
+    // still ingesting (or failed/cancelled) contribute the truthful per-file
+    // notice instead of an empty injection (see buildAttachedDocumentsContext).
+    const effectiveRagContext = buildAttachedDocumentsContext(ragContext, resolvedDocuments);
     // Phase 100-01: FilterChain inlet — pre-LLM filter plugins (DLP redaction
     // at priority -1). Replaces direct scanContent call; chat continues on
     // plugin crash (D-05 crash isolation). This incidentally closes the
@@ -558,12 +551,12 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // the per-request re-composed text, omitted when byte-identical
     // (doneReason convention — old clients unaffected).
     const dlpRecomposeEnabledNs = dlpScanEnabled
-      && ((result.sources?.length ?? 0) > 0 || Boolean(attachedDocumentId));
+      && ((result.sources?.length ?? 0) > 0 || effectiveDocumentIds.length > 0);
     let finalForUserNs = finalResponse;
     if (dlpRecomposeEnabledNs) {
       const recomposed = await recomposeForUserWithReport(finalResponse, {
         citedDocumentIds: extractCitedDocumentIds(result.sources),
-        attachedDocumentIds: attachedDocumentId ? [attachedDocumentId as string] : [],
+        attachedDocumentIds: effectiveDocumentIds,
         userId: req.userId!,
         workspaceId,
         user: req.user,
@@ -749,7 +742,11 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
     return;
   }
-  const { message, chatId, ragContext, disableRagSearch, providerId, model, attachedDocumentId, isRegeneration, include_thinking } = parsed.data;
+  const { message, chatId, ragContext, disableRagSearch, providerId, model, attachedDocumentId, attachedDocumentIds, isRegeneration, include_thinking } = parsed.data;
+  // 261205-hp8 (D-03): the array is authoritative when present; the legacy
+  // single field remains accepted for older clients.
+  const requestedDocumentIds =
+    attachedDocumentIds ?? (attachedDocumentId ? [attachedDocumentId as string] : []);
 
   // 131-07 (G-131-19): the visitor locale is a WIDGET-only field — the JWT
   // route never sends it (chatRequestSchema.locale is additive-optional, so
@@ -929,6 +926,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // events) and additive on the wire for new ones.
     sendSSE("chat", { chatId: chat.id });
 
+    // 261205-hp8 (D-03/D-06): resolve every attached document BEFORE the user
+    // row is written — the resolved ids are persisted on it. Resolution runs
+    // even on regeneration (no new user row) because the turn still needs the
+    // documents' chunks. Workspace-scoped silent filter (no 4xx oracle).
+    const resolvedDocuments = await resolveAttachedDocuments(requestedDocumentIds, workspaceId);
+    const effectiveDocumentIds = resolvedDocuments.map((doc) => doc.id);
+    const firstEffectiveDocumentId = effectiveDocumentIds[0];
+
     // Save user message (skip for regeneration flows where the message already exists)
     if (!isRegeneration) {
       await prisma.chatMessage.create({
@@ -936,7 +941,12 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           chatId: chat.id,
           role: "user",
           content: message,
-          ...(attachedDocumentId && { attachedDocumentId: attachedDocumentId as string }),
+          // Legacy read-through: the column keeps the first effective id.
+          ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+          // D-05: the array is the canonical per-message record.
+          ...(effectiveDocumentIds.length > 0
+            ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
+            : {}),
           // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
           organizationId: req.organizationId!,
         },
@@ -1040,35 +1050,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       skillCallForAgent = resolved.skillCall;
     }
 
-    // Resolve attached document context (IDOR-safe: scoped to workspace + not soft-deleted)
-    let effectiveRagContext: string | undefined = ragContext;
-    if (attachedDocumentId) {
-      const doc = await prisma.document.findFirst({
-        where: { id: attachedDocumentId as string, workspaceId, deletedAt: null },
-        include: { chunks: true },
-      });
-      if (doc && doc.chunks.length > 0) {
-        const docContext = doc.chunks.map((c: { chunkText: string }) => c.chunkText).join("\n\n");
-        effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
-          ? `${ragContext}\n\n${docContext}`
-          : docContext;
-      } else if (doc) {
-        // Attachment resolved but ZERO chunks: ingest still in flight (or
-        // failed/cancelled) at ask time — same gap-close as the non-streaming
-        // arm above. The truthful notice replaces the empty injection: the
-        // orchestrator strips rag_search from a non-empty ragContext, so the
-        // rule-3 no-workspace-results sentence can never be fed by the
-        // store-miss the fresh attachment would produce.
-        const notice = buildAttachmentNoticeChunk({
-          name: doc.name,
-          status: doc.status,
-          progress: doc.progress ?? null,
-        });
-        effectiveRagContext = ragContext && typeof ragContext === "string" && ragContext.trim()
-          ? `${ragContext}\n\n${notice}`
-          : notice;
-      }
-    }
+    // 261205-hp8 (D-06): ground the turn in EVERY resolved document. Same
+    // truthful per-file notice as the non-streaming arm for unready documents.
+    const effectiveRagContext = buildAttachedDocumentsContext(ragContext, resolvedDocuments);
 
     // DLP: scan ragContext document chunks for PII (logging only, no redaction per revised D-13)
     // 260829-n95: gated on dlpScanEnabled (DLP_ENABLED AND no role bypass).
@@ -1295,12 +1279,12 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // permission resolution run ONLY when citations/attached docs exist on
     // a chat-source request (zero cost on every other chat).
     const dlpRecomposeEnabled = dlpScanEnabled && !isWidgetSource
-      && ((result.sources?.length ?? 0) > 0 || Boolean(attachedDocumentId));
+      && ((result.sources?.length ?? 0) > 0 || effectiveDocumentIds.length > 0);
     let finalForUser = fullResponse;
     if (dlpRecomposeEnabled) {
       const recomposed = await recomposeForUserWithReport(fullResponse, {
         citedDocumentIds: extractCitedDocumentIds(result.sources),
-        attachedDocumentIds: attachedDocumentId ? [attachedDocumentId as string] : [],
+        attachedDocumentIds: effectiveDocumentIds,
         userId: req.userId!,
         workspaceId,
         user: req.user,

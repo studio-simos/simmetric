@@ -299,6 +299,7 @@
   "chat.attachment.uploading": "Загрузка {{progress}}%",
   "chat.attachment.processing": "Обработка {{progress}}%",
   "chat.attachment.document": "Прикреплённый документ",
+  "chat.attachment.maxReached": "Не более {{max}} прикреплённых документов",
   "chat.skillsPalette.paramError": "Не удалось прочитать параметры для /{{slug}}. Попробуйте /{{slug}} ключ=значение.",
   "chat.dictation.start": "Начать диктовку",
   "chat.dictation.stop": "Остановить диктовку",

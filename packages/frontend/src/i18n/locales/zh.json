@@ -299,6 +299,7 @@
   "chat.attachment.uploading": "正在上传 {{progress}}%",
   "chat.attachment.processing": "正在处理 {{progress}}%",
   "chat.attachment.document": "已附加文档",
+  "chat.attachment.maxReached": "最多可附加 {{max}} 个文档",
   "chat.skillsPalette.paramError": "无法读取 /{{slug}} 的参数。试试 /{{slug}} 键=值。",
   "chat.dictation.start": "开始听写",
   "chat.dictation.stop": "停止听写",

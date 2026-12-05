@@ -299,6 +299,7 @@
   "chat.attachment.uploading": "Importation {{progress}}%",
   "chat.attachment.processing": "Traitement {{progress}}%",
   "chat.attachment.document": "Document joint",
+  "chat.attachment.maxReached": "Maximum {{max}} documents joints",
   "chat.skillsPalette.paramError": "Impossible de lire les paramètres de /{{slug}}. Essayez /{{slug}} clé=valeur.",
   "chat.dictation.start": "Démarrer la dictée",
   "chat.dictation.stop": "Arrêter la dictée",

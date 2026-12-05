@@ -153,7 +153,7 @@ mod chat_message {
         let out = normalizers::normalize_chat_message_impl(&json!("{ \"id\": \"m1\", \"role\": \"user\", \"content\": \"c\", \"attachedDocumentId\": \"d1\", \"attachedDocumentName\": \"Manuale.pdf\", \"createdAt\": \"2026-11-03T10:00:00Z\", }"));
         assert_eq!(
             out.get("metadata"),
-            Some(&json!("{ \"attachedDocumentId\": \"d1\", \"attachedDocumentName\": \"Manuale.pdf\" }"))
+            Some(&json!("{ \"attachedDocumentIds\": [\"d1\"], \"attachedDocumentNames\": [\"Manuale.pdf\"], \"attachedDocumentId\": \"d1\", \"attachedDocumentName\": \"Manuale.pdf\" }"))
         );
     }
 
@@ -172,7 +172,10 @@ mod chat_message {
     #[test]
     fn attachment_without_name_gets_id_only() {
         let out = normalizers::normalize_chat_message_impl(&json!("{ \"id\": \"m\", \"role\": \"user\", \"content\": \"c\", \"attachedDocumentId\": \"d1\", }"));
-        assert_eq!(out.get("metadata"), Some(&json!("{ \"attachedDocumentId\": \"d1\" }")));
+        assert_eq!(
+            out.get("metadata"),
+            Some(&json!("{ \"attachedDocumentIds\": [\"d1\"], \"attachedDocumentNames\": [null], \"attachedDocumentId\": \"d1\" }"))
+        );
     }
 
     #[test]
@@ -181,7 +184,7 @@ mod chat_message {
         // indexmap-style: existing key keeps its position, empty name omitted.
         assert_eq!(
             render(out.get("metadata").unwrap()),
-            "{\"attachedDocumentId\":\"d3\",\"keep\":1}"
+            "{\"attachedDocumentId\":\"d3\",\"keep\":1,\"attachedDocumentIds\":[\"d3\"],\"attachedDocumentNames\":[null]}"
         );
     }
 
@@ -229,7 +232,7 @@ mod chat_messages {
         let msg = &out.as_array().unwrap()[0];
         assert_eq!(
             msg.get("metadata"),
-            Some(&json!("{ \"k\": 1, \"attachedDocumentId\": \"d\", \"attachedDocumentName\": \"n.pdf\" }"))
+            Some(&json!("{ \"k\": 1, \"attachedDocumentIds\": [\"d\"], \"attachedDocumentNames\": [\"n.pdf\"], \"attachedDocumentId\": \"d\", \"attachedDocumentName\": \"n.pdf\" }"))
         );
     }
 

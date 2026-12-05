@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useArchives } from "@/queries/use-archives";
-import type { StoredAttachment } from "@/lib/chat-attachment-storage";
+import { MAX_ATTACHED_DOCUMENTS } from "@/lib/chat-attachment-storage";
 import { useChatStore } from "@/lib/chat-store";
 import {
   parseSkillArgs,
@@ -20,15 +20,13 @@ import { cn } from "@/lib/utils";
 import { ArchiveAttachPicker } from "./archive-attach-picker";
 import { AttachmentChip } from "./attachment-chip";
 import { SKILLS_PALETTE_MAX_ROWS, SkillsPalette } from "./skills-palette";
-import type { ChatAttachmentStatus } from "./use-chat-attachment";
+import type { AttachedDocument } from "./use-chat-attachment";
 import { toBcp47, useSpeechRecognition } from "./use-speech-recognition";
 
 interface ComposerAttachment {
-  document: StoredAttachment | null;
-  pendingName: string | null;
-  status: ChatAttachmentStatus;
-  progress: number;
-  error: string | null;
+  documents: AttachedDocument[];
+  /** False once the five-document wire cap is reached (D-01). */
+  canAttach: boolean;
 }
 
 /** The `/slug args` shape the send path recognises (UI-SPEC §4). */
@@ -53,8 +51,8 @@ export interface ComposerProps {
   isStreaming: boolean;
   focusKey: string;
   attachment: ComposerAttachment;
-  onAttachFile: (file: File) => void;
-  onRemoveAttachment: () => void;
+  onAttachFiles: (files: File[]) => void;
+  onRemoveAttachment: (key: string) => void;
   /** The only `/slug` targets: enabled custom ∪ accessible skills (D-08). */
   invocableSkills?: readonly CustomSkillRow[];
   /** Sits in the action bar, next to the attachment button. */
@@ -76,7 +74,7 @@ export function Composer({
   isStreaming,
   focusKey,
   attachment,
-  onAttachFile,
+  onAttachFiles,
   onRemoveAttachment,
   invocableSkills = EMPTY_SKILLS,
   modelSlot,
@@ -121,9 +119,8 @@ export function Composer({
     textareaRef.current?.focus();
   }, [focusKey, isStreaming]);
 
-  const attachmentName = attachment.document?.name ?? attachment.pendingName;
-  const attachmentReady = attachmentName === null || attachment.status === "ready";
-  const canSend = value.trim().length > 0 && !isStreaming && attachmentReady && !sendBlocked;
+  const documentsReady = attachment.documents.every((doc) => doc.status === "ready");
+  const canSend = value.trim().length > 0 && !isStreaming && documentsReady && !sendBlocked;
 
   const submit = () => {
     if (!canSend) return;
@@ -319,21 +316,27 @@ export function Composer({
     : {};
 
   const micDisabled = isStreaming || trimmedStart.startsWith("/");
-  const chipsPresent = attachmentName !== null || archiveIds.length > 0;
+  const chipsPresent = attachment.documents.length > 0 || archiveIds.length > 0;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-3">
       <div className="relative rounded-3xl border bg-surface p-2 shadow-sm transition-colors focus-within:border-ring/60">
         {chipsPresent ? (
           <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
-            {attachmentName ? (
+            {attachment.documents.map((doc) => (
               <AttachmentChip
-                name={attachmentName}
-                status={attachment.status}
-                progress={attachment.progress}
-                error={attachment.error}
-                onRemove={onRemoveAttachment}
+                key={doc.key}
+                name={doc.name}
+                status={doc.status}
+                progress={doc.progress}
+                error={doc.error}
+                onRemove={() => onRemoveAttachment(doc.key)}
               />
+            ))}
+            {!attachment.canAttach ? (
+              <span role="status" className="text-xs text-muted-foreground">
+                {t("chat.attachment.maxReached", { max: MAX_ATTACHED_DOCUMENTS })}
+              </span>
             ) : null}
             <ArchiveAttachPicker
               mode="chips"
@@ -375,17 +378,22 @@ export function Composer({
             <input
               ref={fileRef}
               type="file"
+              multiple
+              // 261205-jg3 (D-07): picker hint only — the server multer
+              // fileFilter remains the authority. Images are accepted as
+              // OCR-to-text, never embedded directly.
+              accept=".pdf,.md,.txt,.csv,.docx,.xls,.xlsx,image/png,image/jpeg,image/webp,image/tiff"
               className="hidden"
               onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) onAttachFile(file);
+                const files = e.target.files;
+                if (files && files.length > 0) onAttachFiles(Array.from(files));
                 e.target.value = "";
               }}
             />
             <button
               type="button"
               aria-label={t("chat.attachment.add")}
-              disabled={isStreaming}
+              disabled={isStreaming || !attachment.canAttach}
               onClick={() => fileRef.current?.click()}
               className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent"
             >

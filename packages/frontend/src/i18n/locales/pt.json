@@ -299,6 +299,7 @@
   "chat.attachment.uploading": "Enviando {{progress}}%",
   "chat.attachment.processing": "Processando {{progress}}%",
   "chat.attachment.document": "Documento anexado",
+  "chat.attachment.maxReached": "Máximo de {{max}} documentos anexados",
   "chat.skillsPalette.paramError": "Não foi possível ler os parâmetros de /{{slug}}. Tente /{{slug}} chave=valor.",
   "chat.dictation.start": "Iniciar ditado",
   "chat.dictation.stop": "Parar ditado",

@@ -27,6 +27,14 @@ export const chatRequestSchema = z.object({
   providerId: z.string().uuid().nullable().optional(),
   model: z.string().nullable().optional(),
   attachedDocumentId: z.string().uuid().nullable().optional(),
+  // 261205-hp8 (D-01/D-03): multi-document attachment — additive-optional uuid
+  // array riding the same seam `attachedArchiveIds` uses. The array is
+  // AUTHORITATIVE when present (the server falls back to the legacy single
+  // `attachedDocumentId` only when it is absent), so old clients keep working.
+  // The 5-cap is the same bound as `attachedArchiveIds`: each attached document
+  // injects its full chunk set into the turn's ragContext, and a client must
+  // not be able to inflate that injection.
+  attachedDocumentIds: z.array(z.string().uuid("Invalid document ID")).max(5).optional(),
   isRegeneration: z.boolean().optional(),
   disableRagSearch: z.boolean().optional(),
   // 131-07 (G-131-19): the visitor locale (widget-only field — the frontend

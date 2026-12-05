@@ -77,22 +77,31 @@ function appendOptimisticUserMessage(
   workspaceId: string,
   chatId: string | null,
   content: string,
-  attachment?: StoredAttachment,
+  attachments?: StoredAttachment[],
 ): string {
   const id = `temp-user-${Date.now()}`;
   if (!chatId) return id;
   const messages = readMessages(client, workspaceId, chatId);
+  const firstAttachment = attachments?.[0];
   const message: ChatMessage = {
     id,
     role: "user",
     content,
     createdAt: new Date().toISOString(),
     status: "done",
-    ...(attachment
+    ...(attachments && attachments.length > 0
       ? {
           metadata: {
-            attachedDocumentId: attachment.id,
-            attachedDocumentName: attachment.name,
+            // 261205-hp8 (D-05): the array is canonical; the legacy single
+            // fields keep the first attachment for older consumers.
+            attachedDocumentIds: attachments.map((attachment) => attachment.id),
+            attachedDocumentNames: attachments.map((attachment) => attachment.name),
+            ...(firstAttachment
+              ? {
+                  attachedDocumentId: firstAttachment.id,
+                  attachedDocumentName: firstAttachment.name,
+                }
+              : {}),
           },
         }
       : {}),
@@ -210,7 +219,7 @@ export function useSendChatMessage({
         // A regeneration re-answers a prompt already in the thread: appending it
         // again would duplicate the user bubble.
         if (workspaceId && !input.isRegeneration) {
-          appendOptimisticUserMessage(client, workspaceId, chatId, input.content, input.attachment);
+          appendOptimisticUserMessage(client, workspaceId, chatId, input.content, input.attachments);
         }
         await sendStream(input);
       } finally {

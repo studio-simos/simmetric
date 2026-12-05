@@ -19,7 +19,7 @@ const assert = require('node:assert')
 // Build a fresh module per scenario by clearing the require cache and injecting
 // stubbed `fs.readFileSync` + `child_process.execSync`. Both must be stubbed:
 // main() reads CHANGELOG.md via fs AND runs the git diff via execSync.
-function makeScript(stubBuilder) {
+function makeScript(stubBuilder, extraOptions = {}) {
   const realFs = require('node:fs')
   const realCp = require('node:child_process')
   const orig = {
@@ -41,7 +41,7 @@ function makeScript(stubBuilder) {
     mod = require('./changelog-check.cjs')
     // Pin the dev behaviour: this suite tests the changelog rules, not whether
     // the current tree is a publication snapshot (that branch is a no-op).
-    if (typeof mod.main === 'function') mainCode = mod.main({ publicationSnapshot: false })
+    if (typeof mod.main === 'function') mainCode = mod.main({ publicationSnapshot: false, ...extraOptions })
   } finally {
     process.exit = origExit
     realFs.readFileSync = orig.readFileSync
@@ -77,7 +77,7 @@ function stubFromMap(changelogFixture, diffFixture) {
 }
 
 // baseRef: string → PR context (GITHUB_BASE_REF set); null → push context.
-function scenario(name, changelogFixture, diffFixture, baseRef, expectedExit) {
+function scenario(name, changelogFixture, diffFixture, baseRef, expectedExit, extraOptions = {}) {
   return async () => {
     const prev = process.env.GITHUB_BASE_REF
     if (baseRef === null) {
@@ -86,7 +86,7 @@ function scenario(name, changelogFixture, diffFixture, baseRef, expectedExit) {
       process.env.GITHUB_BASE_REF = baseRef
     }
     try {
-      const { mainCode, exitCode, mod } = makeScript(stubFromMap(changelogFixture, diffFixture))
+      const { mainCode, exitCode, mod } = makeScript(stubFromMap(changelogFixture, diffFixture), extraOptions)
       const code = mainCode !== null ? mainCode : exitCode
       assert.strictEqual(
         code,
@@ -206,6 +206,50 @@ const FIXTURE = {
     '- thing',
     '',
   ].join('\n'),
+  // Language gate: Italian narrative prose in [Unreleased] → exit 1.
+  italianUnreleased: [
+    '## [Unreleased]',
+    '',
+    '### Fixed',
+    '- **Rimosso il flag legacy e corretto il messaggio di errore**. La chiave è stata aggiornata.',
+    '',
+  ].join('\n'),
+  // Language gate control: the same entry written in English → exit 0.
+  englishUnreleased: [
+    '## [Unreleased]',
+    '',
+    '### Fixed',
+    '- **Removed the legacy flag and fixed the error message**. The key was updated.',
+    '',
+  ].join('\n'),
+  // Language gate exemption: Italian only inside backticks / guillemets
+  // (literal UI string quoted verbatim) → exit 0.
+  italianQuotedOnly: [
+    '## [Unreleased]',
+    '',
+    '### Fixed',
+    '- Removed the «Verificato il {data}» label and the `rimosso` helper.',
+    '',
+  ].join('\n'),
+  // Language gate: Italian prose in a RELEASED section (whole-file scan) → exit 1.
+  italianReleased: [
+    '## [Unreleased]',
+    '',
+    '## [v1.4] — 2026-08-27',
+    '',
+    '### Fixed',
+    '- **Rimosso il flag legacy e corretto il messaggio di errore**.',
+    '',
+  ].join('\n'),
+  // Language gate threshold: one incidental Italian token is below the
+  // `ITALIAN_MIN_MARKERS` bar (product/label names keep passing) → exit 0.
+  oneItalianToken: [
+    '## [Unreleased]',
+    '',
+    '### Changed',
+    '- Renamed the chiave helper used by the settings page.',
+    '',
+  ].join('\n'),
 }
 
 const DIFF = {
@@ -261,6 +305,38 @@ const tests = [
   [
     "10. D-02 fail-loud: git diff fails (missing origin/main / shallow history) → exit 1, never a silent pass (T-173-02)",
     scenario('git-failure', FIXTURE.withBullets, null, 'refs/heads/main', 1),
+  ],
+  [
+    '11. language gate: Italian prose in [Unreleased] → exit 1 (release notes are English-only)',
+    scenario('italian-unreleased', FIXTURE.italianUnreleased, DIFF.docs, null, 1),
+  ],
+  [
+    '12. language gate control: English [Unreleased] entry → exit 0',
+    scenario('english-unreleased', FIXTURE.englishUnreleased, DIFF.docs, null, 0),
+  ],
+  [
+    '13. language gate exemption: Italian only inside backticks/guillemets → exit 0',
+    scenario('italian-quoted-only', FIXTURE.italianQuotedOnly, DIFF.docs, null, 0),
+  ],
+  [
+    '14. language gate: Italian prose in a released section (whole-file scan) → exit 1',
+    scenario('italian-released', FIXTURE.italianReleased, DIFF.docs, null, 1),
+  ],
+  [
+    '15. language gate threshold: one incidental Italian token → exit 0',
+    scenario('one-italian-token', FIXTURE.oneItalianToken, DIFF.docs, null, 0),
+  ],
+  [
+    '16. language-only mode (Docs Guard): empty [Unreleased] + src diff → exit 0, src-diff rule skipped',
+    scenario('language-only-skip-diff', FIXTURE.emptyWithCategoryHeaders, DIFF.src, null, 0, {
+      languageOnly: true,
+    }),
+  ],
+  [
+    '17. language-only mode (Docs Guard): Italian prose still fails → exit 1',
+    scenario('language-only-italian', FIXTURE.italianUnreleased, DIFF.src, null, 1, {
+      languageOnly: true,
+    }),
   ],
 ]
 

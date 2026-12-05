@@ -95,7 +95,7 @@ Package manager: **pnpm 12.25.1** (pinned via `packageManager` in root `package.
 | `pnpm i18n:check` | UI string parity across the 8 locales (en, it, ru, de, es, fr, zh, pt) — fails on any missing key |
 | `pnpm knip` | Dead-code gate (allowlist in `knip.json`) |
 | `pnpm version:check` / `pnpm version:bump <ver>` | Version discipline: root major.minor ≡ latest tag; bump updates all 6 package.json files + CHANGELOG |
-| `pnpm changelog:check` | `[Unreleased]` in CHANGELOG.md must be non-empty when the PR touches `packages/*/src/**` |
+| `pnpm changelog:check` | `[Unreleased]` in CHANGELOG.md must be non-empty when the PR touches `packages/*/src/**`, and every section must be in English (release notes are extracted verbatim by `release.yml`) |
 | `pnpm audit:migrations` | Regenerates `docs/MIGRATION_AUDIT.md` after any schema change |
 | `pnpm db:migrate` / `pnpm db:seed` | Migrate + seed (workflow: edit schema → `db:generate` → `db:migrate` → `db:seed`) |
 | `pnpm audit:secrets` | Secret scan before publishing |

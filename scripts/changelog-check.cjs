@@ -2,7 +2,7 @@
 /**
  * Changelog discipline verifier (Phase 173, CL-01 / D-01 / D-02 / D-03).
  *
- * Asserts two things about the repo's CHANGELOG.md:
+ * Asserts three things about the repo's CHANGELOG.md:
  *
  * 1. CL-01 / D-01 — a PR touching a package's `src/` tree (excluding
  *    `__tests__` dirs at ANY depth under `src/`) must add at least one bullet
@@ -20,6 +20,14 @@
  *    `scripts/version-bump.cjs` generates (D-03) and `release.yml`'s awk
  *    extraction depends on (`## [TAG]` header shape staying stable).
  *
+ * 3. Language (2026-12-05) — CHANGELOG.md is the VERBATIM source of the GitHub
+ *    Release notes (`release.yml` → "Extract release notes from CHANGELOG.md"),
+ *    so narrative prose must be English. A per-section heuristic strips
+ *    non-prose spans (inline/fenced code, URLs, HTML comments, Markdown link
+ *    targets) and quoted literals (verbatim UI/error strings), then flags a
+ *    section carrying at least `ITALIAN_MIN_MARKERS` distinct Italian tokens.
+ *    The check applies to the WHOLE file, including released sections.
+ *
  * Diff-based PR detection (D-02): `git diff --name-only origin/main...HEAD`
  * (three-dot merge-base diff) when `GITHUB_BASE_REF` is set (PR context),
  * `git diff --name-only HEAD~1` otherwise (push context). A git failure
@@ -30,9 +38,10 @@
  * rename happens in Phase 175 via `version:bump`).
  *
  * Exit-code contract (mirrors `version-check.cjs`):
- *   0 = format valid AND (no src-touching files OR [Unreleased] has bullets)
- *   1 = format violation, OR src-touching PR with empty [Unreleased],
- *       OR CHANGELOG.md unreadable, OR git diff failed
+ *   0 = format valid AND prose is English AND (no src-touching files OR
+ *       [Unreleased] has bullets)
+ *   1 = format violation, OR Italian prose detected, OR src-touching PR with
+ *       empty [Unreleased], OR CHANGELOG.md unreadable, OR git diff failed
  *
  * Plain-Node CJS Script Pattern: zero deps (only `node:fs` / `node:path` /
  * `node:child_process`), `main()` returns the exit code (the thin
@@ -40,11 +49,9 @@
  * `module.exports` for testability. Paths resolve relative to `__dirname`
  * (NOT `process.cwd()`), so the script is location-independent.
  *
- * Testability: tests import `{ main, CHANGELOG, CATEGORIES, RELEASED_HEADER_RE,
- * SRC_RE, TESTS_RE, countUnreleasedBullets, validateFormat, getChangedFiles }`
- * and assert on the returned code, stubbing `fs.readFileSync` +
- * `child_process.execSync` via the require-cache-clear + injection pattern from
- * `version-check.test.cjs`.
+ * Testability: tests require `{ main }` and assert on the returned code,
+ * stubbing `fs.readFileSync` + `child_process.execSync` via the
+ * require-cache-clear + injection pattern from `version-check.test.cjs`.
  */
 
 const fs = require('node:fs')
@@ -78,6 +85,163 @@ const SRC_RE = /^packages\/[^/]+\/src\//
 // `packages/frontend/src/components/ui/__tests__/`). A top-level-only regex
 // would false-positive exit 1 on test-only PRs touching nested test dirs.
 const TESTS_RE = /^packages\/[^/]+\/src\/(?:[^/]+\/)*__tests__\//
+
+// Language gate (2026-12-05): CHANGELOG.md is the VERBATIM source of the
+// GitHub Release notes (`release.yml` → "Extract release notes from
+// CHANGELOG.md"), so every narrative sentence must be written in English.
+// The check is a high-precision heuristic, not a language identifier: it
+// strips all non-prose spans (inline/fenced code, URLs, HTML comments,
+// Markdown link targets) and quoted literals (which may legitimately quote
+// an Italian UI/error string verbatim), then counts DISTINCT Italian tokens.
+// A section is flagged when at least ITALIAN_MIN_MARKERS distinct markers
+// survive — one incidental token (a product name, an Italian label) does not
+// fail the gate, a real Italian sentence does. Keep the list conservative:
+// shared English words (`per`, `con`, `non`, `file`, `test`, `model`, ...)
+// are deliberately absent.
+const ITALIAN_MIN_MARKERS = 2
+const ITALIAN_MARKERS = [
+  // unmistakable function words / accented forms
+  'è', 'più', 'già', 'però', 'perché', 'poiché', 'affinché', 'nonché', 'bensì', 'così',
+  'cioè', 'città', 'virtù', 'può', 'ciò', 'sarà', 'hanno', 'sono', 'viene', 'vengono',
+  'venga', 'della', 'delle', 'degli', 'dello', 'nella', 'nelle', 'negli', 'nello',
+  'alla', 'alle', 'allo', 'agli', 'sulla', 'sulle', 'sullo', 'sugli',
+  'dal', 'dai', 'dalla', 'dalle', 'dallo', 'dagli',
+  'del', 'dei', 'al', 'sul', 'sui', 'nel', 'nei',
+  'questo', 'questa', 'questi', 'queste', 'quello', 'quella', 'quelli', 'quelle',
+  'anche', 'ancora', 'senza', 'ogni', 'quindi', 'ovvero', 'invece', 'durante',
+  'attraverso', 'entro', 'oltre', 'sotto', 'sopra', 'nessun', 'nessuna',
+  'alcun', 'alcuna', 'proprio', 'propria', 'stesso', 'stessa', 'stessi', 'stesse',
+  'tramite', 'presso', 'qualora', 'altrimenti',
+  // Italian changelog participles (Italian-only forms)
+  'rimosso', 'rimossa', 'rimossi', 'rimosse', 'aggiunto', 'aggiunta', 'aggiunti', 'aggiunte',
+  'corretto', 'corretta', 'corretti', 'corrette', 'risolto', 'risolta', 'risolti', 'risolte',
+  'introdotto', 'introdotta', 'introdotti', 'introdotte', 'sostituito', 'sostituita',
+  'sostituiti', 'sostituite', 'aggiornato', 'aggiornata', 'aggiornati', 'aggiornate',
+  'eliminato', 'eliminata', 'eliminati', 'eliminate', 'spostato', 'spostata',
+  'spostati', 'spostate', 'esteso', 'estesa', 'estesi', 'estese',
+  'documentato', 'documentata', 'documentati', 'documentate',
+  'verificato', 'verificata', 'verificati', 'verificate',
+  'rinominato', 'rinominata', 'rinominati', 'rinominate',
+  'abilitato', 'abilitata', 'disabilitato', 'disabilitata',
+  'configurato', 'configurata', 'configurati', 'configurate',
+  'implementato', 'implementata', 'implementati', 'implementate',
+  // Italian nouns used throughout this changelog
+  'correzione', 'correzioni', 'modifica', 'modifiche', 'aggiunta', 'aggiunte',
+  'rimozione', 'rimozioni', 'aggiornamento', 'aggiornamenti', 'impostazioni',
+  'impostazione', 'configurazione', 'configurazioni', 'documentazione',
+  'migrazione', 'migrazioni', 'fornitore', 'fornitori', 'riga', 'righe',
+  'colonna', 'colonne', 'tabella', 'tabelle', 'chiave', 'chiavi',
+  'segreto', 'segreti', 'errore', 'errori', 'messaggio', 'messaggi',
+  'permesso', 'permessi', 'richiesta', 'richieste',
+  'risposta', 'risposte', 'verifica', 'verifiche', 'esecuzione', 'esecuzioni',
+  'installazione', 'installazioni', 'autenticazione', 'autorizzazione',
+  'cancellazione', 'creazione', 'lettura', 'scrittura', 'scritture',
+  'pianificazione', 'salvataggio', 'caricamento', 'esportazione', 'importazione',
+  'notifica', 'notifiche', 'pannello', 'pannelli', 'pagina', 'pagine',
+  'sezione', 'sezioni', 'elenco', 'liste', 'lista', 'valore', 'valori',
+  'campo', 'campi', 'pulsante', 'pulsanti', 'finestra', 'finestre',
+  'barra', 'barre', 'icona', 'icone', 'immagine', 'immagini',
+  'cartella', 'cartelle', 'progetto', 'progetti', 'azienda', 'aziende',
+  'organizzazione', 'organizzazioni', 'licenza', 'licenze', 'ambiente', 'ambienti',
+  'produzione', 'sviluppo', 'comando', 'comandi', 'pacchetto', 'pacchetti',
+  'dipendenza', 'dipendenze', 'versione', 'versioni', 'modello', 'modelli',
+  'rischio', 'rischi', 'difetto', 'difetti', 'comportamento', 'comportamenti',
+  'esattamente', 'direttamente', 'silenziosamente', 'immediatamente',
+  'attivazione', 'disattivazione', 'selezione', 'selezioni', 'invocazione',
+  'traduzione', 'comparazione', 'comparazioni', 'funzione', 'funzioni',
+  'registrazione', 'registrazioni', 'protezione', 'montaggio',
+  'rimontaggio', 'riparazione', 'riparazioni', 'fallimento', 'fallimenti',
+  'risoluzione', 'risoluzioni', 'validazione', 'intercettazione',
+  'destinazione', 'destinazioni', 'definizione', 'definizioni',
+  'partizione', 'partizioni', 'partizionamento', 'riallineamento',
+  'rigenerazione', 'documento', 'documenti', 'argomento', 'argomenti',
+  'informazioni', 'mutazione', 'mutazioni', 'esenzione', 'esenzioni',
+  'motivazione', 'motivazioni', 'ricalibrazione', 'violazione', 'violazioni',
+  'duplicazione', 'sostituzione', 'assegnazione', 'dichiarazione',
+  'invalidazione', 'corruzione', 'restrizioni', 'conversazione',
+  'conversazioni', 'spiegazione', 'misurazione', 'ordinamento',
+  'arricchimento', 'estrazione',
+]
+
+// Non-prose spans that may legitimately contain Italian text: inline/fenced
+// code, URLs, HTML comments, Markdown link targets, and quoted literals
+// (straight, curly and guillemet) — the last ones are runtime UI/error
+// strings quoted verbatim, not narrative prose.
+const NON_PROSE_RES = [
+  /```[\s\S]*?```/g,
+  /`[^`\n]*`/g,
+  /<!--[\s\S]*?-->/g,
+  /https?:\/\/\S+/g,
+  /«[^»]*»/g,
+  /“[^”]*”/g,
+  /"[^"]*"/gs,
+]
+const ITALIAN_SUFFIX_RE = /\b[a-zà-ù]+(?:zione|zioni|mente|ità|aggio|aggi|mento|menti)\b/gi
+
+/**
+ * Remove every non-prose span from a changelog fragment, leaving only the
+ * narrative text the language heuristic should inspect.
+ * @param {string} text
+ * @returns {string}
+ */
+function stripNonProse(text) {
+  let out = text
+  for (const re of NON_PROSE_RES) out = out.replace(re, ' ')
+  // Keep the visible label of a Markdown link, drop the target.
+  return out.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+}
+
+/**
+ * Return the set of distinct Italian markers found in the narrative prose.
+ * Markers are matched as whole words (accented letters included) plus the
+ * unambiguous Italian suffixes (-zione, -zioni, -mente, -ità, -aggio,
+ * -mento, -menti).
+ * @param {string} text
+ * @returns {Set<string>}
+ */
+function findItalianMarkers(text) {
+  const prose = stripNonProse(text).toLowerCase()
+  const found = new Set()
+  for (const marker of ITALIAN_MARKERS) {
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp('(^|[^a-zà-ù])' + escaped + '(?![a-zà-ù])', 'i')
+    if (re.test(prose)) found.add(marker)
+  }
+  for (const suffix of prose.match(ITALIAN_SUFFIX_RE) || []) {
+    found.add(suffix.toLowerCase())
+  }
+  return found
+}
+
+/**
+ * Scan each `## [` section (plus the preamble) and report sections whose
+ * narrative prose carries at least `ITALIAN_MIN_MARKERS` distinct Italian
+ * markers.
+ * @param {string} changelog full CHANGELOG.md content
+ * @returns {{ header: string, markers: string[] }[]}
+ */
+function findItalianSections(changelog) {
+  const sections = []
+  let current = { header: '(preamble)', lines: [] }
+  for (const line of changelog.split('\n')) {
+    if (line.startsWith('## [')) {
+      sections.push(current)
+      current = { header: line, lines: [] }
+      continue
+    }
+    current.lines.push(line)
+  }
+  sections.push(current)
+
+  const violations = []
+  for (const section of sections) {
+    const markers = findItalianMarkers(section.lines.join('\n'))
+    if (markers.size >= ITALIAN_MIN_MARKERS) {
+      violations.push({ header: section.header, markers: [...markers].sort() })
+    }
+  }
+  return violations
+}
 
 /**
  * Count bullet lines under the `## [Unreleased]` section (D-01).
@@ -188,6 +352,35 @@ function main(options = {}) {
       console.error('✗ ' + CHANGELOG + ': ' + err)
     }
     return 1
+  }
+
+  // Language gate: the CHANGELOG is the verbatim source of the GitHub Release
+  // notes, so Italian narrative prose is a release-notes defect, not a style
+  // preference. Quoted literals and code are exempt (stripNonProse).
+  const italianSections = findItalianSections(changelog)
+  if (italianSections.length > 0) {
+    for (const section of italianSections) {
+      console.error(
+        '✗ ' + CHANGELOG + ': Italian prose in ' + section.header +
+          ' (markers: ' + section.markers.slice(0, 8).join(', ') +
+          (section.markers.length > 8 ? ', …' : '') + ')'
+      )
+    }
+    console.error('  Write the changelog and the release notes in English. Keep literal UI/error strings quoted verbatim.')
+    return 1
+  }
+
+  // Language-only mode: Docs Guard runs this script on a docs-only push, where
+  // the main CI workflow (and its src-diff discipline) is skipped and the
+  // checkout has no usable base for `git diff` (fetch-depth: 1). Format and
+  // language still run; the "src changed ⇒ [Unreleased] bullet" rule does not.
+  const languageOnly =
+    options.languageOnly !== undefined
+      ? options.languageOnly
+      : process.env.CHANGELOG_LANGUAGE_ONLY === '1'
+  if (languageOnly) {
+    console.log('✓ format valid and prose is English (language-only mode: src-diff rule skipped)')
+    return 0
   }
 
   // The public release repository is a whole-tree SNAPSHOT: every sync commit

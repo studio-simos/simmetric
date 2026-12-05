@@ -102,7 +102,7 @@ overrides:
   # license-checker-rseidelsohn -> @npmcli/arborist. Revert if the suite fails.
   glob@10.5.0: 14.0.6
   glob@13.0.6: 14.0.6
-  minimatch@9.0.9: 11.0.9
+  minimatch@9.0.9: 11.0.10
   test-exclude@7.0.2: 8.0.0
   # quick 261031-rvn (SECURITY): express 5.3.0 asks for ^2.3.0 but the pinned
   # resolution stays below the fix for 1243074 (DoS via trailing bytes after a
@@ -152,7 +152,7 @@ overrides:
   # minimatch <11.0.1 (1244012) is fixed at 11.0.1. The 10.2.6 instance is the
   # one under glob (swagger-jsdoc) and readdir-glob (archiver); 11 keeps the
   # `Minimatch` class both consumers instantiate with `new`.
-  minimatch@10.2.6: 11.0.9
+  minimatch@10.2.6: 11.0.10
   # quick 260831-sqr (CI fix): nwsapi 2.2.27 (pulled by jsdom 26.1.0 via
   # jest-environment-jsdom@30.5.0, lockfile bump f46604ec) blocks the jsdom
   # event loop ~14-17s SYNCHRONOUSLY in the Radix popover-open selector path
@@ -171,8 +171,14 @@ overrides:
   # vulnerable parents or version ranges: a global `ws` override would
   # downgrade the server's direct ws@8.x, and a global minimatch pin would
   # downgrade the already-fixed 11.0.9 copy.
-  cross-spawn@>=7.0.0 <7.1.0: 7.1.0
-  "minimatch@>=11.0.0 <11.0.7": 11.0.9
+  # 2026-12-05 (SECURITY, Dependabot alerts 47/48): the previous pins
+  # (cross-spawn 7.1.0, minimatch 11.0.9) are themselves the vulnerable
+  # versions now. cross-spawn < 7.1.1 is a Windows command-injection (high);
+  # minimatch 11.0.6–11.0.9 bypasses the shared matcher cache (low). The
+  # cross-spawn selector now includes 7.1.0 (the MCP client requests it
+  # exactly) and the minimatch selector covers the whole advisory range.
+  cross-spawn@>=7.0.0 <7.1.1: 7.1.1
+  "minimatch@>=11.0.0 <=11.0.9": 11.0.10
   ws@>=5.0.0 <5.2.8: 5.2.8
   onnxruntime-node>tar: 8.0.4
   pacote>tar: 8.0.4

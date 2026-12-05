@@ -465,6 +465,12 @@ router.post("/chat/stream", async (req: Request, res: Response) => {
     delete body.model;
     delete body.attachedArchiveIds;
     delete body.skillCall;
+    // 261205-hp8 (T-261205-hp8-01 parity): the document attachment fields are
+    // JWT-only. The widget UI has no document picker, and a raw body POSTed
+    // here would otherwise let a leaked API key ground the visitor's answer in
+    // workspace documents. Same second-hop defense-in-depth as the fields above.
+    delete body.attachedDocumentId;
+    delete body.attachedDocumentIds;
 
     // WR-05 (185-05): consume the widget row stashed by widgetTenantContext —
     // the header resolution ALREADY ran in the slot (this endpoint's identity

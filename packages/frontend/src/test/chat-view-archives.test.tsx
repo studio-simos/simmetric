@@ -40,7 +40,7 @@ import { ChatView } from "@/components/chat/chat-view";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { i18n } from "@/i18n";
 import { setToken } from "@/lib/auth-token";
-import { writeAttachment } from "@/lib/chat-attachment-storage";
+import { writeAttachments } from "@/lib/chat-attachment-storage";
 import { writeArchiveDraft } from "@/lib/chat-archive-storage";
 vi.mock("@/lib/wasm-normalizers", async () => (await import("@/test/wasm-normalizers-mock")).wasmNormalizersMockModule());
 
@@ -400,7 +400,7 @@ describe("ChatView archive selection", () => {
   });
 
   it("removes an archive without touching the file attachment", async () => {
-    writeAttachment("w1", "c1", { id: "d1", name: "Manuale.pdf" });
+    writeAttachments("w1", "c1", [{ id: "d1", name: "Manuale.pdf" }]);
     installFetch({
       chats: [chatRow({ attachedArchiveIds: ["a1"] })],
       archives: [archiveWire("a1", "Archivio uno")],

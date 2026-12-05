@@ -31,6 +31,9 @@ jest.mock("../utils/prisma", () => ({
     archiveImportJob: { create: jest.fn(), update: jest.fn() },
     uploadDraft: { update: jest.fn() },
     workspace: { findUnique: jest.fn() },
+    // 261205-jg3 (D-06): dispatchRagLeg creates the Document row before the
+    // shared forwardToCollector image branch runs.
+    document: { create: jest.fn(async () => ({ id: "doc-1" })) },
     // FT-1 + QT-4: the KB leg stamps the workspaceId into the ocrJob's result
     // JSON (the usage-ledger arm keys it) — the mock needs the method.
     ocrJob: { update: jest.fn(async () => ({})) },
@@ -84,8 +87,9 @@ jest.mock("fs", () => {
 });
 
 import fs from "fs";
-import { dispatchKbLeg, tryRestoreDraftFromOcrCopy } from "../services/uploadDraftService";
+import { dispatchKbLeg, dispatchRagLeg, tryRestoreDraftFromOcrCopy } from "../services/uploadDraftService";
 import { mockProviderGet } from "./helpers/mockStorageProvider";
+import { forwardToCollector } from "../routes/documents";
 
 const mockFsWriteFileSync = fs.writeFileSync as unknown as jest.Mock;
 const mockFsExistsSync = fs.existsSync as unknown as jest.Mock;
@@ -223,5 +227,40 @@ describe("tryRestoreDraftFromOcrCopy — byte-identical gating (Phase 210 narrow
 
     expect(tryRestoreDraftFromOcrCopy(draft)).toBe(false);
     expect(mockFsExistsSync).not.toHaveBeenCalled();
+  });
+});
+
+// =========================================================================
+// 261205-jg3 (D-01/D-06) — the RAG leg hands the image MIME to the shared
+// forwardToCollector image branch; the Document row exists before dispatch.
+// =========================================================================
+describe("dispatchRagLeg image handoff (261205-jg3)", () => {
+  it("image draft → sourceMimeType rides the forwardToCollector options after document.create", async () => {
+    const mockedForward = forwardToCollector as unknown as jest.Mock;
+    mockedForward.mockClear();
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValue({ id: "ws-1", name: "WS" });
+    (mockPrisma.document.create as jest.Mock).mockClear().mockResolvedValue({ id: "doc-1" });
+    (mockPrisma.uploadDraft.update as jest.Mock).mockResolvedValue({});
+
+    const draft = draftFixture({ mimeType: "image/png", originalName: "scan.png" });
+    const result = await dispatchRagLeg(draft);
+
+    expect(result).toEqual({ ragJobId: "doc-1" });
+    expect(mockPrisma.document.create).toHaveBeenCalledTimes(1);
+    expect(mockedForward).toHaveBeenCalledTimes(1);
+    const args = mockedForward.mock.calls[0];
+    expect(args[0]).toBe("doc-1");
+    expect(args[8]).toEqual(
+      expect.objectContaining({
+        deleteSourceOnFailure: false,
+        sourceMimeType: "image/png",
+        organizationId: "org-abc",
+      }),
+    );
+    // The row must exist before the collector dispatch (it carries the
+    // documentId the status callback settles).
+    expect((mockPrisma.document.create as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      mockedForward.mock.invocationCallOrder[0],
+    );
   });
 });

@@ -26,6 +26,7 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import path from "path";
 import fs from "fs/promises";
 import crypto from "crypto";
+import sharp from "sharp";
 import { logger } from "../utils/logger";
 import { getPdfStandardFontDataUrl } from "../utils/pdfjsFonts";
 import { renderPageToPng, PAGE_RENDER_SCALE } from "../ocr/pdfRenderer";
@@ -42,6 +43,9 @@ import {
 } from "../ocr/tesseractClient";
 import { resolveModelConfig } from "../ocr/modelRegistry";
 import { stripGroundingTags } from "../ocr/groundingCleanup";
+// 261205-jg3 (D-05/D-06): the image arm normalizes the upload buffer before
+// both engines consume it (fail-open — original buffer on error).
+import { preprocessForOcr } from "../ocr/preprocessing";
 import { getSetting } from "./systemConfigService";
 
 // ---------------------------------------------------------------------------
@@ -214,6 +218,159 @@ export async function extractTextFromPdf(
     completionTokens: totalCompletionTokens,
     totalDurationMs,
   };
+}
+
+/** 261205-jg3 (D-06): the image OCR arm returns only what forwardToCollector
+ * needs — no token split or duration (the ingest hold covers the request; no
+ * usage-ledger row is written, mirroring the RAG PDF arm's tesseract path). */
+export interface RagImageOcrResult {
+  /** Path to the temporary .txt file containing the extracted text */
+  textFilePath: string;
+  /** Number of pages processed (always 1 — a single image) */
+  pageCount: number;
+}
+
+/**
+ * 261205-jg3 hardening (security review): the decoded-raster ceilings for an
+ * OCR image. A highly compressed PNG/WEBP well under MAX_UPLOAD_SIZE_MB can
+ * still decode to an enormous raster, so the upload byte cap alone does not
+ * bound decoder memory. Pixels alone are not enough either: a 16-bit or
+ * multi-channel image multiplies the decoded size, so the budget counts
+ * width × height × channels × bytes-per-sample. 40 MP / 256 MiB are far above
+ * any realistic screenshot/scan.
+ */
+const MAX_OCR_IMAGE_PIXELS = 40_000_000;
+const MAX_OCR_IMAGE_DECODED_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Fail-closed decompression-bomb guard. `preprocessForOcr` is fail-open BY
+ * CONTRACT (it returns the ORIGINAL buffer when sharp rejects a pathological
+ * image), so a dimension check that ran after preprocessing would still hand
+ * the bomb to tesseract. Header-only metadata is read FIRST (libvips's own
+ * `limitInputPixels` refuses an over-limit raster before allocating); an
+ * unreadable header, an over-limit pixel count or an over-budget decoded
+ * raster throws before any decode.
+ */
+async function assertImagePixelsWithinLimit(imageBuffer: Buffer): Promise<void> {
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  let depth = "";
+  try {
+    const meta = await sharp(imageBuffer, { limitInputPixels: MAX_OCR_IMAGE_PIXELS }).metadata();
+    width = meta.width ?? 0;
+    height = meta.height ?? 0;
+    channels = meta.channels ?? 0;
+    depth = meta.depth ?? "";
+  } catch {
+    throw new Error("Unable to read the image for OCR: unsupported or corrupt file");
+  }
+  // sharp reports depth as libvips's real DepthEnum. complex = 2 × float
+  // (8 bytes/sample), dpcomplex = 2 × double (16). There is no "dccomplex" or
+  // "hdri" depth; an unmapped value fails closed rather than undercounting.
+  const DEPTH_BYTES: Record<string, number> = {
+    uchar: 1,
+    char: 1,
+    ushort: 2,
+    short: 2,
+    uint: 4,
+    int: 4,
+    float: 4,
+    double: 8,
+    complex: 8,
+    dpcomplex: 16,
+  };
+  const bytesPerSample = DEPTH_BYTES[depth];
+  if (!width || !height || channels <= 0 || bytesPerSample === undefined) {
+    throw new Error("Unable to read the image for OCR: unsupported or corrupt file");
+  }
+  const decodedBytes = width * height * channels * bytesPerSample;
+  if (width * height > MAX_OCR_IMAGE_PIXELS || decodedBytes > MAX_OCR_IMAGE_DECODED_BYTES) {
+    throw new Error(
+      `Image is too large for OCR (max ${MAX_OCR_IMAGE_PIXELS / 1_000_000} megapixels)`,
+    );
+  }
+}
+
+/**
+ * 261205-jg3 (D-05/D-06) — extract text from ONE uploaded image
+ * (PNG/JPEG/WEBP/TIFF) through the SAME global OCR engine resolver the PDF
+ * pipeline uses (tesseract default, ollama vision opt-in).
+ *
+ * The caller owns cleanup via `cleanupOcrTextFile`, exactly like
+ * `extractTextFromPdf`. No hallucination guard and no usage-ledger row: the
+ * extracted text is ordinary untrusted Document content and the ingest hold
+ * already covers the request.
+ *
+ * @param imageBuffer — Raw image bytes
+ * @param modelName — Vision model identifier for the ollama arm
+ * @returns Path to a temporary .txt file with the extracted text
+ */
+export async function extractTextFromImage(
+  imageBuffer: Buffer,
+  modelName: string,
+): Promise<RagImageOcrResult> {
+  // Must run before either engine decodes the buffer (see the guard's JSDoc).
+  await assertImagePixelsWithinLimit(imageBuffer);
+
+  const engine: OcrEngineName = await resolveOcrEngine();
+  let text: string;
+
+  if (engine === "tesseract") {
+    // The in-process arm: normalize the upload buffer to the JPEG q85 shape
+    // tesseract decodes best (fail-open — pre.buffer is the original on any
+    // error), then recognize the single page.
+    const ocrLangs = await resolveOcrLangs();
+    const pre = await preprocessForOcr(imageBuffer);
+    const result = await ocrPageWithTesseract(pre.buffer, 1, 1, ocrLangs);
+    text = result.text;
+    logger.info(`[rag-ocr] Image OCR done (engine=tesseract, langs=${ocrLangs})`, {
+      chars: text.length,
+      durationMs: result.durationMs,
+    });
+  } else {
+    // The ollama vision arm — mirrors the PDF branch: the admin OCR_PROMPT
+    // override (empty = legacy prompts) and the deepseek-ocr grounding-tag
+    // strip. ocrPage preprocesses the buffer at entry.
+    const modelConfig = resolveModelConfig(modelName);
+    let ocrPrompt = "";
+    try {
+      const ocrPromptSetting = await getSetting("OCR_PROMPT");
+      ocrPrompt = (ocrPromptSetting.value || "").trim();
+    } catch {
+      ocrPrompt = "";
+    }
+    const ocrResult = await ocrPage(
+      imageBuffer,
+      1,
+      1,
+      modelName,
+      modelConfig,
+      undefined,
+      false,
+      undefined, // ocrMode — no per-image mode override
+      undefined, // customInstructions — none
+      ocrPrompt || undefined,
+    );
+    text = ocrResult.markdown;
+    if (modelConfig.promptTemplate === "deepseek-ocr") {
+      text = stripGroundingTags(text);
+    }
+    logger.info(`[rag-ocr] Image OCR done (engine=ollama, model=${modelName})`, {
+      chars: text.length,
+      durationMs: ocrResult.durationMs,
+    });
+  }
+
+  // NUL bytes break the Postgres text columns downstream (same 2026-09-21
+  // incident as stripNul in documents.ts) — sanitize before writing.
+  const sanitized = text.replaceAll("\u0000", "");
+  const hash = crypto.randomBytes(8).toString("hex");
+  const textFilePath = path.resolve(TEMP_DIR, `ocr-image-${hash}.txt`);
+  await fs.mkdir(TEMP_DIR, { recursive: true });
+  await fs.writeFile(textFilePath, sanitized, "utf-8");
+
+  return { textFilePath, pageCount: 1 };
 }
 
 /**

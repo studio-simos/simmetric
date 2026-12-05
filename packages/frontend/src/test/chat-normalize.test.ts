@@ -9,6 +9,7 @@ import {
   chatTimestamp,
   normalizeChatList,
   normalizeChatMessage,
+  normalizeChatMessages,
   normalizeMetadata,
 } from "@/lib/chat-normalize";
 
@@ -97,6 +98,46 @@ describe("chatTimestamp", () => {
     expect(message.metadata).toMatchObject({
       attachedDocumentId: "d1",
       attachedDocumentName: "Manuale.pdf",
+      attachedDocumentIds: ["d1"],
+      attachedDocumentNames: ["Manuale.pdf"],
+    });
+  });
+
+  it("uses the attachedDocumentIds array when present (array wins)", () => {
+    const message = normalizeChatMessage({
+      id: "m2",
+      role: "user",
+      content: "Ciao",
+      attachedDocumentId: "d1",
+      attachedDocumentName: "A.pdf",
+      attachedDocumentIds: ["d1", "d2"],
+      attachedDocumentNames: ["A.pdf", null],
+      createdAt: "2026-11-03T10:00:00Z",
+    });
+    expect(message.metadata).toMatchObject({
+      attachedDocumentIds: ["d1", "d2"],
+      attachedDocumentNames: ["A.pdf", null],
+      // Legacy first-id fields stay populated.
+      attachedDocumentId: "d1",
+      attachedDocumentName: "A.pdf",
+    });
+  });
+
+  it("normalizeChatMessages forwards the new top-level fields", () => {
+    const [message] = normalizeChatMessages([
+      {
+        id: "m3",
+        role: "user",
+        content: "Ciao",
+        attachedDocumentIds: ["d1", "d2"],
+        attachedDocumentNames: ["A.pdf", "B.pdf"],
+      },
+    ]);
+    expect(message?.metadata).toMatchObject({
+      attachedDocumentIds: ["d1", "d2"],
+      attachedDocumentNames: ["A.pdf", "B.pdf"],
+      attachedDocumentId: "d1",
+      attachedDocumentName: "A.pdf",
     });
   });
 });

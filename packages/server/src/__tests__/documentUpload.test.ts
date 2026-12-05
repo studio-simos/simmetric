@@ -50,6 +50,8 @@ jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("../services/ragOcrService", () => ({
   extractTextFromPdf: jest.fn(),
+  // 261205-jg3 (D-06): the direct chat upload's image branch OCRs to text.
+  extractTextFromImage: jest.fn(),
   cleanupOcrTextFile: jest.fn(),
 }));
 
@@ -72,6 +74,7 @@ import {
 } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
+import { extractTextFromImage } from "../services/ragOcrService";
 // Mock-surface handles (jest.mock factories hoist above the imports — the
 // live handles live here and are mutated per-test).
 import { mockProviderPut, mockGetStorageProvider, mockProviderDelete } from "./helpers/mockStorageProvider";
@@ -521,6 +524,139 @@ describe("POST /api/documents/upload — provider seam (Phase 184)", () => {
       expect(putInvoked).toBeLessThan(unlinkInvoked);
     } finally {
       unlinkSpy.mockRestore();
+    }
+  });
+});
+// =========================================================================
+// 261205-jg3 (D-01/D-05/D-06) — a chat image upload is accepted as
+// OCR-to-text: the route creates the Document and forwardToCollector (fire-
+// and-forget) calls extractTextFromImage with the provider bytes.
+// =========================================================================
+describe("POST /api/documents/upload — image OCR-to-text (261205-jg3)", () => {
+  const mockedExtractImage = extractTextFromImage as jest.Mock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockProviderPut.mockReset().mockResolvedValue({ key: "k", size: 9 });
+    mockGetStorageProvider.mockReset().mockResolvedValue({
+      put: mockProviderPut,
+      get: jest.fn().mockResolvedValue(Buffer.from("png-bytes")),
+      getReadStream: jest.fn(),
+      delete: jest.fn(),
+      exists: jest.fn(),
+    });
+    (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
+      if (args?.where?.id === adminWithWorkspaceAccess.id) return Promise.resolve(adminWithWorkspaceAccess);
+      return Promise.resolve(null);
+    });
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      ...workspaceFixture(true),
+      organizationId: "22222222-2222-4222-8222-222222222222",
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      if (args?.where?.userId === adminWithWorkspaceAccess.id && args?.where?.workspaceId === WS_ID) {
+        return Promise.resolve({ userId: adminWithWorkspaceAccess.id, workspaceId: WS_ID });
+      }
+      return Promise.resolve(null);
+    });
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.document.create as jest.Mock).mockImplementation((args: any) =>
+      Promise.resolve({ id: "doc-new", workspaceId: WS_ID, ...args.data }),
+    );
+    // The guarded processing claim in forwardToCollector must win.
+    (prisma.document.updateMany as jest.Mock).mockReset().mockResolvedValue({ count: 1 });
+    mockedExtractImage
+      .mockReset()
+      .mockResolvedValue({ textFilePath: "/tmp/ocr-image-abc.txt", pageCount: 1 });
+  });
+
+  it("uploads receipt.png → 201 and forwardToCollector OCRs the bytes to text", async () => {
+    const previousGetSetting = (getSetting as jest.Mock).getMockImplementation();
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "EMBEDDING_MODEL") return { value: "Xenova/all-MiniLM-L6-v2" };
+      if (key === "OCR_DEFAULT_MODEL") return { value: "glm-ocr:latest" };
+      if (key === "OCR_ENABLED") return { value: "true" };
+      return { value: "" };
+    });
+
+    try {
+      const token = generateTestToken(adminWithWorkspaceAccess.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${token}`)
+        .attach("file", Buffer.from("png-bytes"), { filename: "receipt.png", contentType: "image/png" })
+        .field("workspaceId", WS_ID);
+
+      expect(res.status).toBe(201);
+
+      // forwardToCollector is fire-and-forget — flush a few event-loop turns.
+      for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+
+      expect(mockedExtractImage).toHaveBeenCalledTimes(1);
+      expect(mockedExtractImage.mock.calls[0][0]).toBeInstanceOf(Buffer);
+    } finally {
+      if (previousGetSetting) (getSetting as jest.Mock).mockImplementation(previousGetSetting);
+      else (getSetting as jest.Mock).mockReset();
+    }
+  });
+
+  // Security review: gate/dispatch predicate parity — an image labeled
+  // application/octet-stream must reach the fail-closed gate via its extension.
+  it("rejects an octet-stream .png when OCR is disabled", async () => {
+    const previousGetSetting = (getSetting as jest.Mock).getMockImplementation();
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "EMBEDDING_MODEL") return { value: "Xenova/all-MiniLM-L6-v2" };
+      if (key === "OCR_ENABLED") return { value: "false" };
+      return { value: "" };
+    });
+
+    try {
+      const token = generateTestToken(adminWithWorkspaceAccess.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${token}`)
+        .attach("file", Buffer.from("png-bytes"), {
+          filename: "scan.png",
+          contentType: "application/octet-stream",
+        })
+        .field("workspaceId", WS_ID);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("image_ocr_disabled");
+      expect(res.body.error.message).toContain("Image OCR is disabled");
+    } finally {
+      if (previousGetSetting) (getSetting as jest.Mock).mockImplementation(previousGetSetting);
+      else (getSetting as jest.Mock).mockReset();
+    }
+  });
+
+  // Security review: a config-read failure is a generic 503 — the driver
+  // message (host/port) must never reach the client.
+  it("maps an OCR config-read failure to a generic 503", async () => {
+    const previousGetSetting = (getSetting as jest.Mock).getMockImplementation();
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "EMBEDDING_MODEL") return { value: "Xenova/all-MiniLM-L6-v2" };
+      if (key === "OCR_ENABLED") throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
+      return { value: "" };
+    });
+
+    try {
+      const token = generateTestToken(adminWithWorkspaceAccess.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${token}`)
+        .attach("file", Buffer.from("png-bytes"), {
+          filename: "receipt.png",
+          contentType: "image/png",
+        })
+        .field("workspaceId", WS_ID);
+
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe("image_ocr_unavailable");
+      expect(JSON.stringify(res.body)).not.toContain("ECONNREFUSED");
+    } finally {
+      if (previousGetSetting) (getSetting as jest.Mock).mockImplementation(previousGetSetting);
+      else (getSetting as jest.Mock).mockReset();
     }
   });
 });

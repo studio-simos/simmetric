@@ -153,7 +153,8 @@ export interface StreamBodyInput {
   content: string;
   chatId?: string | null;
   isRegeneration?: boolean;
-  attachment?: { id: string } | null;
+  /** Ready attachments; only their ids travel on the wire (D-03). */
+  attachments?: Array<{ id: string; name: string }>;
   selection?: ModelSelection | null;
   /** Structured `/slug` invocation; the server re-resolves and re-validates. */
   skillCall?: { slug: string; params: Record<string, string> };
@@ -174,7 +175,7 @@ export function buildStreamBody(input: StreamBodyInput): Record<string, unknown>
     content,
     chatId,
     isRegeneration = false,
-    attachment,
+    attachments,
     selection,
     skillCall,
     attachedArchiveIds,
@@ -183,7 +184,11 @@ export function buildStreamBody(input: StreamBodyInput): Record<string, unknown>
     message: content,
     ...(chatId ? { chatId } : {}),
     include_thinking: true,
-    ...(attachment ? { attachedDocumentId: attachment.id } : {}),
+    // 261205-hp8 (D-03): the server treats this array as authoritative; the
+    // legacy single field is no longer emitted from the new path.
+    ...(attachments && attachments.length > 0
+      ? { attachedDocumentIds: attachments.map((attachment) => attachment.id) }
+      : {}),
     ...(isRegeneration ? { isRegeneration: true } : {}),
     ...(selection ? { providerId: selection.providerId, model: selection.model } : {}),
     ...(skillCall ? { skillCall } : {}),

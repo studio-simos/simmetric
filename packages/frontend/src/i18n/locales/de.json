@@ -299,6 +299,7 @@
   "chat.attachment.uploading": "Wird hochgeladen: {{progress}}%",
   "chat.attachment.processing": "Wird verarbeitet: {{progress}}%",
   "chat.attachment.document": "Angehängtes Dokument",
+  "chat.attachment.maxReached": "Maximal {{max}} angehängte Dokumente",
   "chat.skillsPalette.paramError": "Die Parameter für /{{slug}} konnten nicht gelesen werden. Verwende /{{slug}} Schlüssel=Wert.",
   "chat.dictation.start": "Diktat starten",
   "chat.dictation.stop": "Diktat beenden",

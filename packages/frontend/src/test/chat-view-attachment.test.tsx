@@ -28,7 +28,7 @@ import "@/i18n";
 import { ChatView } from "@/components/chat/chat-view";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
-import { writeAttachment } from "@/lib/chat-attachment-storage";
+import { writeAttachments } from "@/lib/chat-attachment-storage";
 vi.mock("@/lib/wasm-normalizers", async () => (await import("@/test/wasm-normalizers-mock")).wasmNormalizersMockModule());
 
 const fetchMock = vi.fn();
@@ -37,7 +37,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   setToken("jwt");
   localStorage.setItem("lastWorkspaceId", "w1");
-  writeAttachment("w1", "c1", { id: "d1", name: "Manuale.pdf" });
+  writeAttachments("w1", "c1", [{ id: "d1", name: "Manuale.pdf" }]);
   fetchDocumentStatus.mockResolvedValue({
     name: "Manuale.pdf",
     status: "completed",
@@ -127,7 +127,7 @@ describe("ChatView attachments", () => {
     const options = fetchEventSource.mock.calls[0]?.[1] as RequestInit & { body: string };
     expect(JSON.parse(options.body)).toMatchObject({
       message: "Ciao",
-      attachedDocumentId: "d1",
+      attachedDocumentIds: ["d1"],
     });
   });
 });

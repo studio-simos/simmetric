@@ -207,11 +207,27 @@ router.get("/:workspaceId/chats/:chatId/messages", requireWorkspaceAccess, async
     const oldest = pageDesc[pageDesc.length - 1];
     const nextCursor = hasOlderPage && oldest ? encodeCursor(oldest.createdAt, oldest.id) : null;
 
-    // Resolve attached document names
-    const docIds = messages.map((m: { attachedDocumentId: string | null }) => m.attachedDocumentId).filter((id): id is string => id !== null);
-    const docs = docIds.length > 0
+    // 261205-hp8 (D-03/D-05): derive each message's attached-document ids from
+    // the metadata array (canonical) with the legacy single column as fallback,
+    // then resolve every unique id in ONE workspace-scoped batch. Soft-deleted
+    // and foreign ids simply resolve to null in the aligned names array (the
+    // ids array itself stays as stored, so the client renders a fallback chip).
+    const parsedWithIds = messages.map((m: { attachedDocumentId: string | null; metadata: string | null }) => {
+      const metadata = m.metadata ? parseMetadata(m.metadata) : null;
+      const metaIds =
+        metadata && Array.isArray(metadata["attachedDocumentIds"])
+          ? (metadata["attachedDocumentIds"] as unknown[]).filter(
+              (id): id is string => typeof id === "string" && id !== "",
+            )
+          : [];
+      const ids = metaIds.length > 0 ? metaIds : m.attachedDocumentId ? [m.attachedDocumentId] : [];
+      return { message: m, metadata, ids };
+    });
+
+    const allIds = Array.from(new Set(parsedWithIds.flatMap((entry) => entry.ids)));
+    const docs = allIds.length > 0
       ? await prisma.document.findMany({
-          where: { id: { in: docIds }, deletedAt: null },
+          where: { id: { in: allIds }, workspaceId, deletedAt: null },
           select: { id: true, name: true },
         })
       : [];
@@ -221,11 +237,18 @@ router.get("/:workspaceId/chats/:chatId/messages", requireWorkspaceAccess, async
     // CSW-04: parseMetadata never returns null (it returns {} on bad/empty
     // JSON), but the ternary preserves the "no metadata column → null" shape
     // callers expect (absent vs. empty metadata).
-    const parsed = messages.map((m: { attachedDocumentId: string | null; metadata: string | null }) => ({
-      ...m,
-      metadata: m.metadata ? parseMetadata(m.metadata) : null,
-      attachedDocumentName: m.attachedDocumentId ? docMap.get(m.attachedDocumentId) || null : null,
-    }));
+    const parsed = parsedWithIds.map(({ message: m, metadata, ids }) => {
+      const firstId = ids[0];
+      return {
+        ...m,
+        metadata: m.metadata ? metadata : null,
+        // Legacy fields keep the first id so existing consumers are unchanged.
+        attachedDocumentName: firstId ? docMap.get(firstId) ?? null : null,
+        // Additive multi-document fields (null entry = missing/soft-deleted doc).
+        attachedDocumentIds: ids,
+        attachedDocumentNames: ids.map((id) => docMap.get(id) ?? null),
+      };
+    });
 
     if (!envelopeMode) {
       res.json(parsed);

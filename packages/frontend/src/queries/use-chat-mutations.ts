@@ -97,18 +97,23 @@ export function useRegenerateLast({ workspaceId, chatId, send, selection }: Rege
       );
     }
 
+    // 261205-hp8 (D-05): the regeneration re-sends every attachment recorded
+    // on the prompt — the array first, the legacy single field as fallback.
+    const metadata = lastUser.metadata;
+    const documentIds = metadata?.attachedDocumentIds;
+    const documentNames = metadata?.attachedDocumentNames;
+    const attachments =
+      documentIds && documentIds.length > 0
+        ? documentIds.map((id, index) => ({ id, name: documentNames?.[index] ?? "" }))
+        : metadata?.attachedDocumentId
+          ? [{ id: metadata.attachedDocumentId, name: metadata.attachedDocumentName ?? "" }]
+          : [];
+
     await sendMessage({
       content: lastUser.content,
       isRegeneration: true,
       ...(selection ? { selection } : {}),
-      ...(lastUser.metadata?.attachedDocumentId
-        ? {
-            attachment: {
-              id: lastUser.metadata.attachedDocumentId,
-              name: lastUser.metadata.attachedDocumentName ?? "",
-            },
-          }
-        : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
     });
   }, [workspaceId, chatId, client, deleteMessage, sendMessage, selection]);
 

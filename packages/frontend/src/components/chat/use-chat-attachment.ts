@@ -8,9 +8,9 @@ import { useTranslation } from "react-i18next";
 
 import { ApiError } from "@/lib/api";
 import {
-  clearAttachment as clearStored,
-  readAttachment,
-  writeAttachment,
+  MAX_ATTACHED_DOCUMENTS,
+  readAttachments,
+  writeAttachments,
   type StoredAttachment,
 } from "@/lib/chat-attachment-storage";
 import { fetchDocumentStatus, uploadDocument } from "@/lib/upload-transport";
@@ -18,15 +18,24 @@ import { useKeyedReset } from "@/hooks/use-keyed-reset";
 
 export type ChatAttachmentStatus = "idle" | "uploading" | "processing" | "ready" | "error";
 
-export interface UseChatAttachmentReturn {
-  document: StoredAttachment | null;
-  /** Name of the file currently uploading, so the chip can show it early. */
-  pendingName: string | null;
+/** One document in the composer, tracked independently of the others. */
+export interface AttachedDocument {
+  /** Stable client-only identity: survives the id becoming known. */
+  key: string;
+  /** Server id, known once the upload succeeds. */
+  id: string | null;
+  name: string;
   status: ChatAttachmentStatus;
   progress: number;
   error: string | null;
-  attachFile: (file: File) => void;
-  remove: () => void;
+}
+
+export interface UseChatAttachmentReturn {
+  documents: AttachedDocument[];
+  /** True while a new document can still be added (D-01 cap). */
+  canAttach: boolean;
+  attachFiles: (files: File[]) => void;
+  remove: (key: string) => void;
 }
 
 interface AttachmentKey {
@@ -34,10 +43,22 @@ interface AttachmentKey {
   chatId: string | null;
 }
 
+interface PollToken {
+  cancelled: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+/** Storage only ever holds id-bearing entries (a draft cannot resume an upload). */
+function storedFrom(documents: AttachedDocument[]): StoredAttachment[] {
+  return documents
+    .filter((doc): doc is AttachedDocument & { id: string } => doc.id !== null)
+    .map((doc) => ({ id: doc.id, name: doc.name }));
+}
+
 /**
- * One document attached to the composer. Upload and ingestion polling live
- * here; the attachment is persisted per workspace+chat and stays across
- * messages until the user removes it.
+ * Up to `MAX_ATTACHED_DOCUMENTS` documents attached to the composer. Each file
+ * owns its upload, its ingestion poll and its error; the selection is persisted
+ * per workspace+chat and stays across messages until the user removes it.
  */
 export function useChatAttachment(
   workspaceId: string | null,
@@ -45,64 +66,101 @@ export function useChatAttachment(
   options?: { pollIntervalMs?: number },
 ): UseChatAttachmentReturn {
   const { t } = useTranslation();
-  const [document, setDocument] = useState<StoredAttachment | null>(null);
-  const [pendingName, setPendingName] = useState<string | null>(null);
-  const [status, setStatus] = useState<ChatAttachmentStatus>("idle");
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [documents, setDocuments] = useState<AttachedDocument[]>([]);
 
   const pollIntervalMs = options?.pollIntervalMs ?? 1500;
-  const uploadController = useRef<AbortController | null>(null);
+  /** Latest list, readable synchronously from async callbacks. */
+  const documentsRef = useRef<AttachedDocument[]>([]);
+  /** One upload controller per entry key. */
+  const uploadsRef = useRef<Map<string, AbortController>>(new Map());
+  /** One poll token per document id. */
+  const pollsRef = useRef<Map<string, PollToken>>(new Map());
+  /** Bumped on every scope switch/unmount: a stale callback does nothing. */
   const generationRef = useRef(0);
-  const pollToken = useRef<{ cancelled: boolean; timer: ReturnType<typeof setTimeout> | null }>({
-    cancelled: false,
-    timer: null,
-  });
+  const keySeqRef = useRef(0);
   const tRef = useRef(t);
 
   useEffect(() => {
     tRef.current = t;
   }, [t]);
 
-  const stopPolling = useCallback(() => {
-    pollToken.current.cancelled = true;
-    if (pollToken.current.timer) clearTimeout(pollToken.current.timer);
-    pollToken.current.timer = null;
+  const nextKey = useCallback((): string => {
+    keySeqRef.current += 1;
+    return `doc-${keySeqRef.current}`;
+  }, []);
+
+  const setDocumentsSynced = useCallback(
+    (updater: (previous: AttachedDocument[]) => AttachedDocument[]): void => {
+      const next = updater(documentsRef.current);
+      documentsRef.current = next;
+      setDocuments(next);
+    },
+    [],
+  );
+
+  const updateEntry = useCallback(
+    (key: string, patch: Partial<AttachedDocument>): void => {
+      setDocumentsSynced((previous) =>
+        previous.map((doc) => (doc.key === key ? { ...doc, ...patch } : doc)),
+      );
+    },
+    [setDocumentsSynced],
+  );
+
+  const stopPoll = useCallback((documentId: string): void => {
+    const token = pollsRef.current.get(documentId);
+    if (!token) return;
+    token.cancelled = true;
+    if (token.timer) clearTimeout(token.timer);
+    pollsRef.current.delete(documentId);
+  }, []);
+
+  const stopAllPolls = useCallback((): void => {
+    for (const documentId of [...pollsRef.current.keys()]) stopPoll(documentId);
+  }, [stopPoll]);
+
+  const abortAllUploads = useCallback((): void => {
+    for (const controller of uploadsRef.current.values()) controller.abort();
+    uploadsRef.current.clear();
   }, []);
 
   const poll = useCallback(
-    (attached: StoredAttachment, key: AttachmentKey) => {
-      stopPolling();
-      const token = { cancelled: false, timer: null as ReturnType<typeof setTimeout> | null };
-      pollToken.current = token;
+    (documentId: string, entryKey: string, attachmentKey: AttachmentKey): void => {
+      stopPoll(documentId);
+      const token: PollToken = { cancelled: false, timer: null };
+      pollsRef.current.set(documentId, token);
 
       const tick = async () => {
         if (token.cancelled) return;
         try {
-          const response = await fetchDocumentStatus(attached.id);
+          const response = await fetchDocumentStatus(documentId);
           if (token.cancelled) return;
-          setProgress(response.progress);
           if (response.status === "completed") {
-            setStatus("ready");
+            updateEntry(entryKey, { status: "ready", progress: response.progress });
             return;
           }
           if (response.status === "failed" || response.status === "cancelled") {
-            setStatus("error");
-            setError(tRef.current("chat.attachment.failed"));
+            updateEntry(entryKey, {
+              status: "error",
+              error: tRef.current("chat.attachment.failed"),
+            });
             return;
           }
-          setStatus("processing");
+          updateEntry(entryKey, { status: "processing", progress: response.progress });
           token.timer = setTimeout(tick, pollIntervalMs);
         } catch (failure) {
           if (token.cancelled) return;
           if (failure instanceof ApiError && failure.status === 404) {
-            // Deleted elsewhere: drop it quietly, the user cannot fix it here.
-            setDocument(null);
-            setPendingName(null);
-            setStatus("idle");
-            setProgress(0);
-            setError(null);
-            clearStored(key.workspaceId, key.chatId);
+            // Deleted elsewhere: drop ONLY this entry and rewrite the draft.
+            setDocumentsSynced((previous) => previous.filter((doc) => doc.key !== entryKey));
+            pollsRef.current.delete(documentId);
+            if (attachmentKey.workspaceId) {
+              writeAttachments(
+                attachmentKey.workspaceId,
+                attachmentKey.chatId,
+                storedFrom(documentsRef.current),
+              );
+            }
             return;
           }
           // A transient hiccup must not kill a healthy ingestion.
@@ -112,98 +170,136 @@ export function useChatAttachment(
 
       void tick();
     },
-    [pollIntervalMs, stopPolling],
+    [pollIntervalMs, setDocumentsSynced, stopPoll, updateEntry],
   );
 
-  // Switching chat or workspace switches attachment too: the new slot is read
-  // while rendering the transition, so no frame shows the previous chat's file.
+  // Switching chat or workspace switches the draft too: the new list is read
+  // while rendering the transition, so no frame shows the previous chat's files.
   useKeyedReset(
     `${workspaceId ?? ""}|${chatId ?? ""}`,
     () => {
-      const stored = readAttachment(workspaceId, chatId);
-      setDocument(stored);
-      setPendingName(null);
-      setStatus(stored ? "processing" : "idle");
-      setProgress(0);
-      setError(null);
+      const entries: AttachedDocument[] = readAttachments(workspaceId, chatId).map((stored) => ({
+        key: nextKey(),
+        id: stored.id,
+        name: stored.name,
+        status: "processing",
+        progress: 0,
+        error: null,
+      }));
+      documentsRef.current = entries;
+      setDocuments(entries);
     },
     { runOnMount: true },
   );
 
   useEffect(() => {
     generationRef.current += 1;
-    const stored = readAttachment(workspaceId, chatId);
-    if (stored) poll(stored, { workspaceId, chatId });
-    else stopPolling();
-    return () => {
-      // A chat or workspace change must also abort an in-flight upload.
-      uploadController.current?.abort();
-      stopPolling();
-    };
-  }, [workspaceId, chatId, poll, stopPolling]);
+    // A chat/workspace change aborts the previous scope's uploads and polls.
+    abortAllUploads();
+    stopAllPolls();
 
-  const attachFile = useCallback(
-    (file: File) => {
+    const attachmentKey: AttachmentKey = { workspaceId, chatId };
+    for (const entry of documentsRef.current) {
+      if (entry.id) poll(entry.id, entry.key, attachmentKey);
+    }
+
+    return () => {
+      generationRef.current += 1;
+      abortAllUploads();
+      stopAllPolls();
+    };
+  }, [workspaceId, chatId, poll, stopAllPolls, abortAllUploads]);
+
+  const attachFiles = useCallback(
+    (files: File[]): void => {
       if (!workspaceId) return;
+      const remaining = MAX_ATTACHED_DOCUMENTS - documentsRef.current.length;
+      if (remaining <= 0) return;
+      const accepted = files.slice(0, remaining);
+      if (accepted.length === 0) return;
 
       const generation = generationRef.current;
-      stopPolling();
-      uploadController.current?.abort();
-      const controller = new AbortController();
-      uploadController.current = controller;
+      const attachmentKey: AttachmentKey = { workspaceId, chatId };
 
-      const captured: AttachmentKey = { workspaceId, chatId };
-      setDocument(null);
-      setPendingName(file.name);
-      setStatus("uploading");
-      setProgress(0);
-      setError(null);
+      for (const file of accepted) {
+        const entryKey = nextKey();
+        const controller = new AbortController();
+        uploadsRef.current.set(entryKey, controller);
 
-      void (async () => {
-        try {
-          const uploaded = await uploadDocument({
-            file,
-            workspaceId: captured.workspaceId ?? "",
-            signal: controller.signal,
-            onProgress: (percent) => {
-              if (!controller.signal.aborted && generation === generationRef.current) {
-                setProgress(percent);
-              }
-            },
-          });
-          if (controller.signal.aborted || generation !== generationRef.current) return;
+        setDocumentsSynced((previous) => [
+          ...previous,
+          {
+            key: entryKey,
+            id: null,
+            name: file.name,
+            status: "uploading",
+            progress: 0,
+            error: null,
+          },
+        ]);
 
-          const attached = { id: uploaded.id, name: uploaded.name };
-          setPendingName(null);
-          setDocument(attached);
-          setStatus("processing");
-          setProgress(uploaded.progress);
-          writeAttachment(captured.workspaceId ?? "", captured.chatId, attached);
-          poll(attached, captured);
-        } catch (failure) {
-          if (controller.signal.aborted || generation !== generationRef.current) return;
-          if (failure instanceof DOMException && failure.name === "AbortError") return;
-          setStatus("error");
-          setError(
-            failure instanceof Error ? failure.message : tRef.current("chat.attachment.failed"),
-          );
-        }
-      })();
+        void (async () => {
+          try {
+            const uploaded = await uploadDocument({
+              file,
+              workspaceId,
+              signal: controller.signal,
+              onProgress: (percent) => {
+                if (!controller.signal.aborted && generation === generationRef.current) {
+                  updateEntry(entryKey, { progress: percent });
+                }
+              },
+            });
+            if (controller.signal.aborted || generation !== generationRef.current) return;
+            uploadsRef.current.delete(entryKey);
+
+            updateEntry(entryKey, {
+              id: uploaded.id,
+              name: uploaded.name,
+              status: "processing",
+              progress: uploaded.progress,
+            });
+            writeAttachments(
+              attachmentKey.workspaceId ?? "",
+              attachmentKey.chatId,
+              storedFrom(documentsRef.current),
+            );
+            poll(uploaded.id, entryKey, attachmentKey);
+          } catch (failure) {
+            uploadsRef.current.delete(entryKey);
+            if (controller.signal.aborted || generation !== generationRef.current) return;
+            if (failure instanceof DOMException && failure.name === "AbortError") return;
+            updateEntry(entryKey, {
+              status: "error",
+              error:
+                failure instanceof Error ? failure.message : tRef.current("chat.attachment.failed"),
+            });
+          }
+        })();
+      }
     },
-    [workspaceId, chatId, poll, stopPolling],
+    [workspaceId, chatId, nextKey, poll, setDocumentsSynced, updateEntry],
   );
 
-  const remove = useCallback(() => {
-    uploadController.current?.abort();
-    uploadController.current = null;
-    stopPolling();
-    setDocument(null);
-    setPendingName(null);
-    setStatus("idle");
-    setProgress(0);
-    setError(null);
-    clearStored(workspaceId, chatId);
-  }, [workspaceId, chatId, stopPolling]);
+  const remove = useCallback(
+    (key: string): void => {
+      const entry = documentsRef.current.find((doc) => doc.key === key);
+      uploadsRef.current.get(key)?.abort();
+      uploadsRef.current.delete(key);
+      if (entry?.id) stopPoll(entry.id);
 
-  return { document, pendingName, status, progress, error, attachFile, remove };
+      setDocumentsSynced((previous) => previous.filter((doc) => doc.key !== key));
+      if (workspaceId) {
+        writeAttachments(workspaceId, chatId, storedFrom(documentsRef.current));
+      }
+    },
+    [workspaceId, chatId, stopPoll, setDocumentsSynced],
+  );
+
+  return {
+    documents,
+    canAttach: documents.length < MAX_ATTACHED_DOCUMENTS,
+    attachFiles,
+    remove,
+  };
 }
