@@ -35,7 +35,11 @@ RUN cd packages/wasm-core-node && node build.mjs && test -s native/rrf.node
 # source — un edit al pack X NON re-keys e NON ricompila i pack Y/Z (nel linear
 # file il chain faceva re-eseguire tutti i pack a valle, il probe l'ha smascherato).
 # ============================================================
-FROM node:26-alpine AS base
+# 2026-12-05 (release v0.36.5 fix): the floating `node:26-alpine` tag moved to
+# Alpine 3.25, which no longer ships postgresql16 / clang16-dev / llvm16-dev.
+# Pin the minor Alpine tag so the all-in-one runtime keeps the PG16 toolchain
+# its existing data volumes depend on (see the runtime-stage comment below).
+FROM node:26-alpine3.24 AS base
 
 RUN npm install -g corepack@0.36.0 && corepack enable
 
@@ -90,7 +94,7 @@ RUN pnpm --filter widget build:widget
 # ============================================================
 # Stage 2: Runtime
 # ============================================================
-FROM node:26-alpine AS runtime
+FROM node:26-alpine3.24 AS runtime
 
 RUN npm install -g corepack@0.36.0 && corepack enable
 
@@ -99,10 +103,11 @@ WORKDIR /app
 # Install PostgreSQL 16, supervisord, git, poppler-utils (PDF rendering), and
 # the pgvector extension (D-08 Phase 91-01: air-gap bundle — the extension .so
 # + .control + .sql are installed offline; no internet at boot).
-# node:26-alpine is Alpine 3.24: the apk postgresql-pgvector package is built
-# against postgresql18 (the distro default) — it would force a PG16→PG18
-# upgrade and break existing all-in-one data volumes. We therefore keep PG16
-# and build pgvector 0.8.1 from source against postgresql16-dev (Phase 181).
+# node:26-alpine3.24 is Alpine 3.24 (pinned above): the apk postgresql-pgvector
+# package is built against postgresql18 (the distro default) — it would force a
+# PG16→PG18 upgrade and break existing all-in-one data volumes. We therefore
+# keep PG16 and build pgvector 0.8.1 from source against postgresql16-dev
+# (Phase 181).
 # hadolint ignore=DL3018
 RUN apk add --no-cache \
   postgresql16 \

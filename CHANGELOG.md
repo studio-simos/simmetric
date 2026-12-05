@@ -27,6 +27,11 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+## [v0.36.6] — 2026-12-05
+
+### Fixed
+- **The all-in-one image builds again on the current Node base image.** The floating `node:26-alpine` tag moved to Alpine 3.25, which no longer ships `postgresql16`, `postgresql16-client`, `postgresql16-contrib`, `postgresql16-dev`, `clang16-dev` or `llvm16-dev`; the release's `apk add` failed with `unable to select packages` and only the all-in-one image was missing from `v0.36.5` (the other five published normally). Both stages are now pinned to `node:26-alpine3.24`, the Alpine line that still carries the PostgreSQL 16 toolchain the existing all-in-one data volumes depend on; upgrading to PostgreSQL 17/18 remains a separate, operator-facing migration.
+
 ## [v0.36.5] — 2026-12-05
 
 ### Added
