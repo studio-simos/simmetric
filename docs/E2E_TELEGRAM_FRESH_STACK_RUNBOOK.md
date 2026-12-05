@@ -1,16 +1,16 @@
 # E2E — Telegram Fresh-Stack Runbook (WINDOWS #36 evidence tier)
 
-**What this runbook is for:** the single remaining evidence tier of the
+**What this runbook is for:** the evidence tier of the
 `connectors-telegram.spec.ts (e)` 21st-message throttle burst — the row must
-pass **WITHOUT retry absorption on a fresh operator stack** (the WINDOWS #36
-verbatim wording). Historical context: the (e) row was flaky under the
+pass **WITHOUT retry absorption on a fresh operator stack** (the acceptance
+criterion for this tier). Historical context: the (e) row was flaky under the
 `withSessionLock` release/delete gap (198 D-09, ~2/3 of pre-fix runs skipped
 the D-10 trip). The root cause was FIXED (WINDOWS #37, 2026-10-06: gate
 armed before awaiting the prior tail + identity-guarded finally delete,
-deterministic pins peak=1). What is NOT yet recorded is a fresh-stack run
-whose (e) row passes at attempt 1 — this runbook produces exactly that
-evidence and, once pasted into the verify-work phase, flips WINDOWS #36 to
-`resolved`.
+deterministic pins peak=1). A fresh-stack run whose (e) row passes at
+attempt 1 was recorded on 2026-11-29 (WINDOWS #36 then flipped to `fixed`) —
+this runbook reproduces exactly that evidence and, once pasted into the
+verify-work phase, supports WINDOWS #36's `fixed` closure.
 
 **Who runs this:** the operator (the owner side). Every command is exact —
 no interpretation required. Claude/the agent never substitutes for the run:
@@ -28,7 +28,7 @@ WINDOWS #36 flips **only** with this run's evidence.
 | 4 | Workspace dependencies installed | `pnpm install` |
 | 5 | `@simmetric-chat/shared` built | `pnpm --filter @simmetric-chat/shared build` (playwright boots server/widget with plain `tsx`, which resolves `shared/dist`) |
 | 6 | Frontend built | `pnpm --filter frontend build` (playwright boots the frontend via `vite preview`) |
-| 7 | No `LICENSE_KEY` requirement for this run | The connector specs are community features since the Phase 247 restore: `connectors-telegram.spec.ts` carries no licence gate, so it runs under the `community` profile too. (The arms that still self-skip without an Enterprise licence are: `widget-embed.spec.ts` (lines 74-75); `widget-origin-allowlist.spec.ts` (lines 48-49); the `widget_enabled` arms of `widget-ownership.spec.ts` (quota surface at line 153, widget creation at lines 185-187, grant journey at lines 205-207, admin quota table at line 288); the widget-workspace-archive `beforeAll` gate in `widget-workspace-archive.spec.ts` (line 300); the widget-context chat arm of `dlp-document-pipeline.spec.ts` (lines 471 and 477); the widget-strip pin of `custom-skills.spec.ts` (line 868); the audit-log step of `marketplace-lifecycle.spec.ts` (line 268); and `agency-hierarchy.spec.ts` (line 44, Enterprise seat tier). Independently of licence, `plugin-real-ui.spec.ts` self-skips when the private plugin package is not loaded.) |
+| 7 | No `LICENSE_KEY` requirement for this run | The connector specs are community features since the Phase 247 restore: `connectors-telegram.spec.ts` carries no licence gate, so it runs under the `community` profile too. (The arms that still self-skip without an Enterprise licence are: `widget-embed.spec.ts` (lines 74-75); `widget-origin-allowlist.spec.ts` (lines 50-51); the `widget_enabled` arms of `widget-ownership.spec.ts` (quota surface at line 153, widget creation at lines 185-187, grant journey at lines 205-207, admin quota table at line 288); the widget-workspace-archive `beforeAll` gate in `widget-workspace-archive.spec.ts` (line 300); the widget-context chat arm of `dlp-document-pipeline.spec.ts` (lines 471 and 477); the widget-strip pin of `custom-skills.spec.ts` (line 868); the audit-log step of `marketplace-lifecycle.spec.ts` (line 268); and `agency-hierarchy.spec.ts` (line 44, Enterprise seat tier). Independently of licence, `plugin-real-ui.spec.ts` self-skips when the private plugin package is not loaded.) |
 | 8 | No listeners on the playwright ports (`:3000`/`:3211`/`:5173` MUST be free) | `ss -ltnH` plus `lsof -ti :3000 -ti :3211 -ti :5173` both empty — the stale-listener preflight in `playwright.config.ts` only emits `console.warn` (around lines 155-162, within the preflight block at 94-163), but every `webServer` sets `reuseExistingServer: false`, so Playwright cannot bind the busy port and the run fails. **`docker ps` first** (2026 runbook note: a docker-proxied simmetric-chat-server container owns :3000 while invisible to `lsof` — stop it). Stale `tsx watch` dev bootstraps also block the plain-`tsx` boot ("EADDRINUSE") — stop them. The collector is NOT in the Playwright trio (:3210 is only relevant if you boot it by hand). |
 | 9 | E2E DB `simmetricchat_e2e` FRESH (drop → create → migrate → seed) | **Perché:** `playwright.config.ts` reindirizza `DATABASE_URL` su `simmetricchat_e2e` SOLO quando l'URL contiene `host.docker.internal`; altrimenti il rewrite NO-OP e la run colpisce il DB di dev `simmetricchat` (mai mutate). **Il percorso sicuro è l'override esplicito (uguale per entrambe le forme):**
 
@@ -131,9 +131,9 @@ passes under the shipped config.
 1. Paste BOTH report summaries into the verify-work conversation (the
    default-config run + the `--retries=0` confirming run, with exit codes).
 2. The row's fresh-stack, no-retry-absorption pass completes the evidence
-   tier. WINDOWS #36 then reads **resolved** with the wording kept verbatim:
-   *"the connectors-telegram.spec (e) 21-message burst must pass WITHOUT
-   retry absorption on a fresh operator stack"* — plus the run date and the
+   tier. WINDOWS #36 then reads **fixed**, recording that the
+   connectors-telegram.spec (e) 21-message burst passed WITHOUT retry
+   absorption on a fresh operator stack — plus the run date and the
    two report exit codes.
 3. NEVER flip the row without the run: a green row recorded from a
    degraded/reused stack or absorbed by a retry (attempt ≥ 2) does NOT

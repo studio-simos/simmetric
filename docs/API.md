@@ -222,13 +222,13 @@ Mount wiring lives in `createApp()` in `packages/server/src/index.ts`. Several r
 | GET | `/api/auth/sso/status` | Public | Whether SSO login is available (Enterprise) |
 | GET | `/api/auth/auth-config` | Public | Bootstrap contract: `resetViaEmail`, `allowSelfRegistration`, `maxUploadBytes` (the live upload cap; config-read failure fails closed to defaults), `maxAvatarBytes` (the effective profile-image cap resolved DB > ENV > 512 KB default; config-read failure fails closed to the default), plus the UI language policy `enabledLanguages` (`UiLanguageCode[]`) and `defaultUiLanguage` (both fail open to all eight codes / `"it"` when the policy cannot be read) |
 | GET | `/api/auth/me` | Auth | Current user profile |
-| GET | `/api/auth/users` | Auth | User listing — visibility-scoped (admin = whole org; agency = self + sub-users; regular user = self only; the widget service account is hidden) |
+| GET | `/api/auth/users` | Auth | User listing — visibility-scoped (admin = whole install; agency = self + sub-users; regular user = self only; the widget service account is hidden) |
 | POST | `/api/auth/change-password` | Auth | Change own password |
 | POST | `/api/auth/set-initial-password` | Auth | First-login password rotation |
 | POST | `/api/auth/forgot-password` | Public (reset limiter; 404 when `AUTH_RESET_VIA_EMAIL` is off) | Request a reset link — uniform response for known and unknown accounts |
 | POST | `/api/auth/reset-password` | Public (reset limiter) | Consume a reset token and set the new password; one uniform 400 for expired/used/unknown tokens |
 | POST | `/api/auth/admin-reset-password` | Admin | Reset a user's password |
-| POST | `/api/auth/ldap/login` | Public (rate limited) | Composite LDAP login (mounted after the plugin loaders; serves the local-auth fallback when the `SsoConfig` row reports provider `ldap`, 404 otherwise). An MFA-enrolled account is refused here with `403 { code: "mfa_sso_deferred" }`; locked/unavailable guards answer 403 / 503 with `mfa_locked` / `mfa_unavailable` |
+| POST | `/api/auth/ldap/login` | Public (rate limited) | Composite LDAP login (mounted after the plugin loaders; serves the local-auth fallback when the `SsoConfig` row reports provider `ldap`, or when an env-only LDAP deployment sets any `LDAP_*` key with `LDAP_FALLBACK_TO_LOCAL` not false; 404 otherwise). An MFA-enrolled account is refused here with `403 { code: "mfa_sso_deferred" }`; locked/unavailable guards answer 403 / 503 with `mfa_locked` / `mfa_unavailable` |
 | GET | `/api/users` | Auth | List users — visibility-scoped (admin = whole install; others = self plus sponsored sub-users) |
 | POST | `/api/users/me/personal-workspace` | Auth | Create the onboarding personal workspace (community core — no license gate) |
 | GET/PUT/PATCH | `/api/users/:id` | Auth | User profile read/update |
@@ -448,7 +448,7 @@ Community plugin-manager admin surface, mounted at `/api/plugins`. Every route r
 | POST | `/api/plugins/:id/verify-license` | `plugins:manage` | Probe-only re-verification (never persists) |
 | POST | `/api/plugins/restart` | `plugins:manage` | `202 { restarting: true }` then a graceful shutdown (supervisor or operator restarts the process) |
 
-Install failures use the plugin-manager's own `{ error, code }` shape (not the canonical envelope): `INVALID_FORMAT`, `MISSING_PACKAGE_JSON`, `MISSING_REGISTER`, `INVALID_SLUG`, `INVALID_PACKAGE_NAME`, `UNSAFE_ENTRY`, `ENTRY_NOT_LOADABLE`, `DUPLICATE_ENTRY`, `PLUGIN_ENABLED`, `NOT_FOUND` (400), and `DUPLICATE_SLUG` (409).
+Install failures use the plugin-manager's own `{ error, code }` shape (not the canonical envelope): `INVALID_FORMAT`, `MISSING_PACKAGE_JSON`, `MISSING_REGISTER`, `INVALID_SLUG`, `INVALID_PACKAGE_NAME`, `UNSAFE_ENTRY`, `ENTRY_NOT_FOUND`, `ENTRY_NOT_LOADABLE`, `DUPLICATE_ENTRY` (400), and `DUPLICATE_SLUG` (409). Uninstall uses the same error type but maps `NOT_FOUND` → 404 and `PLUGIN_ENABLED` → 409 (both as a flat `{ error }`, no `code`); any other uninstall error is 400.
 
 Plugins may also serve their own built assets: a plugin that registers an asset mount gets one same-origin, authenticated route per mount at the plugin-chosen prefix, installed by `installPluginAssetRoutes()` after every loader has run (`packages/server/src/routes/pluginAssets.ts`). Auth is either the signed, path-scoped `plugin_assets` HttpOnly cookie minted with the authenticated manifest response (so a native `import()` can authenticate) or a Bearer token; only `GET`/`HEAD` are allowed (405 otherwise), and `..`/NUL traversal is rejected with 404. A community build registers no mounts, so no such route exists.
 

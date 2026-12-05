@@ -1,6 +1,6 @@
 {
   "name": "@simmetric-chat/collector",
-  "version": "0.36.6",
+  "version": "0.37.0",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "scripts": {
@@ -17,12 +17,12 @@
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
     "@lancedb/lancedb": "^0.41.0",
-    "@langchain/core": "^1.5.0",
+    "@langchain/core": "^1.5.2",
     "@langchain/textsplitters": "^1.0.2",
     "@simmetric-chat/shared": "workspace:*",
     "@zilliz/milvus2-sdk-node": "^3.0.10",
     "apache-arrow": "21.2.0",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "chromadb": "^3.5.0",
     "cors": "^2.8.6",
     "express": "^5.3.0",

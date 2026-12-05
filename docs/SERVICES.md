@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # Server Services
 
-This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — **153 modules** (top-level TypeScript service files) that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `enterpriseLoader.ts` at boot).
+This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — **154 modules** (top-level TypeScript service files) that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `pluginLoaderCore.ts` at boot, via the thin `enterpriseLoader.ts` facade).
 
 ## Service Domains
 
@@ -102,7 +102,7 @@ This document describes the service layer of the Simmetric Chat server (`package
 - **`webhookService.ts`** — `dispatchWebhookEvent`. Fan-out of events (`*` or explicit list) to enabled webhook URLs with retry/backoff (`MAX_RETRIES = 3`), non-blocking.
 - **`widgetAnalyticsService.ts`** — `recordWidgetEvent`, `getWidgetAnalyticsDaily`, `getWidgetTopicDistribution`, `getWidgetAnalyticsSummary`. Topic classification-backed analytics for widget conversations.
 - **`widgetCacheBustService.ts`** — `fireWidgetCacheBust`. Fire-and-forget HTTP POST to the widget service's config cache-bust endpoint (5-minute widget config cache).
-- **`avatarService.ts`** — `createAvatarUpload`, `avatarFileFilter`, `extractUserIdFromFilename`, `resizeAvatar`, `deleteOldAvatars`, `removeAvatarFiles`, `AVATAR_SIZES` (sizes 32/64/128, max 512 KB). Note: Web Push lives in `routes/push.ts` (`sendPushNotification` with VAPID), not in a service module.
+- **`avatarService.ts`** — `createAvatarUpload`, `avatarFileFilter`, `extractUserIdFromFilename`, `resizeAvatar`, `deleteOldAvatars`, `removeAvatarFiles`, `AVATAR_SIZES` (sizes 32/64/128; default cap 512 KB, configurable and clamped to 64–5120 KB). Note: Web Push lives in `routes/push.ts` (`sendPushNotification` with VAPID), not in a service module.
 
 ### Schedulers & jobs (pg-boss cron, production boot)
 
@@ -126,7 +126,7 @@ All schedulers run only when `getBoss()` is non-null; otherwise they log a warn 
 - **`redisService.ts`** — `getRedis`. Lazy ioredis singleton; `null` when `REDIS_URL` absent or connection fails (consumers check `getRedis() !== null`).
 - **`distributedLock.ts`** — `withDistributedLock` (its `getRedlock` singleton is internal, deliberately not exported). Redlock-based mutex for cross-instance jobs and reapers (`retryCount 0` = skip-on-busy, returning `null`); when Redis is absent it runs the routine locally and leaves the caller's own guards authoritative.
 - **`encryptionService.ts`** — `encrypt`, `decrypt`, `getDecryptKeyChain`, `maskApiKey`. AES-256-GCM; key from `ENCRYPTION_KEY` (base64, 32 raw bytes) when set, else legacy `scryptSync(JWT_SECRET)` derivation (backward-compatible).
-- **`seedService.ts`** — exports `seedServiceAccount`, `seedWidgetApiKey`, `seedBootstrapAdmin`, `seedDatabase`; `seedPermissions`, `seedRoles`, `seedMenuSections` (plus `seedBuiltinSkills`, `seedProviderPresets`, `seedBuiltinDlpPatterns`) are internal helpers. Idempotent bootstrap seeding. The MCP catalog seed `seedCatalogEntries` is not part of this module — it is exported from `packages/server/prisma/seed.ts`.
+- **`seedService.ts`** — exports `seedServiceAccount`, `seedWidgetApiKey`, `seedBootstrapAdmin`, `seedDatabase`, `seedProviderPresets`; `seedPermissions`, `seedRoles`, `seedMenuSections` (plus `seedBuiltinSkills`, `seedBuiltinDlpPatterns`) are internal helpers. Idempotent bootstrap seeding. The MCP catalog seed `seedCatalogEntries` is not part of this module — it is exported from `packages/server/prisma/seed.ts`.
 - **`topicClassificationService.ts`** — `classifyTopic`, `TOPIC_CATEGORIES` (`pricing | support | product | technical | general`). LLM prompt classification with "general" fallback.
 - **Backfill scripts** — one-shot migrations: `rawSourcesRenameBackfill` (`renameRawToRawSources`), `archivePageTitleBackfill` (`backfillArchivePageTitles`), `searchVectorMultiBackfill` (`backfillSearchVectorMulti`), `archiveLocalLLMOnlyPropagation` (`backfillLocalLLMOnlyPropagation`).
 
@@ -166,7 +166,7 @@ await redis.set(`key`, value, "EX", ttl);
 }
 ```
 
-The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 13 production-boot cron jobs registered at `packages/server/src/index.ts:1496-1538` (other schedulers — OCR pipeline, synthesis pipeline, connector poll, wiki consistency — register outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
+The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 14 pg-boss scheduler initializers registered at `packages/server/src/index.ts:1496-1538` (12 cron jobs + 2 one-shot DLP queue consumers; other schedulers — OCR pipeline, synthesis pipeline, connector poll, wiki consistency — register outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
 
 ### Pattern 3 — Agent skills consume services directly
 

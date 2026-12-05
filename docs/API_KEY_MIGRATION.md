@@ -70,7 +70,7 @@ their bcrypt hashes are dropped.
 to `yes` (or `1` / `true`) if the PR carries a destructive migration (for
 example while reconciling a pre-squash chain — the re-baseline runbook in
 `docs/MIGRATION_SAFETY.md` requires it for `prisma migrate resolve` too). This
-is case #2 from `docs/MIGRATION_SAFETY.md:189` ("Schema refactor with explicit
+is case #2 from `docs/MIGRATION_SAFETY.md:227` ("Schema refactor with explicit
 consent"). Without this variable the PR's CI is red with
 `::error::Destructive Prisma migration(s) detected`.
 
@@ -194,7 +194,7 @@ returns 500 (fail-loud, not 401).
 
 ## Related documents
 
-- `docs/MIGRATION_SAFETY.md:189` — case #2 ("Schema refactor with explicit
+- `docs/MIGRATION_SAFETY.md:227` — case #2 ("Schema refactor with explicit
 consent"), the precedent this migration cites; its "Re-baseline Runbook"
 covers reconciling a pre-squash database.
 - `docs/MIGRATION_AUDIT.md` — the regenerated audit report; it lists 63

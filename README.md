@@ -3,7 +3,7 @@
 
 A real Enterprise-grade, Local-First, Privacy-First AI chat Workspace with RAG, RBAC, and Full Air-Gap capability — for teams that need Strict Data Residency, Offline Operations, and Fine-Grained Access Control.
 
-[![Version](https://img.shields.io/badge/version-0.36.4-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.37.0-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D26-green)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-12.25.1-orange)](https://pnpm.io)
@@ -22,7 +22,7 @@ Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access con
 
 ## Features at a glance
 
-- **Hybrid RAG** — vector + PostgreSQL FTS (RRF), source citations, document upload (PDF/MD/CSV/DOCX/XLSX/PPTX, YouTube transcripts)
+- **Hybrid RAG** — vector + PostgreSQL FTS (RRF), source citations, document upload (PDF/MD/CSV/DOCX/XLSX/PPTX, YouTube transcripts), up to 5 documents attached per chat message (persistent until removed), and PNG/JPEG/WEBP/TIFF images ingested as OCR-to-text rather than embedded directly
 - **ReAct agent** — reason-then-act orchestrator with built-in skills (`rag_search`, `workspace_memory`, `document_temp_process`) and pluggable MCP tools
 - **Usage & cost quotas** — per-user/group token quotas with an hourly reset sweep, a hold-and-settle cost-quota engine (`QuotaBalance`/`QuotaHold`) settling €-in-cents at the usage seam, a named-plan tier catalog (`QUOTA_COST_TIERS`), and a kind-based token metering wall (reserve-before-call, exact true-up at settle); per-model cost accounting with per-currency cost endpoints
 - **Chat connectors** — inbound chat channels: Telegram (webhook/polling), Discord (Gateway), Slack (Events API + HMAC verify), WhatsApp Cloud API — the four platform adapters are in-tree in the community build behind the shared `PlatformAdapter` contract, configured through the admin API
@@ -31,7 +31,8 @@ Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access con
 - **Wiki knowledge engine** — workspace-scoped multi-page archives with wikilinks, graph view, and AI-synthesized wiki pages with a per-archive schema prompt
 - **Custom skills** — `/slug-skill` invocable prompt skills with workspace scoping and a `max_skills` freemium limit (community 3, enterprise unlimited)
 - **Document DLP** — async per-workspace PII scan with numbered placeholders, AES-256-GCM encrypted originals, and permission-gated unmask (`dlp:unmask`)
-- **OCR** — in-process tesseract.js OCR for image-based PDFs and scanned documents by default (air-gapped), with an optional Ollama vision-model engine for higher quality
+- **Security hardening** — image OCR is bounded before decode (≤40 MP, ≤256 MiB decoded raster, fail-closed) and configuration failures return a generic `503` without leaking internals; production dependencies are kept patched, with `pnpm deps:check:audit` reporting zero high/critical production advisories
+- **OCR** — in-process tesseract.js OCR for image-based PDFs, scanned documents, and uploaded PNG/JPEG/WEBP/TIFF images (OCR-to-text only, never direct image embedding) by default (air-gapped), with an optional Ollama vision-model engine for higher quality
 - **Synthesis pipeline** — multi-document synthesis with contradiction detection, budget tracking, and selective approval
 - **Backups** — scheduled and on-demand, encrypted, with retention policies (Enterprise)
 - **i18n** — 8 locales (en, it, ru, de, fr, es, zh, pt) with parity checks
@@ -96,7 +97,7 @@ The seeded account carries `mustChangePassword=true`, so on first login you are 
 
 ## Usage examples
 
-**Chat with your documents (RAG):** upload PDFs, Markdown, CSV, DOCX, XLSX, or PPTX from the Documents page; the collector parses, chunks, and embeds them. Then ask a question in chat — the ReAct agent calls `rag_search` (hybrid vector + FTS with RRF) and answers with source citations and relevance scores.
+**Chat with your documents (RAG):** in chat, attach up to five documents to a message — they stay attached until you remove them, and images (PNG/JPEG/WEBP/TIFF) are accepted as OCR-to-text, never embedded directly. You can also upload PDFs, Markdown, CSV, DOCX, XLSX, or PPTX from the Documents page; the collector parses, chunks, and embeds them. Then ask a question — the ReAct agent calls `rag_search` (hybrid vector + FTS with RRF) and answers with source citations and relevance scores.
 
 **Connect external models:** open Settings and add a provider preset (Ollama is the local default; OpenAI, Anthropic, OpenRouter, Gemini, and OpenAI-compatible presets like DeepSeek or Mistral are one click). Select the model per chat from the model selector (or the dedicated model-picker page), or compare two models side by side with Ctrl/Cmd+Shift+M.
 
@@ -154,7 +155,7 @@ Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Widget | Preact 10 + Vite 8 — loader bundle served by the widget service, Tailwind CSS 4 |
 | WASM core | Rust (wasm-bindgen, `wasm32-unknown-unknown`) via wasm-pack 0.15.1 — client DLP pre-filter, structural normalizers, RRF fusion; napi-rs native addon for the server |
 | State | TanStack Query + Zustand (persisted client stores) + React Context |
-| Database | PostgreSQL 16 |
+| Database | PostgreSQL 16 (compose default) · PostgreSQL 19 (all-in-one image) |
 | Scale layer (optional) | Redis 7 — auth cache, token revocation, SSE fan-out, distributed locks, connector poll election, MCP OAuth refresh lease, cross-instance cache invalidation, Redis-backed rate limits (graceful in-memory fallback when absent) |
 | Job queue | pg-boss (Postgres-backed) — 14 production-only jobs (12 crons + 2 one-shot DLP queues) + the every-mode wiki-consistency cron and connector poll ticker; OCR + synthesis stay setInterval 10s pollers |
 | Schema/migrations | Prisma 7 (`@prisma/adapter-pg` driver adapter) |
@@ -205,7 +206,7 @@ Interactive API docs (Swagger / OpenAPI 3.0) are served at `/api-docs` when the 
 docker compose --env-file .env -f docker/docker-compose.yml up --build -d
 ```
 
-The server image compiles the native RRF addon in a digest-pinned `rust:1.99-alpine` stage and copies only `native/rrf.node` into the runtime image; the frontend image builds the `.wasm` in its own digest-pinned Rust stage before `copy-wasm.mjs` gates the bundle.
+The server image compiles the native RRF addon in a digest-pinned `rust:1.99-alpine` stage and copies only `native/rrf.node` into the runtime image; the frontend image builds the `.wasm` in its own digest-pinned Rust stage before `copy-wasm.mjs` gates the bundle. The all-in-one `docker/Dockerfile` is pinned to `node:26-alpine3.25` and bundles PostgreSQL 19 with the distro's prebuilt pgvector 0.8.7; its entrypoint fails closed on a `PG_VERSION` other than 19, so existing PostgreSQL 16 volumes need the one-time dump/restore in [docs/MIGRATION_SAFETY.md](docs/MIGRATION_SAFETY.md#postgresql-major-upgrade-all-in-one-image).
 
 Full guide (multi-container Compose, single-container all-in-one for air-gapped environments, Coolify stack, dev overrides): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
@@ -243,7 +244,7 @@ pnpm wasm:build   # Build the Rust -> WASM core into packages/wasm-core/pkg (nee
 pnpm check:wasm   # Assert the expected pkg/ artifacts exist after wasm:build
 pnpm --filter @simmetric-chat/wasm-core-node build  # Native RRF addon (turbo does this for server dev/build/test)
 pnpm db:generate  # Regenerate Prisma client
-pnpm db:seed      # Seed default roles, permissions, templates, config
+pnpm db:seed      # Seed roles, permissions, menu sections, MCP catalog, provider presets, system config, service account, admin/demo users, builtin DLP patterns (templates seed at server boot)
 ```
 
 ## License

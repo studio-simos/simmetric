@@ -33,7 +33,7 @@ import { getSetting } from "./systemConfigService";
  * retention value, reaper-invisible (done drafts are already excluded by
  * the reaper's parseStatus selector).
  */
-export const STORAGE_ATTRIBUTION_HORIZON_DAYS = 36500; // 100 years
+const STORAGE_ATTRIBUTION_HORIZON_DAYS = 36500; // 100 years
 
 export function attributionHorizonExpiry(now = new Date()): Date {
   return new Date(now.getTime() + STORAGE_ATTRIBUTION_HORIZON_DAYS * 86400000);
@@ -84,7 +84,7 @@ const EPOCH = new Date(0);
  * Latest reset anchor for a user/kind, or null when never reset.
  * (D-02: the anchor bounds the rolling window; history is immutable.)
  */
-export async function latestAnchor(userId: string, kind: QuotaKind) {
+async function latestAnchor(userId: string, kind: QuotaKind) {
   return prisma.quotaReset.findFirst({
     where: { userId, kind },
     orderBy: { at: "desc" },

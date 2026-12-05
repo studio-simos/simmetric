@@ -13,11 +13,11 @@
  *      every run (no manual narrative; a defensible audit names every
  *      dependency — 972+ packages individually enumerated).
  *
- * `pnpm licenses list` reports `Unknown` for 3 packages (combine-errors,
- * flatbuffers, pause) where the license is detected from a shipped file (LICENSE or README)
- * rather than the `package.json` field; the report footnotes their actual
- * licenses (MIT, Apache-2.0, MIT) detected by license-checker-rseidelsohn
- * so the audit is complete.
+ * `pnpm licenses list` reports `Unknown` for 1 package (flatbuffers) where
+ * the license is detected from a shipped file (LICENSE or README) rather
+ * than the `package.json` field; the report footnotes its actual license
+ * (Apache-2.0) detected by license-checker-rseidelsohn so the audit is
+ * complete.
  *
  * `--check` (Phase 254, QUAL-01, T-254-02) compares the artifacts that WOULD
  * be generated against the ones on disk and writes nothing. The audit file's
@@ -41,11 +41,9 @@ const AUDIT_FILE = path.join(ROOT, 'docs', 'LICENSE_AUDIT.md')
 const BEGIN = '<!-- BEGIN AUTO-GENERATED — do not edit below this line, run `node scripts/generate-notices.cjs` -->'
 const END = '<!-- END AUTO-GENERATED -->'
 
-// The 3 `Unknown` packages reported by `pnpm licenses list` and their actual
-// licenses as detected by license-checker-rseidelsohn (Pitfall 5).
+// The 1 `Unknown` package reported by `pnpm licenses list` and its actual
+// license as detected by license-checker-rseidelsohn (Pitfall 5).
 const UNKNOWN_FOOTNOTES = [
-  { name: 'combine-errors', actual: 'MIT' },
-  { name: 'pause', actual: 'MIT' },
   { name: 'flatbuffers', actual: 'Apache-2.0 (detected as "Custom: LICENSE.txt" by license-checker-rseidelsohn)' },
 ]
 

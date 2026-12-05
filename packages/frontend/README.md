@@ -97,9 +97,9 @@ Vite fa da proxy (`src/lib/dev-proxy.ts`):
 
 | Prefisso | Destinazione |
 |---|---|
+| `^/widget/` | widget service (`:3211`) |
+| `^/api/(sessions\|config\|chat\|lead)(/\|$)` | widget service (`:3211`) |
 | `/api`, `/avatars`, `/branding`, `/webstudio` | API server (`:3000`) |
-| `/widget/` | widget service (`:3211`) |
-| `/api/(sessions\|config\|chat\|lead)` | widget service (`:3211`) |
 
 Le prime due regole del widget precedono il generico `/api`; le regex tengono
 `/widgets` (la superficie admin della SPA) sull'origine dell'app. Il proxy
@@ -235,13 +235,15 @@ Apri una chat con risposte già presenti e controlla:
 
 Con il backend su `:3000`:
 
-1. apri `/uploads` (voce "Caricamenti" nella sidebar se hai la sezione
-   `uploads`) e carica un file;
+1. apri `/uploads` (card "Caricamenti" nella pagina `/strumenti`, se la sezione
+   `uploads` è abilitata) e carica un file;
 2. segui la coda: progresso di caricamento, poi `In attesa → In elaborazione →
    Pronto` nella pagina `/documents`;
 3. elimina un documento dalla tabella e conferma la rimozione;
 4. senza la sezione `uploads` o `documents` nelle `menuSections`, le rotte
-   corrispondenti riportano a `/` e le voci spariscono dalla sidebar.
+   corrispondenti reindirizzano a `/` tramite `KnowledgeGate`; le card
+   "Documenti" e "Caricamenti" di `/strumenti` non dichiarano un `menuSection`,
+   quindi restano visibili (la sidebar non le elenca comunque).
 
 ### Allegati in chat
 
@@ -274,8 +276,12 @@ Con il backend su `:3000`:
   localStorage `simmetric-language` sia nel cookie omonimo; una preferenza
   preesistente solo in localStorage viene copiata nel cookie all'avvio e vale
   dalla richiesta successiva.
-- `src/i18n/resources.ts` è l'unico elenco delle locale incluse: aggiungere un
-  bundle lì (e l'endonimo nel menu) è l'unico modo per offrire una lingua.
+- Le locale incluse sono definite in più punti che vanno tenuti allineati:
+  `packages/shared/src/constants/uiLanguages.ts` (`UI_LANGUAGE_CODES`, la tupla
+  canonica ordinata delle 8 locale), `src/i18n/resources.ts` (i bundle
+  effettivamente importati, tipizzati con `satisfies Record<UiLanguageCode, …>`)
+  e la lista `LOCALES` hardcoded in `scripts/i18n-check.mjs`. Aggiungere una
+  lingua richiede di aggiornare tutti e tre (più l'endonimo nel menu).
 
 ## Convenzioni
 
@@ -286,8 +292,11 @@ Con il backend su `:3000`:
   `@tanstack/react-start/server-only`.
 - `src/routeTree.gen.ts` è generato dal plugin TanStack Router a ogni build:
   non modificarlo a mano (ESLint lo ignora).
-- Ogni file sotto `src/**` inizia con l'header SPDX AGPL-3.0-or-later; crea i
-  file e lancia `node scripts/add-headers.cjs` dalla root.
+- Ogni file `.ts`/`.tsx` creato a mano sotto `src/**` inizia con l'header SPDX
+  AGPL-3.0-or-later; crea i file e lancia `node scripts/add-headers.cjs` dalla
+  root. Lo script salta di proposito `src/routeTree.gen.ts` (generato) e le
+  primitive shadcn/ui vendorizzate in `src/components/ui/` (tranne
+  `form-field.tsx`) e `src/lib/utils.ts`, che mantengono l'header MIT upstream.
 - ESLint 10 flat config vive in questo package (`eslint.config.js`); niente
   Prettier/Biome. Alcune rule sono `warn` intenzionalmente: non "sistemarle"
   come drive-by.

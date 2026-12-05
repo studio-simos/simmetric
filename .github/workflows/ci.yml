@@ -475,13 +475,16 @@ jobs:
   # axios mocks); any suite that expects a live collector will fail loudly rather
   # than silently skip — fix the suite, do not add a fake collector.
   #
-  # BLOCKING GATE since 2026-10-31. Measured against a pristine
-  # pgvector/pgvector:pg16 database with this job's own env block below:
-  # 27 suites pass, 2 suites are skip-gated on live external LLM providers
-  # (ocrReliability: OLLAMA_BASE_URL; nativeToolsIntegration: Ollama / OpenAI /
-  # Anthropic credentials — 7 tests total, self-skipping and documented in
-  # their headers), 0 failures, ~36s wall. Both skipped suites still execute
-  # their provider-independent tests. The clean-DB blockers are fixed:
+  # BLOCKING GATE since 2026-10-31, re-measured on PostgreSQL 19 (2026-12-05).
+  # Measured against a pristine pgvector/pgvector:pg19 database with this
+  # job's own env block below: 28 suites pass, 2 suites are skip-gated on live
+  # external LLM providers (ocrReliability: OLLAMA_BASE_URL;
+  # nativeToolsIntegration: Ollama / OpenAI / Anthropic credentials — 7 tests
+  # total, self-skipping and documented in their headers), 0 failures, ~21s
+  # wall. Both skipped suites still execute their provider-independent tests.
+  # PG19 is the all-in-one image's database (Alpine 3.25); the collector
+  # integration job and test-e2e keep PG16, so both majors stay covered. The
+  # clean-DB blockers are fixed:
   # jest.setup.integration.ts now pins DATABASE_URL to the per-file worker DB
   # at setup-module evaluation time (so module-scope Prisma imports no longer
   # bind to the empty base DB), memories has a corrective additive migration
@@ -492,7 +495,7 @@ jobs:
     needs: lint-and-typecheck
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg19
         env:
           POSTGRES_USER: simmetricchat
           POSTGRES_PASSWORD: simmetricchat
@@ -1067,10 +1070,10 @@ jobs:
     runs-on: ubuntu-latest
     # Both real-database gates are blocking: `test-integration-collector` and
     # `test-integration-server` are green on a pristine database (the latter
-    # measured 2026-10-31: 27/27 reported suites pass, 2 external-LLM-gated
-    # suites self-skip with documented reasons, 0 failures, ~36s). A release
-    # build that never ran the real-database suites is exactly the hole this
-    # pair exists to close.
+    # re-measured 2026-12-05 on PostgreSQL 19: 28/28 reported suites pass,
+    # 2 external-LLM-gated suites self-skip with documented reasons,
+    # 0 failures, ~21s). A release build that never ran the real-database
+    # suites is exactly the hole this pair exists to close.
     needs: [lint-and-typecheck, test-unit, test-integration-server, test-integration-collector, test-airgap, migration-safety-check, license-policy-check, audit-prod, repo-boundary-check, compose-config]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

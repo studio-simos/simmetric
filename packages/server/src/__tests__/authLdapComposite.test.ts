@@ -63,6 +63,18 @@ import { authRateLimiter } from "../middleware/rateLimit";
 import { login as realLogin } from "../services/authService";
 import { logEvent } from "../services/eventLogService";
 import { setLoginGuard } from "../services/loginGuardRegistry";
+import { getEnv } from "../config/env";
+
+// Base env for the mocked getEnv (no LDAP_* keys): the env-only LDAP cases
+// spread this and add the keys they exercise. Reset in beforeEach so a test's
+// mockReturnValue cannot leak into the next one.
+const BASE_ENV = {
+  JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+  NODE_ENV: "test",
+  SERVER_PORT: 3000,
+  SESSION_EXPIRY: 86400000,
+  ALLOW_REGISTRATION: true,
+};
 
 // The enterprise route stand-in. Configurable per-test:
 //  - behavior "defer": the fallback-eligible arm — calls next() with ZERO
@@ -141,6 +153,7 @@ async function primeLocalUser(): Promise<void> {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  (getEnv as jest.Mock).mockReturnValue({ ...BASE_ENV });
   enterpriseBehavior = "defer";
   enterpriseExecutionCount = 0;
   // Phase 12: process-global guard slot — always reset (Pitfall 2).
@@ -319,6 +332,64 @@ describe("authLdapComposite — community build (no enterprise plugin)", () => {
       .send({ username: "u", password: "p" });
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: "Not found" });
+  });
+});
+
+describe("authLdapComposite — env-only LDAP (no SsoConfig row)", () => {
+  it("env LDAP config with fallback enabled (default) ⇒ local auth serves", async () => {
+    enterpriseBehavior = "defer";
+    (prisma.ssoConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (getEnv as jest.Mock).mockReturnValue({
+      ...BASE_ENV,
+      LDAP_URL: "ldap://directory.example.com:389",
+    });
+    await primeLocalUser();
+    const res = await request(buildApp())
+      .post("/api/auth/ldap/login")
+      .send({ username: "localoperator", password: "local-secret-123" });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      user: expect.objectContaining({ id: "local-user-001" }),
+      token: expect.any(String),
+    });
+    expect(enterpriseExecutionCount).toBe(1);
+  });
+
+  it("env LDAP config with LDAP_FALLBACK_TO_LOCAL=false ⇒ 404 (path not served)", async () => {
+    enterpriseBehavior = "defer";
+    (prisma.ssoConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (getEnv as jest.Mock).mockReturnValue({
+      ...BASE_ENV,
+      LDAP_URL: "ldap://directory.example.com:389",
+      LDAP_FALLBACK_TO_LOCAL: false,
+    });
+    await primeLocalUser();
+    const res = await request(buildApp())
+      .post("/api/auth/ldap/login")
+      .send({ username: "localoperator", password: "local-secret-123" });
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("a staged saml row stays authoritative even with LDAP_* env keys ⇒ 404", async () => {
+    enterpriseBehavior = "defer";
+    (prisma.ssoConfig.findFirst as jest.Mock).mockResolvedValue({
+      id: "c1",
+      provider: "saml",
+      enabled: true,
+    });
+    (getEnv as jest.Mock).mockReturnValue({
+      ...BASE_ENV,
+      LDAP_URL: "ldap://directory.example.com:389",
+    });
+    await primeLocalUser();
+    const res = await request(buildApp())
+      .post("/api/auth/ldap/login")
+      .send({ username: "localoperator", password: "local-secret-123" });
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
   });
 });
 

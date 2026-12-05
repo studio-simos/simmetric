@@ -43,8 +43,10 @@ services together. The operator does not type any of these.
 
 The template does **not** interpolate encryption material. `ENCRYPTION_KEY` and
 `API_KEY_HMAC_SECRET` are provisioned by the server entrypoint into the
-`server-storage` volume. Do not add them to the compose file, even empty: an
-empty value would shadow the provisioned key.
+`server-storage` volume. Do not add them to the compose file with a value: an
+operator-supplied value always wins over the provisioned one, and a mismatched
+value would invalidate the persisted key material. An empty value is safe — the
+entrypoint treats it as unset and restores the persisted key or generates one.
 
 ## What the operator does
 
@@ -165,7 +167,7 @@ safe because Redis holds only cache and pub/sub state.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Deploy stops at `pull access denied` or `unauthorized` for `ghcr.io/...` | The GHCR packages are not anonymously pullable, or the server has no registry login. | Make the six packages public (owner action), or add a registry credential to the Coolify server. A Service template cannot carry registry credentials. |
+| Deploy stops at `pull access denied` or `unauthorized` for `ghcr.io/...` | The GHCR packages are not anonymously pullable, or the server has no registry login. | Make the four GHCR packages public (owner action), or add a registry credential to the Coolify server. A Service template cannot carry registry credentials. |
 | Login succeeds, but the session cookie is not marked `Secure`; absolute URLs come out as `http://` | The standalone frontend image bakes `nginx.conf`, which forwards `$scheme`; behind a TLS-terminating proxy nginx sees HTTP. | Use the `simmetric-chat-frontend-coolify` image (built with `NGINX_CONF_FILE=nginx.coolify.conf`), which forwards the edge-declared protocol. The template already pins it. |
 | SSR logs connection errors to `127.0.0.1:3000`; the first response renders in the fallback language | `SSR_API_ORIGIN` is missing, so Nitro SSR calls its own loopback instead of the server container. | Set `SSR_API_ORIGIN=http://server:3000` on the `frontend` service. The template already does. |
 | Collector reports `allowRemoteModels=false` and the first embedding fails | The collector image is air-gap-safe by default and downloads no model at runtime. On a fresh install the embedding model is not in the cache. | Pre-seed the `xenova-cache` volume with the embedding model, or opt in explicitly by setting `HF_ALLOW_REMOTE_MODELS=true` on the `collector` service after reviewing the egress. |

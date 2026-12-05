@@ -1,8 +1,8 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-03T16:20:02+01:00
+**Generated:** 2026-12-05T18:17:43+01:00
 **Command:** `pnpm licenses list --json --prod`
-**Total packages:** 969
+**Total packages:** 968
 
 > Full enumeration of every production dependency in the pnpm workspace,
 > grouped by license ID. A defensible audit names each dependency, not
@@ -19,10 +19,10 @@ misdetected SPDX strings) are justified in
 | (MIT AND Zlib) | pako | 1.0.11 | https://github.com/nodeca/pako | — |
 | (MIT OR CC0-1.0) | type-fest | 0.20.2, 5.10.0 | https://github.com/sindresorhus/type-fest#readme | Sindre Sorhus |
 | (MIT OR GPL-3.0-or-later) | jszip | 3.10.2 | https://github.com/Stuk/jszip#readme | Stuart Knightley |
-| (MPL-2.0 OR Apache-2.0) | dompurify | 3.5.0 | https://github.com/cure53/DOMPurify | Dr.-Ing. Mario Heiderich, Cure53 |
+| (MPL-2.0 OR Apache-2.0) | dompurify | 3.5.1 | https://github.com/cure53/DOMPurify | Dr.-Ing. Mario Heiderich, Cure53 |
 | 0BSD | tslib | 2.9.1 | https://www.typescriptlang.org/ | Microsoft Corp. |
 | Apache-2.0 | @aws-sdk/checksums | 3.1002.7 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/checksums | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/client-s3 | 3.1175.0, 3.1183.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-s3 | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/client-s3 | 3.1184.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-s3 | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/core | 3.981.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/core | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/credential-provider-env | 3.972.86 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-env | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/credential-provider-http | 3.972.89 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-http | AWS SDK for JavaScript Team |
@@ -32,7 +32,7 @@ misdetected SPDX strings) are justified in
 | Apache-2.0 | @aws-sdk/credential-provider-process | 3.972.86 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-process | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/credential-provider-sso | 3.973.30 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-sso | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/credential-provider-web-identity | 3.972.92 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-web-identity | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/lib-storage | 3.1175.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/lib/lib-storage | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/lib-storage | 3.1184.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/lib/lib-storage | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/middleware-sdk-s3 | 3.972.92 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/middleware-sdk-s3 | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/nested-clients | 3.998.5 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/nested-clients | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws-sdk/signature-v4-multi-region | 3.996.52 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/signature-v4-multi-region | AWS SDK for JavaScript Team |
@@ -212,7 +212,7 @@ misdetected SPDX strings) are justified in
 | ISC | isexe | 2.0.0 | https://github.com/isaacs/isexe#readme | Isaac Z. Schlueter |
 | ISC | jsonrepair | 3.15.0 | https://github.com/josdejong/jsonrepair#readme | Jos de Jong |
 | ISC | lru-cache | 5.1.1, 9.1.2 | https://github.com/isaacs/node-lru-cache#readme | Isaac Z. Schlueter |
-| ISC | lucide-react | 1.85.0 | https://lucide.dev | Eric Fennis |
+| ISC | lucide-react | 1.87.0 | https://lucide.dev | Eric Fennis |
 | ISC | minimalistic-assert | 1.0.1 | https://github.com/calvinmetcalf/minimalistic-assert | — |
 | ISC | once | 1.4.0 | https://github.com/isaacs/once#readme | Isaac Z. Schlueter |
 | ISC | pg-int8 | 1.0.1 | https://github.com/charmander/pg-int8#readme | — |
@@ -289,7 +289,7 @@ misdetected SPDX strings) are justified in
 | MIT | @json2csv/plainjs | 7.0.8 | https://juanjodiaz.github.io/json2csv | Juanjo Díaz |
 | MIT | @kwsites/file-exists | 1.1.1 | https://github.com/kwsites/file-exists#readme | Steve King |
 | MIT | @kwsites/promise-deferred | 1.1.1 | https://github.com/kwsites/promise-deferred#readme | Steve King |
-| MIT | @langchain/core | 1.5.1 | https://github.com/langchain-ai/langchainjs/tree/main/langchain-core/ | LangChain |
+| MIT | @langchain/core | 1.5.2 | https://github.com/langchain-ai/langchainjs/tree/main/langchain-core/ | LangChain |
 | MIT | @langchain/textsplitters | 1.0.2 | https://github.com/langchain-ai/langchainjs/tree/main/libs/langchain-textsplitters/ | LangChain |
 | MIT | @microsoft/fetch-event-source | 2.0.1 | https://github.com/Azure/fetch-event-source#readme | Microsoft |
 | MIT | @napi-rs/canvas | 1.2.1 | https://github.com/Brooooooklyn/canvas#readme | — |
@@ -460,7 +460,7 @@ misdetected SPDX strings) are justified in
 | MIT | async-limiter | 1.0.1 | https://github.com/strml/async-limiter#readme | Samuel Reed |
 | MIT | asynckit | 0.4.0 | https://github.com/alexindigo/asynckit#readme | Alex Indigo |
 | MIT | aws-ssl-profiles | 1.1.2 | https://github.com/mysqljs/aws-ssl-profiles#readme | https://github.com/wellwelwel |
-| MIT | axios | 1.21.1 | https://axios-http.com | Matt Zabriskie |
+| MIT | axios | 1.22.0 | https://axios-http.com | Matt Zabriskie |
 | MIT | babel-dead-code-elimination | 1.0.12 | https://github.com/pcattori/babel-dead-code-elimination#readme | pcattori |
 | MIT | bail | 2.0.2 | https://github.com/wooorm/bail#readme | Titus Wormer |
 | MIT | balanced-match | 4.0.4 | https://github.com/juliangruber/balanced-match#readme | — |
@@ -627,7 +627,7 @@ misdetected SPDX strings) are justified in
 | MIT | immer | 11.2.14 | https://github.com/immerjs/immer#readme | Michel Weststrate |
 | MIT | inline-style-parser | 0.2.9 | https://github.com/remarkablemark/inline-style-parser#readme | — |
 | MIT | input-otp | 1.5.0 | https://input-otp.rodz.dev/ | Guilherme Rodz |
-| MIT | ioredis | 5.11.1, 6.1.0 | https://github.com/luin/ioredis#readme | Zihua Li |
+| MIT | ioredis | 5.11.1, 6.1.1 | https://github.com/luin/ioredis#readme | Zihua Li |
 | MIT | ip-address | 10.7.4 | https://github.com/beaugunderson/ip-address#readme | Beau Gunderson |
 | MIT | ipaddr.js | 1.9.1 | https://github.com/whitequark/ipaddr.js#readme | whitequark |
 | MIT | is-alphabetical | 2.0.1 | https://github.com/wooorm/is-alphabetical#readme | Titus Wormer |
@@ -779,7 +779,7 @@ misdetected SPDX strings) are justified in
 | MIT | pdf-parse | 1.1.4 | https://github.com/mehmet-kozan/pdf-parse | Mehmet Kozan |
 | MIT | perfect-debounce | 2.1.0 | https://github.com/unjs/perfect-debounce#readme | — |
 | MIT | pg | 8.23.1 | https://github.com/brianc/node-postgres | Brian Carlson |
-| MIT | pg-boss | 12.40.1 | https://pgboss.io | timgit |
+| MIT | pg-boss | 12.41.0 | https://pgboss.io | timgit |
 | MIT | pg-cloudflare | 1.4.1 | https://github.com/brianc/node-postgres#readme | — |
 | MIT | pg-connection-string | 2.14.1 | https://github.com/brianc/node-postgres/tree/master/packages/pg-connection-string | Blaine Bublitz |
 | MIT | pg-pool | 3.14.0 | https://github.com/brianc/node-postgres/tree/master/packages/pg-pool#readme | Brian M. Carlson |
@@ -804,7 +804,6 @@ misdetected SPDX strings) are justified in
 | MIT | proper-lockfile | 4.1.2 | https://github.com/moxystudio/node-proper-lockfile | André Cruz |
 | MIT | property-information | 7.2.0 | https://github.com/wooorm/property-information#readme | Titus Wormer |
 | MIT | proxy-addr | 2.0.8 | https://github.com/jshttp/proxy-addr#readme | Douglas Christopher Wilson |
-| MIT | proxy-from-env | 2.1.0 | https://github.com/Rob--W/proxy-from-env#readme | Rob Wu |
 | MIT | punycode | 2.3.1 | https://mths.be/punycode | Mathias Bynens |
 | MIT | punycode.js | 2.3.1 | https://mths.be/punycode | Mathias Bynens |
 | MIT | pure-rand | 6.1.0 | https://github.com/dubzzz/pure-rand#readme | Nicolas DUBIEN |
@@ -954,7 +953,7 @@ misdetected SPDX strings) are justified in
 | MIT | winston-transport | 4.9.0 | https://github.com/winstonjs/winston-transport#readme | Charlie Robbins |
 | MIT | worker-f | 0.1.25 | https://gitlab.com/catamphetamine/worker-f#readme | catamphetamine |
 | MIT | wrap-ansi | 7.0.0, 9.0.2 | https://github.com/chalk/wrap-ansi#readme | Sindre Sorhus |
-| MIT | ws | 5.2.8, 8.23.0, 8.23.1 | https://github.com/websockets/ws | Einar Otto Stangvik |
+| MIT | ws | 5.2.8, 8.23.1 | https://github.com/websockets/ws | Einar Otto Stangvik |
 | MIT | xmlbuilder | 10.1.1 | http://github.com/oozcitak/xmlbuilder-js | Ozgur Ozcitak |
 | MIT | xmlbuilder2 | 4.0.3 | https://github.com/oozcitak/xmlbuilder2 | Ozgur Ozcitak |
 | MIT | xmlchars | 2.2.0 | https://github.com/lddubeau/xmlchars#readme | Louis-Dominique Dubeau |
@@ -972,7 +971,7 @@ misdetected SPDX strings) are justified in
 | MIT AND ISC AND BSD-3-Clause | victory-vendor | 38.1.1 | https://commerce.nearform.com/open-source/victory | Formidable |
 | MIT-0 | @csstools/color-helpers | 6.1.3 | https://github.com/csstools/postcss-plugins/tree/main/packages/color-helpers#readme | — |
 | MIT-0 | @csstools/css-syntax-patches-for-csstree | 1.1.17 | https://github.com/csstools/postcss-plugins/tree/main/packages/css-syntax-patches-for-csstree#readme | — |
-| MIT-0 | nodemailer | 10.6.1 | https://nodemailer.com/ | Andris Reinman |
+| MIT-0 | nodemailer | 10.6.3 | https://nodemailer.com/ | Andris Reinman |
 | MPL-2.0 | lightningcss | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme | — |
 | MPL-2.0 | lightningcss-linux-x64-gnu | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme | — |
 | MPL-2.0 | web-push | 3.6.7 | https://github.com/web-push-libs/web-push#readme | Marco Castelluccio |
@@ -994,6 +993,4 @@ actual licenses (detected by `license-checker-rseidelsohn`) are:
 
 | Package | Actual license |
 |---------|-----------------|
-| combine-errors | MIT |
-| pause | MIT |
 | flatbuffers | Apache-2.0 (detected as "Custom: LICENSE.txt" by license-checker-rseidelsohn) |

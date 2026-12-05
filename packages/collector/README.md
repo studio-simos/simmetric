@@ -16,7 +16,7 @@ Upload → Parse → Chunk → Embed → Store → Status callback
 
 Uploads are treated as hostile input: every file is parsed on a bounded `worker_threads` Worker (heap limit, wall-clock timeout, two concurrent Workers max) and ZIP containers are checked for expansion bombs before any parser inflates them. Plain-text uploads are never parsed on the main thread. See [Parser safety](#parser-safety).
 
-It is designed to run as a standalone service — it does not import the server package and has no Prisma/ORM access. All communication with the main server happens over HTTP, authenticated via the shared `COLLECTOR_SECRET` (sent on the `X-Collector-Secret` header on every route except the `/health` liveness probe). The one direct-database path is the optional pgvector vector-store provider, which creates a raw `pg.Pool` and queries Postgres directly using a URL received at runtime from the server (see [Vector store providers](#vector-store-providers)).
+It is designed to run as a standalone service — it does not import the server package and has no Prisma/ORM access. All communication with the main server happens over HTTP, authenticated via the shared `COLLECTOR_SECRET` (sent on the `X-Collector-Secret` header on every route except the `/api/health` liveness probe). The one direct-database path is the optional pgvector vector-store provider, which creates a raw `pg.Pool` and queries Postgres directly using a URL received at runtime from the server (see [Vector store providers](#vector-store-providers)).
 
 ## Installation
 
@@ -213,7 +213,7 @@ JSON body parsers are mounted **per route, after** the secret check: 2 MB for `/
 - **Express** ^5.3.0 — HTTP server framework
 - **@lancedb/lancedb** ^0.41.0 — Default vector database (local, air-gap compatible)
 - **@huggingface/transformers** ^4.3.2 — Local embedding runtime for both `local` and `hf-local` arms (the compose service defaults `EMBEDDING_MODEL` to `Xenova/all-MiniLM-L6-v2`, 384-dim, `dtype: "q8"`), plus the CrossEncoder reranker (`AutoTokenizer` + `AutoModelForSequenceClassification`)
-- **@langchain/textsplitters** ^1.0.2 + **@langchain/core** ^1.5.0 — Recursive character-based text splitting
+- **@langchain/textsplitters** ^1.0.2 + **@langchain/core** ^1.5.2 — Recursive character-based text splitting
 - **Parsing libraries** — `pdf-parse` ^1.1.1, `mammoth` ^1.13.0, `officeparser` ^8.4.1, `read-excel-file` ^9.3.20, `youtube-transcript-plus` ^2.0.5
 - **multer** ^2.5.0 — Multipart upload handling
 - **ollama** ^0.6.4 — Official ollama-js client (embeddings + smoke gate)
@@ -222,7 +222,7 @@ JSON body parsers are mounted **per route, after** the secret check: 2 MB for `/
 - **pg** ^8.23.1 + **pgvector** ^0.3.1 — pgvector provider (raw Pool, no Prisma)
 - **apache-arrow** 21.2.0 (pinned) — Arrow runtime for the LanceDB SDK
 - **cors** ^2.8.6 — CORS middleware
-- **axios** ^1.21.1 — Server config fetch + status callbacks
+- **axios** ^1.22.0 — Server config fetch + status callbacks
 - **winston** ^3.19.0 — Structured logging
 - **zod** ^4.6.7 — Request validation (shared schemas)
 - **commander** ^15.1.0 (devDependency) — `seed:reranker` CLI argument parsing
@@ -317,7 +317,7 @@ The collector has a dedicated Jest test suite under `src/__tests__/`:
 | `ingest.rerank.test.ts` | `POST /api/ingest/rerank` — missing/wrong secret → 401, Zod 400, DESC sort with sigmoid scores, 500 on reranker failure |
 | `ollamaClient.test.ts` | `getOllamaClient()` Map-keyed lazy singleton (host\|timeoutMs\|auth cache key) |
 | `ollamaKeepAliveEnv.test.ts` | `OLLAMA_KEEP_ALIVE` Zod default (`10m`) and operator override passthrough |
-| `vectorStore.test.ts` | LanceDB/Qdrant/Chroma provider behavior (409/404 idempotency, metadata pre-filter must-clauses, LanceDB filter degrade) |
+| `vectorStore.test.ts` | LanceDB/Qdrant provider behavior (409/404 idempotency, metadata pre-filter must-clauses, LanceDB filter degrade); `getVectorStore` Milvus switch arm |
 | `chromaProvider.test.ts` | `ChromaProvider` unit tests with mocked chromadb SDK |
 | `pgvectorHelper.test.ts` | `toPgVector` serializer + `parseVectorDim` dim-mismatch guard |
 | `pgVectorProvider.test.ts` | `PgVectorProvider` unit tests — mocked `pg.Pool`: table-name derivation, dim-mismatch BLOCK, upsert/search/delete SQL shape, batch cap, `close()`, optional `registerTypes` |

@@ -31,7 +31,7 @@ COPY packages/wasm-core-node/ packages/wasm-core-node/
 RUN cd packages/wasm-core-node && node build.mjs && test -s native/rrf.node
 
 # Stage 1: Build shared + server
-FROM node:26-alpine AS builder
+FROM node:26-alpine3.25 AS builder
 
 # (unpinned build deps — project policy: rely on Alpine point-release rebuilds)
 # hadolint ignore=DL3018
@@ -88,7 +88,7 @@ COPY packages/server/ packages/server/
 RUN pnpm --filter server build
 
 # Stage 2: Runtime
-FROM node:26-alpine AS runtime
+FROM node:26-alpine3.25 AS runtime
 
 # (unpinned runtime deps — project policy: rely on Alpine point-release rebuilds)
 # postgresql-client provides `pg_dump`, which the enterprise backup pipeline

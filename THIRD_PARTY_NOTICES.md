@@ -140,10 +140,10 @@ drift-gates the committed copy so a stale notices file fails the build.
 | (MIT AND Zlib) | pako | 1.0.11 | https://github.com/nodeca/pako |
 | (MIT OR CC0-1.0) | type-fest | 0.20.2, 5.10.0 | https://github.com/sindresorhus/type-fest#readme |
 | (MIT OR GPL-3.0-or-later) | jszip | 3.10.2 | https://github.com/Stuk/jszip#readme |
-| (MPL-2.0 OR Apache-2.0) | dompurify | 3.5.0 | https://github.com/cure53/DOMPurify |
+| (MPL-2.0 OR Apache-2.0) | dompurify | 3.5.1 | https://github.com/cure53/DOMPurify |
 | 0BSD | tslib | 2.9.1 | https://www.typescriptlang.org/ |
 | Apache-2.0 | @aws-sdk/checksums | 3.1002.7 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/checksums |
-| Apache-2.0 | @aws-sdk/client-s3 | 3.1175.0, 3.1183.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-s3 |
+| Apache-2.0 | @aws-sdk/client-s3 | 3.1184.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-s3 |
 | Apache-2.0 | @aws-sdk/core | 3.981.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/core |
 | Apache-2.0 | @aws-sdk/credential-provider-env | 3.972.86 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-env |
 | Apache-2.0 | @aws-sdk/credential-provider-http | 3.972.89 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-http |
@@ -153,7 +153,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | Apache-2.0 | @aws-sdk/credential-provider-process | 3.972.86 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-process |
 | Apache-2.0 | @aws-sdk/credential-provider-sso | 3.973.30 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-sso |
 | Apache-2.0 | @aws-sdk/credential-provider-web-identity | 3.972.92 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-web-identity |
-| Apache-2.0 | @aws-sdk/lib-storage | 3.1175.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/lib/lib-storage |
+| Apache-2.0 | @aws-sdk/lib-storage | 3.1184.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/lib/lib-storage |
 | Apache-2.0 | @aws-sdk/middleware-sdk-s3 | 3.972.92 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/middleware-sdk-s3 |
 | Apache-2.0 | @aws-sdk/nested-clients | 3.998.5 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/nested-clients |
 | Apache-2.0 | @aws-sdk/signature-v4-multi-region | 3.996.52 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/signature-v4-multi-region |
@@ -333,7 +333,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | ISC | isexe | 2.0.0 | https://github.com/isaacs/isexe#readme |
 | ISC | jsonrepair | 3.15.0 | https://github.com/josdejong/jsonrepair#readme |
 | ISC | lru-cache | 5.1.1, 9.1.2 | https://github.com/isaacs/node-lru-cache#readme |
-| ISC | lucide-react | 1.85.0 | https://lucide.dev |
+| ISC | lucide-react | 1.87.0 | https://lucide.dev |
 | ISC | minimalistic-assert | 1.0.1 | https://github.com/calvinmetcalf/minimalistic-assert |
 | ISC | once | 1.4.0 | https://github.com/isaacs/once#readme |
 | ISC | pg-int8 | 1.0.1 | https://github.com/charmander/pg-int8#readme |
@@ -410,7 +410,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | @json2csv/plainjs | 7.0.8 | https://juanjodiaz.github.io/json2csv |
 | MIT | @kwsites/file-exists | 1.1.1 | https://github.com/kwsites/file-exists#readme |
 | MIT | @kwsites/promise-deferred | 1.1.1 | https://github.com/kwsites/promise-deferred#readme |
-| MIT | @langchain/core | 1.5.1 | https://github.com/langchain-ai/langchainjs/tree/main/langchain-core/ |
+| MIT | @langchain/core | 1.5.2 | https://github.com/langchain-ai/langchainjs/tree/main/langchain-core/ |
 | MIT | @langchain/textsplitters | 1.0.2 | https://github.com/langchain-ai/langchainjs/tree/main/libs/langchain-textsplitters/ |
 | MIT | @microsoft/fetch-event-source | 2.0.1 | https://github.com/Azure/fetch-event-source#readme |
 | MIT | @napi-rs/canvas | 1.2.1 | https://github.com/Brooooooklyn/canvas#readme |
@@ -581,7 +581,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | async-limiter | 1.0.1 | https://github.com/strml/async-limiter#readme |
 | MIT | asynckit | 0.4.0 | https://github.com/alexindigo/asynckit#readme |
 | MIT | aws-ssl-profiles | 1.1.2 | https://github.com/mysqljs/aws-ssl-profiles#readme |
-| MIT | axios | 1.21.1 | https://axios-http.com |
+| MIT | axios | 1.22.0 | https://axios-http.com |
 | MIT | babel-dead-code-elimination | 1.0.12 | https://github.com/pcattori/babel-dead-code-elimination#readme |
 | MIT | bail | 2.0.2 | https://github.com/wooorm/bail#readme |
 | MIT | balanced-match | 4.0.4 | https://github.com/juliangruber/balanced-match#readme |
@@ -748,7 +748,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | immer | 11.2.14 | https://github.com/immerjs/immer#readme |
 | MIT | inline-style-parser | 0.2.9 | https://github.com/remarkablemark/inline-style-parser#readme |
 | MIT | input-otp | 1.5.0 | https://input-otp.rodz.dev/ |
-| MIT | ioredis | 5.11.1, 6.1.0 | https://github.com/luin/ioredis#readme |
+| MIT | ioredis | 5.11.1, 6.1.1 | https://github.com/luin/ioredis#readme |
 | MIT | ip-address | 10.7.4 | https://github.com/beaugunderson/ip-address#readme |
 | MIT | ipaddr.js | 1.9.1 | https://github.com/whitequark/ipaddr.js#readme |
 | MIT | is-alphabetical | 2.0.1 | https://github.com/wooorm/is-alphabetical#readme |
@@ -900,7 +900,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | pdf-parse | 1.1.4 | https://github.com/mehmet-kozan/pdf-parse |
 | MIT | perfect-debounce | 2.1.0 | https://github.com/unjs/perfect-debounce#readme |
 | MIT | pg | 8.23.1 | https://github.com/brianc/node-postgres |
-| MIT | pg-boss | 12.40.1 | https://pgboss.io |
+| MIT | pg-boss | 12.41.0 | https://pgboss.io |
 | MIT | pg-cloudflare | 1.4.1 | https://github.com/brianc/node-postgres#readme |
 | MIT | pg-connection-string | 2.14.1 | https://github.com/brianc/node-postgres/tree/master/packages/pg-connection-string |
 | MIT | pg-pool | 3.14.0 | https://github.com/brianc/node-postgres/tree/master/packages/pg-pool#readme |
@@ -925,7 +925,6 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | proper-lockfile | 4.1.2 | https://github.com/moxystudio/node-proper-lockfile |
 | MIT | property-information | 7.2.0 | https://github.com/wooorm/property-information#readme |
 | MIT | proxy-addr | 2.0.8 | https://github.com/jshttp/proxy-addr#readme |
-| MIT | proxy-from-env | 2.1.0 | https://github.com/Rob--W/proxy-from-env#readme |
 | MIT | punycode | 2.3.1 | https://mths.be/punycode |
 | MIT | punycode.js | 2.3.1 | https://mths.be/punycode |
 | MIT | pure-rand | 6.1.0 | https://github.com/dubzzz/pure-rand#readme |
@@ -1075,7 +1074,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | winston-transport | 4.9.0 | https://github.com/winstonjs/winston-transport#readme |
 | MIT | worker-f | 0.1.25 | https://gitlab.com/catamphetamine/worker-f#readme |
 | MIT | wrap-ansi | 7.0.0, 9.0.2 | https://github.com/chalk/wrap-ansi#readme |
-| MIT | ws | 5.2.8, 8.23.0, 8.23.1 | https://github.com/websockets/ws |
+| MIT | ws | 5.2.8, 8.23.1 | https://github.com/websockets/ws |
 | MIT | xmlbuilder | 10.1.1 | http://github.com/oozcitak/xmlbuilder-js |
 | MIT | xmlbuilder2 | 4.0.3 | https://github.com/oozcitak/xmlbuilder2 |
 | MIT | xmlchars | 2.2.0 | https://github.com/lddubeau/xmlchars#readme |
@@ -1093,7 +1092,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT AND ISC AND BSD-3-Clause | victory-vendor | 38.1.1 | https://commerce.nearform.com/open-source/victory |
 | MIT-0 | @csstools/color-helpers | 6.1.3 | https://github.com/csstools/postcss-plugins/tree/main/packages/color-helpers#readme |
 | MIT-0 | @csstools/css-syntax-patches-for-csstree | 1.1.17 | https://github.com/csstools/postcss-plugins/tree/main/packages/css-syntax-patches-for-csstree#readme |
-| MIT-0 | nodemailer | 10.6.1 | https://nodemailer.com/ |
+| MIT-0 | nodemailer | 10.6.3 | https://nodemailer.com/ |
 | MPL-2.0 | lightningcss | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme |
 | MPL-2.0 | lightningcss-linux-x64-gnu | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme |
 | MPL-2.0 | web-push | 3.6.7 | https://github.com/web-push-libs/web-push#readme |

@@ -35,11 +35,14 @@ RUN cd packages/wasm-core-node && node build.mjs && test -s native/rrf.node
 # source — un edit al pack X NON re-keys e NON ricompila i pack Y/Z (nel linear
 # file il chain faceva re-eseguire tutti i pack a valle, il probe l'ha smascherato).
 # ============================================================
-# 2026-12-05 (release v0.36.5 fix): the floating `node:26-alpine` tag moved to
-# Alpine 3.25, which no longer ships postgresql16 / clang16-dev / llvm16-dev.
-# Pin the minor Alpine tag so the all-in-one runtime keeps the PG16 toolchain
-# its existing data volumes depend on (see the runtime-stage comment below).
-FROM node:26-alpine3.24 AS base
+# 2026-12-05 (PG19 migration): Alpine 3.25 is the current stable and ships
+# PostgreSQL 19 as the default, with a prebuilt `postgresql-pgvector` package
+# (0.8.7). The PG16 toolchain is gone from 3.25, so the all-in-one uses the
+# distro PG19 + pgvector instead of compiling pgvector against PG16.
+# Existing PG16 data volumes need a one-time dump/restore before this image
+# can boot on them — see "PostgreSQL Major Upgrade (All-in-One Image)" in
+# docs/MIGRATION_SAFETY.md (the entrypoint also fails closed on a PG16 dir).
+FROM node:26-alpine3.25 AS base
 
 RUN npm install -g corepack@0.36.0 && corepack enable
 
@@ -94,31 +97,26 @@ RUN pnpm --filter widget build:widget
 # ============================================================
 # Stage 2: Runtime
 # ============================================================
-FROM node:26-alpine3.24 AS runtime
+FROM node:26-alpine3.25 AS runtime
 
 RUN npm install -g corepack@0.36.0 && corepack enable
 
 WORKDIR /app
 
-# Install PostgreSQL 16, supervisord, git, poppler-utils (PDF rendering), and
-# the pgvector extension (D-08 Phase 91-01: air-gap bundle — the extension .so
-# + .control + .sql are installed offline; no internet at boot).
-# node:26-alpine3.24 is Alpine 3.24 (pinned above): the apk postgresql-pgvector
-# package is built against postgresql18 (the distro default) — it would force a
-# PG16→PG18 upgrade and break existing all-in-one data volumes. We therefore
-# keep PG16 and build pgvector 0.8.1 from source against postgresql16-dev
-# (Phase 181).
+# Install PostgreSQL 19 + the prebuilt pgvector extension from the distro,
+# plus supervisord, poppler-utils (PDF rendering), and Chromium.
+# Alpine 3.25 ships PostgreSQL 19 as the default. `postgresql-common`'s
+# pg_versions trigger creates the unversioned /usr/bin symlinks (initdb,
+# pg_ctl, postgres, psql, pg_dump, ...) that docker/entrypoint.sh uses; the
+# pgvector .so + .control + .sql are installed offline by the apk package, so
+# runtime needs no network and no source build.
 # hadolint ignore=DL3018
 RUN apk add --no-cache \
-  postgresql16 \
-  postgresql16-client \
-  postgresql16-contrib \
-  postgresql16-dev \
-  build-base \
-  clang16-dev \
-  llvm16-dev \
+  postgresql19 \
+  postgresql19-client \
+  postgresql19-contrib \
+  postgresql-pgvector \
   supervisor \
-  git \
   poppler-utils \
   chromium \
   nss \
@@ -129,18 +127,9 @@ RUN apk add --no-cache \
   curl \
   wget
 
-# Build pgvector 0.8.1 from source against PostgreSQL 16 (see comment above).
-# Compiled once at image build; installed into /usr/lib/postgresql16/ so the
-# air-gap bundle ships the extension without any network access at boot.
-RUN git clone --depth 1 --branch v0.8.1 https://github.com/pgvector/pgvector.git /tmp/pgvector \
-  && make -C /tmp/pgvector -j"$(nproc)" PG_CONFIG=/usr/libexec/postgresql16/pg_config \
-  && make -C /tmp/pgvector install PG_CONFIG=/usr/libexec/postgresql16/pg_config \
-  && apk del --no-cache postgresql16-dev build-base clang16-dev llvm16-dev git \
-  && rm -rf /tmp/pgvector /var/cache/apk/*
-
 # Initialize PostgreSQL directories
 RUN mkdir -p /run/postgresql && chown node:node /run/postgresql
-# apk's postgresql16 creates /var/lib/postgresql as postgres:postgres 0750 —
+# apk's postgresql19 creates /var/lib/postgresql as postgres:postgres 0750 —
 # the node runtime user could not traverse it ("Permission denied" on initdb).
 RUN mkdir -p /var/lib/postgresql/data \
   && chown -R node:node /var/lib/postgresql \

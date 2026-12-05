@@ -4,7 +4,7 @@
 
 Native [napi-rs](https://napi.rs/) addon that exposes the shared Rust reciprocal-rank-fusion (RRF) core (`packages/wasm-core`) to the Simmetric Chat server. This is the server-side twin of the `wasm-bindgen` binding: both feed the same Rust implementation the same pre-normalized inputs, so native and browser ranking stay byte-comparable.
 
-Part of the [Simmetric Chat monorepo](../../README.md).
+Part of the [Simmetric Chat monorepo](../../README.md). The end-to-end WASM/RRF pipeline, including this native binding, is described in [docs/WASM.md](../../docs/WASM.md).
 
 ## What it is
 
@@ -51,7 +51,7 @@ This form is for cross-compiling from a non-musl host: a rustup toolchain needs 
 
 ## Usage
 
-There is no standalone run mode: the addon has no CLI, `main`, or `bin` entry of its own. It exists to be loaded by the server process. The server loads it at module load through `packages/server/src/services/rrfNative.ts`:
+There is no standalone run mode: the addon has no CLI, `main`, or `bin` entry of its own. It exists to be loaded by the server process. Build it with `pnpm --filter @simmetric-chat/wasm-core-node build` and exercise it through the server suite (`pnpm --filter server test`); both commands are detailed in [Build](#build) and [Testing](#testing). The server loads it at module load through `packages/server/src/services/rrfNative.ts`:
 
 ```ts
 import { fuse, fuseWorkspaces } from "./services/rrfNative";
@@ -116,7 +116,7 @@ pnpm --filter @simmetric-chat/wasm-core-node build
 pnpm --filter server test
 ```
 
-- `packages/server/src/services/__tests__/rrfFuse.test.ts` pins the TypeScript reference semantics the native path must match — exact `1/(k + rank + 1)` scores, vector/fts source accumulation, duplicate-chunk handling, first-non-empty FTS fill, the score-DESC/documentId-ASC/chunkIndex-ASC tiebreaker, and the corpus-size `|| 1` guard. It does not load the addon.
+- `packages/server/src/services/__tests__/rrfFuse.test.ts` pins the TypeScript reference semantics the native path must match — exact `1/(k + rank + 1)` scores, vector/fts source accumulation, duplicate-chunk handling, first-non-empty FTS fill, the score-DESC/documentId-ASC/chunkIndex-ASC tiebreaker, and the corpus-size `|| 1` guard. It does load the addon indirectly: it imports `hybridSearchService`, which imports `./rrfNative` at module scope, where `rrfNative.ts` calls `loadAddon()` at import time — so the suite fails at import when the artifact is absent.
 - `packages/server/src/services/__tests__/rrfNativeParity.test.ts` runs the shared corpus in `packages/wasm-core/fixtures/rrf-corpus.json` against both the native addon and the TypeScript reference, comparing `JSON.stringify` output (deep equality including key order and omitted optional keys).
 - `packages/server/src/services/__tests__/rrfNativeMissing.test.ts` pins the fail-loud loader contract: descriptive error, build command, checked paths, and rejection of modules missing `fuse` / `fuseWorkspaces`.
 

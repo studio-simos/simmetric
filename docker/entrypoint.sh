@@ -24,6 +24,19 @@ if [ "${NODE_ENV:-production}" = "production" ]; then
   fi
 fi
 
+# ─── PostgreSQL version guard ──────────────────────────────────────────
+# PostgreSQL cannot read a data directory from an older major. This image
+# ships PG19; a PG16 volume must be migrated with the documented dump/restore
+# runbook rather than failing deep inside pg_ctl with a cryptic catalog error.
+if [ -f /var/lib/postgresql/data/PG_VERSION ]; then
+  DATA_PG_VERSION="$(cat /var/lib/postgresql/data/PG_VERSION)"
+  if [ "$DATA_PG_VERSION" != "19" ]; then
+    echo "ERROR: /var/lib/postgresql/data is a PostgreSQL $DATA_PG_VERSION data directory, but this image ships PostgreSQL 19." >&2
+    echo "Run the one-time dump/restore migration in docs/MIGRATION_SAFETY.md (\"PostgreSQL Major Upgrade (All-in-One Image)\") before upgrading." >&2
+    exit 1
+  fi
+fi
+
 # Initialize PostgreSQL data directory if empty
 if [ ! -f /var/lib/postgresql/data/PG_VERSION ]; then
   echo "[entrypoint] Initializing PostgreSQL data directory..."

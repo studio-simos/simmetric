@@ -45,7 +45,7 @@ COPY packages/wasm-core/src ./src
 RUN wasm-pack build --target web --out-dir pkg --mode no-install
 
 # ---------- Stage 1: build ----------
-FROM node:26-alpine AS builder
+FROM node:26-alpine3.25 AS builder
 
 RUN npm install -g corepack@0.36.0 && corepack enable
 
@@ -83,7 +83,7 @@ ENV VITE_BASE_PATH=$VITE_BASE_PATH
 RUN pnpm --filter shared build && pnpm --filter frontend build
 
 # ---------- Stage 2: runtime ----------
-FROM node:26-alpine AS runtime
+FROM node:26-alpine3.25 AS runtime
 
 # The distro nginx + supervisor replace the former official-nginx stage: under
 # USER node the official image's entrypoint (conf.d, root-owned paths) cannot

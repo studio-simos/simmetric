@@ -178,6 +178,44 @@ constraint once more (classified additive by `pnpm audit:migrations`). When
 touching the memories embedding column, verify the END state of the whole
 chain, not just the single migration you are editing.
 
+## PostgreSQL Major Upgrade (All-in-One Image)
+
+The single-container image ships the PostgreSQL major that Alpine provides —
+**19** on Alpine 3.25 (the 3.25 repository no longer contains `postgresql16`).
+PostgreSQL cannot start on a data directory from another major, and
+`pg_upgrade` cannot run inside the new image because the PG16 binaries are
+absent. The supported path is a **one-time dump/restore**; the entrypoint
+fails closed on a `/var/lib/postgresql/data` whose `PG_VERSION` is not `19`.
+
+### Before upgrading
+
+1. Keep the previous image (the one pinned to PG16/Alpine 3.24) and a backup
+   of the volume holding `/var/lib/postgresql/data`.
+2. Boot the previous image on the existing volume and dump the cluster:
+   `pg_dumpall` for roles/globals plus every database, or `pg_dump -Fc` per
+   database. `pg_dumpall` needs the source server, which the old image has.
+3. Start the new image on an **empty** data volume (move the old volume aside;
+   do not point the new image at a PG16 directory — it refuses to boot).
+
+### Restore into PostgreSQL 19
+
+1. Let the new image initialize PG19 (the entrypoint's `initdb`), then stop the
+   application programs while keeping PostgreSQL up:
+   `supervisorctl stop server collector widget`.
+2. Restore the dump with the image's `pg_restore`/`psql`. A `pg_dump -Fc`
+   taken from PG16 restores cleanly into PG19; use `pg_restore --no-owner`
+   when the source and target role names differ (verified with vector data
+   intact and pgvector 0.8.7).
+3. Run `npx prisma migrate deploy` (the entrypoint already does this on every
+   boot) and verify the extension:
+   `SELECT extversion FROM pg_extension WHERE extname = 'vector'` → `0.8.7`.
+4. Restart the application programs (`supervisorctl start server collector
+   widget`) or the container, and check `GET /api/health`.
+
+PostgreSQL documents that a newer `pg_dump` can dump an older server, so the
+enterprise backup pipeline remains compatible during a mixed-version
+transition (a PG19 client against a PG16 server).
+
 ## When Destructive is OK
 
 Destructive Prisma migrations are acceptable only in the 4 cases below. All
@@ -250,7 +288,7 @@ The accepted values mirror the conventions used by Prisma's own tooling
 (verified: `packages/server/jest.globalSetup.js:54` sets `PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION="yes"` for `prisma migrate deploy` on the template test DB). Adding `1` and `true` covers the common boolean idioms operators paste into CI variable UIs.
 The check is case-insensitive and whitespace-trimmed so accidental
 leading/trailing spaces from the GitHub UI do not silently fail the gate.
-Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:85` and `packages/server/scripts/migrate-reset-guard.ts:40` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:722`) trims via `xargs`, so `"YES "` becomes `"yes"`.
+Anything outside this set (including empty string and `"y"`) is treated as "consent not granted" and the job fails with a clear `::error::` annotation. Note that `"YES "` with a trailing space IS granted — `isConsentGranted()` in `packages/server/scripts/migrate-guard.ts:85` and `packages/server/scripts/migrate-reset-guard.ts:40` apply `.trim().toLowerCase()`, and the CI gate (`ci.yml:725`) trims via `xargs`, so `"YES "` becomes `"yes"`.
 
 ## Wrapper Scripts
 

@@ -27,11 +27,14 @@
  *    the enterprise route answers the uniform 401 and never defers — this
  *    router structurally never sees the request.
  *  - Community build (no enterprise plugin): unmatched
- *    POST /api/auth/ldap/login requests reach this router directly. The
- *    SsoConfig row must report provider "ldap" (the operator pre-staged the
- *    LDAP config in community mode); anything else (no row, saml/oidc
- *    provider) 404s { error: "Not found" } — preserving today's
- *    community-mode contract where the path is simply absent.
+ *    POST /api/auth/ldap/login requests reach this router directly. A
+ *    SsoConfig row reporting provider "ldap" (the operator pre-staged the
+ *    LDAP config in community mode) serves local auth. When NO row exists,
+ *    an env-only LDAP deployment (any LDAP_* key set, mirroring
+ *    resolveLdapConfig's env-over-DB rule) also serves local auth while
+ *    LDAP_FALLBACK_TO_LOCAL is not explicitly false; a staged saml/oidc row
+ *    remains authoritative, and anything else 404s { error: "Not found" } —
+ *    preserving today's community-mode contract where the path is absent.
  *
  * Uniform responses (D-15): the response body NEVER reveals which path
  * served. Local-success returns { user, token } identical in shape to the
@@ -59,12 +62,34 @@ import { authRateLimiter } from "../middleware/rateLimit";
 import { logEvent } from "../services/eventLogService";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+import { getEnv } from "../config/env";
 import { ldapLoginSchema } from "@simmetric-chat/shared";
 
 // The uniform local-failure body — byte-identical to POST /login's 401 and
 // to the enterprise route's D-15 LDAP_UNIFORM_FAILURE. One body for every
 // failure arm (D-15: no user-existence enumeration, no stage disclosure).
 const LOCAL_FALLBACK_FAILURE = "Invalid credentials";
+
+/**
+ * The env layer is active when ANY LDAP_* key is set — the exact rule
+ * resolveLdapConfig applies upstream (`env ?? db ?? default`). Kept in sync
+ * with the enterprise resolver so an env-only deployment (no SsoConfig row)
+ * gets the same local-auth fallback the DB-staged deployment gets.
+ */
+function hasEnvLdapConfig(env: ReturnType<typeof getEnv>): boolean {
+  return (
+    env.LDAP_URL !== undefined ||
+    env.LDAP_BIND_DN !== undefined ||
+    env.LDAP_BIND_PASSWORD !== undefined ||
+    env.LDAP_SEARCH_BASE !== undefined ||
+    env.LDAP_SEARCH_FILTER !== undefined ||
+    env.LDAP_GROUP_SEARCH_BASE !== undefined ||
+    env.LDAP_GROUP_SEARCH_FILTER !== undefined ||
+    env.LDAP_USE_TLS !== undefined ||
+    env.LDAP_ACCEPT_CERT !== undefined ||
+    env.LDAP_FALLBACK_TO_LOCAL !== undefined
+  );
+}
 
 /**
  * Router factory. Deliberately dependency-free (the community side has no
@@ -95,17 +120,25 @@ export function createAuthLdapCompositeRouter(): Router {
       }
       const { username, password } = parsed.data;
 
-      // Community-mode contract gate: this route only exists as a serving
-      // arm when the SsoConfig row reports provider "ldap". In a community
-      // build the operator pre-stages the LDAP config in the DB (the panel
-      // row) — the local-auth arm is the ONLY arm that can ever answer here.
-      // Anything else (no row / saml / oidc) 404s like today: the path is
-      // simply not a thing in this build. Keyed on provider alone (the
-      // enterprise resolver never reads `enabled` — the same row must behave
-      // identically in both builds).
+      // Serving gate. Two shapes can legitimately serve local auth:
+      //
+      //  1. a staged SsoConfig row reporting provider "ldap" (the operator
+      //     pre-staged LDAP in the admin panel; keyed on provider alone so
+      //     the same row behaves identically in both builds); or
+      //  2. an env-only LDAP deployment (NO row, any LDAP_* key set) while
+      //     LDAP_FALLBACK_TO_LOCAL is not explicitly false. This mirrors
+      //     resolveLdapConfig's env-over-DB rule: an env-only deployment has
+      //     no SSO switch and stays active, so its unreachable/bindFailure
+      //     defer must reach local auth instead of 404ing.
+      //
+      // A staged saml/oidc row stays authoritative even when LDAP_* env keys
+      // are present (the resolver returns null for it), and every other shape
+      // 404s like today: the path is simply not a thing in this build.
+      let hasRow = false;
       let provider: string | null = null;
       try {
         const config = await prisma.ssoConfig.findFirst();
+        hasRow = config !== null && config !== undefined;
         provider = config?.provider ?? null;
       } catch (err: unknown) {
         // DB read failure must NOT turn into a 500 that leaks the composite
@@ -118,7 +151,12 @@ export function createAuthLdapCompositeRouter(): Router {
         return;
       }
 
-      if (provider !== "ldap") {
+      const env = getEnv();
+      const stagedLdap = hasRow && provider === "ldap";
+      const envOnlyLdap =
+        !hasRow && hasEnvLdapConfig(env) && env.LDAP_FALLBACK_TO_LOCAL !== false;
+
+      if (!stagedLdap && !envOnlyLdap) {
         res.status(404).json({ error: "Not found" });
         return;
       }

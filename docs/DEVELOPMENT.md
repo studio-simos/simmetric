@@ -40,7 +40,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-After `cp .env.example .env`, replace every `<sostituire-con-valore-generato>` placeholder. Generate `JWT_SECRET` and `COLLECTOR_SECRET` with `openssl rand -hex 32`, `WIDGET_API_KEY` with any high-entropy value, and `API_KEY_HMAC_SECRET` with `openssl rand -base64 32` (exactly 32 decoded bytes). `API_KEY_HMAC_SECRET` is not optional in this setup: the server's boot-time `seedWidgetApiKey()` signs the configured `WIDGET_API_KEY` with it, so a `.env` copied from the example (which keeps `WIDGET_API_KEY` set) aborts boot without it. See [GETTING_STARTED.md](./GETTING_STARTED.md#2-configure-the-environment) for the full rationale.
+After `cp .env.example .env`, replace every `<sostituire-con-valore-generato>` placeholder. Generate `JWT_SECRET` and `COLLECTOR_SECRET` with `openssl rand -hex 32`, `WIDGET_API_KEY` with any high-entropy value, and `API_KEY_HMAC_SECRET` with `openssl rand -base64 32` (exactly 32 decoded bytes). `API_KEY_HMAC_SECRET` is not optional in this setup: the server's boot-time `seedWidgetApiKey()` signs the configured `WIDGET_API_KEY` with it, so a `.env` copied from the example (which keeps `WIDGET_API_KEY` set) aborts boot without it. `.env.example` also documents the dev-only `ALLOW_PLACEHOLDER_SECRETS=1` escape hatch: it lets `JWT_SECRET`/`COLLECTOR_SECRET` keep a scaffolding placeholder only when `NODE_ENV` is explicitly `development` or `test`, is ignored in production, and does not relax the `API_KEY_HMAC_SECRET` requirement. See [GETTING_STARTED.md](./GETTING_STARTED.md#2-configure-the-environment) for the full rationale.
 
 `pnpm wasm:build` populates `packages/wasm-core/pkg/` only. `pnpm dev` copies that package into `packages/frontend/public/wasm/` when it exists and prints a warning without failing when it does not, so run `pnpm wasm:build` first for WASM-backed client-side DLP (pre-filter, normalizers). Without the binary the loader reports `wasm-load-failed` and consumers render the localized error state; the frontend `build` and `build:dev` scripts still hard-fail when `packages/wasm-core/pkg/` has no `.wasm`.
 
@@ -127,12 +127,12 @@ Three runners: **vitest 5** for the frontend (`packages/frontend/vitest.config.t
 
 ```bash
 pnpm --filter server test -- src/__tests__/auth.test.ts   # by file (positional args pass through)
-pnpm --filter server test -- -t "test name"               # by name
+pnpm --filter server test -t "test name"                  # by name (do NOT add `--`: pnpm forwards it and Jest reads it as a path)
 pnpm --filter @simmetric-chat/wasm-core test              # Rust unit tests
 ```
 
 - **Exclusions:** `packages/server` and `packages/collector` ignore only `*.integration.test.ts`; the frontend's vitest run includes `src/**/*.{test,spec}.{ts,tsx}`, while shared and widget Jest configs use `**/__tests__/**/*.test.ts`. `check-build-freshness.test.ts` runs with the server suite and passes locally.
-- **E2E (`pnpm test:e2e`)** needs local Postgres with `prisma migrate deploy` applied, plus built `@simmetric-chat/shared`, the WASM pkg (`pnpm wasm:build` — the frontend `build` script's `copy-wasm.mjs` hard-fails without it, and Playwright boots the frontend via `vite preview`), the native RRF addon (`pnpm --filter @simmetric-chat/wasm-core-node build` — Playwright boots the server with plain `tsx`, bypassing turbo, and the server fails loud without it), `frontend` (Playwright boots the server and widget via plain `tsx` and the frontend via `vite preview`) and the widget iframe bundle (`pnpm --filter widget build:widget` — the service serves the gitignored `packages/widget/dist-widget/app.js`; a stale bundle makes the embed arms fail for an artifact reason). The widget webServer fails loud at boot without `WIDGET_API_KEY` (Zod `.min(1)`), and the plaintext must match the `api_keys` row `e2e/globalSetup.ts` seeds. `playwright.config.ts` supplies a CI-class throwaway `API_KEY_HMAC_SECRET` when the dev `.env` lacks it, rewrites `host.docker.internal` to loopback, and routes the run at the dedicated `simmetricchat_e2e` database. The Enterprise license JWT belongs in the gitignored root `.env`; enterprise-gated specs self-skip in Community, and `pnpm test:e2e:community` pins the CI posture. Run a single spec with `pnpm test:e2e:spec e2e/<file>.spec.ts`; under the pinned pnpm, `pnpm test:e2e -- <file>` does not filter and runs the whole suite.
+- **E2E (`pnpm test:e2e`)** needs local Postgres with `prisma migrate deploy` applied, plus built `@simmetric-chat/shared`, the WASM pkg (`pnpm wasm:build` — the frontend `build` script's `copy-wasm.mjs` hard-fails without it, and Playwright boots the frontend via `vite preview`), the native RRF addon (`pnpm --filter @simmetric-chat/wasm-core-node build` — Playwright boots the server with plain `tsx`, bypassing turbo, and the server fails loud without it), `frontend` (Playwright boots the server and widget via plain `tsx` and the frontend via `vite preview`) and the widget iframe bundle (`pnpm --filter widget build:widget` — the service serves the gitignored `packages/widget/dist-widget/app.js`; a stale bundle makes the embed arms fail for an artifact reason). The widget webServer fails loud at boot without `WIDGET_API_KEY` (Zod `.min(1)`), and the plaintext must match the `api_keys` row `e2e/globalSetup.ts` seeds. `playwright.config.ts` supplies a CI-class throwaway `API_KEY_HMAC_SECRET` to the E2E server process (32 zero bytes; the spawn env wins over the root `.env`), rewrites `host.docker.internal` to loopback, and routes the run at the dedicated `simmetricchat_e2e` database. The Enterprise license JWT belongs in the gitignored root `.env`; enterprise-gated specs self-skip in Community, and `pnpm test:e2e:community` pins the CI posture. Run a single spec with `pnpm test:e2e:spec e2e/<file>.spec.ts`; under the pinned pnpm, `pnpm test:e2e -- <file>` does not filter and runs the whole suite.
 
 Full details: [TESTING.md](./TESTING.md).
 
@@ -275,7 +275,7 @@ The air-gap guarantee is enforced at test time with `NETWORK_EGRESS_BLOCKED=1`: 
 
 ## Branch Conventions
 
-The default branch is `main`. Use descriptive branch names prefixed with the change type: `feat/widget-embed`, `fix/auth-token-expiry`, `docs/api-update`. Long-lived working branches may use prefixes like `docs/dev-guide`.
+The default branch is `main`. Use descriptive branch names prefixed with the change type: `feat/widget-embed`, `fix/auth-token-expiry`, `docs/api-update`, and keep each branch focused on a single change.
 
 Commit messages follow the conventional format `type(scope): description` (`feat`, `fix`, `test`, `refactor`, `ci`, `chore`, `docs`). Keep descriptions concise and in the imperative mood, with one logical change per commit.
 
@@ -295,13 +295,18 @@ All PRs require CI to pass before merging. Per [CONTRIBUTING.md](../CONTRIBUTING
 Pre-PR checklist:
 
 ```bash
+pnpm hooks:install    # one-time: install the pinned pre-commit hook (optional)
 pnpm check:docs       # fast doc/boundary gate first (repo + tier boundaries, doc facts, license language, protocol table, doc commands, security pins, published links)
 pnpm check            # every local gate (hygiene + docs + scripts + db:generate/shared build + typecheck/lint/knip + changelog/version/i18n/deps:check/license/secrets)
 pnpm check:full       # the above + the workspace test run (vitest + Jest + cargo test)
 pnpm lint
 pnpm typecheck
+pnpm knip
 pnpm test
-pnpm test:e2e        # if frontend/UI changed
+pnpm test:e2e         # if frontend/UI changed
+pnpm wasm:build       # if packages/wasm-core changed
+pnpm check:wasm
+pnpm --filter @simmetric-chat/wasm-core test
 pnpm version:check
 pnpm changelog:check
 pnpm audit:migrations # if schema changed

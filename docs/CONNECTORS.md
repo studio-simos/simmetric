@@ -5,7 +5,7 @@ This guide covers the first-party connector surfaces:
 - the **connector tools** — read-only builtin skills that let an AI assistant
   search, read, and ingest content from a connected **Google Drive**,
   **Microsoft 365** (Graph), or **Gmail** account — with org-scoped OAuth
-  connections authorized from the admin UI; and
+  connections authorized through the API; and
 - the **Chat Connectors** (Telegram, Discord, Slack, WhatsApp) — inbound chat
   channels that feed external messages into the same agent pipeline.
 
@@ -453,8 +453,9 @@ booleans only.
    Slack validates redirect_uri consistency between the two calls.
 5. **Install paths** — both create a usable connector:
    - **OAuth Connect**: set `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` in the
-     root `.env`; `POST /api/connectors/:id/oauth/start` redirects to the
-     "Add to Slack" consent flow (comma-joined `chat:write,im:history` scopes;
+     root `.env`; `POST /api/connectors/:id/oauth/start` returns
+     `{ authorizeUrl }` — open that URL for the "Add to Slack" consent flow
+     (comma-joined `chat:write,im:history` scopes;
      no expiry on the installed token), and the public callback persists the
      token. The signing secret is still required at create time — the OAuth
      response carries none, and the callback preserves the create-time value.<!-- VERIFY: code currently makes signingSecret optional in createConnectorSchema and creation succeeds without it, failing closed with 403 only at webhook time (suspect code defect, docs fact-check 2026-11-20) -->
