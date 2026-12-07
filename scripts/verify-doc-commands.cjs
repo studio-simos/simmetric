@@ -114,6 +114,11 @@ const DENYLIST = [
   /ssh /,
   /scp /,
   /:(){ :|:& };:/, // fork bomb
+  // 261207-f98: the owner-only public-history publish flag must never sit in a
+  // fenced doc block — a full local `verify-doc-commands` run would execute it.
+  // A hard error (not a SKIP_PATTERN) is the point: the docs must keep the
+  // owner-only command in prose or inline code.
+  /--confirm-publish/,
 ];
 
 // Heuristic: a line is a shell command (not a config snippet or comment) if it

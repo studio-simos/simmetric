@@ -84,6 +84,7 @@ const ALLOWLIST_FILES = {
   // ── Publication assembler (names what it strips) ──
   'scripts/prepare-public-release.cjs': 'strips the private sibling link deps from the published tree — it must name them (2026-12-03 Coolify build fix)',
   'scripts/prepare-public-release.test.cjs': 'self-test fixture for the publication sanitizer — its assertions name the private link deps the sanitizer strips (same basis as the script entry)',
+  'scripts/replay-public-history.test.cjs': 'self-test fixtures for the v0.38.0+ commit-history replay — the private link targets are built from PRIVATE_LINK_PACKAGES to assert the same sanitizer (same basis as the prepare-test entry)',
   // ── Boot wiring (loader CALL SITES, not new seams) ──
   'packages/server/src/index.ts': 'boot order calls loadEnterprisePlugin/loadSaaSPlugin (documented mount chain)',
   'packages/server/src/__tests__/bootOrder.test.ts': 'boot-order invariant pins the plugin-load chain',

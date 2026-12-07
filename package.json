@@ -43,6 +43,7 @@
     "tauri:build": "tauri build",
     "knip": "knip --exclude duplicates --no-tag-hints",
     "audit:secrets": "node scripts/audit-publication-secrets.cjs",
+    "history:replay": "node scripts/replay-public-history.cjs",
     "check:hygiene": "node scripts/check-tracked-generated.cjs && node scripts/check-windows-ledger.cjs",
     "check:docs": "node scripts/repo-boundary-check.cjs && node scripts/check-doc-facts.cjs && node scripts/check-license-language.cjs && node scripts/verify-protocol-table.cjs && node scripts/verify-doc-commands.cjs --dry-run && node scripts/tier-boundary-check.cjs && node scripts/check-doc-links.cjs && node scripts/security-pins-check.cjs",
     "check:scripts": "node scripts/run-script-selftests.cjs && pnpm selftest:smoke-multi-instance && pnpm selftest:preflight-json",

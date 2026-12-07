@@ -22,6 +22,12 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Added
+- **The public repository now receives the filtered dev commit history from v0.38.0, not a new snapshot.** `scripts/replay-public-history.cjs` builds one gated public commit per dev commit from git objects, applying the exact `prepare-public-release` filters (EXCLUDE, `.env` keep, private `link:` stripping, published `.gitignore` filtering) and scanning every emitted tree and commit message for personal data and credentials before any ref moves. The first commit is grafted onto the current public tip and later commits are linearised, so the push is a fast-forward with no force-push; commits whose filtered tree has no public content are skipped, the private `.planning/public-release-marker.json` records the last published dev sha (initialised at `v0.38.0^`), the full prepare gates plus gitleaks run before publication, and release tags are mirrored lockstep onto the mapped public commits. `history:replay` exposes `--check` (offline preflight) and `--dry-run` (local rehearsal); only `--confirm-publish` mutates or pushes, and it refuses to continue without gitleaks.
+
+### Changed
+- **The publication filters and the credential scanner are now reusable helpers.** `prepare-public-release.cjs` exposes `selectTrackedPaths`, `sanitizeGitignoreContent` and `sanitizeManifestContent`, and `audit-publication-secrets.cjs` exposes `scanContent`, so the snapshot sync and the v0.38.0+ replay share one rule set instead of duplicating it.
+
 ## [v0.38.0] — 2026-12-07
 
 ### Breaking changes — operator action required

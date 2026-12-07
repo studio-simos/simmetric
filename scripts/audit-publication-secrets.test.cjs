@@ -22,7 +22,13 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { scanContent, VALUE_ALLOWLIST, FILE_ALLOWLIST } = require('./audit-publication-secrets.cjs');
+const {
+  scanContent,
+  PATTERNS,
+  FILE_ALLOWLIST,
+  VALUE_ALLOWLIST,
+  isAllowlistedFile,
+} = require('./audit-publication-secrets.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -30,6 +36,10 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const FAKE_KEY = ['sk', '-', 'x'.repeat(32)].join('');
 
 // (a) a credential-shaped value is reported, on the right line, with its value.
+assert.ok(
+  PATTERNS.some((pattern) => pattern.name === 'OpenAI-style key'),
+  'the OpenAI-shaped pattern is part of the exported rule set',
+);
 const hits = scanContent('src/fake.ts', `const key = "${FAKE_KEY}";\n`);
 assert.ok(
   hits.some((hit) => hit.name === 'OpenAI-style key' && hit.line === 1),
@@ -54,6 +64,8 @@ console.log('PASS (b) VALUE_ALLOWLIST entries are not reported');
 
 // (c) an allowlisted FILE is skipped wholesale.
 const allowedPrefix = FILE_ALLOWLIST.find((entry) => entry.endsWith('/')) || FILE_ALLOWLIST[0];
+assert.strictEqual(isAllowlistedFile(`${allowedPrefix}probe.ts`), true, 'the allowlist predicate matches');
+assert.strictEqual(isAllowlistedFile('src/clean.ts'), false, 'ordinary files are not allowlisted');
 assert.deepStrictEqual(
   scanContent(`${allowedPrefix}probe.ts`, `const key = "${FAKE_KEY}";`),
   [],

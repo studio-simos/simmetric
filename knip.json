@@ -99,6 +99,11 @@
     // trees are knip-entry-untraceable via relative require); both scripts are
     // manual/CI utility entry points — ignore file-level.
     "ignore": ["scripts/prepare-public-release.cjs", "scripts/quick-task-triage-check.cjs",
+      // 261207-f98: replay-public-history.cjs exports (parseArgs/plan/resolveRange/
+      // buildReplay/…) are consumed only by its sibling replay-public-history.test.cjs.
+      // Both are root `scripts/*` entries — the same untraceable-seam class as the
+      // entries below. Per-file, never a glob.
+      "scripts/replay-public-history.cjs",
       // quick 261026-kmj (TB-05 E2E): both fixtures are resolved as STRING
       // paths by e2e/plugin-ui-delivery.spec.ts — the bootstrap is the `tsx -r`
       // argument of a spawned child and the fake plugin is required by THAT
