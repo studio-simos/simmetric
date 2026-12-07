@@ -40,4 +40,15 @@ describe("buildManifest", () => {
       ],
     });
   });
+
+  it("marks exactly the 512 icon as any maskable", () => {
+    const manifest = buildManifest("/");
+    expect(manifest.icons[1]).toMatchObject({
+      sizes: "512x512",
+      purpose: "any maskable",
+    });
+    // The 192 keeps the default `any`: a purpose here would claim maskable
+    // artwork that does not exist.
+    expect(manifest.icons[0]?.purpose).toBeUndefined();
+  });
 });

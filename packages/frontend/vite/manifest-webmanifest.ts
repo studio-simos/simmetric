@@ -11,6 +11,8 @@ interface ManifestIcon {
   src: string;
   sizes: string;
   type: string;
+  /** Omitted for the 192 icon (defaults to `any`). */
+  purpose?: string;
 }
 
 interface WebManifest {
@@ -45,7 +47,14 @@ export function buildManifest(base: string): WebManifest {
     lang: "it",
     icons: [
       { src: withBase(base, "/pwa-192x192.png"), sizes: "192x192", type: "image/png" },
-      { src: withBase(base, "/pwa-512x512.png"), sizes: "512x512", type: "image/png" },
+      {
+        src: withBase(base, "/pwa-512x512.png"),
+        sizes: "512x512",
+        type: "image/png",
+        // "any maskable", not "maskable": the 512 artwork is also the regular
+        // icon. Measured max radius 182.6 px < 204.8 px safe circle (UI-SPEC §4).
+        purpose: "any maskable",
+      },
     ],
   };
 }
