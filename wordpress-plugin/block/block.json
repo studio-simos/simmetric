@@ -1,0 +1,15 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "simmetric-chat/widget",
+	"title": "Simmetric Chat",
+	"description": "Embed the Simmetric Chat assistant widget.",
+	"category": "widgets",
+	"icon": "format-chat",
+	"textdomain": "simmetric-chat",
+	"supports": {
+		"html": false,
+		"multiple": false
+	},
+	"editorScript": "file:./index.js"
+}
