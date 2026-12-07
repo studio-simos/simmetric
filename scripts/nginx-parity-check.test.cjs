@@ -101,6 +101,26 @@ assert.strictEqual(
 );
 console.log('PASS (d) ${APP_BASE_PATH} and / normalize identically (quotes included)');
 
+// (e) the REAL templates must keep the base token (WR-05): normalization is
+// exactly what hides a template reverted to a hardcoded `/sw.js`, so pin the
+// token in the shipped files themselves — a revert cannot stay green.
+const repoRoot = path.resolve(__dirname, '..');
+for (const template of [
+  'docker/templates/nginx.conf.template',
+  'docker/templates/nginx.coolify.conf.template',
+]) {
+  const source = fs.readFileSync(path.join(repoRoot, template), 'utf8');
+  assert(
+    source.includes('location ${APP_BASE_PATH}sw.js'),
+    `${template} must keep the base-path token in the worker location`
+  );
+  assert(
+    source.includes('Service-Worker-Allowed "${APP_BASE_PATH}"'),
+    `${template} must keep the base-path token in Service-Worker-Allowed`
+  );
+}
+console.log('PASS (e) both nginx templates keep the ${APP_BASE_PATH} worker token');
+
 // Sanity: location collection is a sorted, deduplicated set (the preview vhost
 // declares a second `location /`, which must collapse).
 assert.deepStrictEqual(collectLocations('location / {\n}\nlocation /assets/ {\n}\nlocation / {\n}\n'), [

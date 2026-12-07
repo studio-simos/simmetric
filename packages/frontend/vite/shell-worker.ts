@@ -29,10 +29,10 @@ import type { PluginOption } from "vite";
 import { buildOfflinePage, OFFLINE_PAGE_FILE } from "./offline-page";
 
 /** The emitted worker file name under the client output root. */
-export const SHELL_WORKER_FILE = "sw.js";
+const SHELL_WORKER_FILE = "sw.js";
 
 /** Cache Storage prefix; the version hash is appended at build time. */
-export const CACHE_PREFIX = "simmetric-shell-";
+const CACHE_PREFIX = "simmetric-shell-";
 
 /**
  * Request paths the worker never intercepts (base-stripped). These are the
@@ -105,7 +105,7 @@ function collectCssAssets(bundle: Bundle): Set<string> {
  * demoted (or a Start upgrade moved the demotion), and the precache would be
  * wrong.
  */
-export function collectEntryClosure(bundle: Bundle): {
+function collectEntryClosure(bundle: Bundle): {
   js: Set<string>;
   css: Set<string>;
 } {

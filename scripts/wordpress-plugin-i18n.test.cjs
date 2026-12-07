@@ -341,13 +341,5 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-module.exports = {
-  extractTranslations,
-  potMsgids,
-  findUncatalogued,
-  findForeignTextDomain,
-  findNonLiteralArguments,
-  stripComments,
-};
 
 console.log('Self-Check: PASSED');

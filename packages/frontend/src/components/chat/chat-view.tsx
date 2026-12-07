@@ -494,6 +494,9 @@ export function ChatView({ threadId }: { threadId?: string }) {
     text: string,
     skillCall?: { slug: string; params: Record<string, string> },
   ) => {
+    // PWA-03: every send path (composer, welcome picks) is gated on
+    // connectivity, not just the composer's disabled state.
+    if (!isOnline) return;
     setPendingCreatedAt(new Date().toISOString());
     if (threadId === undefined) setPendingPrompt(text);
     void sendChat.send({
@@ -620,6 +623,8 @@ export function ChatView({ threadId }: { threadId?: string }) {
                     !sendChat.isStreaming
                       ? {
                           onRetry: () => {
+                            // PWA-03: a retry is a send — no POST while offline.
+                            if (!isOnline) return;
                             void regenerate();
                           },
                         }

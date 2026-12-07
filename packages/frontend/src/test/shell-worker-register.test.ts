@@ -171,12 +171,14 @@ describe("shell worker update store", () => {
 });
 
 describe("shell worker reload guard", () => {
-  it("reloads immediately on controllerchange when no stream is active", async () => {
+  it("reloads immediately on an update controllerchange when no stream is active", async () => {
     const shell = await loadShellWorker();
     const reload = vi.fn();
     shell.setShellWorkerReloadHandler(reload);
     const harness = makeRegistration();
-    const { swListeners } = installServiceWorkerStub(harness.registration);
+    const { swListeners, serviceWorker } = installServiceWorkerStub(harness.registration);
+    // A controlled page: this is an UPDATE, not the first install.
+    serviceWorker.controller = {};
 
     await shell.registerShellWorker("/", { isDev: false });
     swListeners.get("controllerchange")?.();
@@ -184,6 +186,23 @@ describe("shell worker reload guard", () => {
     expect(reload).toHaveBeenCalledTimes(1);
 
     // A second controllerchange must not reload twice.
+    swListeners.get("controllerchange")?.();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload on the first-install controllerchange (no prior controller)", async () => {
+    const shell = await loadShellWorker();
+    const reload = vi.fn();
+    shell.setShellWorkerReloadHandler(reload);
+    const harness = makeRegistration();
+    const { swListeners } = installServiceWorkerStub(harness.registration);
+    // `controller` stays null: this page was never controlled before.
+
+    await shell.registerShellWorker("/", { isDev: false });
+    swListeners.get("controllerchange")?.();
+    expect(reload).not.toHaveBeenCalled();
+
+    // Once claimed, a later update transition does reload.
     swListeners.get("controllerchange")?.();
     expect(reload).toHaveBeenCalledTimes(1);
   });
@@ -196,7 +215,9 @@ describe("shell worker reload guard", () => {
     const reload = vi.fn();
     shell.setShellWorkerReloadHandler(reload);
     const harness = makeRegistration();
-    const { swListeners } = installServiceWorkerStub(harness.registration);
+    const { swListeners, serviceWorker } = installServiceWorkerStub(harness.registration);
+    // Controlled page: an update, so the reload guard is in play.
+    serviceWorker.controller = {};
 
     await shell.registerShellWorker("/", { isDev: false });
     swListeners.get("controllerchange")?.();

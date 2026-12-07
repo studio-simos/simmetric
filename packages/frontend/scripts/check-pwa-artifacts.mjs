@@ -169,15 +169,32 @@ function main() {
     }
   }
 
+  // 3b. The precache must carry every shell member the contract names — a
+  // build that silently drops one (e.g. offline.html) would degrade the
+  // offline navigation to a plain 503 while still passing (WR-04).
+  const REQUIRED_PRECACHE = [
+    "offline.html",
+    "manifest.webmanifest",
+    "pwa-192x192.png",
+    "pwa-512x512.png",
+  ];
+  for (const required of REQUIRED_PRECACHE) {
+    if (!precache.includes(required)) {
+      fail(`.output/public/sw.js precache is missing the required shell member: ${required}`);
+    }
+  }
+
   // 4. The offline page exists, is localized and loads nothing remote.
   if (!isNonEmptyFile(OFFLINE_FILE)) {
     fail(".output/public/offline.html is missing or empty — the offline page was not emitted");
   }
   const offlineSource = readFileSync(OFFLINE_FILE, "utf8");
-  const localeBlocks = offlineSource.match(/data-offline-locale/g) ?? [];
-  if (localeBlocks.length < 8) {
+  // Count actual block attributes only: the inline picker script also names
+  // the attribute (twice), which inflated a bare substring count (WR-03).
+  const localeBlocks = offlineSource.match(/data-offline-locale="/g) ?? [];
+  if (localeBlocks.length !== 8) {
     fail(
-      `.output/public/offline.html carries ${localeBlocks.length} data-offline-locale blocks (at least 8 expected)`,
+      `.output/public/offline.html carries ${localeBlocks.length} localized blocks (exactly 8 expected)`,
     );
   }
   if (REMOTE_URL.test(offlineSource)) {

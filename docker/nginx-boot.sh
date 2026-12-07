@@ -58,6 +58,16 @@ for name in client_body proxy fastcgi uwsgi scgi; do
   fi
 done
 
+# WR-02: the template concatenates the token directly with "sw.js", so a base
+# path without a trailing slash (e.g. VITE_BASE_PATH=/next) would render
+# "location /nextsw.js". Normalize exactly once, here.
+APP_BASE_PATH="${APP_BASE_PATH:-/}"
+case "$APP_BASE_PATH" in
+  */) ;;
+  *) APP_BASE_PATH="$APP_BASE_PATH/" ;;
+esac
+export APP_BASE_PATH
+
 envsubst '$NGINX_MAX_UPLOAD_SIZE $APP_BASE_PATH' \
   < /etc/nginx/templates/default.conf.template \
   > /etc/nginx/http.d/default.conf

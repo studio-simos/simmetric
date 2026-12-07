@@ -64,6 +64,14 @@ let dismissed = false;
 /** Guard so a duplicate `controllerchange` cannot reload twice. */
 let reloading = false;
 
+/**
+ * Whether the page was controlled BEFORE the current `controllerchange`.
+ * The first install claims the page (`clients.claim()`), which fires
+ * `controllerchange` with no prior controller: that transition must not
+ * reload (it would drop first-run input), but later updates must.
+ */
+let hadController = false;
+
 /** Test seam (the Phase 196 `lib/redirect.ts` precedent): production is `null`. */
 let reloadHandler: (() => void) | null = null;
 
@@ -139,6 +147,12 @@ function reloadNow(): void {
 }
 
 function onControllerChange(): void {
+  if (!hadController) {
+    // First install: `clients.claim()` just took control of an uncontrolled
+    // page. Mark it controlled for the NEXT update; never reload here.
+    hadController = true;
+    return;
+  }
   if (!isStreamActive()) {
     reloadNow();
     return;
@@ -188,6 +202,10 @@ export async function registerShellWorker(
   const isDev = options?.isDev ?? import.meta.env.DEV;
   if (isDev) return;
   if (!isShellWorkerSupported()) return;
+
+  // Capture the pre-registration control state once: `controllerchange` on a
+  // first install must not reload (CR-02), while every later update must.
+  hadController = navigator.serviceWorker.controller !== null;
 
   let reg: ServiceWorkerRegistration;
   try {
