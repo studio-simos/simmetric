@@ -114,11 +114,16 @@ const DENYLIST = [
   /ssh /,
   /scp /,
   /:(){ :|:& };:/, // fork bomb
-  // 261207-f98: the owner-only public-history publish flag must never sit in a
+  // 261207-f98: the owner-only public-history publish path must never sit in a
   // fenced doc block — a full local `verify-doc-commands` run would execute it.
-  // A hard error (not a SKIP_PATTERN) is the point: the docs must keep the
-  // owner-only command in prose or inline code.
-  /--confirm-publish/,
+  // Hard errors (not SKIP_PATTERNS) are the point: the docs keep the owner-only
+  // runbook in prose or inline code.
+  /history:replay/, // no fenced block may reference the replay entry point at all
+  /--confirm-publish/, // exact flag
+  // Shell expansion bypasses the exact flag (`--confirm-"publish"`,
+  // `--confirm-${X}publish`): the regex sees the raw text, the shell expands it.
+  // The quote/expansion-tolerant form closes that gap.
+  /--confirm-.*publ/,
 ];
 
 // Heuristic: a line is a shell command (not a config snippet or comment) if it
