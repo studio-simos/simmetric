@@ -373,7 +373,7 @@ export function Composer({
           className="field-sizing-content block max-h-52 min-h-11 w-full resize-none bg-transparent px-3 py-2.5 text-[15px] outline-none placeholder:text-muted-foreground"
         />
         <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
             {modelSlot}
             <input
               ref={fileRef}
@@ -454,7 +454,7 @@ export function Composer({
               type="button"
               aria-label={t("chat.stop")}
               onClick={onStop}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground transition-transform hover:scale-105 active:scale-95"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-transform hover:scale-105 active:scale-95"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
             </button>
@@ -465,7 +465,7 @@ export function Composer({
               onClick={submit}
               disabled={!canSend}
               className={cn(
-                "flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground transition-all",
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-all",
                 "hover:scale-105 active:scale-95 disabled:scale-100 disabled:bg-muted disabled:text-muted-foreground",
               )}
             >

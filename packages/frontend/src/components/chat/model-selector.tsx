@@ -115,7 +115,7 @@ export function ModelSelector({
             type="button"
             variant="ghost"
             size="sm"
-            className="max-w-[14rem] gap-1.5"
+            className="min-w-0 max-w-[14rem] gap-1.5"
             aria-label={
               value ? `${t("chat.model.select")}: ${labelOf(value)}` : t("chat.model.select")
             }
