@@ -74,6 +74,8 @@ const DIST_REL = 'packages/shared/dist/index.js';
 const TESTS_DIR_REL = 'packages/server/src/__tests__/thing.ts';
 const TEST_FILE_REL = 'packages/server/src/services/thing.test.ts';
 const GATE_SELF_REL = 'scripts/tier-boundary-check.cjs';
+const WP_REL = 'wordpress-plugin/includes/class-rogue.php'; // Phase 261 GPL plugin — structurally skipped
+const WP_PATH_REL = 'wordpress-plugin/enterprise/saas-rogue.php'; // tier-named path must still be skipped
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tier-boundary-selftest-'));
 function write(rel, body) {
@@ -92,6 +94,8 @@ write(DIST_REL, 'EnterprisePlugin in generated dist\n');
 write(TESTS_DIR_REL, 'EnterprisePlugin in a test tree\n');
 write(TEST_FILE_REL, 'EnterprisePlugin in a test file\n');
 write(GATE_SELF_REL, 'EnterprisePlugin in the gate own source\n');
+write(WP_REL, 'EnterprisePlugin in the GPL plugin fixture\n');
+write(WP_PATH_REL, ''); // tier-named path, empty body — the skip prefix must win
 
 const files = [
   ROGUE_WEB,
@@ -104,6 +108,8 @@ const files = [
   TESTS_DIR_REL,
   TEST_FILE_REL,
   GATE_SELF_REL,
+  WP_REL,
+  WP_PATH_REL,
 ];
 
 const { violations, scanned } = scanFiles(tmp, files);
@@ -141,7 +147,7 @@ assert.strictEqual(pathSig.line, 0, 'path-signature violations carry line 0');
 console.log('PASS (f) path signature detected on empty body: ' + pathSig.file);
 
 // (g) structural skips honored
-for (const rel of [PLANNED_REL, DIST_REL, TESTS_DIR_REL, TEST_FILE_REL, GATE_SELF_REL]) {
+for (const rel of [PLANNED_REL, DIST_REL, TESTS_DIR_REL, TEST_FILE_REL, GATE_SELF_REL, WP_REL, WP_PATH_REL]) {
   assert.ok(!violations.some((v) => v.file === rel), `${rel} must be structurally skipped`);
 }
 assert.strictEqual(scanned, 4, `only the 4 non-skipped, non-allowlisted files counted (got ${scanned})`);
@@ -167,6 +173,7 @@ for (const [rel, entry] of Object.entries(ALLOWLIST)) {
   assert.ok(entry && typeof entry.reason === 'string' && entry.reason.trim().length > 0, `allowlist entry ${rel} must carry a non-empty reason`);
 }
 assert.ok(SKIP_PREFIXES.includes('.planning/'), 'planning strip retained');
+assert.ok(SKIP_PREFIXES.includes('wordpress-plugin/'), 'GPL plugin prefix retained (Phase 261)');
 // The per-file boundary decision is structural, not prose: the only prefix
 // zone stays the i18n catalog, and no allowlist key is a glob or a directory.
 assert.deepStrictEqual(

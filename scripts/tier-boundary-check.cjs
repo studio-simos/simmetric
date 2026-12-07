@@ -121,6 +121,7 @@ const SKIP_PREFIXES = [
   // of past decisions, not runtime tier surface: excluding the zone keeps the
   // allowlist a per-file boundary inventory instead of a documentation sweep.
   'packages/frontend/docs/superpowers/',
+  'wordpress-plugin/', // GPL-2.0-or-later plugin, not community AGPL surface — reviewed under WordPress Plugin Check, not the Node tier/repo gates (Phase 261)
 ];
 
 /** Basenames that are test files by convention (never runtime surface). */

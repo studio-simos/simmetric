@@ -48,6 +48,7 @@ const SKIP_PREFIXES = [
   'scripts/tier-boundary-check.cjs', // sibling TIER gate (its own pattern literals — quick 261026-1ib)
   'scripts/tier-boundary-check.test.cjs', // the tier self-test (tmp fixtures carry the literals by design)
   'scripts/coolify-template-check.cjs', // negative-pattern gate: lists the plugin package names the Community template must never carry
+  'wordpress-plugin/', // GPL-2.0-or-later WordPress plugin, not community AGPL surface — reviewed under WordPress Plugin Check, not the Node tier/repo gates (Phase 261)
 ]
 
 /**
