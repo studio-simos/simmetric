@@ -37,8 +37,11 @@ const {
   writeMarker,
   buildReplay,
   resolveReleaseTags,
+  createMirroredTag,
   buildPublishPlan,
   runScans,
+  isSnapshotTip,
+  runPushSequence,
 } = require('./replay-public-history.cjs');
 const {
   PRIVATE_LINK_PACKAGES,
@@ -377,6 +380,27 @@ function singleCommitReplay(files, message) {
     'a credential-shaped value aborts',
   );
 
+  const binaryKey = ['sk', '-', 'y'.repeat(32)].join('');
+  const binaryCredential = singleCommitReplay(
+    { 'blob.bin': Buffer.from(`\u0000\u0001${binaryKey}\u0000`, 'latin1') },
+    'clean message',
+  );
+  assert.throws(
+    () => runScans(binaryCredential.replay, { targetRepo: binaryCredential.pub }),
+    /credential-shaped hit/,
+    'a credential inside a NUL-containing blob is detected (latin1, no binary fail-open)',
+  );
+
+  const binaryPersonal = singleCommitReplay(
+    { 'blob2.bin': Buffer.from(`\u0000${PERSONAL_PATTERNS[0]}\u0000`, 'latin1') },
+    'clean message',
+  );
+  assert.throws(
+    () => runScans(binaryPersonal.replay, { targetRepo: binaryPersonal.pub }),
+    /personal-data hit/,
+    'a personal-data token inside a NUL-containing blob is detected',
+  );
+
   const clean = singleCommitReplay({ 'clean.txt': 'hello\n' }, 'clean message');
   assert.doesNotThrow(
     () => runScans(clean.replay, { targetRepo: clean.pub }),
@@ -443,7 +467,133 @@ function singleCommitReplay(files, message) {
     /no public content/,
     'a tag on a skipped commit aborts',
   );
+  // (6b) The annotated message is scanned; the tagger identity line is not.
+  const devTag = initRepo(makeTmp('gsd-replay-dev-'));
+  commitFiles(devTag, { 'a.txt': '1\n' }, 'pre');
+  const badRelease = commitFiles(devTag, { 'b.txt': 'b\n' }, 'release');
+  git(devTag, ['tag', '-a', 'v0.38.0', '-m', `release notes mentioning ${PERSONAL_PATTERNS[0]}`, badRelease]);
+  const pubTag = initRepo(makeTmp('gsd-replay-pub-'));
+  commitAll(pubTag, 'empty public base');
+  const baseTag = baseOf(pubTag);
+  const replayTag = buildReplay({
+    devRoot: devTag,
+    targetRepo: pubTag,
+    commits: [badRelease],
+    baseSha: baseTag.sha,
+    baseEntries: baseTag.entries,
+    baseTree: baseTag.tree,
+  });
+  const mapTag = new Map(replayTag.emitted.map((commit) => [commit.devSha, commit.publicSha]));
+  assert.throws(
+    () => resolveReleaseTags({ devRoot: devTag, publicDir: pubTag, commits: [badRelease], devToPublic: mapTag }),
+    /personal-data hit/,
+    'a personal-data token in the tag message aborts before mirroring',
+  );
+
+  const devClean = initRepo(makeTmp('gsd-replay-dev-'));
+  commitFiles(devClean, { 'a.txt': '1\n' }, 'pre');
+  const cleanRelease = commitFiles(devClean, { 'b.txt': 'b\n' }, 'release');
+  git(devClean, ['tag', '-a', 'v0.38.0', '-m', 'v0.38.0 clean release notes', cleanRelease]);
+  const pubClean = initRepo(makeTmp('gsd-replay-pub-'));
+  commitAll(pubClean, 'empty public base');
+  const baseClean = baseOf(pubClean);
+  const replayClean = buildReplay({
+    devRoot: devClean,
+    targetRepo: pubClean,
+    commits: [cleanRelease],
+    baseSha: baseClean.sha,
+    baseEntries: baseClean.entries,
+    baseTree: baseClean.tree,
+  });
+  const mapClean = new Map(replayClean.emitted.map((commit) => [commit.devSha, commit.publicSha]));
+  const planned = resolveReleaseTags({
+    devRoot: devClean,
+    publicDir: pubClean,
+    commits: [cleanRelease],
+    devToPublic: mapClean,
+  });
+  const cleanTag = planned.find((entry) => entry.name === 'v0.38.0');
+  assert.ok(cleanTag, 'a clean tag message is planned');
+  createMirroredTag(devClean, pubClean, cleanTag);
+  assert.strictEqual(
+    git(pubClean, ['rev-parse', 'refs/tags/v0.38.0^{commit}']).trim(),
+    cleanTag.publicSha,
+    'the clean tag is mirrored onto the mapped public commit',
+  );
+  const mirroredRaw = git(pubClean, ['cat-file', 'tag', 'refs/tags/v0.38.0']);
+  assert.match(mirroredRaw, new RegExp(`^object ${cleanTag.publicSha}$`, 'm'));
+  assert.match(mirroredRaw, /clean release notes/, 'the annotated message is preserved');
+  assert.match(mirroredRaw, /Test Maintainer/, 'the tagger identity is preserved (not scanned)');
+
   console.log('PASS (6) release tags map lockstep and drift aborts');
+  console.log('PASS (6b) release-tag messages are scanned and clean messages are mirrored');
+}
+
+// ── (6c) snapshot-tip predicate (marker-absent safety) ────────────────────
+{
+  assert.strictEqual(
+    isSnapshotTip('chore(release): sync from dev abcdef12345 — v0.37.0 (2026-12-05T00:00:00Z)'),
+    true,
+    'the v0.37.0 sync commit is a snapshot tip',
+  );
+  assert.strictEqual(isSnapshotTip('chore(release): sync from dev abcdef1'), true, 'the short-sha form matches');
+  assert.strictEqual(isSnapshotTip('feat(replay): filtered dev history'), false, 'a replayed commit is not a snapshot tip');
+  assert.strictEqual(isSnapshotTip('chore(release): v0.38.0'), false, 'a release bump commit is not a snapshot tip');
+  console.log('PASS (6c) the snapshot-tip predicate recognises only sync commits');
+}
+
+// ── (6d) push ordering: main, then the marker, then the tags ──────────────
+{
+  const tags = [{ name: 'v0.38.0' }, { name: 'v0.39.0' }];
+
+  const events = [];
+  const ok = runPushSequence({
+    pushMain: () => events.push('main'),
+    advanceMarker: () => events.push('marker'),
+    pushTag: (tag) => events.push(`tag:${tag.name}`),
+    tags,
+  });
+  assert.strictEqual(ok.ok, true);
+  assert.deepStrictEqual(
+    events,
+    ['main', 'marker', 'tag:v0.38.0', 'tag:v0.39.0'],
+    'the marker advances after main and before the tags',
+  );
+
+  const mainEvents = [];
+  const mainFailure = runPushSequence({
+    pushMain: () => {
+      throw new Error('main push failed');
+    },
+    advanceMarker: () => mainEvents.push('marker'),
+    pushTag: () => mainEvents.push('tag'),
+    tags,
+  });
+  assert.strictEqual(mainFailure.ok, false);
+  assert.strictEqual(mainFailure.stage, 'main');
+  assert.deepStrictEqual(mainEvents, [], 'a failed main push never advances the marker');
+  assert.deepStrictEqual(mainFailure.remaining, tags, 'no tag was pushed');
+
+  const tagEvents = [];
+  const tagFailure = runPushSequence({
+    pushMain: () => tagEvents.push('main'),
+    advanceMarker: () => tagEvents.push('marker'),
+    pushTag: (tag) => {
+      tagEvents.push(`tag:${tag.name}`);
+      if (tag.name === 'v0.39.0') throw new Error('tag push failed');
+    },
+    tags,
+  });
+  assert.strictEqual(tagFailure.ok, false);
+  assert.strictEqual(tagFailure.stage, 'tag');
+  assert.strictEqual(tagFailure.failed.name, 'v0.39.0');
+  assert.deepStrictEqual(tagFailure.remaining.map((tag) => tag.name), ['v0.39.0']);
+  assert.deepStrictEqual(
+    tagEvents,
+    ['main', 'marker', 'tag:v0.38.0', 'tag:v0.39.0'],
+    'the marker was already advanced when the tag push failed',
+  );
+  console.log('PASS (6d) the marker advances after main and before the tag pushes');
 }
 
 // ── (7) marker round-trip ─────────────────────────────────────────────────

@@ -27,9 +27,14 @@
  *   - The full prepare-public-release gates run on the final exported tree and
  *     gitleaks runs on the new range. --confirm-publish refuses without it.
  *   - A private marker under .planning/ records published_dev_sha; when absent
- *     the replay starts at v0.38.0^ (v0.38.0 is the first replayed commit).
+ *     the replay starts at v0.38.0^ (v0.38.0 is the first replayed commit),
+ *     which requires the public tip to still be a snapshot commit — an
+ *     interrupted replay fails closed instead of replaying twice.
  *   - Release tags in the replayed range are mirrored by name onto the mapped
  *     public commits (same annotated message); a divergent public tag aborts.
+ *     The marker is advanced as soon as public main is pushed, before the
+ *     tags, so a tag-push failure leaves a valid marker and prints the exact
+ *     remaining push command.
  *
  * Usage:
  *   node scripts/replay-public-history.cjs --check
@@ -70,6 +75,14 @@ const DEV_ROOT = path.resolve(__dirname, '..');
 const PUBLIC_CLONE = path.resolve(DEV_ROOT, '..', 'simmetric-public');
 const PUBLIC_ORIGIN_RE = /studio-simos\/simmetric(\.git)?$/;
 const FIRST_RELEASE_TAG = 'v0.38.0';
+// The last public snapshot commit produced by sync-public-release.cjs:
+// `chore(release): sync from dev <sha> — vX.Y.Z (<timestamp>)`. The marker's
+// absence is only safe while the public tip is one of these.
+const SNAPSHOT_TIP_RE = /^chore\(release\): sync from dev [0-9a-f]{7,40}\b/;
+
+function isSnapshotTip(message) {
+  return SNAPSHOT_TIP_RE.test((message.split('\n')[0] || '').trim());
+}
 // Private marker (excluded from every public tree by prepare-public-release).
 const MARKER_PATH = path.join(DEV_ROOT, '.planning', 'public-release-marker.json');
 const GITLEAKS_CONFIG = path.join(DEV_ROOT, '.gitleaks.toml');
@@ -469,7 +482,7 @@ function formatHits(hits) {
     .join('\n');
 }
 
-function personalHits(entries, message, commit, targetRepo) {
+function personalHits(entries, message, commit, targetRepo, messagePath = '<commit-message>') {
   const hits = [];
   const excluded = (relPath) =>
     PERSONAL_GREP_EXCLUDE.some((entry) => relPath === entry || relPath.endsWith('/' + entry));
@@ -493,26 +506,29 @@ function personalHits(entries, message, commit, targetRepo) {
   for (const entry of entries) {
     if (excluded(entry.path)) continue;
     const raw = gitRaw(targetRepo, ['cat-file', 'blob', entry.oid]);
-    if (raw.includes(0)) continue; // binary
-    scanText(raw.toString('utf8'), entry.path);
+    // Decode losslessly as latin1: the personal-data patterns are ASCII and
+    // latin1 preserves those bytes inside a binary blob, so a NUL in the file
+    // never makes the scan fail open.
+    scanText(raw.toString('latin1'), entry.path);
   }
   // The commit message is republished verbatim: scan it as a synthetic path
   // with no file-level exclusion.
-  scanText(message, '<commit-message>');
+  scanText(message, messagePath);
   return hits;
 }
 
-function secretHits(entries, message, commit, targetRepo) {
+function secretHits(entries, message, commit, targetRepo, messagePath = '<commit-message>') {
   const hits = [];
   for (const entry of entries) {
     const raw = gitRaw(targetRepo, ['cat-file', 'blob', entry.oid]);
-    if (raw.includes(0)) continue; // binary
-    for (const hit of scanContent(entry.path, raw.toString('utf8'))) {
+    // latin1 preserves the ASCII credential bytes; allowBinary keeps a NUL in
+    // the blob from skipping the scan (the pattern set is ASCII).
+    for (const hit of scanContent(entry.path, raw.toString('latin1'), { allowBinary: true })) {
       // Never keep or print the matched secret value.
       hits.push({ commit, path: hit.file, line: hit.line, name: hit.name });
     }
   }
-  for (const hit of scanContent('<commit-message>', message)) {
+  for (const hit of scanContent(messagePath, message, { allowBinary: true })) {
     hits.push({ commit, path: hit.file, line: hit.line, name: hit.name });
   }
   return hits;
@@ -651,6 +667,25 @@ function resolveReleaseTags({ devRoot, publicDir, commits, devToPublic }) {
       );
     }
     const raw = readTagObject(devRoot, name);
+    const message = tagMessage(raw);
+    // The annotated message is republished verbatim. Scan only the message
+    // body: the tagger identity line is preserved by design (every existing
+    // public snapshot commit/tag already carries the maintainer identity, so
+    // scanning it would abort every mirror).
+    const tagLabel = `<tag:${name}>`;
+    const tagMessagePath = `${tagLabel}:message`;
+    const personal = personalHits([], message, tagLabel, devRoot, tagMessagePath);
+    if (personal.length > 0) {
+      throw new Error(
+        `personal-data hit(s) in release tag ${name} — refusing to mirror:\n${formatHits(personal)}`,
+      );
+    }
+    const secrets = secretHits([], message, tagLabel, devRoot, tagMessagePath);
+    if (secrets.length > 0) {
+      throw new Error(
+        `credential-shaped hit(s) in release tag ${name} — refusing to mirror:\n${formatHits(secrets)}`,
+      );
+    }
     let exists = false;
     if (publicDir) {
       let publicSha = null;
@@ -666,7 +701,7 @@ function resolveReleaseTags({ devRoot, publicDir, commits, devToPublic }) {
       }
       exists = publicSha === mapped;
     }
-    planned.push({ name, devSha: commit, publicSha: mapped, message: tagMessage(raw), exists });
+    planned.push({ name, devSha: commit, publicSha: mapped, message, exists });
   }
   return planned;
 }
@@ -795,6 +830,49 @@ function createTempBareRepo() {
   return dir;
 }
 
+/**
+ * A missing marker means the next replay starts at v0.38.0^. That is only safe
+ * while the public tip is still the last snapshot commit: if it is not, a
+ * previous `--confirm-publish` may have moved main and failed before writing
+ * the marker. Fail closed rather than replay the range a second time on the
+ * advanced tip (which would transiently revert the tree).
+ */
+function assertSnapshotTipIfMarkerAbsent({ repoDir, tip, marker }) {
+  if (marker) return;
+  const subject = gitText(repoDir, ['show', '-s', '--format=%s', tip]);
+  if (!isSnapshotTip(subject)) {
+    throw new Error(
+      'marker absent but public main is not a snapshot tip — possible interrupted replay; inspect and write the marker manually',
+    );
+  }
+}
+
+/**
+ * Execute the publication pushes in the recovery-safe order: push public
+ * main, advance the private marker, then push each mirrored tag.
+ *
+ * Main is public once its push succeeds, so the marker must advance before the
+ * tag pushes: if a tag push fails, the rerun starts from the marker instead of
+ * replaying v0.38.0^ onto the already-advanced tip. The callbacks are injected
+ * so the ordering is testable without a real push.
+ */
+function runPushSequence({ pushMain, advanceMarker, pushTag, tags }) {
+  try {
+    pushMain();
+  } catch (err) {
+    return { stage: 'main', ok: false, error: err, failed: null, remaining: tags };
+  }
+  advanceMarker();
+  for (let i = 0; i < tags.length; i += 1) {
+    try {
+      pushTag(tags[i]);
+    } catch (err) {
+      return { stage: 'tag', ok: false, error: err, failed: tags[i], remaining: tags.slice(i) };
+    }
+  }
+  return { stage: 'done', ok: true, error: null, failed: null, remaining: [] };
+}
+
 // ── Reporting ─────────────────────────────────────────────────────────────
 
 function firstLine(message) {
@@ -906,6 +984,7 @@ function runDryRun({ resolved }) {
       stdio: 'ignore',
     });
     const baseSha = revParse(clone, 'origin/main');
+    assertSnapshotTipIfMarkerAbsent({ repoDir: clone, tip: baseSha, marker: resolved.marker });
     const baseTree = revParse(clone, `${baseSha}^{tree}`);
     const baseEntries = readTreeEntries(clone, baseTree);
 
@@ -994,6 +1073,7 @@ function runPublish({ resolved }) {
   if (marker && marker.published_public_sha && marker.published_public_sha !== tip) {
     throw new Error(`public drift: marker records ${marker.published_public_sha}, origin/main is ${tip}`);
   }
+  assertSnapshotTipIfMarkerAbsent({ repoDir: PUBLIC_CLONE, tip, marker });
 
   const baseTree = revParse(PUBLIC_CLONE, `${tip}^{tree}`);
   const baseEntries = readTreeEntries(PUBLIC_CLONE, baseTree);
@@ -1041,6 +1121,8 @@ function runPublish({ resolved }) {
     lastPublicSha: replay.finalPublicSha,
     tags,
   });
+  console.log(`${TOOL} push plan (executed below, main before tags):`);
+  for (const command of pushPlan) console.log(`  ${command}`);
   printReplaySummary({
     mode: 'publish',
     resolved,
@@ -1055,33 +1137,46 @@ function runPublish({ resolved }) {
     stdio: 'inherit',
   });
 
-  // Create the mirrored tags locally, then push main first and each tag.
+  // Create the mirrored tags locally, then push main, advance the marker and
+  // only then push each tag. A tag-push failure therefore leaves a marker that
+  // records the advanced main, so a rerun cannot replay v0.38.0^ on top of it.
   const newTags = tags.filter((tag) => !tag.exists);
   for (const tag of newTags) createMirroredTag(DEV_ROOT, PUBLIC_CLONE, tag);
 
-  const commands = [['git', 'push', 'origin', 'main']];
-  for (const tag of newTags) commands.push(['git', 'push', 'origin', `refs/tags/${tag.name}`]);
+  const last = replay.emitted[replay.emitted.length - 1];
+  const sequence = runPushSequence({
+    pushMain: () =>
+      execFileSync('git', ['-C', PUBLIC_CLONE, 'push', 'origin', 'main'], { stdio: 'inherit' }),
+    advanceMarker: () =>
+      writeMarker(MARKER_PATH, {
+        published_dev_sha: last.devSha,
+        published_public_sha: replay.finalPublicSha,
+        first_release: FIRST_RELEASE_TAG,
+      }),
+    pushTag: (tag) =>
+      execFileSync('git', ['-C', PUBLIC_CLONE, 'push', 'origin', `refs/tags/${tag.name}`], {
+        stdio: 'inherit',
+      }),
+    tags: newTags,
+  });
 
-  for (let i = 0; i < commands.length; i += 1) {
-    const [cmd, ...args] = commands[i];
-    try {
-      execFileSync(cmd, ['-C', PUBLIC_CLONE, ...args], { stdio: 'inherit' });
-    } catch (err) {
-      console.error(`${TOOL} push failed (exit ${err.status}). Remaining commands — run them by hand:`);
-      for (const remaining of commands.slice(i)) {
-        console.error(`  ${remaining[0]} -C ${PUBLIC_CLONE} ${remaining.slice(1).join(' ')}`);
-      }
-      console.error(`${TOOL} the private marker was NOT advanced; re-run --confirm-publish after fixing the push.`);
-      return 1;
+  if (!sequence.ok && sequence.stage === 'main') {
+    console.error(
+      `${TOOL} push of public main failed (exit ${sequence.error.status}). No tag was pushed and the private marker was NOT advanced.`,
+    );
+    return 1;
+  }
+  if (!sequence.ok) {
+    console.error(
+      `${TOOL} public main is pushed and the private marker already records it (${replay.finalPublicSha}).`,
+    );
+    console.error(`${TOOL} finish the remaining tag push(es) by hand:`);
+    for (const tag of sequence.remaining) {
+      console.error(`  git -C ${PUBLIC_CLONE} push origin refs/tags/${tag.name}`);
     }
+    return 1;
   }
 
-  const last = replay.emitted[replay.emitted.length - 1];
-  writeMarker(MARKER_PATH, {
-    published_dev_sha: last.devSha,
-    published_public_sha: replay.finalPublicSha,
-    first_release: FIRST_RELEASE_TAG,
-  });
   console.log(`${TOOL} published ${replay.emitted.length} commit(s); marker advanced to ${last.devSha} / ${replay.finalPublicSha}`);
   console.log(`${TOOL} publish OK — public main is a fast-forward of ${tip.slice(0, 12)}`);
   return 0;
@@ -1141,8 +1236,11 @@ module.exports = {
   writeMarker,
   buildReplay,
   resolveReleaseTags,
+  createMirroredTag,
   buildPublishPlan,
   runScans,
+  isSnapshotTip,
+  runPushSequence,
   USAGE,
   FIRST_RELEASE_TAG,
 };

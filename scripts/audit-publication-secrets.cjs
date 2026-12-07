@@ -97,13 +97,19 @@ function isAllowlistedFile(file) {
  * Scan one file's CONTENT for credential-shaped patterns. Pure: used by the
  * tracked-tree CLI below and by the commit-history replay (per-blob and
  * per-commit-message scan), so the two gates share exactly one rule set.
+ *
+ * The default skips NUL-containing (binary) content — the CLI reads files as
+ * UTF-8 and a binary blob produces noise. The replay passes
+ * `{ allowBinary: true }`: it decodes the blob losslessly as latin1 (which
+ * preserves the ASCII credential bytes) and must not fail open on a NUL.
  * @param {string} file display/relative path
  * @param {string} content file text
+ * @param {{allowBinary?: boolean}} [options]
  * @returns {Array<{file: string, line: number, name: string, value: string}>}
  */
-function scanContent(file, content) {
+function scanContent(file, content, options = {}) {
   if (isAllowlistedFile(file)) return [];
-  if (content.includes("\u0000")) return []; // binary
+  if (!options.allowBinary && content.includes("\u0000")) return []; // binary
   const lines = content.split("\n");
   const hits = [];
   for (const { name, re } of PATTERNS) {
