@@ -8,6 +8,7 @@ import { fetchEventSource } from "@microsoft/fetch-event-source";
 
 import { apiPost, API_BASE, ApiError } from "@/lib/api";
 import { clearToken, getToken } from "@/lib/auth-token";
+import { beginStreamActivity } from "@/lib/stream-activity";
 import {
   buildStreamBody,
   createStreamState,
@@ -68,6 +69,8 @@ export function useChatStream({
   const initialChatIdRef = useRef(chatId);
   /** The id the server assigned, so stop and later sends target the same chat. */
   const effectiveChatIdRef = useRef<string | null>(chatId);
+  /** The active-stream end handle; PWA-03 holds a worker reload until it ends. */
+  const endActivityRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     onChatCreatedRef.current = onChatCreated;
@@ -136,6 +139,9 @@ export function useChatStream({
       controllerRef.current = controller;
       streamingRef.current = true;
       setIsStreaming(true);
+      // PWA-03: mark the stream active so a shell-worker update cannot reload
+      // the page until the terminal event arrives.
+      endActivityRef.current = beginStreamActivity();
       clearTimers();
 
       const next = createStreamState(chatId);
@@ -235,6 +241,10 @@ export function useChatStream({
         if (controllerRef.current === controller) controllerRef.current = null;
         streamingRef.current = false;
         setIsStreaming(false);
+        // The idempotent handle makes this safe even when `stop` already ended
+        // the same stream.
+        endActivityRef.current?.();
+        endActivityRef.current = null;
       }
 
       return stateRef.current;
@@ -253,6 +263,10 @@ export function useChatStream({
     setState(stateRef.current);
     streamingRef.current = false;
     setIsStreaming(false);
+    // A stopped stream may never reach `send`'s `finally` bookkeeping in the
+    // same tick; end the activity here too (the handle decrements once).
+    endActivityRef.current?.();
+    endActivityRef.current = null;
     if (workspaceId && activeChatId) {
       void apiPost(`/workspaces/${workspaceId}/chat/${activeChatId}/stop`, {}).catch(
         () => undefined,

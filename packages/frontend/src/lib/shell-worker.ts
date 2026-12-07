@@ -4,8 +4,9 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Browser-side registration of the generated shell service worker, plus the
- * update snapshot the UI reads through `useSyncExternalStore`.
+ * Browser-side registration of the generated shell service worker, the update
+ * snapshot the banner reads through `useSyncExternalStore`, and the guarded
+ * reload that must never interrupt an active chat stream (PWA-03).
  *
  * Framework-free on purpose: `useShellWorker`-style hooks subscribe to the
  * exported store, so this module stays testable without React.
@@ -14,9 +15,19 @@
  * (PWA-01): `/sw.js` + `/` at the root, `/next/sw.js` + `/next/` under a base
  * path. Registration is refused in `vite dev` (RESEARCH Pitfall 6): a dev-scoped
  * worker outlives the dev server and serves stale assets into the next session.
+ *
+ * Update contract (T-262-05):
+ * - a new worker always WAITS — `install` never activates it and this module
+ *   never activates it itself;
+ * - the banner appears only when a waiting worker actually exists, never while
+ *   one is still installing;
+ * - `applyShellUpdate()` posts `{ type: "SKIP_WAITING" }` on the user's action;
+ * - `controllerchange` reloads only when no chat stream is active, otherwise it
+ *   defers the reload to the stream-activity subscription.
  */
 
 import { withBase } from "@/lib/base-path";
+import { isStreamActive, subscribeStreamActivity } from "@/lib/stream-activity";
 
 /** The emitted worker file, relative to the app root. */
 const SHELL_WORKER_PATH = "/sw.js";
@@ -43,6 +54,21 @@ let snapshot: ShellWorkerSnapshot = INITIAL;
 
 /** The resolved registration, kept for the update lifecycle. */
 let registration: ServiceWorkerRegistration | null = null;
+
+/** True while a `controllerchange`-driven reload is waiting for streams to end. */
+let pendingReload = false;
+
+/** True when the user hid the banner for the current waiting worker. */
+let dismissed = false;
+
+/** Guard so a duplicate `controllerchange` cannot reload twice. */
+let reloading = false;
+
+/** Test seam (the Phase 196 `lib/redirect.ts` precedent): production is `null`. */
+let reloadHandler: (() => void) | null = null;
+
+/** Bound once per module lifetime, so repeated registrations cannot multiply. */
+let listenersBound = false;
 
 /** The worker script, joined onto the app's base path. */
 export function shellWorkerUrl(base: string): string {
@@ -77,6 +103,80 @@ export function subscribeShellWorker(listener: Listener): () => void {
 }
 
 /**
+ * Replaces the reload action. Production leaves this `null` and `reloadNow()`
+ * falls back to `window.location.reload()`; tests inject a spy because jsdom's
+ * `window.location` is non-configurable.
+ */
+export function setShellWorkerReloadHandler(handler: (() => void) | null): void {
+  reloadHandler = handler;
+}
+
+/** Iterate a copy: a subscriber added during the pass is not notified for it. */
+function notify(): void {
+  for (const listener of Array.from(listeners)) listener();
+}
+
+/**
+ * Publishes a NEW snapshot object on a real transition. A `true` transition is
+ * a new waiting worker, so any previous dismissal no longer applies.
+ */
+function publish(updateReady: boolean): void {
+  if (updateReady) dismissed = false;
+  if (snapshot.updateReady === updateReady) return;
+  snapshot = Object.freeze({ updateReady });
+  notify();
+}
+
+/** Reloads once. Guarded so a pending reload and a direct change cannot double. */
+function reloadNow(): void {
+  if (reloading) return;
+  reloading = true;
+  if (reloadHandler !== null) {
+    reloadHandler();
+    return;
+  }
+  window.location.reload();
+}
+
+function onControllerChange(): void {
+  if (!isStreamActive()) {
+    reloadNow();
+    return;
+  }
+  if (pendingReload) return;
+  pendingReload = true;
+  const unsubscribe = subscribeStreamActivity(() => {
+    if (isStreamActive()) return;
+    pendingReload = false;
+    unsubscribe();
+    reloadNow();
+  });
+}
+
+/**
+ * `updatefound` fires while the new worker is still INSTALLING, so
+ * `registration.waiting` is still null. Announce only once that worker reaches
+ * `"installed"` with a waiting registration — otherwise the banner would offer
+ * an Apply action with nothing to apply. The first install (no controller) never
+ * announces.
+ */
+function onUpdateFound(reg: ServiceWorkerRegistration): void {
+  const worker = reg.installing;
+  if (worker === null) return;
+  if (navigator.serviceWorker.controller === null) return;
+
+  const announce = (): void => {
+    if (worker.state === "installed" && reg.waiting !== null) publish(true);
+  };
+
+  if (worker.state === "installed") {
+    announce();
+    return;
+  }
+  worker.addEventListener("statechange", announce);
+}
+
+/**
  * Registers the shell worker under the app base. No-ops in `vite dev` (a stale
  * dev worker is a real trap) and where the API is unavailable. A failed
  * registration is swallowed: the app works without offline support.
@@ -89,8 +189,9 @@ export async function registerShellWorker(
   if (isDev) return;
   if (!isShellWorkerSupported()) return;
 
+  let reg: ServiceWorkerRegistration;
   try {
-    registration = await navigator.serviceWorker.register(shellWorkerUrl(base), {
+    reg = await navigator.serviceWorker.register(shellWorkerUrl(base), {
       scope: shellWorkerScope(base),
       // T-262-01: never consult the HTTP cache for the worker script, so an
       // old worker cannot survive behind a cached response.
@@ -100,7 +201,37 @@ export async function registerShellWorker(
     return;
   }
 
-  // Kept for the update lifecycle (task 2); an unchanged state keeps object
-  // identity for subscribers.
-  void registration;
+  registration = reg;
+
+  // An update may already be waiting (a previous page load activated it), and
+  // only a controlled page can offer to apply it — never the first install.
+  if (navigator.serviceWorker.controller !== null && reg.waiting !== null) {
+    publish(true);
+  }
+
+  if (!listenersBound) {
+    reg.addEventListener("updatefound", () => {
+      onUpdateFound(reg);
+    });
+    navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+    listenersBound = true;
+  }
+}
+
+/**
+ * Posts `SKIP_WAITING` to the waiting worker. Returns `false` without posting
+ * when no waiting worker exists — the banner uses that to refuse entering its
+ * applying state over a target that has disappeared.
+ */
+export function applyShellUpdate(): boolean {
+  if (registration === null || registration.waiting === null) return false;
+  registration.waiting.postMessage({ type: "SKIP_WAITING" });
+  return true;
+}
+
+/** Hides the banner for the current waiting worker. */
+export function dismissShellUpdate(): void {
+  if (!snapshot.updateReady && dismissed) return;
+  dismissed = true;
+  publish(false);
 }
