@@ -27,12 +27,19 @@ defined( 'ABSPATH' ) || exit;
 require_once __DIR__ . '/includes/class-settings.php';
 require_once __DIR__ . '/includes/class-renderer.php';
 require_once __DIR__ . '/includes/class-shortcode.php';
+require_once __DIR__ . '/includes/class-block.php';
 
 // The loader tag needs `data-target="sc-widget"`; add it only to our handle.
 add_filter( 'script_loader_tag', array( Renderer::class, 'filter_script_tag' ), 10, 2 );
 
 // Shortcode registration is an `init` concern, never a load-time side effect.
 add_action( 'init', array( Shortcode::class, 'register' ) );
+
+// The block is registered from its metadata on `init`, sharing the renderer.
+add_action( 'init', array( Block::class, 'register' ) );
+
+// Hand the editor its configuration state; the editor script comes from metadata.
+add_action( 'enqueue_block_editor_assets', array( Block::class, 'editor_assets' ) );
 
 // Settings live under Settings → Simmetric Chat (D-02), per site (D-16).
 add_action( 'admin_menu', array( Settings::class, 'register_page' ) );
