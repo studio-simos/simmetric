@@ -1,0 +1,39 @@
+<?php
+/**
+ * Plugin Name:       Simmetric Chat
+ * Description:       Embed the Simmetric Chat assistant widget on a WordPress site.
+ * Version:           1.0.0
+ * Requires at least: 6.4
+ * Requires PHP:      8.1
+ * Author:            Simmetric Chat
+ * Author URI:        https://simmetric.chat
+ * License:           GPL-2.0-or-later
+ * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain:       simmetric-chat
+ * Domain Path:       /languages
+ *
+ * Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License, version 2 or later.
+ *
+ * @package SimmetricChat
+ */
+
+namespace SimmetricChat;
+
+defined( 'ABSPATH' ) || exit;
+
+require_once __DIR__ . '/includes/class-settings.php';
+require_once __DIR__ . '/includes/class-renderer.php';
+require_once __DIR__ . '/includes/class-shortcode.php';
+
+// The loader tag needs `data-target="sc-widget"`; add it only to our handle.
+add_filter( 'script_loader_tag', array( Renderer::class, 'filter_script_tag' ), 10, 2 );
+
+// Shortcode registration is an `init` concern, never a load-time side effect.
+add_action( 'init', array( Shortcode::class, 'register' ) );
+
+// Settings live under Settings → Simmetric Chat (D-02), per site (D-16).
+add_action( 'admin_menu', array( Settings::class, 'register_page' ) );
+add_action( 'admin_init', array( Settings::class, 'register_settings' ) );
