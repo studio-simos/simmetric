@@ -167,11 +167,13 @@ export default defineConfig(async ({ command, mode, isPreview }): Promise<UserCo
   // before nitro() like the other client-output emitters.
   plugins.push(manifestWebmanifest(process.env["VITE_BASE_PATH"] ?? "/"));
 
-  // The generated shell service worker (PWA-01/PWA-02). Must run AFTER
-  // pluginRuntime(): the four facades are demoted to `isEntry: false` in its
-  // `generateBundle`, and only then does the entry-closure walk see one entry
-  // chunk. The client environment is the only one that gets the worker.
-  plugins.push(shellWorkerPlugin());
+  // The generated shell service worker and offline page (PWA-01/PWA-02). Must
+  // run AFTER pluginRuntime(): the four facades are demoted to `isEntry: false`
+  // in its `generateBundle`, and only then does the entry-closure walk see one
+  // entry chunk. The base is the same expression as `base:` and the manifest
+  // plugin; the worker itself reads the scope at runtime and only the offline
+  // page's retry link needs it. The client environment is the only one served.
+  plugins.push(shellWorkerPlugin(process.env["VITE_BASE_PATH"] ?? "/"));
 
   // Registered BEFORE nitro(): preview hook order is plugin order, so this is
   // what makes /api and /widget/ reach Express and the widget service at all.

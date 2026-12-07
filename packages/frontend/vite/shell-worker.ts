@@ -12,9 +12,10 @@
 // dependency.
 //
 // The precache is the ENTRY CHUNK's static import closure plus its imported
-// CSS, the generated manifest and the two icons. Never the four facades
-// (`/plugin-runtime/*.js`) and never a lazily loaded chunk: the shell is what a
-// navigation needs before the network can answer, nothing more.
+// CSS, the generated manifest, the two icons and the generated offline page.
+// Never the four facades (`/plugin-runtime/*.js`) and never a lazily loaded
+// chunk: the shell is what a navigation needs before the network can answer,
+// nothing more.
 //
 // `pluginRuntime()` runs first (see vite.config.ts) and demotes the facades to
 // `isEntry: false` in its own `generateBundle`; this plugin runs after it, so
@@ -24,6 +25,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { PluginOption } from "vite";
+
+import { buildOfflinePage, OFFLINE_PAGE_FILE } from "./offline-page";
 
 /** The emitted worker file name under the client output root. */
 export const SHELL_WORKER_FILE = "sw.js";
@@ -148,7 +151,7 @@ export function collectEntryClosure(bundle: Bundle): {
  * - non-GET, cross-origin and denylisted requests are not intercepted;
  * - navigations are network-first and the network response is never cached;
  *   on failure the static `offline.html` answers (or a plain 503 when it is not
- *   precached yet — plan 02 adds it);
+ *   precached);
  * - only precached shell assets are served cache-first.
  */
 export function buildShellWorkerSource({ precache }: { precache: string[] }): string {
@@ -249,12 +252,28 @@ self.addEventListener("message", (event) => {
 }
 
 /**
- * Emits `sw.js` into the client output. The `closeBundle` fallback writes the
- * same source directly when the emitted asset did not land (RESEARCH A1); it
- * never overwrites a file that is already there, so it is idempotent.
+ * Emits `sw.js` and `offline.html` into the client output. Both are build-time
+ * facts: the precache list only exists once the bundle is finalized, and the
+ * offline page must link the app root correctly for the configured base.
+ *
+ * `base` is used ONLY for the offline page's retry link — the worker derives
+ * every path from `self.registration.scope` at runtime, so `/` and `/next/`
+ * share one worker source.
+ *
+ * The `closeBundle` fallback writes the same bytes directly when an emitted
+ * asset did not land (RESEARCH A1); it never overwrites a file that is already
+ * there, so it is idempotent.
  */
-export function shellWorkerPlugin(): PluginOption {
-  let source: string | null = null;
+export function shellWorkerPlugin(base: string): PluginOption {
+  const emitted = new Map<string, string>();
+
+  const writeFallback = (outDir: string): void => {
+    for (const [fileName, source] of emitted) {
+      const target = join(outDir, fileName);
+      if (existsSync(target)) continue;
+      writeFileSync(target, source, "utf8");
+    }
+  };
 
   return {
     name: "simmetric-shell-worker",
@@ -264,23 +283,28 @@ export function shellWorkerPlugin(): PluginOption {
 
       const closure = collectEntryClosure(bundle as Bundle);
       const css = closure.css.size > 0 ? closure.css : collectCssAssets(bundle as Bundle);
+      const offlinePage = buildOfflinePage(base);
       const precache = [
         ...closure.js,
         ...css,
         "manifest.webmanifest",
         "pwa-192x192.png",
         "pwa-512x512.png",
+        OFFLINE_PAGE_FILE,
       ];
-      source = buildShellWorkerSource({ precache });
-      this.emitFile({ type: "asset", fileName: SHELL_WORKER_FILE, source });
+      const workerSource = buildShellWorkerSource({ precache });
+
+      emitted.set(OFFLINE_PAGE_FILE, offlinePage);
+      emitted.set(SHELL_WORKER_FILE, workerSource);
+
+      this.emitFile({ type: "asset", fileName: OFFLINE_PAGE_FILE, source: offlinePage });
+      this.emitFile({ type: "asset", fileName: SHELL_WORKER_FILE, source: workerSource });
     },
 
     closeBundle() {
       if (this.environment.name !== "client") return;
-      if (source === null) return;
-      const target = join(this.environment.config.build.outDir, SHELL_WORKER_FILE);
-      if (existsSync(target)) return;
-      writeFileSync(target, source, "utf8");
+      if (emitted.size === 0) return;
+      writeFallback(this.environment.config.build.outDir);
     },
   };
 }
