@@ -52,6 +52,13 @@ final class Admin_Notice {
 		}
 
 		if ( Settings::is_configured() ) {
+			// D-12: reaching a complete configuration clears this user's
+			// dismissal, so the notice returns if the fields are emptied again.
+			// The token alone cannot express that transition — the
+			// incomplete-with-empty-fields token is the same before and after.
+			if ( false !== get_user_option( self::OPTION ) ) {
+				delete_user_option( get_current_user_id(), self::OPTION, false );
+			}
 			return;
 		}
 
