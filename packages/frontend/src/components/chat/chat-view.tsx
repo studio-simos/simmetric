@@ -20,6 +20,7 @@ import { useTranslation } from "react-i18next";
 import { ChatConsole, type ChatConsoleTab } from "@/components/chat/chat-console";
 import { ChatStatusBanner } from "@/components/chat/chat-status-banner";
 import { ProviderStatusBanner } from "@/components/chat/provider-status-banner";
+import { OfflineNotice } from "@/components/pwa/offline-notice";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
 import { Composer } from "@/components/chat/composer";
@@ -29,6 +30,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutoLoadOnVisible } from "@/hooks/use-auto-load-on-visible";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useAppName } from "@/hooks/use-app-name";
 import { useModelCompareShortcut } from "@/hooks/use-model-compare-shortcut";
 import { useAvailableModels } from "@/queries/use-available-models";
@@ -139,6 +141,8 @@ function LoadingState() {
 export function ChatView({ threadId }: { threadId?: string }) {
   const { t } = useTranslation();
   const appName = useAppName();
+  // PWA-03: offline disables the send; reconnection re-enables it.
+  const isOnline = useOnlineStatus();
   const navigate = useNavigate();
   useModelCompareShortcut();
   const workspacesQuery = useWorkspaces();
@@ -630,6 +634,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
       {!loading && !notFound && !loadError ? (
         <div className="shrink-0">
           <ProviderStatusBanner show={noProvider} />
+          <OfflineNotice />
           <ChatStatusBanner statusMessage={stream.statusMessage} />
           <Composer
             onSend={handleSend}
@@ -650,7 +655,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
             skillsLoading={skillsQuery.isLoading}
             skillsError={skillsQuery.isError}
             onRetrySkills={() => void skillsQuery.refetch()}
-            sendBlocked={selectedModel === null}
+            sendBlocked={selectedModel === null || !isOnline}
             modelSlot={
               <ModelSelector
                 models={availableModels}

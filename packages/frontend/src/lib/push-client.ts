@@ -25,8 +25,8 @@ function pushWorkerUrl(base: string): string {
 }
 
 /**
- * A scope that can never claim root: registering the push worker at `/` would
- * replace the `public/sw.js` tombstone and lose the old-worker cleanup
+ * A scope of its own: the shell worker owns the app root (`/sw.js`), so the
+ * push worker must stay under `/push-sw/` and never claim root
  * (T-261116-KMY-03).
  */
 function pushWorkerScope(base: string): string {

@@ -14,7 +14,7 @@ import {
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import "@/i18n";
+import { i18n } from "@/i18n";
 import { ChatView } from "@/components/chat/chat-view";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
@@ -56,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(window.navigator, "onLine");
   localStorage.clear();
 });
 
@@ -102,6 +103,38 @@ function mockHappyPath() {
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = String(input);
 
+    if (url.endsWith("/workspaces")) {
+      return Promise.resolve(response([{ id: "w1", name: "A" }]));
+    }
+    if ((url.split("?")[0] ?? url).endsWith("/workspaces/w1/chats")) {
+      return Promise.resolve(response([chat]));
+    }
+    if ((url.split("?")[0] ?? url).endsWith("/workspaces/w1/chats/c1/messages")) {
+      return Promise.resolve(response(messages));
+    }
+
+    return Promise.resolve(response({}));
+  });
+}
+
+/** One selectable model, so `sendBlocked` is true only for the offline term. */
+const availableModels = [
+  {
+    id: "p1",
+    name: "Anthropic",
+    type: "anthropic",
+    models: [{ id: "m1", name: "claude-sonnet-5", displayName: "Sonnet", isDefault: true }],
+  },
+];
+
+/** `mockHappyPath` plus the model catalogue: the composer has a real selection. */
+function mockHappyPathWithModels() {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+
+    if (url.endsWith("/providers/models/available")) {
+      return Promise.resolve(response(availableModels));
+    }
     if (url.endsWith("/workspaces")) {
       return Promise.resolve(response([{ id: "w1", name: "A" }]));
     }
@@ -288,5 +321,39 @@ describe("ChatView", () => {
     renderView();
 
     expect(await screen.findByText("Impossibile caricare la conversazione")).toBeTruthy();
+  });
+
+  it("shows the offline notice and disables send until the connection returns", async () => {
+    mockHappyPathWithModels();
+    let online = true;
+    Object.defineProperty(window.navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+    // The model has resolved, so a disabled send can only come from offline.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy(),
+    );
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Bozza" } });
+    const send = () => screen.getByRole("button", { name: i18n.t("chat.send") });
+    expect(send().hasAttribute("disabled")).toBe(false);
+
+    online = false;
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(screen.getByText(i18n.t("pwa.offline.notice"))).toBeTruthy();
+    expect(send().hasAttribute("disabled")).toBe(true);
+
+    online = true;
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(screen.queryByText(i18n.t("pwa.offline.notice"))).toBeNull();
+    expect(send().hasAttribute("disabled")).toBe(false);
   });
 });
