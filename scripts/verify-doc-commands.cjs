@@ -101,6 +101,12 @@ const SKIP_PATTERNS = [
 
 // Commands the script will NEVER run, even if they don't match SKIP_PATTERNS.
 // A denylist match is a HARD ERROR (exit 1) — T-136-01 mitigation.
+//
+// 261207-f98: the owner-only public-history publication path must never sit in
+// a fenced doc block — a full local `verify-doc-commands` run would execute it.
+// Hard errors (not SKIP_PATTERNS) are the point: the docs keep the owner-only
+// runbook in prose or inline code. The entry-point patterns deny ANY reference
+// to the two publication scripts, not just the flag alias.
 const DENYLIST = [
   /sudo /,
   /rm -rf/,
@@ -114,17 +120,65 @@ const DENYLIST = [
   /ssh /,
   /scp /,
   /:(){ :|:& };:/, // fork bomb
-  // 261207-f98: the owner-only public-history publish path must never sit in a
-  // fenced doc block — a full local `verify-doc-commands` run would execute it.
-  // Hard errors (not SKIP_PATTERNS) are the point: the docs keep the owner-only
-  // runbook in prose or inline code.
-  /history:replay/, // no fenced block may reference the replay entry point at all
+  /history:replay/,
+  /replay-public-history/,
+  /sync-public-release/,
   /--confirm-publish/, // exact flag
-  // Shell expansion bypasses the exact flag (`--confirm-"publish"`,
-  // `--confirm-${X}publish`): the regex sees the raw text, the shell expands it.
-  // The quote/expansion-tolerant form closes that gap.
-  /--confirm-.*publ/,
+  // Broad rule: NO `--confirm-*` flag may appear in a fenced command. The raw
+  // text alone is bypassable by quoting/expansion (`--conf"irm"-publish`,
+  // `--confirm-${X}publish`), so denylistHit also matches the normalized line.
+  // No legitimate block carries such a flag (verified: docs use it in prose or
+  // inline code only). The rule is intentionally broad and bounded (no `.*`).
+  /--confirm-/,
 ];
+
+// Defense-in-depth cap: a fenced line longer than this is denied outright,
+// before any regex runs on it (no unbounded scan of attacker-controlled input).
+const MAX_SHELL_LINE = 2048;
+
+/**
+ * Normalise a shell line for denylist matching so quoting and expansion cannot
+ * hide a forbidden token from the raw-text check:
+ *   - remove single quotes, double quotes and backslashes;
+ *   - remove `${...}`, `$(...)` and backtick substitutions;
+ *   - collapse runs of whitespace.
+ * Input is capped at MAX_SHELL_LINE; denylistHit denies an over-long line before
+ * calling this, so the cap here only bounds direct callers.
+ *
+ * Residual risk (accepted, not fixed here): the full non-dry-run mode still
+ * EXECUTES the documented commands by design. That is a maintainer-only action
+ * and the pre-existing threat model; this denylist is defense-in-depth, not a
+ * sandbox.
+ */
+function normalizeShellLine(line) {
+  let out = String(line).slice(0, MAX_SHELL_LINE);
+  // Nested substitutions are rare; a small fixed loop handles the realistic
+  // depth without risking a pathological input loop.
+  for (let i = 0; i < 8; i += 1) {
+    const next = out
+      .replace(/`[^`]*`/g, '')
+      .replace(/\$\([^()]*\)/g, '')
+      .replace(/\$\{[^}]*\}/g, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out
+    .replace(/['"\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * True when a fenced command matches the DENYLIST either as raw text or after
+ * quote/expansion normalisation. An over-long line is denied outright and no
+ * regex runs on it. SKIP_PATTERNS keep their raw matching (skip semantics do
+ * not change).
+ */
+function denylistHit(cmd) {
+  const text = String(cmd);
+  if (text.length > MAX_SHELL_LINE) return true;
+  return matchesAny(text, DENYLIST) || matchesAny(normalizeShellLine(text), DENYLIST);
+}
 
 // Heuristic: a line is a shell command (not a config snippet or comment) if it
 // starts with a known command prefix or an export/ENV assignment. Lines
@@ -183,81 +237,92 @@ function extractBashBlocks(filePath) {
   return blocks;
 }
 
-let ran = 0;
-let skipped = 0;
-let denied = 0;
-let failures = 0;
-const failureDetails = [];
-const skipDetails = [];
-const denyDetails = [];
+function main() {
+  let ran = 0;
+  let skipped = 0;
+  let denied = 0;
+  let failures = 0;
+  const failureDetails = [];
+  const skipDetails = [];
+  const denyDetails = [];
 
-for (const doc of DOCS) {
-  const abs = path.join(REPO_ROOT, doc);
-  if (!fs.existsSync(abs)) {
-    console.error(`WARN: doc not found: ${doc}`);
-    continue;
-  }
-  const blocks = extractBashBlocks(abs);
-  for (const block of blocks) {
-    for (let i = 0; i < block.lines.length; i++) {
-      const raw = block.lines[i];
-      if (!isShellCommand(raw)) continue;
-      const cmd = raw.trim();
-      // Strip a leading "$ " prompt if present
-      const cleanCmd = cmd.replace(/^\$\s+/, '');
-      const lineRef = `${doc}:${block.startLine + i}`;
+  for (const doc of DOCS) {
+    const abs = path.join(REPO_ROOT, doc);
+    if (!fs.existsSync(abs)) {
+      console.error(`WARN: doc not found: ${doc}`);
+      continue;
+    }
+    const blocks = extractBashBlocks(abs);
+    for (const block of blocks) {
+      for (let i = 0; i < block.lines.length; i++) {
+        const raw = block.lines[i];
+        if (!isShellCommand(raw)) continue;
+        const cmd = raw.trim();
+        // Strip a leading "$ " prompt if present
+        const cleanCmd = cmd.replace(/^\$\s+/, '');
+        const lineRef = `${doc}:${block.startLine + i}`;
 
-      if (matchesAny(cleanCmd, DENYLIST)) {
-        denied++;
-        denyDetails.push(`${lineRef}: ${cleanCmd}`);
-        continue;
-      }
+        // Denylist only: raw text plus a quote/expansion-normalized form.
+        // SKIP_PATTERNS below keep their raw matching on purpose.
+        if (denylistHit(cleanCmd)) {
+          denied++;
+          denyDetails.push(`${lineRef}: ${cleanCmd}`);
+          continue;
+        }
 
-      if (matchesAny(cleanCmd, SKIP_PATTERNS)) {
-        skipped++;
-        skipDetails.push(`SKIP (requires running service): ${lineRef}: ${cleanCmd}`);
-        continue;
-      }
+        if (matchesAny(cleanCmd, SKIP_PATTERNS)) {
+          skipped++;
+          skipDetails.push(`SKIP (requires running service): ${lineRef}: ${cleanCmd}`);
+          continue;
+        }
 
-      ran++;
-      if (DRY_RUN) {
-        console.log(`  [dry-run] would run: ${lineRef}: ${cleanCmd}`);
-        continue;
-      }
-      try {
-        execSync(cleanCmd, {
-          cwd: REPO_ROOT,
-          stdio: 'pipe',
-          timeout: 60000,
-        });
-      } catch (err) {
-        failures++;
-        const code = err.status ?? 'signal';
-        failureDetails.push(`${lineRef}: FAILED (exit ${code}) — ${cleanCmd}`);
+        ran++;
+        if (DRY_RUN) {
+          console.log(`  [dry-run] would run: ${lineRef}: ${cleanCmd}`);
+          continue;
+        }
+        try {
+          execSync(cleanCmd, {
+            cwd: REPO_ROOT,
+            stdio: 'pipe',
+            timeout: 60000,
+          });
+        } catch (err) {
+          failures++;
+          const code = err.status ?? 'signal';
+          failureDetails.push(`${lineRef}: FAILED (exit ${code}) — ${cleanCmd}`);
+        }
       }
     }
   }
+
+  console.log('--- verify-doc-commands.cjs summary ---');
+  const modeLabel = DRY_RUN ? ' [dry-run]' : '';
+  console.log(`${modeLabel} Ran ${ran} commands, skipped ${skipped}, denied ${denied}. ${failures} failures.`);
+  if (skipDetails.length) {
+    console.log('\nSkipped (requires running service):');
+    for (const s of skipDetails) console.log(`  ${s}`);
+  }
+  if (denyDetails.length) {
+    console.log('\nDENYLIST matches (review the doc — these must not be auto-run):');
+    for (const d of denyDetails) console.log(`  ${d}`);
+  }
+  if (failureDetails.length) {
+    console.log('\nFailures:');
+    for (const f of failureDetails) console.log(`  ${f}`);
+  }
+
+  if (failures > 0 || denied > 0) {
+    console.error('\nverify-doc-commands: FAIL');
+    return 1;
+  }
+  console.log('\nverify-doc-commands: OK');
+  return 0;
 }
 
-console.log('--- verify-doc-commands.cjs summary ---');
-const modeLabel = DRY_RUN ? ' [dry-run]' : '';
-console.log(`${modeLabel} Ran ${ran} commands, skipped ${skipped}, denied ${denied}. ${failures} failures.`);
-if (skipDetails.length) {
-  console.log('\nSkipped (requires running service):');
-  for (const s of skipDetails) console.log(`  ${s}`);
-}
-if (denyDetails.length) {
-  console.log('\nDENYLIST matches (review the doc — these must not be auto-run):');
-  for (const d of denyDetails) console.log(`  ${d}`);
-}
-if (failureDetails.length) {
-  console.log('\nFailures:');
-  for (const f of failureDetails) console.log(`  ${f}`);
-}
+module.exports = { normalizeShellLine, denylistHit, MAX_SHELL_LINE };
 
-if (failures > 0 || denied > 0) {
-  console.error('\nverify-doc-commands: FAIL');
-  process.exit(1);
+// CLI entrypoint — only runs when invoked directly, not when required by tests.
+if (require.main === module) {
+  process.exit(main());
 }
-console.log('\nverify-doc-commands: OK');
-process.exit(0);
