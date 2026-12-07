@@ -19,7 +19,7 @@
  *   2. `GET /assets/<hashed>.js`    ONE immutable Cache-Control + nosniff
  *   3. `GET /healthz`               liveness JSON, no render (D-13)
  *   4. `GET /manifest.webmanifest`  PWA manifest, start_url on the base
- *   5. `GET /sw.js`                 JavaScript tombstone (D-07)
+ *   5. `GET /sw.js`                 generated shell service worker (D-07)
  *   6. `POST /api/workspaces/<id>/chat/stream`  opt-in chat SSE (D-14)
  *
  * The chat arm is opt-in: it needs `SMOKE_TOKEN` and `SMOKE_WORKSPACE_ID` in
@@ -52,7 +52,7 @@ const ASSET_REFERENCE = /\/assets\/[A-Za-z0-9_-]+\.js/;
 /** Nitro emits exactly this single header for `/assets/**` (MC-1). */
 const EXPECTED_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
-/** The tombstone must never be cached (D-07). */
+/** The generated shell service worker must never be cached (D-07). */
 const EXPECTED_SW_CACHE_CONTROL = "no-cache, no-store, must-revalidate";
 
 /** The translated loading string the SSR shell renders. */
@@ -285,14 +285,20 @@ async function armManifest(options) {
   }
 }
 
-/** Arm 5: the service-worker tombstone is JavaScript and never cached (D-07). */
+/**
+ * Arm 5: the generated shell service worker is JavaScript and never cached
+ * (D-07). The build now emits it (packages/frontend/vite/shell-worker.ts), so
+ * the same 200 / not-HTML / no-store assertions still hold.
+ */
 async function armServiceWorker(options) {
   const response = await fetch(urlFor(options, "/sw.js"));
   const body = await response.text();
 
   assertStatus(response, 200, "GET /sw.js");
   if (body.includes("<html")) {
-    throw new Error("GET /sw.js returned an HTML document instead of the service-worker tombstone");
+    throw new Error(
+      "GET /sw.js returned an HTML document instead of the generated shell service worker",
+    );
   }
   const cacheControl = (response.headers.get("cache-control") ?? "").toLowerCase();
   if (!cacheControl.includes(EXPECTED_SW_CACHE_CONTROL)) {
@@ -384,7 +390,7 @@ async function main() {
   );
   await runArm("GET /healthz (liveness JSON, no render)", () => armHealthz(options));
   await runArm("GET /manifest.webmanifest (PWA manifest)", () => armManifest(options));
-  await runArm("GET /sw.js (service-worker tombstone)", () => armServiceWorker(options));
+  await runArm("GET /sw.js (generated shell service worker)", () => armServiceWorker(options));
 
   if (credentials) {
     const observed = await runArm("POST chat/stream (SSE terminal event)", () =>
