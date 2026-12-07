@@ -5,7 +5,7 @@
 // integration-harness-maindb-leak). Operator must start pgvector on port 5433
 // before running:
 //   docker run -d -p 5433:5432 -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
-//     -e POSTGRES_DB=pgvector_test pgvector/pgvector:pg16
+//     -e POSTGRES_DB=pgvector_test pgvector/pgvector:pg19
 //
 // NOTE: `setupFilesAfterEach` is NOT a valid Jest 30 option (plan-checker
 // MINOR finding #1). We use `globalSetup` (probe PG + set PGVECTOR_AVAILABLE

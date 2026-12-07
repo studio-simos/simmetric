@@ -79,7 +79,7 @@ module.exports = async function globalSetup() {
         console.warn(
           "[pgvector-integration] pgvector extension NOT installed — integration tests will SKIP. " +
             "Install via: docker run -d -p 5433:5432 -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test " +
-            "-e POSTGRES_DB=pgvector_test pgvector/pgvector:pg16",
+            "-e POSTGRES_DB=pgvector_test pgvector/pgvector:pg19",
         );
       }
     } finally {
@@ -90,7 +90,7 @@ module.exports = async function globalSetup() {
     console.warn(
       `[pgvector-integration] PG not reachable on port 5433 (${err.message}) — integration tests will SKIP. ` +
         "Start PG: docker run -d -p 5433:5432 -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test " +
-        "-e POSTGRES_DB=pgvector_test pgvector/pgvector:pg16",
+        "-e POSTGRES_DB=pgvector_test pgvector/pgvector:pg19",
     );
   } finally {
     if (pool) {

@@ -151,8 +151,8 @@ export class PgVectorProvider implements VectorStoreProvider {
       // 42704 = undefined_file (extension not installed in the PG image).
       if (err?.code === "42704" || (err?.message ?? "").includes("extension") && (err?.message ?? "").includes("not available")) {
         throw new Error(
-          "pgvector extension not installed. Use the pgvector/pgvector:pg16 Docker image, " +
-            "or install manually: apt-get install postgresql-16-pgvector (Debian), " +
+          "pgvector extension not installed. Use the pgvector/pgvector:pg19 Docker image, " +
+            "or install manually: apt-get install postgresql-19-pgvector (Debian), " +
             "brew install pgvector (macOS), or build from github.com/pgvector/pgvector. " +
             "Then run: CREATE EXTENSION vector;",
           { cause: err },
@@ -366,7 +366,7 @@ export class PgVectorProvider implements VectorStoreProvider {
       "($3::text IS NULL OR document_id = $3)",
     ];
     const params: unknown[] = [workspaceId, toPgVector(queryVector), documentId, limit];
-    let nextIdx = 5;
+    let nextIdx = params.length; // the limit param is last; new filters splice before it at $4+.
 
     let typesIdx: number | undefined;
     let fromIdx: number | undefined;

@@ -142,6 +142,11 @@
       // require path at runtime — same untraceable seam class as the entries
       // above. Per-file, never a glob.
       "scripts/coolify-template-check.cjs",
+      // Phase 999.11 (plan 03): PATHS/CI_REL/IMAGE/checkPins are consumed only
+      // by postgres-image-pin-check.test.cjs, which builds the require path at
+      // runtime (`const gate = path.join(...); require(gate)`) — same
+      // untraceable seam class as the entries above. Per-file, never a glob.
+      "scripts/postgres-image-pin-check.cjs",
       // Phase 252: checkPins/RULES/COLLECTOR_EGRESS_ALLOWED are consumed only by
       // security-pins-check.test.cjs, which builds the require path at runtime —
       // same untraceable seam class. Per-file, never a glob.

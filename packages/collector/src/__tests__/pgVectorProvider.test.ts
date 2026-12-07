@@ -217,10 +217,10 @@ describe("PgVectorProvider.search — cosine SQL + score math", () => {
     const [sql, params] = poolInstance.query.mock.calls[0]!;
     const sqlStr = String(sql);
     // documentType IN-list on the JSONB metadata column, bound as a text[] param.
-    expect(sqlStr).toContain("metadata->>'documentType' = ANY(");
+    expect(sqlStr).toContain("metadata->>'documentType' = ANY($4::text[])");
     // Lexicographic ISO date range on documentCreatedAt.
-    expect(sqlStr).toContain("metadata->>'documentCreatedAt' >=");
-    expect(sqlStr).toContain("metadata->>'documentCreatedAt' <=");
+    expect(sqlStr).toContain("metadata->>'documentCreatedAt' >= $5");
+    expect(sqlStr).toContain("metadata->>'documentCreatedAt' <= $6");
     // All new values bound as $n params (no string interpolation).
     expect(params).toContainEqual(["pdf", "md"]);
     expect(params).toContainEqual("2025-01-15T00:00:00.000Z");
@@ -248,7 +248,7 @@ describe("PgVectorProvider.search — cosine SQL + score math", () => {
 
     const [sql, params] = poolInstance.query.mock.calls[0]!;
     const sqlStr = String(sql);
-    expect(sqlStr).toContain("metadata->>'documentCreatedAt' >=");
+    expect(sqlStr).toContain("metadata->>'documentCreatedAt' >= $4");
     expect(sqlStr).not.toContain("metadata->>'documentType'");
     expect(params).toContainEqual("2025-01-15T00:00:00.000Z");
     expect(sqlStr).toContain("LIMIT $5");
@@ -267,7 +267,7 @@ describe("PgVectorProvider.search — cosine SQL + score math", () => {
 
     const [sql, params] = poolInstance.query.mock.calls[0]!;
     const sqlStr = String(sql);
-    expect(sqlStr).toContain("metadata->>'documentType' = ANY(");
+    expect(sqlStr).toContain("metadata->>'documentType' = ANY($4::text[])");
     expect(sqlStr).not.toContain("metadata->>'documentCreatedAt'");
     expect(params[3]).toEqual(["csv"]);
     expect(sqlStr).toContain("LIMIT $5");

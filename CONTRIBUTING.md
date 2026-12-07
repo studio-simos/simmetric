@@ -21,7 +21,7 @@ See [GETTING_STARTED.md](docs/GETTING_STARTED.md) for prerequisites and first-ru
 
 Quick reference:
 
-- **Prerequisites**: Node.js `>=26.0.0`, pnpm `12.25.1` (pinned via `packageManager` in the root `package.json`), PostgreSQL 16 with the pgvector extension (`pgvector/pgvector:pg16`), and a Rust stable toolchain for the WASM/native crates (`wasm32-unknown-unknown` target plus `wasm-pack` 0.15.1, the version CI installs).
+- **Prerequisites**: Node.js `>=26.0.0`, pnpm `12.25.1` (pinned via `packageManager` in the root `package.json`), PostgreSQL 19 with the pgvector extension (`pgvector/pgvector:pg19`), and a Rust stable toolchain for the WASM/native crates (`wasm32-unknown-unknown` target plus `wasm-pack` 0.15.1, the version CI installs).
 - **Install**: `pnpm install` from the repo root. pnpm strictness enforces no phantom dependencies — every import must be declared in the consuming package's `package.json`.
 - **Environment**: copy the root `.env.example` to `.env` (gitignored, never commit it). The root `.env` is the single runtime config — per-package `.env` files are not read (the tracked `packages/server/.env.test` is test-only).
 - **Database**: run `pnpm db:generate` before build/lint/typecheck/test, then `pnpm db:migrate` and `pnpm db:seed` for a fresh local DB. Turbo's `build` task depends on `db:generate`.
@@ -111,7 +111,7 @@ CI (`.github/workflows/ci.yml`) runs on every push to `main` and every PR. Docs-
 - `test-integration-server` and `test-integration-collector` — the real-PostgreSQL integration suites (server and collector), each building `@simmetric-chat/shared` first; only `test-integration-server` also installs the Rust toolchain and builds the native RRF addon (`wasm-core-node`), because it invokes Jest directly and bypasses Turbo's native-build edge.
 - `test-airgap` — the unit suite re-run with `NETWORK_EGRESS_BLOCKED=1` (including the WASM build under the egress block).
 - `migration-safety-check` — `pnpm audit:migrations` plus a drift check on the committed `docs/MIGRATION_AUDIT.md`, and consent enforcement for destructive migrations.
-- `test-e2e` — Playwright against a `pgvector/pgvector:pg16` service container.
+- `test-e2e` — Playwright against a `pgvector/pgvector:pg19` service container.
 - `license-policy-check` — the npm and cargo per-dependency allowlists, regeneration and drift checks for `THIRD_PARTY_NOTICES.md` / `docs/LICENSE_AUDIT.md`, the project-self license check, the license-artifact conformance test, and the stale old-permissive-license reference gate.
 - `audit-prod` — the network-only production audit (`node scripts/deps-check.cjs --audit`, the same command as `pnpm deps:check:audit`), which gates `build`; a registry outage or a high/critical production advisory fails the job.
 - `repo-boundary-check` — `scripts/repo-boundary-check.cjs` and `scripts/tier-boundary-check.cjs`, plus the publication assembly gate (`scripts/prepare-public-release.cjs`) and a tier scan of the assembled public tree (both zero-dependency; community code must not reference private plugin packages, license-minting paths, or enterprise/SaaS/web-studio tier identifiers outside the allowlisted seams).

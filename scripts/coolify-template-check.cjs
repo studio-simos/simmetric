@@ -329,12 +329,24 @@ function checkStructure(templateText, options = {}) {
 
   // 5. Pinned infrastructure images.
   const postgresImage = services.postgres ? findImage(services.postgres) : null;
-  if (postgresImage !== 'pgvector/pgvector:0.8.7-pg16') {
+  if (postgresImage !== 'pgvector/pgvector:0.8.7-pg19') {
     failures.push(
       TEMPLATE_REL +
-        ': postgres image must be pgvector/pgvector:0.8.7-pg16 — found ' +
+        ': postgres image must be pgvector/pgvector:0.8.7-pg19 — found ' +
         JSON.stringify(postgresImage),
     );
+  }
+  // 5b. PostgreSQL 18+ mounts the named volume at /var/lib/postgresql.
+  if (services.postgres && !/(^|\n)\s+- pgdata:\/var\/lib\/postgresql\s*$/m.test(services.postgres)) {
+    failures.push(TEMPLATE_REL + ': postgres volume must mount pgdata:/var/lib/postgresql');
+  }
+  // 5c. The inline preflight must reject old data before the stock entrypoint.
+  if (services.postgres) {
+    for (const needle of ['PG_VERSION', 'docs/MIGRATION_SAFETY.md', 'docker-entrypoint.sh']) {
+      if (!services.postgres.includes(needle)) {
+        failures.push(TEMPLATE_REL + ': postgres preflight is missing "' + needle + '"');
+      }
+    }
   }
   const redisImage = services.redis ? findImage(services.redis) : null;
   if (redisImage !== 'redis:7.4.12-alpine') {

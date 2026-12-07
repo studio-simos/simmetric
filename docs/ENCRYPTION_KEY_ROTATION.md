@@ -158,7 +158,7 @@ they do NOT runtime-`grep encrypt(`.
 
 ## Pre-requisites
 
-- Node.js >= 26, pnpm 12.x, a running PostgreSQL 16 instance.
+- Node.js >= 26, pnpm 12.x, a running PostgreSQL 19 instance.
 - Operator shell access on the server host (the CLIs are not exposed over HTTP).
 - A freshly generated **new** `ENCRYPTION_KEY`:
 

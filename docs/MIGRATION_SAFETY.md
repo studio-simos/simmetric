@@ -216,6 +216,152 @@ PostgreSQL documents that a newer `pg_dump` can dump an older server, so the
 enterprise backup pipeline remains compatible during a mixed-version
 transition (a PG19 client against a PG16 server).
 
+## PostgreSQL Major Upgrade (Compose and Coolify)
+
+This runbook applies to the **Coolify Service template**, the **Coolify compose with plugins**,
+the **standard compose**, and the **infra/dev compose**. Every
+path now ships `pgvector/pgvector:0.8.7-pg19` with its data volume mounted at
+`/var/lib/postgresql`. An existing PG16 data directory cannot be opened by
+PG19: use this one-time logical dump/restore instead of changing only the image
+tag or setting `PGDATA` to the old path.
+
+Dumps and volume archives contain application data, secrets, and provider
+credentials. Work in a controlled backup directory outside the repository,
+restrict its access to the operator (directory mode `0700`, file mode `0600`),
+and never commit or upload these artifacts. Delete the dump files after a
+verified restore; delete the cold archive only when the old volume is retired.
+
+### Before upgrading
+
+1. While the old PG16 container is still running, record the database encoding
+   and locale. A single-database dump does not carry `CREATE DATABASE`, so the
+   target inherits these settings from the new cluster's first `initdb`.
+
+   ```bash
+   docker exec <old-pg> psql -U simmetricchat -d simmetricchat \
+     -c "SELECT datname, datcollate, datctype, pg_encoding_to_char(encoding) FROM pg_database WHERE datname = 'simmetricchat';"
+   ```
+
+   If these values differ from the PG19 image defaults, add
+   `POSTGRES_INITDB_ARGS` to the **postgres service's `environment:` block** in
+   the selected Compose file or Coolify Service, and set it on the **first PG19
+   boot only**, for example to `--encoding=UTF8 --locale=<old-lc_collate>`. The
+   variable is not forwarded implicitly when present only in `.env` or the
+   Coolify UI: Compose passes a variable to a container only when the service
+   references it. Remove it after the first successful boot. A mismatch can
+   change text index ordering; review collation-dependent indexes after the
+   restore.
+
+2. Dump the application database in custom format. Do not allocate a TTY: the
+   binary stream must remain intact.
+
+   ```bash
+   docker exec <old-pg> pg_dump -U simmetricchat -d simmetricchat -Fc > simmetricchat-pg16.dump
+   ```
+
+3. Only when the source cluster has extra roles or grants beyond the
+   application role, also dump roles/globals:
+
+   ```bash
+   docker exec <old-pg> pg_dumpall -U simmetricchat --globals-only > globals-pg16.sql
+   ```
+
+   Before using this file, create a filtered copy that omits the already-created
+   `simmetricchat` role and any other objects already present in the new
+   cluster. Restoring the unfiltered globals commonly fails with "role already
+   exists".
+
+4. Stop the application and old database cleanly, then take a cold copy of the
+   old volume. Substitute the actual project-prefixed volume name; infra/dev
+   uses its `pgdata-dev` volume instead.
+
+   ```bash
+   docker compose -f docker/docker-compose.yml stop
+   docker run --rm -v <project>_pgdata:/from -v "<controlled-backup-dir>":/backup alpine tar czf /backup/pgdata-pg16.tgz -C /from .
+   ```
+
+   `<controlled-backup-dir>` is the absolute path created under step 4's
+   outside-the-repository rule; never use `"$PWD"` from inside the repository
+   as the backup destination.
+
+5. Keep the old volume and the pre-upgrade dumps until the restore, application
+   login, and health checks are verified. Do not delete or reinitialize the old
+   volume as part of the upgrade.
+
+### Restore into PostgreSQL 19
+
+1. Edit the selected Compose file or Coolify Service so postgres uses
+   `pgvector/pgvector:0.8.7-pg19`, mounts a **new empty volume** at
+   `/var/lib/postgresql` (never the PG16 directory), and retains the shipped
+   fail-closed entrypoint. Start only postgres and wait for it to become
+   healthy. For the standard Compose path, after making that edit:
+
+   ```bash
+   docker compose -f docker/docker-compose.yml up -d postgres
+   ```
+
+2. If extra roles or grants are required, restore the filtered globals first.
+   Review the resulting grants explicitly: the application-database restore
+   below uses `--no-acl`, which does not recreate source ACLs.
+
+   ```bash
+   docker exec -i <new-pg> psql -U simmetricchat -d postgres --set ON_ERROR_STOP=on -f - < globals-pg16.filtered.sql
+   ```
+
+3. Restore the application dump. `--exit-on-error` is mandatory because the
+   default restore behavior can continue past errors and leave a partial
+   database that merely looks successful.
+
+   ```bash
+   docker exec -i <new-pg> pg_restore -U simmetricchat -d simmetricchat --no-owner --no-acl --exit-on-error < simmetricchat-pg16.dump
+   ```
+
+4. Verify that the `vector` extension is present at exactly 0.8.7. The pinned
+   image supplies that version, and the baseline migration uses
+   `CREATE EXTENSION IF NOT EXISTS "vector"` in
+   [`00000000000000_init/migration.sql`](../packages/server/prisma/migrations/00000000000000_init/migration.sql).
+
+   ```bash
+   docker exec <new-pg> psql -U simmetricchat -d simmetricchat -c "SELECT extversion FROM pg_extension WHERE extname = 'vector';"
+   ```
+
+   The query must return `0.8.7`. Do not continue on a missing row or another
+   version.
+
+5. Run the additive migration chain from `packages/server`, or let the normal
+   server entrypoint run it. The restored `_prisma_migrations` table makes the
+   deploy idempotent; never use `prisma migrate dev` or `prisma migrate reset`
+   on restored production data.
+
+   ```bash
+   prisma migrate deploy
+   ```
+
+6. Redeploy or start the remaining services, check `GET /api/health`, and sign
+   in with an existing account. Exercise a chat or another database-backed
+   workflow before treating the restore as complete. Only then remove the
+   temporary dump files; retain the old volume and cold archive for the chosen
+   rollback window.
+
+### Coolify-managed volumes
+
+A Coolify Service compose is a **copy** of the repository template, so updating
+the repository does not update an existing Service. For an existing Service,
+make the image tag `pgvector/pgvector:0.8.7-pg19`, the mount target
+`/var/lib/postgresql`, and the new empty volume name **one atomic edit**, then
+redeploy. A tag-only edit is not a valid upgrade. Run the same dump/restore
+commands through the Coolify terminal, or use `docker exec` and `docker run`
+on the Docker host with the Coolify-prefixed container and volume names. Keep
+the old Coolify-managed volume until verification is complete.
+
+### Downgrade is one-way
+
+This upgrade is **one-way** in normal operation. Once PG19 has written to the
+new cluster, returning to PG16 also requires a fresh dump from PG19 and a
+restore into a new PG16 cluster; mounting the PG19 directory on PG16 is not a
+rollback. Keep the pre-upgrade dump and old PG16 volume so rollback remains
+possible.
+
 ## When Destructive is OK
 
 Destructive Prisma migrations are acceptable only in the 4 cases below. All

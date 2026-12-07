@@ -20,12 +20,18 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ---
 
-## [v0.33.2] — 2026-11-12
+## [Unreleased]
+
+## [v0.38.0] — 2026-12-07
+
+### Breaking changes — operator action required
+- **All deployment paths move to PostgreSQL 19 + pgvector 0.8.7.** The Coolify Service template, the Coolify compose with plugins, the standard compose and the dev infra compose now use `pgvector/pgvector:0.8.7-pg19`, and the PostgreSQL data volume mounts at `/var/lib/postgresql` (the PostgreSQL 18+ image layout), so a tag-only change is not a valid upgrade. An existing PostgreSQL 16 volume fails closed with a message naming `PG_VERSION` and pointing to the `docs/MIGRATION_SAFETY.md` "PostgreSQL Major Upgrade (Compose and Coolify)" runbook. The migration is a one-time `pg_dump`/`pg_restore` because `pg_upgrade` cannot run inside the image, with the `vector` extension verified at 0.8.7 before `prisma migrate deploy`. The PostgreSQL 16 CI lane is removed deliberately: `test-integration-collector` and `test-e2e` now run on `pgvector/pgvector:pg19` alongside the already-PG19 server job, so the server, collector and end-to-end suites all exercise PostgreSQL 19. Prisma ORM 7.10.1 is exercised against PostgreSQL 19 although its published support matrix lists PostgreSQL up to 18; the out-of-matrix status is an accepted, documented risk.
+
+### Security
+- **Deploy composes no longer open public registration by default.** `docker/docker-compose.coolify.yml` and `docker/docker-compose.yml` interpolated `ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}`, so a deployment that did not define the variable inherited open self-registration, even though the Coolify Service template, `docker/Dockerfile` and `.env.example` all set it to `false` and the AC-6 checklist expects `POST /api/auth/register` to answer `403`. Both composes now default to `false`; an explicit `ALLOW_REGISTRATION` still overrides it. Found while running the PostgreSQL 19 UAT on a Coolify compose deployment, where a probe registration with a valid payload succeeded.
 
 ### Fixed
-- **The `simmetric-chat-frontend` image builds again: the WASM binary is produced inside the build**. The `docker-images` job failed in `pnpm --filter frontend build` with «no .wasm found in packages/wasm-core/pkg — run `pnpm --filter @simmetric-chat/wasm-core wasm:build` first». `copy-wasm.mjs` is a hard gate by project choice (the loader has no fallback, Q6=b), but the `@simmetric-chat/wasm-core#build` cascade lives in `packages/frontend/turbo.json` while the Dockerfile builds with `pnpm --filter`, not with turbo: no stage produced the artifact. A dedicated stage builds it in the image and the builder copies it exactly where `copy-wasm.mjs` looks for it; `.dockerignore` keeps excluding `**/wasm-core/pkg`, so a host artifact cannot mask a broken build. Verification: `docker build -f docker/Dockerfile.frontend` green locally (1.5 MB artifact in `.output/public/wasm/`) and Release run 43222338122 green across all seven jobs.
-
-## [Unreleased]
+- **Filtered vector search in the pgvector provider numbers its parameters correctly, so metadata pre-filters stop breaking or silently mis-filtering the query.** `PgVectorProvider.search` started the parameter counter at a hard-coded `$5` while the metadata filters (`documentTypes`, `dateFrom`, `dateTo`) are spliced **before** the trailing `limit` parameter: the first filter was emitted as `$5::text[]` but landed at position 4, so it compared against `limit` — a cast error for the array filter and silently wrong date bounds for the date filters — and `limit` shared the index with it. The counter now starts at `params.length`, the filters therefore occupy `$4+` and `LIMIT` stays the last parameter. Pre-existing since the initial public source release (0.22.0), found while aligning the collector with PostgreSQL 19. Verification: `pgVectorProvider.test.ts` and the filtered-search case of `pgVectorProvider.integration.test.ts` green, plus the real-stack collector integration suite on `pgvector/pgvector:0.8.7-pg19`.
 
 ## [v0.37.0] — 2026-12-05
 
@@ -162,6 +168,11 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ### Breaking changes — operator action required
 - **The two legacy inbound MCP routes disappear and `POST /api/mcp/mcp` remains the only transport: MCP clients must point at that route (phase 250, 2026-11-20)**. `GET /api/mcp/sse` and `POST /api/mcp/message` no longer exist — they respond 404 on the real router — and with them disappear the `sseSessions` kept in process memory, the session affinity that transport required from the load balancer and the `@modelcontextprotocol/server-legacy` dependency it needed (removed from the manifest and the lockfile, with its private versions `@modelcontextprotocol/core@2.4.0` and `content-type@1.0.5`). The inbound transport is now only `POST /api/mcp/mcp`, stateless Streamable HTTP: no `initialize` handshake, no `Mcp-Session-Id`, no server-side session state, JSON responses, and it must be addressed with `Accept: application/json, text/event-stream`. The operational action is to update the configuration of the MCP clients (IDEs and agents) that pointed at the removed routes; authentication remains unchanged (`MCP_API_KEY` Bearer, or a loopback-only fallback with a boot warning when it is absent), and the name and semantics of the key do not change. Verification: `node scripts/generate-notices.cjs` run twice with identical checksum and `docs/LICENSE_AUDIT.md` regenerated at 973 packages, `pnpm changelog:check` and `pnpm check:docs` green.
+
+## [v0.33.2] — 2026-11-12
+
+### Fixed
+- **The `simmetric-chat-frontend` image builds again: the WASM binary is produced inside the build**. The `docker-images` job failed in `pnpm --filter frontend build` with «no .wasm found in packages/wasm-core/pkg — run `pnpm --filter @simmetric-chat/wasm-core wasm:build` first». `copy-wasm.mjs` is a hard gate by project choice (the loader has no fallback, Q6=b), but the `@simmetric-chat/wasm-core#build` cascade lives in `packages/frontend/turbo.json` while the Dockerfile builds with `pnpm --filter`, not with turbo: no stage produced the artifact. A dedicated stage builds it in the image and the builder copies it exactly where `copy-wasm.mjs` looks for it; `.dockerignore` keeps excluding `**/wasm-core/pkg`, so a host artifact cannot mask a broken build. Verification: `docker build -f docker/Dockerfile.frontend` green locally (1.5 MB artifact in `.output/public/wasm/`) and Release run 43222338122 green across all seven jobs.
 
 ## [v0.32.0] — 2026-11-07
 

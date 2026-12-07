@@ -11,7 +11,7 @@ This guide walks you through installing Simmetric Chat from source, configuring 
 |------|---------|----------|-------|
 | Node.js | `>= 26.0.0` | Yes | Enforced via the `engines` field in the root `package.json` |
 | pnpm | `12.25.1` | Yes | Pinned via the `packageManager` field in the root `package.json` |
-| PostgreSQL | `16` | Yes | Primary database for host-native dev and Compose; the `pgvector/pgvector:pg16` image bundles the pgvector extension. The single-container all-in-one image ships PostgreSQL 19 — see [Docker alternative](#docker-alternative) |
+| PostgreSQL | `19` | Yes | Primary database for host-native dev, Compose and the all-in-one image; the `pgvector/pgvector:pg19` image bundles pgvector 0.8.7 |
 | Git | any | Yes | To clone the repository |
 | Rust toolchain | stable via `rustup` | Yes | The server imports the native RRF addon `packages/wasm-core-node/native/rrf.node` at module load (no TypeScript fallback), so server `build`/`test`/`dev` compile it. CI installs the toolchain with `dtolnay/rust-toolchain` (pinned commit, stable channel) and no root `rust-toolchain.toml`; `docker/Dockerfile` (single-container image), `docker/Dockerfile.frontend` and `docker/Dockerfile.server` all pin `rust:1.99-alpine` |
 | `wasm32-unknown-unknown` target | matching toolchain | Yes for `pnpm wasm:build` | Installed with `rustup target add wasm32-unknown-unknown`; needed to compile the browser WASM core |
@@ -97,7 +97,7 @@ Key facts about the root `.env`:
 
 ### 3. Start PostgreSQL
 
-The lightweight option for local development — infrastructure only, no app containers (Postgres 16 + pgvector exposed on `${POSTGRES_PORT:-5432}:5432`):
+The lightweight option for local development — infrastructure only, no app containers (Postgres 19 + pgvector exposed on `${POSTGRES_PORT:-5432}:5432`):
 
 ```bash
 docker compose -f docker/docker-compose.infra.yml up -d postgres
@@ -109,7 +109,7 @@ Defaults: user `simmetricchat`, password `simmetricchat`, database `simmetriccha
 echo "DATABASE_URL=postgresql://simmetricchat:simmetricchat@localhost:5432/simmetricchat" >> .env
 ```
 
-Alternatively, use any existing PostgreSQL 16 instance and point `DATABASE_URL` at it.
+Alternatively, use any existing PostgreSQL 19 instance and point `DATABASE_URL` at it.
 
 The same file carries opt-in vector-store profiles for the non-default providers: `--profile qdrant` (Qdrant on `127.0.0.1:6333/6334`) and `--profile milvus` (the Milvus standalone trio on `127.0.0.1:19530/9091`). Neither starts by default — the default `VECTOR_DB_PROVIDER` is the file-based LanceDB, which needs no service.
 
@@ -204,7 +204,7 @@ For host-native development, set `OLLAMA_BASE_URL=http://localhost:11434` in the
 
 ## Docker alternative
 
-To run the entire stack containerized in one network (frontend, server, collector, widget, PostgreSQL 16 with pgvector, Redis 7, Ollama, and the always-on MinIO + searXNG sidecars):
+To run the entire stack containerized in one network (frontend, server, collector, widget, PostgreSQL 19 with pgvector, Redis 7, Ollama, and the always-on MinIO + searXNG sidecars):
 
 ```bash
 docker compose --env-file .env -f docker/docker-compose.yml up --build -d
@@ -226,7 +226,7 @@ Open **http://localhost** once the `frontend` container is healthy — nginx pub
   ```
 
   The override mounts `packages/server/src` and `packages/collector/src` into their containers, sets `NODE_ENV=development` for them, and runs each package's watch-mode `dev` script. Server and collector are declared in the `full` and `default` profiles, so an active profile is **required**: without `--profile default` (or `--profile full`) compose rejects the project because `widget` — which carries no profile — depends on the profiled `server`. With the profile activated, `up` runs API + collector + widget + infrastructure; the `frontend` service moves behind the `frontend-prod` profile.
-- The **single-container all-in-one image** (`docker/Dockerfile`, the air-gapped path) bundles **PostgreSQL 19** — Alpine 3.25's `postgresql19` packages with prebuilt pgvector 0.8.7 — not the Compose default's PostgreSQL 16. Its entrypoint (`docker/entrypoint.sh`) fails closed when `/var/lib/postgresql/data/PG_VERSION` is not `19`, so an existing PostgreSQL 16 volume needs the one-time dump/restore runbook in [MIGRATION_SAFETY.md](MIGRATION_SAFETY.md#postgresql-major-upgrade-all-in-one-image).
+- The **single-container all-in-one image** (`docker/Dockerfile`, the air-gapped path) and Compose both run **PostgreSQL 19** with pgvector 0.8.7; the all-in-one uses Alpine 3.25's `postgresql19` packages, while Compose uses `pgvector/pgvector:0.8.7-pg19`. The all-in-one entrypoint (`docker/entrypoint.sh`) fails closed when `/var/lib/postgresql/data/PG_VERSION` is not `19`, and the Compose/Coolify preflights likewise reject a non-19 data directory. An existing PG16 volume needs the one-time dump/restore in the [all-in-one runbook](MIGRATION_SAFETY.md#postgresql-major-upgrade-all-in-one-image) or the [Compose and Coolify runbook](MIGRATION_SAFETY.md#postgresql-major-upgrade-compose-and-coolify).
 
 For the full deployment guide (including air-gap and single-container setups), see [DEPLOYMENT.md](DEPLOYMENT.md).
 

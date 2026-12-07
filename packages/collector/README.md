@@ -338,7 +338,7 @@ pnpm --filter collector test -- src/__tests__/parser.test.ts  # Run a single tes
 # pgvector (pgVectorProvider.integration.test.ts) — dedicated DB on port 5433,
 # auto-probed by integration-globalSetup.cjs (skips when unavailable):
 docker run -d -p 5433:5432 -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
-  -e POSTGRES_DB=pgvector_test pgvector/pgvector:pg16
+  -e POSTGRES_DB=pgvector_test pgvector/pgvector:pg19
 pnpm --filter collector test:integration
 
 # Chroma (chromaProvider.integration.test.ts, gated behind CHROMA_AVAILABLE):

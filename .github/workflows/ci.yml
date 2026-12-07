@@ -482,9 +482,8 @@ jobs:
   # nativeToolsIntegration: Ollama / OpenAI / Anthropic credentials — 7 tests
   # total, self-skipping and documented in their headers), 0 failures, ~21s
   # wall. Both skipped suites still execute their provider-independent tests.
-  # PG19 is the all-in-one image's database (Alpine 3.25); the collector
-  # integration job and test-e2e keep PG16, so both majors stay covered. The
-  # clean-DB blockers are fixed:
+  # Every integration job and test-e2e runs on PostgreSQL 19; the PG16 lane was
+  # removed deliberately. The clean-DB blockers are fixed:
   # jest.setup.integration.ts now pins DATABASE_URL to the per-file worker DB
   # at setup-module evaluation time (so module-scope Prisma imports no longer
   # bind to the empty base DB), memories has a corrective additive migration
@@ -557,7 +556,7 @@ jobs:
     needs: lint-and-typecheck
     services:
       pgvector:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg19
         env:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
@@ -736,7 +735,7 @@ jobs:
     needs: test-unit
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg19
         env:
           POSTGRES_USER: simmetricchat
           POSTGRES_PASSWORD: simmetricchat
@@ -1065,6 +1064,14 @@ jobs:
         # explicit step owns the render. No `uses:` — the runner already ships
         # Docker Compose and the job must not add an unpinned action.
         run: node scripts/coolify-template-check.cjs
+      - name: Postgres image and mount parity
+        run: node scripts/postgres-image-pin-check.cjs
+      - name: Synthetic PG16 data directory is rejected
+        # The static gates only assert that the preflight tokens exist. This
+        # step executes the shipped template service against a synthetic PG16
+        # volume and requires the non-zero exit plus the operator message, so a
+        # broken comparator cannot pass on token presence alone (review WR-01).
+        run: bash scripts/postgres-preflight-smoke.sh
 
   build:
     runs-on: ubuntu-latest

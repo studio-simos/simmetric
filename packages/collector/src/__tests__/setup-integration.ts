@@ -40,7 +40,7 @@ if (process.env.DATABASE_URL) {
 // 2. Dedicated test URL. Port 5433 — NEVER 5432 (main dev PG).
 //    Operator must start pgvector on port 5433 before running:
 //      docker run -d -p 5433:5432 -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
-//        -e POSTGRES_DB=pgvector_test pgvector/pgvector:pg16
+//        -e POSTGRES_DB=pgvector_test pgvector/pgvector:pg19
 process.env.PGVECTOR_TEST_URL =
   process.env.PGVECTOR_TEST_URL || "postgres://test:test@localhost:5433/pgvector_test";
 

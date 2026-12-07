@@ -153,6 +153,14 @@ file. To upgrade:
    variable), edit the Service compose manually or recreate the Service from the
    updated template.
 
+The PostgreSQL 19 major bump is **one atomic edit of three fields** in the
+Service compose: set the image tag to `pgvector/pgvector:0.8.7-pg19`, set the
+mount target to `/var/lib/postgresql` (not `/var/lib/postgresql/data`), and,
+for an existing `pgdata` volume, choose a new empty volume name. Redeploy, then
+complete the [Compose/Coolify dump/restore runbook](MIGRATION_SAFETY.md#postgresql-major-upgrade-compose-and-coolify).
+A tag-only change is not a valid upgrade: it can refuse the old data directory
+or initialize an empty cluster beside the existing data.
+
 There is no `latest` tag in the template: a moving tag would make an upgrade
 silent and unauditable.
 
@@ -172,6 +180,7 @@ safe because Redis holds only cache and pub/sub state.
 | SSR logs connection errors to `127.0.0.1:3000`; the first response renders in the fallback language | `SSR_API_ORIGIN` is missing, so Nitro SSR calls its own loopback instead of the server container. | Set `SSR_API_ORIGIN=http://server:3000` on the `frontend` service. The template already does. |
 | Collector reports `allowRemoteModels=false` and the first embedding fails | The collector image is air-gap-safe by default and downloads no model at runtime. On a fresh install the embedding model is not in the cache. | Pre-seed the `xenova-cache` volume with the embedding model, or opt in explicitly by setting `HF_ALLOW_REMOTE_MODELS=true` on the `collector` service after reviewing the egress. |
 | Server crash-loops with `P1000 Authentication failed` or `P1013 invalid port number` | `DATABASE_URL` does not match the initialized database, usually because `POSTGRES_PASSWORD` was overridden with a non-URL-safe value. | Keep the password URL-safe (`openssl rand -hex 32`), align the database user with the DSN, or recreate the volume. The entrypoint logs a masked DSN (`host:port db=… user=…`) for comparison. |
+| Postgres container exits immediately after the upgrade; logs mention `PG_VERSION` | The `pgdata` volume is a PostgreSQL 16 directory; the PG19 image refuses it. | Run the dump/restore runbook in [docs/MIGRATION_SAFETY.md — PostgreSQL Major Upgrade (Compose and Coolify)](MIGRATION_SAFETY.md#postgresql-major-upgrade-compose-and-coolify); do not delete the volume before the backup. The postgres logs carry the rejection message even when the container restarts. |
 | Provider credentials stop decrypting and API keys return `401` after a redeploy | `server-storage` was recreated, so the entrypoint generated new encryption material. | Restore the volume from backup. The previous keys cannot be re-derived. |
 | Redis healthcheck fails or `REDIS_URL` consumers report authentication errors | `SERVICE_PASSWORD_REDIS` was removed or overridden with an empty value. | Leave the magic variable in place; Compose fails closed when the password is missing. |
 
@@ -206,6 +215,12 @@ template is considered deployable.
    banner is driven by `GET /providers/models/available`, so it also appears for
    a configured provider that exposes zero enabled or available models — the
    "no usable model" state. It must clear on the same step that makes chat work.
+10. **PostgreSQL 19 and pgvector 0.8.7.** On the deployed postgres container,
+    `SELECT version();` reports PostgreSQL 19 and
+    `SELECT extversion FROM pg_extension WHERE extname = 'vector';` reports
+    `0.8.7`. An existing Service upgraded from PG16 must have completed the
+    [Compose/Coolify dump/restore runbook](MIGRATION_SAFETY.md#postgresql-major-upgrade-compose-and-coolify)
+    first.
 
 ## Deferred
 

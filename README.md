@@ -3,7 +3,7 @@
 
 A real Enterprise-grade, Local-First, Privacy-First AI chat Workspace with RAG, RBAC, and Full Air-Gap capability — for teams that need Strict Data Residency, Offline Operations, and Fine-Grained Access Control.
 
-[![Version](https://img.shields.io/badge/version-0.37.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.38.0-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D26-green)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-12.25.1-orange)](https://pnpm.io)
@@ -47,7 +47,7 @@ Full feature guide: [docs/USAGE.md](docs/USAGE.md).
 
 ## Installation
 
-**Prerequisites:** Node.js >= 26, pnpm 12.25.1 (pinned via `packageManager`; `corepack enable && corepack prepare pnpm@12.25.1 --activate`), PostgreSQL 16, [Ollama](https://ollama.com) for local LLMs, and a Rust toolchain via rustup (server `dev`/`build`/`test` compile the native RRF addon; `pnpm wasm:build` also needs the `wasm32-unknown-unknown` target and wasm-pack 0.15.1).
+**Prerequisites:** Node.js >= 26, pnpm 12.25.1 (pinned via `packageManager`; `corepack enable && corepack prepare pnpm@12.25.1 --activate`), PostgreSQL 19, [Ollama](https://ollama.com) for local LLMs, and a Rust toolchain via rustup (server `dev`/`build`/`test` compile the native RRF addon; `pnpm wasm:build` also needs the `wasm32-unknown-unknown` target and wasm-pack 0.15.1).
 
 ```bash
 # 1. Pull the default local model
@@ -68,7 +68,7 @@ cp .env.example .env
 #                         because boot-time widget-key seeding signs with it
 #                         (base64, 32 bytes: openssl rand -base64 32)
 
-# 4. Initialize the database (needs PostgreSQL 16 — start the bundled one first:
+# 4. Initialize the database (needs PostgreSQL 19 — start the bundled one first:
 #    docker compose -f docker/docker-compose.infra.yml up -d postgres)
 pnpm db:generate
 pnpm --filter server db:migrate
@@ -155,7 +155,7 @@ Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Widget | Preact 10 + Vite 8 — loader bundle served by the widget service, Tailwind CSS 4 |
 | WASM core | Rust (wasm-bindgen, `wasm32-unknown-unknown`) via wasm-pack 0.15.1 — client DLP pre-filter, structural normalizers, RRF fusion; napi-rs native addon for the server |
 | State | TanStack Query + Zustand (persisted client stores) + React Context |
-| Database | PostgreSQL 16 (compose default) · PostgreSQL 19 (all-in-one image) |
+| Database | PostgreSQL 19 (all deployment paths) |
 | Scale layer (optional) | Redis 7 — auth cache, token revocation, SSE fan-out, distributed locks, connector poll election, MCP OAuth refresh lease, cross-instance cache invalidation, Redis-backed rate limits (graceful in-memory fallback when absent) |
 | Job queue | pg-boss (Postgres-backed) — 14 production-only jobs (12 crons + 2 one-shot DLP queues) + the every-mode wiki-consistency cron and connector poll ticker; OCR + synthesis stay setInterval 10s pollers |
 | Schema/migrations | Prisma 7 (`@prisma/adapter-pg` driver adapter) |
@@ -206,7 +206,7 @@ Interactive API docs (Swagger / OpenAPI 3.0) are served at `/api-docs` when the 
 docker compose --env-file .env -f docker/docker-compose.yml up --build -d
 ```
 
-The server image compiles the native RRF addon in a digest-pinned `rust:1.99-alpine` stage and copies only `native/rrf.node` into the runtime image; the frontend image builds the `.wasm` in its own digest-pinned Rust stage before `copy-wasm.mjs` gates the bundle. The all-in-one `docker/Dockerfile` is pinned to `node:26-alpine3.25` and bundles PostgreSQL 19 with the distro's prebuilt pgvector 0.8.7; its entrypoint fails closed on a `PG_VERSION` other than 19, so existing PostgreSQL 16 volumes need the one-time dump/restore in [docs/MIGRATION_SAFETY.md](docs/MIGRATION_SAFETY.md#postgresql-major-upgrade-all-in-one-image).
+The server image compiles the native RRF addon in a digest-pinned `rust:1.99-alpine` stage and copies only `native/rrf.node` into the runtime image; the frontend image builds the `.wasm` in its own digest-pinned Rust stage before `copy-wasm.mjs` gates the bundle. The all-in-one `docker/Dockerfile` is pinned to `node:26-alpine3.25` and bundles PostgreSQL 19 with the distro's prebuilt pgvector 0.8.7; the Compose, Coolify and infra/dev paths now also ship PostgreSQL 19 via `pgvector/pgvector:0.8.7-pg19`. Their entrypoints fail closed on a `PG_VERSION` other than 19, so existing PostgreSQL 16 volumes need the one-time dump/restore in the [all-in-one runbook](docs/MIGRATION_SAFETY.md#postgresql-major-upgrade-all-in-one-image) or the [Compose and Coolify runbook](docs/MIGRATION_SAFETY.md#postgresql-major-upgrade-compose-and-coolify).
 
 Full guide (multi-container Compose, single-container all-in-one for air-gapped environments, Coolify stack, dev overrides): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 

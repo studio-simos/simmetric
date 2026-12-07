@@ -2,7 +2,7 @@
 
 # Architecture
 
-Simmetric Chat is a local-first, air-gap-capable AI chat workspace with hybrid RAG, RBAC, DLP, a privacy ledger that makes every LLM call's data-flow verifiable (online vs local), and an embeddable website widget. It is a pnpm + Turborepo monorepo (Node >= 26, pnpm 12.25.1 pinned via `packageManager`, root version 0.37.0) with seven workspace packages: five TypeScript services/apps plus a shared Rust compute core compiled twice — to WebAssembly for the browser and to a native napi-rs addon for the server. The runtime shape is a modular monolith (the API server) plus a companion microservice (the document collector), with runtime plugin seams for enterprise, SaaS, and Web Studio features.
+Simmetric Chat is a local-first, air-gap-capable AI chat workspace with hybrid RAG, RBAC, DLP, a privacy ledger that makes every LLM call's data-flow verifiable (online vs local), and an embeddable website widget. It is a pnpm + Turborepo monorepo (Node >= 26, pnpm 12.25.1 pinned via `packageManager`, root version 0.38.0) with seven workspace packages: five TypeScript services/apps plus a shared Rust compute core compiled twice — to WebAssembly for the browser and to a native napi-rs addon for the server. The runtime shape is a modular monolith (the API server) plus a companion microservice (the document collector), with runtime plugin seams for enterprise, SaaS, and Web Studio features.
 
 ## System Overview
 

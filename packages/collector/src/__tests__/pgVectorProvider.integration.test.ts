@@ -15,7 +15,7 @@
  *   docker run -d -p 5433:5432 \
  *     -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
  *     -e POSTGRES_DB=pgvector_test \
- *     pgvector/pgvector:pg16
+ *     pgvector/pgvector:pg19
  *
  * When PG + pgvector is UNAVAILABLE, the entire suite SKIPS via a
  * `describe.skip` gate — the jest output shows skipped tests (NOT false
@@ -166,7 +166,7 @@ function makeRandomVector(dim: number): number[] {
       // IT DOES NOT assert that the PLANNER opts into it. That was the original
       // form (`expect(plan).toMatch(/Index Scan using …/)`) and it is not a
       // stable contract. Measured 2026-10-27 on a clean
-      // pgvector/pgvector:pg16 image: a 250-row table yields `Sort + Seq Scan`;
+      // pgvector/pgvector:pg19 image: a 250-row table yields `Sort + Seq Scan`;
       // the same table at 1000 rows flips between Seq Scan and Index Scan
       // depending on physical row layout (bloat/width), with byte-identical
       // index statistics. The plan moves with table statistics, not with the

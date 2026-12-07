@@ -37,7 +37,22 @@ services:
   # ─── PostgreSQL (Dev Database) ─────────────────────
   postgres:
     # D-08 (Phase 91-01): pgvector extension bundled offline (air-gap).
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg19
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        for d in /var/lib/postgresql /var/lib/postgresql/data /var/lib/postgresql/*/docker; do
+          if [ -s "$$d/PG_VERSION" ]; then
+            v="$$(cat "$$d/PG_VERSION")"
+            if [ "$$v" != "19" ]; then
+              echo "ERROR: $$d/PG_VERSION is $$v, but this image ships PostgreSQL 19." >&2
+              echo "Run the one-time dump/restore runbook in docs/MIGRATION_SAFETY.md (\"PostgreSQL Major Upgrade (Compose and Coolify)\") before upgrading." >&2
+              exit 1
+            fi
+          fi
+        done
+        exec /usr/local/bin/docker-entrypoint.sh postgres
     container_name: simmetric-chat-dev-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-simmetricchat}
@@ -47,7 +62,7 @@ services:
       # Exposed on all interfaces so dev containers (bridge mode) can reach it
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - pgdata-dev:/var/lib/postgresql/data
+      - pgdata-dev:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -d ${POSTGRES_DB:-simmetricchat} -U ${POSTGRES_USER:-simmetricchat}"]
       interval: 5s

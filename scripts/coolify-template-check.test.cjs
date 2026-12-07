@@ -130,6 +130,30 @@ assertStructuralFailure(
   '--requirepass',
 );
 
+assertStructuralFailure(
+  '(b11) old postgres image tag',
+  template.replace('pgvector/pgvector:0.8.7-pg19', 'pgvector/pgvector:0.8.7-pg16'),
+  'pg16',
+);
+
+assertStructuralFailure(
+  '(b12) old postgres mount path',
+  template.replace('pgdata:/var/lib/postgresql\n', 'pgdata:/var/lib/postgresql/data\n'),
+  'pgdata:/var/lib/postgresql',
+);
+
+assertStructuralFailure(
+  '(b13) missing PG_VERSION preflight token',
+  template.replaceAll('PG_VERSION', 'PGVERSION'),
+  'PG_VERSION',
+);
+
+assertStructuralFailure(
+  '(b14) missing stock entrypoint preflight token',
+  template.replace('docker-entrypoint.sh', ''),
+  'docker-entrypoint.sh',
+);
+
 // (c) rendered invariants — synthetic render, no Docker.
 const EXPECTED_URL = 'https://chat.example.test';
 
