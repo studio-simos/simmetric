@@ -88,10 +88,37 @@ function listFiles() {
     .filter(Boolean);
 }
 
+/** True when a path matches the known-safe fixture allowlist. */
+function isAllowlistedFile(file) {
+  return FILE_ALLOWLIST.some((a) => file === a || file.startsWith(a) || file.includes(a));
+}
+
+/**
+ * Scan one file's CONTENT for credential-shaped patterns. Pure: used by the
+ * tracked-tree CLI below and by the commit-history replay (per-blob and
+ * per-commit-message scan), so the two gates share exactly one rule set.
+ * @param {string} file display/relative path
+ * @param {string} content file text
+ * @returns {Array<{file: string, line: number, name: string, value: string}>}
+ */
+function scanContent(file, content) {
+  if (isAllowlistedFile(file)) return [];
+  if (content.includes("\u0000")) return []; // binary
+  const lines = content.split("\n");
+  const hits = [];
+  for (const { name, re } of PATTERNS) {
+    for (let i = 0; i < lines.length; i += 1) {
+      const value = lines[i].match(re);
+      if (!value) continue;
+      if (VALUE_ALLOWLIST.has(value[0])) continue;
+      hits.push({ file, line: i + 1, name, value: value[0] });
+    }
+  }
+  return hits;
+}
+
 function main() {
-  const files = listFiles().filter(
-    (f) => !FILE_ALLOWLIST.some((a) => f === a || f.startsWith(a) || f.includes(a))
-  );
+  const files = listFiles().filter((f) => !isAllowlistedFile(f));
   const hits = [];
   for (const file of files) {
     let content;
@@ -100,16 +127,7 @@ function main() {
     } catch {
       continue; // deleted/binary
     }
-    if (content.includes("\u0000")) continue; // binary
-    const lines = content.split("\n");
-    for (const { name, re } of PATTERNS) {
-      for (let i = 0; i < lines.length; i += 1) {
-        const value = lines[i].match(re);
-        if (!value) continue;
-        if (VALUE_ALLOWLIST.has(value[0])) continue;
-        hits.push({ file, line: i + 1, name, value: value[0] });
-      }
-    }
+    hits.push(...scanContent(file, content));
   }
   if (hits.length > 0) {
     console.error(`SECRET AUDIT FAILED — ${hits.length} candidate hit(s):`);
@@ -124,4 +142,6 @@ function main() {
   console.log(`Secret audit PASSED — ${files.length} tracked files scanned, 0 credential-shaped hits.`);
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { PATTERNS, FILE_ALLOWLIST, VALUE_ALLOWLIST, isAllowlistedFile, scanContent };

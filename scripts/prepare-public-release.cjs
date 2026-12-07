@@ -154,6 +154,82 @@ function isEnvExcluded(relPath) {
   return base === '.env' || base.startsWith('.env.');
 }
 
+/**
+ * Split a path list into the publishable subset and the excluded subset,
+ * preserving the input order. The replay script consumes this so a per-commit
+ * tree cannot drift from the working-tree assembler.
+ * @param {string[]} paths repo-relative paths
+ * @returns {{kept: string[], skipped: string[]}}
+ */
+function selectTrackedPaths(paths) {
+  const kept = [];
+  const skipped = [];
+  for (const rel of paths) {
+    if (isExcluded(rel) || (isEnvExcluded(rel) && !isEnvKept(rel))) {
+      skipped.push(rel);
+    } else {
+      kept.push(rel);
+    }
+  }
+  return { kept, skipped };
+}
+
+/**
+ * Filter the private lines out of the published `.gitignore`: the bare
+ * `license-tools/` entry and every `.planning` entry (including sub-paths such
+ * as `.planning/graphs/`). The private repo legitimately mentions both; the
+ * published copy must not.
+ * @param {string} text
+ * @returns {string}
+ */
+function sanitizeGitignoreContent(text) {
+  return text
+    .split('\n')
+    .filter((l) => !/^\s*license-tools\/?\s*$/.test(l) && !/^\s*\.planning(\/.*)?\s*$/.test(l))
+    .join('\n');
+}
+
+/**
+ * Apply the publication content rules to one tracked file's bytes.
+ *
+ * - `package.json` / `packages/server/package.json`: strip the private sibling
+ *   `link:` dependencies; the optional enterprise peer declaration stays.
+ * - `pnpm-workspace.yaml` / `pnpm-lock.yaml`: strip the private `link:` overrides
+ *   and importer blocks.
+ * - Any other path: unchanged.
+ *
+ * Returns the original text (and an empty `removed`) when nothing changes, so
+ * an unchanged file is never rewritten.
+ * @param {string} relPath repo-relative path
+ * @param {string} text file content
+ * @returns {{text: string, removed: string[]}}
+ */
+function sanitizeManifestContent(relPath, text) {
+  if (relPath === 'package.json' || relPath === 'packages/server/package.json') {
+    const pkg = JSON.parse(text);
+    const removed = [];
+    for (const section of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+      const deps = pkg[section];
+      if (!deps) continue;
+      for (const name of PRIVATE_LINK_PACKAGES) {
+        if (Object.prototype.hasOwnProperty.call(deps, name)) {
+          delete deps[name];
+          removed.push(name);
+        }
+      }
+    }
+    if (removed.length === 0) return { text, removed: [] };
+    const trailing = text.endsWith('\n') ? '\n' : '';
+    return { text: JSON.stringify(pkg, null, 2) + trailing, removed };
+  }
+  if (relPath === 'pnpm-workspace.yaml' || relPath === 'pnpm-lock.yaml') {
+    const next = stripPrivateLinks(text);
+    if (next === text) return { text, removed: [] };
+    return { text: next, removed: ['private link entries'] };
+  }
+  return { text, removed: [] };
+}
+
 // Private sibling packages resolved through `link:` in the dev workspace.
 // The sibling repos are private and absent from the publication tree, where
 // pnpm would materialise a dangling symlink and turbo's package traversal
@@ -205,48 +281,28 @@ function stripPrivateLinks(text) {
   return out.join('\n');
 }
 
-function sanitizePackageJson(file) {
-  if (!fs.existsSync(file)) return [];
-  const raw = fs.readFileSync(file, 'utf8');
-  const pkg = JSON.parse(raw);
-  const removed = [];
-  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-    const deps = pkg[section];
-    if (!deps) continue;
-    for (const name of PRIVATE_LINK_PACKAGES) {
-      if (Object.prototype.hasOwnProperty.call(deps, name)) {
-        delete deps[name];
-        removed.push(name);
-      }
-    }
-  }
-  if (removed.length > 0) {
-    const trailing = raw.endsWith('\n') ? '\n' : '';
-    fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + trailing);
-  }
-  return removed;
-}
-
 /**
- * Strip private sibling `link:` references from the assembled tree.
+ * Strip private sibling `link:` references from the assembled tree. Both the
+ * working-tree assembler and the commit-history replay go through
+ * `sanitizeManifestContent`, so the two cannot drift.
  * @param {string} outDir absolute path to the output tree
  * @returns {string[]} human-readable removals
  */
 function sanitizePrivateLinks(outDir) {
   const removed = [];
-  for (const rel of ['package.json', 'packages/server/package.json']) {
-    for (const name of sanitizePackageJson(path.join(outDir, rel))) {
-      removed.push(`${rel}: ${name}`);
-    }
-  }
-  for (const rel of ['pnpm-workspace.yaml', 'pnpm-lock.yaml']) {
+  for (const rel of [
+    'package.json',
+    'packages/server/package.json',
+    'pnpm-workspace.yaml',
+    'pnpm-lock.yaml',
+  ]) {
     const file = path.join(outDir, rel);
     if (!fs.existsSync(file)) continue;
     const before = fs.readFileSync(file, 'utf8');
-    const after = stripPrivateLinks(before);
-    if (after !== before) {
-      fs.writeFileSync(file, after);
-      removed.push(`${rel}: private link entries`);
+    const { text, removed: entries } = sanitizeManifestContent(rel, before);
+    if (entries.length > 0) {
+      fs.writeFileSync(file, text);
+      for (const entry of entries) removed.push(`${rel}: ${entry}`);
     }
   }
   return removed;
@@ -289,18 +345,10 @@ function assemble(outDir) {
     .split('\n')
     .filter(Boolean);
 
-  const skipped = [];
+  const { kept, skipped } = selectTrackedPaths(tracked);
   let copied = 0;
 
-  for (const rel of tracked) {
-    if (isExcluded(rel)) {
-      skipped.push(rel);
-      continue;
-    }
-    if (isEnvExcluded(rel) && !isEnvKept(rel)) {
-      skipped.push(rel);
-      continue;
-    }
+  for (const rel of kept) {
     const src = path.resolve(rel);
     const dst = path.join(outDir, rel);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -386,10 +434,7 @@ function runGates(outDir) {
     // regenerated graph artifacts under `.planning/graphs/`, so an exact-line
     // filter left the assertion below red for a private path that the
     // published copy cannot contain at all.
-    const filtered = gi
-      .split('\n')
-      .filter((l) => !/^\s*license-tools\/?\s*$/.test(l) && !/^\s*\.planning(\/.*)?\s*$/.test(l))
-      .join('\n');
+    const filtered = sanitizeGitignoreContent(gi);
     if (filtered !== gi) {
       fs.writeFileSync(pubGitignore, filtered);
       console.log(`${TOOL} filtered license-tools/.planning lines from published .gitignore`);
@@ -461,4 +506,23 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { assemble, runGates, isExcluded, isEnvKept, isEnvExcluded, EXCLUDE, PERSONAL_PATTERNS, BRANDING_PATTERNS, sanitizePrivateLinks, findPrivateLinks, PRIVATE_LINK_PACKAGES };
+module.exports = {
+  assemble,
+  runGates,
+  isExcluded,
+  isEnvKept,
+  isEnvExcluded,
+  selectTrackedPaths,
+  sanitizeGitignoreContent,
+  sanitizeManifestContent,
+  stripPrivateLinks,
+  isAttributionLine,
+  sanitizePrivateLinks,
+  findPrivateLinks,
+  EXCLUDE,
+  ENV_KEEP,
+  PERSONAL_PATTERNS,
+  PERSONAL_GREP_EXCLUDE,
+  BRANDING_PATTERNS,
+  PRIVATE_LINK_PACKAGES,
+};

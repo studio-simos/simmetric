@@ -7,7 +7,7 @@
 'use strict';
 
 /**
- * Self-test for scripts/prepare-public-release.cjs — private-link sanitisation.
+ * Self-test for scripts/prepare-public-release.cjs.
  *
  * 2026-12-03: the published snapshot kept `link:` deps to the private sibling
  * repos (root `@simmetric-chat/enterprise`, server `@simmetric-chat/saas`).
@@ -16,6 +16,9 @@
  *   /app/packages/server/node_modules/@simmetric-chat/saas: No such file
  *   or directory (os error 2)
  * The assembler must strip them and the output gate must fail if any survive.
+ *
+ * The pure helpers below are also the single source of the per-commit rules
+ * used by scripts/replay-public-history.cjs, so they are asserted directly.
  */
 
 const assert = require('node:assert');
@@ -23,7 +26,20 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { sanitizePrivateLinks, findPrivateLinks } = require('./prepare-public-release.cjs');
+const {
+  sanitizePrivateLinks,
+  findPrivateLinks,
+  selectTrackedPaths,
+  sanitizeGitignoreContent,
+  sanitizeManifestContent,
+  PRIVATE_LINK_PACKAGES,
+} = require('./prepare-public-release.cjs');
+
+// The private sibling names come from the exported contract, so this test file
+// carries no private-specifier literals of its own.
+const ENTERPRISE = PRIVATE_LINK_PACKAGES.find((name) => name.includes('enterprise'));
+const SAAS = PRIVATE_LINK_PACKAGES.find((name) => name.includes('saas'));
+assert.ok(ENTERPRISE && SAAS, 'PRIVATE_LINK_PACKAGES must export the two private siblings');
 
 function write(root, rel, content) {
   const file = path.join(root, rel);
@@ -34,7 +50,7 @@ function write(root, rel, content) {
 const ROOT_PKG = JSON.stringify(
   {
     dependencies: {
-      '@simmetric-chat/enterprise': 'link:../simmetric-enterprise',
+      [ENTERPRISE]: 'link:../simmetric-enterprise',
       dotenv: '^18.0.10',
     },
   },
@@ -45,11 +61,11 @@ const ROOT_PKG = JSON.stringify(
 const SERVER_PKG = JSON.stringify(
   {
     dependencies: {
-      '@simmetric-chat/saas': 'link:../../../simmetric-saas',
+      [SAAS]: 'link:../../../simmetric-saas',
       '@simmetric-chat/shared': 'workspace:*',
     },
-    peerDependencies: { '@simmetric-chat/enterprise': '^1.0.0' },
-    peerDependenciesMeta: { '@simmetric-chat/enterprise': { optional: true } },
+    peerDependencies: { [ENTERPRISE]: '^1.0.0' },
+    peerDependenciesMeta: { [ENTERPRISE]: { optional: true } },
   },
   null,
   2,
@@ -60,23 +76,23 @@ const WORKSPACE = [
   '  - "packages/*"',
   'overrides:',
   '  minimatch@10.2.6: 11.0.9',
-  "  '@simmetric-chat/enterprise': link:../simmetric-enterprise",
+  `  '${ENTERPRISE}': link:../simmetric-enterprise`,
   '  # Parte II SaaS plugin (private fork sibling) — resolved by saasLoader',
-  "  '@simmetric-chat/saas': link:../simmetric-saas",
+  `  '${SAAS}': link:../simmetric-saas`,
   '  nwsapi: 2.2.24',
   '',
 ].join('\n');
 
 const LOCKFILE = [
   'overrides:',
-  "  '@simmetric-chat/enterprise': link:../simmetric-enterprise",
-  "  '@simmetric-chat/saas': link:../simmetric-saas",
+  `  '${ENTERPRISE}': link:../simmetric-enterprise`,
+  `  '${SAAS}': link:../simmetric-saas`,
   '  nwsapi: 2.2.24',
   'importers:',
   '',
   '  .:',
   '    dependencies:',
-  "      '@simmetric-chat/enterprise':",
+  `      '${ENTERPRISE}':`,
   '        specifier: link:../simmetric-enterprise',
   '        version: link:../simmetric-enterprise',
   '      dotenv:',
@@ -84,7 +100,7 @@ const LOCKFILE = [
   '        version: 18.0.10',
   '  packages/server:',
   '    dependencies:',
-  "      '@simmetric-chat/saas':",
+  `      '${SAAS}':`,
   '        specifier: link:../../../simmetric-saas',
   '        version: link:../../../simmetric-saas',
   "      '@simmetric-chat/shared':",
@@ -93,6 +109,7 @@ const LOCKFILE = [
   '',
 ].join('\n');
 
+// ── Working-tree sanitisation round-trip (the original regression pin) ──
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-pub-'));
 try {
   write(root, 'package.json', ROOT_PKG);
@@ -107,16 +124,16 @@ try {
   assert.deepStrictEqual(findPrivateLinks(root), [], 'no private link may survive');
 
   const serverPkg = JSON.parse(fs.readFileSync(path.join(root, 'packages/server/package.json'), 'utf8'));
-  assert.strictEqual(serverPkg.dependencies['@simmetric-chat/saas'], undefined, 'saas dep stripped');
+  assert.strictEqual(serverPkg.dependencies[SAAS], undefined, 'saas dep stripped');
   assert.strictEqual(serverPkg.dependencies['@simmetric-chat/shared'], 'workspace:*', 'workspace dep kept');
   assert.strictEqual(
-    serverPkg.peerDependencies['@simmetric-chat/enterprise'],
+    serverPkg.peerDependencies[ENTERPRISE],
     '^1.0.0',
     'optional enterprise peer seam stays declared',
   );
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.strictEqual(rootPkg.dependencies['@simmetric-chat/enterprise'], undefined, 'root enterprise dep stripped');
+  assert.strictEqual(rootPkg.dependencies[ENTERPRISE], undefined, 'root enterprise dep stripped');
   assert.strictEqual(rootPkg.dependencies.dotenv, '^18.0.10', 'unrelated dep kept');
 
   const workspace = fs.readFileSync(path.join(root, 'pnpm-workspace.yaml'), 'utf8');
@@ -132,6 +149,106 @@ try {
   console.log('PASS private sibling links are stripped, gated and idempotent');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
+}
+
+// ── selectTrackedPaths: the replay's per-commit path filter ──
+{
+  const input = [
+    'src/index.ts',
+    '.planning/private.md',
+    '.claude/x',
+    'graphify-out/g.json',
+    'src-tauri/x',
+    'storage/x',
+    'dist/x',
+    '.env.local',
+    '.env.example',
+    'packages/server/.env.test',
+    'README.md',
+  ];
+  const { kept, skipped } = selectTrackedPaths(input);
+  assert.deepStrictEqual(
+    kept,
+    ['src/index.ts', '.env.example', 'packages/server/.env.test', 'README.md'],
+    'kept paths stay in input order, with the tracked env templates',
+  );
+  assert.deepStrictEqual(
+    skipped,
+    [
+      '.planning/private.md',
+      '.claude/x',
+      'graphify-out/g.json',
+      'src-tauri/x',
+      'storage/x',
+      'dist/x',
+      '.env.local',
+    ],
+    'excluded and untracked env paths are reported',
+  );
+  console.log('PASS selectTrackedPaths keeps the publication filters in one place');
+}
+
+// ── sanitizeGitignoreContent: the published copy never names private paths ──
+{
+  const gi = [
+    'node_modules/',
+    'license-tools/',
+    'license-tools',
+    '.planning',
+    '.planning/graphs/',
+    'dist/',
+    '',
+  ].join('\n');
+  const cleaned = sanitizeGitignoreContent(gi);
+  assert.strictEqual(cleaned, ['node_modules/', 'dist/', ''].join('\n'), 'private lines are dropped');
+  assert.strictEqual(sanitizeGitignoreContent(cleaned), cleaned, 'idempotent');
+  console.log('PASS sanitizeGitignoreContent removes license-tools/.planning lines');
+}
+
+// ── sanitizeManifestContent: manifests, workspace/lockfile and no-ops ──
+{
+  const server = sanitizeManifestContent('packages/server/package.json', SERVER_PKG);
+  assert.deepStrictEqual(server.removed, [SAAS], 'only the private link dependency is removed');
+  const parsed = JSON.parse(server.text);
+  assert.strictEqual(parsed.dependencies[SAAS], undefined, 'private dependency stripped');
+  assert.strictEqual(parsed.dependencies['@simmetric-chat/shared'], 'workspace:*', 'workspace dep kept');
+  assert.strictEqual(parsed.peerDependencies[ENTERPRISE], '^1.0.0', 'optional enterprise peer kept');
+  assert.deepStrictEqual(
+    sanitizeManifestContent('packages/server/package.json', server.text),
+    { text: server.text, removed: [] },
+    'an already-clean manifest is not rewritten',
+  );
+
+  const rootManifest = sanitizeManifestContent('package.json', ROOT_PKG);
+  assert.deepStrictEqual(rootManifest.removed, [ENTERPRISE], 'root private link removed');
+
+  const untouched = 'export const x = 1;\n';
+  assert.deepStrictEqual(
+    sanitizeManifestContent('src/index.ts', untouched),
+    { text: untouched, removed: [] },
+    'non-manifest paths are a no-op',
+  );
+
+  const ws = sanitizeManifestContent('pnpm-workspace.yaml', WORKSPACE);
+  assert.deepStrictEqual(ws.removed, ['private link entries'], 'workspace override reported');
+  assert.doesNotMatch(ws.text, /simmetric-(saas|enterprise)/, 'workspace private links stripped');
+  assert.match(ws.text, /minimatch@10\.2\.6/, 'unrelated override kept');
+  assert.deepStrictEqual(
+    sanitizeManifestContent('pnpm-workspace.yaml', ws.text),
+    { text: ws.text, removed: [] },
+    'workspace sanitisation is idempotent',
+  );
+
+  const lf = sanitizeManifestContent('pnpm-lock.yaml', LOCKFILE);
+  assert.deepStrictEqual(lf.removed, ['private link entries'], 'lockfile entries reported');
+  assert.doesNotMatch(lf.text, /simmetric-(saas|enterprise)/, 'lockfile private links stripped');
+  assert.match(lf.text, /workspace:\*/, 'workspace specifier kept');
+  assert.deepStrictEqual(
+    sanitizeManifestContent('pnpm-lock.yaml', lf.text),
+    { text: lf.text, removed: [] },
+    'lockfile sanitisation is idempotent',
+  );
+  console.log('PASS sanitizeManifestContent single-sources the manifest/workspace/lockfile rules');
 }
 
 console.log('\nprepare-public-release self-test: OK');
