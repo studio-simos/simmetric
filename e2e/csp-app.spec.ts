@@ -19,6 +19,13 @@
  *    mount effect in `routes/__root.tsx`, so the server render never sets it,
  *  - asserts every executable inline script carries the SAME nonce the
  *    document's CSP header grants (TanStack Start's inline bootstrap).
+ *
+ * Phase 262 (PWA-01) — the same production artefact also proves the
+ * installability contract: the served `manifest.webmanifest` has the two
+ * icons (the 512 one maskable) and the app-base `start_url`/`scope`, and the
+ * root mount effect registers the generated `/sw.js` at the app base. A real
+ * browser is the only place that exercises the service-worker lifecycle; the
+ * offline navigation itself stays a manual DevTools check (262-VALIDATION.md).
  */
 
 import { test, expect } from "./fixtures";
@@ -61,6 +68,28 @@ function readAppVersion(page: import("@playwright/test").Page) {
   return page.evaluate(
     () => (window as unknown as { __APP_VERSION__?: string }).__APP_VERSION__ ?? null,
   );
+}
+
+/**
+ * A serialisable projection of the shell-worker registration. A raw
+ * `ServiceWorkerRegistration` cannot cross the `page.evaluate` boundary, so the
+ * probe returns only the scope and the worker script URL the spec asserts on.
+ * `active ?? installing ?? waiting` covers the first-install window, where the
+ * worker exists as `installing` before it becomes active.
+ */
+type ShellWorkerProbe = { scope: string; scriptURL: string | null };
+
+function readShellWorkerRegistration(
+  page: import("@playwright/test").Page,
+): Promise<ShellWorkerProbe | null> {
+  return page.evaluate(async () => {
+    if (!("serviceWorker" in navigator)) return null;
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration) return null;
+    const worker =
+      registration.active ?? registration.installing ?? registration.waiting;
+    return { scope: registration.scope, scriptURL: worker?.scriptURL ?? null };
+  });
 }
 
 test.describe("Phase 252 — app CSP in a real browser (production build)", () => {
@@ -129,5 +158,61 @@ test.describe("Phase 252 — app CSP in a real browser (production build)", () =
       .not.toBeNull();
 
     expect(await readViolations(adminPage), "no enforced CSP violation may fire on a chat route").toEqual([]);
+  });
+
+  // Phase 262 (PWA-01): the production artefact, in a real browser. The
+  // install prefetches the entry closure, so the registration poll gets a
+  // generous budget.
+  test("PWA-01: the served manifest is installable and /sw.js registers at the app base", async ({ page }) => {
+    test.setTimeout(60_000);
+
+    await page.goto("/login");
+
+    // The root mount effect registers the generated worker; `getRegistration()`
+    // is null until that promise resolves. Poll until the worker has a script.
+    let registration: ShellWorkerProbe | null = null;
+    await expect
+      .poll(
+        async () => {
+          registration = await readShellWorkerRegistration(page);
+          return registration !== null && registration.scriptURL !== null;
+        },
+        {
+          timeout: 20_000,
+          message: "the production build must register a shell worker with a script URL",
+        },
+      )
+      .toBe(true);
+
+    expect(registration, "a shell-worker registration must exist after hydration").not.toBeNull();
+    expect(registration!.scriptURL, "the worker script must be the emitted /sw.js").toMatch(/\/sw\.js$/);
+    expect(new URL(registration!.scriptURL!).origin, "the worker must be same-origin").toBe(
+      FRONTEND_ORIGIN,
+    );
+    expect(registration!.scope, "the registration scope must be the app base").toBe(
+      `${FRONTEND_ORIGIN}/`,
+    );
+
+    // The manifest the browser would use for installability, served by the same
+    // preview artefact with the manifest media type the Nitro production server
+    // also sends (`configurePreviewServer` in vite/manifest-webmanifest.ts).
+    const manifestResponse = await page.request.get("/manifest.webmanifest");
+    expect(manifestResponse.status(), "/manifest.webmanifest must answer 200").toBe(200);
+    expect(
+      manifestResponse.headers()["content-type"] ?? "",
+      "the manifest must be served with its manifest media type",
+    ).toContain("application/manifest+json");
+
+    const manifest = (await manifestResponse.json()) as {
+      start_url: string;
+      scope: string;
+      icons: Array<{ sizes: string; purpose?: string }>;
+    };
+    expect(manifest.start_url, "start_url is the app base").toBe("/");
+    expect(manifest.scope, "scope is the app base").toBe("/");
+    expect(manifest.icons, "the manifest declares exactly the two PWA icons").toHaveLength(2);
+    const maskable = manifest.icons.find(({ sizes }) => sizes === "512x512");
+    expect(maskable, "a 512x512 icon must exist").toBeTruthy();
+    expect(maskable!.purpose ?? "", "the 512 icon must be maskable").toContain("maskable");
   });
 });

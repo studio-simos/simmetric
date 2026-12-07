@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import type { PluginOption } from "vite";
+import type { Connect, PluginOption } from "vite";
 
 import { withBase } from "../src/lib/base-path";
 
@@ -68,6 +68,26 @@ export function buildManifest(base: string): WebManifest {
 export function manifestWebmanifest(base: string): PluginOption {
   const body = JSON.stringify(buildManifest(base), null, 2);
 
+  /**
+   * Answers `/manifest.webmanifest` directly in `vite dev` and `vite preview`.
+   * The extension is not in every static-server mime table: `vite preview`'s
+   * sirv layer answered `application/octet-stream`, while the Nitro production
+   * server (`node .output/server/index.mjs`) answers `application/manifest+json`
+   * from its build metadata. Serving the same bytes with the manifest media
+   * type keeps preview faithful to the shipped artifact and keeps the manifest
+   * installable in the browser.
+   */
+  const serveManifest: Connect.NextHandleFunction = (req, res, next) => {
+    const pathname = (req.url ?? "").split("?")[0] ?? "";
+    if (pathname !== "/manifest.webmanifest") {
+      next();
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/manifest+json");
+    res.end(body);
+  };
+
   return {
     name: "simmetric-manifest-webmanifest",
 
@@ -77,16 +97,11 @@ export function manifestWebmanifest(base: string): PluginOption {
     },
 
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        const pathname = (req.url ?? "").split("?")[0] ?? "";
-        if (pathname !== "/manifest.webmanifest") {
-          next();
-          return;
-        }
-        res.statusCode = 200;
-        res.setHeader("content-type", "application/manifest+json");
-        res.end(body);
-      });
+      server.middlewares.use(serveManifest);
+    },
+
+    configurePreviewServer(server) {
+      server.middlewares.use(serveManifest);
     },
   };
 }
