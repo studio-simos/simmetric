@@ -237,10 +237,14 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <BrandingBootstrap />
       <TooltipProvider delayDuration={300}>
-        <AuthGate />
         {/* PWA-03: mounted once in the app shell so the update prompt is
-            visible on every route; it renders only for a waiting worker. */}
-        <PwaUpdateBanner />
+            visible on every route; it renders only for a waiting worker.
+            It participates in layout BEFORE the full-height chrome — a
+            sibling after AuthGate would land below the 100dvh fold. */}
+        <div className="flex min-h-dvh flex-col">
+          <PwaUpdateBanner />
+          <AuthGate />
+        </div>
         <Toaster />
       </TooltipProvider>
     </QueryClientProvider>

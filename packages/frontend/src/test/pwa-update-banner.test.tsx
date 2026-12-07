@@ -169,7 +169,9 @@ describe("PwaUpdateBanner", () => {
     const applying = screen.getByRole("button", { name: "Updating…" });
     expect(applying.hasAttribute("disabled")).toBe(true);
     expect(applying.querySelector("svg")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Later" }).hasAttribute("disabled")).toBe(true);
+    // Later stays enabled while applying: if activation never fires
+    // `controllerchange`, it is the only recovery path out of the banner.
+    expect(screen.getByRole("button", { name: "Later" }).hasAttribute("disabled")).toBe(false);
   });
 
   it("hides on Later and re-shows for a newer waiting worker", async () => {

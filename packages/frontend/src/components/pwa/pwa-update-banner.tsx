@@ -83,19 +83,14 @@ export function PwaUpdateBanner() {
             <p className="text-xs text-muted-foreground">{t("pwa.update.waitForStream")}</p>
           ) : null}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={apply} disabled={streamActive || applying}>
             {applying ? (
               <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
             ) : null}
             {applying ? t("pwa.update.applying") : t("pwa.update.apply")}
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => dismissShellUpdate()}
-            disabled={applying}
-          >
+          <Button variant="ghost" size="sm" onClick={() => dismissShellUpdate()}>
             {t("pwa.update.later")}
           </Button>
         </div>
