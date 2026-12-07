@@ -280,7 +280,7 @@ These constraints affect nearly every frontend change:
 - **Request-scoped language.** `server.ts` resolves the effective language from the instance policy and `simmetric-language` cookie. The root route renders through a per-request i18n clone; the browser initializes from the already-rendered `<html lang>`. Do not mutate the shared i18n singleton during SSR.
 - **Explicit language persistence only.** A deliberate header-menu selection writes the cookie and local storage. Policy realignment and `languageChanged` listeners must not manufacture a user choice.
 - **CSP-safe boot.** `server.ts` creates a per-request nonce, and `router.tsx` passes it to Start. `lib/zod-jitless` must remain the first import in the router and server entries.
-- **Base-path aware URLs.** `VITE_BASE_PATH` drives Vite `base` and `routerBasepath()`. Use `withBase()` for root-relative public assets instead of assuming deployment at `/`.
+- **Base-path aware URLs.** `VITE_BASE_PATH` drives Vite `base` and `routerBasepath()`. Use `withBase()` for root-relative public assets instead of assuming deployment at `/`; the generated web manifest, the shell service worker and the static offline page are base-aware consumers too.
 - **Strict locale parity.** Visible strings belong in all eight files under `src/i18n/locales/`. `i18n/resources.ts` is the bundled-language registry. Run the frontend i18n check after adding keys.
 - **Reusable visual primitives.** Start with `components/ui/`, Tailwind theme variables, and the aliases in `components.json`. Do not introduce Prettier or Biome; the package uses its own ESLint flat config.
 - **Compiler does not relax hook rules.** Vite runs the React Compiler through Babel. Components still need valid hook dependencies and render behavior; compiler lint warnings are not a reason for unrelated cleanup.
@@ -294,7 +294,7 @@ The frontend's real configuration lives in `packages/frontend/vite.config.ts`, `
 | `VITE_API_BASE` | `/api` | Browser API base and the CSP API-origin calculation. |
 | `VITE_BACKEND_TARGET` | `http://localhost:3000` | Express target for dev/preview proxies. |
 | `VITE_WIDGET_TARGET` | `http://localhost:3211` | Widget-service target for dev/preview proxies. |
-| `VITE_BASE_PATH` | `/` | Vite asset base, router base path, and generated web manifest. |
+| `VITE_BASE_PATH` | `/` | Vite asset base, router base path, generated web manifest, shell service worker and offline page; forwarded by both deploy composes as a build arg. |
 | `VITE_SOURCE_CODE_URL` | Repository source URL in `vite.config.ts` | Build-time AGPL source-offer link for modified deployments. |
 
 Dev and preview proxy more than `/api`: widget traffic, `/avatars`, `/branding`, and `/webstudio` have explicit targets. Widget-specific rules precede the generic `/api` rule so the SPA's `/widgets` administration routes stay on the app origin. During backend startup, only idempotent GET/HEAD connection refusals are retried, up to eight times at 500 ms intervals. Preview installs its proxy before Nitro because Nitro otherwise answers the request first.
