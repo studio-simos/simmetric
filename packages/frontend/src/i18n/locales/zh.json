@@ -2962,5 +2962,15 @@
   "authLifecycle.forceChange.error": "无法更改密码。",
   "authLifecycle.forceChange.logout": "退出登录",
   "chat.loadMoreChats": "加载更多聊天",
-  "chat.loadingMoreChats": "正在加载…"
+  "chat.loadingMoreChats": "正在加载…",
+  "pwa.offline.notice": "当前处于离线状态。连接恢复前无法发送消息。",
+  "pwa.update.title": "有可用更新",
+  "pwa.update.body": "新版本 Simmetric 已就绪。立即应用，或继续使用——将在下次打开应用时应用。",
+  "pwa.update.apply": "应用更新",
+  "pwa.update.later": "稍后",
+  "pwa.update.applying": "正在更新…",
+  "pwa.update.waitForStream": "当前回复结束后可用。",
+  "pwa.offlinePage.title": "当前离线",
+  "pwa.offlinePage.body": "Simmetric 无法连接服务器。请检查网络连接后重试。",
+  "pwa.offlinePage.retry": "重试"
 }

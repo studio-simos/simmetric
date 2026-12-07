@@ -2962,5 +2962,15 @@
   "authLifecycle.forceChange.error": "Impossibile cambiare la password.",
   "authLifecycle.forceChange.logout": "Esci",
   "chat.loadMoreChats": "Carica altre chat",
-  "chat.loadingMoreChats": "Caricamento…"
+  "chat.loadingMoreChats": "Caricamento…",
+  "pwa.offline.notice": "Sei offline. I messaggi non possono essere inviati finché la connessione non torna.",
+  "pwa.update.title": "Aggiornamento disponibile",
+  "pwa.update.body": "Una nuova versione di Simmetric è pronta. Applicala ora oppure continua: verrà applicata al prossimo avvio.",
+  "pwa.update.apply": "Applica aggiornamento",
+  "pwa.update.later": "Più tardi",
+  "pwa.update.applying": "Aggiornamento…",
+  "pwa.update.waitForStream": "Disponibile al termine della risposta in corso.",
+  "pwa.offlinePage.title": "Sei offline",
+  "pwa.offlinePage.body": "Simmetric non riesce a raggiungere il server. Controlla la connessione e riprova.",
+  "pwa.offlinePage.retry": "Riprova"
 }

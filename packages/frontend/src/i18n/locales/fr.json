@@ -2997,5 +2997,15 @@
   "authLifecycle.forceChange.error": "Impossible de modifier le mot de passe.",
   "authLifecycle.forceChange.logout": "Se déconnecter",
   "chat.loadMoreChats": "Charger plus de discussions",
-  "chat.loadingMoreChats": "Chargement…"
+  "chat.loadingMoreChats": "Chargement…",
+  "pwa.offline.notice": "Vous êtes hors ligne. Les messages ne peuvent pas être envoyés tant que la connexion n'est pas rétablie.",
+  "pwa.update.title": "Mise à jour disponible",
+  "pwa.update.body": "Une nouvelle version de Simmetric est prête. Appliquez-la maintenant ou continuez : elle s'appliquera à la prochaine ouverture de l'app.",
+  "pwa.update.apply": "Appliquer la mise à jour",
+  "pwa.update.later": "Plus tard",
+  "pwa.update.applying": "Mise à jour…",
+  "pwa.update.waitForStream": "Disponible à la fin de la réponse en cours.",
+  "pwa.offlinePage.title": "Vous êtes hors ligne",
+  "pwa.offlinePage.body": "Simmetric n'arrive pas à joindre le serveur. Vérifiez votre connexion et réessayez.",
+  "pwa.offlinePage.retry": "Réessayer"
 }

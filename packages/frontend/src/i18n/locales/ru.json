@@ -3032,5 +3032,15 @@
   "authLifecycle.forceChange.error": "Не удалось изменить пароль.",
   "authLifecycle.forceChange.logout": "Выйти",
   "chat.loadMoreChats": "Загрузить ещё чаты",
-  "chat.loadingMoreChats": "Загрузка…"
+  "chat.loadingMoreChats": "Загрузка…",
+  "pwa.offline.notice": "Нет подключения. Сообщения нельзя отправить, пока соединение не восстановится.",
+  "pwa.update.title": "Доступно обновление",
+  "pwa.update.body": "Новая версия Simmetric готова. Примените её сейчас или продолжайте работу — она применится при следующем открытии приложения.",
+  "pwa.update.apply": "Применить обновление",
+  "pwa.update.later": "Позже",
+  "pwa.update.applying": "Обновление…",
+  "pwa.update.waitForStream": "Доступно после завершения текущего ответа.",
+  "pwa.offlinePage.title": "Нет подключения",
+  "pwa.offlinePage.body": "Simmetric не может связаться с сервером. Проверьте подключение и повторите попытку.",
+  "pwa.offlinePage.retry": "Повторить"
 }

@@ -2997,5 +2997,15 @@
   "authLifecycle.forceChange.error": "Não foi possível alterar a senha.",
   "authLifecycle.forceChange.logout": "Sair",
   "chat.loadMoreChats": "Carregar mais conversas",
-  "chat.loadingMoreChats": "Carregando…"
+  "chat.loadingMoreChats": "Carregando…",
+  "pwa.offline.notice": "Está offline. As mensagens não podem ser enviadas até a conexão voltar.",
+  "pwa.update.title": "Atualização disponível",
+  "pwa.update.body": "Uma nova versão do Simmetric está pronta. Aplique agora ou continue trabalhando: ela será aplicada na próxima vez que abrir o app.",
+  "pwa.update.apply": "Aplicar atualização",
+  "pwa.update.later": "Depois",
+  "pwa.update.applying": "Atualizando…",
+  "pwa.update.waitForStream": "Disponível quando a resposta atual terminar.",
+  "pwa.offlinePage.title": "Está offline",
+  "pwa.offlinePage.body": "O Simmetric não consegue alcançar o servidor. Verifique a conexão e tente novamente.",
+  "pwa.offlinePage.retry": "Tentar novamente"
 }
