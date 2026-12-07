@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<ruleset name="Simmetric Chat">
+	<description>WordPress Coding Standards for the Simmetric Chat plugin (local only, D-14).</description>
+
+	<file>.</file>
+
+	<config name="minimum_wp_version" value="6.4"/>
+
+	<exclude-pattern>/tools/*</exclude-pattern>
+	<exclude-pattern>/dist/*</exclude-pattern>
+
+	<rule ref="WordPress"/>
+
+	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
+		<properties>
+			<property name="prefixes" type="array">
+				<element value="simmetric_chat"/>
+				<element value="SimmetricChat"/>
+			</property>
+		</properties>
+	</rule>
+
+	<rule ref="WordPress.WP.I18n">
+		<properties>
+			<property name="text_domain" type="array">
+				<element value="simmetric-chat"/>
+			</property>
+		</properties>
+	</rule>
+</ruleset>
