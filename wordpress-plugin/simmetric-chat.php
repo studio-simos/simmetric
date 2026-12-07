@@ -25,6 +25,7 @@ namespace SimmetricChat;
 defined( 'ABSPATH' ) || exit;
 
 require_once __DIR__ . '/includes/class-settings.php';
+require_once __DIR__ . '/includes/class-origin.php';
 require_once __DIR__ . '/includes/class-renderer.php';
 require_once __DIR__ . '/includes/class-shortcode.php';
 require_once __DIR__ . '/includes/class-block.php';
