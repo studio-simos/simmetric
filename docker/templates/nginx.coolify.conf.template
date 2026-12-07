@@ -235,13 +235,15 @@ server {
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     }
 
-    # Service worker — served by Nitro from the built app (the Phase 242
-    # tombstone in packages/frontend/public/sw.js), never cached, and limited
-    # to the site root scope.
-    location /sw.js {
+    # Service worker — served by Nitro from the generated shell worker
+    # (packages/frontend/vite/shell-worker.ts), never cached, and limited to
+    # the app base path scope. The base path is a build-time value rendered
+    # here by envsubst (`$APP_BASE_PATH`), so a /next/ deployment gets the same
+    # headers at /next/sw.js instead of the root-only rule.
+    location ${APP_BASE_PATH}sw.js {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
-        add_header Service-Worker-Allowed "/" always;
+        add_header Service-Worker-Allowed "${APP_BASE_PATH}" always;
     }
 }

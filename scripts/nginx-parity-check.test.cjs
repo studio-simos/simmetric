@@ -13,7 +13,11 @@
  * (b) a synthetic twin with one `location` removed from the static file FAILS,
  *     and the failure names the missing location — the negative case is
  *     asserted, not described;
- * (c) the runtime token and the static literal normalize to the same string.
+ * (c) the upload-size runtime token and the static literal normalize to the
+ *     same string;
+ * (d) the app-base-path token and the static `/` literal normalize to the same
+ *     string, quotes included — the root deployment and a `/next/` template
+ *     share one comparable body.
  *
  * Fixtures live under `os.tmpdir()`, never under `.planning/` (gitignored).
  */
@@ -81,6 +85,21 @@ assert.strictEqual(
   normalizeConfig('    client_max_body_size 100m;\n')
 );
 console.log('PASS (c) ${NGINX_MAX_UPLOAD_SIZE} and 100m normalize identically');
+
+// (d) app-base-path token symmetry (quotes included): the tokenized template
+// block must normalize to exactly the static root block, so the location set
+// stays `/sw.js` and the static ≡ template equality does not drift.
+assert.strictEqual(
+  normalizeConfig(
+    '    location ${APP_BASE_PATH}sw.js {\n' +
+      '        add_header Service-Worker-Allowed "${APP_BASE_PATH}" always;\n'
+  ),
+  normalizeConfig(
+    '    location /sw.js {\n' +
+      '        add_header Service-Worker-Allowed "/" always;\n'
+  )
+);
+console.log('PASS (d) ${APP_BASE_PATH} and / normalize identically (quotes included)');
 
 // Sanity: location collection is a sorted, deduplicated set (the preview vhost
 // declares a second `location /`, which must collapse).

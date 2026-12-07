@@ -10,16 +10,18 @@
  * scripts/nginx-parity-check.cjs
  *
  * INVARIANT: the template overwrites the static config at container boot
- * (`envsubst '$NGINX_MAX_UPLOAD_SIZE' < docker/templates/<file>.template >
- * /etc/nginx/http.d/default.conf`), so the static file and its template MUST
- * describe the same topology. A location added to one and not the other is
- * silently discarded on the next `docker compose up` — that is exactly the
- * trap that kept /webstudio answering with the SPA. This gate makes the pair
- * drift-proof instead of remembered.
+ * (`envsubst '$NGINX_MAX_UPLOAD_SIZE $APP_BASE_PATH' <
+ * docker/templates/<file>.template > /etc/nginx/http.d/default.conf`), so the
+ * static file and its template MUST describe the same topology. A location
+ * added to one and not the other is silently discarded on the next
+ * `docker compose up` — that is exactly the trap that kept /webstudio
+ * answering with the SPA. This gate makes the pair drift-proof instead of
+ * remembered.
  *
  * Checks, per variant (nginx.conf and nginx.coolify.conf):
  *   1. static ≡ template after dropping blank/comment lines and normalizing
- *      the upload-size token to the static literal;
+ *      the upload-size and app-base-path tokens to their static literals
+ *      (the base token `${APP_BASE_PATH}sw.js` normalizes to `/sw.js`);
  *   2. the `location` SET is identical between the pair, and (cross-variant)
  *      identical across the two variants — a SET comparison, sorted and
  *      deduplicated: the raw order differs (e.g. /webstudio) and the preview
@@ -56,6 +58,8 @@ const VARIANTS = [
 
 const UPLOAD_TOKEN = '${NGINX_MAX_UPLOAD_SIZE}';
 const UPLOAD_LITERAL = '100m';
+const BASE_TOKEN = '${APP_BASE_PATH}';
+const BASE_LITERAL = '/';
 const NITRO_UPSTREAM = 'proxy_pass http://127.0.0.1:3000;';
 const STATIC_SERVING_RE = /^\s*(root|try_files|index)\s/;
 const EXPIRES_RE = /^\s*expires\s/;
@@ -82,6 +86,7 @@ function normalizeConfig(text) {
     .map((line) => line.replace(/[ \t]+$/, ''))
     .filter((line) => line.trim() !== '' && !line.trimStart().startsWith('#'))
     .map((line) => line.split(UPLOAD_TOKEN).join(UPLOAD_LITERAL))
+    .map((line) => line.split(BASE_TOKEN).join(BASE_LITERAL))
     .join('\n');
 }
 
