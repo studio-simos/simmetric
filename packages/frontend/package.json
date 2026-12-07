@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/copy-wasm.mjs --if-present && vite dev",
-    "build": "node scripts/copy-wasm.mjs && vite build && node scripts/check-plugin-runtime.mjs && node scripts/check-community-bundle.mjs",
+    "build": "node scripts/copy-wasm.mjs && vite build && node scripts/check-plugin-runtime.mjs && node scripts/check-community-bundle.mjs && node scripts/check-pwa-artifacts.mjs",
     "build:dev": "node scripts/copy-wasm.mjs && vite build --mode development",
     "preview": "vite preview",
     "start": "node .output/server/index.mjs",
