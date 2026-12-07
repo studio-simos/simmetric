@@ -23,6 +23,8 @@ final class Settings {
 	private const OPTION_WIDGET = 'simmetric_chat_widget_id';
 	private const GROUP         = 'simmetric_chat_settings';
 	private const PAGE_SLUG     = 'simmetric-chat';
+	private const ADMIN_HANDLE  = 'simmetric-chat-admin';
+	private const VERSION       = '1.0.0';
 
 	/**
 	 * Normalize an instance URL, or `null` when the value is invalid.
@@ -194,8 +196,10 @@ final class Settings {
 
 		$url         = self::instance_url();
 		$widget_id   = self::widget_id();
+		$configured  = self::is_configured();
 		$url_help    = 'simmetric-chat-instance-url-help';
 		$widget_help = 'simmetric-chat-widget-id-help';
+		$origin      = Origin::compute();
 		?>
 		<div class="wrap">
 			<h1 class="wp-heading-inline"><?php echo esc_html( get_admin_page_title() ); ?></h1>
@@ -203,16 +207,23 @@ final class Settings {
 			<p>
 				<?php
 				echo esc_html__(
-					'Connect this site to your Simmetric Chat instance. The widget appears only on the pages that contain the block or the shortcode.',
+					'Embed the Simmetric Chat widget on your site. The widget loads only on pages that contain the block or the shortcode.',
 					'simmetric-chat'
 				);
 				?>
 			</p>
-			<p><code>[simmetric_chat]</code></p>
-			<?php if ( '' === $url || '' === $widget_id ) : ?>
-				<p class="description">
-					<?php esc_html_e( 'No widget configured yet. Add your instance URL and widget ID below.', 'simmetric-chat' ); ?>
-				</p>
+			<?php if ( ! $configured ) : ?>
+				<?php if ( '' === $url && '' === $widget_id ) : ?>
+					<p class="description">
+						<strong><?php esc_html_e( 'No widget configured', 'simmetric-chat' ); ?></strong><br />
+						<?php esc_html_e( 'Enter your instance URL and widget ID below to start embedding the chat widget.', 'simmetric-chat' ); ?>
+					</p>
+				<?php else : ?>
+					<p class="description">
+						<strong><?php esc_html_e( 'Widget not configured yet', 'simmetric-chat' ); ?></strong><br />
+						<?php esc_html_e( 'Both the instance URL and the widget ID are required.', 'simmetric-chat' ); ?>
+					</p>
+				<?php endif; ?>
 			<?php endif; ?>
 			<form method="post" action="options.php">
 				<?php settings_fields( self::GROUP ); ?>
@@ -233,7 +244,7 @@ final class Settings {
 								aria-describedby="<?php echo esc_attr( $url_help ); ?>"
 							/>
 							<p id="<?php echo esc_attr( $url_help ); ?>" class="description">
-								<?php esc_html_e( 'HTTPS URL of your Simmetric Chat instance. HTTP is allowed only for localhost.', 'simmetric-chat' ); ?>
+								<?php esc_html_e( 'The HTTPS address of your Simmetric Chat instance, for example https://chat.example.com.', 'simmetric-chat' ); ?>
 							</p>
 						</td>
 					</tr>
@@ -254,14 +265,132 @@ final class Settings {
 								aria-describedby="<?php echo esc_attr( $widget_help ); ?>"
 							/>
 							<p id="<?php echo esc_attr( $widget_help ); ?>" class="description">
-								<?php esc_html_e( 'The widget UUID from your Simmetric Chat dashboard.', 'simmetric-chat' ); ?>
+								<?php esc_html_e( 'Find the ID in your Simmetric Chat widget settings.', 'simmetric-chat' ); ?>
 							</p>
 						</td>
 					</tr>
 				</table>
+				<h2><?php esc_html_e( 'Site origin', 'simmetric-chat' ); ?></h2>
+				<p class="description">
+					<?php esc_html_e( "Add this site's origin to the widget's allowed origins.", 'simmetric-chat' ); ?>
+				</p>
+				<table class="form-table" role="presentation">
+					<tr>
+						<th scope="row">
+							<label for="simmetric-chat-site-origin"><?php esc_html_e( 'Site origin', 'simmetric-chat' ); ?></label>
+						</th>
+						<td>
+							<input
+								id="simmetric-chat-site-origin"
+								type="text"
+								class="regular-text code"
+								value="<?php echo esc_attr( $origin['origin'] ); ?>"
+								readonly
+								data-origin-row="site"
+							/>
+							<button
+								type="button"
+								class="button"
+								data-copy-target="simmetric-chat-site-origin"
+								data-label="<?php esc_attr_e( 'Copy', 'simmetric-chat' ); ?>"
+								aria-label="<?php esc_attr_e( 'Copy site origin', 'simmetric-chat' ); ?>"
+							><?php esc_html_e( 'Copy', 'simmetric-chat' ); ?></button>
+						</td>
+					</tr>
+					<?php if ( null !== $origin['alternate'] ) : ?>
+						<tr>
+							<th scope="row">
+								<label for="simmetric-chat-alternate-origin"><?php esc_html_e( 'Alternate www/apex origin', 'simmetric-chat' ); ?></label>
+							</th>
+							<td>
+								<input
+									id="simmetric-chat-alternate-origin"
+									type="text"
+									class="regular-text code"
+									value="<?php echo esc_attr( $origin['alternate'] ); ?>"
+									readonly
+									data-origin-row="alternate"
+								/>
+								<button
+									type="button"
+									class="button"
+									data-copy-target="simmetric-chat-alternate-origin"
+									data-label="<?php esc_attr_e( 'Copy', 'simmetric-chat' ); ?>"
+									aria-label="<?php esc_attr_e( 'Copy alternate www/apex origin', 'simmetric-chat' ); ?>"
+								><?php esc_html_e( 'Copy', 'simmetric-chat' ); ?></button>
+							</td>
+						</tr>
+					<?php endif; ?>
+				</table>
+				<?php if ( null === $origin['alternate'] ) : ?>
+					<p class="description"><?php esc_html_e( 'This host has no www/apex variant.', 'simmetric-chat' ); ?></p>
+				<?php endif; ?>
+				<?php if ( $origin['proxy'] ) : ?>
+					<p class="description"><?php esc_html_e( 'Detected through your reverse proxy (X-Forwarded-Proto and X-Forwarded-Host).', 'simmetric-chat' ); ?></p>
+				<?php endif; ?>
+				<p id="simmetric-chat-copy-status" role="status" aria-live="polite" class="description"></p>
+				<?php if ( self::is_configured() ) : ?>
+					<p>
+						<a
+							class="button"
+							href="<?php echo esc_url( self::instance_url() . '/widgets/' . rawurlencode( self::widget_id() ) . '/edit' ); ?>"
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							<?php esc_html_e( 'Open widget allowlist settings', 'simmetric-chat' ); ?>
+							<span class="screen-reader-text"><?php esc_html_e( '(opens in a new tab)', 'simmetric-chat' ); ?></span>
+						</a>
+					</p>
+					<ol>
+						<li><?php esc_html_e( 'Copy the origin above.', 'simmetric-chat' ); ?></li>
+						<li><?php esc_html_e( "Open the widget's allowed origins.", 'simmetric-chat' ); ?></li>
+						<li><?php esc_html_e( 'Paste the origin, then save.', 'simmetric-chat' ); ?></li>
+					</ol>
+				<?php else : ?>
+					<p class="description">
+						<?php esc_html_e( "Configure the instance URL and widget ID to open the widget's allowed origins.", 'simmetric-chat' ); ?>
+					</p>
+				<?php endif; ?>
 				<?php submit_button(); ?>
 			</form>
 		</div>
 		<?php
+	}
+
+	/**
+	 * Enqueue the admin helper only on the two screens that use it.
+	 *
+	 * Hooked on `admin_enqueue_scripts`, which passes the current hook suffix.
+	 * The script carries the clipboard helper and the notice dismiss handler,
+	 * both local: nothing here calls the Simmetric instance (WP-04).
+	 *
+	 * @param string $hook_suffix Current admin page hook suffix.
+	 */
+	public static function enqueue_assets( string $hook_suffix ): void {
+		if ( 'settings_page_simmetric-chat' !== $hook_suffix && 'plugins.php' !== $hook_suffix ) {
+			return;
+		}
+
+		wp_enqueue_script(
+			self::ADMIN_HANDLE,
+			plugins_url( '../assets/admin.js', __FILE__ ),
+			array(),
+			self::VERSION,
+			array( 'in_footer' => true )
+		);
+
+		wp_localize_script(
+			self::ADMIN_HANDLE,
+			'SimmetricChatAdmin',
+			array(
+				'ajaxUrl' => admin_url( 'admin-ajax.php' ),
+				'nonce'   => wp_create_nonce( 'simmetric_chat_dismiss_notice' ),
+				'strings' => array(
+					'Copy'       => __( 'Copy', 'simmetric-chat' ),
+					'Copied'     => __( 'Copied', 'simmetric-chat' ),
+					'copyFailed' => __( 'Copy failed. Select the origin and copy it manually.', 'simmetric-chat' ),
+				),
+			)
+		);
 	}
 }

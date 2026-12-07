@@ -45,3 +45,6 @@ add_action( 'enqueue_block_editor_assets', array( Block::class, 'editor_assets' 
 // Settings live under Settings → Simmetric Chat (D-02), per site (D-16).
 add_action( 'admin_menu', array( Settings::class, 'register_page' ) );
 add_action( 'admin_init', array( Settings::class, 'register_settings' ) );
+
+// The admin helper loads only on the settings page and the Plugins screen.
+add_action( 'admin_enqueue_scripts', array( Settings::class, 'enqueue_assets' ) );
