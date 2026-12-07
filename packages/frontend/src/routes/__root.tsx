@@ -27,6 +27,7 @@ import { useResolvedTheme } from "@/hooks/use-appearance";
 import { useToken } from "@/hooks/use-token";
 import { exposeAppVersion } from "@/lib/app-version";
 import { withBase } from "@/lib/base-path";
+import { registerShellWorker } from "@/lib/shell-worker";
 import { hydrateChatStore, useChatStore } from "@/lib/chat-store";
 import { ensureManifestFetched, resetManifest } from "@/lib/plugin-manifest";
 import {
@@ -196,6 +197,13 @@ function RootComponent() {
   // phase exposes the global, it does not invent a version surface.
   useEffect(() => {
     exposeAppVersion();
+  }, []);
+
+  // PWA-01: register the generated shell worker under the app base. The module
+  // refuses to register in `vite dev` — a dev-scoped worker outlives the dev
+  // server and serves stale assets into the next session (RESEARCH Pitfall 6).
+  useEffect(() => {
+    void registerShellWorker(import.meta.env.BASE_URL);
   }, []);
 
   // The two app-wide knobs from Aspetto that are not React state: the chrome

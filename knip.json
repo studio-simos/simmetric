@@ -281,10 +281,6 @@
         // future dead FILES under ui/ are not knip-detected (cheap to
         // re-audit by hand — the directory is small and generated).
         "src/components/ui/**",
-        // Phase 242: the service-worker tombstone is fetched by the browser at
-        // /sw.js (an HTTP path, never an import) and served from .output/public;
-        // knip cannot trace a URL. Exact path only — remove it if sw.js moves.
-        "public/sw.js",
         // 261116-kmy: the push-only worker is registered by URL under the
         // /push-sw/ scope, so it is never imported either. Exact path only.
         "public/push-sw.js",

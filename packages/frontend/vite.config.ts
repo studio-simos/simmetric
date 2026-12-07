@@ -15,6 +15,7 @@ import { defineConfig, type PluginOption, type UserConfig } from "vite";
 import { buildDevProxy, type DevProxyEntry } from "./src/lib/dev-proxy";
 import { manifestWebmanifest } from "./vite/manifest-webmanifest";
 import { pluginRuntime } from "./vite/plugin-runtime";
+import { shellWorkerPlugin } from "./vite/shell-worker";
 
 // The simmetric-chat API server. Override when the backend runs elsewhere.
 const apiTarget = process.env["VITE_BACKEND_TARGET"] ?? "http://localhost:3000";
@@ -165,6 +166,12 @@ export default defineConfig(async ({ command, mode, isPreview }): Promise<UserCo
   // so the emitted manifest and the emitted asset URLs cannot disagree. Must be
   // before nitro() like the other client-output emitters.
   plugins.push(manifestWebmanifest(process.env["VITE_BASE_PATH"] ?? "/"));
+
+  // The generated shell service worker (PWA-01/PWA-02). Must run AFTER
+  // pluginRuntime(): the four facades are demoted to `isEntry: false` in its
+  // `generateBundle`, and only then does the entry-closure walk see one entry
+  // chunk. The client environment is the only one that gets the worker.
+  plugins.push(shellWorkerPlugin());
 
   // Registered BEFORE nitro(): preview hook order is plugin order, so this is
   // what makes /api and /widget/ reach Express and the widget service at all.
