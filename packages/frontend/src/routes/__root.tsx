@@ -23,6 +23,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { AuthGate } from "@/components/auth/auth-gate";
 import { BrandingBootstrap } from "@/components/layout/branding-bootstrap";
 import { NotFound } from "@/components/not-found";
+import { PwaUpdateBanner } from "@/components/pwa/pwa-update-banner";
 import { useResolvedTheme } from "@/hooks/use-appearance";
 import { useToken } from "@/hooks/use-token";
 import { exposeAppVersion } from "@/lib/app-version";
@@ -237,6 +238,9 @@ function RootComponent() {
       <BrandingBootstrap />
       <TooltipProvider delayDuration={300}>
         <AuthGate />
+        {/* PWA-03: mounted once in the app shell so the update prompt is
+            visible on every route; it renders only for a waiting worker. */}
+        <PwaUpdateBanner />
         <Toaster />
       </TooltipProvider>
     </QueryClientProvider>
