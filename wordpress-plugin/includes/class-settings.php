@@ -383,9 +383,10 @@ final class Settings {
 			self::ADMIN_HANDLE,
 			'SimmetricChatAdmin',
 			array(
-				'ajaxUrl' => admin_url( 'admin-ajax.php' ),
-				'nonce'   => wp_create_nonce( 'simmetric_chat_dismiss_notice' ),
-				'strings' => array(
+				'ajaxUrl'     => admin_url( 'admin-ajax.php' ),
+				'nonce'       => wp_create_nonce( 'simmetric_chat_dismiss_notice' ),
+				'noticeState' => Admin_Notice::state_token(),
+				'strings'     => array(
 					'Copy'       => __( 'Copy', 'simmetric-chat' ),
 					'Copied'     => __( 'Copied', 'simmetric-chat' ),
 					'copyFailed' => __( 'Copy failed. Select the origin and copy it manually.', 'simmetric-chat' ),

@@ -72,10 +72,44 @@
 		);
 	}
 
+	function dismissNotice( notice ) {
+		if ( ! config.ajaxUrl || ! config.nonce ) {
+			return;
+		}
+
+		if ( notice.parentNode ) {
+			notice.parentNode.removeChild( notice );
+		}
+
+		var body = new URLSearchParams( {
+			action: 'simmetric_chat_dismiss_notice',
+			nonce: config.nonce,
+			state: config.noticeState || '',
+		} );
+
+		fetch( config.ajaxUrl, {
+			method: 'POST',
+			credentials: 'same-origin',
+			body: body,
+		} ).catch( function () {
+			/* the notice is already hidden; a failed write only loses the dismissal */
+		} );
+	}
+
 	document.addEventListener( 'click', function ( event ) {
 		var target = event.target;
 		if ( ! target || typeof target.closest !== 'function' ) {
 			return;
+		}
+
+		var dismiss = target.closest( '.notice-dismiss' );
+		if ( dismiss ) {
+			var notice = dismiss.closest( '#simmetric-chat-notice' );
+			if ( notice ) {
+				event.preventDefault();
+				dismissNotice( notice );
+				return;
+			}
 		}
 
 		var copyButton = target.closest( '[data-copy-target]' );

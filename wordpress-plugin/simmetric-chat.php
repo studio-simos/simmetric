@@ -29,6 +29,7 @@ require_once __DIR__ . '/includes/class-origin.php';
 require_once __DIR__ . '/includes/class-renderer.php';
 require_once __DIR__ . '/includes/class-shortcode.php';
 require_once __DIR__ . '/includes/class-block.php';
+require_once __DIR__ . '/includes/class-admin-notice.php';
 
 // The loader tag needs `data-target="sc-widget"`; add it only to our handle.
 add_filter( 'script_loader_tag', array( Renderer::class, 'filter_script_tag' ), 10, 2 );
@@ -48,3 +49,7 @@ add_action( 'admin_init', array( Settings::class, 'register_settings' ) );
 
 // The admin helper loads only on the settings page and the Plugins screen.
 add_action( 'admin_enqueue_scripts', array( Settings::class, 'enqueue_assets' ) );
+
+// Show the setup notice on those two screens only; dismiss is a local AJAX call.
+add_action( 'admin_notices', array( Admin_Notice::class, 'maybe_render' ) );
+add_action( 'wp_ajax_simmetric_chat_dismiss_notice', array( Admin_Notice::class, 'handle_dismiss' ) );
