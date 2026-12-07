@@ -1,0 +1,149 @@
+# Copyright (C) 2026 Simmetric Chat
+# This file is distributed under the same license as the Simmetric Chat plugin.
+msgid ""
+msgstr ""
+"Project-Id-Version: Simmetric Chat 1.0.0\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Domain: simmetric-chat\n"
+
+#: includes/class-settings.php
+msgid "(opens in a new tab)"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Add this site's origin to the widget's allowed origins."
+msgstr ""
+
+#: includes/class-admin-notice.php
+msgid "Add your instance URL and widget ID in the plugin settings to embed the chat widget."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Alternate www/apex origin"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Both the instance URL and the widget ID are required."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Configure the instance URL and widget ID to open the widget's allowed origins."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Copied"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Copy"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Copy alternate www/apex origin"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Copy failed. Select the origin and copy it manually."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Copy site origin"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Copy the origin above."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Detected through your reverse proxy (X-Forwarded-Proto and X-Forwarded-Host)."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Embed the Simmetric Chat widget on your site. The widget loads only on pages that contain the block or the shortcode."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Enter a valid HTTPS URL, for example https://chat.example.com. HTTP is allowed only for localhost."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Enter the widget ID as a UUID, for example 6f1c2f8e-4a4b-4c1d-9e2f-1a2b3c4d5e6f."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Enter your instance URL and widget ID below to start embedding the chat widget."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Find the ID in your Simmetric Chat widget settings."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Instance URL"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "No widget configured"
+msgstr ""
+
+#: block/index.js, includes/class-admin-notice.php
+msgid "Open settings"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Open the widget's allowed origins."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Open widget allowlist settings"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Paste the origin, then save."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Simmetric Chat"
+msgstr ""
+
+#: block/index.js
+msgid "Simmetric Chat widget"
+msgstr ""
+
+#: includes/class-admin-notice.php
+msgid "Simmetric Chat widget is not configured"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Site origin"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "The HTTPS address of your Simmetric Chat instance, for example https://chat.example.com."
+msgstr ""
+
+#: block/index.js
+msgid "The widget does not load in the editor."
+msgstr ""
+
+#: block/index.js
+msgid "The widget is configured and will appear on the published page."
+msgstr ""
+
+#: block/index.js
+msgid "The widget is not configured yet. Add your instance URL and widget ID in the plugin settings."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "This host has no www/apex variant."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Widget ID"
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Widget not configured yet"
+msgstr ""

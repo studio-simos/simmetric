@@ -135,3 +135,6 @@ docker/docker-compose.override.yml
 
 # Jest coverage reports (generated per package; never committed)
 coverage/
+
+# WordPress plugin build output (zip artifact, regenerated) — Phase 261
+wordpress-plugin/dist/
