@@ -4,6 +4,12 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.frontend
+      args:
+        # Base path is build-time (Vite `base`): the same VITE_BASE_PATH reaches
+        # the builder and the runtime stage (APP_BASE_PATH), so a /next/
+        # deployment gets the worker headers at /next/sw.js. Default `/` is the
+        # previous behavior.
+        - VITE_BASE_PATH=${VITE_BASE_PATH:-/}
     container_name: simmetric-chat-frontend
     ports:
       - "${FRONTEND_PORT:-80}:8080"

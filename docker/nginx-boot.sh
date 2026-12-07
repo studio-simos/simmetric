@@ -8,6 +8,9 @@
 #
 # Rendering the template here (not in the Dockerfile) keeps the image free of a
 # build-time value: a re-sized wall needs a container restart, not a rebuild.
+# APP_BASE_PATH is the runtime twin of the VITE_BASE_PATH build arg (the image
+# exports `ENV APP_BASE_PATH=$VITE_BASE_PATH`); it renders the base-aware
+# `location ${APP_BASE_PATH}sw.js` rule and its Service-Worker-Allowed header.
 # The explicit variable list is load-bearing — a bare `envsubst` would also
 # erase $host, $request_uri, $scheme and every other nginx variable.
 set -e
@@ -55,7 +58,7 @@ for name in client_body proxy fastcgi uwsgi scgi; do
   fi
 done
 
-envsubst '$NGINX_MAX_UPLOAD_SIZE' \
+envsubst '$NGINX_MAX_UPLOAD_SIZE $APP_BASE_PATH' \
   < /etc/nginx/templates/default.conf.template \
   > /etc/nginx/http.d/default.conf
 

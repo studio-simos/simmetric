@@ -72,6 +72,10 @@ services:
         # corruption, ENOTDIR loop). Traefik still terminates TLS in front:
         # the baked conf is http-only by design (no 80→443 redirect).
         - NGINX_CONF_FILE=nginx.coolify.conf
+        # Base path is build-time (Vite `base`): forwarded from the Coolify
+        # environment / root `.env` so the same value reaches the builder and
+        # the runtime APP_BASE_PATH. Default `/` is the previous behavior.
+        - VITE_BASE_PATH=${VITE_BASE_PATH:-/}
     # (no volumes — the nginx conf rides the image, see the build.args above)
     environment:
       # Upload wall (nginx client_max_body_size): derives from the SAME

@@ -146,6 +146,12 @@ COPY --chown=node:node docker/supervisord.frontend.conf /etc/supervisord.fronten
 COPY --chown=node:node docker/nginx-boot.sh /usr/local/bin/nginx-boot.sh
 RUN chmod +x /usr/local/bin/nginx-boot.sh
 ENV NGINX_MAX_UPLOAD_SIZE=100m
+# The app base path, runtime twin of the builder's VITE_BASE_PATH: the boot
+# envsubst renders it into `location ${APP_BASE_PATH}sw.js` and the
+# Service-Worker-Allowed header. It must end with `/` because the template
+# concatenates it directly with `sw.js`. Default `/` is the previous behavior.
+ARG VITE_BASE_PATH=/
+ENV APP_BASE_PATH=$VITE_BASE_PATH
 # SSR policy origin (Phase 256 LANG-04, WR-02): the all-in-one image runs the
 # server and the Nitro SSR in the SAME container, so loopback is the correct
 # default here. docker-compose*.yml override it with `http://server:3000` for
