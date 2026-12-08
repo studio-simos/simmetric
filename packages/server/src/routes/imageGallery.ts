@@ -121,6 +121,7 @@ function parseGalleryLimit(raw: unknown): number | null {
 router.get(
   "/:workspaceId/images",
   requireWorkspaceRead(),
+  requirePermission("image:generate"),
   requireFeature("image_generation"),
   async (req: Request, res: Response) => {
     const workspaceId = req.params.workspaceId as string;
@@ -203,6 +204,7 @@ router.get(
 router.get(
   "/:workspaceId/images/:imageId/content",
   requireWorkspaceRead(),
+  requirePermission("image:generate"),
   requireFeature("image_generation"),
   async (req: Request, res: Response) => {
     const workspaceId = req.params.workspaceId as string;

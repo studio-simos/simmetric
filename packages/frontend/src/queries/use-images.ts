@@ -41,11 +41,15 @@ const IMAGE_POLL_MAX_MS = 8000;
  * 6000, then 8000 for every later round. It returns `false` on an empty list
  * and as soon as every row is terminal, so the card stops asking the server.
  */
-function imagePollInterval(
+export function imagePollInterval(
   dataUpdateCount: number,
   images: ImageStatusRowView[] | undefined,
 ): number | false {
-  if (!images || images.length === 0) return false;
+  // WR-06: no successful fetch yet (initial mount or a transient error) must
+  // NOT stop polling — one blip would otherwise freeze the card until a manual
+  // retry. An empty successful array is a real "no rows" answer and stops.
+  if (images === undefined) return IMAGE_POLL_BASE_MS;
+  if (images.length === 0) return false;
   if (images.every((image) => isTerminalImageStatus(image.status))) return false;
   const step = Math.max(0, dataUpdateCount - 1);
   return Math.min(IMAGE_POLL_BASE_MS * 2 ** step, IMAGE_POLL_MAX_MS);

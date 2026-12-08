@@ -151,11 +151,38 @@ afterEach(() => {
 });
 
 describe("runImageRetentionCycle — OFF arms", () => {
-  it.each(["", "0", "abc", "-3"])("does nothing for %p", async (value) => {
-    mockGetSetting.mockResolvedValue({ value });
-    await expect(runImageRetentionCycle()).resolves.toEqual({ purged: 0 });
-    expect(mockFindMany).not.toHaveBeenCalled();
-    expect(mockPurge).not.toHaveBeenCalled();
+  it.each(["", "0", "abc", "-3"])(
+    "skips the expiry pass but still reclaims tombstones for %p (CR-02)",
+    async (value) => {
+      mockGetSetting.mockResolvedValue({ value });
+      await expect(runImageRetentionCycle()).resolves.toEqual({ purged: 0 });
+      // CR-02: the ONLY selection is the tombstone-reclaim sweep — no expiry
+      // pass runs, but the reclaim backstop must never be skipped.
+      expect(mockFindMany).toHaveBeenCalledTimes(1);
+      expect(mockFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { deletedAt: { not: null }, storageKey: { not: null } },
+        }),
+      );
+      expect(mockPurge).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reclaims a tombstoned row's bytes with retention OFF (CR-02)", async () => {
+    mockGetSetting.mockResolvedValue({ value: "" });
+    const tomb = {
+      ...row({ id: "tomb-off" }),
+      deletedAt: new Date(NOW),
+      storageKey: "org/users/u/images/tomb-off.png",
+    };
+    db = [tomb];
+
+    await runImageRetentionCycle();
+
+    expect(mockPurge).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "tomb-off" }),
+    );
+    expect(tomb.storageKey).toBeNull();
   });
 });
 

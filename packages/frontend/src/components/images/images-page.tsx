@@ -198,11 +198,16 @@ export function ImagesPage() {
         mutation={deleteImage}
         onClose={() => setDeleting(null)}
         onDeleted={(imageId) => {
+          const index = items.findIndex((row) => row.imageId === imageId);
           setRemovedIds((previous) => new Set(previous).add(imageId));
           requestAnimationFrame(() => {
-            const nextTile = galleryRef.current?.querySelector<HTMLElement>("[data-image-tile]");
+            const tiles = galleryRef.current?.querySelectorAll<HTMLElement>("[data-image-tile]");
             const emptyState = galleryRef.current?.querySelector<HTMLElement>("[data-gallery-empty]");
-            (nextTile ?? emptyState)?.focus();
+            const target =
+              tiles && tiles.length > 0
+                ? tiles[Math.min(Math.max(index, 0), tiles.length - 1)]
+                : emptyState;
+            target?.focus();
           });
         }}
       />

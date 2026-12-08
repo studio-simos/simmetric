@@ -297,6 +297,8 @@ export const SETTINGS_SUBSECTION_PERMISSIONS: Record<string, PermissionName[]> =
   embed: ["admin:settings"],
   templates: ["admin:settings"],
   chatData: [],
+  // Phase 264 (IMG-03): the admin Images panel (retention + quota).
+  images: ["admin:settings"],
   resetDb: ["admin:settings"],
   // team
   agencyUsers: ["agency:users:manage"],
@@ -344,6 +346,7 @@ export const SETTINGS_SUBSECTION_PARENT: Record<string, string> = {
   saasPricing: "advanced",
   templates: "advanced",
   chatData: "advanced",
+  images: "advanced",
   resetDb: "advanced",
   agencyUsers: "team",
   // The appearance tab IS its own section (single-component tab). It was the
@@ -402,6 +405,7 @@ export const SETTINGS_SUBSECTION_MODIFY_DOMAIN: Record<string, string> = {
   saasPricing: "advanced",
   templates: "advanced",
   chatData: "",
+  images: "advanced",
   resetDb: "advanced",
   agencyUsers: "",
 } as const;

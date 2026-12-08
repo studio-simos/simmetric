@@ -9,7 +9,9 @@
  * When the admin sets a retention window N (days) in Settings → Images, this
  * pg-boss cron (`0 3 * * *`, like the chat-message reaper) soft-deletes images
  * STRICTLY older than N days and purges their bytes. OFF (`""`/non-positive/
- * non-finite) is a no-op: images are kept indefinitely (D-13). Every tick reads
+ * non-finite) disables the EXPIRY pass only: images are kept indefinitely
+ * (D-13), while the tombstone-reclaim sweep still runs every tick as the
+ * backstop for failed or unenqueued purges (CR-02). Every tick reads
  * `image_retention_days` fresh — no restart is needed after an admin change.
  *
  * The cycle runs OUTSIDE the request tenant ALS. It never derives an
@@ -22,10 +24,11 @@
  *    racing explicit delete wins and a second tick writes nothing;
  *  - on a successful byte purge the row's `storageKey` is cleared in the same
  *    step, so the tombstone-reclaim selection (`deletedAt != null AND
- *    storageKey != null`) stops matching it — every historical tombstone is
- *    attempted at most once;
+ *    storageKey != null`) stops matching it;
  *  - a FAILED purge leaves `storageKey` in place so the reclaim pass retries it
- *    on the next tick.
+ *    on the next tick;
+ *  - both passes are capped per tick (WR-02): a large backlog drains across
+ *    ticks instead of loading every row into memory.
  */
 
 import prisma from "../../utils/prisma";
@@ -40,6 +43,8 @@ export const IMAGE_RETENTION_QUEUE = "reaper_generated-images";
 export const IMAGE_RETENTION_CRON = "0 3 * * *";
 
 const MS_PER_DAY = 86_400_000;
+/** WR-02: per-tick cap so the sweep is bounded in memory and time. */
+const RETENTION_BATCH_SIZE = 500;
 
 interface RetentionRow {
   id: string;
@@ -56,53 +61,64 @@ export async function runImageRetentionCycle(): Promise<{ purged: number }> {
   const setting = await getSetting("image_retention_days");
   const raw = (setting.value ?? "").trim();
   const days = raw === "" ? Number.NaN : Number(raw);
-  if (!Number.isFinite(days) || days <= 0) {
-    return { purged: 0 };
-  }
-
-  const now = new Date();
-  // STRICTLY older: a row exactly N days old is kept (`lt`, not `lte`).
-  const cutoff = new Date(now.getTime() - days * MS_PER_DAY);
+  const retentionOn = Number.isFinite(days) && days > 0;
 
   let purged = 0;
 
-  const toExpire = await prisma.generatedImage.findMany({
-    where: { createdAt: { lt: cutoff }, deletedAt: null },
-    select: { id: true, organizationId: true, storageKey: true },
-  });
+  // The expiry pass runs only when a window is configured. The reclaim pass
+  // below ALWAYS runs: it is the backstop for a failed async purge (pg-boss
+  // retries exhausted) or a failed enqueue at delete time, and must not depend
+  // on retention being ON (CR-02).
+  if (retentionOn) {
+    const now = new Date();
+    // STRICTLY older: a row exactly N days old is kept (`lt`, not `lte`).
+    const cutoff = new Date(now.getTime() - days * MS_PER_DAY);
 
-  for (const row of toExpire as RetentionRow[]) {
-    // Organization comes from the ROW, never ambient ALS (T-264-11).
-    let bytesPurged = false;
-    try {
-      bytesPurged = await purgeImageBytes(row);
-    } catch (err) {
-      // Keep storageKey so the tombstone-reclaim pass retries; the row is
-      // still retired from the gallery now.
-      logger.warn("[image-retention] byte purge failed — will retry via tombstone sweep", {
-        imageId: row.id,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-
-    const data: { deletedAt: Date; storageKey?: null } = { deletedAt: now };
-    if (bytesPurged) data.storageKey = null;
-
-    const { count } = await prisma.generatedImage.updateMany({
-      // The `deletedAt: null` guard makes this idempotent against a racing
-      // explicit delete: whoever tombstones first wins, the other writes 0.
-      where: { id: row.id, deletedAt: null },
-      data,
+    // WR-02: bounded per tick — a huge expired set is drained across ticks
+    // instead of loading every row into memory.
+    const toExpire = await prisma.generatedImage.findMany({
+      where: { createdAt: { lt: cutoff }, deletedAt: null },
+      select: { id: true, organizationId: true, storageKey: true },
+      orderBy: { createdAt: "asc" },
+      take: RETENTION_BATCH_SIZE,
     });
-    if (count > 0) purged += 1;
+
+    for (const row of toExpire as RetentionRow[]) {
+      // Organization comes from the ROW, never ambient ALS (T-264-11).
+      let bytesPurged = false;
+      try {
+        bytesPurged = await purgeImageBytes(row);
+      } catch (err) {
+        // Keep storageKey so the tombstone-reclaim pass retries; the row is
+        // still retired from the gallery now.
+        logger.warn("[image-retention] byte purge failed — will retry via tombstone sweep", {
+          imageId: row.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      const data: { deletedAt: Date; storageKey?: null } = { deletedAt: now };
+      if (bytesPurged) data.storageKey = null;
+
+      const { count } = await prisma.generatedImage.updateMany({
+        // The `deletedAt: null` guard makes this idempotent against a racing
+        // explicit delete: whoever tombstones first wins, the other writes 0.
+        where: { id: row.id, deletedAt: null },
+        data,
+      });
+      if (count > 0) purged += 1;
+    }
   }
 
   // Reclaim bytes for rows ALREADY tombstoned (an explicit gallery delete, or
   // an expiry whose purge failed a previous tick). A successful reclaim clears
-  // storageKey so this bounded sweep never revisits the row.
+  // storageKey so this bounded sweep never revisits the row; a failed one is
+  // retried on the next tick. Bounded per tick (WR-02).
   const toReclaim = await prisma.generatedImage.findMany({
     where: { deletedAt: { not: null }, storageKey: { not: null } },
     select: { id: true, organizationId: true, storageKey: true },
+    orderBy: { updatedAt: "asc" },
+    take: RETENTION_BATCH_SIZE,
   });
 
   for (const row of toReclaim as RetentionRow[]) {
@@ -124,7 +140,10 @@ export async function runImageRetentionCycle(): Promise<{ purged: number }> {
   }
 
   if (purged > 0) {
-    logger.info("[image-retention] Cycle complete", { purged, retentionDays: days });
+    logger.info("[image-retention] Cycle complete", {
+      purged,
+      retentionDays: retentionOn ? days : null,
+    });
   }
   return { purged };
 }

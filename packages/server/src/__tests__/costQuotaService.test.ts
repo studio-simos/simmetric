@@ -637,6 +637,26 @@ describe("settleCostHold imageUsage ledger row (CR-01)", () => {
     expect(usage.create).not.toHaveBeenCalled();
   });
 
+  it("writes the ledger row even when the cost quota is unlimited (no hold) — CR-01", async () => {
+    // reserveCostQuota returns holdId "" for an unlimited wall; the spend row
+    // must still land in the consumption table analytics price.
+    await settleCostHold("", 4, { imageUsage: IMAGE_USAGE });
+
+    expect(usage.create).toHaveBeenCalledTimes(1);
+    const data = usage.create.mock.calls[0]![0].data;
+    expect(data).toEqual(
+      expect.objectContaining({
+        organizationId: "org-1",
+        workspaceId: "ws-1",
+        userId: "u1",
+        model: "sd15",
+      }),
+    );
+    expect(new Prisma.Decimal(data.totalCost).toNumber()).toBe(0.04);
+    // No hold existed, so there is no balance movement to make.
+    expect(quotaBalance.updateMany).not.toHaveBeenCalled();
+  });
+
   it("writes NO row when the flip loses (voided/settled elsewhere) — no second write", async () => {
     primeCostHold();
     quotaHold.updateMany.mockResolvedValue({ count: 0 } as never);

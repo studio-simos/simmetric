@@ -675,12 +675,39 @@ export interface SettleImageUsage {
   count: number;
 }
 
+/** One WorkspaceTokenUsage row for settled image spend (CR-01). */
+function imageUsageRow(usage: SettleImageUsage, actualCents: number | null) {
+  return {
+    organizationId: usage.organizationId,
+    userId: usage.userId,
+    workspaceId: usage.workspaceId,
+    chatId: usage.chatId ?? null,
+    model: usage.model,
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    totalCost: new Prisma.Decimal(actualCents ?? 0).div(100),
+    currency: usage.currency,
+  };
+}
+
 export async function settleCostHold(
   holdId: string,
   actualCents: number | null,
   opts?: { tokensFallback?: SettleTokensFallback; imageUsage?: SettleImageUsage },
 ): Promise<void> {
-  if (!holdId) return; // unlimited path reserved nothing
+  if (!holdId) {
+    // CR-01: the unlimited cost path reserves no hold, but the spend ledger row
+    // is independent of the wall — `getCostUsageCents`/analytics price this
+    // table, so image spend must be recorded here too. The caller guarantees a
+    // single settle path via its transitioned/closed count.
+    if (opts?.imageUsage && opts.imageUsage.count > 0) {
+      await prisma.workspaceTokenUsage.create({
+        data: imageUsageRow(opts.imageUsage, actualCents),
+      });
+    }
+    return;
+  }
   await prisma.$transaction(async (tx) => {
     const hold = await tx.quotaHold.findUnique({ where: { id: holdId } });
     if (!hold || hold.status !== "pending") return; // idempotent (voided/settled)
@@ -737,18 +764,7 @@ export async function settleCostHold(
       hold.kind !== TOKENS_KIND
     ) {
       await tx.workspaceTokenUsage.create({
-        data: {
-          organizationId: opts.imageUsage.organizationId,
-          userId: opts.imageUsage.userId,
-          workspaceId: opts.imageUsage.workspaceId,
-          chatId: opts.imageUsage.chatId ?? null,
-          model: opts.imageUsage.model,
-          promptTokens: 0,
-          completionTokens: 0,
-          totalTokens: 0,
-          totalCost: new Prisma.Decimal(actual).div(100),
-          currency: opts.imageUsage.currency,
-        },
+        data: imageUsageRow(opts.imageUsage, actual),
       });
     }
   });
