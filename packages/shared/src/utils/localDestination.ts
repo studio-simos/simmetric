@@ -68,7 +68,14 @@ function destinationHost(url: string): string {
   // ollama-js tolerates) must classify the same as its http form — otherwise
   // the parser throws, the host comes back empty, and a public FQDN is read as
   // local. Normalize the missing scheme before parsing.
-  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  // Scheme detection must not rely on `://` (`http:host`, `http:/host`) nor on a
+  // bare colon (`host:port` reads as a scheme — dots are legal in scheme names).
+  // Only http(s) is parsed as written; any other transport keeps its own
+  // scheme, and a scheme-less host:port is prefixed.
+  const hasHttpScheme = /^https?:/i.test(trimmed);
+  const hasOtherScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+  const candidate =
+    hasHttpScheme || hasOtherScheme ? trimmed : `http://${trimmed}`;
   try {
     const parsed = new URL(candidate);
     if (parsed.hostname) return parsed.hostname.toLowerCase();

@@ -49,6 +49,10 @@ describe("isLocalDestination", () => {
     // Scheme-less spelling of a public FQDN: must agree with its http form.
     "api.example.com:11434",
     "api.openai.com/v1",
+    // A single colon marks a scheme; these must not be prefixed with http://.
+    "http:api.openai.com/v1",
+    "http:/api.openai.com/v1",
+    "https:/api.openai.com/v1",
   ])("classifies %s as online", (url) => {
     expect(isLocalDestination(url)).toBe(false);
   });
