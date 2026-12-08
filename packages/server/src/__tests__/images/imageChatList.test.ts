@@ -6,9 +6,10 @@
 /**
  * Phase 264 (IMG-04, D-07/D-22) — GET /api/workspaces/:wid/images?chatId=.
  *
- * Pins the card's reload hydration: actor+workspace scoped (only the caller's
- * rows), the stored DLP-masked prompt on the wire, a required `chatId`
- * (400 `invalid_query` when absent) and the `image_generation` gate.
+ * Pins the dual-mode list: with `chatId` the card's reload hydration is
+ * actor+workspace scoped (only the caller's rows) and carries the stored
+ * DLP-masked prompt; without `chatId` the workspace gallery returns every
+ * succeeded row. Both arms sit behind the `image_generation` gate.
  */
 // @ts-nocheck
 
@@ -208,13 +209,34 @@ describe("GET /api/workspaces/:workspaceId/images", () => {
     expect(res.status).toBe(402);
   });
 
-  it("400 invalid_query without a chatId and never queries the DB", async () => {
+  it("without a chatId returns the workspace gallery of succeeded rows, never a 400", async () => {
+    (prisma.generatedImage.findMany as jest.Mock).mockResolvedValue([galleryRow()]);
+
     const res = await request(app)
       .get(`/api/workspaces/${WS_ID}/images`)
       .set(authFor(imageUser.id));
-    expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe("invalid_query");
-    expect(prisma.generatedImage.findMany).not.toHaveBeenCalled();
+
+    expect(res.status).toBe(200);
+    expect(imageGalleryListResponseSchema.safeParse(res.body).success).toBe(true);
+
+    // Workspace scope, succeeded-only, soft-deleted excluded, newest first.
+    expect(prisma.generatedImage.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          workspaceId: WS_ID,
+          status: "succeeded",
+          deletedAt: null,
+        }),
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      }),
+    );
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0]).toMatchObject({
+      imageId: IMAGE_ID,
+      status: "succeeded",
+      prompt: "MASKED:draw a cat",
+    });
+    expect(res.body.nextCursor).toBeNull();
   });
 
   it("returns only the caller's rows, actor+chat scoped, with the stored masked prompt", async () => {

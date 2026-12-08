@@ -3,17 +3,30 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { apiGet, apiPost, type ApiError } from "@/lib/api";
 import { hasToken } from "@/lib/auth-token";
 import {
   isTerminalImageStatus,
   normalizeImageGalleryList,
+  normalizeImageGalleryPage,
   normalizeImageStatusResponse,
 } from "@/lib/image-normalize";
-import type { ImageGalleryRowView, ImageStatusRowView } from "@/lib/image-types";
+import type {
+  ImageGalleryPage,
+  ImageGalleryRowView,
+  ImageStatusRowView,
+} from "@/lib/image-types";
 import { queryKeys } from "@/lib/query-keys";
+
+/** Gallery page size — the server defaults to the same value. */
+export const IMAGE_GALLERY_PAGE_SIZE = 24;
 
 /** First polling delay while an image row is still running (D-05). */
 export const IMAGE_POLL_BASE_MS = 1500;
@@ -114,6 +127,49 @@ export function useChatImages(workspaceId: string | null, chatId: string | null)
     enabled: Boolean(workspaceId) && Boolean(chatId) && hasToken(),
     staleTime: 0,
   });
+}
+
+/**
+ * Phase 264 (IMG-03, D-09) — the workspace gallery's cursor list.
+ *
+ * An infinite query in CURSOR mode (never infinite scroll): `Load more`
+ * fetches the next opaque page. A null workspace disables the read instead of
+ * asking for a workspace-less list.
+ */
+export function useImages(workspaceId: string | null) {
+  const query = useInfiniteQuery<ImageGalleryPage, ApiError>({
+    queryKey: queryKeys.images.gallery(workspaceId ?? ""),
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams({
+        limit: String(IMAGE_GALLERY_PAGE_SIZE),
+      });
+      if (typeof pageParam === "string" && pageParam !== "") {
+        params.set("cursor", pageParam);
+      }
+      return normalizeImageGalleryPage(
+        await apiGet<unknown>(
+          `/workspaces/${workspaceId ?? ""}/images?${params.toString()}`,
+        ),
+      );
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+    enabled: Boolean(workspaceId) && hasToken(),
+    staleTime: 0,
+  });
+
+  const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+
+  return {
+    ...query,
+    items,
+    hasMore: query.hasNextPage,
+    loadMore: () => {
+      if (query.hasNextPage && !query.isFetchingNextPage) {
+        void query.fetchNextPage();
+      }
+    },
+  };
 }
 
 /** Cancel the non-terminal rows of one request (D-06). */

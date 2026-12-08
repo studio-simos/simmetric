@@ -1,0 +1,146 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { Loader2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { PageActions } from "@/components/layout/page-actions";
+import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { Button } from "@/components/ui/button";
+import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import type { ImageGalleryRowView } from "@/lib/image-types";
+import { useImages } from "@/queries/use-images";
+import { useWorkspaces } from "@/queries/use-workspaces";
+import { ImageGridItem } from "./image-grid-item";
+import { ImagePreviewDialog } from "./image-preview-dialog";
+
+/** Eight tiles fill the desktop grid's two visible rows while loading. */
+const GALLERY_SKELETON_TILES = 8;
+
+const GRID_CLASS = "grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4";
+
+interface PreviewState {
+  row: ImageGalleryRowView;
+  url: string;
+}
+
+/**
+ * Phase 264 (IMG-03, D-09/D-26) — the `/images` gallery.
+ *
+ * Scoped to the shell's current workspace (`useCurrentWorkspace`); no second
+ * selector is rendered. The page header stays mounted in every state, so
+ * navigation is never lost. Loading, error and empty occupy the same grid
+ * region so the page never reflows into a different shape.
+ */
+export function ImagesPage() {
+  const { t } = useTranslation();
+  const workspacesQuery = useWorkspaces();
+  const { workspaceId } = useCurrentWorkspace(workspacesQuery.data);
+  const imagesQuery = useImages(workspaceId);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+
+  const noWorkspace = workspacesQuery.isSuccess && workspaceId === null;
+  const items = imagesQuery.items;
+
+  const openPreview = (row: ImageGalleryRowView, url: string) => {
+    setPreview({ row, url });
+  };
+
+  return (
+    <div className="flex min-h-dvh flex-col">
+      <header className="flex h-14 shrink-0 items-center gap-2 px-3">
+        <SidebarTrigger />
+        <PageBreadcrumbs items={[{ label: t("image.gallery.title") }]} />
+        <PageActions />
+      </header>
+
+      <main className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+        {workspacesQuery.isLoading ? (
+          <div role="status" aria-label={t("common.loading")} className={GRID_CLASS}>
+            {Array.from({ length: GALLERY_SKELETON_TILES }).map((_, index) => (
+              <Skeleton key={index} className="aspect-square w-full rounded-xl" />
+            ))}
+          </div>
+        ) : workspacesQuery.isError ? (
+          <div className="flex flex-col items-center gap-3 py-10 text-center">
+            <p className="text-sm text-muted-foreground">{t("image.gallery.loadError")}</p>
+            <Button type="button" onClick={() => void workspacesQuery.refetch()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : noWorkspace ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">
+            {t("image.gallery.noWorkspace")}
+          </p>
+        ) : imagesQuery.isLoading ? (
+          <div role="status" aria-label={t("common.loading")} className={GRID_CLASS}>
+            {Array.from({ length: GALLERY_SKELETON_TILES }).map((_, index) => (
+              <Skeleton key={index} className="aspect-square w-full rounded-xl" />
+            ))}
+          </div>
+        ) : imagesQuery.isError ? (
+          <div className="flex flex-col items-center gap-3 py-10 text-center">
+            <p className="text-sm text-muted-foreground">{t("image.gallery.loadError")}</p>
+            <Button type="button" onClick={() => void imagesQuery.refetch()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 py-10 text-center">
+            <p className="text-sm font-semibold">{t("image.gallery.emptyTitle")}</p>
+            <p className="text-sm text-muted-foreground">{t("image.gallery.emptyBody")}</p>
+            <Button asChild>
+              <Link to="/" data-testid="images-empty-cta">
+                {t("image.gallery.emptyCta")}
+              </Link>
+            </Button>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className={GRID_CLASS}>
+              {items.map((row) => (
+                <ImageGridItem
+                  key={row.imageId}
+                  workspaceId={workspaceId ?? ""}
+                  row={row}
+                  onPreview={openPreview}
+                />
+              ))}
+            </div>
+            {imagesQuery.hasMore ? (
+              <div className="flex justify-center">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={imagesQuery.isFetchingNextPage}
+                  onClick={imagesQuery.loadMore}
+                >
+                  {imagesQuery.isFetchingNextPage ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : null}
+                  {t("image.gallery.loadMore")}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </main>
+
+      <ImagePreviewDialog
+        open={preview !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreview(null);
+        }}
+        row={preview?.row ?? null}
+        imageUrl={preview?.url ?? null}
+      />
+    </div>
+  );
+}

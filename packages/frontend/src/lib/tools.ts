@@ -14,6 +14,7 @@ import {
   Columns2,
   FileText,
   Globe,
+  Image as ImageIcon,
   LayoutGrid,
   MessageSquare,
   Puzzle,
@@ -38,6 +39,12 @@ export interface ToolItem {
   menuSection?: string;
   /** The permission the surface needs. Unknown data is never treated as denied. */
   permission?: string;
+  /**
+   * A licence feature the surface needs (D-24). Hidden only on a positive
+   * `false`; an unknown answer (`null`) keeps the card visible, the same
+   * contract as `permission`.
+   */
+  feature?: string;
   /** Existing page to open instead of the generic tool page. */
   href?:
     | "/"
@@ -54,7 +61,8 @@ export interface ToolItem {
     | "/mcp-marketplace"
     | "/mcp-connections"
     | "/plugin"
-    | "/widgets";
+    | "/widgets"
+    | "/images";
   /**
    * A surface the API server serves itself (the Web Studio IDE is an Express
    * mount, not a route of this SPA). A plain anchor performs a full-page
@@ -71,7 +79,10 @@ export interface ToolSection {
 const item = (
   slug: string,
   icon: LucideIcon,
-  target: Pick<ToolItem, "href" | "externalHref" | "menuSection" | "permission">,
+  target: Pick<
+    ToolItem,
+    "href" | "externalHref" | "menuSection" | "permission" | "feature"
+  >,
 ): ToolItem => ({
   slug,
   labelKey: `tools.item.${slug}.label`,
@@ -104,6 +115,13 @@ export const toolSections: ToolSection[] = [
       item("documenti", FileText, { href: "/documents" }),
       item("wiki", BookOpen, { href: "/knowledge-base" }),
       item("caricamenti", Upload, { href: "/uploads" }),
+      // Phase 264 (IMG-03, D-08/D-24): the gallery card. Its visibility also
+      // depends on the `image_generation` licence flag.
+      item("immagini", ImageIcon, {
+        href: "/images",
+        permission: "image:generate",
+        feature: "image_generation",
+      }),
     ],
   },
   {
@@ -128,11 +146,20 @@ export const toolSections: ToolSection[] = [
 
 /**
  * Hide a card only on a positive answer: when the section or the permission is
- * known and does not contain the card's requirement. Undefined data ("still
- * loading", "the request failed") never hides a card — a blank menu is worse
- * than a link the server then rejects.
+ * known and does not contain the card's requirement, or the licence feature is
+ * a known `false`. Undefined data ("still loading", "the request failed", an
+ * unknown licence answer) never hides a card — a blank menu is worse than a
+ * link the server then rejects.
+ *
+ * `features` is optional so the many existing three-argument callers stay
+ * valid; when absent, the feature check is a no-op.
  */
-export function isToolVisible(item: ToolItem, sections: unknown, permissions: unknown): boolean {
+export function isToolVisible(
+  item: ToolItem,
+  sections: unknown,
+  permissions: unknown,
+  features?: unknown,
+): boolean {
   // `apiGet` does not validate a 200 body, so the field can be any shape: an
   // object or a string would make `.includes` throw or answer about characters.
   // Only a real array carries a positive "not here"; anything else is unknown.
@@ -141,6 +168,17 @@ export function isToolVisible(item: ToolItem, sections: unknown, permissions: un
   }
   if (item.permission !== undefined && Array.isArray(permissions)) {
     if (!permissions.includes(item.permission)) return false;
+  }
+  // Only a POSITIVE `false` hides: `null` is "the licence answer is unknown"
+  // and must keep the card visible (D-24, tri-state `useLicenseFeature`).
+  if (
+    item.feature !== undefined &&
+    typeof features === "object" &&
+    features !== null &&
+    !Array.isArray(features) &&
+    (features as Record<string, unknown>)[item.feature] === false
+  ) {
+    return false;
   }
   return true;
 }

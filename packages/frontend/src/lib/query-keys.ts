@@ -255,6 +255,8 @@ export const queryKeys = {
     status: (workspaceId: string, requestId: string) =>
       ["images", "status", workspaceId, requestId] as const,
     models: ["images", "models"] as const,
+    /** The workspace gallery's infinite read; deleting invalidates this key. */
+    gallery: (workspaceId: string) => ["images", "gallery", workspaceId] as const,
   },
   /** The enterprise audit log (`/event-logs`), licence + `eventlog:read` gated. */
   eventLog: {

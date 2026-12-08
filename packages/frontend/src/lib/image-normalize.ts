@@ -7,6 +7,7 @@ import {
   IMAGE_ENGINES,
   IMAGE_JOB_STATUSES,
   type ImageEngine,
+  type ImageGalleryPage,
   type ImageGalleryRowView,
   type ImageJobStatus,
   type ImageModelOption,
@@ -132,14 +133,29 @@ function normalizeGalleryRow(raw: unknown): ImageGalleryRowView | null {
   };
 }
 
-/** `GET /workspaces/:wid/images?chatId=`. */
-export function normalizeImageGalleryList(raw: unknown): ImageGalleryRowView[] {
+/**
+ * `GET /workspaces/:wid/images?limit=&cursor=` — one gallery page.
+ *
+ * `nextCursor` is opaque and replayed verbatim; an absent or empty value means
+ * the last page. A malformed envelope throws (TanStack surfaces an error), and
+ * an individual malformed row is skipped so one bad row cannot blank the grid.
+ */
+export function normalizeImageGalleryPage(raw: unknown): ImageGalleryPage {
   const record = asRecord(raw);
   if (!record || !Array.isArray(record["items"])) invalidResponse();
-  return record["items"].flatMap((item) => {
-    const row = normalizeGalleryRow(item);
-    return row ? [row] : [];
-  });
+  const nextCursor = readString(record["nextCursor"]);
+  return {
+    items: record["items"].flatMap((item) => {
+      const row = normalizeGalleryRow(item);
+      return row ? [row] : [];
+    }),
+    nextCursor: nextCursor && nextCursor.length > 0 ? nextCursor : null,
+  };
+}
+
+/** `GET /workspaces/:wid/images?chatId=` — the card's rows (cursor ignored). */
+export function normalizeImageGalleryList(raw: unknown): ImageGalleryRowView[] {
+  return normalizeImageGalleryPage(raw).items;
 }
 
 /** `GET /providers/models/image`. */

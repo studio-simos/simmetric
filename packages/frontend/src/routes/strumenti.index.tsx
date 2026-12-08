@@ -16,7 +16,7 @@ import { requestT } from "@/lib/request-i18n";
 import { mergeToolsSections } from "@/lib/plugin-manifest";
 import { isToolVisible, toolSections } from "@/lib/tools";
 import { useMe, useMenuSections } from "@/queries/use-auth";
-import { useLicenseTier } from "@/queries/use-license-feature";
+import { useLicenseFeature, useLicenseTier } from "@/queries/use-license-feature";
 
 export const Route = createFileRoute("/strumenti/")({
   head: () => {
@@ -42,6 +42,11 @@ function ToolsPage() {
   const sectionsQuery = useMenuSections();
   const meQuery = useMe();
   const tierQuery = useLicenseTier();
+  // Phase 264 (D-24): the `immagini` card also depends on the image licence
+  // flag. An unknown answer (`data === undefined`) is mapped to `null`, which
+  // the predicate treats as "visible".
+  const imageFeatureQuery = useLicenseFeature("image_generation");
+  const features = { image_generation: imageFeatureQuery.data ?? null };
   const { adminNav } = usePluginManifest();
 
   // Unknown data (still loading, failed request) never hides a card: the
@@ -52,7 +57,9 @@ function ToolsPage() {
   const visibleSections = toolSections
     .map((section) => ({
       ...section,
-      items: section.items.filter((tool) => isToolVisible(tool, sections, permissions)),
+      items: section.items.filter((tool) =>
+        isToolVisible(tool, sections, permissions, features),
+      ),
     }))
     .filter((section) => section.items.length > 0);
   // `admin.nav` entries are appended to the Sistema group; an unknown manifest

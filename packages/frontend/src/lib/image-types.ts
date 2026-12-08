@@ -70,3 +70,12 @@ export interface ImageGalleryRowView extends ImageStatusRowView {
   prompt: string;
   createdAt: string;
 }
+
+/**
+ * One workspace-gallery page (`GET /images?limit=&cursor=`). The cursor is
+ * opaque: the client only stores and replays it, never builds one.
+ */
+export interface ImageGalleryPage {
+  items: ImageGalleryRowView[];
+  nextCursor: string | null;
+}

@@ -45,6 +45,7 @@ import { runInlet } from "../../filters/filterChain";
 import type { FilterContext } from "../../filters/types";
 import { reserveCostQuota, settleCostHold } from "../costQuotaService";
 import { send } from "../jobQueue";
+import { encodeCursor, keysetWhere } from "../../utils/httpError";
 import { IMAGE_GENERATION_QUEUE, IMAGE_HOLD_TTL_MS } from "./imageJob";
 import { ImageEngineError } from "./types";
 
@@ -401,6 +402,48 @@ export async function listImagesForChat(
     where: { workspaceId, chatId, userId, deletedAt: null },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
+}
+
+/**
+ * Phase 264 (IMG-03, D-09/D-21/D-23) — the workspace gallery page.
+ *
+ * Whole-workspace scope (not actor-scoped like the card): every member sees
+ * every row of the workspace. Only `status: "succeeded"` rows are listed — a
+ * queued/running/failed row has no servable bytes and must never render as a
+ * dead tile. `deletedAt: null` excludes a soft-deleted row immediately (D-23),
+ * while its bytes are purged out of band.
+ *
+ * Keyset pagination on (createdAt DESC, id DESC): the id tiebreaker makes the
+ * order total, so a page boundary between two rows sharing a millisecond
+ * neither repeats nor skips one. `limit + 1` rows are fetched so `nextCursor`
+ * is derived from the extra row rather than a `length === limit` guess.
+ */
+export async function listWorkspaceImages(
+  workspaceId: string,
+  options: { limit: number; cursor?: { timestamp: string; id: string } },
+) {
+  const baseWhere: Record<string, unknown> = {
+    workspaceId,
+    status: "succeeded",
+    deletedAt: null,
+  };
+  const cursorWhere = options.cursor
+    ? keysetWhere("createdAt", options.cursor)
+    : null;
+
+  const rows = await prisma.generatedImage.findMany({
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursor-mode AND-composition over the typed base where
+    where: (cursorWhere ? { AND: [cursorWhere, baseWhere] } : baseWhere) as any,
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }] as const,
+    take: options.limit + 1,
+  });
+
+  const hasMore = rows.length > options.limit;
+  const items = hasMore ? rows.slice(0, options.limit) : rows;
+  const last = items[items.length - 1];
+  const nextCursor =
+    hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
+  return { items, nextCursor };
 }
 
 /**

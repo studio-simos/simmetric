@@ -15,6 +15,7 @@ import { Route as AnalyticsRouteImport } from './routes/analytics'
 import { Route as ArchivesRouteImport } from './routes/archives'
 import { Route as ChatsRouteImport } from './routes/chats'
 import { Route as DocumentsRouteImport } from './routes/documents'
+import { Route as ImagesRouteImport } from './routes/images'
 import { Route as KnowledgeBaseRouteImport } from './routes/knowledge-base'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpConnectionsRouteImport } from './routes/mcp-connections'
@@ -84,6 +85,11 @@ const ChatsRoute = ChatsRouteImport.update({
 const DocumentsRoute = DocumentsRouteImport.update({
   id: '/documents',
   path: '/documents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ImagesRoute = ImagesRouteImport.update({
+  id: '/images',
+  path: '/images',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KnowledgeBaseRoute = KnowledgeBaseRouteImport.update({
@@ -297,6 +303,7 @@ export interface FileRoutesByFullPath {
   '/archives': typeof ArchivesRouteWithChildren
   '/chats': typeof ChatsRoute
   '/documents': typeof DocumentsRoute
+  '/images': typeof ImagesRoute
   '/knowledge-base': typeof KnowledgeBaseRoute
   '/login': typeof LoginRoute
   '/mcp-connections': typeof McpConnectionsRoute
@@ -344,6 +351,7 @@ export interface FileRoutesByTo {
   '/analytics': typeof AnalyticsRoute
   '/chats': typeof ChatsRoute
   '/documents': typeof DocumentsRoute
+  '/images': typeof ImagesRoute
   '/knowledge-base': typeof KnowledgeBaseRoute
   '/login': typeof LoginRoute
   '/mcp-connections': typeof McpConnectionsRoute
@@ -390,6 +398,7 @@ export interface FileRoutesById {
   '/archives': typeof ArchivesRouteWithChildren
   '/chats': typeof ChatsRoute
   '/documents': typeof DocumentsRoute
+  '/images': typeof ImagesRoute
   '/knowledge-base': typeof KnowledgeBaseRoute
   '/login': typeof LoginRoute
   '/mcp-connections': typeof McpConnectionsRoute
@@ -440,6 +449,7 @@ export interface FileRouteTypes {
     | '/archives'
     | '/chats'
     | '/documents'
+    | '/images'
     | '/knowledge-base'
     | '/login'
     | '/mcp-connections'
@@ -487,6 +497,7 @@ export interface FileRouteTypes {
     | '/analytics'
     | '/chats'
     | '/documents'
+    | '/images'
     | '/knowledge-base'
     | '/login'
     | '/mcp-connections'
@@ -532,6 +543,7 @@ export interface FileRouteTypes {
     | '/archives'
     | '/chats'
     | '/documents'
+    | '/images'
     | '/knowledge-base'
     | '/login'
     | '/mcp-connections'
@@ -581,6 +593,7 @@ export interface RootRouteChildren {
   ArchivesRoute: typeof ArchivesRouteWithChildren
   ChatsRoute: typeof ChatsRoute
   DocumentsRoute: typeof DocumentsRoute
+  ImagesRoute: typeof ImagesRoute
   KnowledgeBaseRoute: typeof KnowledgeBaseRoute
   LoginRoute: typeof LoginRoute
   McpConnectionsRoute: typeof McpConnectionsRoute
@@ -657,6 +670,13 @@ declare module '@tanstack/react-router' {
       path: '/documents'
       fullPath: '/documents'
       preLoaderRoute: typeof DocumentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/images': {
+      id: '/images'
+      path: '/images'
+      fullPath: '/images'
+      preLoaderRoute: typeof ImagesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/knowledge-base': {
@@ -1004,6 +1024,7 @@ const rootRouteChildren: RootRouteChildren = {
   ArchivesRoute: ArchivesRouteWithChildren,
   ChatsRoute: ChatsRoute,
   DocumentsRoute: DocumentsRoute,
+  ImagesRoute: ImagesRoute,
   KnowledgeBaseRoute: KnowledgeBaseRoute,
   LoginRoute: LoginRoute,
   McpConnectionsRoute: McpConnectionsRoute,

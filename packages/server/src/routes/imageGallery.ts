@@ -4,21 +4,25 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 264 (IMG-04, D-07/D-22) — the chat-scoped image list behind the
- * composer's result card.
+ * Phase 264 (IMG-04/IMG-03, D-09/D-21/D-22) — the image lists behind the
+ * composer's result card and the `/images` gallery.
  *
- * One additive endpoint:
+ * One additive endpoint with two modes:
  *
  *   GET /:workspaceId/images?chatId=<uuid>
  *        requireWorkspaceRead + image_generation
  *        → listImagesForChat(workspaceId, chatId, userId) → 200
  *
+ *   GET /:workspaceId/images?limit=&cursor=
+ *        requireWorkspaceRead + image_generation
+ *        → listWorkspaceImages(workspaceId, …) → 200 {items, nextCursor}
+ *
  * The 263 routes (submit/status/file/cancel) stay byte-identical in
- * `routes/images.ts`; this router only adds the read the card needs to
- * survive a reload. The row scope is the REQUESTING ACTOR (`userId`) plus the
- * workspace (D-22): the gallery (plan 02) widens to the whole workspace, but
- * the card of a shared chat never leaks another user's request. `chatId` is
- * required — the list has no workspace-wide shape here.
+ * `routes/images.ts`. With `chatId` the read is scoped on the REQUESTING
+ * ACTOR (`userId`) plus the workspace (D-22): the card of a shared chat never
+ * leaks another user's request. Without `chatId` the gallery widens to the
+ * whole workspace (D-09) but stays `status: "succeeded"` + `deletedAt: null`,
+ * newest-first with an opaque `(createdAt, id)` keyset cursor.
  */
 
 import { Router, type Request, type Response } from "express";
@@ -30,10 +34,18 @@ import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceRead } from "../middleware/rbac";
 import { requireFeature } from "../middleware/license";
-import { sendError, sendInternalServerError } from "../utils/httpError";
-import { listImagesForChat } from "../services/images/imageService";
+import { decodeCursor, sendError, sendInternalServerError } from "../utils/httpError";
+import {
+  listImagesForChat,
+  listWorkspaceImages,
+} from "../services/images/imageService";
 
 const router = Router();
+
+/** Grid-friendly page size: six rows of four at the desktop breakpoint. */
+const GALLERY_DEFAULT_LIMIT = 24;
+/** Upper bound so one request cannot ask the DB for an unbounded page. */
+const GALLERY_MAX_LIMIT = 100;
 
 // Phase 185 (D-09): auth → tenant → (per-route read gate + licence).
 router.use(authMiddleware);
@@ -78,12 +90,20 @@ function toGalleryRow(row: {
   };
 }
 
+/** `null` marks an invalid `limit`; absent means the default page size. */
+function parseGalleryLimit(raw: unknown): number | null {
+  if (raw === undefined) return GALLERY_DEFAULT_LIMIT;
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > GALLERY_MAX_LIMIT) {
+    return null;
+  }
+  return value;
+}
+
 /**
- * GET /:workspaceId/images?chatId= — the card's reload hydration.
- *
- * A missing `chatId` is a 400 `invalid_query`: the endpoint has no
- * workspace-wide list (that surface is plan 02's paginated gallery), so an
- * absent filter is a caller error rather than an unbounded read.
+ * GET /:workspaceId/images — the card's reload hydration (`chatId`) or the
+ * workspace gallery (cursor mode).
  */
 router.get(
   "/:workspaceId/images",
@@ -93,22 +113,55 @@ router.get(
     const workspaceId = req.params.workspaceId as string;
     const rawChatId = req.query.chatId;
     const chatId = typeof rawChatId === "string" ? rawChatId.trim() : "";
-    if (chatId === "") {
-      sendError(
-        res,
-        400,
-        "invalid_query",
-        "A chatId query value is required",
-      );
-      return;
-    }
 
     try {
-      const rows = await listImagesForChat(workspaceId, chatId, req.userId!);
+      // Chat mode: the card hydration read (D-07/D-22), actor-scoped.
+      if (chatId !== "") {
+        const rows = await listImagesForChat(workspaceId, chatId, req.userId!);
+        res.json(
+          imageGalleryListResponseSchema.parse({
+            items: rows.map(toGalleryRow),
+            nextCursor: null,
+          }),
+        );
+        return;
+      }
+
+      // Workspace gallery mode (D-09): succeeded-only, keyset-paginated.
+      const limit = parseGalleryLimit(req.query.limit);
+      if (limit === null) {
+        sendError(
+          res,
+          400,
+          "invalid_query",
+          `limit must be an integer between 1 and ${GALLERY_MAX_LIMIT}`,
+        );
+        return;
+      }
+
+      const rawCursor = req.query.cursor;
+      let cursor: { timestamp: string; id: string } | undefined;
+      if (rawCursor !== undefined) {
+        if (typeof rawCursor !== "string" || rawCursor.trim() === "") {
+          sendError(res, 400, "invalid_cursor", "Invalid cursor");
+          return;
+        }
+        const decoded = decodeCursor(rawCursor.trim());
+        if (!decoded) {
+          sendError(res, 400, "invalid_cursor", "Invalid cursor");
+          return;
+        }
+        cursor = decoded;
+      }
+
+      const page = await listWorkspaceImages(workspaceId, {
+        limit,
+        ...(cursor ? { cursor } : {}),
+      });
       res.json(
         imageGalleryListResponseSchema.parse({
-          items: rows.map(toGalleryRow),
-          nextCursor: null,
+          items: page.items.map(toGalleryRow),
+          nextCursor: page.nextCursor,
         }),
       );
     } catch (err) {

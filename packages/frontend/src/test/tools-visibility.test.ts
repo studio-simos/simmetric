@@ -39,6 +39,34 @@ describe("isToolVisible", () => {
     }
   });
 
+  it("una card con feature è nascosta solo su una risposta positiva di feature assente", () => {
+    // Phase 264 (D-24): the tri-state licence answer. `true`/absent/unknown
+    // (`null`) keep the card; only `false` hides it.
+    const featured = { ...item, feature: "image_generation" };
+    expect(
+      isToolVisible(featured, ["analytics"], ["analytics:read"], {
+        image_generation: true,
+      }),
+    ).toBe(true);
+    expect(
+      isToolVisible(featured, ["analytics"], ["analytics:read"], {}),
+    ).toBe(true);
+    expect(
+      isToolVisible(featured, ["analytics"], ["analytics:read"], {
+        image_generation: null,
+      }),
+    ).toBe(true);
+    expect(isToolVisible(featured, ["analytics"], ["analytics:read"])).toBe(true);
+    expect(
+      isToolVisible(featured, ["analytics"], ["analytics:read"], {
+        image_generation: false,
+      }),
+    ).toBe(false);
+    // An unreadable features payload is unknown, never a denial.
+    expect(isToolVisible(featured, ["analytics"], ["analytics:read"], null)).toBe(true);
+    expect(isToolVisible(featured, ["analytics"], ["analytics:read"], [])).toBe(true);
+  });
+
   it("le card senza sezione restano sempre visibili", () => {
     expect(
       isToolVisible(
