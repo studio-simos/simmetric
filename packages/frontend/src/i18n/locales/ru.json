@@ -3094,5 +3094,6 @@
   "image.errors.cancelled": "Генерация отменена",
   "image.errors.requestNotFound": "Этот запрос изображений больше недоступен",
   "image.errors.notFound": "Это изображение больше недоступно",
-  "image.errors.generic": "Не удалось сгенерировать изображение"
+  "image.errors.generic": "Не удалось сгенерировать изображение",
+  "image.gallery.createdAt": "Создано {{date}}"
 }

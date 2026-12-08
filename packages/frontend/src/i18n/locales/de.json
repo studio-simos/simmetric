@@ -3024,5 +3024,6 @@
   "image.errors.cancelled": "Generierung abgebrochen",
   "image.errors.requestNotFound": "Diese Bildanfrage ist nicht mehr verfügbar",
   "image.errors.notFound": "Dieses Bild ist nicht mehr verfügbar",
-  "image.errors.generic": "Bildgenerierung fehlgeschlagen"
+  "image.errors.generic": "Bildgenerierung fehlgeschlagen",
+  "image.gallery.createdAt": "Erstellt am {{date}}"
 }

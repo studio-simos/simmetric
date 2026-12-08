@@ -3024,5 +3024,6 @@
   "image.errors.cancelled": "生成已取消",
   "image.errors.requestNotFound": "此图片请求已不可用",
   "image.errors.notFound": "这张图片已不可用",
-  "image.errors.generic": "图片生成失败"
+  "image.errors.generic": "图片生成失败",
+  "image.gallery.createdAt": "创建于 {{date}}"
 }

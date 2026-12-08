@@ -147,7 +147,7 @@ function ImageTile({
   row: MergedRow;
   altText: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const succeeded = row.status === "succeeded";
   const { url, failed } = useImageObjectUrl(workspaceId, row.imageId, succeeded);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -196,6 +196,19 @@ function ImageTile({
               alt={altText}
               className="max-h-[70vh] w-full object-contain"
             />
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <ChatCostBadge
+                cost={{ totalCost: row.costCents / 100, currency: row.currency }}
+              />
+              <ChatPrivacyBadge privacy={{ online, counted: 1 }} />
+              <span className="text-muted-foreground">
+                {t("image.gallery.createdAt", {
+                  date: new Intl.DateTimeFormat(i18n.language).format(
+                    new Date(row.createdAt),
+                  ),
+                })}
+              </span>
+            </div>
           </DialogContent>
         </Dialog>
       </div>

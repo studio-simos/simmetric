@@ -3059,5 +3059,6 @@
   "image.errors.cancelled": "Generación cancelada",
   "image.errors.requestNotFound": "Esta solicitud de imágenes ya no está disponible",
   "image.errors.notFound": "Esta imagen ya no está disponible",
-  "image.errors.generic": "La generación de imágenes falló"
+  "image.errors.generic": "La generación de imágenes falló",
+  "image.gallery.createdAt": "Creada el {{date}}"
 }
