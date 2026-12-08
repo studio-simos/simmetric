@@ -280,6 +280,7 @@ const PINNED_ORDER = [
   "delete:chatConnector",
   "delete:workspaceAccess",
   "delete:projectAccess",
+  "delete:generatedImage",
   "delete:workspace",
   "delete:project",
   "delete:archivePage",
@@ -344,6 +345,7 @@ const ALL_MODELS = [
   "chatConnector",
   "workspaceAccess",
   "projectAccess",
+  "generatedImage",
   "workspace",
   "project",
   "archivePage",
@@ -525,6 +527,8 @@ describe("tenant-data purger — FK-ordered core rows (Q-01 / T-13-19)", () => {
     expect(whereOf("wikiEditRun", "deleteMany")).toEqual({
       archive: { organizationId: ORG_ID },
     });
+    // Phase 263 (IMG-06): the generated-image rows carry a direct org column.
+    expect(whereOf("generatedImage", "deleteMany")).toEqual({ organizationId: ORG_ID });
   });
 
   it("anonymises the organization anchor instead of deleting it", async () => {
@@ -738,6 +742,121 @@ describe("tenant-data purger — identity, cache and honesty (Q-02 / T-13-18)", 
       "core.identity",
       "core.authCache",
     ]);
+  });
+});
+
+describe("tenant-data purger — generated images (Phase 263, IMG-06 / T-263-26)", () => {
+  // The storage-key shape produced by buildUserStorageKey for the `images`
+  // purpose (org/users/{slug}-{code6}/images/{leaf}).
+  const IMG_KEY = `${ORG_ID}/users/alice-abc123/images/req-1.png`;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (global.fetch as jest.Mock) = jest.fn(async () => ({ ok: true, status: 200 }));
+  });
+
+  it("a first-run purge deletes every image storage key and then the image rows", async () => {
+    const { prisma } = makeRecordingPrisma();
+    stageFullOrg(prisma);
+    // One row with bytes, one never-produced row (null key).
+    prisma.generatedImage.findMany.mockResolvedValue([
+      { storageKey: IMG_KEY },
+      { storageKey: null },
+    ]);
+    prisma.generatedImage.deleteMany.mockResolvedValue({ count: 2 });
+    const { deps, provider } = makeDeps(prisma);
+    const purger = createTenantDataPurger(deps as any);
+
+    const results = await purger.purgeOrganizationData({ organizationId: ORG_ID });
+    const byStep = Object.fromEntries(results.map((r) => [r.step, r]));
+
+    // keys = 2 documents + 1 draft + 1 image key (the null-key row adds none).
+    expect(byStep["core.storage"]!.counts).toMatchObject({ keys: 4 });
+    expect(provider.delete.mock.calls.map((c) => c[0])).toContain(IMG_KEY);
+    // The row delete removes BOTH rows, including the one with no key.
+    expect(prisma.generatedImage.deleteMany).toHaveBeenCalledWith({
+      where: { organizationId: ORG_ID },
+    });
+    expect(byStep["core.rows"]!.counts).toMatchObject({ generated_images: 2 });
+  });
+
+  it("a manifest replay with NO image list still deletes the LIVE image keys", async () => {
+    const { prisma } = makeRecordingPrisma();
+    // The durable manifest predates the table: it names no images at all.
+    const manifest: TenantPurgeManifest = {
+      organizationId: ORG_ID,
+      capturedAt: "2026-08-01T00:00:00.000Z",
+      users: [],
+      documents: [],
+      uploadDrafts: [],
+      archivePages: [],
+      avatars: [],
+      expected: { documents: 0, uploadDrafts: 0, archivePages: 0, avatars: 0, storageKeys: 0 },
+    };
+    // The rows still exist (runStorage precedes runRows) — this is the arm
+    // that closes the replay hole for a manifest that cannot know the table.
+    prisma.generatedImage.findMany.mockResolvedValue([{ storageKey: IMG_KEY }]);
+    const { deps, provider } = makeDeps(prisma);
+    const purger = createTenantDataPurger(deps as any);
+
+    const [result] = await purger.purgeOrganizationData({
+      organizationId: ORG_ID,
+      only: ["core.storage"],
+      manifest,
+    });
+
+    expect(result).toEqual({
+      step: "core.storage",
+      status: "ok",
+      counts: { keys: 1, avatars: 0, avatarsSkipped: 0 },
+    });
+    expect(prisma.generatedImage.findMany).toHaveBeenCalledWith({
+      where: { organizationId: ORG_ID },
+      select: { storageKey: true },
+    });
+    expect(provider.delete).toHaveBeenCalledWith(IMG_KEY);
+  });
+
+  it("an image row with a null storageKey is still removed by the row step", async () => {
+    const { prisma, order } = makeRecordingPrisma();
+    prisma.generatedImage.findMany.mockResolvedValue([{ storageKey: null }]);
+    prisma.generatedImage.deleteMany.mockImplementation(async () => {
+      order.push("delete:generatedImage");
+      return { count: 1 };
+    });
+    const { deps, provider } = makeDeps(prisma);
+    const purger = createTenantDataPurger(deps as any);
+
+    const [result] = await purger.purgeOrganizationData({
+      organizationId: ORG_ID,
+      only: ["core.rows"],
+    });
+
+    expect(result.counts).toMatchObject({ generated_images: 1 });
+    // Nothing to unlink, but the row is gone and the delete ran before the
+    // workspace stage (the purger never relies on the cascade).
+    expect(provider.delete).not.toHaveBeenCalled();
+    expect(order).toContain("delete:generatedImage");
+    expect(order.indexOf("delete:generatedImage")).toBeLessThan(
+      order.indexOf("delete:workspace"),
+    );
+  });
+
+  it("the storage step runs BEFORE the row step — the ordering that makes replay safe", async () => {
+    const { prisma } = makeRecordingPrisma();
+    prisma.generatedImage.findMany.mockResolvedValue([{ storageKey: IMG_KEY }]);
+    prisma.generatedImage.deleteMany.mockResolvedValue({ count: 1 });
+    const { deps, provider } = makeDeps(prisma);
+    const purger = createTenantDataPurger(deps as any);
+
+    await purger.purgeOrganizationData({ organizationId: ORG_ID });
+
+    const imageKeyDeleteOrder = provider.delete.mock.invocationCallOrder[
+      provider.delete.mock.calls.findIndex((call) => call[0] === IMG_KEY)
+    ];
+    const rowDeleteOrder =
+      prisma.generatedImage.deleteMany.mock.invocationCallOrder[0];
+    expect(imageKeyDeleteOrder).toBeLessThan(rowDeleteOrder);
   });
 });
 
