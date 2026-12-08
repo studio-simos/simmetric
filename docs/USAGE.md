@@ -81,7 +81,7 @@ RAG queries use hybrid search: vector similarity (LanceDB/Qdrant/pgvector/Chroma
 
 **User Management:** Admins can list users, create accounts, and assign roles. Open registration is controlled by the `ALLOW_REGISTRATION` environment variable.
 
-**Roles & Permissions:** Create custom roles and assign permissions from the 48 the platform defines; the role editor presents them as 22 capability groups (workspace, project, chat, document, backup, webstudio, and others) so the list stays readable. You can also map menu sections to control sidebar visibility. The 16 menu sections are dashboard, chat, documents, knowledgeBase, workspaces, projects, marketplace, mcpConnections, eventLog, analytics, widget, settings, uploads, skills, plugins, and webStudio.
+**Roles & Permissions:** Create custom roles and assign permissions from the 49 the platform defines; the role editor presents them as 22 capability groups (workspace, project, chat, document, backup, webstudio, and others) so the list stays readable. You can also map menu sections to control sidebar visibility. The 16 menu sections are dashboard, chat, documents, knowledgeBase, workspaces, projects, marketplace, mcpConnections, eventLog, analytics, widget, settings, uploads, skills, plugins, and webStudio.
 
 ---
 

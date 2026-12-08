@@ -11,7 +11,7 @@ Before making changes to roles or licenses, ensure you have a backup of the data
 
 Simmetric Chat uses Role-Based Access Control with four built-in roles:
 
-- **Admin** — all 48 permissions + all 16 menu sections
+- **Admin** — all 49 permissions + all 16 menu sections
 - **User** — limited permissions (`workspace:read`, `chat:read/write`, `document:read/write`, `archive:read`, `provider:read`, `project:create`, `workspace:create`, `memory:read/write`, `skill:create`, `skill:read`, `skill:write`, `skill:delete`, `widget:manage`, `webstudio:read`, `webstudio:write`) + menu sections: `dashboard`, `chat`, `documents`, `knowledgeBase`, `workspaces`, `widget`, `uploads`, `skills`, `webStudio`
 - **Utente Cloud** — least-privilege cloud landing role: `workspace:read`, `chat:read/write`, `document:read/write`, `archive:read`, `provider:read`, `memory:read/write`, `skill:read` + menu sections: `dashboard`, `chat`, `knowledgeBase`, `documents`, `widget`
 - **Web Agency** — delegation-capable role for managing its own sub-users: `workspace:read/write`, `chat:read/write`, `document:read/write`, `archive:read/write`, `provider:read`, `project:create`, `workspace:create`, `memory:read/write`, `skill:create/read/write/delete`, `agency:users:manage`, `eventlog:read`, `analytics:read`, `webstudio:read/write` + menu sections: `dashboard`, `chat`, `documents`, `knowledgeBase`, `workspaces`, `projects`, `widget`, `uploads`, `skills`, `settings`, `eventLog`, `analytics`, `webStudio`
@@ -33,7 +33,7 @@ IDOR prevention is enforced via `requireProjectAccess` and `requireWorkspaceAcce
 
 ## Role Management
 
-Create custom roles in Settings → Roles & Permissions. Assign any subset of the 48 permissions and map menu sections (`dashboard`, `chat`, `documents`, `knowledgeBase`, `workspaces`, `projects`, `marketplace`, `mcpConnections`, `eventLog`, `analytics`, `widget`, `settings`, `uploads`, `skills`, `plugins`, `webStudio`) to control what sidebar items a user sees.
+Create custom roles in Settings → Roles & Permissions. Assign any subset of the 49 permissions and map menu sections (`dashboard`, `chat`, `documents`, `knowledgeBase`, `workspaces`, `projects`, `marketplace`, `mcpConnections`, `eventLog`, `analytics`, `widget`, `settings`, `uploads`, `skills`, `plugins`, `webStudio`) to control what sidebar items a user sees.
 
 Role deletion is available only for non-default roles. The four seeded roles are `admin`, `user`, and `Utente Cloud` (all `isDefault: true`, so they cannot be deleted) plus `Web Agency` (`isDefault: false`). Default roles' permissions and menu sections can still be updated. When editing a role, permissions and menu sections are updated by two separate endpoints — `PUT /api/roles/:roleId` replaces the permission set (`deleteMany` followed by `createMany`, not wrapped in a transaction) and `PUT /api/roles/:roleId/menu-sections` replaces the menu-section mapping — so the two are not saved atomically together. Validation ensures that every assigned permission exists in the canonical permission set and that menu sections are from the allowed enum values.
 

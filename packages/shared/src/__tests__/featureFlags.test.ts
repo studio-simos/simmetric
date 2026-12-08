@@ -18,11 +18,11 @@
  *   max_memories_per_user, lead_export, widget_analytics,
  *   auto_title_enabled, synthesis_rate_limit, priority_support
  *
- * The 15 current flags (enterprise surface):
+ * The 16 current flags (enterprise surface + the Phase 263 image flag):
  *   sso_enabled, audit_log_immutable, white_label, max_workspaces,
  *   max_projects, max_users, custom_agents, widget_enabled, max_widgets,
  *   backup_enabled, max_backup_destinations, widget_credits_editing,
- *   max_skills, saas_pricing_markup, web_studio_enabled
+ *   max_skills, saas_pricing_markup, web_studio_enabled, image_generation
  *
  * `COMMUNITY_FEATURE_DEFAULTS` and `ENTERPRISE_FEATURE_DEFAULTS` are typed
  * `Record<FeatureFlag, boolean | number>` — TypeScript enforces that their
@@ -41,8 +41,9 @@ describe("FEATURE_FLAGS regression guard (Phase 140)", () => {
   // community false / enterprise true).
   // Phase 247 (D-06): the connectors tier flag was removed — the connector
   // platform is a community feature again. 16 → 15.
-  it("contains exactly 15 entries after commodity flag removal + widget_credits_editing + max_skills (Phase 190) + max_users (261001-wgv) + saas_pricing_markup (261015-gou) + web_studio_enabled (261026-1yv) minus the Phase 247 connectors flag removal", () => {
-    expect(FEATURE_FLAGS).toHaveLength(15);
+  // Phase 263 (IMG-01/IMG-06, D-12): image_generation appended — 15 → 16.
+  it("contains exactly 16 entries after commodity flag removal + widget_credits_editing + max_skills (Phase 190) + max_users (261001-wgv) + saas_pricing_markup (261015-gou) + web_studio_enabled (261026-1yv) minus the Phase 247 connectors flag removal + image_generation (Phase 263)", () => {
+    expect(FEATURE_FLAGS).toHaveLength(16);
   });
 
   it("does NOT contain any of the 10 removed flags", () => {
@@ -85,5 +86,13 @@ describe("FEATURE_FLAGS regression guard (Phase 140)", () => {
   it("web_studio_enabled is false for Community and true for Enterprise (decision 3A)", () => {
     expect(COMMUNITY_FEATURE_DEFAULTS.web_studio_enabled).toBe(false);
     expect(ENTERPRISE_FEATURE_DEFAULTS.web_studio_enabled).toBe(true);
+  });
+
+  // Phase 263 (D-12): image generation is the deliberate Community exception —
+  // the v0.39 composer ships to the community web chat, so a false default
+  // would 402 every fresh install (owner ratification pending).
+  it("image_generation is true for Community and Enterprise (Phase 263 D-12)", () => {
+    expect(COMMUNITY_FEATURE_DEFAULTS.image_generation).toBe(true);
+    expect(ENTERPRISE_FEATURE_DEFAULTS.image_generation).toBe(true);
   });
 });

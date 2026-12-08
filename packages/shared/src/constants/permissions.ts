@@ -172,6 +172,13 @@ export const PERMISSION_NAMES = [
   // check and the freemium count are Phase 3 — this permission opens the
   // surface, it does not bound it (T-2-06, accepted).
   "webstudio:write",
+  // Phase 263 (IMG-01, D-12): image generation — 49th, APPEND-ONLY (the
+  // seed_rbac() static twin list is order-pinned — Pitfall 8 ledger). Gates
+  // the image generate/cancel routes; the endpoints additionally pass the
+  // `image_generation` licence flag (402). Admin auto-gains via the spread;
+  // granted to DEFAULT_USER_ROLE and DEFAULT_WEB_AGENCY_ROLE, NOT to the
+  // least-privilege Utente Cloud (see the role grants below).
+  "image:generate",
 ] as const;
 
 export type PermissionName = (typeof PERMISSION_NAMES)[number];

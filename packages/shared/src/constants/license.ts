@@ -57,11 +57,22 @@ export const FEATURE_FLAGS = [
   // distinct from the shared loader's no-op. Enterprise: true — the loader
   // proceeds to load/register and its fail-loud arms are unchanged.
   "web_studio_enabled",
+  // Phase 263 (IMG-01/IMG-06, D-12): image generation. APPEND-ONLY; the
+  // licensePayloadSchema stays byte-identical. Community default TRUE by
+  // explicit decision (owner ratification pending): the roadmap places IMG-*
+  // in the community milestone v0.39 and Phase 264 ships the composer to the
+  // community web chat, so a false default would ship a dead feature on every
+  // fresh install. A Community install therefore passes
+  // requireFeature("image_generation"); the 402 arm fires only on an
+  // operator-disabled or degraded licence.
+  "image_generation",
 ] as const;
 
 export type FeatureFlag = (typeof FEATURE_FLAGS)[number];
 
-/** Community Edition defaults — all boolean flags off, numeric limits set low */
+/** Community Edition defaults — boolean flags off (the one exception is
+ * `image_generation`, true by the Phase 263 D-12 decision below), numeric
+ * limits set low */
 export const COMMUNITY_FEATURE_DEFAULTS: Record<FeatureFlag, boolean | number> = {
   sso_enabled: false,
   audit_log_immutable: false,
@@ -106,6 +117,10 @@ export const COMMUNITY_FEATURE_DEFAULTS: Record<FeatureFlag, boolean | number> =
   // Studio — the loader skips it when the flag is off, before any
   // resolve/load/register attempt.
   web_studio_enabled: false,
+  // Phase 263 (D-12): the deliberate community exception. The image composer
+  // is a community feature in v0.39; a false default would make every fresh
+  // community install 402 on the generation route (see the flag comment).
+  image_generation: true,
 };
 
 /** Enterprise defaults — everything unlocked */
@@ -138,4 +153,6 @@ export const ENTERPRISE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean | number> 
   // through the tierFeatures overlay — the same absent-flag → tier-default
   // rule as `saas_pricing_markup` and `max_users`.
   web_studio_enabled: true,
+  // Phase 263 (D-12): image generation is available on enterprise too.
+  image_generation: true,
 };

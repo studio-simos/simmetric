@@ -242,7 +242,7 @@ SSE chat streams emit `chat`, `token`, `status`, `citations`, `done` and `error`
 
 ## RBAC and License Middleware
 
-- **RBAC:** new endpoints must declare their permission requirement via `packages/server/src/middleware/rbac.ts` (`requirePermission(...)`). The 48 permissions and 16 menu sections (`MENU_SECTIONS`) are defined in `packages/shared/src/constants/permissions.ts` — **every count-sentinel pin bumps in the SAME change** (permission-count pin in `packages/shared/src/__tests__/dlpDocumentScanSchemas.test.ts`, envExampleParity sentinels, the seed twin-entry in `packages/server/prisma/seed.ts` — stale pins have broken the suite three times; seed twin drift also makes `npx prisma db seed` throw mid-seed).
+- **RBAC:** new endpoints must declare their permission requirement via `packages/server/src/middleware/rbac.ts` (`requirePermission(...)`). The 49 permissions and 16 menu sections (`MENU_SECTIONS`) are defined in `packages/shared/src/constants/permissions.ts` — **every count-sentinel pin bumps in the SAME change** (permission-count pin in `packages/shared/src/__tests__/dlpDocumentScanSchemas.test.ts`, envExampleParity sentinels, the seed twin-entry in `packages/server/prisma/seed.ts` — stale pins have broken the suite three times; seed twin drift also makes `npx prisma db seed` throw mid-seed).
 - **License gating:** enterprise features gate through `packages/server/src/middleware/license.ts` (`requireFeature`, `requireFeatureLimit`) and the feature flags in `packages/shared/src/constants/license.ts`. Gated failures return `402 { error, feature, tier }`.
 - Typical handler stack: `authMiddleware` → `requirePermission("...")` → workspace/project access check → handler.
 

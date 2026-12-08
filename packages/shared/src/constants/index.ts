@@ -47,6 +47,44 @@ export {
 export { PROVIDER_PRESETS, PROVIDER_VERIFICATION_MAX_AGE_DAYS } from "./providerPresets";
 export type { ProviderPresetCategory, ProviderPresetVerification } from "./providerPresets";
 
+// Phase 263 (IMG-01/IMG-02/IMG-06) — image-generation vocabulary and caps:
+// the closed engine/status/error-code families, the request/response caps and
+// the MIME allowlist shared by the server adapters and the Phase 264 composer.
+export {
+  IMAGE_ENGINES,
+  IMAGE_JOB_STATUSES,
+  IMAGE_ERROR_CODES,
+  IMAGE_MAX_COUNT,
+  IMAGE_MAX_PROMPT_CHARS,
+  IMAGE_MAX_NEGATIVE_PROMPT_CHARS,
+  IMAGE_MAX_RESPONSE_BYTES,
+  IMAGE_MAX_PIXELS,
+  IMAGE_MIN_DIMENSION,
+  IMAGE_MAX_DIMENSION,
+  IMAGE_MAX_STEPS,
+  IMAGE_MAX_CFG_SCALE,
+  IMAGE_ALLOWED_FORMATS,
+} from "./image";
+export type {
+  ImageEngine,
+  ImageJobStatus,
+  ImageErrorCode,
+  ImageAllowedFormat,
+} from "./image";
+/**
+ * @latentByDesign — Phase 263 (D-09) declares the moderation policy so the
+ * Phase 264 docs and the composer gate can read it; no consumer exists in
+ * this phase and none may be invented. The declared value IS the seam a
+ * future classifier plugs into.
+ */
+export { IMAGE_MODERATION_POLICY } from "./image";
+/**
+ * @latentByDesign — paired inferred type of IMAGE_MODERATION_POLICY (see the
+ * value tag above — 263 D-09, no consumer in this phase).
+ */
+export type { ImageModerationPolicy } from "./image";
+
+
 // Phase 252 (SEC-06, S-251-09) — the single source of the scaffolding secrets
 // the compose files and .env.example ship. Server and collector reject them at
 // boot in production; neither package re-declares the set.

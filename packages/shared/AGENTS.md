@@ -17,7 +17,7 @@ pnpm --filter @simmetric-chat/shared test    # test files in src/__tests__/
 - **No business logic** — types, schemas, constants only. Never add a runtime dependency beyond `zod`.
 - **Schema files**: `camelCase.schema.ts` (e.g. `auth.schema.ts`); export the schema AND the inferred type (`loginSchema` → `LoginInput`). Re-export from `src/schemas/index.ts` and the top-level `src/index.ts` barrel.
 - Handlers validate with `safeParse` (not `parse`) so bad input returns 400, never a 500. Never re-declare a schema in a consuming package.
-- Key constants: `PERMISSION_NAMES` (48 RBAC permissions), `MENU_SECTIONS` (16), `FEATURE_FLAGS` (15 — commodity flags were removed in Phase 140, only enterprise flags + numeric limits remain; Phase 190 added `max_skills`; Phase 247 removed `connectors_enabled`; `COMMUNITY_FEATURE_DEFAULTS` pins Community values).
+- Key constants: `PERMISSION_NAMES` (49 RBAC permissions), `MENU_SECTIONS` (16), `FEATURE_FLAGS` (16 — commodity flags were removed in Phase 140, only enterprise flags + numeric limits remain; Phase 190 added `max_skills`; Phase 247 removed `connectors_enabled`; Phase 263 added `image_generation`; `COMMUNITY_FEATURE_DEFAULTS` pins Community values).
 - `SourceCitation.source` is a 6-value union (`"rag" | "archive" | "tool" | "web" | "memory" | "workspace"`); `"workspace"` is a legacy alias normalized to `"rag"` by `normalizeSource()` — don't remove it (persisted data depends on it).
 
 ## Gotchas

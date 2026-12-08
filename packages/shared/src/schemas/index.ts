@@ -492,3 +492,30 @@ export {
 } from "./eventLog.schema";
 /** @enterpriseConsumed */
 export type { EventLogSortKey, EventLogSortDir, EventLogQuery } from "./eventLog.schema";
+
+// Phase 263 (IMG-01/IMG-02/IMG-06) — image-generation contracts: the request
+// body (required chatId), the requestId-only pg-boss payload, the polling
+// status response and the cancel response, plus the closed engine/status/
+// error-code schemas. Server routes/job and the Phase 264 composer consume
+// these through this barrel.
+export {
+  imageEngineSchema,
+  imageJobStatusSchema,
+  imageErrorCodeSchema,
+  imageRequestSchema,
+  imageJobPayloadSchema,
+  imageStatusRowSchema,
+  imageStatusResponseSchema,
+  imageCancelResponseSchema,
+} from "./image.schema";
+export type {
+  ImageEngineInput,
+  ImageJobStatusValue,
+  ImageErrorCodeValue,
+  ImageRequest,
+  ImageJobPayload,
+  ImageStatusRow,
+  ImageStatusResponse,
+  ImageCancelResponse,
+} from "./image.schema";
+
