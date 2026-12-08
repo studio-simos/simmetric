@@ -456,6 +456,11 @@ fn boot(
         seed_cmd
             .arg(&seed)
             .current_dir(&server_dir)
+            // The seed's published admin/demo accounts are development-only
+            // (seed.ts skips them when NODE_ENV=production). Without this the
+            // first boot creates `admin`, `isInitialized()` returns true, and
+            // the `/setup` wizard (D-05) never appears.
+            .env("NODE_ENV", "production")
             .env("DATABASE_URL", &database_url);
         seed_cmd.stdout(Stdio::from(
             seed_log

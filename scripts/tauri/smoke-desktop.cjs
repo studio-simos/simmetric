@@ -482,7 +482,10 @@ async function runSmoke(opts) {
       return 1;
     }
     const runtimeMode = fs.statSync(runtimePath).mode & 0o777;
-    report.pass('runtime-manifest', `mode 0${runtimeMode.toString(8)}, ${manifest.pids.length} sidecars`);
+    report.pass(
+      'runtime-manifest',
+      `mode 0${runtimeMode.toString(8)}, ${manifest.pids.length} sidecars, pgdata ${manifest.pgdata}`,
+    );
 
     appPid =
       findProcess({ basename: 'simmetric-chat', home }) ||
