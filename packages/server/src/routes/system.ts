@@ -114,7 +114,11 @@ router.post("/initialize", async (req: Request, res: Response) => {
     // authority — a concurrent winner that flipped the mode between this
     // outer read and the transaction's inner read is caught there.
     const wizardMode = await getSetting("setup_wizard_mode");
-    if (wizardMode.value !== "active") {
+    // An empty/unset value is the pre-derivation state: the server listens
+    // before its async boot chain derives this key, and `/is-initialized`
+    // already reports that state as "active". Treating it as closed here made
+    // a fast first-run desktop 404 the wizard it had just been shown.
+    if (wizardMode.value && wizardMode.value !== "active") {
       res.status(404).json({ error: "Not found" });
       return;
     }
@@ -159,16 +163,18 @@ router.post("/initialize", async (req: Request, res: Response) => {
     // closing is the logical gate, not the bcrypt cost.
     const user = await prisma.$transaction(
       async (tx) => {
-        // (1) Re-read setup_wizard_mode via tx — if not "active", a
-        //     concurrent winner already flipped it. Throw GATE_NOT_ACTIVE
-        //     → outer catch maps to 404 { error: "Not found" }.
+        // (1) Re-read setup_wizard_mode via tx — a concurrent winner that
+        //     flipped it to "completed" must throw GATE_NOT_ACTIVE → outer
+        //     catch maps to 404 { error: "Not found" }. A missing/empty row is
+        //     the pre-derivation state and stays open, matching the outer gate
+        //     and `/is-initialized`'s "active" fallback.
         //     Phase 183 (SAAS-02): findFirst with the explicit null-org
         //     filter — composite-unique-safe (survives the Plan-03 swap);
         //     a plain `where: { key }` unique read would not compile then.
         const modeRow = await tx.systemConfig.findFirst({
           where: { key: "setup_wizard_mode", organizationId: null },
         });
-        if (!modeRow || modeRow.value !== "active") {
+        if (modeRow && modeRow.value && modeRow.value !== "active") {
           throw GATE_NOT_ACTIVE;
         }
 
@@ -244,23 +250,17 @@ router.post("/initialize", async (req: Request, res: Response) => {
           value: "false",
         });
 
-        // (9) MODE-FLIP-FIRST: tx.systemConfig update setup_wizard_mode →
-        //     "completed" INSIDE the transaction, BEFORE the JWT is issued.
-        //     This arms the D-10 404 gate the INSTANT the transaction commits.
-        //     A concurrent request that already passed the outer fast-path
-        //     gate will hit the inner re-check (step 1) on its own
-        //     transaction and 404 (or abort at commit with P2034 → 409).
-        //     Phase 183 (SAAS-02): findFirst with the explicit null-org
-        //     filter, then the id-anchored update — `where: { key }` dies
-        //     after the composite-unique swap (Plan 03); `where: { id }` is
-        //     swap-agnostic by construction.
-        const wizardModeRow = await tx.systemConfig.findFirst({
-          where: { key: "setup_wizard_mode", organizationId: null },
-        });
-        await tx.systemConfig.update({
-          where: { id: wizardModeRow?.id ?? "" },
-          data: { value: "completed" },
-        });
+        // (9) MODE-FLIP-FIRST: setup_wizard_mode → "completed" INSIDE the
+        //     transaction, BEFORE the JWT is issued. This arms the D-10 404
+        //     gate the INSTANT the transaction commits. A concurrent request
+        //     that already passed the outer fast-path gate will hit the inner
+        //     re-check (step 1) on its own transaction and 404 (or abort at
+        //     commit with P2034 → 409).
+        //     Phase 183 (SAAS-02): write through the shared helper so a
+        //     missing row (the server can listen before seedConfigDefaults /
+        //     ensureSetupWizardMode finish) is created instead of an
+        //     id-anchored update against id "".
+        await upsertSystemConfigRow(tx, { key: "setup_wizard_mode", value: "completed" });
 
         return created;
       },
