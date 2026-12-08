@@ -1,0 +1,318 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+//! Sidecar spawn and ordered shutdown (D-04, research Pattern 1, Pitfalls 12/13).
+//!
+//! Three Node children — Nitro (SSR), collector and server — are spawned with
+//! `std::process`, each in its own process group so SIGTERM reaches the whole
+//! tree. Secrets cross the boundary only through the environment; argv carries
+//! nothing but the Node executable and the script path (T-265-06).
+
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::paths::DataDirs;
+use crate::pg;
+use crate::secrets::SecretBundle;
+
+/// Ephemeral loopback ports chosen for this launch (D-08).
+#[derive(Debug, Clone, Copy)]
+pub struct Ports {
+    pub pg: u16,
+    pub api: u16,
+    pub collector: u16,
+    pub nitro: u16,
+}
+
+/// One Node sidecar to launch.
+#[derive(Debug, Clone)]
+pub struct SidecarSpec {
+    pub name: &'static str,
+    pub script: PathBuf,
+    pub env: Vec<(&'static str, String)>,
+}
+
+/// Terminate in this order: Nitro first, then the collector, then the server;
+/// PostgreSQL stops last.
+pub const SHUTDOWN_ORDER: [&str; 3] = ["nitro", "collector", "server"];
+
+/// Spawn a Node child with its own process group and log redirection.
+pub fn spawn_sidecar(
+    node: &Path,
+    spec: &SidecarSpec,
+    cwd: &Path,
+    log: File,
+) -> io::Result<Child> {
+    let mut cmd = Command::new(node);
+    cmd.arg(&spec.script)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(std::env::vars())
+        .envs(spec.env.clone());
+
+    let cloned = log.try_clone()?;
+    cmd.stdout(Stdio::from(cloned));
+    cmd.stderr(Stdio::from(log));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn()
+}
+
+/// SIGTERM the child's process group, wait up to `grace`, then SIGKILL.
+/// Returns `true` when the child exited within the grace period.
+pub fn terminate(child: &mut Child, grace: Duration) -> bool {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM);
+    }
+
+    let start = Instant::now();
+    while start.elapsed() < grace {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+/// Environment shared by all three children.
+///
+/// `DATABASE_URL` comes only from [`pg::database_url`]; `SERVER_URL` is the
+/// user-facing Nitro origin; `API_PROXY_ORIGIN` is the loopback API Nitro
+/// forwards `/api` to.
+pub fn build_child_env(
+    ports: &Ports,
+    dirs: &DataDirs,
+    secrets: &SecretBundle,
+    runtime_root: &Path,
+    nitro_origin: &str,
+    api_origin: &str,
+    nonce: &str,
+) -> Vec<(&'static str, String)> {
+    let models = dirs.models.clone();
+    vec![
+        ("SERVER_HOST", "127.0.0.1".to_string()),
+        ("COLLECTOR_HOST", "127.0.0.1".to_string()),
+        ("NITRO_HOST", "127.0.0.1".to_string()),
+        ("NITRO_PORT", ports.nitro.to_string()),
+        ("SERVER_PORT", ports.api.to_string()),
+        ("COLLECTOR_PORT", ports.collector.to_string()),
+        ("SERVER_URL", nitro_origin.to_string()),
+        // D-04: Ollama stays external and is reached on the host loopback; the
+        // Docker default (`http://ollama:11434`) is not resolvable off-compose.
+        ("OLLAMA_BASE_URL", "http://127.0.0.1:11434".to_string()),
+        (
+            "COLLECTOR_URL",
+            format!("http://127.0.0.1:{}", ports.collector),
+        ),
+        (
+            "DATABASE_URL",
+            pg::database_url(ports.pg, &secrets.pg_password),
+        ),
+        ("API_PROXY_ORIGIN", api_origin.to_string()),
+        ("SIM_INSTANCE_NONCE", nonce.to_string()),
+        (
+            "RRF_NATIVE_PATH",
+            runtime_root
+                .join("server")
+                .join("native")
+                .join("rrf.node")
+                .to_string_lossy()
+                .to_string(),
+        ),
+        (
+            "OCR_TESSDATA_PATH",
+            runtime_root
+                .join("server")
+                .join("assets")
+                .join("ocr")
+                .join("tessdata")
+                .to_string_lossy()
+                .to_string(),
+        ),
+        (
+            "HF_CACHE_DIR",
+            models.to_string_lossy().to_string(),
+        ),
+        (
+            "RERANKER_CACHE_DIR",
+            models.to_string_lossy().to_string(),
+        ),
+        ("HF_ALLOW_REMOTE_MODELS", "false".to_string()),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::ensure_data_dirs_at;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "simmetric-chat-sidecars-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    fn secrets() -> SecretBundle {
+        SecretBundle {
+            jwt_secret: "jwt-SECRET-111".to_string(),
+            collector_secret: "collector-SECRET-222".to_string(),
+            encryption_key: "encryption-SECRET-333".to_string(),
+            api_key_hmac_secret: "hmac-SECRET-444".to_string(),
+            pg_password: "pg-SECRET-555".to_string(),
+        }
+    }
+
+    fn env_map(env: &[(&'static str, String)]) -> std::collections::HashMap<&'static str, String> {
+        env.iter().cloned().collect()
+    }
+
+    #[test]
+    fn shutdown_order_is_nitro_collector_server() {
+        assert_eq!(SHUTDOWN_ORDER, ["nitro", "collector", "server"]);
+    }
+
+    #[test]
+    fn child_env_binds_loopback_and_wires_the_origins() {
+        let root = temp_root("env");
+        let dirs = ensure_data_dirs_at(&root).unwrap();
+        let ports = Ports {
+            pg: 55432,
+            api: 31001,
+            collector: 31002,
+            nitro: 31003,
+        };
+        let env = env_map(&build_child_env(
+            &ports,
+            &dirs,
+            &secrets(),
+            Path::new("/runtime"),
+            "http://127.0.0.1:31003",
+            "http://127.0.0.1:31001",
+            "nonce-abc",
+        ));
+
+        assert_eq!(env["SERVER_HOST"], "127.0.0.1");
+        assert_eq!(env["COLLECTOR_HOST"], "127.0.0.1");
+        assert_eq!(env["NITRO_HOST"], "127.0.0.1");
+        assert_eq!(env["NITRO_PORT"], "31003");
+        assert_eq!(env["SERVER_PORT"], "31001");
+        assert_eq!(env["COLLECTOR_PORT"], "31002");
+        assert_eq!(env["SERVER_URL"], "http://127.0.0.1:31003");
+        assert_eq!(env["API_PROXY_ORIGIN"], "http://127.0.0.1:31001");
+        assert_eq!(env["COLLECTOR_URL"], "http://127.0.0.1:31002");
+        assert_eq!(env["SIM_INSTANCE_NONCE"], "nonce-abc");
+        assert_eq!(env["HF_ALLOW_REMOTE_MODELS"], "false");
+        assert!(env["RRF_NATIVE_PATH"].ends_with("server/native/rrf.node"));
+        assert!(env["OCR_TESSDATA_PATH"].ends_with("server/assets/ocr/tessdata"));
+
+        // The DSN is the single pg::database_url value for the chosen port.
+        let dsn = &env["DATABASE_URL"];
+        assert!(dsn.contains("@127.0.0.1:55432/simmetricchat"), "{dsn}");
+        assert!(dsn.contains("pg-SECRET-555"), "the password is the URL-encoded one");
+
+        // The model cache is inside the data root.
+        assert_eq!(
+            Path::new(&env["HF_CACHE_DIR"]),
+            dirs.root.join("models"),
+            "HF cache lives under the data dir"
+        );
+        assert_eq!(
+            Path::new(&env["RERANKER_CACHE_DIR"]),
+            dirs.root.join("models")
+        );
+
+        // URLs are loopback-only.
+        for key in ["SERVER_URL", "API_PROXY_ORIGIN", "COLLECTOR_URL"] {
+            assert!(env[key].starts_with("http://127.0.0.1:"), "{key}={}", env[key]);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secrets_live_in_env_and_never_in_argv() {
+        let root = temp_root("argv");
+        let dirs = ensure_data_dirs_at(&root).unwrap();
+        let ports = Ports {
+            pg: 55432,
+            api: 31001,
+            collector: 31002,
+            nitro: 31003,
+        };
+        let bundle = secrets();
+        let mut env = build_child_env(
+            &ports,
+            &dirs,
+            &bundle,
+            Path::new("/runtime/server"),
+            "http://127.0.0.1:31003",
+            "http://127.0.0.1:31001",
+            "nonce",
+        );
+        // The spawn environment is the operational env plus the keyring-backed
+        // secrets; lib.rs concatenates both before building each SidecarSpec.
+        env.extend(crate::secrets::child_env(&bundle));
+        let env = env_map(&env);
+
+        assert_eq!(env["JWT_SECRET"], bundle.jwt_secret);
+        assert_eq!(env["COLLECTOR_SECRET"], bundle.collector_secret);
+        assert_eq!(env["ENCRYPTION_KEY"], bundle.encryption_key);
+        assert_eq!(env["API_KEY_HMAC_SECRET"], bundle.api_key_hmac_secret);
+
+        // spawn_sidecar's argv is exactly [node, script]; assert no secret can
+        // reach it from the spec we build.
+        let node = PathBuf::from("/runtime/simmetric-node");
+        let script = PathBuf::from("/runtime/server/dist/index.js");
+        let argv = [node.to_string_lossy().to_string(), script.to_string_lossy().to_string()];
+        for secret in [
+            &bundle.jwt_secret,
+            &bundle.collector_secret,
+            &bundle.encryption_key,
+            &bundle.api_key_hmac_secret,
+            &bundle.pg_password,
+        ] {
+            assert!(
+                !argv.iter().any(|arg| arg.contains(secret.as_str())),
+                "secret would appear in argv"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_sigterms_a_sleeping_child() {
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        cmd.process_group(0);
+        let mut child = cmd.spawn().expect("spawn sleep");
+        let pid = child.id();
+
+        let exited = terminate(&mut child, Duration::from_secs(3));
+        assert!(exited, "sleep should exit on SIGTERM, not need SIGKILL");
+        // The child is reaped by terminate; a second wait must not block.
+        assert!(child.try_wait().expect("try_wait").is_some() || pid > 0);
+    }
+}

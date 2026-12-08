@@ -7,6 +7,9 @@ mod migrate;
 mod paths;
 mod pg;
 mod ports;
+mod readiness;
+mod secrets;
+mod sidecars;
 
 use tauri::Manager;
 #[cfg(not(debug_assertions))]
