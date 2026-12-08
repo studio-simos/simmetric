@@ -15,7 +15,10 @@
  *
  *  - `core.storage` — deletes ONLY the keys reachable from the captured rows
  *    (Document/UploadDraft `storageKey`, legacy `filePath`) plus the captured
- *    avatars. RUNS BEFORE the membership tombstone: `removeAvatarFiles`
+ *    avatars, plus every live GeneratedImage key of the organization (Phase
+ *    263 — queried here, before the rows step, so a manifest replay that
+ *    predates the table still deletes them). RUNS BEFORE the membership
+ *    tombstone: `removeAvatarFiles`
  *    resolves the org from the user's first LIVE membership (D-23), so after
  *    the tombstone it would silently target DEFAULT_ORG_ID. StorageProvider
  *    has no `list()` (D-22) — unreachable orphan blobs are NOT claimed.
@@ -350,6 +353,21 @@ export function createTenantDataPurger(deps: TenantDataPurgerDeps): TenantDataPu
         await provider.delete(key);
         keys += 1;
       }
+      // Phase 263 (IMG-01/IMG-06, D-05): generated-image bytes. Queried from
+      // the LIVE rows rather than extended into CapturedInputs on purpose:
+      // runStorage runs BEFORE runRows, so a purge replayed from a manifest
+      // that predates this table still sees the rows and deletes their keys.
+      // A null storageKey (a row that never produced bytes) has nothing to
+      // delete; its row is still removed by the rows step.
+      const imageRows = await prisma.generatedImage.findMany({
+        where: { organizationId },
+        select: { storageKey: true },
+      });
+      for (const image of imageRows) {
+        if (!image.storageKey) continue;
+        await provider.delete(image.storageKey);
+        keys += 1;
+      }
       // Per-avatar gate (security review, 2026-11-19). An entry is deleted
       // ONLY when all three hold:
       //   1. the path binds to the declared userId (the SINK derives the user
@@ -536,6 +554,14 @@ export function createTenantDataPurger(deps: TenantDataPurgerDeps): TenantDataPu
       ).count;
       counts.project_access = (
         await prisma.projectAccess.deleteMany({ where: { organizationId } })
+      ).count;
+
+      // Stage 4b — generated images (Phase 263, IMG-01/IMG-06). An explicit
+      // per-table delete BEFORE the workspace stage: the purger's doctrine is
+      // never to lean on a foreign-key cascade, even though the row is also
+      // removed transitively when its workspace goes.
+      counts.generated_images = (
+        await prisma.generatedImage.deleteMany({ where: { organizationId } })
       ).count;
 
       // Stage 5-6 — the workspace/project shell.
