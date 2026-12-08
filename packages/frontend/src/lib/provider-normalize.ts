@@ -5,9 +5,12 @@
 
 import {
   ENDPOINT_TYPES,
+  IMAGE_ENGINES,
   PROVIDER_TYPES,
   type EndpointType,
+  type ImageEngine,
   type ProbeProviderResult,
+  type ProviderKind,
   type ProviderModelSummary,
   type ProviderTypeOrUnknown,
   type ProviderView,
@@ -52,6 +55,22 @@ function asEndpointType(value: unknown): EndpointType | null {
   const text = asString(value);
   if (!text) return null;
   return ENDPOINT_TYPES.find((type) => type === text) ?? null;
+}
+
+/**
+ * Phase 264 (D-20): the provider domain is closed at two values. A row that
+ * predates the column (or a bad value) is a TEXT provider: the engine must
+ * never be inferred from an unrecognized payload.
+ */
+function asKind(value: unknown): ProviderKind {
+  return value === "image" ? "image" : "text";
+}
+
+/** Phase 263 (D-04): `IMAGE_ENGINES` is closed; anything else normalizes to null. */
+function asImageEngine(value: unknown): ImageEngine | null {
+  const text = asString(value);
+  if (!text) return null;
+  return IMAGE_ENGINES.find((engine) => engine === text) ?? null;
 }
 
 export function normalizeModel(raw: unknown): ProviderModelSummary | null {
@@ -100,6 +119,8 @@ export function normalizeProvider(raw: unknown): ProviderView | null {
     name,
     type: asProviderType(record["type"]),
     endpointType: asEndpointType(record["endpointType"]),
+    kind: asKind(record["kind"]),
+    imageEngine: asImageEngine(record["imageEngine"]),
     baseUrl: asString(record["baseUrl"]) ?? "",
     apiKey: asString(record["apiKey"]),
     isEnabled: asBool(record["isEnabled"], true),

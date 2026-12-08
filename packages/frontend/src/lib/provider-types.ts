@@ -8,6 +8,18 @@
 // Subpath, never the barrel: the browser-barrel guard forbids a client value
 // import from `@simmetric-chat/shared` (research Pattern 3 / Pitfall 2).
 import { endpointTypeSchema, type EndpointType } from "@simmetric-chat/shared/schemas/provider.schema";
+// Phase 264 (D-20): the image vocabulary lives once in shared — a text/image
+// provider must not re-declare its own three engines.
+import { IMAGE_ENGINES, type ImageEngine } from "@simmetric-chat/shared/constants/image";
+
+export { IMAGE_ENGINES, type ImageEngine };
+
+/**
+ * Phase 263 (IMG-01, D-03) / Phase 264 (D-20): the provider domain
+ * discriminator. `type` stays the CHAT protocol; an image provider carries its
+ * engine in `imageEngine` and may be `generic` with no `endpointType`.
+ */
+export type ProviderKind = "text" | "image";
 
 /**
  * The seven types the existing dialog may create. `generic` is deliberately
@@ -74,6 +86,10 @@ export interface ProviderView {
   type: ProviderTypeOrUnknown;
   /** The protocol of a `generic` provider; null for every concrete type. */
   endpointType?: EndpointType | null;
+  /** Phase 264 (D-20): text vs image provider; absent on the wire means text. */
+  kind?: ProviderKind;
+  /** Phase 263 (D-03/D-04): the image engine; null unless `kind` is `image`. */
+  imageEngine?: ImageEngine | null;
   baseUrl: string;
   /** Masked by the server (`abcd****wxyz`); never the real key. */
   apiKey: string | null;
@@ -89,6 +105,10 @@ export interface ProviderInput {
   type: ProviderType;
   /** Required by the server when `type` is `generic`; ignored otherwise. */
   endpointType?: EndpointType;
+  /** Omitted for a text provider so its payload stays byte-identical (D-20). */
+  kind?: ProviderKind;
+  /** Only an image provider carries one; the server clears it otherwise. */
+  imageEngine?: ImageEngine | null;
   baseUrl: string;
   apiKey?: string;
 }
@@ -99,6 +119,9 @@ export interface ProviderUpdate {
   type?: ProviderType;
   /** `null` clears the protocol when leaving `generic`. */
   endpointType?: EndpointType | null;
+  /** Sent only when the kind actually changed; a text switch clears the engine. */
+  kind?: ProviderKind;
+  imageEngine?: ImageEngine | null;
   baseUrl?: string;
   apiKey?: string;
   isEnabled?: boolean;
