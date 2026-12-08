@@ -287,6 +287,25 @@ jobs:
             exit 1
           fi
           echo "OK: license service has zero outbound HTTP primitives."
+      - name: Image egress grep gate (only the adapters and the egress guard may call out)
+        # Phase 263 (D-13 / IMG-06): the image domain may reach the network ONLY
+        # through the three engine adapters and the shared egress guard. This
+        # does NOT forbid axios in those modules; it forbids a new service or
+        # route that calls out directly. Same primitive pattern as the
+        # license-service grep above. `rg -l` exits 1 when nothing matches, which
+        # is the expected clean case here (egressGuard.ts matches no primitive).
+        run: |
+          matches=$(rg -l 'fetch\(|axios|got\(|request\(|http\.get|http\.request|https\.get|https\.request|undici' \
+             packages/server/src/services/images || true)
+          offenders=$(printf '%s\n' "$matches" \
+            | grep -vE '/(openaiImagesAdapter|geminiImagesAdapter|a1111Adapter|egressGuard)\.ts$' \
+            | grep -v '^$' || true)
+          if [ -n "$offenders" ]; then
+            echo "::error::Outbound HTTP primitive outside the image allowlist (adapters + egressGuard):"
+            echo "$offenders"
+            exit 1
+          fi
+          echo "OK: image egress primitives confined to the adapters + egressGuard."
       - name: Frontend air-gap gate (no remote resources in src/public)
         # Phase 239 GATE-10 / D-01: fonts and every other asset must load
         # same-origin. The scanner is the ONE implementation — the vitest suite
@@ -678,6 +697,31 @@ jobs:
           COLLECTOR_SECRET: ci-test-collector-secret
           NODE_ENV: test
           NODE_OPTIONS: --max-old-space-size=4096
+      - name: Image egress proof (fail-closed under NETWORK_EGRESS_BLOCKED=1)
+        # Phase 263 (IMG-02/IMG-06, D-08): the image air-gap arm is a NAMED CI
+        # proof, not only a member of the full suite above. Runs the dedicated
+        # imageEgress test with the switch on, so a remote engine is proven to
+        # refuse before any DNS/HTTP connect.
+        run: pnpm --filter server test -- src/__tests__/images/imageEgress.test.ts
+        env:
+          NETWORK_EGRESS_BLOCKED: "1"
+          JWT_SECRET: ci-test-secret-key-32chars-long!!
+          DATABASE_URL: postgresql://simmetricchat:simmetricchat@127.0.0.1:5432/simmetricchat_test
+          LICENSE_KEY: ci-test-license
+          COLLECTOR_SECRET: ci-test-collector-secret
+          NODE_ENV: test
+      - name: Image adapters import no provider SDK
+        # Phase 263 (D-13): no new runtime dependency. The three adapters speak
+        # raw HTTP through axios; importing the official `openai` or
+        # `@google/genai` SDK here would cross the zero-install boundary. The
+        # check fails closed (grep is a coreutil, no exit-127 ambiguity).
+        run: |
+          if grep -rEn "from ['\"](openai|@google/genai)['\"]|require\(['\"](openai|@google/genai)['\"]\)" \
+             packages/server/src/services/images; then
+            echo "::error::Image adapter imports a provider SDK — zero-install boundary violated."
+            exit 1
+          fi
+          echo "OK: image adapters import no provider SDK."
 
   migration-safety-check:
     runs-on: ubuntu-latest
