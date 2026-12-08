@@ -51,6 +51,13 @@ export async function resolveOcrEngine(): Promise<OcrEngineName> {
 
 /** Local tessdata dir — the repo bundle (ENG/ITA, tessdata_fast). */
 export function tessdataPath(): string {
+  // Phase 265 (TAURI-02, Pitfall 6): the desktop sidecar runs with cwd set to
+  // the app data dir, so the repo resolution below would miss. The shell
+  // passes OCR_TESSDATA_PATH (the bundled assets/ocr/tessdata) explicitly.
+  const override = process.env["OCR_TESSDATA_PATH"];
+  if (override && override.trim().length > 0) {
+    return path.resolve(override);
+  }
   // process.cwd() is the repo root for server processes; the assets live in
   // the server package.
   const root = process.cwd().endsWith("packages/server") ? process.cwd() : path.join(process.cwd(), "packages", "server");

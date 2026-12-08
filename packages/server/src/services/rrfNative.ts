@@ -24,7 +24,7 @@
  */
 
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 import type { FTSResult } from "./ftsService";
 import type {
@@ -89,13 +89,32 @@ interface NativeRrfAddon {
  */
 const REPO_ROOT = resolve(__dirname, "../../../..");
 
-const CANDIDATES = [
+/**
+ * Dev/repo fallbacks, in the historical order. These stay for developers
+ * running from a checkout; the installed desktop tree has no repo.
+ */
+const DEV_CANDIDATES = [
   join(REPO_ROOT, "packages", "wasm-core-node", "native", "rrf.node"),
   // `pnpm --filter server ...` runs with cwd=packages/server; a repo-root
   // cwd is the other common invocation. Both are accepted as fallbacks.
   resolve(process.cwd(), "packages", "wasm-core-node", "native", "rrf.node"),
   resolve(process.cwd(), "../wasm-core-node/native/rrf.node"),
 ];
+
+/**
+ * Candidate order for the installed desktop tree (TAURI-02, Pitfall 5):
+ * `RRF_NATIVE_PATH` (the shell points it at `runtime/server/native/rrf.node`)
+ * first, then the repo-relative dev fallbacks. The optional argument exists so
+ * the dev order is assertable without mutating process.env after module load.
+ */
+export function nativeCandidates(
+  override: string | undefined = process.env["RRF_NATIVE_PATH"],
+): string[] {
+  const trimmed = override?.trim();
+  return trimmed ? [resolve(trimmed), ...DEV_CANDIDATES] : [...DEV_CANDIDATES];
+}
+
+const CANDIDATES = nativeCandidates();
 
 /**
  * Resolve and load the addon from the first existing candidate.
@@ -105,9 +124,15 @@ const CANDIDATES = [
  * deleting) the real artifact. No silent fallback exists on any path (Q6=b).
  */
 export function loadAddon(candidates: readonly string[] = CANDIDATES): NativeRrfAddon {
-  // Anchoring createRequire at the repo-root package.json keeps resolution
-  // independent of the caller's module format (CJS here) and cwd.
+  // Dev candidates keep the repo-root anchor that predates the desktop; an
+  // installed-tree candidate (RRF_NATIVE_PATH) is anchored at its own
+  // directory so resolution never depends on a monorepo absent from the
+  // bundle. `sep` keeps the containment check on a path boundary.
   const requireFromRepo = createRequire(join(REPO_ROOT, "package.json"));
+  const requireFor = (candidate: string) =>
+    candidate === REPO_ROOT || candidate.startsWith(REPO_ROOT + sep)
+      ? requireFromRepo
+      : createRequire(join(dirname(candidate), "package.json"));
   const checked: string[] = [];
   for (const candidate of candidates) {
     if (checked.includes(candidate)) continue;
@@ -116,7 +141,7 @@ export function loadAddon(candidates: readonly string[] = CANDIDATES): NativeRrf
       // Probe by loading instead of existsSync: fs is a commonly mocked module
       // in this suite (archiveTemplates.test.ts mocks existsSync → false), and
       // the loader must not be perturbed by an unrelated test's fs stub.
-      addon = requireFromRepo(candidate) as Partial<NativeRrfAddon>;
+      addon = requireFor(candidate)(candidate) as Partial<NativeRrfAddon>;
     } catch (error: unknown) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND") {
