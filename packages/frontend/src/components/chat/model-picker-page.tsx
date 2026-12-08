@@ -57,7 +57,7 @@ export function ModelPickerPage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("model.picker.subtitle")}</p>
 
         {modelsQuery.isLoading ? (
@@ -115,7 +115,7 @@ export function ModelPickerPage() {
             ) : null}
           </>
         )}
-      </main>
+      </div>
     </div>
   );
 }

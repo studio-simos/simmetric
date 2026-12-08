@@ -109,14 +109,53 @@ export function accentFromSettings(entries: readonly SettingsEntry[]): string | 
  * the dark `--brand`, so one property re-themes every accent-coloured surface.
  * `null` removes the inline value, letting the stylesheet default (`:root`,
  * `.dark`, `.theme-hacker`) show through — there is no community colour.
+ *
+ * The foreground is derived from the accent (WCAG relative luminance, the
+ * higher-contrast of black/white), never inherited from the theme: the theme
+ * defaults are tuned for the stylesheet's own brand (`oklch` near-white for
+ * light, near-black for dark), so a mid-luminance custom accent paired with a
+ * dark theme's near-black foreground measured 1.92–2.64:1 on every primary
+ * button and brand chip (2026-12-08 UAT finding). The stylesheet already
+ * names `--brand`/`--brand-foreground` as the two inline values this seam owns.
  */
 export function applyAccentColor(color: string | null): void {
   if (typeof document === "undefined") return;
+  const root = document.documentElement.style;
   if (color === null) {
-    document.documentElement.style.removeProperty("--brand");
+    root.removeProperty("--brand");
+    root.removeProperty("--brand-foreground");
     return;
   }
-  document.documentElement.style.setProperty("--brand", color);
+  root.setProperty("--brand", color);
+  root.setProperty("--brand-foreground", readableForeground(color));
+}
+
+/** One sRGB channel (0–255) → linear-light, per WCAG 2.x. */
+function channelToLinear(channel: number): number {
+  const c = channel / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+/** WCAG relative luminance of a validated #rrggbb colour. */
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((offset) =>
+    channelToLinear(Number.parseInt(hex.slice(offset, offset + 2), 16)),
+  ) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/**
+ * The black or white text that maximises contrast on `hex`. Pure endpoints,
+ * not theme tokens: a custom accent must stay readable on every theme, and
+ * the theme's own foreground is exactly what fails for mid-luminance colours.
+ * An unparseable value falls back to white (the stylesheet's light default).
+ */
+export function readableForeground(hex: string): "#000000" | "#ffffff" {
+  if (!isHexColor(hex)) return "#ffffff";
+  const luminance = relativeLuminance(hex.trim());
+  const contrastWithWhite = 1.05 / (luminance + 0.05);
+  const contrastWithBlack = (luminance + 0.05) / 0.05;
+  return contrastWithBlack >= contrastWithWhite ? "#000000" : "#ffffff";
 }
 
 /**

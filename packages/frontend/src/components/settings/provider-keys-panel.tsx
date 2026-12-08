@@ -246,9 +246,9 @@ function ProviderKeyRow({
     <section aria-labelledby={headingId} className="space-y-3 rounded-xl border p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 id={headingId} className="text-sm font-medium">
+          <h2 id={headingId} className="text-sm font-medium">
             {group.name}
-          </h3>
+          </h2>
           {group.models.length > 0 ? (
             <p className="truncate text-sm text-muted-foreground">{group.models.join(" · ")}</p>
           ) : null}

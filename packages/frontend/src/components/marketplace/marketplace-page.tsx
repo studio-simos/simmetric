@@ -148,7 +148,7 @@ export function MarketplacePage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-5xl space-y-5 px-4 pb-14">
+      <div className="mx-auto w-full max-w-5xl space-y-5 px-4 pb-14">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="max-w-2xl text-sm text-muted-foreground">{t("marketplace.subtitle")}</p>
@@ -333,7 +333,7 @@ export function MarketplacePage() {
         {!isAdmin && !me.isLoading && !me.isError ? (
           <p className="text-xs text-muted-foreground">{t("marketplace.adminOnlyHint")}</p>
         ) : null}
-      </main>
+      </div>
 
       <MarketplaceInstallDialog
         entry={pendingInstall}

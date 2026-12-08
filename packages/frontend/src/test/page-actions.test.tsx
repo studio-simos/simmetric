@@ -38,7 +38,7 @@ vi.mock("@/queries/use-auth-lifecycle", () => ({
   useAuthConfig: () => authState.result,
 }));
 
-const LANGUAGE_TRIGGER = "Lingua dell'interfaccia";
+const LANGUAGE_TRIGGER = /Lingua dell'interfaccia/;
 const THEME_TRIGGER = /Tema dell'interfaccia/;
 
 function setPolicy(data: Policy | undefined) {
@@ -145,7 +145,7 @@ describe("PageActions — language menu", () => {
     expect(localStorage.getItem(UI_LANGUAGE_STORAGE_KEY)).toBe("de");
     expect(document.cookie).toContain("simmetric-language=de");
     // The badge shows the effective code, not the stored label.
-    expect(screen.getByRole("button", { name: "Oberflächensprache" })).toHaveTextContent("de");
+    expect(screen.getByRole("button", { name: /Oberflächensprache/ })).toHaveTextContent("de");
   });
 });
 
@@ -227,7 +227,7 @@ describe("PageActions — policy re-alignment (D-09)", () => {
 
     render(<PageActions />);
 
-    await screen.findByRole("button", { name: "Interface language" });
+    await screen.findByRole("button", { name: "Interface language: en" });
     expect(spy).not.toHaveBeenCalled();
     expect(i18n.language).toBe("en");
   });

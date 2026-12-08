@@ -108,7 +108,7 @@ export function PageActions({ className }: { className?: string }) {
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            aria-label={t("common.language")}
+            aria-label={`${t("common.language")}: ${current}`}
             title={t("common.language")}
             className={cn(ACTION_CLASS, "gap-1.5 px-2")}
           >

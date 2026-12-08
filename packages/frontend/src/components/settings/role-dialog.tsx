@@ -222,7 +222,7 @@ function RoleForm({ role, onClose }: { role: RoleView | null; onClose: () => voi
           </div>
 
           <section className="space-y-3">
-            <h3 className="text-sm font-medium">{t("settings.roles.dialog.permissions")}</h3>
+            <h2 className="text-sm font-medium">{t("settings.roles.dialog.permissions")}</h2>
             {PERMISSION_GROUPS.map((group) => {
               const selected = group.permissions.filter((permission) =>
                 permissions.includes(permission),
@@ -272,7 +272,7 @@ function RoleForm({ role, onClose }: { role: RoleView | null; onClose: () => voi
           </section>
 
           <section className="space-y-2">
-            <h3 className="text-sm font-medium">{t("settings.roles.dialog.menuSections")}</h3>
+            <h2 className="text-sm font-medium">{t("settings.roles.dialog.menuSections")}</h2>
             <div className="grid gap-1.5 sm:grid-cols-2">
               {MENU_SECTIONS.map((section) => {
                 const label = t(`settings.roles.menuSection.${section}`);

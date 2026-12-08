@@ -93,7 +93,7 @@ export function ChatsOverviewPage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("chat.overview.subtitle")}</p>
 
         {loading ? (
@@ -135,7 +135,7 @@ export function ChatsOverviewPage() {
             );
           })
         )}
-      </main>
+      </div>
     </div>
   );
 }

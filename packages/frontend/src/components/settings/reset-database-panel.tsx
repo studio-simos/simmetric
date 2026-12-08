@@ -92,7 +92,7 @@ export function ResetDatabasePanel() {
   return (
     <div className="space-y-5">
       <div className="space-y-2">
-        <h3 className="text-sm font-medium">{t("settings.resetDatabase.title")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.resetDatabase.title")}</h2>
         <p className="text-sm text-muted-foreground">{t("settings.resetDatabase.deletes")}</p>
         <p className="text-sm text-muted-foreground">{t("settings.resetDatabase.keeps")}</p>
         <p className="text-sm font-medium text-destructive">

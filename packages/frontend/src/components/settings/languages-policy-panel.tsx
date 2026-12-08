@@ -225,7 +225,7 @@ export function LanguagesPolicyPanel() {
   return (
     <section className="space-y-3">
       <div className="space-y-1">
-        <h3 className="text-sm font-medium">{t("settings.languages.policy.title")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.languages.policy.title")}</h2>
         <p className="text-sm text-muted-foreground">
           {t("settings.languages.policy.description")}
         </p>

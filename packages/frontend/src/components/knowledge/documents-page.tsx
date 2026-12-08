@@ -166,7 +166,7 @@ export function DocumentsPage() {
         <PageActions className={canUpload || isAdmin ? "ml-0" : ""} />
       </header>
 
-      <main className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
         <div className="flex flex-wrap items-center gap-3">
           <input
             value={query}
@@ -264,7 +264,7 @@ export function DocumentsPage() {
             />
           </>
         )}
-      </main>
+      </div>
 
       {bulkDeleteOpen ? (
         <BulkDeleteDialog

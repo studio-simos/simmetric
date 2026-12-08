@@ -111,11 +111,11 @@ export function SettingsLayout() {
           <SettingsSectionNav variant="sidebar" />
         </nav>
 
-        <main className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto max-w-4xl px-4 pt-4 pb-12">
             <Outlet />
           </div>
-        </main>
+        </div>
       </div>
     </div>
   );

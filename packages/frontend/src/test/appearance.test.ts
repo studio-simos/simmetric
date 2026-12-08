@@ -7,7 +7,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   accentFromSettings,
+  applyAccentColor,
   isHexColor,
+  readableForeground,
   readStoredAccent,
   readStoredAppearance,
   readStoredTheme,
@@ -75,5 +77,26 @@ describe("accent colour", () => {
     expect(readStoredAccent("#00d4ff")).toBe("#00d4ff");
     expect(readStoredAccent("rgb(0,0,0)")).toBeNull();
     expect(readStoredAccent(undefined)).toBeNull();
+  });
+
+  it("derives a readable foreground instead of inheriting the theme's", () => {
+    // The default branding accent is a mid-luminance orange: white text on it
+    // measures ~7:1, the dark theme's near-black token measured 2.64:1.
+    expect(readableForeground("#973C00")).toBe("#ffffff");
+    expect(readableForeground("#F5C542")).toBe("#000000");
+    expect(readableForeground("#0B0B0B")).toBe("#ffffff");
+    expect(readableForeground("#FAFAFA")).toBe("#000000");
+  });
+
+  it("sets and clears both brand variables together", () => {
+    applyAccentColor("#973C00");
+    expect(document.documentElement.style.getPropertyValue("--brand")).toBe("#973C00");
+    expect(document.documentElement.style.getPropertyValue("--brand-foreground")).toBe(
+      "#ffffff",
+    );
+
+    applyAccentColor(null);
+    expect(document.documentElement.style.getPropertyValue("--brand")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--brand-foreground")).toBe("");
   });
 });

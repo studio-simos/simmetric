@@ -186,7 +186,7 @@ export function ImagesSettingsPanel() {
   return (
     <div className="space-y-5">
       <div className="space-y-1">
-        <h3 className="text-sm font-medium">{t("settings.images.retention.title")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.images.retention.title")}</h2>
         <p className="text-sm text-muted-foreground">{t("settings.images.retention.hint")}</p>
         <p className="text-xs text-muted-foreground">{t("settings.images.retention.schedule")}</p>
       </div>
@@ -244,7 +244,7 @@ export function ImagesSettingsPanel() {
       ) : null}
 
       <div className="space-y-1">
-        <h3 className="text-sm font-medium">{t("settings.images.quota.title")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.images.quota.title")}</h2>
         <Label htmlFor="image-quota-mb">{t("settings.images.quota.label")}</Label>
         <Input
           id="image-quota-mb"

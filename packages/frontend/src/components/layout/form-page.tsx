@@ -31,7 +31,7 @@ export function FormPage(props: {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 pb-12">
         {/* The breadcrumb already carries the page's <h1>; the title in the
             column is the fuller form name, so it must not compete with it. */}
         <div className="space-y-1">
@@ -42,7 +42,7 @@ export function FormPage(props: {
         </div>
 
         {props.children}
-      </main>
+      </div>
 
       {props.footer != null ? (
         <footer className="sticky bottom-0 border-t bg-background py-3">

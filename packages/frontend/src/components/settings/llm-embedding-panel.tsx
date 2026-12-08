@@ -566,7 +566,7 @@ function SynthesisModelSection({
   return (
     <div className="mt-6 space-y-3 border-t border-border pt-4">
       <div className="space-y-1">
-        <h4 className="text-sm font-medium">{t("settings.synthesis.title")}</h4>
+        <h3 className="text-sm font-medium">{t("settings.synthesis.title")}</h3>
         <p className="text-xs text-muted-foreground">{t("settings.synthesis.description")}</p>
       </div>
 

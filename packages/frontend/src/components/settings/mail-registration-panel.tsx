@@ -264,7 +264,7 @@ export function MailRegistrationPanel() {
   return (
     <div className="space-y-6">
       <section className="space-y-3">
-        <h3 className="text-sm font-medium">{t("settings.mailRegistration.title")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.mailRegistration.title")}</h2>
         <p className="text-xs text-muted-foreground">{t("settings.mailRegistration.smtpHint")}</p>
         {field("smtp-host", "settings.mailRegistration.host", "SMTP_HOST")}
         {field("smtp-port", "settings.mailRegistration.port", "SMTP_PORT")}
@@ -323,7 +323,7 @@ export function MailRegistrationPanel() {
       </section>
 
       <section className="space-y-3">
-        <h3 className="text-sm font-medium">{t("settings.mailRegistration.registrationTitle")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.mailRegistration.registrationTitle")}</h2>
         {envOverridden(REGISTRATION_KEY) ? (
           // The environment variable decides, and the route treats even an
           // empty value as present. The row is not the truth here, so the
@@ -372,7 +372,7 @@ export function MailRegistrationPanel() {
       </section>
 
       <section className="space-y-3">
-        <h3 className="text-sm font-medium">{t("settings.mailRegistration.resetTitle")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.mailRegistration.resetTitle")}</h2>
         <div className="flex items-center gap-3">
           <Switch
             id="reset-via-email"
@@ -396,7 +396,7 @@ export function MailRegistrationPanel() {
       </section>
 
       <section className="space-y-3">
-        <h3 className="text-sm font-medium">{t("settings.mailRegistration.testTitle")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.mailRegistration.testTitle")}</h2>
         <p className="text-xs text-muted-foreground">
           {t("settings.mailRegistration.testUsesStored")}
         </p>

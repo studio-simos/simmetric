@@ -23,7 +23,7 @@ export function PushSubscriptionCard() {
   if (!supported) {
     return (
       <div className="space-y-1">
-        <h3 className="text-sm font-medium">{t("settings.push.title")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.push.title")}</h2>
         <p className="text-sm text-muted-foreground">{t("settings.push.notSupported")}</p>
       </div>
     );
@@ -39,7 +39,7 @@ export function PushSubscriptionCard() {
     <div className="space-y-3">
       <div className="space-y-1">
         <div className="flex items-center gap-2">
-          <h3 className="text-sm font-medium">{t("settings.push.title")}</h3>
+          <h2 className="text-sm font-medium">{t("settings.push.title")}</h2>
           {subscribed ? (
             <Badge variant="default" className="ml-1">
               {t("settings.push.active")}

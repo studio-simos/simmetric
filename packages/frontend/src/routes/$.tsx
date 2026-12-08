@@ -56,9 +56,9 @@ function CatchAll() {
         <PageBreadcrumbs items={[{ label: resolvePluginLabel(entry, i18n.language) }]} />
         <PageActions />
       </header>
-      <main className="mx-auto w-full max-w-6xl px-4 pb-12">
+      <div className="mx-auto w-full max-w-6xl px-4 pb-12">
         <PluginFrontendEntry entry={entry} onFail={markPluginEntryFailed} />
-      </main>
+      </div>
     </div>
   );
 }

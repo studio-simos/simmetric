@@ -101,7 +101,7 @@ export function SkillsPage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-8 px-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("skills.subtitle")}</p>
 
         {catalog.isLoading ? (
@@ -179,7 +179,7 @@ export function SkillsPage() {
             </section>
           </>
         )}
-      </main>
+      </div>
     </div>
   );
 }

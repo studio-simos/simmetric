@@ -34,7 +34,7 @@ export function KnowledgeBasePage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-12">
         <p className="text-sm text-muted-foreground">{t("knowledge.wiki.subtitle")}</p>
 
         <Link
@@ -116,7 +116,7 @@ export function KnowledgeBasePage() {
             </div>
           )}
         </section>
-      </main>
+      </div>
     </div>
   );
 }

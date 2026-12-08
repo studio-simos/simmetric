@@ -138,7 +138,7 @@ export function ChatRetentionPanel() {
   return (
     <div className="space-y-5">
       <div className="space-y-1">
-        <h3 className="text-sm font-medium">{t("settings.chatRetention.title")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.chatRetention.title")}</h2>
         <p className="text-sm text-muted-foreground">{t("settings.chatRetention.hint")}</p>
       </div>
 

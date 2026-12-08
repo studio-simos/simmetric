@@ -109,7 +109,7 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
           {backButton}
           <PageActions />
         </header>
-        <main
+        <div
           role="status"
           aria-label={t("common.loading")}
           className="mx-auto w-full max-w-4xl space-y-4 px-4"
@@ -117,7 +117,7 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
           <Skeleton className="h-8 w-64" />
           <Skeleton className="h-24 w-full" />
           <Skeleton className="h-40 w-full" />
-        </main>
+        </div>
       </div>
     );
   }
@@ -130,9 +130,9 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
           {backButton}
           <PageActions />
         </header>
-        <main className="flex flex-col items-center gap-3 py-16 text-center">
+        <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.synthesis.notFound")}</p>
-        </main>
+        </div>
       </div>
     );
   }
@@ -145,12 +145,12 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
           {backButton}
           <PageActions />
         </header>
-        <main className="flex flex-col items-center gap-3 py-16 text-center">
+        <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.synthesis.loadError")}</p>
           <Button type="button" onClick={() => void runQuery.refetch()}>
             {t("common.retry")}
           </Button>
-        </main>
+        </div>
       </div>
     );
   }
@@ -213,7 +213,7 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
         <div className="flex flex-wrap items-start gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-sm text-muted-foreground">
@@ -311,7 +311,7 @@ export function SynthesisRunDetail({ runId }: { runId: string }) {
             </div>
           )}
         </section>
-      </main>
+      </div>
 
       <AlertDialog open={rejectMode !== null} onOpenChange={(open) => !open && setRejectMode(null)}>
         <AlertDialogContent>

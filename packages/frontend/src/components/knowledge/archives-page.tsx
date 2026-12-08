@@ -49,7 +49,7 @@ export function ArchivesPage() {
         <PageActions className={canWrite ? "ml-0" : ""} />
       </header>
 
-      <main className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
         {archivesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="grid gap-4 sm:grid-cols-2">
             <Skeleton className="h-32 w-full" />
@@ -89,7 +89,7 @@ export function ArchivesPage() {
             ))}
           </div>
         )}
-      </main>
+      </div>
 
       <ArchiveCreateDialog open={createOpen} onOpenChange={setCreateOpen} />
       {renameTarget ? (

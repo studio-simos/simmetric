@@ -55,7 +55,7 @@ export function WebPushPanel() {
   return (
     <div className="space-y-4">
       <div className="space-y-1">
-        <h3 className="text-sm font-medium">{t("settings.webPush.publicKey")}</h3>
+        <h2 className="text-sm font-medium">{t("settings.webPush.publicKey")}</h2>
         <p className="text-sm text-muted-foreground">{t("settings.webPush.publicKeyHint")}</p>
       </div>
 

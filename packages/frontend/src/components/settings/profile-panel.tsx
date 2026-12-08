@@ -356,7 +356,7 @@ export function ProfilePanel() {
 
       {isAdmin ? (
         <section className="space-y-3 border-t border-border/60 pt-6">
-          <h3 className="text-sm font-medium">{t("settings.profile.avatarCap.title")}</h3>
+          <h2 className="text-sm font-medium">{t("settings.profile.avatarCap.title")}</h2>
           <p className="text-sm text-muted-foreground">
             {t("settings.profile.avatarCap.description")}
           </p>

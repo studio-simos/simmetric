@@ -158,7 +158,7 @@ export function UploadsPage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">
+      <div className="mx-auto w-full max-w-3xl space-y-4 px-4 pb-12">
         {workspacesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="space-y-2">
             <Skeleton className="h-24 w-full" />
@@ -246,7 +246,7 @@ export function UploadsPage() {
             />
           </>
         )}
-      </main>
+      </div>
     </div>
   );
 }

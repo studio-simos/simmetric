@@ -92,7 +92,7 @@ export function ImagesPage() {
         <PageActions />
       </header>
 
-      <main ref={galleryRef} className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <div ref={galleryRef} className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
         {workspacesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className={GRID_CLASS}>
             {Array.from({ length: GALLERY_SKELETON_TILES }).map((_, index) => (
@@ -178,7 +178,7 @@ export function ImagesPage() {
             )}
           </>
         )}
-      </main>
+      </div>
 
       <ImagePreviewDialog
         open={preview !== null}

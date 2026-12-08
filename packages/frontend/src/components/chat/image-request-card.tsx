@@ -321,7 +321,7 @@ export function ImageRequestCard({
   return (
     <div className="w-full max-w-[520px] rounded-2xl border bg-card p-3 shadow-sm">
       <div className="mb-2 flex items-center gap-2">
-        <h3 className="text-sm font-semibold">{t("image.card.title")}</h3>
+        <h2 className="text-sm font-semibold">{t("image.card.title")}</h2>
         {statusText ? (
           <span className="text-xs text-muted-foreground">{statusText}</span>
         ) : null}

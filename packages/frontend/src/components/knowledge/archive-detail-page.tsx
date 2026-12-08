@@ -61,10 +61,10 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
           <Skeleton className="h-5 w-40" />
           <PageActions />
         </header>
-        <main className="mx-auto w-full max-w-4xl space-y-4 px-4">
+        <div className="mx-auto w-full max-w-4xl space-y-4 px-4">
           <Skeleton className="h-20 w-full" />
           <Skeleton className="h-48 w-full" />
-        </main>
+        </div>
       </div>
     );
   }
@@ -88,9 +88,9 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
           </Button>
           <PageActions />
         </header>
-        <main className="flex flex-col items-center gap-3 py-16 text-center">
+        <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.wiki.archiveNotFound")}</p>
-        </main>
+        </div>
       </div>
     );
   }
@@ -108,12 +108,12 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
           </Button>
           <PageActions />
         </header>
-        <main className="flex flex-col items-center gap-3 py-16 text-center">
+        <div className="flex flex-col items-center gap-3 py-16 text-center">
           <p className="text-sm text-muted-foreground">{t("knowledge.wiki.loadError")}</p>
           <Button type="button" onClick={() => void archiveQuery.refetch()}>
             {t("common.retry")}
           </Button>
-        </main>
+        </div>
       </div>
     );
   }
@@ -131,7 +131,7 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
+      <div className="mx-auto w-full max-w-4xl space-y-5 px-4 pb-12">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             {archive.description ? (
@@ -244,7 +244,7 @@ export function ArchiveDetailPage({ archiveId }: { archiveId: string }) {
             <ArchiveConfigPanel archiveId={archiveId} />
           </TabsContent>
         </Tabs>
-      </main>
+      </div>
 
       {exportOpen ? (
         <ArchiveExportDialog

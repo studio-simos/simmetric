@@ -28,7 +28,7 @@ export function AnalyticsPage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-6xl space-y-3 px-4 pb-12">
+      <div className="mx-auto w-full max-w-6xl space-y-3 px-4 pb-12">
         <Tabs defaultValue="system" className="space-y-3">
           <TabsList className="w-full justify-start overflow-x-auto">
             <TabsTrigger value="system">{t("analytics.tabs.system")}</TabsTrigger>
@@ -43,7 +43,7 @@ export function AnalyticsPage() {
             <WidgetsTab />
           </TabsContent>
         </Tabs>
-      </main>
+      </div>
     </div>
   );
 }

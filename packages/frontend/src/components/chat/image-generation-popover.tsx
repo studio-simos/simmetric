@@ -513,7 +513,13 @@ export function ImageGenerationPopover({
           <ImageIcon className="h-[18px] w-[18px]" />
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" sideOffset={8} className="w-[380px] max-w-[90vw] p-0">
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        aria-label={t("image.composer.title")}
+        className="w-[380px] max-w-[90vw] p-0"
+      >
         <div className="space-y-4 p-4">
           <h2 className="text-sm font-semibold">{t("image.composer.title")}</h2>
           {renderBody()}

@@ -70,7 +70,7 @@ function ToolPage() {
         </Button>
         <PageActions />
       </header>
-      <main className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-4 pb-24 text-center">
+      <div className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center justify-center px-4 pb-24 text-center">
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-secondary">
           <Icon className="h-6 w-6" />
         </div>
@@ -84,7 +84,7 @@ function ToolPage() {
         <p className="mt-6 rounded-xl border border-border px-4 py-3 text-sm text-muted-foreground">
           {t("tools.comingSoon")}
         </p>
-      </main>
+      </div>
     </div>
   );
 }
