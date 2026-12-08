@@ -502,6 +502,23 @@ async function runSmoke(opts) {
       child.pid;
     report.pass('app-process', `pid ${appPid}`);
 
+    // The collector loads the ONNX model from this cache with remote models
+    // disabled; a missing HF_CACHE_DIR sends transformers.js to the package's
+    // own models dir and the first ingest fails air-gapped.
+    const expectedModels = path.join(dataRoot, 'models');
+    const envProblems = [];
+    for (const pid of manifest.pids) {
+      const env = readEnviron(pid);
+      if (env.HF_CACHE_DIR !== expectedModels) {
+        envProblems.push(`pid ${pid}: HF_CACHE_DIR=${env.HF_CACHE_DIR ?? 'unset'}`);
+      }
+    }
+    if (envProblems.length > 0) {
+      report.fail('hf-cache-env', `${envProblems.join(' | ')} (expected ${expectedModels})`);
+      return 1;
+    }
+    report.pass('hf-cache-env', expectedModels);
+
     const nitro = manifest.nitroPort;
     const apiPort = manifest.apiPort;
 
