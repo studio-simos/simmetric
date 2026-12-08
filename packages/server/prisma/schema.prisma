@@ -273,6 +273,12 @@ model User {
   // widget's settings, never lifecycle). onDelete: Cascade via the
   // widget_users.userId FK (workspace-access idiom).
   widgetGrants WidgetUser[]
+  // Phase 263 (IMG-01/IMG-06, security review): generated-image rows carry the
+  // generating user's PII (masked prompt, params). onDelete: Cascade via the
+  // generated_images.userId FK; the DELETE /api/users/:id arm still purges the
+  // rows and their storage objects explicitly BEFORE the user row, never a
+  // bare cascade in the request path.
+  generatedImages GeneratedImage[]
 
   @@map("users")
 }
@@ -1137,6 +1143,9 @@ model GeneratedImage {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   chat         Chat?        @relation(fields: [chatId], references: [id], onDelete: SetNull)
+  // Security review (2026-12-08): the generating user's PII rides this row;
+  // the FK restores the schema's user-cascade convention on a hard delete.
+  generatedImage User       @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([workspaceId, createdAt])
