@@ -112,6 +112,7 @@ import {
 import {
   processImageJob,
   recoverStaleImageRequests,
+  IMAGE_HOLD_TTL_MS,
 } from "../../services/images/imageJob";
 import { a1111Adapter } from "../../services/images/a1111Adapter";
 import { normalizeImage } from "../../services/images/imageNormalize";
@@ -331,7 +332,9 @@ describe("image service + job (direct tracer, A1111 path)", () => {
 
     expect(result.requestId).toEqual(expect.any(String));
     expect(result.images).toHaveLength(1);
-    expect(mockReserve).toHaveBeenCalledWith("user-1", 0);
+    expect(mockReserve).toHaveBeenCalledWith("user-1", 0, {
+      ttlMs: IMAGE_HOLD_TTL_MS,
+    });
     expect(mockSend).toHaveBeenCalledWith("image_generation", {
       requestId: result.requestId,
     });

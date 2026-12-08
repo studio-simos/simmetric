@@ -46,8 +46,9 @@ export const IMAGE_GENERATION_QUEUE = "image_generation";
  * a retry would double the work and risk a second charge. One attempt only,
  * one hour of runway (D-13 / T-263-11).
  */
+export const IMAGE_QUEUE_EXPIRE_SECONDS = 3600;
 const IMAGE_QUEUE_OPTIONS = {
-  expireInSeconds: 3600,
+  expireInSeconds: IMAGE_QUEUE_EXPIRE_SECONDS,
   retryLimit: 0,
 } as const;
 
@@ -64,8 +65,19 @@ const IMAGE_QUEUE_OPTIONS = {
 const IMAGE_SWEEP_QUEUE = "image_generation_sweep";
 const IMAGE_SWEEP_CRON = "*/15 * * * *";
 const IMAGE_STALE_MARGIN_MS = 15 * 60 * 1000;
-const IMAGE_STALE_THRESHOLD_MS =
-  IMAGE_QUEUE_OPTIONS.expireInSeconds * 1000 + IMAGE_STALE_MARGIN_MS;
+export const IMAGE_STALE_THRESHOLD_MS =
+  IMAGE_QUEUE_EXPIRE_SECONDS * 1000 + IMAGE_STALE_MARGIN_MS;
+
+/**
+ * WR-01 (Phase 263 review): the image quota hold must OUTLIVE the whole
+ * terminal path — the job's own expiry (60 min) AND the stale sweep that
+ * settles it (threshold 65 min, selected by the next quarter-hour run).
+ * Deriving the hold TTL from the same numbers keeps the three constants from
+ * drifting: a hold that expires first makes the worker's and the sweep's
+ * settle a conditional no-op, so delivered images would bill zero.
+ */
+export const IMAGE_HOLD_TTL_MS =
+  IMAGE_STALE_THRESHOLD_MS + IMAGE_STALE_MARGIN_MS;
 
 /** Bounded in-flight cancel watcher (D-02). */
 const IMAGE_CANCEL_POLL_MS = 5_000;

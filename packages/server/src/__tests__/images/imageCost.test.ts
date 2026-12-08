@@ -99,7 +99,7 @@ import {
   computeUnitCents,
   createImageRequest,
 } from "../../services/images/imageService";
-import { processImageJob } from "../../services/images/imageJob";
+import { processImageJob, IMAGE_HOLD_TTL_MS, IMAGE_STALE_THRESHOLD_MS } from "../../services/images/imageJob";
 import { a1111Adapter } from "../../services/images/a1111Adapter";
 import { normalizeImage } from "../../services/images/imageNormalize";
 import {
@@ -299,7 +299,7 @@ describe("image cost — reserve, settle and release", () => {
     const requestId = await create(3);
 
     // hold = 3 × round(0.015 × 100) = 3 × 2 = 6 (a rounded total would be 5).
-    expect(mockReserve).toHaveBeenCalledWith("user-1", 6);
+    expect(mockReserve).toHaveBeenCalledWith("user-1", 6, { ttlMs: IMAGE_HOLD_TTL_MS });
 
     mockGenerate.mockResolvedValue([
       { bytes: Buffer.from("p1"), mime: "image/png" },
@@ -353,7 +353,7 @@ describe("image cost — reserve, settle and release", () => {
     setModelPrice(null);
     const requestId = await create(2);
 
-    expect(mockReserve).toHaveBeenCalledWith("user-1", 0);
+    expect(mockReserve).toHaveBeenCalledWith("user-1", 0, { ttlMs: IMAGE_HOLD_TTL_MS });
     mockGenerate.mockResolvedValue([
       { bytes: Buffer.from("p1"), mime: "image/png" },
       { bytes: Buffer.from("p2"), mime: "image/png" },
@@ -385,5 +385,34 @@ describe("image cost — reserve, settle and release", () => {
         imageUsage: expect.objectContaining({ count: 1 }),
       }),
     );
+  });
+});
+
+describe("WR-01 — the image quota hold outlives the job and its stale sweep", () => {
+  it("derives a hold TTL strictly beyond the sweep threshold and the old 30-minute TTL", () => {
+    expect(IMAGE_HOLD_TTL_MS).toBeGreaterThan(IMAGE_STALE_THRESHOLD_MS);
+    expect(IMAGE_HOLD_TTL_MS).toBeGreaterThan(30 * 60 * 1000);
+    expect(IMAGE_HOLD_TTL_MS).toBeGreaterThan(31 * 60 * 1000);
+  });
+
+  it("reserves with the long-lived TTL so a request past the old TTL still settles exactly once", async () => {
+    setModelPrice(new Prisma.Decimal("0.015"));
+    mockReserve.mockImplementation(
+      async (
+        _userId: string,
+        _cents: number,
+        opts?: { ttlMs?: number },
+      ) => {
+        expect(opts?.ttlMs).toBe(IMAGE_HOLD_TTL_MS);
+        return { holdId: "hold-1", estimateCents: 2 };
+      },
+    );
+
+    const requestId = await create(1);
+    await processImageJob({ requestId });
+
+    expect(mockSettle).toHaveBeenCalledTimes(1);
+    expect(mockSettle.mock.calls[0]![0]).toBe("hold-1");
+    expect(mockSettle.mock.calls[0]![1]).toBe(2);
   });
 });

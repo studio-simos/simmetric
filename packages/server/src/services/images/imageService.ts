@@ -45,7 +45,7 @@ import { runInlet } from "../../filters/filterChain";
 import type { FilterContext } from "../../filters/types";
 import { reserveCostQuota, settleCostHold } from "../costQuotaService";
 import { send } from "../jobQueue";
-import { IMAGE_GENERATION_QUEUE } from "./imageJob";
+import { IMAGE_GENERATION_QUEUE, IMAGE_HOLD_TTL_MS } from "./imageJob";
 import { ImageEngineError } from "./types";
 
 export interface CreateImageRequestInput {
@@ -276,9 +276,14 @@ export async function createImageRequest(
     : undefined;
 
   // THE cost formula (see the module header). One hold for the request.
+  // WR-01: the image hold outlives the job expiry AND the stale sweep that
+  // settles it — otherwise the sweep's settle would be a no-op and delivered
+  // images would bill zero.
   const unitCents = computeUnitCents(model.pricePerImage);
   const holdCents = count * unitCents;
-  const hold = await reserveCostQuota(input.userId, holdCents);
+  const hold = await reserveCostQuota(input.userId, holdCents, {
+    ttlMs: IMAGE_HOLD_TTL_MS,
+  });
 
   const requestId = randomUUID();
   const currency = model.currency ?? "USD";

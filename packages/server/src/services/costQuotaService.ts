@@ -573,7 +573,9 @@ export async function reserveUsageHold(
 export async function reserveCostQuota(
   principalId: string,
   estimateCents: number,
+  opts?: { ttlMs?: number },
 ): Promise<{ holdId: string; estimateCents: number }> {
+  const ttlMs = opts?.ttlMs ?? QUOTA_HOLD_TTL_MS;
   const resolution = await resolveCostQuota(principalId);
   if (resolution.limitCents == null) {
     return { holdId: "", estimateCents: 0 };
@@ -617,7 +619,7 @@ export async function reserveCostQuota(
         userId: principalId,
         kind: COST_KIND,
         estimateCents,
-        expiresAt: new Date(Date.now() + QUOTA_HOLD_TTL_MS),
+        expiresAt: new Date(Date.now() + ttlMs),
       },
     });
     return { holdId: hold.id, estimateCents };

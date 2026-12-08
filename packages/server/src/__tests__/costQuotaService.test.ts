@@ -380,6 +380,18 @@ describe("reserveCostQuota (D-03 gate)", () => {
     expect(created.expiresAt.getTime()).toBeGreaterThan(Date.now() + QUOTA_HOLD_TTL_MS - 60_000);
     expect(quotaBalance.update).toHaveBeenCalledWith({ where: { id: "bal1" }, data: { limitCents: 1000 } });
   });
+
+  it("WR-01: honours an explicit ttlMs so an image hold outlives the 30-minute reaper", async () => {
+    userTable.findUnique.mockResolvedValue(userWithLimit as never);
+    primeBalance(balanceRow);
+    primeHoldCreate();
+    const before = Date.now();
+    const ttlMs = 90 * 60 * 1000;
+    await reserveCostQuota("u1", 4, { ttlMs });
+    const created = quotaHold.create.mock.calls[0][0].data;
+    expect(created.expiresAt.getTime()).toBeGreaterThanOrEqual(before + ttlMs - 5_000);
+    expect(created.expiresAt.getTime()).toBeGreaterThan(Date.now() + QUOTA_HOLD_TTL_MS);
+  });
   it("OVER-limit: count===0 → QuotaError 409 with the cost family payload (D-11)", async () => {
     userTable.findUnique.mockResolvedValue(userWithLimit as never);
     primeBalance({ ...balanceRow, spentCents: 998 });
