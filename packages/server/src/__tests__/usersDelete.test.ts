@@ -23,9 +23,13 @@ import "./helpers/setupEnv";
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  const mock = createMockPrisma();
   return {
     __esModule: true,
-    default: createMockPrisma().prisma,
+    default: mock.prisma,
+    // Phase 263 (security review): the image purge reads/deletes across orgs
+    // through the UNEXTENDED client — same mock instance, so assertions see it.
+    prismaUnscoped: mock.prisma,
     withSoftDelete: (where: Record<string, unknown>) => where,
   };
 });
@@ -78,6 +82,17 @@ jest.mock("../services/personalWorkspaceService", () => ({
   PersonalWorkspaceConflictError: class extends Error {},
 }));
 
+// Phase 263 (security review): the user-delete arm resolves a storage provider
+// per organization to unlink the generated-image bytes. Pin a fake provider so
+// the suite never touches LocalFS/S3.
+jest.mock("../services/storageProvider", () => {
+  const actual = jest.requireActual("../services/storageProvider");
+  return {
+    ...actual,
+    getStorageProvider: jest.fn(async () => ({ delete: jest.fn(async () => undefined) })),
+  };
+});
+
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
@@ -124,6 +139,8 @@ beforeEach(() => {
   (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.user.delete as jest.Mock).mockResolvedValue(deletedUserRow);
   (prisma.project.findMany as jest.Mock).mockResolvedValue([]);
+  // Phase 263 (security review): the image purge defaults to "no rows".
+  (prisma.generatedImage.findMany as jest.Mock).mockResolvedValue([]);
 });
 
 function deleteAsAdmin(id: string) {
@@ -191,5 +208,51 @@ describe("DELETE /api/users/:id — delete-user contract", () => {
     const res = await deleteAsAdmin(TARGET_ID);
     expect(res.status).toBe(404);
     expect(res.body.error).toBe("User not found");
+  });
+
+  // Phase 263 (IMG-01/IMG-06, security review): generated_images carried a bare
+  // TEXT userId with no FK and no purge arm — a hard user delete left the PII
+  // rows behind (soft-deleted only by luck of other code) and orphaned their
+  // bytes. This pins the closed seam: bytes unlinked per owning org, rows
+  // deleted explicitly, both BEFORE the user row.
+  it("purges generated-image bytes and rows BEFORE the user hard-delete", async () => {
+    const { getStorageProvider } = require("../services/storageProvider") as {
+      getStorageProvider: jest.Mock;
+    };
+    getStorageProvider.mockClear();
+    const unlink = jest.fn(async (_key: string) => undefined);
+    getStorageProvider.mockResolvedValue({ delete: unlink });
+    (prisma.generatedImage.findMany as jest.Mock).mockResolvedValue([
+      { organizationId: "org-1", storageKey: "org-1/users/u/images/1.png" },
+      { organizationId: "org-2", storageKey: "org-2/users/u/images/2.png" },
+    ]);
+    (prisma.generatedImage.deleteMany as jest.Mock).mockResolvedValue({ count: 2 });
+
+    const res = await deleteAsAdmin(TARGET_ID);
+    expect(res.status).toBe(200);
+
+    // Cross-org read through the unextended client: the tenant extension would
+    // hide every org but the active one and orphan their bytes.
+    expect(prisma.generatedImage.findMany).toHaveBeenCalledWith({
+      where: { userId: TARGET_ID, storageKey: { not: null } },
+      select: { organizationId: true, storageKey: true },
+    });
+    expect(getStorageProvider).toHaveBeenCalledWith("org-1");
+    expect(getStorageProvider).toHaveBeenCalledWith("org-2");
+    expect(unlink.mock.calls.map((call) => call[0])).toEqual([
+      "org-1/users/u/images/1.png",
+      "org-2/users/u/images/2.png",
+    ]);
+
+    // NO generated_images row survives the hard delete: the explicit deleteMany
+    // carries the user filter and runs before prisma.user.delete (the FK
+    // cascade is only the DB backstop).
+    expect(prisma.generatedImage.deleteMany).toHaveBeenCalledWith({
+      where: { userId: TARGET_ID },
+    });
+    const rowDeleteOrder =
+      (prisma.generatedImage.deleteMany as jest.Mock).mock.invocationCallOrder[0] ?? 0;
+    const userDeleteOrder = (prisma.user.delete as jest.Mock).mock.invocationCallOrder[0] ?? 0;
+    expect(rowDeleteOrder).toBeLessThan(userDeleteOrder);
   });
 });

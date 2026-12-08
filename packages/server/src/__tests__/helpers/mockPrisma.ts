@@ -278,6 +278,10 @@ export function createMockPrisma() {
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(async () => ({ count: 0 })),
+      // Security review (2026-12-08): DELETE /api/users/:id purges the user's
+      // image rows explicitly before the hard delete — the delegate needs the
+      // deleteMany arm or the users route suite crashes (missing-delegate class).
+      deleteMany: jest.fn(async () => ({ count: 0 })),
       count: jest.fn(),
       delete: jest.fn(),
     },

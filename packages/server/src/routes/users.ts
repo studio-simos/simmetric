@@ -12,7 +12,8 @@ import { requireAdmin } from "../middleware/rbac";
 import { invalidateAuthCache } from "../services/authService";
 import { updateUserSchema, createPersonalWorkspaceSchema } from "@simmetric-chat/shared";
 import { createPersonalWorkspace, PersonalWorkspaceConflictError } from "../services/personalWorkspaceService";
-import prisma from "../utils/prisma";
+import prisma, { prismaUnscoped } from "../utils/prisma";
+import { getStorageProvider, type StorageProvider } from "../services/storageProvider";
 import { logEvent } from "../services/eventLogService";
 
 // Phase 185 (T-185-10, Pitfall-2 grep-gate): the findUnique site(s) in this
@@ -509,6 +510,32 @@ router.delete("/:id", authMiddleware, tenantContextMiddleware, requireAdmin, asy
   }
 
   try {
+    // Phase 263 (IMG-01/IMG-06, security review): generated-image rows are the
+    // user's PII and their bytes live under the org storage trees. Purge them
+    // FIRST: a provider failure then leaves the user intact (the request 500s
+    // and a retry is possible) instead of orphaning objects behind a deleted
+    // row. The read and the row delete use the UNEXTENDED client on purpose —
+    // User is a global identity and this hard delete is global, while the
+    // tenant extension would only surface the ACTIVE org's rows and silently
+    // leave every other org's image bytes behind.
+    const imageRows = await prismaUnscoped.generatedImage.findMany({
+      where: { userId: targetId, storageKey: { not: null } },
+      select: { organizationId: true, storageKey: true },
+    });
+    const providersByOrg = new Map<string, StorageProvider>();
+    for (const image of imageRows) {
+      if (!image.storageKey) continue;
+      let provider = providersByOrg.get(image.organizationId);
+      if (!provider) {
+        provider = await getStorageProvider(image.organizationId);
+        providersByOrg.set(image.organizationId, provider);
+      }
+      await provider.delete(image.storageKey);
+    }
+    // Explicit per-row delete BEFORE the user row (the purger's never-a-bare-
+    // cascade doctrine; the FK's ON DELETE CASCADE remains the DB backstop).
+    await prismaUnscoped.generatedImage.deleteMany({ where: { userId: targetId } });
+
     // Clean up user relations first
     await prisma.userRole.deleteMany({ where: { userId: targetId } });
     await prisma.projectAccess.deleteMany({ where: { userId: targetId } });
