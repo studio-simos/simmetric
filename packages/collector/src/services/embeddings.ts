@@ -133,8 +133,15 @@ class LocalEmbeddingProvider implements EmbeddingProvider {
       // it); HF_CACHE_DIR is the documented air-gap cache dir the desktop
       // shell seeds. Either wins over the package default, so the bundled
       // `<data>/models` cache is found with allowRemoteModels=false.
-      env.cacheDir =
-        process.env.XENOVA_CACHE_DIR || process.env.HF_CACHE_DIR || env.cacheDir;
+      // transformers.js resolves an air-gapped load from `localModelPath`
+      // (`<path>/<modelId>/<file>`), NOT from `cacheDir` (which only holds
+      // hub downloads) — set both or the pipeline ignores the seed.
+      const bundledCacheDir =
+        process.env.XENOVA_CACHE_DIR || process.env.HF_CACHE_DIR;
+      if (bundledCacheDir) {
+        env.cacheDir = bundledCacheDir;
+        env.localModelPath = bundledCacheDir;
+      }
       const progress_callback = (progress: { status?: string; file?: string; progress?: number }) => {
         const parts = [
           `[embeddings] model load progress: ${progress.status ?? ""}`,
@@ -226,7 +233,12 @@ class HuggingFaceLocalEmbeddingProvider implements EmbeddingProvider {
       // A cache miss throws at pipeline() load time, NOT a silent network attempt.
       env.allowRemoteModels = false;
       env.allowLocalModels = true;
-      env.cacheDir = process.env.HF_CACHE_DIR || env.cacheDir;
+      if (process.env.HF_CACHE_DIR) {
+        // localModelPath is what an allowRemoteModels=false load reads;
+        // cacheDir only holds hub downloads.
+        env.cacheDir = process.env.HF_CACHE_DIR;
+        env.localModelPath = process.env.HF_CACHE_DIR;
+      }
       // dtype: "q8" works identically in HF v4 (no change needed — v4 API
       // is identical to v3 per RESEARCH; never pass `quantized` which would
       // silently load fp32, 5x larger/slower).

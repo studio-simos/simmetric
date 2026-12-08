@@ -194,6 +194,8 @@ describe("HuggingFaceLocalEmbeddingProvider (D-04 v4 air-gap)", () => {
     const provider2 = await freshGet("Xenova/all-MiniLM-L6-v2");
     await provider2.embed(["trigger"]);
     expect(mockEnv.cacheDir).toBe("/tmp/hf-v4-custom-cache");
+    // An air-gapped load reads localModelPath, not cacheDir.
+    expect(mockEnv.localModelPath).toBe("/tmp/hf-v4-custom-cache");
     delete process.env.HF_CACHE_DIR;
   });
 

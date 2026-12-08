@@ -668,21 +668,28 @@ async function runSmoke(opts) {
     }
     report.pass('document-upload');
 
-    const document = await waitFor(
-      async () => {
-        const response = await apiJson({ port: nitro, path: `/api/documents/${documentId}`, token });
-        if (response.status !== 200) return null;
-        const status = normalizeDocumentStatus(response.json?.status);
-        if (status === 'completed') return response.json;
-        if (status === 'failed' || status === 'cancelled') {
-          throw new Error(
-            `document ${status}: ${response.json?.statusMessage || response.text.slice(0, 200)}`,
-          );
-        }
-        return null;
-      },
-      { timeoutMs: DOCUMENT_TIMEOUT_MS, intervalMs: 1500 },
-    );
+    let document = null;
+    try {
+      document = await waitFor(
+        async () => {
+          const response = await apiJson({ port: nitro, path: `/api/documents/${documentId}`, token });
+          if (response.status !== 200) return null;
+          const status = normalizeDocumentStatus(response.json?.status);
+          if (status === 'completed') return response.json;
+          if (status === 'failed' || status === 'cancelled') {
+            throw new Error(
+              `document ${status}: ${response.json?.statusMessage || response.text.slice(0, 200)}`,
+            );
+          }
+          return null;
+        },
+        { timeoutMs: DOCUMENT_TIMEOUT_MS, intervalMs: 1500 },
+      );
+    } catch (error) {
+      const collectorLog = tailLog(path.join(dataRoot, 'logs', 'collector.log'), 20);
+      report.fail('document-completed', `${error.message}${collectorLog ? `\n${collectorLog}` : ''}`);
+      return 1;
+    }
     if (!document) {
       report.fail('document-completed', `document ${documentId} never reached completed`);
       return 1;

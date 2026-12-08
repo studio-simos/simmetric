@@ -127,8 +127,14 @@ export class CrossEncoderReranker {
       env.allowLocalModels = true;
       // D-04: RERANKER_CACHE_DIR wins over HF_CACHE_DIR (reranker may share the
       // embed cache or pin a separate dir for the larger reranker model).
-      env.cacheDir =
-        process.env.RERANKER_CACHE_DIR || process.env.HF_CACHE_DIR || env.cacheDir;
+      // As with the embedder, an air-gapped load resolves from localModelPath,
+      // not cacheDir — set both to the seeded cache.
+      const bundledRerankerDir =
+        process.env.RERANKER_CACHE_DIR || process.env.HF_CACHE_DIR;
+      if (bundledRerankerDir) {
+        env.cacheDir = bundledRerankerDir;
+        env.localModelPath = bundledRerankerDir;
+      }
       this.tokenizer = await AutoTokenizer.from_pretrained(this.modelName);
       this.model = await AutoModelForSequenceClassification.from_pretrained(
         this.modelName,
