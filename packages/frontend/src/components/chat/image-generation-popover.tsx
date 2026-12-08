@@ -34,6 +34,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
+import { readLastImageModel, writeLastImageModel } from "@/lib/image-model-preference";
 import type { ImageEngine, ImageModelOption } from "@/lib/image-types";
 import { cn } from "@/lib/utils";
 import { useImageModels } from "@/queries/use-image-models";
@@ -66,6 +67,11 @@ const SIZE_PRESETS: Record<
 };
 
 const COUNT_OPTIONS = Array.from({ length: IMAGE_MAX_COUNT }, (_, index) => index + 1);
+
+/** The complete preset set of one engine (UI-SPEC §A). */
+export function sizePresetsFor(engine: ImageEngine) {
+  return SIZE_PRESETS[engine];
+}
 
 /** A 402 is the licence, a 403 the permission, anything else generic (D-18). */
 function imageRequestErrorKey(error: unknown): string {
@@ -128,7 +134,17 @@ export function ImageGenerationPopover({
   const handleOpenChange = (next: boolean) => {
     if (!chatId) return;
     setOpen(next);
-    if (next) setErrorKey(null);
+    if (!next) return;
+    setErrorKey(null);
+    // D-03: reopen on the last model used in this workspace when it is still
+    // in the catalog, otherwise the first available one. Read only here, in an
+    // event handler after mount — never at import (SSR).
+    const preferred = workspaceId ? readLastImageModel(workspaceId) : null;
+    if (preferred && models.some((model) => model.id === preferred)) {
+      setModelId(preferred);
+    } else if (models.length > 0) {
+      setModelId(models[0]?.id ?? null);
+    }
   };
 
   const handleModelChange = (nextId: string) => {
@@ -211,6 +227,7 @@ export function ImageGenerationPopover({
     create.mutate(parsedRequest.data, {
       onSuccess: () => {
         // The card is the feedback (UI-SPEC §A): close and clear, no toast.
+        if (workspaceId) writeLastImageModel(workspaceId, selectedModel.id);
         setOpen(false);
         setPrompt("");
         setNegativePrompt("");

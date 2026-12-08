@@ -53,7 +53,10 @@ vi.mock("@/lib/api", () => {
 
 import "@/i18n";
 import { i18n } from "@/i18n";
-import { ImageGenerationPopover } from "@/components/chat/image-generation-popover";
+import {
+  ImageGenerationPopover,
+  sizePresetsFor,
+} from "@/components/chat/image-generation-popover";
 import { ImageRequestCards } from "@/components/chat/image-request-cards";
 
 const CHAT_ID = "dddddddd-0000-4000-8000-0000000000d1";
@@ -94,6 +97,7 @@ beforeEach(() => {
   state.cancelMutate = vi.fn();
   state.status = undefined;
   state.list = [];
+  window.localStorage.clear();
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver =
     (globalThis as { ResizeObserver?: unknown }).ResizeObserver ?? ResizeObserverStub;
   URL.createObjectURL = vi.fn(() => "blob:image-1");
@@ -236,6 +240,110 @@ describe("ImageGenerationPopover", () => {
     expect(screen.getByText(i18n.t("image.card.title"))).toBeTruthy();
     expect(screen.getByRole("img").getAttribute("alt")).toBe(
       i18n.t("image.card.alt", { prompt: "MASKED:a cat" }),
+    );
+  });
+
+  it("offers exactly the UI-SPEC preset set for each engine", () => {
+    expect(sizePresetsFor("openai").map((preset) => preset.label)).toEqual([
+      "1024×1024",
+      "1024×1792",
+      "1792×1024",
+    ]);
+    expect(sizePresetsFor("gemini").map((preset) => preset.label)).toEqual([
+      "1:1 (1024×1024)",
+      "4:3 (1365×1024)",
+      "3:2 (1536×1024)",
+      "16:9 (1792×1024)",
+      "9:16 (1024×1792)",
+    ]);
+    expect(sizePresetsFor("a1111").map((preset) => preset.label)).toEqual([
+      "512×512",
+      "768×768",
+      "1024×1024",
+      "1024×1536",
+      "1536×1024",
+    ]);
+  });
+
+  it("reopens on the last model used in the workspace when it is still available", () => {
+    window.localStorage.setItem("simmetric.lastImageModel:ws-1", A1111_MODEL.id);
+    state.models = [OPENAI_MODEL, A1111_MODEL];
+
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const panel = openPanel();
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.promptLabel")), {
+      target: { value: "a dog" },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.submit") }),
+    );
+
+    expect(state.createMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: A1111_MODEL.id, width: 512, height: 512 }),
+      expect.any(Object),
+    );
+  });
+
+  it("submits the A1111-only fields and no unsupported parameter for a remote engine", () => {
+    state.models = [A1111_MODEL];
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const panel = openPanel();
+
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.promptLabel")), {
+      target: { value: "a castle" },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.advanced") }),
+    );
+    fireEvent.change(
+      within(panel).getByLabelText(i18n.t("image.composer.negativePrompt")),
+      { target: { value: "blurry" } },
+    );
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.seed")), {
+      target: { value: "42" },
+    });
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.steps")), {
+      target: { value: "20" },
+    });
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.cfgScale")), {
+      target: { value: "7" },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.submit") }),
+    );
+
+    expect(state.createMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        negativePrompt: "blurry",
+        seed: 42,
+        steps: 20,
+        cfgScale: 7,
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it("rejects a non-numeric seed and never posts", () => {
+    state.models = [A1111_MODEL];
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const panel = openPanel();
+
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.promptLabel")), {
+      target: { value: "a castle" },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.advanced") }),
+    );
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.seed")), {
+      target: { value: "abc" },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.submit") }),
+    );
+
+    expect(state.createMutate).not.toHaveBeenCalled();
+    expect(within(panel).getByRole("alert").textContent).toBe(
+      i18n.t("image.composer.seedInvalid"),
     );
   });
 });
