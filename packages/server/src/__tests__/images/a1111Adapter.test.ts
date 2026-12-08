@@ -91,6 +91,29 @@ describe("a1111Adapter", () => {
     expect(mockPost).not.toHaveBeenCalled();
   });
 
+  it("IN-02: honours ctx.egressEnv instead of the ambient NETWORK_EGRESS_BLOCKED", async () => {
+    const original = process.env.NETWORK_EGRESS_BLOCKED;
+    process.env.NETWORK_EGRESS_BLOCKED = "1";
+    try {
+      mockPost.mockResolvedValue({
+        status: 200,
+        data: { images: [Buffer.from("public-host-image").toString("base64")] },
+      });
+
+      const result = await a1111Adapter.generate(
+        { prompt: "a cat", count: 1 },
+        // TEST-NET-3 public literal; the injected env turns the switch OFF.
+        { baseUrl: "http://203.0.113.10:7860", egressEnv: {} },
+      );
+
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(result).toHaveLength(1);
+    } finally {
+      if (original === undefined) delete process.env.NETWORK_EGRESS_BLOCKED;
+      else process.env.NETWORK_EGRESS_BLOCKED = original;
+    }
+  });
+
   it("maps a connection failure to image.engine_unreachable", async () => {
     mockPost.mockRejectedValue(new Error("connect ECONNREFUSED"));
 

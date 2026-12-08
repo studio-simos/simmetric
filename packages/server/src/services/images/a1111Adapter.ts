@@ -98,7 +98,9 @@ export const a1111Adapter: ImageAdapter = {
     // adapter does not perform a second DNS lookup before the connect.
     let validated: URL;
     try {
-      validated = await assertImageEgressAllowed(ctx.baseUrl);
+      // IN-02 (Phase 263 review): honour the injectable egress env exactly as
+      // the two remote adapters do — the test seam, never the ambient switch.
+      validated = await assertImageEgressAllowed(ctx.baseUrl, ctx.egressEnv);
     } catch (err) {
       if (err instanceof ImageEngineError) throw err;
       // A blocked base URL (invalid, cloud-metadata, link-local, ULA) is an
