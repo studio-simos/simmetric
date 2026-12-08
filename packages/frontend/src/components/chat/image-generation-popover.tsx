@@ -359,7 +359,7 @@ export function ImageGenerationPopover({
               setErrorKey(null);
             }}
             onKeyDown={handlePromptKeyDown}
-            className="max-h-40 resize-none"
+            className="field-sizing-content max-h-40 resize-none"
           />
         </div>
 
