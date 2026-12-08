@@ -72,6 +72,17 @@ export interface CreatedImageRow {
   [key: string]: unknown;
 }
 
+/**
+ * The authenticated actor for a service read. Every read/cancel is scoped on
+ * BOTH the actor id and its workspace: the ALS org merge is a tenancy filter,
+ * not an authorization boundary, so passing a foreign workspaceId alone must
+ * never expose another user's row.
+ */
+export interface ImageActor {
+  userId: string;
+  workspaceId: string;
+}
+
 export interface CreateImageRequestResult {
   requestId: string;
   images: CreatedImageRow[];
@@ -334,36 +345,64 @@ export async function createImageRequest(
   return { requestId, images: created };
 }
 
-/** Read one request's rows (status polling). Workspace-scoped; org via ALS. */
-export async function getImageRequest(requestId: string, workspaceId: string) {
+/**
+ * Read one request's rows (status polling). Scoped on the actor's user id and
+ * workspace; a foreign workspace or user gets an empty array — the same shape
+ * as a missing request (non-enumerating).
+ */
+export async function getImageRequest(requestId: string, actor: ImageActor) {
   return prisma.generatedImage.findMany({
-    where: { requestId, workspaceId },
+    where: {
+      requestId,
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+      deletedAt: null,
+    },
     orderBy: { createdAt: "asc" },
   });
 }
 
-/** Resolve one image row for the authenticated streaming route. */
-export async function getImageForServing(imageId: string, workspaceId: string) {
+/**
+ * Resolve one image row for the authenticated streaming route. The row must
+ * belong to the actor and its workspace; anything else resolves to null, the
+ * same shape as a missing row.
+ */
+export async function getImageForServing(imageId: string, actor: ImageActor) {
   return prisma.generatedImage.findFirst({
-    where: { id: imageId, workspaceId, deletedAt: null },
+    where: {
+      id: imageId,
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+      deletedAt: null,
+    },
   });
 }
 
 /**
  * Mark a request cancelled (D-02). Idempotent: unknown ids return null and a
- * terminal request is returned unchanged. The worker observes the flag and
- * discards a late engine response.
+ * terminal request is returned unchanged. The read, the flag write and the
+ * final read are all scoped on the actor so a foreign user/workspace cannot
+ * cancel (or observe) another principal's request.
  */
-export async function cancelImageRequest(requestId: string, workspaceId: string) {
+export async function cancelImageRequest(
+  requestId: string,
+  actor: ImageActor,
+) {
   const rows = await prisma.generatedImage.findMany({
-    where: { requestId, workspaceId },
+    where: {
+      requestId,
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+      deletedAt: null,
+    },
   });
   if (rows.length === 0) return null;
 
   await prisma.generatedImage.updateMany({
     where: {
       requestId,
-      workspaceId,
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
       status: { in: ["queued", "running"] },
       cancelRequestedAt: null,
     },
@@ -371,7 +410,11 @@ export async function cancelImageRequest(requestId: string, workspaceId: string)
   });
 
   return prisma.generatedImage.findMany({
-    where: { requestId, workspaceId },
+    where: {
+      requestId,
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+    },
     orderBy: { createdAt: "asc" },
   });
 }

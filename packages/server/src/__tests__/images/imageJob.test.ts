@@ -386,7 +386,10 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
       count: 1,
     });
 
-    const cancelled = await cancelImageRequest(result.requestId, "workspace-1");
+    const cancelled = await cancelImageRequest(result.requestId, {
+      userId: "user-1",
+      workspaceId: "workspace-1",
+    });
     expect(cancelled?.[0]?.cancelRequestedAt).toBeInstanceOf(Date);
 
     await processImageJob({ requestId: result.requestId });
