@@ -265,8 +265,8 @@ describe("resolveProviderConfig", () => {
       expect(result!.type).toBe("openai");
       expect(result!.model).toBe("gpt-4o");
       expect(prisma.provider.findFirst).toHaveBeenCalledWith({
-        where: { isDefault: true, isEnabled: true },
-        include: { models: { where: { isEnabled: true, isAvailable: true } } },
+        where: { isDefault: true, isEnabled: true, kind: "text" },
+        include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
       });
     });
 
