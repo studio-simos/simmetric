@@ -25,6 +25,11 @@ import { buildGeminiRequestBody, extractGeminiText } from "./geminiRequest";
 import { recordProviderCall } from "./privacyLedgerService";
 import type { AbortableAsyncIterator, ProgressResponse } from "ollama";
 import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, type ProviderConfig, type ProviderType, type EndpointType } from "@simmetric-chat/shared";
+// Phase 263 (F7): model discovery is egress too. The shared destination-keyed
+// guard runs before any dispatch so an air-gapped install cannot discover
+// models over the network while generation is already blocked.
+import { assertImageEgressAllowed } from "./images/egressGuard";
+import { ImageEngineError } from "./images/types";
 import {
   EMBEDDING_PATTERNS,
   CAPABILITY_OVERRIDES,
@@ -512,6 +517,21 @@ async function discoverImageModels(
   provider: { baseUrl: string; imageEngine: string | null },
   apiKey: string | null,
 ): Promise<DiscoveredModel[]> {
+  // Phase 263 (F7): discovery is egress. Validate the RESOLVED destination
+  // once, before any dispatch, so `NETWORK_EGRESS_BLOCKED` covers discovery
+  // exactly as it covers generation: a public destination is refused, and a
+  // cloud-metadata/link-local/URA target is refused unconditionally. This runs
+  // before any DNS/HTTP from the engine-specific handlers below.
+  try {
+    await assertImageEgressAllowed(provider.baseUrl);
+  } catch (err) {
+    // A typed egress refusal keeps its code so refreshModels records it in
+    // lastError and a caller can map it; the guard's validation faults
+    // (invalid URL, metadata, link-local) become the stable operator message.
+    if (err instanceof ImageEngineError) throw err;
+    throw new Error("The configured image engine URL is not allowed", { cause: err });
+  }
+
   switch (provider.imageEngine) {
     case "openai":
       return discoverOpenAIModels(provider.baseUrl, apiKey);

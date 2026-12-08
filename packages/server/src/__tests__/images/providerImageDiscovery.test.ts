@@ -62,10 +62,22 @@ const a1111Row = {
   models: [],
 };
 
+// The egress guard reads process.env by default; each test that flips the
+// switch restores the ambient value so CI's air-gap run is unaffected.
+const ORIGINAL_EGRESS = process.env.NETWORK_EGRESS_BLOCKED;
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockAxiosGet.mockReset();
   mockAxiosPost.mockReset();
+});
+
+afterEach(() => {
+  if (ORIGINAL_EGRESS === undefined) {
+    delete process.env.NETWORK_EGRESS_BLOCKED;
+  } else {
+    process.env.NETWORK_EGRESS_BLOCKED = ORIGINAL_EGRESS;
+  }
 });
 
 describe("refreshModels — image branch (D-04)", () => {
@@ -176,5 +188,59 @@ describe("refreshModels — image branch (D-04)", () => {
     const upsert = (prisma.providerModel.upsert as jest.Mock).mock.calls[0][0];
     expect(upsert.create.isImage).toBe(false);
     expect(upsert.update.isImage).toBe(false);
+  });
+});
+
+describe("refreshModels — image discovery egress (F7)", () => {
+  beforeEach(() => {
+    // The air-gap switch is ON; the guard reads process.env at call time.
+    process.env.NETWORK_EGRESS_BLOCKED = "1";
+    (prisma.providerModel.upsert as jest.Mock).mockResolvedValue({});
+    (prisma.provider.update as jest.Mock).mockResolvedValue({});
+  });
+
+  it("blocks an openai image provider pointing at a public destination before any HTTP call", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
+      ...a1111Row,
+      imageEngine: "openai",
+      // TEST-NET-3 public literal: classification needs no DNS.
+      baseUrl: "http://203.0.113.10:8000/v1",
+    });
+
+    await expect(refreshModels("p-img")).rejects.toMatchObject({
+      code: "image.egress_blocked",
+    });
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    // refreshModels records the refusal in lastError before rethrowing.
+    expect(prisma.provider.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          lastError: expect.stringMatching(/air-gap/i),
+        }),
+      }),
+    );
+  });
+
+  it("blocks an a1111 image provider pointing at a public destination before any HTTP call", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
+      ...a1111Row,
+      imageEngine: "a1111",
+      baseUrl: "http://203.0.113.10:7860",
+    });
+
+    await expect(refreshModels("p-img")).rejects.toMatchObject({
+      code: "image.egress_blocked",
+    });
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+  });
+
+  it("still discovers a loopback a1111 engine under the air-gap switch", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue(a1111Row);
+    mockAxiosGet.mockResolvedValue({ data: [{ model_name: "local-model" }] });
+
+    await refreshModels("p-img");
+
+    expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    expect(prisma.providerModel.upsert).toHaveBeenCalledTimes(1);
   });
 });
