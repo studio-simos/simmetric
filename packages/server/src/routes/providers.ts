@@ -522,6 +522,11 @@ router.put("/:id/set-default", requirePermission("provider:read"), assertSection
     res.json(maskProvider(provider));
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
+    // Phase 263 (IMG-01, T-263-17): an image provider is not a chat default.
+    if (message === providerService.IMAGE_PROVIDER_DEFAULT_MESSAGE) {
+      res.status(400).json({ error: message });
+      return;
+    }
     logger.error("[providers] Error setting default provider", { error: message });
     res.status(500).json({ error: "Internal server error" });
   }
@@ -734,6 +739,11 @@ router.put("/:providerId/models/:modelId/set-default", requirePermission("provid
       res.status(404).json({ error: "Model not found" });
       return;
     }
+    // Phase 263 (IMG-01, T-263-17): an image model is not a chat default.
+    if (message === providerService.IMAGE_MODEL_DEFAULT_MESSAGE) {
+      res.status(400).json({ error: message });
+      return;
+    }
     logger.error("[providers] Error setting default model", { error: message });
     res.status(500).json({ error: "Internal server error" });
   }
@@ -824,6 +834,12 @@ router.put("/:id/models/:modelId/pricing", requirePermission("provider:write"), 
         inputCostPerToken: parsed.data.inputCostPerToken ?? 0,
         outputCostPerToken: parsed.data.outputCostPerToken ?? 0,
         currency: parsed.data.currency ?? "USD",
+        // Phase 263 (IMG-01, D-03, T-263-18): persist the per-image price ONLY
+        // when the body carries it — a token-only edit must never zero the
+        // image price (which would make generation free).
+        ...(parsed.data.pricePerImage !== undefined
+          ? { pricePerImage: parsed.data.pricePerImage }
+          : {}),
         lastCostUpdated: new Date(),
         lastCostUpdatedBy: req.userId ?? null,
       },
@@ -837,12 +853,19 @@ router.put("/:id/models/:modelId/pricing", requirePermission("provider:write"), 
       inputCostPerToken: parsed.data.inputCostPerToken ?? 0,
       outputCostPerToken: parsed.data.outputCostPerToken ?? 0,
       currency: parsed.data.currency ?? "USD",
+      // Phase 263 (D-03): the audit mirrors what was PERSISTED — an omitted
+      // pricePerImage was not written, so it does not appear in the payload.
+      ...(parsed.data.pricePerImage !== undefined
+        ? { pricePerImage: parsed.data.pricePerImage }
+        : {}),
     });
     // quick 261116-ojl: null-safe reads — a null column (legacy row) reports
     // the default 0 instead of null, and a plain numeric 0 is truthy-safe here.
     res.json({
       inputCostPerToken: updated.inputCostPerToken != null ? Number(updated.inputCostPerToken) : 0,
       outputCostPerToken: updated.outputCostPerToken != null ? Number(updated.outputCostPerToken) : 0,
+      // Phase 263 (D-03): same no-configured-price-means-zero rule.
+      pricePerImage: updated.pricePerImage != null ? Number(updated.pricePerImage) : 0,
       currency: updated.currency ?? "USD",
       lastCostUpdated: updated.lastCostUpdated,
       lastCostUpdatedBy: updated.lastCostUpdatedBy,
@@ -868,6 +891,8 @@ router.get("/:id/models/:modelId/pricing", requirePermission("provider:read"), a
     res.json({
       inputCostPerToken: model.inputCostPerToken != null ? Number(model.inputCostPerToken) : 0,
       outputCostPerToken: model.outputCostPerToken != null ? Number(model.outputCostPerToken) : 0,
+      // Phase 263 (IMG-01, D-03): the stored per-image value, 0 when unset.
+      pricePerImage: model.pricePerImage != null ? Number(model.pricePerImage) : 0,
       currency: model.currency ?? "USD",
       lastCostUpdated: model.lastCostUpdated,
       lastCostUpdatedBy: model.lastCostUpdatedBy,
@@ -892,7 +917,9 @@ router.post("/:id/models/:modelId/pricing/reset", requirePermission("provider:wr
     // same state a newly discovered model starts in.
     await prisma.providerModel.update({
       where: { id: String(req.params.modelId) },
-      data: { inputCostPerToken: 0, outputCostPerToken: 0, currency: "USD", lastCostUpdated: new Date(), lastCostUpdatedBy: req.userId ?? null },
+      // Phase 263 (IMG-01, D-03): reset restores the per-image default 0 too —
+      // "no configured price" means 0, never NULL-N/A.
+      data: { inputCostPerToken: 0, outputCostPerToken: 0, pricePerImage: 0, currency: "USD", lastCostUpdated: new Date(), lastCostUpdatedBy: req.userId ?? null },
     });
     invalidatePricingCache(String(req.params.id), model.name);
     await logEvent("provider", String(req.params.id), "model.cost.reset", req.userId ?? null, { modelId: String(req.params.modelId) });

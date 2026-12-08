@@ -139,8 +139,15 @@ export async function listProviders() {
 
 export async function listAvailableProviders(userId?: string) {
   const providers = await prisma.provider.findMany({
-    where: { isEnabled: true },
-    include: { models: { where: { isEnabled: true, isAvailable: true }, orderBy: { name: "asc" } } },
+    // Phase 263 (IMG-01, D-03, T-263-17): the chat picker sees only text
+    // providers and non-image models. Image rows get their own surface in 264.
+    where: { isEnabled: true, kind: "text" },
+    include: {
+      models: {
+        where: { isEnabled: true, isAvailable: true, isImage: false },
+        orderBy: { name: "asc" },
+      },
+    },
     orderBy: { name: "asc" },
   });
   // Phase 209 (CLOUD-02, D-03): server-side per-user scoping of the picker
@@ -154,17 +161,22 @@ export async function listAvailableProviders(userId?: string) {
   // legacy byte-identical surface).
   const access = userId ? await getModelAccessContext(userId) : null;
   return providers
+    .filter((p) => p.kind !== "image")
     .map((p) => {
       const isOllamaCloud = p.type === "ollama" && !!p.apiKey;
       const presetNativeTools = findPresetNativeToolsReliable(p.type, p.baseUrl);
+      // Defense in depth (T-263-17): the query already excludes image rows;
+      // the in-memory filter keeps a caller that pre-loaded rows (or a mocked
+      // DB) from ever leaking one into the chat surface.
+      const chatModels = p.models.filter((m) => !m.isImage);
       const visibleModels = access
-        ? p.models.filter(
+        ? chatModels.filter(
             (m) =>
               m.isLocal ||
               access.mode === "all" ||
               access.allowed.has(`${p.id}:${m.name}`),
           )
-        : p.models;
+        : chatModels;
       if (access && access.mode === "custom" && visibleModels.length === 0) return null;
       return {
         id: p.id,
@@ -761,7 +773,20 @@ export async function refreshModels(providerId: string): Promise<number> {
 
 // ===== Missing exports needed by routes/providers.ts =====
 
+/**
+ * Phase 263 (IMG-01, T-263-17) — the chat default selector must never land on
+ * an image row. Exported so the routes map the refusal to a 400 instead of a
+ * generic 500 (the messages are English, no i18n key — like the endpoint guard).
+ */
+export const IMAGE_PROVIDER_DEFAULT_MESSAGE = "Image providers cannot be the chat default";
+export const IMAGE_MODEL_DEFAULT_MESSAGE = "Image models cannot be the chat default";
+
 export async function setDefaultProvider(id: string) {
+  const provider = await prisma.provider.findUnique({
+    where: { id },
+    select: { kind: true },
+  });
+  if (provider?.kind === "image") throw new Error(IMAGE_PROVIDER_DEFAULT_MESSAGE);
   return prisma.$transaction([
     prisma.provider.updateMany({ where: { isDefault: true }, data: { isDefault: false } }),
     prisma.provider.update({ where: { id }, data: { isDefault: true } }),
@@ -769,6 +794,13 @@ export async function setDefaultProvider(id: string) {
 }
 
 export async function setDefaultModel(modelId: string) {
+  const model = await prisma.providerModel.findUnique({
+    where: { id: modelId },
+    include: { provider: { select: { kind: true } } },
+  });
+  if (model && (model.isImage || model.provider?.kind === "image")) {
+    throw new Error(IMAGE_MODEL_DEFAULT_MESSAGE);
+  }
   return prisma.$transaction([
     prisma.providerModel.updateMany({ where: { isDefault: true }, data: { isDefault: false } }),
     prisma.providerModel.update({ where: { id: modelId }, data: { isDefault: true } }),
@@ -1025,7 +1057,9 @@ export async function resolveProviderConfig(
       where: { id: providerId },
       include: { models: true },
     });
-    if (provider && provider.isEnabled) {
+    if (provider && provider.isEnabled && provider.kind !== "image") {
+      // Phase 263 (IMG-01, T-263-17): an image provider can never serve a
+      // chat request — not even when a caller asks for it by id.
       // Phase 258 (D-10): a generic row is dispatched on its endpointType.
       const effectiveType = effectiveProviderType(provider.type, provider.endpointType);
       // Phase 209 (COSTS-01, D-06) + quick 261116-oxn: key resolution =
@@ -1042,9 +1076,9 @@ export async function resolveProviderConfig(
       // with a dead model name. Byte-identical when the model IS found.
       // 260919: the degraded config carries `degradedFrom` so the strict
       // resolver can reject it for user-facing chats.
-      const foundModel = model ? provider.models.find((m) => m.name === model) : undefined;
+      const foundModel = model ? provider.models.find((m) => m.name === model && !m.isImage) : undefined;
       const resolvedModel = foundModel ??
-        (model ? degradeToAvailableModel(provider.models, model, provider.name) : provider.models.find((m) => m.isEnabled && m.isAvailable));
+        (model ? degradeToAvailableModel(provider.models.filter((m) => !m.isImage), model, provider.name) : provider.models.find((m) => m.isEnabled && m.isAvailable && !m.isImage));
       if (resolvedModel) {
         const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
         const presetNativeTools = findPresetNativeToolsReliable(effectiveType, provider.baseUrl);
@@ -1075,8 +1109,10 @@ export async function resolveProviderConfig(
 
   // 2. Try default provider
   const defaultProvider = await prisma.provider.findFirst({
-    where: { isDefault: true, isEnabled: true },
-    include: { models: { where: { isEnabled: true, isAvailable: true } } },
+    // Phase 263 (IMG-01, T-263-17): the chat default is always a text
+    // provider with non-image models.
+    where: { isDefault: true, isEnabled: true, kind: "text" },
+    include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
   });
   if (defaultProvider) {
     // Phase 258 (D-10): a generic row is dispatched on its endpointType.
@@ -1119,8 +1155,9 @@ export async function resolveProviderConfig(
 
   // 3. Try any enabled provider
   const anyProvider = await prisma.provider.findFirst({
-    where: { isEnabled: true },
-    include: { models: { where: { isEnabled: true, isAvailable: true } } },
+    // Phase 263 (IMG-01, T-263-17): same chat-only filter as the default arm.
+    where: { isEnabled: true, kind: "text" },
+    include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
   });
   if (anyProvider) {
     // Phase 258 (D-10): a generic row is dispatched on its endpointType.
