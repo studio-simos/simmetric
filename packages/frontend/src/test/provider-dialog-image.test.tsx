@@ -237,4 +237,35 @@ describe("ProviderDialog — image rows (D-20)", () => {
     expect(lastBody()).toMatchObject({ name: "Local A1111", imageEngine: "openai" });
     expect(lastBody()).not.toHaveProperty("kind");
   });
+
+  it("con kind image la riga del tipo testuale non esiste", () => {
+    renderDialog(storedImage);
+    expect(screen.queryByLabelText("Tipo")).toBeNull();
+    expect(screen.getByLabelText("Motore immagine")).toBeInTheDocument();
+  });
+
+  it("passando a image il tipo testuale sparisce e appare il motore", () => {
+    renderDialog(textProvider);
+    expect(screen.getByLabelText("Tipo")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Motore immagine")).toBeNull();
+
+    fireEvent.change(kindSelect(), { target: { value: "image" } });
+    expect(screen.queryByLabelText("Tipo")).toBeNull();
+    expect(screen.getByLabelText("Motore immagine")).toBeInTheDocument();
+  });
+
+  it("passando a image in modifica non invia i campi testuali", async () => {
+    const { onClose } = renderDialog(textProvider);
+    fireEvent.change(kindSelect(), { target: { value: "image" } });
+    fireEvent.change(engineSelect(), { target: { value: "a1111" } });
+    fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(lastBody()).toEqual({
+      name: "Anthropic",
+      isEnabled: true,
+      kind: "image",
+      imageEngine: "a1111",
+    });
+  });
 });
