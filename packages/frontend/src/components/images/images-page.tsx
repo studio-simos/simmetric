@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -60,6 +60,9 @@ export function ImagesPage() {
 
   const noWorkspace = workspacesQuery.isSuccess && workspaceId === null;
   const items = imagesQuery.items.filter((row) => !removedIds.has(row.imageId));
+  // A11y: after a delete the focus moves to the next tile, or to the empty
+  // state when none remain — never lost to `document.body`.
+  const galleryRef = useRef<HTMLElement>(null);
 
   const openPreview = (row: ImageGalleryRowView, url: string) => {
     setPreview({ row, url });
@@ -89,7 +92,7 @@ export function ImagesPage() {
         <PageActions />
       </header>
 
-      <main className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
+      <main ref={galleryRef} className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
         {workspacesQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className={GRID_CLASS}>
             {Array.from({ length: GALLERY_SKELETON_TILES }).map((_, index) => (
@@ -129,7 +132,11 @@ export function ImagesPage() {
                 </Button>
               </div>
             ) : items.length === 0 ? (
-              <div className="flex flex-col items-center gap-3 py-10 text-center">
+              <div
+                data-gallery-empty
+                tabIndex={-1}
+                className="flex flex-col items-center gap-3 py-10 text-center focus:outline-none"
+              >
                 <p className="text-sm font-semibold">{t("image.gallery.emptyTitle")}</p>
                 <p className="text-sm text-muted-foreground">{t("image.gallery.emptyBody")}</p>
                 <Button asChild>
@@ -192,6 +199,11 @@ export function ImagesPage() {
         onClose={() => setDeleting(null)}
         onDeleted={(imageId) => {
           setRemovedIds((previous) => new Set(previous).add(imageId));
+          requestAnimationFrame(() => {
+            const nextTile = galleryRef.current?.querySelector<HTMLElement>("[data-image-tile]");
+            const emptyState = galleryRef.current?.querySelector<HTMLElement>("[data-gallery-empty]");
+            (nextTile ?? emptyState)?.focus();
+          });
         }}
       />
     </div>

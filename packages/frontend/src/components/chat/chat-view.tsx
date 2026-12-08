@@ -24,7 +24,11 @@ import { OfflineNotice } from "@/components/pwa/offline-notice";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
 import { Composer } from "@/components/chat/composer";
-import { ImageRequestCards } from "@/components/chat/image-request-cards";
+import { ImageRequestCard } from "@/components/chat/image-request-card";
+import {
+  useChatImageGroups,
+  type ImageRequestGroup,
+} from "@/components/chat/image-request-cards";
 import { ModelSelector } from "@/components/chat/model-selector";
 import { PlanBanner } from "@/components/chat/plan-banner";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -139,6 +143,11 @@ function LoadingState() {
   );
 }
 
+/** One entry of the merged chat timeline: a persisted message or an image card. */
+type ChatTimelineEntry =
+  | { kind: "message"; message: ChatMessage; index: number }
+  | { kind: "image"; group: ImageRequestGroup };
+
 export function ChatView({ threadId }: { threadId?: string }) {
   const { t } = useTranslation();
   const appName = useAppName();
@@ -183,6 +192,10 @@ export function ChatView({ threadId }: { threadId?: string }) {
   const chatsLoading = chatsQuery.isLoading;
   const chat = threadId ? chats.find((item) => item.id === threadId) : undefined;
   const messagesQuery = useChatMessages(workspaceId, chat && threadId ? threadId : null);
+  // D-04/D-07: synthetic image request cards, merged into the timeline by
+  // request time — never ChatMessage rows. One read per chat; each card polls
+  // its own status route.
+  const imageGroups = useChatImageGroups(workspaceId, threadId ?? null);
 
   const availableModelsQuery = useAvailableModels();
   const availableModels = availableModelsQuery.data ?? [];
@@ -377,6 +390,26 @@ export function ChatView({ threadId }: { threadId?: string }) {
         ]
       : [];
   const displayMessages = threadId === undefined ? localMessages : messages;
+
+  // IMG-04 (D-04/D-07) — one chronological timeline: messages and the synthetic
+  // image request cards share it, ordered by each side's earliest timestamp.
+  // The cards are NOT ChatMessage rows; the merge is client-side only.
+  const chatTimeline = useMemo<ChatTimelineEntry[]>(() => {
+    const entries: ChatTimelineEntry[] = displayMessages.map((message, index) => ({
+      kind: "message",
+      message,
+      index,
+    }));
+    if (workspaceId !== null) {
+      for (const group of imageGroups) entries.push({ kind: "image", group });
+    }
+    return entries.sort((left, right) => {
+      const leftAt = left.kind === "message" ? left.message.createdAt : left.group.earliest;
+      const rightAt = right.kind === "message" ? right.message.createdAt : right.group.earliest;
+      // Same instant: the message came first, then the request card it anchors.
+      return leftAt.localeCompare(rightAt) || (left.kind === "message" ? -1 : 1);
+    });
+  }, [displayMessages, imageGroups, workspaceId]);
 
   // WR-03: the partial notice belongs to the selected turn, not the global run.
   // A historical badge opened while another answer streams is complete.
@@ -608,36 +641,42 @@ export function ChatView({ threadId }: { threadId?: string }) {
               </div>
             ) : null}
             <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-6">
-              {displayMessages.map((message, index) => (
-                <Fragment key={message.id}>
-                  {index === displayMessages.length - 1 &&
-                  message.role === "assistant" &&
-                  message.status === "streaming" ? (
-                    <PlanBanner plan={stream.plan} />
-                  ) : null}
-                  <ChatMessageItem
-                    message={message}
-                    onSelectPrivacy={openPrivacyFor}
-                    {...(threadId !== undefined &&
-                    index === displayMessages.length - 1 &&
-                    message.role === "assistant" &&
-                    !sendChat.isStreaming
-                      ? {
-                          onRetry: () => {
-                            // PWA-03: a retry is a send — no POST while offline.
-                            if (!isOnline) return;
-                            void regenerate();
-                          },
-                        }
-                      : {})}
-                  />
-                </Fragment>
-              ))}
-              {/* D-04/D-07: synthetic image cards, recovered from the server
-                  by chatId after a reload — never a ChatMessage. */}
-              {threadId !== undefined && workspaceId !== null ? (
-                <ImageRequestCards workspaceId={workspaceId} chatId={threadId} />
-              ) : null}
+              {chatTimeline.map((entry) =>
+                entry.kind === "image" ? (
+                  workspaceId === null ? null : (
+                    <ImageRequestCard
+                      key={`image-${entry.group.requestId}`}
+                      workspaceId={workspaceId}
+                      requestId={entry.group.requestId}
+                      initialRows={entry.group.rows}
+                    />
+                  )
+                ) : (
+                  <Fragment key={entry.message.id}>
+                    {entry.index === displayMessages.length - 1 &&
+                    entry.message.role === "assistant" &&
+                    entry.message.status === "streaming" ? (
+                      <PlanBanner plan={stream.plan} />
+                    ) : null}
+                    <ChatMessageItem
+                      message={entry.message}
+                      onSelectPrivacy={openPrivacyFor}
+                      {...(threadId !== undefined &&
+                      entry.index === displayMessages.length - 1 &&
+                      entry.message.role === "assistant" &&
+                      !sendChat.isStreaming
+                        ? {
+                            onRetry: () => {
+                              // PWA-03: a retry is a send — no POST while offline.
+                              if (!isOnline) return;
+                              void regenerate();
+                            },
+                          }
+                        : {})}
+                    />
+                  </Fragment>
+                ),
+              )}
             </div>
           </>
         )}

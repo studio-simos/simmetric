@@ -198,9 +198,9 @@ export function ImageGenerationPopover({
 
   const cannotGenerate = !chatId || disabled;
 
-  /** D-27: with no conversation the panel must never open or create a chat. */
+  /** D-27 + streaming/offline: the panel never opens in a blocked state. */
   const handleOpenChange = (next: boolean) => {
-    if (!chatId) return;
+    if (!chatId || disabled) return;
     setOpen(next);
     if (!next) return;
     setErrorKey(null);
@@ -237,7 +237,7 @@ export function ImageGenerationPopover({
   };
 
   const submit = () => {
-    if (!selectedModel || !chatId || !workspaceId || create.isPending) return;
+    if (!selectedModel || !chatId || !workspaceId || disabled || create.isPending) return;
     const trimmed = prompt.trim();
     if (trimmed === "") {
       setErrorKey("image.composer.promptRequired");
@@ -506,6 +506,7 @@ export function ImageGenerationPopover({
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-disabled={cannotGenerate}
+          disabled={cannotGenerate}
           title={!chatId ? t("image.composer.noThread") : undefined}
           className={cn(triggerClasses, cannotGenerate && "opacity-40 hover:bg-transparent")}
         >

@@ -105,13 +105,14 @@ export function ImageGridItem({
         <div className="group relative aspect-square">
           <button
             type="button"
+            data-image-tile
             onClick={() => onPreview(row, url)}
             aria-label={alt}
             className="absolute inset-0 block h-full w-full overflow-hidden rounded-t-xl focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
           >
             <img src={url} alt={alt} className="h-full w-full object-cover" />
           </button>
-          <div className="absolute inset-x-0 bottom-0 flex h-11 items-center justify-end gap-1 bg-gradient-to-t from-background/70 to-transparent px-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <div className="absolute inset-x-0 bottom-0 flex h-11 items-center justify-end gap-1 bg-gradient-to-t from-background/70 to-transparent px-2 opacity-100 transition-opacity group-hover:opacity-100 focus-within:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button

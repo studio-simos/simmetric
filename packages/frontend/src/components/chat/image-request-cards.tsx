@@ -53,6 +53,19 @@ export interface ImageRequestCardsProps {
 }
 
 /**
+ * Phase 264 (IMG-04, D-07/D-22) — the reload hydration read, exported for the
+ * chat timeline's chronological merge: chat-view combines these groups with
+ * the messages by `earliest` so a card keeps its place after a reload.
+ */
+export function useChatImageGroups(
+  workspaceId: string | null,
+  chatId: string | null,
+): ImageRequestGroup[] {
+  const query = useChatImages(workspaceId, chatId);
+  return useMemo(() => groupImageRows(query.data ?? []), [query.data]);
+}
+
+/**
  * Phase 264 (IMG-04, D-07/D-22) — the reload hydration point.
  *
  * Reads the chat-scoped list on mount, groups it by request and mounts one
@@ -61,8 +74,7 @@ export interface ImageRequestCardsProps {
  * the 263 route.
  */
 export function ImageRequestCards({ workspaceId, chatId }: ImageRequestCardsProps) {
-  const query = useChatImages(workspaceId, chatId);
-  const groups = useMemo(() => groupImageRows(query.data ?? []), [query.data]);
+  const groups = useChatImageGroups(workspaceId, chatId);
 
   if (!workspaceId || !chatId || groups.length === 0) return null;
 

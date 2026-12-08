@@ -166,7 +166,7 @@ function ImageTile({
       <div className="space-y-1">
         <div className="group relative aspect-square overflow-hidden rounded-lg border bg-muted">
           <img src={url} alt={altText} className="h-full w-full object-cover" />
-          <div className="absolute inset-x-0 top-0 flex justify-end gap-1 p-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          <div className="absolute inset-x-0 top-0 flex justify-end gap-1 p-1 opacity-100 transition-opacity focus-within:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
             <Button
               type="button"
               variant="secondary"
