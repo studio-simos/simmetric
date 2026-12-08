@@ -505,7 +505,7 @@ describe("settleCostHold kind tokens (QT-4)", () => {
 
   it("EXACT true-up: actual tokens = the fallback's raw prompt+completion sum; refund = est - actual", async () => {
     await settleCostHold("hTok", null, { tokensFallback: { promptTokens: 60_000, completionTokens: 10_000, model: "m" } });
-    expect(quotaHold.update).toHaveBeenCalledWith({ where: { id: "hTok" }, data: { status: "settled", actualCents: 70_000, settledAt: expect.any(Date) } });
+    expect(quotaHold.updateMany).toHaveBeenCalledWith({ where: { id: "hTok", status: "pending" }, data: { status: "settled", actualCents: 70_000, settledAt: expect.any(Date) } });
     // 80k reserved vs 70k actual → refund 10k (decrement on the SAME kind row)
     expect(quotaBalance.updateMany).toHaveBeenCalledWith({
       where: { userId: "u1", kind: "tokens", spentCents: { gte: 10_000 } },
@@ -523,7 +523,7 @@ describe("settleCostHold kind tokens (QT-4)", () => {
 
   it("estimate-grade settle (no fallback) → actual = the reserve → refund 0 → no balance write", async () => {
     await settleCostHold("hTok", null);
-    expect(quotaHold.update).toHaveBeenCalledWith({ where: { id: "hTok" }, data: expect.objectContaining({ status: "settled", actualCents: 80_000 }) });
+    expect(quotaHold.updateMany).toHaveBeenCalledWith({ where: { id: "hTok", status: "pending" }, data: expect.objectContaining({ status: "settled", actualCents: 80_000 }) });
     expect(quotaBalance.updateMany).not.toHaveBeenCalled();
   });
 
@@ -532,6 +532,42 @@ describe("settleCostHold kind tokens (QT-4)", () => {
     expect(quotaBalance.updateMany).toHaveBeenCalledWith({
       where: { userId: "u1", kind: "tokens", spentCents: { gte: 80_000 } },
       data: { spentCents: { decrement: 80_000 } },
+    });
+  });
+});
+
+// ── F6: concurrent double-settle (conditional hold flip) ───────────────────
+describe("settleCostHold concurrency (F6)", () => {
+  it("two concurrent terminal paths settle exactly once: the conditional flip serializes and the loser refunds nothing", async () => {
+    const hold = {
+      id: "hRace",
+      userId: "u1",
+      kind: COST_KIND,
+      estimateCents: 500,
+      status: "pending",
+    };
+    quotaHold.findUnique.mockResolvedValue(hold as never);
+    // Both settlers read "pending"; only the first conditional update matches.
+    quotaHold.updateMany
+      .mockResolvedValueOnce({ count: 1 } as never)
+      .mockResolvedValueOnce({ count: 0 } as never);
+    quotaBalance.updateMany.mockClear();
+
+    await Promise.all([
+      settleCostHold("hRace", 200),
+      settleCostHold("hRace", 200),
+    ]);
+
+    expect(quotaHold.updateMany).toHaveBeenCalledTimes(2);
+    expect(quotaHold.updateMany).toHaveBeenCalledWith({
+      where: { id: "hRace", status: "pending" },
+      data: { status: "settled", actualCents: 200, settledAt: expect.any(Date) },
+    });
+    // Exactly ONE refund of estimate − actual (500 − 200).
+    expect(quotaBalance.updateMany).toHaveBeenCalledTimes(1);
+    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", kind: COST_KIND, spentCents: { gte: 300 } },
+      data: { spentCents: { decrement: 300 } },
     });
   });
 });

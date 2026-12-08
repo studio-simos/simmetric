@@ -667,46 +667,38 @@ export async function settleCostHold(
     // EXACT the true-up, not the price fallback) or estimate-grade (null →
     // the reserve); the refund decrements the SAME (balance-kind-matched)
     // row's spentCents, clamped to ≥0-overage skips.
+    let actual: number;
     if (hold.kind === TOKENS_KIND) {
-      const actualTokens =
+      actual =
         actualCents != null
           ? actualCents // the raw token count passed explicitly
           : opts?.tokensFallback
             ? opts.tokensFallback.promptTokens + opts.tokensFallback.completionTokens
             : hold.estimateCents;
-      await tx.quotaHold.update({
-        where: { id: hold.id },
-        data: { status: "settled", actualCents: actualTokens, settledAt: new Date() },
-      });
-      const refundTokens = hold.estimateCents - actualTokens;
-      if (refundTokens !== 0) {
-        // the estimate→actual true-up runs BOTH ways (216 doctrine verbatim):
-        // refund = under-charge returned; negative = the overshoot lands on
-        // the spent counter (the accepted in-flight window).
-        await tx.quotaBalance.updateMany({
-          where: { userId: hold.userId, kind: TOKENS_KIND, spentCents: { gte: refundTokens } },
-          data: { spentCents: { decrement: refundTokens } },
-        });
-      }
-      return;
+    } else if (actualCents != null) {
+      actual = actualCents;
+    } else if (opts?.tokensFallback) {
+      const rates = await getFallbackRatesCents();
+      warnFallbackOnce(opts.tokensFallback.model);
+      const est = fallbackCost(rates, opts.tokensFallback.promptTokens, opts.tokensFallback.completionTokens);
+      actual = centsRound(est.totalCost);
+    } else {
+      actual = hold.estimateCents;
     }
-    let actual = actualCents;
-    if (actual == null) {
-      if (opts?.tokensFallback) {
-        const rates = await getFallbackRatesCents();
-        warnFallbackOnce(opts.tokensFallback.model);
-        const est = fallbackCost(rates, opts.tokensFallback.promptTokens, opts.tokensFallback.completionTokens);
-        actual = centsRound(est.totalCost);
-      } else {
-        actual = hold.estimateCents;
-      }
-    }
-    await tx.quotaHold.update({
-      where: { id: hold.id },
+    // THE conditional flip is the settle-vs-settle/void serialization point:
+    // two concurrent terminal paths both read "pending" above, but only ONE
+    // updateMany matches the status predicate. The loser (count === 0) returns
+    // WITHOUT touching the balance, so the refund runs exactly once (F6).
+    const flip = await tx.quotaHold.updateMany({
+      where: { id: hold.id, status: "pending" },
       data: { status: "settled", actualCents: actual, settledAt: new Date() },
     });
+    if (flip.count === 0) return; // another settler won — no second refund
     const refund = hold.estimateCents - actual;
     if (refund !== 0) {
+      // the estimate→actual true-up runs BOTH ways (216 doctrine verbatim):
+      // refund = under-charge returned; negative = the overshoot lands on
+      // the spent counter (the accepted in-flight window).
       await tx.quotaBalance.updateMany({
         where: { userId: hold.userId, kind: hold.kind, spentCents: { gte: refund } },
         data: { spentCents: { decrement: refund } },
