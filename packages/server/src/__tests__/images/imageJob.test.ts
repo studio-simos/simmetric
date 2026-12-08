@@ -358,6 +358,9 @@ describe("image service + job (direct tracer, A1111 path)", () => {
     expect(mockLedger).toHaveBeenCalledTimes(1);
     expect(mockLedger.mock.calls[0]![0]).toEqual(
       expect.objectContaining({
+        // WR-02: the destination is passed for every engine — the ledger's
+        // isLocalDestination classifies it, not the engine label.
+        destinationUrl: PROVIDER.baseUrl,
         ctx: expect.objectContaining({ pipeline: "image" }),
       }),
     );

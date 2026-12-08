@@ -484,10 +484,12 @@ export async function processImageJob(
       }
     }
 
-    // One ledger row per engine call (D-06/IMG-05). A1111 is local: no
-    // destination URL, so recordProviderCall writes metadata only.
+    // One ledger row per engine call (D-06/IMG-05). WR-02: the online/local
+    // split is keyed on the RESOLVED destination, never the engine label —
+    // `recordProviderCall` classifies loopback/RFC1918 itself, so an
+    // a1111-labelled provider pointed at a public host is logged as online.
     await recordProviderCall({
-      destinationUrl: lead.engine === "a1111" ? undefined : provider.baseUrl,
+      destinationUrl: provider.baseUrl,
       isCloudModel: false,
       ctx: {
         pipeline: "image",
