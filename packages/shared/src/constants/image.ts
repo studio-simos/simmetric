@@ -84,6 +84,16 @@ export const IMAGE_MAX_NEGATIVE_PROMPT_CHARS = 2000;
 export const IMAGE_MAX_RESPONSE_BYTES = 25 * 1024 * 1024;
 
 /**
+ * Largest number of models accepted from ONE discovery response. Model
+ * discovery is unbounded upstream (an engine returns whatever it likes), and
+ * `refreshModels` writes one row per entry — so a hostile or broken engine
+ * could otherwise make one refresh perform an unbounded number of writes. A
+ * longer list is truncated (first N) before the upsert loop. Generous: a real
+ * A1111 install with hundreds of checkpoints still fits.
+ */
+export const IMAGE_MAX_DISCOVERED_MODELS = 500;
+
+/**
  * Decompression-bomb / pixel-flood cap fed to `sharp`'s `limitInputPixels`
  * and to the request dimension refinement (4096 × 4096).
  */

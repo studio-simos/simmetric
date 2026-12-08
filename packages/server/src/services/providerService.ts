@@ -24,7 +24,7 @@ import { buildGeminiRequestBody, extractGeminiText } from "./geminiRequest";
 // (the ollama arm rides the client-method wrapper — one row per call).
 import { recordProviderCall } from "./privacyLedgerService";
 import type { AbortableAsyncIterator, ProgressResponse } from "ollama";
-import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, type ProviderConfig, type ProviderType, type EndpointType } from "@simmetric-chat/shared";
+import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, IMAGE_MAX_DISCOVERED_MODELS, IMAGE_MAX_RESPONSE_BYTES, type ProviderConfig, type ProviderType, type EndpointType } from "@simmetric-chat/shared";
 // Phase 263 (F7): model discovery is egress too. The shared destination-keyed
 // guard runs before any dispatch so an air-gapped install cannot discover
 // models over the network while generation is already blocked.
@@ -491,6 +491,11 @@ async function discoverA1111Models(baseUrl: string): Promise<DiscoveredModel[]> 
       proxy: false,
       maxRedirects: 0,
       timeout: 15000,
+      // Phase 263 (F8): bound the discovery response before it is buffered —
+      // the same shared byte cap the generation adapter uses, never a local
+      // duplicate.
+      maxContentLength: IMAGE_MAX_RESPONSE_BYTES,
+      maxBodyLength: IMAGE_MAX_RESPONSE_BYTES,
     },
   );
 
@@ -724,10 +729,20 @@ export async function refreshModels(providerId: string): Promise<number> {
     throw err;
   }
 
-  const discoveredNames = new Set(discovered.map((d) => d.name));
+  // Phase 263 (F8): one discovery response writes one row per entry, so the
+  // list is bounded before anything is upserted. The cap is shared
+  // (IMAGE_MAX_DISCOVERED_MODELS) and applied to every discovery arm — a
+  // hostile or broken engine cannot turn one refresh into unbounded writes.
+  const cappedDiscovered = discovered.slice(0, IMAGE_MAX_DISCOVERED_MODELS);
+  if (discovered.length > cappedDiscovered.length) {
+    logger.warn(
+      `[provider] Discovery for ${providerId} returned ${discovered.length} models — capping at ${IMAGE_MAX_DISCOVERED_MODELS}`,
+    );
+  }
+  const discoveredNames = new Set(cappedDiscovered.map((d) => d.name));
 
   // Upsert discovered models — idempotent to prevent race-condition duplicates
-  for (const model of discovered) {
+  for (const model of cappedDiscovered) {
     const isEmbedding = isEmbeddingModel(model.name);
     await prisma.providerModel.upsert({
       where: {
@@ -788,7 +803,7 @@ export async function refreshModels(providerId: string): Promise<number> {
     data: { lastError: null, lastSyncAt: new Date() },
   });
 
-  return discovered.length;
+  return cappedDiscovered.length;
 }
 
 // ===== Missing exports needed by routes/providers.ts =====

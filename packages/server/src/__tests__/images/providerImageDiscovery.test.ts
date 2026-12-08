@@ -43,6 +43,10 @@ jest.mock("../../services/privacyLedgerService", () => ({
 }));
 
 import prisma from "../../utils/prisma";
+import {
+  IMAGE_MAX_DISCOVERED_MODELS,
+  IMAGE_MAX_RESPONSE_BYTES,
+} from "@simmetric-chat/shared";
 
 const { refreshModels, createProvider } = jest.requireActual(
   "../../services/providerService",
@@ -242,5 +246,42 @@ describe("refreshModels — image discovery egress (F7)", () => {
 
     expect(mockAxiosGet).toHaveBeenCalledTimes(1);
     expect(prisma.providerModel.upsert).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("refreshModels — bounded discovery response (F8)", () => {
+  beforeEach(() => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue(a1111Row);
+    (prisma.providerModel.upsert as jest.Mock).mockResolvedValue({});
+    (prisma.provider.update as jest.Mock).mockResolvedValue({});
+  });
+
+  it("bounds the A1111 discovery response with the shared byte cap", async () => {
+    mockAxiosGet.mockResolvedValue({ data: [{ model_name: "only" }] });
+
+    await refreshModels("p-img");
+
+    expect(mockAxiosGet).toHaveBeenCalledWith(
+      "http://127.0.0.1:7860/sdapi/v1/sd-models",
+      expect.objectContaining({
+        maxContentLength: IMAGE_MAX_RESPONSE_BYTES,
+        maxBodyLength: IMAGE_MAX_RESPONSE_BYTES,
+      }),
+    );
+  });
+
+  it("caps the number of discovered rows before the upsert loop", async () => {
+    const payload = Array.from(
+      { length: IMAGE_MAX_DISCOVERED_MODELS + 7 },
+      (_, i) => ({ model_name: `m-${i}` }),
+    );
+    mockAxiosGet.mockResolvedValue({ data: payload });
+
+    const count = await refreshModels("p-img");
+
+    expect(count).toBe(IMAGE_MAX_DISCOVERED_MODELS);
+    expect(prisma.providerModel.upsert).toHaveBeenCalledTimes(
+      IMAGE_MAX_DISCOVERED_MODELS,
+    );
   });
 });
