@@ -1,6 +1,6 @@
 ## Migration Audit Report
 
-**Total:** 63 migrations · **Additive:** 63 · **Destructive:** 0
+**Total:** 64 migrations · **Additive:** 64 · **Destructive:** 0
 
 | Migration | Date | Type | Operations |
 |-----------|------|------|------------|
@@ -67,3 +67,4 @@
 | 20261121120000_dlp_metadata_redaction | 2026-11-21 | additive | none |
 | 20261126120000_saas_email_unique_lower | 2026-11-26 | additive | none |
 | 20261128120000_provider_endpoint_type | 2026-11-28 | additive | none |
+| 20261208120000_generated_images | 2026-12-08 | additive | none |

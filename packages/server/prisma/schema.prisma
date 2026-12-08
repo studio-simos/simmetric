@@ -76,6 +76,9 @@ model Organization {
   archiveImportJobs    ArchiveImportJob[]
   synthesisRuns        SynthesisRun[]
   dlpPatterns          DlpPattern[]
+  // Phase 263 (IMG-01, D-05): generated-image rows are tenant-owned; the
+  // organizationId FK is Restrict (an org erase deletes them explicitly).
+  generatedImages      GeneratedImage[]
   // Phase 198 (ECCO-01, D-01): chat-inbound connectors are org-owned rows
   // (SAAS-01b sentinel below) — additive back-relation.
   connectors           ChatConnector[]
@@ -650,6 +653,9 @@ model Workspace {
   // hang off the connector (no workspaceId FK on ConnectorSession) — reachable
   // via connector.workspace; no direct back-relation.
   connectors ChatConnector[]
+  // Phase 263 (IMG-01, D-05): workspace deletion cascades the generated-image
+  // rows (the purger captures storage keys before the delete).
+  generatedImages GeneratedImage[]
 
   // D-01 (quick 260809-wte): unique per-project name, partial index WHERE "deletedAt" IS NULL (soft-deleted rows free the name).
   @@unique([projectId, name])
@@ -717,6 +723,10 @@ model Chat {
   // walks sessions → chats → ledger rows.
   widgetSessionId String?
   widgetSession   WidgetSession? @relation(fields: [widgetSessionId], references: [id], onDelete: SetNull)
+  // Phase 263 (IMG-01, D-05): image generations scoped to this chat. Nullable
+  // FK on GeneratedImage with onDelete: SetNull so deleting a chat never
+  // destroys the generated rows; every generation is created with a real id.
+  generatedImages GeneratedImage[]
 
   // Phase 182 (SAAS-01b): org-lookup index on the M2 column (drift-locked, see
   // the project_access note).
@@ -998,6 +1008,11 @@ model Provider {
   // no default; non-generic rows leave it null. Removing it later would require
   // a destructive migration, hence the D-08 checkpoint.
   endpointType  String?
+  // Phase 263 (IMG-01, D-03): provider domain discriminator — "text" (chat,
+  // default) | "image". `type` stays the chat protocol discriminator and is
+  // NOT overloaded; the image engine lives on `imageEngine`.
+  kind          String         @default("text")
+  imageEngine   String?        // "openai" | "gemini" | "a1111" when kind = "image"
   baseUrl     String
   apiKey      String?        // Encrypted (AES-256-GCM)
   isEnabled   Boolean        @default(true)
@@ -1037,6 +1052,10 @@ model ProviderModel {
   isAvailable Boolean  @default(true)
   isEmbedding Boolean  @default(false)
   isOcr       Boolean  @default(false)
+  // Phase 263 (IMG-01, D-03): image-model surface — derived true on every
+  // model discovered under a kind="image" provider (the chat picker filters
+  // them out; 264 adds the image picker).
+  isImage     Boolean  @default(false)
   isDefault   Boolean  @default(false)
   temperature Float?
   maxTokens   Int?
@@ -1050,6 +1069,10 @@ model ProviderModel {
   inputCostPerToken  Decimal? @db.Decimal(18, 10)
   outputCostPerToken Decimal? @db.Decimal(18, 10)
   currency           String?
+  // Phase 263 (IMG-01, D-03): per-image price, Decimal(18,10) like the token
+  // columns. Same rule as tokens: "no configured price" means 0, never
+  // NULL-N/A (discovery, the pricing routes and reset write the default).
+  pricePerImage      Decimal? @db.Decimal(18, 10)
   lastCostUpdated    DateTime?
   lastCostUpdatedBy  String?
   createdAt   DateTime @default(now())
@@ -1063,6 +1086,62 @@ model ProviderModel {
   // the project_access note).
   @@index([organizationId])
   @@map("provider_models")
+}
+
+// ============================================================
+// Generated Images (Phase 263 — IMG-01)
+// ============================================================
+
+/// One row per requested image. A request of 1–4 images writes one row per
+/// image sharing `requestId` (D-02). The row is the authoritative state
+/// machine (`queued → running → succeeded | failed | cancelled`, D-01);
+/// `progress` and `errorCode` are read by the client without SSE. Only the
+/// DLP-masked prompt is persisted (D-07); binaries live in the StorageProvider
+/// and are referenced by `storageKey` — never a byte or base64 column (D-05).
+model GeneratedImage {
+  id                 String   @id @default(uuid())
+  // Tenant keys are required, not defaulted: a read path cannot exist without
+  // them (T-263-05). The purger deletes by organizationId before the workspace.
+  organizationId     String
+  workspaceId        String
+  // Nullable ONLY so a deleted Chat can SetNull the pointer; every generation
+  // is created with a real chatId (imageRequestSchema requires it — runInlet
+  // keys the DLP audit on it).
+  chatId             String?
+  userId             String
+  // Correlates the 1–4 rows of one request; the pg-boss job payload carries
+  // only this id and the worker re-reads masked rows by it (D-01/D-02).
+  requestId          String
+  costHoldId         String?
+  providerId         String?
+  model              String?
+  engine             String // "openai" | "gemini" | "a1111"
+  status             String   @default("queued") // queued | running | succeeded | failed | cancelled
+  progress           Int      @default(0) // 0–100, best-effort as reported by the engine
+  prompt             String   @db.Text // DLP-masked prompt — never the raw value (D-07)
+  negativePrompt     String?  @db.Text
+  params             Json?
+  storageKey         String?
+  mimeType           String?
+  sizeBytes          Int?
+  width              Int?
+  height             Int?
+  costCents          Int      @default(0)
+  currency           String?
+  errorCode          String?
+  cancelRequestedAt  DateTime?
+  deletedAt          DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  chat         Chat?        @relation(fields: [chatId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([workspaceId, createdAt])
+  @@index([status])
+  @@map("generated_images")
 }
 
 // ============================================================
