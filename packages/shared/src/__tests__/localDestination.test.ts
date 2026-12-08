@@ -22,10 +22,11 @@ describe("isLocalDestination", () => {
     "http://192.168.1.20:8080",
     "http://169.254.1.1",
     "http://ollama:11434",
-    "http://host.docker.internal:11434",
     "http://printer.local",
-    "http://nas.lan",
     "http://router.home.arpa",
+    // Numeric shorthand reaches the classifier canonicalized by the URL parser.
+    "http://127.1",
+    "http://2130706433",
     "redis://cache:6379",
   ])("classifies %s as local", (url) => {
     expect(isLocalDestination(url)).toBe(true);
@@ -41,6 +42,10 @@ describe("isLocalDestination", () => {
     // egress rather than under-reporting it.
     "http://010.0.0.1",
     "https://172.16.0.1.evil.com",
+    // Suffixes that are NOT a locality guarantee: a deployment can point one at
+    // a public resolver, so they must not under-report egress to the ledger.
+    "http://host.docker.internal:11434",
+    "https://nas.lan",
   ])("classifies %s as online", (url) => {
     expect(isLocalDestination(url)).toBe(false);
   });

@@ -37,7 +37,9 @@ function isIpv4Literal(host: string): boolean {
 
 function isLoopbackHost(host: string): boolean {
   if (LOCAL_LOOPS.has(host)) return true;
-  // A literal only: `127.0.0.1.evil.com` must NOT match (parser differential).
+  // A literal only: `127.0.0.1.evil.com` is a DNS name and must NOT match. The
+  // numeric shorthand forms (`127.1`, `2130706433`, `0177.0.0.1`) reach here
+  // already canonicalized to `127.0.0.1` by the URL parser in destinationHost.
   if (isIpv4Literal(host) && host.startsWith("127.")) return true;
   if (host.startsWith("[::1]")) return true;
   // 0.0.0.0 / :: unspecified binds are machine-local by definition.
@@ -56,10 +58,19 @@ function isPrivateV4(host: string): boolean {
   return !!m;
 }
 
-/** Extract the host part of an http(s) URL string (no URL parser — pure; a
- * non-URL or non-http(s) string returns "" → treated as local by callers that
- * decide, because stdio/host transports never leave the machine). */
+/** Extract the host part of an http(s) URL string. The WHATWG parser
+ *  canonicalizes numeric IPv4 spellings (`127.1`, `2130706433`,
+ *  `0177.0.0.1` → `127.0.0.1`), which is exactly the ambiguity a prefix match
+ *  gets wrong; the regex fallback covers a string the parser rejects. */
 function destinationHost(url: string): string {
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.hostname) {
+      return parsed.hostname.toLowerCase();
+    }
+  } catch {
+    // fall through to the regex
+  }
   const m = /^https?:\/\/([^/?#]+)/i.exec(url.trim());
   if (!m) return "";
   const rest = m[1] ?? "";
@@ -78,17 +89,15 @@ export function isLocalDestination(url: string): boolean {
   if (!host) return true; // non-http(s) transport — never leaves the machine
   if (isLoopbackHost(host)) return true;
   if (isPrivateV4(host)) return true;
-  // Docker/compose service names + mDNS + private-use suffixes: names that
-  // cannot resolve on the public internet. Everything else (an FQDN) is ONLINE
-  // even when it might resolve to a private address — the ledger must not
+  // Docker/compose service names + mDNS: names that cannot resolve on the
+  // public internet. Only the RFC 6761/8375 special-use suffixes qualify —
+  // `.internal` and `.lan` are NOT a locality guarantee (a deployment can
+  // point one at a public resolver), and misclassifying those local would
+  // UNDER-report egress in the ledger. Everything else (an FQDN) is ONLINE
+  // even when it might resolve to a private address: the ledger must not
   // under-report egress from a string it cannot prove local.
   if (!host.includes(".")) return true;
-  if (
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host.endsWith(".lan") ||
-    host.endsWith(".home.arpa")
-  ) {
+  if (host.endsWith(".local") || host.endsWith(".home.arpa")) {
     return true;
   }
   return false;
