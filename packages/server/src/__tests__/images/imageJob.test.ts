@@ -23,6 +23,8 @@ jest.mock("../../utils/prisma", () => {
     provider: { findUnique: jest.fn() },
     generatedImage: {
       findMany: jest.fn(),
+      findFirst: jest.fn(),
+      count: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
@@ -102,8 +104,15 @@ jest.mock("../../services/images/imageNormalize", () => ({
   removeNormalizedImage: jest.fn(async () => undefined),
 }));
 
-import { createImageRequest } from "../../services/images/imageService";
-import { processImageJob } from "../../services/images/imageJob";
+import { Prisma } from "@prisma/client";
+import {
+  cancelImageRequest,
+  createImageRequest,
+} from "../../services/images/imageService";
+import {
+  processImageJob,
+  recoverStaleImageRequests,
+} from "../../services/images/imageJob";
 import { a1111Adapter } from "../../services/images/a1111Adapter";
 import { normalizeImage } from "../../services/images/imageNormalize";
 import { reserveCostQuota, settleCostHold } from "../../services/costQuotaService";
@@ -209,15 +218,61 @@ beforeEach(() => {
     },
   );
   mockGeneratedImage.findMany.mockImplementation(
-    async (args?: { where?: { requestId?: string; workspaceId?: string } }) => {
+    async (args?: {
+      where?: {
+        requestId?: string;
+        workspaceId?: string;
+        status?: { in?: string[] };
+        createdAt?: { lt?: Date };
+        deletedAt?: null;
+      };
+    }) => {
       const where = args?.where ?? {};
       return dbRows
         .filter(
           (row) =>
             (where.requestId === undefined || row.requestId === where.requestId) &&
-            (where.workspaceId === undefined || row.workspaceId === where.workspaceId),
+            (where.workspaceId === undefined || row.workspaceId === where.workspaceId) &&
+            (where.status?.in === undefined || where.status.in.includes(row.status)) &&
+            (where.createdAt?.lt === undefined ||
+              row.createdAt.getTime() < where.createdAt.lt.getTime()),
         )
         .map((row) => ({ ...row }));
+    },
+  );
+  mockGeneratedImage.findFirst.mockImplementation(
+    async (args?: {
+      where?: {
+        requestId?: string;
+        organizationId?: string;
+        cancelRequestedAt?: { not?: null };
+      };
+    }) => {
+      const where = args?.where ?? {};
+      return (
+        dbRows.find(
+          (row) =>
+            (where.requestId === undefined || row.requestId === where.requestId) &&
+            (where.organizationId === undefined ||
+              row.organizationId === where.organizationId) &&
+            (where.cancelRequestedAt?.not === undefined ||
+              row.cancelRequestedAt !== null),
+        ) ?? null
+      );
+    },
+  );
+  mockGeneratedImage.count.mockImplementation(
+    async (args?: {
+      where?: { requestId?: string; organizationId?: string; status?: string };
+    }) => {
+      const where = args?.where ?? {};
+      return dbRows.filter(
+        (row) =>
+          (where.requestId === undefined || row.requestId === where.requestId) &&
+          (where.organizationId === undefined ||
+            row.organizationId === where.organizationId) &&
+          (where.status === undefined || row.status === where.status),
+      ).length;
     },
   );
   mockGeneratedImage.update.mockImplementation(
@@ -229,15 +284,23 @@ beforeEach(() => {
   );
   mockGeneratedImage.updateMany.mockImplementation(
     async (args: {
-      where?: { requestId?: string; status?: { in?: string[]; notIn?: string[] } };
+      where?: {
+        requestId?: string;
+        organizationId?: string;
+        status?: { in?: string[]; notIn?: string[] };
+        cancelRequestedAt?: null;
+      };
       data: Record<string, unknown>;
     }) => {
       const where = args.where ?? {};
       let count = 0;
       for (const row of dbRows) {
         if (where.requestId !== undefined && row.requestId !== where.requestId) continue;
+        if (where.organizationId !== undefined && row.organizationId !== where.organizationId)
+          continue;
         if (where.status?.in && !where.status.in.includes(row.status)) continue;
         if (where.status?.notIn && where.status.notIn.includes(row.status)) continue;
+        if (where.cancelRequestedAt === null && row.cancelRequestedAt != null) continue;
         Object.assign(row, args.data);
         count += 1;
       }
@@ -309,5 +372,120 @@ describe("image service + job (direct tracer, A1111 path)", () => {
 
     expect(mockGenerate).toHaveBeenCalledTimes(1);
     expect(mockSettle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("image job — cancel, late response and stale sweep (D-02/D-06)", () => {
+  it("cancel before the engine call marks the rows cancelled and settles zero", async () => {
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a green frog",
+      count: 1,
+    });
+
+    const cancelled = await cancelImageRequest(result.requestId, "workspace-1");
+    expect(cancelled?.[0]?.cancelRequestedAt).toBeInstanceOf(Date);
+
+    await processImageJob({ requestId: result.requestId });
+
+    expect(mockGenerate).not.toHaveBeenCalled();
+    expect(dbRows[0]!.status).toBe("cancelled");
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+  });
+
+  it("discards a late engine response when the flag is set while the call runs", async () => {
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a tall tree",
+      count: 1,
+    });
+
+    let release!: (outputs: unknown) => void;
+    mockGenerate.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const run = processImageJob({ requestId: result.requestId });
+    // Let the worker reach the adapter call.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    dbRows[0]!.cancelRequestedAt = new Date();
+    release([{ bytes: Buffer.from("late"), mime: "image/png" }]);
+    await run;
+
+    expect(dbRows[0]!.status).toBe("cancelled");
+    expect(mockGetStorageProvider).not.toHaveBeenCalled();
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+  });
+
+  it("recoverStaleImageRequests fails a stale running row, settles the produced count and never rewrites a succeeded row", async () => {
+    mockProviderModel.findFirst.mockResolvedValue({
+      ...MODEL,
+      pricePerImage: new Prisma.Decimal("0.015"),
+    });
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a lighthouse",
+      count: 2,
+    });
+    const [succeededRow, staleRow] = dbRows;
+    expect(result.images).toHaveLength(2);
+
+    // One row already produced; the other is stuck running well past the TTL.
+    succeededRow!.status = "succeeded";
+    succeededRow!.storageKey = "org-1/users/alice-a1b2c3/images/succeeded.png";
+    succeededRow!.costCents = 2;
+    staleRow!.status = "running";
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    succeededRow!.createdAt = old;
+    staleRow!.createdAt = old;
+
+    const summary = await recoverStaleImageRequests();
+
+    expect(summary.failed).toBe(1);
+    expect(staleRow!.status).toBe("failed");
+    expect(staleRow!.errorCode).toBe("image.engine_unreachable");
+    // A succeeded row is never rewritten.
+    expect(succeededRow!.status).toBe("succeeded");
+    expect(succeededRow!.storageKey).toBe(
+      "org-1/users/alice-a1b2c3/images/succeeded.png",
+    );
+    // produced count (1) × the single rounded unit (round(0.015 × 100) = 2).
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 2);
+  });
+
+  it("recoverStaleImageRequests marks a stale row cancelled when cancelRequestedAt is set", async () => {
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a bridge",
+      count: 1,
+    });
+    const row = dbRows[0]!;
+    row.status = "queued";
+    row.cancelRequestedAt = new Date();
+    row.createdAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+    const summary = await recoverStaleImageRequests();
+
+    expect(summary.cancelled).toBe(1);
+    expect(row.status).toBe("cancelled");
+    expect(row.errorCode).toBe("image.cancelled");
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(result.requestId).toEqual(expect.any(String));
   });
 });

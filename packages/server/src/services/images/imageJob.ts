@@ -25,7 +25,7 @@ import { getStorageProvider } from "../storageProvider";
 import { buildUserStorageKey } from "../storage/userStorageKeys";
 import { recordProviderCall } from "../privacyLedgerService";
 import { settleCostHold } from "../costQuotaService";
-import { createQueue, getBoss } from "../jobQueue";
+import { createQueue, getBoss, schedule } from "../jobQueue";
 import { a1111Adapter } from "./a1111Adapter";
 import { normalizeImage, removeNormalizedImage } from "./imageNormalize";
 import {
@@ -47,13 +47,25 @@ const IMAGE_QUEUE_OPTIONS = {
   retryLimit: 0,
 } as const;
 
+/**
+ * Stale-row sweep cadence and threshold (Pitfall 14). A crashed/expired
+ * request must not leave a row `running` and its hold open: the sweep runs
+ * every 15 minutes and reclaims rows older than the 30-minute hold TTL.
+ */
+const IMAGE_SWEEP_QUEUE = "image_generation_sweep";
+const IMAGE_SWEEP_CRON = "*/15 * * * *";
+export const IMAGE_STALE_THRESHOLD_MS = 30 * 60 * 1000;
+
+/** Bounded in-flight cancel watcher (D-02). */
+const IMAGE_CANCEL_POLL_MS = 5_000;
+
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
 
 type GeneratedImageRow = Awaited<
   ReturnType<typeof prisma.generatedImage.findMany>
 >[number];
 
-function readParams(row: GeneratedImageRow): Record<string, unknown> {
+function readParams(row: { params: unknown }): Record<string, unknown> {
   const value = row.params;
   if (value && typeof value === "object" && !Array.isArray(value)) {
     return value as Record<string, unknown>;
@@ -182,6 +194,32 @@ export async function processImageJob(
   const lead = pending[0]!;
   let produced = 0;
 
+  // D-02: combine the pg-boss job signal with a bounded watcher that re-reads
+  // cancelRequestedAt. A set flag aborts the in-flight HTTP call; the late
+  // response is discarded without a storage put or a charge.
+  const controller = new AbortController();
+  const onJobAbort = () => controller.abort();
+  if (jobSignal) {
+    if (jobSignal.aborted) controller.abort();
+    else jobSignal.addEventListener("abort", onJobAbort, { once: true });
+  }
+  let cancelObserved = false;
+  const cancelWatcher = setInterval(() => {
+    void prisma.generatedImage
+      .findFirst({
+        where: { requestId, organizationId, cancelRequestedAt: { not: null } },
+        select: { id: true },
+      })
+      .then((flag) => {
+        if (flag) {
+          cancelObserved = true;
+          controller.abort();
+        }
+      })
+      .catch(() => undefined); // best-effort watcher — never fails the job
+  }, IMAGE_CANCEL_POLL_MS);
+  cancelWatcher.unref?.();
+
   try {
     const provider = lead.providerId
       ? await prisma.provider.findUnique({
@@ -206,9 +244,20 @@ export async function processImageJob(
       {
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey ? decrypt(provider.apiKey) : null,
-        signal: jobSignal,
+        signal: controller.signal,
       },
     );
+
+    if (cancelObserved || controller.signal.aborted) {
+      await markRowsTerminal(
+        pending.map((row) => row.id),
+        organizationId,
+        "cancelled",
+        "image.cancelled",
+      );
+      await settleCostHold(costHoldId, 0);
+      return;
+    }
 
     // Late-cancel: the flag may be written while the engine runs. The late
     // response is discarded — no storage put, no charge (D-02).
@@ -291,6 +340,18 @@ export async function processImageJob(
     // THE single terminal settle (D-06): produced images × the rounded unit.
     await settleCostHold(costHoldId, produced * unitCents);
   } catch (err) {
+    if (cancelObserved || controller.signal.aborted) {
+      // The engine call was aborted by a cancel (or the job signal): the
+      // produced count so far is charged, the rest is released.
+      await markRowsTerminal(
+        pending.map((row) => row.id),
+        organizationId,
+        "cancelled",
+        "image.cancelled",
+      );
+      await settleCostHold(costHoldId, produced * unitCents);
+      return;
+    }
     const code =
       err instanceof ImageEngineError ? err.code : "image.provider_unavailable";
     logger.warn("[image-job] image generation failed", { requestId, code });
@@ -301,7 +362,95 @@ export async function processImageJob(
       code,
     );
     await settleCostHold(costHoldId, produced * unitCents);
+  } finally {
+    clearInterval(cancelWatcher);
+    jobSignal?.removeEventListener("abort", onJobAbort);
   }
+}
+
+export interface StaleImageSweepResult {
+  failed: number;
+  cancelled: number;
+}
+
+/**
+ * Pitfall 14 — reclaim rows a crashed/expired job left non-terminal.
+ *
+ * Selects non-terminal rows older than the threshold (a succeeded row is
+ * never selected, so it can never be rewritten), groups by request, asserts
+ * a single organization per request (the worker has no ALS), marks the
+ * affected rows failed — or cancelled when cancelRequestedAt is set — and
+ * settles each hold with the request's succeeded count. Exported for the
+ * direct sweep test.
+ */
+export async function recoverStaleImageRequests(
+  thresholdMs: number = IMAGE_STALE_THRESHOLD_MS,
+): Promise<StaleImageSweepResult> {
+  const cutoff = new Date(Date.now() - thresholdMs);
+  const stale = await prisma.generatedImage.findMany({
+    where: {
+      status: { in: ["queued", "running"] },
+      createdAt: { lt: cutoff },
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+      requestId: true,
+      organizationId: true,
+      cancelRequestedAt: true,
+      costHoldId: true,
+      params: true,
+    },
+  });
+  type StaleRow = (typeof stale)[number];
+
+  const byRequest = new Map<string, StaleRow[]>();
+  for (const row of stale) {
+    const list = byRequest.get(row.requestId) ?? [];
+    list.push(row);
+    byRequest.set(row.requestId, list);
+  }
+
+  let failed = 0;
+  let cancelled = 0;
+  for (const [requestId, rows] of byRequest) {
+    const organizations = new Set(rows.map((row) => row.organizationId));
+    if (organizations.size !== 1) {
+      logger.error("[image-job] stale rows span multiple organizations — refusing", {
+        requestId,
+      });
+      continue;
+    }
+    const organizationId = rows[0]!.organizationId;
+    const isCancelled = rows.some((row) => row.cancelRequestedAt);
+    const status = isCancelled ? "cancelled" : "failed";
+    const errorCode = isCancelled ? "image.cancelled" : "image.engine_unreachable";
+
+    const result = await prisma.generatedImage.updateMany({
+      where: {
+        requestId,
+        organizationId,
+        status: { in: ["queued", "running"] },
+      },
+      data: { status, progress: 100, errorCode, costCents: 0 },
+    });
+    if (isCancelled) cancelled += result.count;
+    else failed += result.count;
+
+    // Settle with the produced count: succeeded rows already carry their
+    // per-image cost; the hold's remainder is released.
+    const succeeded = await prisma.generatedImage.count({
+      where: { requestId, organizationId, status: "succeeded" },
+    });
+    const unitCents = readNumber(readParams(rows[0]!).unitCents) ?? 0;
+    const holdId = rows.find((row) => row.costHoldId)?.costHoldId ?? "";
+    await settleCostHold(holdId, succeeded * unitCents);
+  }
+
+  if (failed > 0 || cancelled > 0) {
+    logger.info("[image-job] stale sweep complete", { failed, cancelled });
+  }
+  return { failed, cancelled };
 }
 
 /**
@@ -324,7 +473,26 @@ export async function initImageGenerationScheduler(): Promise<void> {
       }
     },
   );
+
+  // Pitfall 14: the SAME awaited init schedules the stale-row sweep — a
+  // crashed request cannot leave a row running or a hold open past it. The
+  // queue must exist before schedule() references it; the handler logs and
+  // resolves (no retry storm). No fallback timer (pg-boss-offline contract).
+  await createQueue(IMAGE_SWEEP_QUEUE);
+  await schedule(IMAGE_SWEEP_QUEUE, IMAGE_SWEEP_CRON);
+  await boss.work(IMAGE_SWEEP_QUEUE, async (jobs) => {
+    for (const _job of jobs) {
+      try {
+        await recoverStaleImageRequests();
+      } catch (err) {
+        logger.error("[image-job] stale sweep failed", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  });
+
   logger.info(
-    `[image-job] consumer registered (queue ${IMAGE_GENERATION_QUEUE}, expireInSeconds 3600, retryLimit 0)`,
+    `[image-job] consumer registered (queue ${IMAGE_GENERATION_QUEUE}, expireInSeconds 3600, retryLimit 0; sweep ${IMAGE_SWEEP_QUEUE} cron ${IMAGE_SWEEP_CRON})`,
   );
 }
