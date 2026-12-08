@@ -15,8 +15,9 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import type { ImageGalleryRowView } from "@/lib/image-types";
-import { useImages } from "@/queries/use-images";
+import { useDeleteImage, useImages } from "@/queries/use-images";
 import { useWorkspaces } from "@/queries/use-workspaces";
+import { ImageDeleteDialog } from "./image-delete-dialog";
 import { ImageGridItem } from "./image-grid-item";
 import { ImagePreviewDialog } from "./image-preview-dialog";
 
@@ -43,13 +44,28 @@ export function ImagesPage() {
   const workspacesQuery = useWorkspaces();
   const { workspaceId } = useCurrentWorkspace(workspacesQuery.data);
   const imagesQuery = useImages(workspaceId);
+  const deleteImage = useDeleteImage(workspaceId);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [deleting, setDeleting] = useState<ImageGalleryRowView | null>(null);
+  // The delete is a soft delete: hide the tile at once, then let the
+  // invalidation re-read confirm it. A workspace switch resets the set, since
+  // ids from another workspace no longer apply.
+  const [removedIds, setRemovedIds] = useState<Set<string>>(new Set());
+  const [removedScope, setRemovedScope] = useState<string | null>(workspaceId);
+  if (removedScope !== workspaceId) {
+    setRemovedScope(workspaceId);
+    setRemovedIds(new Set());
+  }
 
   const noWorkspace = workspacesQuery.isSuccess && workspaceId === null;
-  const items = imagesQuery.items;
+  const items = imagesQuery.items.filter((row) => !removedIds.has(row.imageId));
 
   const openPreview = (row: ImageGalleryRowView, url: string) => {
     setPreview({ row, url });
+  };
+
+  const openDelete = (row: ImageGalleryRowView) => {
+    setDeleting(row);
   };
 
   return (
@@ -110,6 +126,7 @@ export function ImagesPage() {
                   workspaceId={workspaceId ?? ""}
                   row={row}
                   onPreview={openPreview}
+                  onDelete={openDelete}
                 />
               ))}
             </div>
@@ -140,6 +157,19 @@ export function ImagesPage() {
         }}
         row={preview?.row ?? null}
         imageUrl={preview?.url ?? null}
+        onDelete={(row) => {
+          setPreview(null);
+          openDelete(row);
+        }}
+      />
+
+      <ImageDeleteDialog
+        row={deleting}
+        mutation={deleteImage}
+        onClose={() => setDeleting(null)}
+        onDeleted={(imageId) => {
+          setRemovedIds((previous) => new Set(previous).add(imageId));
+        }}
       />
     </div>
   );

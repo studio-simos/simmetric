@@ -273,6 +273,7 @@ import { initDlpDocumentScanScheduler, initDlpBackfillScheduler } from "./servic
 // one awaited init in the production scheduler block — without it enqueued
 // image requests are never processed (T-263-33).
 import { initImageGenerationScheduler } from "./services/images/imageJob";
+import { initImageBytePurgeWorker } from "./services/images/imageBytePurgeJob";
 
 // License
 import { initLicense } from "./services/licenseService";
@@ -1541,6 +1542,10 @@ if (isMainModule) {
       // stale-row sweep. Awaited like every pg-boss registration; null-guards
       // getBoss() internally (pg-boss offline → warn, never blocks boot).
       await initImageGenerationScheduler();
+      // Phase 264 (IMG-03/D-23): the asynchronous image-byte purge consumer for
+      // gallery deletes. Awaited like every pg-boss registration; null-guards
+      // getBoss() internally (pg-boss offline → warn, never blocks boot).
+      await initImageBytePurgeWorker();
       // Phase 195 (MCPO-01 D-12): proactive OAuth token refresh — 5-min cron
       // AFTER initDlpBackfillScheduler() and BEFORE the
       // initializeMCPConnections() fire-and-forget (boot-order invariant,

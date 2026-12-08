@@ -10,7 +10,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-import { apiGet, apiPost, type ApiError } from "@/lib/api";
+import { apiDelete, apiGet, apiPost, type ApiError } from "@/lib/api";
 import { hasToken } from "@/lib/auth-token";
 import {
   isTerminalImageStatus,
@@ -170,6 +170,27 @@ export function useImages(workspaceId: string | null) {
       }
     },
   };
+}
+
+/**
+ * Phase 264 (IMG-03, D-10) — soft-delete one workspace image.
+ *
+ * The DELETE tombstones the row synchronously; `images.all` is invalidated so
+ * the gallery (and the chat card's list) re-read the server truth. No undo:
+ * the row is gone from the list and its bytes are purged out of band.
+ */
+export function useDeleteImage(workspaceId: string | null) {
+  const client = useQueryClient();
+
+  return useMutation<void, ApiError, string>({
+    mutationFn: async (imageId) => {
+      if (!workspaceId) throw new Error("A workspace is required");
+      await apiDelete<unknown>(`/workspaces/${workspaceId}/images/${imageId}`);
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.images.all });
+    },
+  });
 }
 
 /** Cancel the non-terminal rows of one request (D-06). */

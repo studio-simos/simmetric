@@ -32,13 +32,23 @@ import {
 } from "@simmetric-chat/shared";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requireWorkspaceRead } from "../middleware/rbac";
+import {
+  requirePermission,
+  requireWorkspaceAccess,
+  requireWorkspaceRead,
+} from "../middleware/rbac";
 import { requireFeature } from "../middleware/license";
 import { decodeCursor, sendError, sendInternalServerError } from "../utils/httpError";
+import { logger } from "../utils/logger";
+import { send } from "../services/jobQueue";
+import { getStorageProvider } from "../services/storageProvider";
 import {
+  getImageForGalleryServing,
   listImagesForChat,
   listWorkspaceImages,
+  softDeleteWorkspaceImage,
 } from "../services/images/imageService";
+import { IMAGE_BYTE_PURGE_QUEUE } from "../services/images/imageBytePurgeJob";
 
 const router = Router();
 
@@ -164,6 +174,99 @@ router.get(
           nextCursor: page.nextCursor,
         }),
       );
+    } catch (err) {
+      sendInternalServerError(res, err);
+    }
+  },
+);
+
+/**
+ * GET /:workspaceId/images/:imageId/content — workspace-scoped image bytes.
+ *
+ * D-21: any member of the workspace may stream any succeeded row. The bytes
+ * ride the tenant-aware StorageProvider's `getReadStream` (D-19) — never a
+ * presigned URL or a query-token tier. A foreign workspace, a soft-deleted
+ * row, a non-succeeded row and a missing id all answer the SAME
+ * `404 image.not_found` (non-enumerating, T-264-01/T-264-02).
+ */
+router.get(
+  "/:workspaceId/images/:imageId/content",
+  requireWorkspaceRead(),
+  requireFeature("image_generation"),
+  async (req: Request, res: Response) => {
+    const workspaceId = req.params.workspaceId as string;
+    const imageId = req.params.imageId as string;
+    try {
+      const row = await getImageForGalleryServing(imageId, workspaceId);
+      if (!row || !row.storageKey || !row.mimeType) {
+        sendError(res, 404, "image.not_found", "Image not found");
+        return;
+      }
+
+      const provider = await getStorageProvider(row.organizationId);
+      const stream = await provider.getReadStream(row.storageKey);
+
+      res.setHeader("Content-Type", row.mimeType);
+      res.setHeader("Cache-Control", "private");
+      if (row.sizeBytes !== null) {
+        res.setHeader("Content-Length", String(row.sizeBytes));
+      }
+
+      stream.on("error", (streamErr: unknown) => {
+        if (!res.headersSent) {
+          sendInternalServerError(res, streamErr);
+        } else {
+          res.destroy();
+        }
+      });
+      stream.pipe(res);
+    } catch (err) {
+      logger.warn("[image-gallery] content streaming failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      sendInternalServerError(res, err);
+    }
+  },
+);
+
+/**
+ * DELETE /:workspaceId/images/:imageId — soft-delete + asynchronous purge.
+ *
+ * D-10/D-23: the row is tombstoned synchronously (quota excludes it at once)
+ * and the byte removal is ENQUEUED — the request path never unlinks. The
+ * first delete matches one row; a second delete, a foreign id and a missing id
+ * all match zero rows and answer the same non-enumerating `404`. A queue send
+ * failure is logged without failing the delete: the row is already gone and
+ * the sweep/retention path is the backstop.
+ */
+router.delete(
+  "/:workspaceId/images/:imageId",
+  requireWorkspaceAccess,
+  requirePermission("image:generate"),
+  requireFeature("image_generation"),
+  async (req: Request, res: Response) => {
+    const workspaceId = req.params.workspaceId as string;
+    const imageId = req.params.imageId as string;
+    try {
+      const deleted = await softDeleteWorkspaceImage(imageId, workspaceId);
+      if (!deleted) {
+        sendError(res, 404, "image.not_found", "Image not found");
+        return;
+      }
+
+      try {
+        await send(IMAGE_BYTE_PURGE_QUEUE, { imageId });
+      } catch (err) {
+        logger.warn(
+          "[image-gallery] byte purge enqueue failed — row stays deleted",
+          {
+            imageId,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        );
+      }
+
+      res.status(204).end();
     } catch (err) {
       sendInternalServerError(res, err);
     }

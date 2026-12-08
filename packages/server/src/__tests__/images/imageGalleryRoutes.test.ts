@@ -99,12 +99,16 @@ jest.mock("../../services/encryptionService", () => ({
   decrypt: jest.fn(() => "decrypted-key"),
 }));
 
+import { Readable } from "node:stream";
 import request from "supertest";
 import { imageGalleryListResponseSchema } from "@simmetric-chat/shared";
 import { createApp } from "../../index";
 import { generateTestToken } from "../helpers/mockAuth";
 import prisma from "../../utils/prisma";
 import { isFeatureEnabled } from "../../services/licenseService";
+import { getStorageProvider } from "../../services/storageProvider";
+import { send } from "../../services/jobQueue";
+import { purgeImageBytes } from "../../services/images/imageBytePurgeJob";
 
 const WS_ID = "aaaaaaaa-0000-4000-8000-0000000000aa";
 const REQUEST_ID = "bbbbbbbb-0000-4000-8000-0000000000b1";
@@ -309,5 +313,154 @@ describe("GET /api/workspaces/:workspaceId/images (gallery mode)", () => {
       .set(authFor(imageUser.id));
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("invalid_cursor");
+  });
+});
+
+describe("GET /api/workspaces/:workspaceId/images/:imageId/content", () => {
+  function streamProvider() {
+    return {
+      getReadStream: jest.fn(() =>
+        Readable.from([Buffer.from("image-bytes")]),
+      ),
+    };
+  }
+
+  it("streams a succeeded row through the tenant StorageProvider", async () => {
+    const bytes = "image-bytes";
+    const body = Buffer.from(bytes);
+    (prisma.generatedImage.findFirst as jest.Mock).mockResolvedValue(
+      galleryRow({ sizeBytes: body.byteLength }),
+    );
+    (getStorageProvider as jest.Mock).mockResolvedValue(streamProvider());
+
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_ID}/images/${IMG_1}/content`)
+      .set(authFor(imageUser.id));
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("image/png");
+    expect(res.headers["content-length"]).toBe(String(body.byteLength));
+    expect(res.headers["cache-control"]).toBe("private");
+    expect(res.body.toString()).toBe("image-bytes");
+
+    expect(prisma.generatedImage.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: IMG_1,
+          workspaceId: WS_ID,
+          deletedAt: null,
+          status: "succeeded",
+        }),
+      }),
+    );
+  });
+
+  it("answers the same 404 for a missing, foreign, deleted or non-succeeded id", async () => {
+    // All four cases resolve to null through the same workspace-scoped where;
+    // the route cannot tell them apart.
+    (prisma.generatedImage.findFirst as jest.Mock).mockResolvedValue(null);
+
+    for (const imageId of [IMG_1, IMG_2, IMG_3]) {
+      const res = await request(app)
+        .get(`/api/workspaces/${WS_ID}/images/${imageId}/content`)
+        .set(authFor(imageUser.id));
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("image.not_found");
+    }
+    // Never streamed: the provider is only reached after a row resolves.
+    expect(getStorageProvider).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 when the row exists but has no servable bytes", async () => {
+    (prisma.generatedImage.findFirst as jest.Mock).mockResolvedValue(
+      galleryRow({ storageKey: null }),
+    );
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_ID}/images/${IMG_1}/content`)
+      .set(authFor(imageUser.id));
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("image.not_found");
+    expect(getStorageProvider).not.toHaveBeenCalled();
+  });
+});
+
+describe("DELETE /api/workspaces/:workspaceId/images/:imageId", () => {
+  it("soft-deletes once and enqueues exactly one purge job", async () => {
+    (prisma.generatedImage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+
+    const res = await request(app)
+      .delete(`/api/workspaces/${WS_ID}/images/${IMG_1}`)
+      .set(authFor(imageUser.id));
+
+    expect(res.status).toBe(204);
+    expect(prisma.generatedImage.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: IMG_1, workspaceId: WS_ID, deletedAt: null },
+        data: { deletedAt: expect.any(Date) },
+      }),
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("purge_generated-image", { imageId: IMG_1 });
+  });
+
+  it("a second delete answers the same non-enumerating 404 and never re-enqueues", async () => {
+    (prisma.generatedImage.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+    const res = await request(app)
+      .delete(`/api/workspaces/${WS_ID}/images/${IMG_1}`)
+      .set(authFor(imageUser.id));
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("image.not_found");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps the row deleted when the purge enqueue fails", async () => {
+    (prisma.generatedImage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (send as jest.Mock).mockRejectedValueOnce(new Error("pg-boss offline"));
+
+    const res = await request(app)
+      .delete(`/api/workspaces/${WS_ID}/images/${IMG_1}`)
+      .set(authFor(imageUser.id));
+
+    expect(res.status).toBe(204);
+    expect(prisma.generatedImage.updateMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("purgeImageBytes", () => {
+  it("deletes the stored key through the row's tenant provider", async () => {
+    const provider = { delete: jest.fn(async () => undefined) };
+    (getStorageProvider as jest.Mock).mockResolvedValue(provider);
+
+    const purged = await purgeImageBytes({
+      organizationId: "org-default",
+      storageKey: "org-default/users/abc/images/img-1.png",
+    });
+
+    expect(purged).toBe(true);
+    expect(getStorageProvider).toHaveBeenCalledWith("org-default");
+    expect(provider.delete).toHaveBeenCalledWith(
+      "org-default/users/abc/images/img-1.png",
+    );
+  });
+
+  it("is a no-op for a null key and swallows a provider failure", async () => {
+    expect(
+      await purgeImageBytes({ organizationId: "org-default", storageKey: null }),
+    ).toBe(false);
+    expect(getStorageProvider).not.toHaveBeenCalled();
+
+    (getStorageProvider as jest.Mock).mockResolvedValue({
+      delete: jest.fn(async () => {
+        throw new Error("ENOENT");
+      }),
+    });
+    expect(
+      await purgeImageBytes({
+        organizationId: "org-default",
+        storageKey: "org-default/users/abc/images/missing.png",
+      }),
+    ).toBe(false);
   });
 });

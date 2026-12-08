@@ -463,6 +463,47 @@ export async function getImageForServing(imageId: string, actor: ImageActor) {
 }
 
 /**
+ * Phase 264 (IMG-03, D-21) — resolve one image for the WORKSPACE-scoped content
+ * stream. Unlike `getImageForServing` (actor-scoped for the card), any member
+ * of the workspace may stream any succeeded row of that workspace. A foreign
+ * workspace, a deleted row, a non-succeeded row or a missing id all resolve to
+ * null — the same shape, so the route's 404 never enumerates.
+ */
+export async function getImageForGalleryServing(
+  imageId: string,
+  workspaceId: string,
+) {
+  return prisma.generatedImage.findFirst({
+    where: {
+      id: imageId,
+      workspaceId,
+      deletedAt: null,
+      status: "succeeded",
+    },
+  });
+}
+
+/**
+ * Phase 264 (IMG-03, D-10/D-23) — soft-delete one workspace image.
+ *
+ * `updateMany` with `deletedAt: null` in the predicate is the idempotency
+ * gate: the first call flips the tombstone, the second matches zero rows. A
+ * foreign or missing id also matches zero rows, so the caller answers the same
+ * non-enumerating 404 and the aggregate never goes negative. The bytes are
+ * purged out of band by `purge_generated-image`.
+ */
+export async function softDeleteWorkspaceImage(
+  imageId: string,
+  workspaceId: string,
+): Promise<boolean> {
+  const result = await prisma.generatedImage.updateMany({
+    where: { id: imageId, workspaceId, deletedAt: null },
+    data: { deletedAt: new Date() },
+  });
+  return result.count > 0;
+}
+
+/**
  * Mark a request cancelled (D-02). Idempotent: unknown ids return null and a
  * terminal request is returned unchanged. The read, the flag write and the
  * final read are all scoped on the actor so a foreign user/workspace cannot

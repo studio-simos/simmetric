@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   apiDownload: vi.fn(),
   loadMore: vi.fn(),
   refetch: vi.fn(),
+  deleteMutate: vi.fn(),
 }));
 
 vi.mock("@/queries/use-workspaces", () => ({
@@ -41,6 +42,7 @@ vi.mock("@/queries/use-workspaces", () => ({
 
 vi.mock("@/queries/use-images", () => ({
   useImages: () => state.images,
+  useDeleteImage: () => ({ mutateAsync: state.deleteMutate, isPending: false }),
   IMAGE_GALLERY_PAGE_SIZE: 24,
 }));
 
@@ -135,6 +137,7 @@ beforeEach(() => {
   state.images = imagesState();
   state.loadMore = vi.fn();
   state.refetch = vi.fn();
+  state.deleteMutate = vi.fn(async () => undefined);
   state.apiDownload = vi.fn(async () => ({
     blob: new Blob(["image-bytes"], { type: "image/png" }),
     filename: null,
@@ -249,6 +252,32 @@ describe("ImagesPage", () => {
     expect(
       await screen.findByText(i18n.t("image.gallery.previewUnavailable")),
     ).toBeInTheDocument();
+  });
+
+  it("confirms a delete and hides the tile immediately", async () => {
+    renderPage();
+
+    const prompt = "MASKED:draw a cat";
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: i18n.t("image.gallery.deleteAria", { prompt }),
+      }),
+    );
+
+    expect(
+      await screen.findByText(i18n.t("image.gallery.deleteTitle")),
+    ).toBeInTheDocument();
+    expect(screen.getByText(i18n.t("image.gallery.deleteBody"))).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: i18n.t("image.gallery.deleteConfirm") }),
+    );
+
+    await waitFor(() =>
+      expect(state.deleteMutate).toHaveBeenCalledWith(galleryRow().imageId),
+    );
+    // Soft delete: the tile leaves the grid without waiting for the refetch.
+    await waitFor(() => expect(screen.queryByRole("img")).toBeNull());
   });
 
   it("loads the next cursor page from the Load more button", async () => {
