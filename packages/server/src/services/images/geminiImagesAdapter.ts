@@ -218,7 +218,10 @@ export const geminiImagesAdapter: ImageAdapter = {
     const url = buildProviderUrl(
       ctx.baseUrl,
       "gemini",
-      `/models/${model}:generateContent`,
+      // IN-04 (Phase 263 review): the provider model name comes from the
+      // engine's own discovery response; encode it so a name containing `?`,
+      // `#` or a dot segment cannot inject URL structure on the same origin.
+      `/models/${encodeURIComponent(model)}:generateContent`,
     );
     const body = buildRequestBody(params);
     const requestConfig: AxiosRequestConfig = {

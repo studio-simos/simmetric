@@ -144,6 +144,21 @@ describe("geminiImagesAdapter", () => {
     expect(result).toHaveLength(3);
   });
 
+  it("IN-04: percent-encodes the discovered model name in the URL path", async () => {
+    mockPost.mockResolvedValue(inlineResponse(Buffer.from("x").toString("base64")));
+
+    await geminiImagesAdapter.generate(
+      { prompt: "a cat", count: 1 },
+      { baseUrl: LOOPBACK, model: "evil?x=1#frag", egressEnv: {} },
+    );
+
+    const url = mockPost.mock.calls[0]![0] as string;
+    expect(url).toContain("/models/evil%3Fx%3D1%23frag:generateContent");
+    // The model name never injects a query string or fragment.
+    expect(url).not.toContain("?x=1");
+    expect(url).not.toContain("#frag");
+  });
+
   it("maps 429 to a retryable provider failure", async () => {
     mockPost.mockRejectedValue({
       isAxiosError: true,
