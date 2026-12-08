@@ -233,6 +233,22 @@ Frontend state follows two tiers: REST server state via TanStack Query (`package
 - **In-process intervals**: one combined OCR/URL-ingestion scheduler polls every 10 seconds (dev and production), and the synthesis pipeline scheduler polls every 10 seconds. The production-only pg-boss cron registrations above are skipped outside `NODE_ENV=production`, except `initWikiConsistencyScheduler`, which runs in every mode.
 - **Optional Redis layer** (`services/redisService.ts`): rate-limit stores, JWT `jti` revocation, config/auth caches, SSE fan-out, and the cross-instance buses, leases, and locks described below. Every use degrades gracefully when `REDIS_URL` is absent (`getRedis() === null`); multi-instance deployments must set it on every replica.
 
+### Image generation (server domain, Phase 263)
+
+The image domain is a server-side job pipeline; no UI ships in this phase. A `POST …/image-requests` writes one `GeneratedImage` row per requested image (1–4) and enqueues a pg-boss job. The row is the authoritative state machine (`queued → running → succeeded | failed | cancelled`, with `progress`), and the client polls the row set or the servable file. Three engines are dispatchable — OpenAI-compatible images, Gemini, and a local A1111 — selected from the `Provider.imageEngine` value; the engine list, job statuses and typed error family live once in `packages/shared/src/constants/image.ts`.
+
+**Air-gap (D-08).** `NETWORK_EGRESS_BLOCKED` is the operator-facing switch. When it is set, a remote engine (`openai` / `gemini`) fails closed with `image.egress_blocked` **before any DNS resolution or HTTP connect**; the guard keys on the resolved destination, not on the engine label, so a provider labelled `a1111` pointed at a public host is still egress. A local A1111 that is simply down yields the distinct `image.engine_unreachable` with no retry storm.
+
+**A1111 SSRF rules.** The existing `assertSafeProbeUrl` + `createPinnedLookup` guard is reused, never re-implemented. A1111 may target loopback and RFC1918 by definition; cloud-metadata and link-local addresses are refused unconditionally, an IPv6 unique-local (ULA) target is unsupported, and redirects are fail-closed (disabled). The connection is pinned to the resolved IP so a rebinding host cannot re-resolve between check and connect.
+
+**Moderation (D-09).** There is **no local classifier** in v1. The policy is declared as `IMAGE_MODERATION_POLICY = "provider_refusal_only"`: a remote provider refusal maps to the typed `image.moderation_blocked`, which is the seam a future classifier plugs into. An air-gapped install without a cloud classifier is a declared condition, not a silent gap.
+
+**A1111 cancel limitation.** The engine's interrupt is engine-global — it aborts the whole A1111 process, not one queued job — so a shared A1111 instance is treated as single-tenant. Cancel is still idempotent and never charges a discarded late response.
+
+**Metadata and cost.** Every saved image is re-encoded through `sharp` without metadata before the storage write, so A1111's generation parameters embedded in PNG text chunks never leave the server. Cost is resolved from the provider/model tier (a hold at submit of `n × pricePerImage`, settled per produced image, with the unused hold released on failure or cancel); a separate per-user image price is left as a future additive tier.
+
+**Tenancy and lifecycle.** Rows carry `organizationId`, `workspaceId` and `userId`; reads are actor- and workspace-scoped and never enumerate. Tenant erasure unlinks image bytes before deleting rows, and a hard user delete purges both even across organizations. Retention-in-days and a per-workspace quota are Phase 264; this phase ships tenant erasure, the soft-delete column and the FK cascade backstop.
+
 ### Cross-instance and cross-service coordination
 
 With `REDIS_URL` configured, these mechanisms make several server replicas behave as one; without it each falls back to the single-instance behavior noted in [docs/SCALING.md](SCALING.md), which is the operator-facing reference.
@@ -338,7 +354,7 @@ packages/
                 (seed templates, copied to dist/templates by build +
                 Dockerfile.server), prisma/ (Prisma schemas including the
                 enterprise, SaaS, and Web Studio fragments, seed.ts,
-                63 migrations).
+                65 migrations).
                 The monolith concentrates all relational state here.
   collector/    Parse/chunk/embed pipeline. Deliberately free of the ORM so it
                 can be deployed, scaled, and air-gapped separately from the

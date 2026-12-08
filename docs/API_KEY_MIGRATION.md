@@ -14,7 +14,7 @@ schema-refactor-with-explicit-consent case, #2 in `docs/MIGRATION_SAFETY.md`).
 That standalone migration **no longer exists in the current tree**: it was
 flattened into the single additive baseline `00000000000000_init`, which
 already declares `api_keys."key_hash"` and never had `hashedKey`.
-`pnpm audit:migrations` therefore reports **63 migrations, all additive, 0
+`pnpm audit:migrations` therefore reports **65 migrations, all additive, 0
 destructive**, and CI's `migration-safety-check` job has no destructive
 migration left to block. The rest of this runbook is retained as the
 historical operator procedure for deployments upgrading from a pre-squash
@@ -172,7 +172,7 @@ curl -H "X-Api-Key: <new-admin-sk-key>" http://localhost:3000/api/internal/widge
 # schema ships inside 00000000000000_init, so the standalone migration has
 # no row (the SCALE-03 destructive exception is historical):
 pnpm audit:migrations
-# → Total: 63 migrations · Additive: 63 · Destructive: 0
+# → Total: 65 migrations · Additive: 65 · Destructive: 0
 grep "api_keys_key_hash_hmac" docs/MIGRATION_AUDIT.md \
   || echo "no standalone row — flattened into 00000000000000_init"
 ```
@@ -197,7 +197,7 @@ returns 500 (fail-loud, not 401).
 - `docs/MIGRATION_SAFETY.md:227` — case #2 ("Schema refactor with explicit
 consent"), the precedent this migration cites; its "Re-baseline Runbook"
 covers reconciling a pre-squash database.
-- `docs/MIGRATION_AUDIT.md` — the regenerated audit report; it lists 63
+- `docs/MIGRATION_AUDIT.md` — the regenerated audit report; it lists 65
 additive migrations and 0 destructive, with no
 `20260827120000_api_keys_key_hash_hmac` row (flattened into
 `00000000000000_init`). CI drift-checks this file.

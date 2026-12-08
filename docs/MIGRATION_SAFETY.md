@@ -106,7 +106,7 @@ Why the headers are left as-is: M1–M4 are APPLIED on every deployed database �
 editing `migration.sql` post-apply breaks `prisma migrate deploy` via checksum
 drift (precedent: `.planning/debug/migration-checksum-drift.md`). The SQL
 itself is correct and classified additive-only by `pnpm audit:migrations`
-(63/63 additive, with M1–M4 each listed as `additive | none`, see
+(65/65 additive, with M1–M4 each listed as `additive | none`, see
 `docs/MIGRATION_AUDIT.md`); the single-node, one-time air-gap
 upgrade traffic profile was judged acceptable as-is. Future migrations that
 need bounded locks should set `SET LOCAL lock_timeout` and use
