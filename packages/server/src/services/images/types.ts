@@ -14,9 +14,7 @@
  * typed family (D-11).
  */
 
-import type { ImageEngine, ImageErrorCode } from "@simmetric-chat/shared";
-
-export type { ImageEngine };
+import type { ImageErrorCode } from "@simmetric-chat/shared";
 
 /** The engine-neutral generation parameters (a subset of the request body). */
 export interface ImageGenerationParams {
@@ -34,7 +32,7 @@ export interface ImageGenerationParams {
 }
 
 /** Best-effort progress reporter, clamped to 0..100. */
-export type ImageProgressCallback = (progress: number) => void;
+type ImageProgressCallback = (progress: number) => void;
 
 /** Per-call adapter context: the resolved provider connection plus the job signal. */
 export interface ImageAdapterContext {
@@ -93,10 +91,4 @@ export class ImageEngineError extends Error {
       this.cause = options.cause;
     }
   }
-}
-
-/** Clamp an engine-reported progress value to the row's 0..100 contract. */
-export function clampProgress(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(100, Math.round(value)));
 }

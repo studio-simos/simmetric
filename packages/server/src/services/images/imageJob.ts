@@ -64,7 +64,7 @@ const IMAGE_QUEUE_OPTIONS = {
 const IMAGE_SWEEP_QUEUE = "image_generation_sweep";
 const IMAGE_SWEEP_CRON = "*/15 * * * *";
 const IMAGE_STALE_MARGIN_MS = 15 * 60 * 1000;
-export const IMAGE_STALE_THRESHOLD_MS =
+const IMAGE_STALE_THRESHOLD_MS =
   IMAGE_QUEUE_OPTIONS.expireInSeconds * 1000 + IMAGE_STALE_MARGIN_MS;
 
 /** Bounded in-flight cancel watcher (D-02). */

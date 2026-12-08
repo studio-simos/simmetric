@@ -42,10 +42,10 @@ export type ProviderType = z.infer<typeof providerTypeSchema>;
  * vocabulary) and may be `type: "generic"` with NO `endpointType` — it has no
  * chat protocol to dispatch to.
  */
-export const providerKindSchema = z.enum(["text", "image"]);
-export type ProviderKind = z.infer<typeof providerKindSchema>;
+const providerKindSchema = z.enum(["text", "image"]);
+type ProviderKind = z.infer<typeof providerKindSchema>;
 
-export const imageEngineSchema = z.enum(IMAGE_ENGINES);
+const imageEngineSchema = z.enum(IMAGE_ENGINES);
 
 /**
  * Providers are called over HTTP(S) only. `z.string().url()` on its own accepts

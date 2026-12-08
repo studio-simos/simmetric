@@ -65,7 +65,7 @@ export interface CreateImageRequestInput {
   userRoles?: string[];
 }
 
-export interface CreatedImageRow {
+interface CreatedImageRow {
   id: string;
   status: string;
   progress: number;

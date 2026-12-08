@@ -50,7 +50,7 @@ function bareHost(host: string): string {
  * metadata, link-local, ULA and 0.0.0.0/8, so the remaining families are
  * loopback, RFC1918 and true public addresses.
  */
-export function isLocalImageDestination(host: string): boolean {
+function isLocalImageDestination(host: string): boolean {
   const bare = bareHost(host);
   const family = isIP(bare);
   if (family === 4) {
