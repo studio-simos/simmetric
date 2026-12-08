@@ -35,6 +35,7 @@ const mockEnv = {
   allowRemoteModels: true, // pre-state; provider.initialize() must flip to false
   allowLocalModels: false, // pre-state; provider.initialize() must flip to true
   cacheDir: "/tmp/hf-v4-default-cache",
+  localModelPath: "/tmp/hf-v4-default-models",
 };
 jest.mock("@huggingface/transformers", () => ({
   pipeline: mockPipelineFactory,
