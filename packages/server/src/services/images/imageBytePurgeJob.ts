@@ -35,16 +35,22 @@ export interface ImageBytePurgeRow {
 /**
  * Delete one image's bytes through the row's tenant provider.
  *
- * Returns `true` when the provider delete succeeded; `false` when the row has
- * no key (already purged — a no-op). A provider failure is RE-THROWN so the
- * pg-boss job fails and is retried; the daily tombstone sweep added by Plan
- * 264-03 is the operational backstop. The row is already tombstoned and the
- * quota already freed, so a retry is safe and idempotent.
+ * Returns `true` only when the key is VERIFIED gone; `false` when the row has
+ * no key (already purged — a no-op). The storage providers' `delete()` is
+ * best-effort and swallows non-404 failures, so success is confirmed with
+ * `exists()`; a key still present is RE-THROWN so the pg-boss job fails and is
+ * retried, and the row keeps its `storageKey` for the daily tombstone sweep
+ * (Plan 264-03) to reclaim. A swallowed provider error is never success.
  */
 export async function purgeImageBytes(row: ImageBytePurgeRow): Promise<boolean> {
   if (!row.storageKey) return false;
   const provider = await getStorageProvider(row.organizationId);
   await provider.delete(row.storageKey);
+  if (await provider.exists(row.storageKey)) {
+    throw new Error(
+      `[image-byte-purge] storage key still present after delete: ${row.storageKey}`,
+    );
+  }
   return true;
 }
 

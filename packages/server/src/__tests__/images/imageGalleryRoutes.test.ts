@@ -436,8 +436,11 @@ describe("DELETE /api/workspaces/:workspaceId/images/:imageId", () => {
 });
 
 describe("purgeImageBytes", () => {
-  it("deletes the stored key through the row's tenant provider", async () => {
-    const provider = { delete: jest.fn(async () => undefined) };
+  it("deletes the stored key through the row's tenant provider and verifies it is gone", async () => {
+    const provider = {
+      delete: jest.fn(async () => undefined),
+      exists: jest.fn(async () => false),
+    };
     (getStorageProvider as jest.Mock).mockResolvedValue(provider);
 
     const purged = await purgeImageBytes({
@@ -450,6 +453,22 @@ describe("purgeImageBytes", () => {
     expect(provider.delete).toHaveBeenCalledWith(
       "org-default/users/abc/images/img-1.png",
     );
+    expect(provider.exists).toHaveBeenCalledWith(
+      "org-default/users/abc/images/img-1.png",
+    );
+  });
+
+  it("throws when the key survives a best-effort delete (no false success)", async () => {
+    (getStorageProvider as jest.Mock).mockResolvedValue({
+      delete: jest.fn(async () => undefined),
+      exists: jest.fn(async () => true),
+    });
+    await expect(
+      purgeImageBytes({
+        organizationId: "org-default",
+        storageKey: "org-default/users/abc/images/stuck.png",
+      }),
+    ).rejects.toThrow("still present after delete");
   });
 
   it("is a no-op for a null key and re-throws a provider failure for retry", async () => {
@@ -462,6 +481,7 @@ describe("purgeImageBytes", () => {
       delete: jest.fn(async () => {
         throw new Error("ENOENT");
       }),
+      exists: jest.fn(async () => false),
     });
     await expect(
       purgeImageBytes({

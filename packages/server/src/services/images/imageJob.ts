@@ -484,61 +484,67 @@ export async function processImageJob(
       //
       // WR-06: a persist fault is a STORAGE fault, not a provider fault. Only
       // the key build + put are wrapped, so a DB error in the transition below
-      // keeps its own classification. The temp file is unlinked on every path.
-      const persist = await prisma.$transaction(async (tx) => {
-        const fits = await imageBytesFit(row.workspaceId, normalized.sizeBytes, tx);
-        if (!fits) {
-          // Do not store the bytes and do not charge: the row fails alone with
-          // the typed code. A count of 0 means the sweep already closed it.
+      // keeps its own classification. The temp file is unlinked on EVERY path:
+      // the finally around the whole transaction covers the quota-refused early
+      // return and an imageBytesFit throw too, not just the put path (temp-file
+      // leak / disk-exhaustion guard).
+      let persist: { kind: "quota" | "stored"; won: boolean; key: string | null };
+      try {
+        persist = await prisma.$transaction(async (tx) => {
+          const fits = await imageBytesFit(row.workspaceId, normalized.sizeBytes, tx);
+          if (!fits) {
+            // Do not store the bytes and do not charge: the row fails alone with
+            // the typed code. A count of 0 means the sweep already closed it.
+            const { count } = await tx.generatedImage.updateMany({
+              where: { id: row.id, organizationId, status: { notIn: [...TERMINAL_STATUSES] } },
+              data: {
+                status: "failed",
+                progress: 100,
+                errorCode: "image.quota_exceeded",
+                costCents: 0,
+              },
+            });
+            return { kind: "quota" as const, won: count > 0, key: null as string | null };
+          }
+
+          let put: { key: string; size?: number | null };
+          try {
+            const key = await buildUserStorageKey({
+              organizationId,
+              userId: row.userId,
+              purpose: "images",
+              filename: `${row.id}.png`,
+            });
+            put = await storage.put(normalized.tempPath, key);
+          } catch (err) {
+            if (err instanceof ImageEngineError) throw err;
+            throw new ImageEngineError(
+              "image.storage_failed",
+              "The generated image could not be stored",
+              { cause: err },
+            );
+          }
+
           const { count } = await tx.generatedImage.updateMany({
             where: { id: row.id, organizationId, status: { notIn: [...TERMINAL_STATUSES] } },
             data: {
-              status: "failed",
+              status: "succeeded",
               progress: 100,
-              errorCode: "image.quota_exceeded",
-              costCents: 0,
+              errorCode: null,
+              storageKey: put.key,
+              mimeType: normalized.mimeType,
+              sizeBytes: put.size ?? normalized.sizeBytes,
+              width: normalized.width,
+              height: normalized.height,
+              costCents: unitCents,
+              currency,
             },
           });
-          return { kind: "quota" as const, won: count > 0, key: null as string | null };
-        }
-
-        let put: { key: string; size?: number | null };
-        try {
-          const key = await buildUserStorageKey({
-            organizationId,
-            userId: row.userId,
-            purpose: "images",
-            filename: `${row.id}.png`,
-          });
-          put = await storage.put(normalized.tempPath, key);
-        } catch (err) {
-          if (err instanceof ImageEngineError) throw err;
-          throw new ImageEngineError(
-            "image.storage_failed",
-            "The generated image could not be stored",
-            { cause: err },
-          );
-        } finally {
-          await removeNormalizedImage(normalized.tempPath);
-        }
-
-        const { count } = await tx.generatedImage.updateMany({
-          where: { id: row.id, organizationId, status: { notIn: [...TERMINAL_STATUSES] } },
-          data: {
-            status: "succeeded",
-            progress: 100,
-            errorCode: null,
-            storageKey: put.key,
-            mimeType: normalized.mimeType,
-            sizeBytes: put.size ?? normalized.sizeBytes,
-            width: normalized.width,
-            height: normalized.height,
-            costCents: unitCents,
-            currency,
-          },
+          return { kind: "stored" as const, won: count > 0, key: put.key as string | null };
         });
-        return { kind: "stored" as const, won: count > 0, key: put.key as string | null };
-      });
+      } finally {
+        await removeNormalizedImage(normalized.tempPath);
+      }
 
       if (persist.kind === "quota") {
         // The row is terminal (failed) but no bytes were written and no cost
