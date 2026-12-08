@@ -32,7 +32,7 @@ const tempPaths: string[] = [];
 
 afterEach(async () => {
   for (const tempPath of tempPaths.splice(0)) {
-    await fs.unlink(tempPath).catch(() => undefined);
+    await removeNormalizedImage(tempPath);
   }
 });
 
@@ -104,6 +104,16 @@ describe("normalizeImage — metadata hygiene (D-10)", () => {
     await expect(
       normalizeImage(input, { maxBytes: 10 }),
     ).rejects.toMatchObject({ code: "image.invalid_parameters" });
+  });
+
+  it("WR-07: writes the PNG 0600 inside a private 0700 directory, not shared /tmp", async () => {
+    const normalized = await normalizeImage(await fs.readFile(FIXTURE));
+    tempPaths.push(normalized.tempPath);
+
+    expect((await fs.stat(normalized.tempPath)).mode & 0o777).toBe(0o600);
+    const dir = path.dirname(normalized.tempPath);
+    expect((await fs.stat(dir)).mode & 0o777).toBe(0o700);
+    expect(path.basename(dir)).toMatch(/^simmetric-image-/);
   });
 });
 

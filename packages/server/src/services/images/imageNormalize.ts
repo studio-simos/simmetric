@@ -99,12 +99,17 @@ export async function normalizeImage(
     );
   }
 
-  const tempPath = path.join(
-    os.tmpdir(),
-    `simmetric-image-${crypto.randomUUID()}.png`,
-  );
+  // WR-07: never write a prompt-derived image to a default-mode file in the
+  // shared temp directory. `mkdtemp` creates a per-process 0700 directory, and
+  // the file is pre-created 0600 with `wx` so sharp's `w` open PRESERVES the
+  // mode (it does not tighten an existing file). No other local account can
+  // read it during the put window, and a crash leaves nothing world-readable.
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "simmetric-image-"));
+  const tempPath = path.join(tempDir, `${crypto.randomUUID()}.png`);
 
   try {
+    const handle = await fs.open(tempPath, "wx", 0o600);
+    await handle.close();
     const info = await sharp(buffer, { limitInputPixels: maxPixels })
       .png()
       .toFile(tempPath);
@@ -116,11 +121,17 @@ export async function normalizeImage(
       sizeBytes: info.size,
     };
   } catch (err) {
-    // Best-effort cleanup: a partial temp file must not leak.
+    // Best-effort cleanup: a partial temp file and its private directory must
+    // not leak.
     try {
       await fs.unlink(tempPath);
     } catch {
       // Already gone / never written — ignore.
+    }
+    try {
+      await fs.rmdir(tempDir);
+    } catch {
+      // Already gone — ignore.
     }
     throw new ImageEngineError(
       "image.invalid_parameters",
@@ -130,11 +141,20 @@ export async function normalizeImage(
   }
 }
 
-/** Remove a normalized temp file (best-effort — never masks the primary path). */
+/** Remove a normalized temp file and its private directory (best-effort —
+ * never masks the primary path). */
 export async function removeNormalizedImage(tempPath: string): Promise<void> {
   try {
     await fs.unlink(tempPath);
   } catch {
     // Best-effort cleanup only.
+  }
+  const dir = path.dirname(tempPath);
+  if (path.basename(dir).startsWith("simmetric-image-")) {
+    try {
+      await fs.rmdir(dir);
+    } catch {
+      // Already gone / not ours — best-effort only.
+    }
   }
 }
