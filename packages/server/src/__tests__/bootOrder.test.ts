@@ -524,6 +524,14 @@ describe("index.ts boot order — scheduler init async (Phase 165, Q-02)", () =>
     expect(initWikiConsistencyLine).toBeGreaterThan(0);
   });
 
+  test("initImageRetentionScheduler is awaited (Phase 264, IMG-03 daily reaper)", () => {
+    const line = lineNumberOfFirstMatch(
+      lines,
+      /await\s+initImageRetentionScheduler\s*\(\s*\)/,
+    );
+    expect(line).toBeGreaterThan(0);
+  });
+
   test("scheduler inits run AFTER startJobQueue (pg-boss must be up first — T-165-12)", () => {
     expect(jobQueueStartLine).toBeGreaterThan(0);
     // Use initMCPReaperScheduler as the representative — all 8 inits are in the

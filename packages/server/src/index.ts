@@ -274,6 +274,7 @@ import { initDlpDocumentScanScheduler, initDlpBackfillScheduler } from "./servic
 // image requests are never processed (T-263-33).
 import { initImageGenerationScheduler } from "./services/images/imageJob";
 import { initImageBytePurgeWorker } from "./services/images/imageBytePurgeJob";
+import { initImageRetentionScheduler } from "./services/images/imageRetentionJob";
 
 // License
 import { initLicense } from "./services/licenseService";
@@ -1530,6 +1531,10 @@ if (isMainModule) {
       // natively (Pattern 2 — no msUntilNext3AM initial-delay timer).
       await initUploadDraftReaperScheduler(); // Phase 69 D-69-07: daily 03:00 reaper for expired UploadDrafts
       await initChatMessageReaperScheduler(); // Phase 84: daily 03:00 chat-message retention reaper (D-10/D-12)
+      // Phase 264 (IMG-03/D-13): daily 03:00 generated-image retention reaper.
+      // Awaited like every pg-boss registration; null-guards getBoss() internally
+      // (pg-boss offline → warn, never blocks boot).
+      await initImageRetentionScheduler();
       await initQuotaResetScheduler(); // Phase 207 (CLOUD-06, D-11): hourly recurring token-quota reset sweep
       // Phase 192 (DLP-01/D-12): document PII scan + legacy backfill consumers
       // (the first one-shot send/work queues). Registered AFTER the cron

@@ -29,7 +29,13 @@ jest.mock("../../utils/prisma", () => {
     if (where.deletedAt === null && row.deletedAt != null) return false;
     const status = where.status as { in?: string[] } | string | undefined;
     if (typeof status === "string" && row.status !== status) return false;
-    if (status?.in && !status.in.includes(row.status as string)) return false;
+    if (
+      typeof status === "object" &&
+      status !== null &&
+      status.in &&
+      !status.in.includes(row.status as string)
+    )
+      return false;
     if (where.cancelRequestedAt === null && row.cancelRequestedAt != null)
       return false;
     return true;
