@@ -413,8 +413,42 @@ function stageRuntimeLibs() {
   console.log(`bundled library closure: ${staged.length} files`);
 }
 
-function mergeManifest(root, extra) {
-  const manifestPath = path.join(root, 'runtime', 'MANIFEST.json');
+/**
+ * Remove symlinks whose target is not part of the extracted tree.
+ *
+ * PGDG packages carry doc symlinks (for example
+ * usr/share/doc/postgresql-19/README.Debian.gz -> ../postgresql-common/...)
+ * whose target package is not staged. Tauri copies `bundle.resources`
+ * recursively and aborts on a dangling link, so the staged tree must be
+ * self-contained. Only links are touched; every regular file is kept.
+ */
+function removeDanglingSymlinks(root) {
+  let removed = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        try {
+          fs.statSync(full);
+        } catch {
+          fs.unlinkSync(full);
+          removed += 1;
+        }
+      } else if (stat.isDirectory()) {
+        stack.push(full);
+      }
+    }
+  }
+  if (removed > 0) {
+    console.log(`removed ${removed} dangling symlink(s) from ${rel(root)}`);
+  }
+  return removed;
+}
+
+function mergeManifest(root, extra) {  const manifestPath = path.join(root, 'runtime', 'MANIFEST.json');
   let current = {};
   try {
     current = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -443,6 +477,7 @@ function payload() {
   });
   extractNode(node);
   stageRuntimeLibs();
+  removeDanglingSymlinks(PG_ROOT);
 
   mergeManifest(SRC_TAURI, {
     artifacts: PG_ARTIFACTS.map((artifact) => ({
@@ -983,6 +1018,7 @@ module.exports = {
   assertSource,
   stageSharp,
   stageRuntimeLibs,
+  removeDanglingSymlinks,
   findSchemaEngines,
   stagePrismaEngine,
   stageSeed,

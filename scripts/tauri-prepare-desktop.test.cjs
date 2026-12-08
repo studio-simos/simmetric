@@ -348,6 +348,32 @@ try {
     pass('docs/TAURI_SPIKE.md is dated and carries both distro rows');
   }
 
+  // ── Group 10: dangling symlinks are pruned from the staged tree ─────────
+  {
+    const dir = makeFixture();
+    fs.writeFileSync(path.join(dir, 'kept.txt'), 'x');
+    fs.writeFileSync(path.join(dir, 'target.txt'), 'y');
+    fs.symlinkSync('target.txt', path.join(dir, 'valid-link'));
+    let canSymlink = true;
+    try {
+      fs.symlinkSync('missing.txt', path.join(dir, 'broken-link'));
+    } catch {
+      canSymlink = false;
+    }
+    if (canSymlink) {
+      const removed = tool.removeDanglingSymlinks(dir);
+      assert.strictEqual(removed, 1);
+      assert.ok(fs.existsSync(path.join(dir, 'kept.txt')));
+      assert.ok(fs.existsSync(path.join(dir, 'valid-link')));
+      assert.strictEqual(
+        fs.lstatSync(path.join(dir, 'broken-link'), { throwIfNoEntry: false }),
+        undefined,
+        'the broken link must be gone',
+      );
+    }
+    pass('removeDanglingSymlinks prunes broken links only');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {

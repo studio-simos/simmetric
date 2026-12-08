@@ -3,6 +3,7 @@
   "productName": "Simmetric Chat",
   "version": "0.1.0",
   "identifier": "com.simmetric-chat.desktop",
+  "mainBinaryName": "simmetric-chat",
   "build": {
     "beforeBuildCommand": "node scripts/tauri-frozen.cjs && pnpm build",
     "beforeDevCommand": "node scripts/tauri-frozen.cjs && ( pnpm --filter server dev & pnpm --filter collector dev & sleep 3 )",
@@ -10,31 +11,34 @@
     "frontendDist": "splash-dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Simmetric Chat — Enterprise AI Chatbot",
-        "width": 1200,
-        "height": 800,
-        "minWidth": 800,
-        "minHeight": 600,
-        "center": true
-      }
-    ],
+    "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://localhost:* ws://localhost:*; img-src 'self' data:"
+      "csp": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "dmg", "msi", "appimage"],
+    "targets": ["deb", "appimage"],
     "icon": [
-      "../packages/frontend/public/pwa-512x512.png"
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
     ],
-    "resources": []
-  },
-  "plugins": {
-    "shell": {
-      "open": true
+    "externalBin": ["binaries/simmetric-node"],
+    "resources": {
+      "runtime/server": "server",
+      "runtime/collector": "collector",
+      "runtime/frontend": "frontend",
+      "runtime/pg": "pg",
+      "runtime/models": "models",
+      "runtime/assets/ocr/tessdata": "server/assets/ocr/tessdata"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libc6 (>= 2.35)"]
+      }
     }
   }
 }

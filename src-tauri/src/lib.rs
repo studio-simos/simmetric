@@ -3,6 +3,19 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
+//! Desktop boot sequence (TAURI-02/TAURI-03, D-01/02/04/06/07/08).
+//!
+//! 1. data dirs → 2. keyring secrets → 3. ephemeral ports → 4. PG major guard →
+//! 5. `initdb` on first run → 6. start PostgreSQL + trust-socket readiness →
+//! 7. `prisma migrate deploy` → 8. seed → 9. seed the model cache →
+//! 10. spawn collector/server/Nitro → 11. per-process readiness nonce →
+//! 12. write `runtime.json` (0600) → 13. open the window on the Nitro gateway.
+//!
+//! Every failure is surfaced in the splash with actionable text; the main
+//! window is never shown before the nonce handshake succeeds. Shutdown
+//! terminates the Node children in `nitro → collector → server` order and
+//! stops PostgreSQL last.
+
 mod migrate;
 mod paths;
 mod pg;
@@ -10,28 +23,560 @@ mod ports;
 mod readiness;
 mod secrets;
 mod sidecars;
+mod splash;
 
-use tauri::Manager;
-#[cfg(not(debug_assertions))]
-use tauri_plugin_shell::ShellExt;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+/// PostgreSQL handle retained for the ordered shutdown.
+struct PgProcess {
+    layout: pg::PgLayout,
+    pgdata: PathBuf,
+    socket_dir: PathBuf,
+}
+
+/// Boot-time state shared with the `RunEvent::ExitRequested` handler.
+struct BootState {
+    data_root: PathBuf,
+    children: Mutex<Vec<(&'static str, Child)>>,
+    pg: Mutex<Option<PgProcess>>,
+    shutting_down: AtomicBool,
+}
+
+impl BootState {
+    fn new(data_root: PathBuf) -> Self {
+        Self {
+            data_root,
+            children: Mutex::new(Vec::new()),
+            pg: Mutex::new(None),
+            shutting_down: AtomicBool::new(false),
+        }
+    }
+
+    fn shutdown(&self) {
+        if let Ok(mut children) = self.children.lock() {
+            for name in sidecars::SHUTDOWN_ORDER {
+                if let Some(index) = children.iter().position(|(child_name, _)| *child_name == name)
+                {
+                    let (_, mut child) = children.remove(index);
+                    let exited = sidecars::terminate(&mut child, Duration::from_secs(10));
+                    log_line(
+                        &self.data_root,
+                        &format!(
+                            "[shutdown] {name} {}",
+                            if exited { "stopped" } else { "killed" }
+                        ),
+                    );
+                }
+            }
+            for (name, mut child) in children.drain(..) {
+                let _ = child.kill();
+                let _ = child.wait();
+                log_line(&self.data_root, &format!("[shutdown] {name} force-killed"));
+            }
+        }
+
+        if let Ok(mut slot) = self.pg.lock() {
+            if let Some(state) = slot.take() {
+                stop_postgres(&state, &self.data_root);
+            }
+        }
+    }
+}
+
+fn stop_postgres(state: &PgProcess, root: &Path) {
+    let fast = pg::stop_args(&state.pgdata);
+    let stopped = state
+        .layout
+        .command(&state.layout.pg_ctl(), &fast)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if stopped {
+        log_line(root, "[shutdown] PostgreSQL stopped");
+        return;
+    }
+
+    log_line(root, "[shutdown] fast stop failed; trying immediate");
+    let immediate: Vec<OsString> = vec![
+        OsString::from("-D"),
+        state.pgdata.clone().into_os_string(),
+        OsString::from("-m"),
+        OsString::from("immediate"),
+        OsString::from("-w"),
+        OsString::from("-t"),
+        OsString::from("30"),
+        OsString::from("stop"),
+    ];
+    let ok = state
+        .layout
+        .command(&state.layout.pg_ctl(), &immediate)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    log_line(
+        root,
+        if ok {
+            "[shutdown] PostgreSQL stopped (immediate)"
+        } else {
+            "[shutdown] PostgreSQL could not be stopped"
+        },
+    );
+}
+
+fn log_line(root: &Path, line: &str) {
+    let path = paths::log_path(root, "desktop.log");
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{timestamp}] {line}");
+    }
+    eprintln!("[simmetric-chat] {line}");
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    file.write_all(bytes)
+        .map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+fn open_log(root: &Path, name: &str) -> Result<fs::File, String> {
+    let path = paths::log_path(root, name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))
+}
+
+/// Resolve a bundled resource root: `resource_dir()` in a package, the
+/// executable's directory for AppImage layouts where it fails.
+fn resource_root(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(dir) = app.path().resource_dir() {
+        return Ok(dir);
+    }
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("could not locate the application executable: {err}"))?;
+    exe.parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "the application executable has no parent directory".to_string())
+}
+
+fn node_executable() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("could not locate the application executable: {err}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "the application executable has no parent directory".to_string())?;
+    let node = dir.join("simmetric-node");
+    if node.is_file() {
+        Ok(node)
+    } else {
+        Err(format!(
+            "bundled Node runtime not found at {}. The installer is incomplete.",
+            node.display()
+        ))
+    }
+}
+
+fn generate_nonce() -> Result<String, String> {
+    use rand::rngs::OsRng;
+    use rand::TryRngCore;
+
+    let mut bytes = [0u8; 16];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|err| format!("could not generate a readiness nonce: {err}"))?;
+    let mut out = String::with_capacity(32);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    Ok(out)
+}
+
+fn run_initdb(
+    layout: &pg::PgLayout,
+    dirs: &paths::DataDirs,
+    pwfile: &Path,
+    root: &Path,
+) -> Result<(), String> {
+    let log = open_log(root, "initdb.log")?;
+    let args = pg::initdb_args(
+        &dirs.pgdata,
+        pg::PG_SUPERUSER,
+        &layout.share_dir(),
+        pwfile,
+    );
+    let mut cmd = pg::pg_command(layout, &layout.initdb(), &args);
+    cmd.stdout(Stdio::from(
+        log.try_clone()
+            .map_err(|err| format!("could not clone the initdb log: {err}"))?,
+    ));
+    cmd.stderr(Stdio::from(log));
+    let status = cmd
+        .status()
+        .map_err(|err| format!("could not run initdb: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "initdb failed (see {}). The bundled PostgreSQL layout at {} may be incomplete.",
+            paths::log_path(root, "initdb.log").display(),
+            layout.root().display()
+        ));
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else {
+            fs::copy(entry.path(), &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Seed `<data>/models` from the bundled cache once (Pitfall 11). A non-empty
+/// target — including the copied manifest — makes the next boot a no-op.
+fn seed_models(bundled: &Path, target: &Path) -> Result<(), String> {
+    if !bundled.is_dir() {
+        return Ok(());
+    }
+    let already_seeded = fs::read_dir(target)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    if already_seeded {
+        return Ok(());
+    }
+    copy_dir(bundled, target).map_err(|err| {
+        format!(
+            "could not seed the model cache from {}: {err}",
+            bundled.display()
+        )
+    })
+}
+
+fn boot(
+    app: &AppHandle,
+    splash: &WebviewWindow,
+    state: &BootState,
+    dirs: &paths::DataDirs,
+) -> Result<(), String> {
+    let root = &dirs.root;
+
+    // ── Runtime payload and secrets ─────────────────────────────────────
+    splash::set_step(splash, "postgres").ok();
+    let runtime_root = resource_root(app)?;
+    let layout = pg::PgLayout::new(runtime_root.join("pg"));
+    let server_dir = runtime_root.join("server");
+    let collector_dir = runtime_root.join("collector");
+    let frontend_dir = runtime_root.join("frontend");
+
+    let bundle = secrets::load_bundle().map_err(|err| err.to_string())?;
+
+    let ports = sidecars::Ports {
+        pg: ports::pick_loopback_port()
+            .map_err(|err| format!("could not allocate the PostgreSQL port: {err}"))?,
+        api: ports::pick_loopback_port()
+            .map_err(|err| format!("could not allocate the API port: {err}"))?,
+        collector: ports::pick_loopback_port()
+            .map_err(|err| format!("could not allocate the collector port: {err}"))?,
+        nitro: ports::pick_loopback_port()
+            .map_err(|err| format!("could not allocate the web port: {err}"))?,
+    };
+    let nonce = generate_nonce()?;
+    let socket_dir = dirs.pgdata.join("sock");
+    let database_url = pg::database_url(ports.pg, &bundle.pg_password);
+    let node = node_executable()?;
+
+    // ── PostgreSQL: guard, initdb, start, readiness, database ───────────
+    pg::check_major(&dirs.pgdata).map_err(|err| err.to_string())?;
+
+    if pg::read_data_major(&dirs.pgdata)
+        .map_err(|err| format!("could not read PG_VERSION: {err}"))?
+        .is_none()
+    {
+        let pwfile = root.join(".pg-init-pw");
+        write_private_file(&pwfile, bundle.pg_password.as_bytes())?;
+        // Delete the password file on success and on error alike.
+        let initdb_result = run_initdb(&layout, dirs, &pwfile, root);
+        let _ = fs::remove_file(&pwfile);
+        initdb_result?;
+    }
+    fs::create_dir_all(&socket_dir)
+        .map_err(|err| format!("could not create {}: {err}", socket_dir.display()))?;
+
+    let pg_log = paths::log_path(root, "postgres.log");
+    let mut pgctl = pg::start_pg(&layout, &dirs.pgdata, ports.pg, &socket_dir, &pg_log)
+        .map_err(|err| format!("could not start PostgreSQL: {err}"))?;
+    let status = pgctl
+        .wait()
+        .map_err(|err| format!("pg_ctl did not exit cleanly: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "pg_ctl start failed (see {}). The bundled PostgreSQL layout at {} may be incomplete.",
+            pg_log.display(),
+            layout.root().display()
+        ));
+    }
+    // Retain the handle before readiness so a failure still stops the cluster.
+    if let Ok(mut slot) = state.pg.lock() {
+        *slot = Some(PgProcess {
+            layout: layout.clone(),
+            pgdata: dirs.pgdata.clone(),
+            socket_dir: socket_dir.clone(),
+        });
+    }
+    pg::wait_ready(&layout, &socket_dir, ports.pg, Duration::from_secs(60))
+        .map_err(|err| format!("{err}. See {}", pg_log.display()))?;
+    pg::ensure_database(&layout, &socket_dir, ports.pg)
+        .map_err(|err| format!("could not create the application database: {err}"))?;
+
+    // ── Migrations and seed ──────────────────────────────────────────────
+    splash::set_step(splash, "migrations").ok();
+    log_line(
+        root,
+        &format!("[boot] DSN (masked) -> {}", migrate::mask_dsn(&database_url)),
+    );
+    let prisma_cli = migrate::prisma_cli(&server_dir);
+    if !prisma_cli.is_file() {
+        return Err(format!(
+            "the shipped Prisma CLI is missing at {}. Run scripts/tauri/prepare-desktop.cjs \
+             before packaging.",
+            prisma_cli.display()
+        ));
+    }
+    let migrate_log = open_log(root, "migrate.log")?;
+    let mut migrate_cmd = migrate::migrate_command(&node, &server_dir, &database_url)
+        .map_err(|err| err.to_string())?;
+    migrate_cmd.stdout(Stdio::from(
+        migrate_log
+            .try_clone()
+            .map_err(|err| format!("could not clone the migrate log: {err}"))?,
+    ));
+    migrate_cmd.stderr(Stdio::from(migrate_log));
+    let status = migrate_cmd
+        .status()
+        .map_err(|err| format!("could not run prisma migrate deploy: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "prisma migrate deploy failed (see {}).",
+            paths::log_path(root, "migrate.log").display()
+        ));
+    }
+
+    let seed = migrate::seed_script(&server_dir);
+    if seed.is_file() {
+        let seed_log = open_log(root, "seed.log")?;
+        let mut seed_cmd = Command::new(&node);
+        seed_cmd
+            .arg(&seed)
+            .current_dir(&server_dir)
+            .env("DATABASE_URL", &database_url);
+        seed_cmd.stdout(Stdio::from(
+            seed_log
+                .try_clone()
+                .map_err(|err| format!("could not clone the seed log: {err}"))?,
+        ));
+        seed_cmd.stderr(Stdio::from(seed_log));
+        match seed_cmd.status() {
+            Ok(status) if status.success() => {}
+            _ => log_line(root, "[boot] WARNING: seed failed, continuing boot"),
+        }
+    }
+
+    seed_models(&runtime_root.join("models"), &dirs.models)?;
+
+    // ── Three Node sidecars ──────────────────────────────────────────────
+    splash::set_step(splash, "services").ok();
+    let nitro_origin = format!("http://127.0.0.1:{}", ports.nitro);
+    let api_origin = format!("http://127.0.0.1:{}", ports.api);
+    let mut child_env = sidecars::build_child_env(
+        &ports,
+        dirs,
+        &bundle,
+        &runtime_root,
+        &nitro_origin,
+        &api_origin,
+        &nonce,
+    );
+    child_env.extend(secrets::child_env(&bundle));
+
+    let specs = [
+        sidecars::SidecarSpec {
+            name: "collector",
+            script: collector_dir.join("dist").join("index.js"),
+            env: child_env.clone(),
+        },
+        sidecars::SidecarSpec {
+            name: "server",
+            script: server_dir.join("dist").join("index.js"),
+            env: child_env.clone(),
+        },
+        sidecars::SidecarSpec {
+            name: "nitro",
+            script: frontend_dir
+                .join(".output")
+                .join("server")
+                .join("index.mjs"),
+            env: child_env.clone(),
+        },
+    ];
+    for spec in &specs {
+        if !spec.script.is_file() {
+            return Err(format!(
+                "the {} script is missing at {}. The runtime payload was not staged.",
+                spec.name,
+                spec.script.display()
+            ));
+        }
+        let log = open_log(root, &format!("{}.log", spec.name))?;
+        let child = sidecars::spawn_sidecar(&node, spec, root, log)
+            .map_err(|err| format!("could not start {}: {err}", spec.name))?;
+        if let Ok(mut children) = state.children.lock() {
+            children.push((spec.name, child));
+        }
+    }
+
+    // ── Per-process readiness handshake ──────────────────────────────────
+    for (service, port, path) in [
+        ("nitro", ports.nitro, "/healthz"),
+        ("server", ports.api, "/healthz"),
+        ("collector", ports.collector, "/api/health"),
+    ] {
+        readiness::wait_for_nonce(service, port, path, &nonce, Duration::from_secs(90))
+            .map_err(|err| err.to_string())?;
+    }
+
+    // ── Runtime manifest (ports and pids only, mode 0600) ────────────────
+    let pids: Vec<u32> = state
+        .children
+        .lock()
+        .map(|children| children.iter().map(|(_, child)| child.id()).collect())
+        .unwrap_or_default();
+    let manifest = serde_json::json!({
+        "pgPort": ports.pg,
+        "apiPort": ports.api,
+        "collectorPort": ports.collector,
+        "nitroPort": ports.nitro,
+        "pgdata": dirs.pgdata.display().to_string(),
+        "pgSocketDir": socket_dir.display().to_string(),
+        "nonce": nonce,
+        "pids": pids,
+    });
+    let bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|err| format!("could not serialize runtime.json: {err}"))?;
+    write_private_file(&paths::runtime_manifest_path(root), &bytes)?;
+
+    // ── Window on the Nitro gateway ──────────────────────────────────────
+    splash::set_step(splash, "window").ok();
+    let url = format!("http://127.0.0.1:{}/", ports.nitro)
+        .parse::<tauri::Url>()
+        .map_err(|err| format!("invalid window URL: {err}"))?;
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("Simmetric Chat")
+        .inner_size(1200.0, 800.0)
+        .visible(false)
+        .build()
+        .map_err(|err| format!("could not create the main window: {err}"))?;
+    window
+        .show()
+        .map_err(|err| format!("could not show the main window: {err}"))?;
+    let _ = window.set_focus();
+    let _ = splash.close();
+    log_line(root, "[boot] Simmetric Chat is ready");
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         .setup(|app| {
-            // In desktop mode, start the server backend as a sidecar process
-            #[cfg(not(debug_assertions))]
+            let splash = splash::open_splash(app.handle())?;
+
+            let root = match paths::data_root() {
+                Ok(root) => root,
+                Err(err) => {
+                    let _ = splash::show_error(&splash, &err.to_string());
+                    return Ok(());
+                }
+            };
+            let dirs = match paths::ensure_data_dirs_at(&root) {
+                Ok(dirs) => dirs,
+                Err(err) => {
+                    let _ = splash::show_error(
+                        &splash,
+                        &format!("Could not create {}: {err}", root.display()),
+                    );
+                    return Ok(());
+                }
+            };
+
+            app.manage(BootState::new(dirs.root.clone()));
+            let handle = app.handle().clone();
             {
-                let sidecar_command = app
-                    .shell()
-                    .sidecar("node")
-                    .map_err(|e| e.to_string())?
-                    .args(["../packages/server/dist/index.js"]);
-                let (_rx, _child) = sidecar_command.spawn().map_err(|e| e.to_string())?;
+                let state = app.state::<BootState>();
+                if let Err(message) = boot(&handle, &splash, &state, &dirs) {
+                    log_line(&dirs.root, &format!("[boot] ERROR: {message}"));
+                    let _ = splash::show_error(&splash, &message);
+                }
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let RunEvent::ExitRequested { api, .. } = event {
+                let Some(state) = app.try_state::<BootState>() else {
+                    return;
+                };
+                // The second ExitRequested comes from our own app.exit(0):
+                // let it through instead of preventing it again.
+                if state.shutting_down.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                api.prevent_exit();
+                state.shutdown();
+                app.exit(0);
+            }
+        });
 }
