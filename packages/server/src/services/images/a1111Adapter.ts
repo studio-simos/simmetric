@@ -7,14 +7,15 @@
  * Phase 263 (IMG-02, D-08) — A1111 local engine adapter.
  *
  * The call reuses the repo's outbound defense exactly as URL ingestion does
- * (urlFetcher.ts:66-131): the operator-supplied base URL is validated ONCE
- * with `assertSafeProbeUrl({ allowLoopback: true, allowPrivate: true })`
- * (loopback/RFC1918 allowed by design — an A1111 install is local; cloud
- * metadata, link-local and ULA stay blocked unconditionally), then the
- * request rides a pinned agent so the validated address cannot change
- * between validation and connect. Redirects are fail-closed
- * (`maxRedirects: 0`), the ambient proxy is bypassed (`proxy: false`), and
- * the response is byte-capped.
+ * (urlFetcher.ts:66-131): `assertImageEgressAllowed` resolves the
+ * operator-supplied base URL ONCE with the SSRF guard
+ * (`allowLoopback: true, allowPrivate: true` — loopback/RFC1918 allowed by
+ * design; cloud metadata, link-local and ULA stay blocked unconditionally)
+ * and applies the air-gap decision to the RESOLVED destination, never to the
+ * "a1111" label. The request then rides a pinned agent so the validated
+ * address cannot change between validation and connect. Redirects are
+ * fail-closed (`maxRedirects: 0`), the ambient proxy is bypassed
+ * (`proxy: false`), and the response is byte-capped.
  *
  * Privacy (D-09/D-10): the engine answers with `images` (base64) plus a
  * `parameters` request echo and an `info` block. Only `images` leaves this
@@ -26,7 +27,7 @@ import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
 import { isIP } from "node:net";
 import { IMAGE_MAX_RESPONSE_BYTES } from "@simmetric-chat/shared";
-import { assertSafeProbeUrl, createPinnedLookup } from "../../utils/ssrfGuard";
+import { createPinnedLookup } from "../../utils/ssrfGuard";
 import { assertImageEgressAllowed } from "./egressGuard";
 import {
   ImageEngineError,
@@ -91,18 +92,18 @@ export const a1111Adapter: ImageAdapter = {
     params: ImageGenerationParams,
     ctx: ImageAdapterContext,
   ): Promise<ImageAdapterOutput[]> {
-    // A1111 is local: the air-gap switch never blocks it (D-08).
-    assertImageEgressAllowed("a1111");
-
+    // D-08 / air-gap: the egress decision keys on the RESOLVED destination,
+    // never on the "a1111" label — a local-labelled provider pointed at a
+    // public host is still egress. The guard resolves + pins ONCE, so this
+    // adapter does not perform a second DNS lookup before the connect.
     let validated: URL;
     try {
-      validated = await assertSafeProbeUrl(ctx.baseUrl, {
-        allowLoopback: true,
-        allowPrivate: true,
-      });
+      validated = await assertImageEgressAllowed(ctx.baseUrl);
     } catch (err) {
-      // A blocked base URL is an operator configuration fault, not a
-      // transient engine failure (T-263-06/T-263-07).
+      if (err instanceof ImageEngineError) throw err;
+      // A blocked base URL (invalid, cloud-metadata, link-local, ULA) is an
+      // operator configuration fault, not a transient engine failure
+      // (T-263-06/T-263-07).
       throw new ImageEngineError(
         "image.invalid_parameters",
         "The configured image engine URL is not allowed",

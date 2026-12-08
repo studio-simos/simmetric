@@ -4,11 +4,14 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 263 (IMG-06, D-08) — the egress fail-closed proof.
+ * Phase 263 (IMG-06, D-08) — the destination-keyed egress proof (F4).
  *
  * The guard reads an injected env object, so both arms are pinned without
  * mutating the process environment (CI's air-gap job runs the whole suite
- * with NETWORK_EGRESS_BLOCKED=1). A1111 is local and is never blocked.
+ * with NETWORK_EGRESS_BLOCKED=1). The decision keys on the RESOLVED
+ * destination: a provider labelled `a1111` that points at a public host is
+ * blocked, a loopback/private one is not, and a cloud-metadata IP is refused
+ * unconditionally. IP literals keep the suite network-free.
  */
 
 import "../helpers/setupEnv";
@@ -33,27 +36,42 @@ describe("isImageEgressBlocked", () => {
   });
 });
 
-describe("assertImageEgressAllowed", () => {
-  it("throws image.egress_blocked for openai and gemini under the air gap", () => {
-    const env = { NETWORK_EGRESS_BLOCKED: "1" };
-    expect(() => assertImageEgressAllowed("openai", env)).toThrow(
-      expect.objectContaining({ code: "image.egress_blocked" }),
-    );
-    expect(() => assertImageEgressAllowed("gemini", env)).toThrow(
-      expect.objectContaining({ code: "image.egress_blocked" }),
-    );
+describe("assertImageEgressAllowed (destination-keyed)", () => {
+  const blocked = { NETWORK_EGRESS_BLOCKED: "1" };
+
+  it("blocks a provider labelled a1111 when it points at a public destination", async () => {
+    // 203.0.113.10 is TEST-NET-3, a public (non-private) literal: no DNS.
+    await expect(
+      assertImageEgressAllowed("http://203.0.113.10:7860", blocked),
+    ).rejects.toMatchObject({ code: "image.egress_blocked" });
   });
 
-  it("permits remote engines when the switch is off", () => {
-    expect(() =>
-      assertImageEgressAllowed("openai", { NETWORK_EGRESS_BLOCKED: "false" }),
-    ).not.toThrow();
-    expect(() => assertImageEgressAllowed("gemini", {})).not.toThrow();
+  it("permits loopback and RFC1918 destinations even under the switch", async () => {
+    await expect(
+      assertImageEgressAllowed("http://127.0.0.1:7860", blocked),
+    ).resolves.toBeInstanceOf(URL);
+    await expect(
+      assertImageEgressAllowed("http://192.168.1.10:7860", blocked),
+    ).resolves.toBeInstanceOf(URL);
+    await expect(
+      assertImageEgressAllowed("http://10.0.0.5:7860", blocked),
+    ).resolves.toBeInstanceOf(URL);
   });
 
-  it("never blocks the local A1111 engine", () => {
-    expect(() =>
-      assertImageEgressAllowed("a1111", { NETWORK_EGRESS_BLOCKED: "1" }),
-    ).not.toThrow();
+  it("permits a public destination when the switch is off", async () => {
+    await expect(
+      assertImageEgressAllowed("http://203.0.113.10:7860", {
+        NETWORK_EGRESS_BLOCKED: "false",
+      }),
+    ).resolves.toBeInstanceOf(URL);
+  });
+
+  it("always refuses a cloud-metadata IP regardless of the switch", async () => {
+    await expect(
+      assertImageEgressAllowed("http://169.254.169.254", {}),
+    ).rejects.toThrow();
+    await expect(
+      assertImageEgressAllowed("http://169.254.169.254", blocked),
+    ).rejects.toThrow();
   });
 });
