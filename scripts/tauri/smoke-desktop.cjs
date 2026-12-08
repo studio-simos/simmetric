@@ -259,9 +259,18 @@ function httpRequest({ port, method = 'GET', path: relPath, headers = {}, body =
 }
 
 /** One request through Nitro (the same-origin gateway) or the collector. */
-async function apiJson({ port, method = 'GET', path: relPath, token, json, extraHeaders = {}, timeoutMs }) {
+async function apiJson({
+  port,
+  method = 'GET',
+  path: relPath,
+  token,
+  json,
+  rawBody,
+  headers: extraHeaders = {},
+  timeoutMs,
+}) {
   const headers = { ...extraHeaders };
-  let body = null;
+  let body = rawBody ?? null;
   if (json !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = Buffer.from(JSON.stringify(json), 'utf8');
@@ -629,7 +638,7 @@ async function runSmoke(opts) {
       method: 'POST',
       path: '/api/documents/upload',
       token,
-      body: multipart.body,
+      rawBody: multipart.body,
       headers: {
         'Content-Type': `multipart/form-data; boundary=${multipart.boundary}`,
         'Content-Length': String(multipart.body.length),
