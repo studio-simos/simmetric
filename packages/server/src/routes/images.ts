@@ -31,6 +31,7 @@
 
 import { Router, type Request, type Response } from "express";
 import {
+  imageCancelResponseSchema,
   imageRequestSchema,
   imageStatusResponseSchema,
 } from "@simmetric-chat/shared";
@@ -44,9 +45,13 @@ import {
 import { requireFeature } from "../middleware/license";
 import prisma from "../utils/prisma";
 import { sendError, sendInternalServerError } from "../utils/httpError";
+import { logger } from "../utils/logger";
+import { getStorageProvider } from "../services/storageProvider";
 import { QuotaError } from "../services/quotaService";
 import {
+  cancelImageRequest,
   createImageRequest,
+  getImageForServing,
   getImageRequest,
   type ImageActor,
 } from "../services/images/imageService";
@@ -172,6 +177,93 @@ router.get(
           currency: row.currency,
         })),
       });
+      res.json(response);
+    } catch (err) {
+      sendInternalServerError(res, err);
+    }
+  },
+);
+
+/**
+ * GET /:workspaceId/images/:imageId/file — authenticated image bytes.
+ *
+ * D-05: bytes ride the tenant-aware StorageProvider's `getReadStream`; a
+ * presigned URL would bypass the tenancy check and would not exist for
+ * localfs. Only a succeeded row that still owns a storage key is servable;
+ * everything else is the same non-enumerating 404.
+ */
+router.get(
+  "/:workspaceId/images/:imageId/file",
+  requireWorkspaceRead(),
+  requireFeature("image_generation"),
+  async (req: Request, res: Response) => {
+    const imageId = req.params.imageId as string;
+    try {
+      const row = await getImageForServing(imageId, actorFor(req));
+      if (
+        !row ||
+        row.status !== "succeeded" ||
+        !row.storageKey ||
+        !row.mimeType
+      ) {
+        sendError(res, 404, "image.not_found", "Image not found");
+        return;
+      }
+
+      const provider = await getStorageProvider(row.organizationId);
+      const stream = await provider.getReadStream(row.storageKey);
+
+      res.setHeader("Content-Type", row.mimeType);
+      res.setHeader("Cache-Control", "private");
+      if (row.sizeBytes !== null) {
+        res.setHeader("Content-Length", String(row.sizeBytes));
+      }
+
+      // A stream error before headers can still use the canonical 500; once
+      // headers are sent the only safe move is to destroy the response.
+      stream.on("error", (streamErr: unknown) => {
+        if (!res.headersSent) {
+          sendInternalServerError(res, streamErr);
+        } else {
+          res.destroy();
+        }
+      });
+      stream.pipe(res);
+    } catch (err) {
+      logger.warn("[images] file streaming failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      sendInternalServerError(res, err);
+    }
+  },
+);
+
+/**
+ * POST /:workspaceId/image-requests/:requestId/cancel — request cancel.
+ *
+ * D-02: the service writes `cancelRequestedAt` on every non-terminal row of
+ * the request after a workspace-scoped read; the worker's bounded watcher
+ * aborts the in-flight engine call and discards a late response without a
+ * storage put or a charge. Idempotent for a terminal request.
+ */
+router.post(
+  "/:workspaceId/image-requests/:requestId/cancel",
+  requireWorkspaceAccess,
+  requirePermission("image:generate"),
+  requireFeature("image_generation"),
+  async (req: Request, res: Response) => {
+    const requestId = req.params.requestId as string;
+    try {
+      const rows = await cancelImageRequest(requestId, actorFor(req));
+      if (rows === null) {
+        sendError(res, 404, "image.request_not_found", "Image request not found");
+        return;
+      }
+
+      // Build the wire response THROUGH the shared schema (not an ad-hoc
+      // object), so the export has a real consumer and the contract stays
+      // single-sourced.
+      const response = imageCancelResponseSchema.parse({ requestId });
       res.json(response);
     } catch (err) {
       sendInternalServerError(res, err);

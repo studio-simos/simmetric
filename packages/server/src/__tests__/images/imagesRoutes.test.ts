@@ -113,16 +113,21 @@ jest.mock("../../services/encryptionService", () => ({
   decrypt: jest.fn(() => "decrypted-key"),
 }));
 
+import { Readable } from "stream";
 import request from "supertest";
 import {
+  imageCancelResponseSchema,
   imageStatusResponseSchema,
 } from "@simmetric-chat/shared";
 import { createApp } from "../../index";
 import { generateTestToken } from "../helpers/mockAuth";
 import prisma from "../../utils/prisma";
 import { isFeatureEnabled } from "../../services/licenseService";
-import { reserveCostQuota } from "../../services/costQuotaService";
+import { reserveCostQuota, settleCostHold } from "../../services/costQuotaService";
 import { send } from "../../services/jobQueue";
+import { getStorageProvider } from "../../services/storageProvider";
+import { a1111Adapter } from "../../services/images/a1111Adapter";
+import { processImageJob } from "../../services/images/imageJob";
 
 const WS_ID = "aaaaaaaa-0000-4000-8000-0000000000aa";
 const CHAT_ID = "dddddddd-0000-4000-8000-0000000000d1";
@@ -206,6 +211,20 @@ function imageRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const storage = {
+  get: jest.fn(),
+  put: jest.fn(),
+  getReadStream: jest.fn(),
+  delete: jest.fn(),
+  exists: jest.fn(),
+};
+
+function binaryParser(res: NodeJS.ReadableStream, callback: (err: Error | null, body?: Buffer) => void) {
+  const chunks: Buffer[] = [];
+  res.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+  res.on("end", () => callback(null, Buffer.concat(chunks)));
+}
+
 const app = createApp();
 
 beforeEach(() => {
@@ -283,6 +302,9 @@ beforeEach(() => {
   });
   (send as jest.Mock).mockResolvedValue("job-1");
 
+  (getStorageProvider as jest.Mock).mockResolvedValue(storage);
+  storage.getReadStream.mockReset();
+  storage.put.mockReset();
 });
 
 // ─── Task 1 — submit and status ──────────────────────────────────────────
@@ -433,6 +455,171 @@ describe("GET /api/workspaces/:workspaceId/image-requests/:requestId", () => {
       status: "failed",
       errorCode: "image.engine_unreachable",
     });
+  });
+});
+
+// ─── Task 2 — file streaming and cancel ──────────────────────────────────
+
+describe("GET /api/workspaces/:workspaceId/images/:imageId/file", () => {
+  const bytes = Buffer.from("fake-png-bytes");
+
+  it("402 when image_generation is disabled", async () => {
+    (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_ID}/images/${IMAGE_ID}/file`)
+      .set(authFor(imageUser.id));
+    expect(res.status).toBe(402);
+  });
+
+  it("streams the stored bytes with the row MIME type", async () => {
+    (prisma.generatedImage.findFirst as jest.Mock).mockResolvedValue(imageRow());
+    storage.getReadStream.mockResolvedValue(Readable.from([bytes]));
+
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_ID}/images/${IMAGE_ID}/file`)
+      .set(authFor(imageUser.id))
+      .buffer(true)
+      .parse(binaryParser);
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("image/png");
+    expect(res.headers["cache-control"]).toBe("private");
+    expect(Buffer.isBuffer(res.body)).toBe(true);
+    expect(res.body.equals(bytes)).toBe(true);
+    expect(getStorageProvider).toHaveBeenCalledWith("org-default");
+    expect(storage.getReadStream).toHaveBeenCalledWith(
+      "org-default/users/abcdef/images/img-1.png",
+    );
+    // The row read is actor + workspace scoped.
+    expect(prisma.generatedImage.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: IMAGE_ID,
+          workspaceId: WS_ID,
+          userId: imageUser.id,
+          deletedAt: null,
+        }),
+      }),
+    );
+  });
+
+  it("404 image.not_found for a foreign, missing or non-succeeded image", async () => {
+    const missing = await request(app)
+      .get(`/api/workspaces/${WS_ID}/images/${IMAGE_ID}/file`)
+      .set(authFor(imageUser.id))
+      .set("X-Request-Id", "req-fixed-file");
+
+    (prisma.generatedImage.findFirst as jest.Mock).mockResolvedValue(
+      imageRow({ status: "running", storageKey: null }),
+    );
+    const nonSucceeded = await request(app)
+      .get(`/api/workspaces/${WS_ID}/images/${OTHER_IMAGE_ID}/file`)
+      .set(authFor(imageUser.id))
+      .set("X-Request-Id", "req-fixed-file");
+
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.code).toBe("image.not_found");
+    expect(nonSucceeded.status).toBe(404);
+    expect(nonSucceeded.body).toEqual(missing.body);
+    expect(storage.getReadStream).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/workspaces/:workspaceId/image-requests/:requestId/cancel", () => {
+  it("402 when image_generation is disabled", async () => {
+    (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}/cancel`)
+      .set(authFor(imageUser.id))
+      .send();
+    expect(res.status).toBe(402);
+  });
+
+  it("404 image.request_not_found for a missing requestId", async () => {
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}/cancel`)
+      .set(authFor(imageUser.id))
+      .send();
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("image.request_not_found");
+  });
+
+  it("writes cancelRequestedAt and answers through imageCancelResponseSchema", async () => {
+    (prisma.generatedImage.findMany as jest.Mock).mockResolvedValue([
+      imageRow({ status: "running", cancelRequestedAt: null }),
+    ]);
+
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}/cancel`)
+      .set(authFor(imageUser.id))
+      .send();
+
+    expect(res.status).toBe(200);
+    const parsed = imageCancelResponseSchema.safeParse(res.body);
+    expect(parsed.success).toBe(true);
+    expect(res.body.requestId).toBe(REQUEST_ID);
+
+    expect(prisma.generatedImage.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          requestId: REQUEST_ID,
+          workspaceId: WS_ID,
+          userId: imageUser.id,
+          status: { in: ["queued", "running"] },
+          cancelRequestedAt: null,
+        }),
+        data: expect.objectContaining({ cancelRequestedAt: expect.any(Date) }),
+      }),
+    );
+  });
+
+  it("is idempotent: a repeat over a terminal request is a no-op 200", async () => {
+    (prisma.generatedImage.findMany as jest.Mock).mockResolvedValue([
+      imageRow({ status: "cancelled", cancelRequestedAt: new Date() }),
+    ]);
+    (prisma.generatedImage.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}/cancel`)
+      .set(authFor(imageUser.id))
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(res.body.requestId).toBe(REQUEST_ID);
+  });
+
+  it("a late engine response after cancel performs no put and no charge", async () => {
+    const row = imageRow({
+      status: "queued",
+      progress: 0,
+      storageKey: null,
+      mimeType: null,
+      sizeBytes: null,
+      costCents: 0,
+      cancelRequestedAt: null,
+    });
+
+    // First read: the pending row. Second read (after the engine call): the
+    // cancel flag is set, so the worker must discard the produced bytes.
+    (prisma.generatedImage.findMany as jest.Mock)
+      .mockResolvedValueOnce([row])
+      .mockResolvedValueOnce([{ ...row, cancelRequestedAt: new Date() }]);
+    (prisma.generatedImage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (a1111Adapter.generate as jest.Mock).mockResolvedValue([
+      { bytes: Buffer.from("late-image"), mime: "image/png" },
+    ]);
+
+    await processImageJob({ requestId: REQUEST_ID });
+
+    expect(a1111Adapter.generate).toHaveBeenCalledTimes(1);
+    expect(getStorageProvider).not.toHaveBeenCalled();
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(settleCostHold).toHaveBeenCalledWith("hold-1", 0);
+    expect(prisma.generatedImage.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "cancelled" }),
+      }),
+    );
   });
 });
 
