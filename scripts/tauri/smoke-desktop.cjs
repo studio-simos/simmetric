@@ -514,6 +514,29 @@ async function runSmoke(opts) {
     }
     report.pass('is-initialized-false');
 
+    // The server calls app.listen() first and derives setup_wizard_mode in the
+    // listen callback's async boot chain (seedConfigDefaults →
+    // ensureSetupWizardMode). `/api/system/initialize` gates strictly on the
+    // stored "active", while is-initialized falls back to "active" for the
+    // empty pre-derivation row — so an immediate POST 404s. Wait for the
+    // derived value the way the wizard page does.
+    const wizardReady = await waitFor(
+      async () => {
+        const response = await apiJson({ port: nitro, path: '/api/system/is-initialized' });
+        return response.status === 200 &&
+          response.json?.initialized === false &&
+          response.json?.setupWizardMode === 'active'
+          ? response
+          : null;
+      },
+      { timeoutMs: 60_000, intervalMs: 500 },
+    );
+    if (!wizardReady) {
+      report.fail('wizard-mode-active', 'setup_wizard_mode never derived "active"');
+      return 1;
+    }
+    report.pass('wizard-mode-active');
+
     // ── 3. wizard: POST /api/system/initialize ───────────────────────────
     const databaseUrl = readEnviron(manifest.pids[1])?.DATABASE_URL;
     if (!databaseUrl) {
