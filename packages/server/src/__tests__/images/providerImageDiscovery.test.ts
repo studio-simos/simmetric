@@ -134,6 +134,11 @@ describe("refreshModels — image branch (D-04)", () => {
       expect(upsert.update.isImage).toBe(true);
       expect(upsert.create.isLocal).toBe(true);
       expect(upsert.create.organizationId).toBe("org-1");
+      // IN-01: discovery initializes the per-image price to the documented
+      // default 0 — never NULL — while the update arm leaves an admin's price
+      // untouched (pricing is absent from it).
+      expect(upsert.create.pricePerImage).toBe(0);
+      expect(upsert.update).not.toHaveProperty("pricePerImage");
     }
 
     // Discovery succeeded: the row is not left with a lastError.

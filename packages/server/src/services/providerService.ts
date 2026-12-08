@@ -825,6 +825,10 @@ export async function refreshModels(providerId: string): Promise<number> {
         // does not import Prisma.
         inputCostPerToken: 0,
         outputCostPerToken: 0,
+        // IN-01 (Phase 263 review): the per-image price follows the same
+        // never-NULL contract as the token prices, so a raw read never sees
+        // NULL where the documented value is 0.
+        pricePerImage: 0,
         currency: "USD",
       },
     });
