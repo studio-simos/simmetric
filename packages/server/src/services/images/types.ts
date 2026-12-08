@@ -39,10 +39,21 @@ export type ImageProgressCallback = (progress: number) => void;
 /** Per-call adapter context: the resolved provider connection plus the job signal. */
 export interface ImageAdapterContext {
   baseUrl: string;
+  /**
+   * The provider model name (bare id). The remote engines speak it in the
+   * request body / URL path; A1111 ignores it (the loaded checkpoint decides).
+   */
+  model?: string;
   /** Decrypted provider key, when the provider has one. */
   apiKey?: string | null;
   /** pg-boss job signal (cancel/expiry aborts the in-flight HTTP call). */
   signal?: AbortSignal;
+  /**
+   * Injectable env for the egress guard (Research Pitfall 12): production
+   * omits it so the guard reads `process.env`, while tests pass `{}` to pin
+   * the permitted arm under CI's air-gap job (`NETWORK_EGRESS_BLOCKED=1`).
+   */
+  egressEnv?: NodeJS.ProcessEnv;
   onProgress?: ImageProgressCallback;
 }
 
