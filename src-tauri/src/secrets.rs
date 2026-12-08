@@ -85,16 +85,42 @@ fn entry(account: &str) -> Result<keyring::Entry, SecretError> {
     })
 }
 
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 (no line breaks), the shape `openssl rand -base64 32`
+/// emits. `ENCRYPTION_KEY` must decode to exactly 32 bytes
+/// (`packages/server/src/services/encryptionService.ts`), so every generated
+/// secret is base64 rather than hex.
+fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(BASE64_ALPHABET[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64_ALPHABET[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64_ALPHABET[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64_ALPHABET[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 fn generate_secret() -> Result<String, SecretError> {
     let mut bytes = [0u8; 32];
     OsRng
         .try_fill_bytes(&mut bytes)
         .map_err(|err| SecretError::Random(err.to_string()))?;
-    let mut out = String::with_capacity(64);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    Ok(out)
+    Ok(base64_encode(&bytes))
 }
 
 /// Return the stored secret for `account`, or generate and persist a new
@@ -188,5 +214,22 @@ mod tests {
         ] {
             assert!(!rendered.contains(value), "Debug leaked {value}: {rendered}");
         }
+    }
+
+    #[test]
+    fn generated_secret_is_base64_of_exactly_32_bytes() {
+        // ENCRYPTION_KEY must decode to 32 raw bytes: hex (64 chars) would be
+        // rejected by encryptionService.ts. 32 bytes -> 43 base64 chars + '='.
+        let secret = generate_secret().expect("generate");
+        assert_eq!(secret.len(), 44, "32 bytes base64 is 44 chars: {secret}");
+        assert!(secret.ends_with('='), "one pad char: {secret}");
+        let non_padding = secret.chars().rev().skip_while(|c| *c == '=').count();
+        assert_eq!(non_padding * 6 / 8, 32, "decodes to 32 bytes: {secret}");
+        assert!(
+            secret
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '='),
+            "valid base64 alphabet: {secret}"
+        );
     }
 }

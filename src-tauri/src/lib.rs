@@ -433,13 +433,17 @@ fn boot(
     let mut child_env = sidecars::build_child_env(
         &ports,
         dirs,
-        &bundle,
         &runtime_root,
         &nitro_origin,
         &api_origin,
         &nonce,
     );
     child_env.extend(secrets::child_env(&bundle));
+
+    // The DB DSN is scoped to the server sidecar only (security review: no
+    // over-broad credential grant to the collector and Nitro).
+    let mut server_env = child_env.clone();
+    server_env.push(("DATABASE_URL", database_url.clone()));
 
     let specs = [
         sidecars::SidecarSpec {
@@ -450,7 +454,7 @@ fn boot(
         sidecars::SidecarSpec {
             name: "server",
             script: server_dir.join("dist").join("index.js"),
-            env: child_env.clone(),
+            env: server_env,
         },
         sidecars::SidecarSpec {
             name: "nitro",

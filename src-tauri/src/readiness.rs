@@ -57,16 +57,32 @@ impl From<io::Error> for ReadinessError {
     }
 }
 
-/// One HTTP request against a loopback child; `Ok(true)` when the body carries
-/// `"instanceNonce":"<nonce>"`.
-fn probe(port: u16, path: &str, nonce: &str) -> io::Result<bool> {
+/// Hard cap on the readiness response body: these are small JSON envelopes,
+/// never an arbitrarily large answer from a hostile port owner.
+const MAX_RESPONSE_BYTES: u64 = 8 * 1024;
+
+/// One HTTP request against a loopback child; `Ok(true)` when the status line
+/// is 2xx and the body carries `"instanceNonce":"<nonce>"`. Every read shares
+/// the caller's absolute `deadline`; the response is truncated at
+/// [`MAX_RESPONSE_BYTES`].
+fn probe(port: u16, path: &str, nonce: &str, deadline: Instant) -> io::Result<bool> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "readiness deadline exceeded",
+        ));
+    }
     let addr = ("127.0.0.1", port)
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "no loopback address"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))?;
-    stream.set_read_timeout(Some(Duration::from_millis(1000)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(1000)))?;
+    let mut stream = TcpStream::connect_timeout(&addr, remaining.min(Duration::from_millis(500)))?;
+    let io_budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_millis(1000));
+    stream.set_read_timeout(Some(io_budget))?;
+    stream.set_write_timeout(Some(io_budget))?;
 
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
@@ -75,7 +91,17 @@ fn probe(port: u16, path: &str, nonce: &str) -> io::Result<bool> {
     stream.flush()?;
 
     let mut response = String::new();
-    stream.read_to_string(&mut response)?;
+    stream
+        .take(MAX_RESPONSE_BYTES)
+        .read_to_string(&mut response)?;
+    let status_ok = response
+        .lines()
+        .next()
+        .map(|line| line.starts_with("HTTP/1.1 2") || line.starts_with("HTTP/1.0 2"))
+        .unwrap_or(false);
+    if !status_ok {
+        return Ok(false);
+    }
     let expected = format!("\"instanceNonce\":\"{nonce}\"");
     Ok(response.contains(&expected))
 }
@@ -89,14 +115,21 @@ pub fn wait_for_nonce(
     timeout: Duration,
 ) -> Result<(), ReadinessError> {
     let start = Instant::now();
+    let deadline = start + timeout;
     let mut last = String::from("no response");
-    while start.elapsed() < timeout {
-        match probe(port, path, nonce) {
+    while Instant::now() < deadline {
+        match probe(port, path, nonce, deadline) {
             Ok(true) => return Ok(()),
             Ok(false) => last = "nonce mismatch".to_string(),
             Err(err) => last = err.to_string(),
         }
-        std::thread::sleep(Duration::from_millis(200));
+        let pause = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(200));
+        if pause.is_zero() {
+            break;
+        }
+        std::thread::sleep(pause);
     }
     Err(ReadinessError::Timeout {
         service: service.to_string(),

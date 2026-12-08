@@ -35,14 +35,36 @@ app.use(cors({ origin: false }));
 // own parser AFTER the secret (see routes/ingest.ts); multipart routes stay on
 // multer and body-less routes take no parser at all.
 
+// The per-instance anti-spoofing nonce is only echoed to a loopback caller —
+// the desktop shell's own probe. A non-loopback caller gets the opaque
+// liveness body, so the token is never publicly readable (T-265-01).
+function isLoopback(req: express.Request): boolean {
+  const address = req.socket.remoteAddress ?? "";
+  return (
+    address === "127.0.0.1" ||
+    address === "::1" ||
+    address === "::ffff:127.0.0.1"
+  );
+}
+
 // Health check — also the desktop shell's readiness handshake (Phase 265,
-// Pitfall 12): instanceNonce echoes SIM_INSTANCE_NONCE (null when unset).
-app.get("/api/health", (_req, res) => {
+// Pitfall 12): instanceNonce echoes SIM_INSTANCE_NONCE to a loopback probe only.
+app.get("/api/health", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const nonce = process.env.SIM_INSTANCE_NONCE;
+  if (nonce && isLoopback(req)) {
+    res.json({
+      status: "ok",
+      service: "collector",
+      timestamp: new Date().toISOString(),
+      instanceNonce: nonce,
+    });
+    return;
+  }
   res.json({
     status: "ok",
     service: "collector",
     timestamp: new Date().toISOString(),
-    instanceNonce: process.env.SIM_INSTANCE_NONCE ?? null,
   });
 });
 

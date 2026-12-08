@@ -66,7 +66,7 @@ describe("SERVER_HOST — explicit listen host (TAURI-02)", () => {
 });
 
 describe("GET /healthz — cheap readiness probe (Pitfall 12)", () => {
-  it("echoes SIM_INSTANCE_NONCE and does no DB/collector/disk work", () => {
+  it("echoes SIM_INSTANCE_NONCE only to a loopback caller", () => {
     const start = HEALTH_SOURCE.indexOf('router.get("/healthz"');
     expect(start).toBeGreaterThan(-1);
 
@@ -78,7 +78,9 @@ describe("GET /healthz — cheap readiness probe (Pitfall 12)", () => {
 
     expect(block).toContain('status: "ok"');
     expect(block).toContain('service: "server"');
-    expect(block).toContain("process.env.SIM_INSTANCE_NONCE ?? null");
+    expect(block).toContain("const nonce = process.env.SIM_INSTANCE_NONCE;");
+    expect(block).toContain("nonce && isLoopback(req)");
+    expect(block).toContain('res.set("Cache-Control", "no-store")');
     // No Prisma, no collector probe, no filesystem check in the liveness arm.
     expect(block).not.toMatch(/prisma/i);
     expect(block).not.toMatch(/checkCollectorHealth/);

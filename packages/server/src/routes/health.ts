@@ -17,17 +17,31 @@ router.get("/", (_req: Request, res: Response) => {
   res.json({ status: "ok", uptime: process.uptime() });
 });
 
+// The per-instance anti-spoofing nonce is only echoed to a loopback caller —
+// the desktop shell's own probe. A non-loopback caller gets the opaque
+// liveness body, so the token is never publicly readable (T-265-01).
+function isLoopback(req: Request): boolean {
+  const address = req.socket.remoteAddress ?? "";
+  return (
+    address === "127.0.0.1" ||
+    address === "::1" ||
+    address === "::ffff:127.0.0.1"
+  );
+}
+
 // GET /healthz — cheap liveness for the desktop shell readiness handshake
 // (265-RESEARCH Pitfall 12). No DB, collector or disk work: the shell polls
 // this before any user exists and compares the echoed instance nonce. Mounted
 // with this router at "/" BEFORE every auth router, so it needs no principal.
 // The existing /api/health below keeps its full checks untouched.
-router.get("/healthz", (_req: Request, res: Response) => {
-  res.json({
-    status: "ok",
-    service: "server",
-    instanceNonce: process.env.SIM_INSTANCE_NONCE ?? null,
-  });
+router.get("/healthz", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  const nonce = process.env.SIM_INSTANCE_NONCE;
+  if (nonce && isLoopback(req)) {
+    res.json({ status: "ok", service: "server", instanceNonce: nonce });
+    return;
+  }
+  res.json({ status: "ok", service: "server" });
 });
 
 // GET /api/health — Main health check: DB, collector, disk.

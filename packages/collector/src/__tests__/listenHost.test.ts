@@ -77,8 +77,12 @@ describe("collector graceful shutdown (D-04)", () => {
 });
 
 describe("collector /api/health readiness nonce (Pitfall 12)", () => {
-  it("echoes SIM_INSTANCE_NONCE (null when unset)", () => {
-    expect(INDEX_SOURCE).toContain("instanceNonce: process.env.SIM_INSTANCE_NONCE ?? null");
+  it("echoes SIM_INSTANCE_NONCE only to a loopback caller", () => {
+    expect(INDEX_SOURCE).toContain("const nonce = process.env.SIM_INSTANCE_NONCE;");
+    expect(INDEX_SOURCE).toContain("if (nonce && isLoopback(req))");
+    expect(INDEX_SOURCE).toContain('res.set("Cache-Control", "no-store")');
+    // The opaque body on the non-loopback arm carries no token.
+    expect(INDEX_SOURCE).toContain("service: \"collector\"");
   });
 
   it("keeps the security boot invariants verbatim", () => {

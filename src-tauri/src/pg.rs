@@ -129,6 +129,27 @@ fn os(value: impl AsRef<OsStr>) -> OsString {
     value.as_ref().to_owned()
 }
 
+/// Quote a value for PostgreSQL's `pg_ctl -o` option string.
+///
+/// `pg_ctl -o` hands its argument to the postmaster, which re-splits it with
+/// `pg_split_opts`. A path containing whitespace would otherwise become extra
+/// postmaster arguments (option injection), so quote it and escape `\` and `"`.
+fn pg_ctl_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' | '"' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Read `<pgdata>/PG_VERSION`, returning `None` for a not-yet-initialised dir.
 pub fn read_data_major(pgdata: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(pgdata.join("PG_VERSION")) {
@@ -183,7 +204,7 @@ pub fn initdb_args(
 pub fn start_args(pgdata: &Path, port: u16, socket_dir: &Path) -> Vec<OsString> {
     let options = format!(
         "-c listen_addresses=127.0.0.1 -p {port} -c unix_socket_directories={}",
-        socket_dir.display()
+        pg_ctl_quote(&socket_dir.to_string_lossy())
     );
     vec![
         os("-D"),
@@ -463,8 +484,26 @@ mod tests {
         let joined = args_strings(&args).join(" ");
         assert!(joined.contains("listen_addresses=127.0.0.1"));
         assert!(joined.contains("-p 55432"));
-        assert!(joined.contains("unix_socket_directories=/data/pgdata/sock"));
+        assert!(
+            joined.contains("unix_socket_directories=\"/data/pgdata/sock\""),
+            "socket dir is quoted: {joined}"
+        );
         assert!(!joined.contains("0.0.0.0"));
+    }
+
+    #[test]
+    fn start_args_quote_a_socket_dir_with_spaces_or_quotes() {
+        let args = start_args(
+            Path::new("/data/pgdata"),
+            55432,
+            Path::new("/home/a b/pa\"th\\sock"),
+        );
+        let joined = args_strings(&args).join(" ");
+        // The whole path stays one postmaster argument: quotes escaped.
+        assert!(
+            joined.contains("unix_socket_directories=\"/home/a b/pa\\\"th\\\\sock\""),
+            "quoted and escaped: {joined}"
+        );
     }
 
     #[test]

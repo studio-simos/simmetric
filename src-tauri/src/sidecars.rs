@@ -17,8 +17,27 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::paths::DataDirs;
-use crate::pg;
-use crate::secrets::SecretBundle;
+
+/// The only parent environment variables inherited by a sidecar. Everything
+/// else is scrubbed, so an ambient secret in the launching shell cannot reach
+/// the children. `NODE_OPTIONS` is deliberately absent.
+const INHERITED_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TZDIR",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+];
 
 /// Ephemeral loopback ports chosen for this launch (D-08).
 #[derive(Debug, Clone, Copy)]
@@ -51,9 +70,15 @@ pub fn spawn_sidecar(
     let mut cmd = Command::new(node);
     cmd.arg(&spec.script)
         .current_dir(cwd)
-        .env_clear()
-        .envs(std::env::vars())
-        .envs(spec.env.clone());
+        .env_clear();
+    // Allowlist, never `std::env::vars()`: the ambient environment of whatever
+    // launched the app must not leak into the sidecars.
+    for key in INHERITED_ENV {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.envs(spec.env.clone());
 
     let cloned = log.try_clone()?;
     cmd.stdout(Stdio::from(cloned));
@@ -92,13 +117,12 @@ pub fn terminate(child: &mut Child, grace: Duration) -> bool {
 
 /// Environment shared by all three children.
 ///
-/// `DATABASE_URL` comes only from [`pg::database_url`]; `SERVER_URL` is the
-/// user-facing Nitro origin; `API_PROXY_ORIGIN` is the loopback API Nitro
-/// forwards `/api` to.
+/// `DATABASE_URL` is deliberately absent: only the server sidecar receives the
+/// DSN (scoped in `lib.rs`). `SERVER_URL` is the user-facing Nitro origin;
+/// `API_PROXY_ORIGIN` is the loopback API Nitro forwards `/api` to.
 pub fn build_child_env(
     ports: &Ports,
     dirs: &DataDirs,
-    secrets: &SecretBundle,
     runtime_root: &Path,
     nitro_origin: &str,
     api_origin: &str,
@@ -106,6 +130,7 @@ pub fn build_child_env(
 ) -> Vec<(&'static str, String)> {
     let models = dirs.models.clone();
     vec![
+        ("NODE_ENV", "production".to_string()),
         ("SERVER_HOST", "127.0.0.1".to_string()),
         ("COLLECTOR_HOST", "127.0.0.1".to_string()),
         ("NITRO_HOST", "127.0.0.1".to_string()),
@@ -119,10 +144,6 @@ pub fn build_child_env(
         (
             "COLLECTOR_URL",
             format!("http://127.0.0.1:{}", ports.collector),
-        ),
-        (
-            "DATABASE_URL",
-            pg::database_url(ports.pg, &secrets.pg_password),
         ),
         ("API_PROXY_ORIGIN", api_origin.to_string()),
         ("SIM_INSTANCE_NONCE", nonce.to_string()),
@@ -161,6 +182,7 @@ pub fn build_child_env(
 mod tests {
     use super::*;
     use crate::paths::ensure_data_dirs_at;
+    use crate::secrets::SecretBundle;
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -203,13 +225,13 @@ mod tests {
         let env = env_map(&build_child_env(
             &ports,
             &dirs,
-            &secrets(),
             Path::new("/runtime"),
             "http://127.0.0.1:31003",
             "http://127.0.0.1:31001",
             "nonce-abc",
         ));
 
+        assert_eq!(env["NODE_ENV"], "production");
         assert_eq!(env["SERVER_HOST"], "127.0.0.1");
         assert_eq!(env["COLLECTOR_HOST"], "127.0.0.1");
         assert_eq!(env["NITRO_HOST"], "127.0.0.1");
@@ -224,10 +246,12 @@ mod tests {
         assert!(env["RRF_NATIVE_PATH"].ends_with("server/native/rrf.node"));
         assert!(env["OCR_TESSDATA_PATH"].ends_with("server/assets/ocr/tessdata"));
 
-        // The DSN is the single pg::database_url value for the chosen port.
-        let dsn = &env["DATABASE_URL"];
-        assert!(dsn.contains("@127.0.0.1:55432/simmetricchat"), "{dsn}");
-        assert!(dsn.contains("pg-SECRET-555"), "the password is the URL-encoded one");
+        // The shared child env never carries the DSN; only the server spec gets
+        // it (scoped in lib.rs), so the collector and Nitro cannot reach the DB.
+        assert!(
+            !env.contains_key("DATABASE_URL"),
+            "DATABASE_URL must be scoped to the server sidecar"
+        );
 
         // The model cache is inside the data root.
         assert_eq!(
@@ -262,7 +286,6 @@ mod tests {
         let mut env = build_child_env(
             &ports,
             &dirs,
-            &bundle,
             Path::new("/runtime/server"),
             "http://127.0.0.1:31003",
             "http://127.0.0.1:31001",
