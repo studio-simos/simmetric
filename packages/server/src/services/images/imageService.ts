@@ -28,6 +28,14 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import {
   IMAGE_ENGINES,
+  IMAGE_MAX_CFG_SCALE,
+  IMAGE_MAX_COUNT,
+  IMAGE_MAX_DIMENSION,
+  IMAGE_MAX_PIXELS,
+  IMAGE_MAX_PROMPT_CHARS,
+  IMAGE_MAX_NEGATIVE_PROMPT_CHARS,
+  IMAGE_MAX_STEPS,
+  IMAGE_MIN_DIMENSION,
   imageJobPayloadSchema,
   type ImageEngine,
 } from "@simmetric-chat/shared";
@@ -85,6 +93,97 @@ function isImageEngine(value: string | null): value is ImageEngine {
   return value !== null && (IMAGE_ENGINES as readonly string[]).includes(value);
 }
 
+function invalidImageParameters(message: string): never {
+  throw new ImageEngineError("image.invalid_parameters", message);
+}
+
+/**
+ * F2 — enforce the shared caps in the SERVICE, not only in the route schema.
+ * A caller that invokes the service directly must not be able to forward an
+ * out-of-range count/size/steps/cfgScale to the engine. Out-of-range values
+ * are REJECTED with the shared typed error: the schema documents no silent
+ * clamp, so the service does not invent one.
+ */
+function assertImageRequestWithinCaps(input: CreateImageRequestInput): void {
+  if (
+    !Number.isInteger(input.count) ||
+    input.count < 1 ||
+    input.count > IMAGE_MAX_COUNT
+  ) {
+    invalidImageParameters(
+      `count must be an integer between 1 and ${IMAGE_MAX_COUNT}`,
+    );
+  }
+  if (input.prompt.length > IMAGE_MAX_PROMPT_CHARS) {
+    invalidImageParameters(
+      `prompt exceeds ${IMAGE_MAX_PROMPT_CHARS} characters`,
+    );
+  }
+  if (
+    input.negativePrompt !== undefined &&
+    input.negativePrompt.length > IMAGE_MAX_NEGATIVE_PROMPT_CHARS
+  ) {
+    invalidImageParameters(
+      `negativePrompt exceeds ${IMAGE_MAX_NEGATIVE_PROMPT_CHARS} characters`,
+    );
+  }
+  const hasWidth = input.width !== undefined;
+  const hasHeight = input.height !== undefined;
+  if (hasWidth !== hasHeight) {
+    invalidImageParameters("width and height must be supplied together");
+  }
+  for (const [name, value] of [
+    ["width", input.width],
+    ["height", input.height],
+  ] as const) {
+    if (
+      value !== undefined &&
+      (!Number.isInteger(value) ||
+        value < IMAGE_MIN_DIMENSION ||
+        value > IMAGE_MAX_DIMENSION)
+    ) {
+      invalidImageParameters(
+        `${name} must be an integer between ${IMAGE_MIN_DIMENSION} and ${IMAGE_MAX_DIMENSION}`,
+      );
+    }
+  }
+  if (
+    input.width !== undefined &&
+    input.height !== undefined &&
+    input.width * input.height > IMAGE_MAX_PIXELS
+  ) {
+    invalidImageParameters(
+      `requested dimensions exceed the ${IMAGE_MAX_PIXELS}-pixel cap`,
+    );
+  }
+  if (
+    input.steps !== undefined &&
+    (!Number.isInteger(input.steps) ||
+      input.steps < 1 ||
+      input.steps > IMAGE_MAX_STEPS)
+  ) {
+    invalidImageParameters(
+      `steps must be an integer between 1 and ${IMAGE_MAX_STEPS}`,
+    );
+  }
+  if (
+    input.cfgScale !== undefined &&
+    (!Number.isFinite(input.cfgScale) ||
+      input.cfgScale < 0 ||
+      input.cfgScale > IMAGE_MAX_CFG_SCALE)
+  ) {
+    invalidImageParameters(
+      `cfgScale must be between 0 and ${IMAGE_MAX_CFG_SCALE}`,
+    );
+  }
+  if (
+    input.seed !== undefined &&
+    (!Number.isInteger(input.seed) || input.seed < 0)
+  ) {
+    invalidImageParameters("seed must be a non-negative integer");
+  }
+}
+
 /**
  * Create one image request: DLP-mask, resolve the image model, reserve the
  * hold, write the rows and enqueue the worker.
@@ -106,7 +205,8 @@ export async function createImageRequest(
       "A prompt is required for image generation",
     );
   }
-  const count = Math.max(1, Math.floor(input.count));
+  assertImageRequestWithinCaps(input);
+  const count = input.count;
 
   // Organization comes from the workspace; the tenant extension AND-merges the
   // caller's org on this read in the request path.
