@@ -130,6 +130,14 @@ export async function runImageRetentionCycle(): Promise<{ purged: number }> {
         imageId: row.id,
         error: err instanceof Error ? err.message : String(err),
       });
+      // Rotate a permanently failing row to the tail of the `updatedAt asc`
+      // window so a fixed set of broken keys cannot starve the rest of the
+      // sweep. Re-stamping the same storageKey bumps `@updatedAt` without
+      // changing the row's semantics.
+      await prisma.generatedImage.updateMany({
+        where: { id: row.id, storageKey: row.storageKey },
+        data: { storageKey: row.storageKey },
+      });
     }
     if (!bytesPurged || row.storageKey === null) continue;
     // Clear the reference only when the bytes are actually gone.
