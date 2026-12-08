@@ -4,6 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { z } from "zod";
+import { IMAGE_ENGINES } from "../constants/image";
 
 /**
  * Phase 258 (PROV-04, D-08): the effective protocol of a `generic` provider.
@@ -35,6 +36,18 @@ export const providerTypeSchema = z.enum([
 export type ProviderType = z.infer<typeof providerTypeSchema>;
 
 /**
+ * Phase 263 (IMG-01, D-03/D-04): the provider domain discriminator. `type`
+ * stays the CHAT protocol discriminator and is never overloaded; an image
+ * provider carries its engine in `imageEngine` (the closed `IMAGE_ENGINES`
+ * vocabulary) and may be `type: "generic"` with NO `endpointType` — it has no
+ * chat protocol to dispatch to.
+ */
+export const providerKindSchema = z.enum(["text", "image"]);
+export type ProviderKind = z.infer<typeof providerKindSchema>;
+
+export const imageEngineSchema = z.enum(IMAGE_ENGINES);
+
+/**
  * Providers are called over HTTP(S) only. `z.string().url()` on its own accepts
  * any scheme (`ftp:`, `file:`, `javascript:`), and the provider service hands
  * `baseUrl` straight to an outbound HTTP client. This is a scheme allowlist,
@@ -47,6 +60,11 @@ export const createProviderSchema = z
   .object({
     name: z.string().min(1, "Name is required").max(100),
     type: providerTypeSchema,
+    // Phase 263 (IMG-01, D-03/D-04): domain discriminator, default "text".
+    // An image provider carries its engine here and is exempt from the
+    // generic-endpointType rule below (there is no chat protocol to pick).
+    kind: providerKindSchema.optional().default("text"),
+    imageEngine: imageEngineSchema.nullable().optional(),
     // Phase 258 (PROV-04, D-08): required when `type` is `generic`, ignored
     // otherwise. The protocol is an enum so the dispatch cannot see an
     // unknown handler name.
@@ -76,10 +94,21 @@ export const createProviderSchema = z
     apiKey: z.string().optional(),
   })
   .superRefine((value, ctx) => {
-    // Phase 258 (PROV-04, D-08): a generic provider without a concrete
+    // Phase 263 (IMG-01, D-04): an image provider is defined by its engine —
+    // without one, discovery and generation have nothing to dispatch to.
+    if (value.kind === "image" && !value.imageEngine) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["imageEngine"],
+        message: "Image engine is required for an image provider",
+      });
+    }
+    // Phase 258 (PROV-04, D-08): a generic TEXT provider without a concrete
     // protocol has no handler to dispatch to. Surface the issue on the field
-    // the form renders, not on the whole object.
-    if (value.type === "generic" && !value.endpointType) {
+    // the form renders, not on the whole object. Phase 263: an image provider
+    // is exempt — it is generic only in the sense that it has no chat
+    // protocol; `imageEngine` is its dispatch key.
+    if (value.kind !== "image" && value.type === "generic" && !value.endpointType) {
       ctx.addIssue({
         code: "custom",
         path: ["endpointType"],
@@ -97,6 +126,10 @@ export const updateProviderSchema = z.object({
   // endpointType, so it only enforces the vocabulary here.
   type: providerTypeSchema.optional(),
   endpointType: endpointTypeSchema.nullable().optional(),
+  // Phase 263 (IMG-01): no default here — the route validates the RESULTING
+  // state (a kind change requires an engine; a text provider clears it).
+  kind: providerKindSchema.optional(),
+  imageEngine: imageEngineSchema.nullable().optional(),
   // Admin-trusted by design, including the endpoint-retargeting consequence —
   // see the note on createProviderSchema.baseUrl.
   baseUrl: z
@@ -165,6 +198,9 @@ type ChatModelOverride = z.infer<typeof chatModelOverrideSchema>;
 export const updateModelPricingSchema = z.object({
   inputCostPerToken: z.number().nonnegative().finite().optional(),
   outputCostPerToken: z.number().nonnegative().finite().optional(),
+  // Phase 263 (IMG-01, D-03): per-image price. Optional so a token-only edit
+  // never touches it; nonnegative + finite like the token rates.
+  pricePerImage: z.number().nonnegative().finite().optional(),
   currency: z.enum(["USD", "EUR", "GBP", "JPY", "CNY", "INR"]).optional(),
 });
 /** @latentByDesign — paired inferred type of updateModelPricingSchema (the
