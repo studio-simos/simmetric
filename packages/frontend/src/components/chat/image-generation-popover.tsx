@@ -7,13 +7,18 @@ import { useId, useState, type KeyboardEvent } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import type { ImageRequest } from "@simmetric-chat/shared";
+
 import {
   IMAGE_MAX_CFG_SCALE,
   IMAGE_MAX_COUNT,
+  IMAGE_MAX_NEGATIVE_PROMPT_CHARS,
   IMAGE_MAX_PROMPT_CHARS,
   IMAGE_MAX_STEPS,
-  imageRequestSchema,
-} from "@simmetric-chat/shared";
+  IMAGE_MAX_DIMENSION,
+  IMAGE_MAX_PIXELS,
+  IMAGE_MIN_DIMENSION,
+} from "@/lib/image-ui-constants";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -67,6 +72,62 @@ const SIZE_PRESETS: Record<
 };
 
 const COUNT_OPTIONS = Array.from({ length: IMAGE_MAX_COUNT }, (_, index) => index + 1);
+
+/**
+ * Phase 264 (D-19) — the composer's UI mirror of `imageRequestSchema`.
+ *
+ * The shared schema is the authority and runs on the server; the frontend
+ * cannot value-import the shared barrel (Phase 240 browser-barrel guard), so
+ * the same bounds are checked here against `@/lib/image-ui-constants`. The
+ * per-field messages above already fire first; this is the residual guard
+ * that keeps an invalid combination from ever being submitted.
+ */
+interface ImageRequestCandidate {
+  chatId: string;
+  modelId: string;
+  prompt: string;
+  count: number;
+  width?: number;
+  height?: number;
+  negativePrompt?: string;
+  seed?: number;
+  steps?: number;
+  cfgScale?: number;
+}
+
+function validateImageRequest(candidate: ImageRequestCandidate): ImageRequest | null {
+  if (candidate.prompt.length > IMAGE_MAX_PROMPT_CHARS) return null;
+  if (
+    candidate.negativePrompt !== undefined &&
+    candidate.negativePrompt.length > IMAGE_MAX_NEGATIVE_PROMPT_CHARS
+  ) {
+    return null;
+  }
+  if (!Number.isInteger(candidate.count) || candidate.count < 1 || candidate.count > IMAGE_MAX_COUNT) {
+    return null;
+  }
+  if ((candidate.width === undefined) !== (candidate.height === undefined)) return null;
+  if (candidate.width !== undefined && candidate.height !== undefined) {
+    if (candidate.width < IMAGE_MIN_DIMENSION || candidate.width > IMAGE_MAX_DIMENSION) return null;
+    if (candidate.height < IMAGE_MIN_DIMENSION || candidate.height > IMAGE_MAX_DIMENSION) return null;
+    if (candidate.width * candidate.height > IMAGE_MAX_PIXELS) return null;
+  }
+  return {
+    chatId: candidate.chatId,
+    modelId: candidate.modelId,
+    prompt: candidate.prompt,
+    count: candidate.count,
+    ...(candidate.width !== undefined && candidate.height !== undefined
+      ? { width: candidate.width, height: candidate.height }
+      : {}),
+    ...(candidate.negativePrompt !== undefined
+      ? { negativePrompt: candidate.negativePrompt }
+      : {}),
+    ...(candidate.seed !== undefined ? { seed: candidate.seed } : {}),
+    ...(candidate.steps !== undefined ? { steps: candidate.steps } : {}),
+    ...(candidate.cfgScale !== undefined ? { cfgScale: candidate.cfgScale } : {}),
+  };
+}
 
 /** The complete preset set of one engine (UI-SPEC §A). */
 export function sizePresetsFor(engine: ImageEngine) {
@@ -217,14 +278,14 @@ export function ImageGenerationPopover({
       ...(stepsValue !== undefined ? { steps: stepsValue } : {}),
       ...(cfgValue !== undefined ? { cfgScale: cfgValue } : {}),
     };
-    const parsedRequest = imageRequestSchema.safeParse(candidate);
-    if (!parsedRequest.success) {
+    const validated = validateImageRequest(candidate);
+    if (!validated) {
       setErrorKey("image.errors.invalidParameters");
       return;
     }
 
     setErrorKey(null);
-    create.mutate(parsedRequest.data, {
+    create.mutate(validated, {
       onSuccess: () => {
         // The card is the feedback (UI-SPEC §A): close and clear, no toast.
         if (workspaceId) writeLastImageModel(workspaceId, selectedModel.id);
