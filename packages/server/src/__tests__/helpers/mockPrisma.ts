@@ -267,6 +267,20 @@ export function createMockPrisma() {
       upsert: jest.fn(),
       delete: jest.fn(),
     },
+    // Phase 263 (IMG-02): the image request lifecycle — route suites create
+    // rows, poll them, resolve one for streaming and flip cancelRequestedAt
+    // through this delegate. Without it the deep mock hands back undefined
+    // and the images route suite crashes (missing-delegate class).
+    generatedImage: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+      count: jest.fn(),
+      delete: jest.fn(),
+    },
     ocrJob: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
