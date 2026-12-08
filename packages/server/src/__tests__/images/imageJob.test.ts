@@ -507,6 +507,35 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
     expect(mockLedger).toHaveBeenCalledTimes(1);
   });
 
+  it("IN-06: a pg-boss job expiry aborts as failed/engine_unreachable, not a user cancel", async () => {
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a slow engine",
+      count: 1,
+    });
+
+    const jobController = new AbortController();
+    mockGenerate.mockImplementation(
+      (_params: unknown, ctx: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          ctx.signal?.addEventListener("abort", () =>
+            reject(new Error("job expired")),
+          );
+        }),
+    );
+
+    const run = processImageJob({ requestId: result.requestId }, jobController.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    jobController.abort();
+    await run;
+
+    expect(dbRows[0]!.status).toBe("failed");
+    expect(dbRows[0]!.errorCode).toBe("image.engine_unreachable");
+  });
+
   it("recoverStaleImageRequests fails a stale running row, settles the produced count and never rewrites a succeeded row", async () => {
     mockProviderModel.findFirst.mockResolvedValue({
       ...MODEL,

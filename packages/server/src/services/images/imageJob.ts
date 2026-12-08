@@ -305,10 +305,18 @@ export async function processImageJob(
   // cancelRequestedAt. A set flag aborts the in-flight HTTP call; the late
   // response is discarded without a storage put or a charge.
   const controller = new AbortController();
-  const onJobAbort = () => controller.abort();
+  // IN-06: distinguish a pg-boss job expiry (the queue aborts at
+  // expireInSeconds) from a user cancel — the two terminalize differently.
+  let jobAborted = false;
+  const onJobAbort = () => {
+    jobAborted = true;
+    controller.abort();
+  };
   if (jobSignal) {
-    if (jobSignal.aborted) controller.abort();
-    else jobSignal.addEventListener("abort", onJobAbort, { once: true });
+    if (jobSignal.aborted) {
+      jobAborted = true;
+      controller.abort();
+    } else jobSignal.addEventListener("abort", onJobAbort, { once: true });
   }
   let cancelObserved = false;
   const cancelWatcher = setInterval(() => {
@@ -326,6 +334,14 @@ export async function processImageJob(
       .catch(() => undefined); // best-effort watcher — never fails the job
   }, IMAGE_CANCEL_POLL_MS);
   cancelWatcher.unref?.();
+
+  // IN-06: the terminal outcome for an aborted engine call. A user cancel
+  // (flag observed) stays `cancelled`; a pg-boss job expiry is a failure, not
+  // a cancellation the user asked for.
+  const abortOutcome = (): { status: "cancelled" | "failed"; code: string } =>
+    jobAborted && !cancelObserved
+      ? { status: "failed", code: "image.engine_unreachable" }
+      : { status: "cancelled", code: "image.cancelled" };
 
   try {
     const provider = lead.providerId
@@ -399,11 +415,14 @@ export async function processImageJob(
     }
 
     if (cancelObserved || controller.signal.aborted) {
+      // IN-06: map a job-expiry abort to failed/engine_unreachable, keep the
+      // watcher-driven path as cancelled.
+      const outcome = abortOutcome();
       const closed = await markRowsTerminal(
         pending.map((row) => row.id),
         organizationId,
-        "cancelled",
-        "image.cancelled",
+        outcome.status,
+        outcome.code,
       );
       if (closed > 0) await settleCostHold(costHoldId, 0);
       return;
@@ -519,14 +538,16 @@ export async function processImageJob(
     }
   } catch (err) {
     if (cancelObserved || controller.signal.aborted) {
-      // The engine call was aborted by a cancel (or the job signal): the
-      // produced count so far is charged, the rest is released. A 0 count
-      // means the sweep already closed the rows and settled the hold.
+      // The engine call was aborted by a user cancel or the pg-boss job
+      // signal: the produced count so far is charged, the rest is released. A
+      // 0 count means the sweep already closed the rows and settled the hold.
+      // IN-06: a job-expiry abort is `failed`, never a user `cancelled`.
+      const outcome = abortOutcome();
       const closed = await markRowsTerminal(
         pending.map((row) => row.id),
         organizationId,
-        "cancelled",
-        "image.cancelled",
+        outcome.status,
+        outcome.code,
       );
       if (closed > 0)
         await settleCostHold(costHoldId, produced * unitCents, {
