@@ -30,10 +30,11 @@ export function downloadObjectUrl(url: string, filename = "generated-image"): vo
 }
 
 /**
- * D-19 — bytes come only from the authenticated workspace stream, never an
- * `<img src="/api/…">` and never a URL-borne credential. `apiDownload` carries
- * the Bearer header; the resulting object URL is revoked when the tile
- * unmounts (and only then — the preview dialog reuses the same blob).
+ * D-19 — bytes come only from the authenticated workspace stream: the markup
+ * never points an image at an API URL and never carries a URL-borne
+ * credential. `apiDownload` sends the Bearer header; the resulting object URL
+ * is revoked when the tile unmounts (and only then — the preview dialog
+ * reuses the same blob).
  */
 export function useGalleryObjectUrl(workspaceId: string, imageId: string) {
   const [url, setUrl] = useState<string | null>(null);
