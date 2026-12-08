@@ -318,6 +318,8 @@ describe("Provider Routes", () => {
           name: "Local Ollama",
           type: "ollama",
           baseUrl: "http://ollama:11434",
+          // Phase 263 (IMG-01): the create contract defaults kind to text.
+          kind: "text",
         },
         "org-default",
       );

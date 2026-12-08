@@ -9,8 +9,14 @@ import { getModelAccessContext } from "./userModelService";
 import { resolveUserProviderKey } from "./userProviderKeyService";
 import { logger } from "../utils/logger";
 import axios from "axios";
+import { Agent as HttpAgent } from "node:http";
+import { Agent as HttpsAgent } from "node:https";
+import { isIP } from "node:net";
 import { getEnv } from "../config/env";
 import { getOllamaClient } from "./ollamaClient";
+// Phase 263 (IMG-01, D-04/D-08): the local A1111 discovery probe reuses the
+// repo's single SSRF guard and pinned-agent posture — never a second policy.
+import { assertSafeProbeUrl, createPinnedLookup } from "../utils/ssrfGuard";
 // Phase 258 (PROV-05, D-04): one URL-building rule for every outbound call.
 import { buildProviderUrl } from "./providerUrl";
 import { buildGeminiRequestBody, extractGeminiText } from "./geminiRequest";
@@ -195,10 +201,19 @@ export async function createProvider(data: {
   // Phase 258 (PROV-04, D-08): only a `generic` provider carries it; the
   // column stays null for every other type (no backfill).
   endpointType?: string | null;
+  // Phase 263 (IMG-01, D-03/D-04): domain discriminator and image engine.
+  // An image provider may be `generic` with a null endpointType — its
+  // dispatch key is imageEngine, not a chat protocol.
+  kind?: string;
+  imageEngine?: string | null;
   baseUrl: string;
   apiKey?: string;
 }, organizationId: string) {
   const encryptedKey = data.apiKey ? encrypt(data.apiKey) : null;
+  // Phase 263 (IMG-01, D-03/D-04): the engine is meaningful only for an image
+  // provider — a text provider stores null so a later kind switch can never
+  // inherit a stale engine.
+  const kind = data.kind ?? "text";
   // quick 261112-osa: explicit org stamp at the call site — the tenant
   // extension never injects org on writes, and the schema default would
   // silently land every new provider in DEFAULT_ORG_ID, defeating the
@@ -211,6 +226,8 @@ export async function createProvider(data: {
       // a value on a concrete type is a stale protocol a later generic switch
       // would inherit.
       endpointType: data.type === "generic" ? (data.endpointType ?? null) : null,
+      kind,
+      imageEngine: kind === "image" ? (data.imageEngine ?? null) : null,
       baseUrl: data.baseUrl,
       apiKey: encryptedKey,
       organizationId,
@@ -236,6 +253,10 @@ export async function updateProvider(id: string, data: {
   name?: string;
   type?: string;
   endpointType?: string | null;
+  // Phase 263 (IMG-01, D-03/D-04): kind and engine. The route validates the
+  // RESULTING state (an image provider needs an engine; a text row clears it).
+  kind?: string;
+  imageEngine?: string | null;
   baseUrl?: string;
   apiKey?: string;
   isEnabled?: boolean;
@@ -256,6 +277,20 @@ export async function updateProvider(id: string, data: {
     }
   } else if (data.endpointType !== undefined) {
     updateData.endpointType = data.endpointType;
+  }
+  // Phase 263 (IMG-01, D-03/D-04): mirror the endpointType contract — an
+  // engine is meaningful only while the row is an image provider. Switching
+  // to text clears it; omitting it on an image update conserves the stored
+  // engine (a `?? null` would wipe it and make discovery unusable).
+  if (data.kind !== undefined) {
+    updateData.kind = data.kind;
+    if (data.kind === "image") {
+      if (data.imageEngine !== undefined) updateData.imageEngine = data.imageEngine;
+    } else {
+      updateData.imageEngine = null;
+    }
+  } else if (data.imageEngine !== undefined) {
+    updateData.imageEngine = data.imageEngine;
   }
   if (data.baseUrl !== undefined) updateData.baseUrl = data.baseUrl;
   if (data.isEnabled !== undefined) updateData.isEnabled = data.isEnabled;
@@ -402,6 +437,88 @@ async function discoverGeminiModels(baseUrl: string, apiKey: string): Promise<Di
 }
 
 /**
+ * Phase 263 (IMG-01, D-04/D-08) — local A1111 discovery.
+ *
+ * GET /sdapi/v1/sd-models lists the checkpoints the local engine can serve.
+ * The operator-supplied base URL is validated ONCE with the repo's SSRF guard
+ * — loopback/RFC1918 allowed by design (an A1111 install is local), cloud
+ * metadata and link-local always blocked — and the request rides a pinned
+ * agent with redirects fail-closed, exactly like the generation adapter
+ * (a1111Adapter.ts). `model_name` is the engine's id; `title` is the fallback
+ * display label. A1111 is a local engine, so every discovered model is local.
+ */
+async function discoverA1111Models(baseUrl: string): Promise<DiscoveredModel[]> {
+  let validated: URL;
+  try {
+    validated = await assertSafeProbeUrl(baseUrl, {
+      allowLoopback: true,
+      allowPrivate: true,
+    });
+  } catch (err) {
+    throw new Error("The configured image engine URL is not allowed", { cause: err });
+  }
+
+  const pinnedHostname = validated.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(pinnedHostname) === 0) {
+    throw new Error("The configured image engine URL could not be pinned");
+  }
+  const agent =
+    validated.protocol === "https:"
+      ? new HttpsAgent({ lookup: createPinnedLookup(pinnedHostname) })
+      : new HttpAgent({ lookup: createPinnedLookup(pinnedHostname) });
+
+  const response = await axios.get<Array<{ model_name?: unknown; title?: unknown }>>(
+    `${baseUrl.replace(/\/+$/, "")}/sdapi/v1/sd-models`,
+    {
+      ...(validated.protocol === "https:" ? { httpsAgent: agent } : { httpAgent: agent }),
+      proxy: false,
+      maxRedirects: 0,
+      timeout: 15000,
+    },
+  );
+
+  const models = Array.isArray(response.data) ? response.data : [];
+  return models
+    .map((model) =>
+      typeof model?.model_name === "string" && model.model_name.length > 0
+        ? model.model_name
+        : typeof model?.title === "string" && model.title.length > 0
+          ? model.title
+          : null,
+    )
+    .filter((name): name is string => name !== null)
+    .map((name) => ({ name, isLocal: true }));
+}
+
+/**
+ * Phase 263 (IMG-01, D-04) — dispatch image discovery on the provider's
+ * engine. This runs INSTEAD of `effectiveProviderType`: an image provider may
+ * be `type: "generic"` with no `endpointType`, so normalizing it as a chat
+ * protocol would throw before discovery ever starts.
+ */
+async function discoverImageModels(
+  provider: { baseUrl: string; imageEngine: string | null },
+  apiKey: string | null,
+): Promise<DiscoveredModel[]> {
+  switch (provider.imageEngine) {
+    case "openai":
+      return discoverOpenAIModels(provider.baseUrl, apiKey);
+    case "gemini":
+      if (!apiKey) throw new Error("API key required for Gemini model discovery");
+      return discoverGeminiModels(provider.baseUrl, apiKey);
+    case "a1111":
+      return discoverA1111Models(provider.baseUrl);
+    case null:
+    case undefined:
+      throw new Error(
+        "Image provider has no image engine — set it to openai, gemini or a1111",
+      );
+    default:
+      throw new Error(`Unknown image engine: ${provider.imageEngine}`);
+  }
+}
+
+/**
  * Phase 209 (COSTS-01, D-08): cheap live auth probe — one models-list call
  * with the user's key. Structured result ONLY (verified + error class);
  * never the key, and never a blocking gate for saving (the key is already
@@ -505,57 +622,66 @@ export async function refreshModels(providerId: string): Promise<number> {
   if (!provider) throw new Error("Provider not found");
 
   const apiKey = provider.apiKey ? decrypt(provider.apiKey) : null;
-  // Phase 258 (D-10): a generic row discovers models with its endpointType's
-  // handler, exactly like the resolver dispatches it.
-  const effectiveType = effectiveProviderType(provider.type, provider.endpointType);
+  // Phase 263 (IMG-01, D-04): the image branch is tested FIRST — a kind
+  // "image" provider is dispatched on imageEngine, never on effectiveProviderType
+  // (which throws for a generic row without a chat protocol, and an A1111
+  // provider legitimately has none).
+  const isImageProvider = provider.kind === "image";
   let discovered: DiscoveredModel[];
 
   try {
-    switch (effectiveType) {
-      case "ollama":
-        discovered = await discoverOllamaModels(
-          resolveOllamaUrl(provider.baseUrl),
-          apiKey,
-        );
-        break;
-      case "openrouter":
-      case "openai":
-        // Phase 218 (D-04): local OpenAI-compat servers (LM Studio/llmster,
-        // Bearer optional) discover KEYLESS — no Authorization header when no
-        // key is stored. A cloud preset without a key hits the remote 401 and
-        // gets the SAME legacy message mapped here (cloud UX parity, RESEARCH
-        // §3/P2 — never regress the fail-fast cloud error). probeProviderKey
-        // is untouched (it is keyed by contract).
-        try {
-          discovered = await discoverOpenAIModels(provider.baseUrl, apiKey);
-        } catch (err) {
-          const status = (err as { response?: { status?: number } }).response?.status;
-          if (!apiKey && (status === 401 || status === 403)) {
-            throw new Error(
-              `API key required for ${effectiveType === "openrouter" ? "OpenRouter" : "OpenAI"} model discovery`,
-              { cause: err },
-            );
+    if (isImageProvider) {
+      discovered = await discoverImageModels(provider, apiKey);
+    } else {
+      // Phase 258 (D-10): a generic row discovers models with its endpointType's
+      // handler, exactly like the resolver dispatches it.
+      const effectiveType = effectiveProviderType(provider.type, provider.endpointType);
+      switch (effectiveType) {
+        case "ollama":
+          discovered = await discoverOllamaModels(
+            resolveOllamaUrl(provider.baseUrl),
+            apiKey,
+          );
+          break;
+        case "openrouter":
+        case "openai":
+          // Phase 218 (D-04): local OpenAI-compat servers (LM Studio/llmster,
+          // Bearer optional) discover KEYLESS — no Authorization header when no
+          // key is stored. A cloud preset without a key hits the remote 401 and
+          // gets the SAME legacy message mapped here (cloud UX parity, RESEARCH
+          // §3/P2 — never regress the fail-fast cloud error). probeProviderKey
+          // is untouched (it is keyed by contract).
+          try {
+            discovered = await discoverOpenAIModels(provider.baseUrl, apiKey);
+          } catch (err) {
+            const status = (err as { response?: { status?: number } }).response?.status;
+            if (!apiKey && (status === 401 || status === 403)) {
+              throw new Error(
+                `API key required for ${effectiveType === "openrouter" ? "OpenRouter" : "OpenAI"} model discovery`,
+                { cause: err },
+              );
+            }
+            throw err;
           }
-          throw err;
-        }
-        break;
-      case "anthropic":
-        if (!apiKey)
-          throw new Error("API key required for Anthropic model discovery");
-        discovered = await discoverAnthropicModels(provider.baseUrl, apiKey);
-        break;
-      case "gemini":
-        if (!apiKey)
-          throw new Error("API key required for Gemini model discovery");
-        discovered = await discoverGeminiModels(provider.baseUrl, apiKey);
-        break;
-      case "xiaomi":
-      case "minimax":
-        throw new Error(
-          `Native handler for ${effectiveType} not yet implemented — install the OpenAI-compatible variant or wait for the handler follow-up task`,
-        );
-      default:
-        throw new Error(`Unknown provider type: ${effectiveType}`);
+          break;
+        case "anthropic":
+          if (!apiKey)
+            throw new Error("API key required for Anthropic model discovery");
+          discovered = await discoverAnthropicModels(provider.baseUrl, apiKey);
+          break;
+        case "gemini":
+          if (!apiKey)
+            throw new Error("API key required for Gemini model discovery");
+          discovered = await discoverGeminiModels(provider.baseUrl, apiKey);
+          break;
+        case "xiaomi":
+        case "minimax":
+          throw new Error(
+            `Native handler for ${effectiveType} not yet implemented — install the OpenAI-compatible variant or wait for the handler follow-up task`,
+          );
+        default:
+          throw new Error(`Unknown provider type: ${effectiveType}`);
+      }
     }
   } catch (err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
@@ -582,6 +708,9 @@ export async function refreshModels(providerId: string): Promise<number> {
         isLocal: model.isLocal,
         isAvailable: true,
         isEmbedding,
+        // Phase 263 (IMG-01, D-03): every model under an image provider is an
+        // image model — the chat picker filters isImage rows out in both arms.
+        isImage: isImageProvider,
         // quick 261112-osa: healing arm — a model row that drifted to the
         // default org is re-stamped to its parent provider's org on the next
         // refresh. Derived from the loaded provider row (never a parameter):
@@ -596,6 +725,9 @@ export async function refreshModels(providerId: string): Promise<number> {
         isLocal: model.isLocal,
         isAvailable: true,
         isEmbedding,
+        // Phase 263 (IMG-01, D-03): marked on creation AND on the update arm,
+        // so a provider whose kind changed image→text heals its rows too.
+        isImage: isImageProvider,
         organizationId: provider.organizationId,
         // quick 261116-ojl: "no configured price" means 0 in USD. Every model
         // discovered from now on starts at the default (the update arm above

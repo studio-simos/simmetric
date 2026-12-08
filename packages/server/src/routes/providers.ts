@@ -364,7 +364,34 @@ router.put("/:id", requirePermission("provider:write"), assertSectionModify("llm
       res.status(409).json({ error: "Remove the provider's models before changing its type" });
       return;
     }
-    if (nextType === "generic" && nextEndpointType == null) {
+
+    // Phase 263 (IMG-01, D-03/D-04): a kind or engine change re-derives the
+    // discovery/generation handler exactly like a type change — gate it on the
+    // model count so an existing model set can never be silently reinterpreted.
+    const nextKind = parsed.data.kind ?? current.kind;
+    const kindChanges =
+      parsed.data.kind !== undefined && parsed.data.kind !== current.kind;
+    const imageEngineChanges =
+      parsed.data.imageEngine !== undefined &&
+      parsed.data.imageEngine !== current.imageEngine;
+    if ((kindChanges || imageEngineChanges) && (current.models?.length ?? 0) > 0) {
+      res.status(409).json({
+        error: "Remove the provider's models before changing its kind or image engine",
+      });
+      return;
+    }
+    if (nextKind === "image") {
+      const nextImageEngine =
+        parsed.data.imageEngine !== undefined
+          ? parsed.data.imageEngine
+          : current.imageEngine;
+      if (!nextImageEngine) {
+        res.status(400).json({ error: "Image engine is required for an image provider" });
+        return;
+      }
+    } else if (nextType === "generic" && nextEndpointType == null) {
+      // The generic-endpointType rule is a CHAT rule: an image provider is
+      // generic only in the sense that it has no chat protocol (D-04).
       res.status(400).json({ error: "Endpoint type is required for a generic provider" });
       return;
     }
@@ -413,10 +440,19 @@ router.put("/:id", requirePermission("provider:write"), assertSectionModify("llm
     // todo 2026-11-29 (258 WR-01): a protocol is meaningful only while the row
     // stays generic. Normalizing here keeps a concrete provider free of a
     // stale endpointType that a later generic switch would silently inherit.
-    const updatePayload =
-      parsed.data.endpointType !== undefined && nextType !== "generic"
-        ? { ...parsed.data, endpointType: null }
-        : parsed.data;
+    // Phase 263 (IMG-01): same rule for the image engine — a text provider
+    // never carries one. Only touch the payload when the request spoke about
+    // kind/engine, so an ordinary name/enabled edit stays byte-identical.
+    const updatePayload = {
+      ...parsed.data,
+      ...(parsed.data.endpointType !== undefined && nextType !== "generic"
+        ? { endpointType: null }
+        : {}),
+      ...(nextKind !== "image" &&
+      (parsed.data.kind !== undefined || parsed.data.imageEngine !== undefined)
+        ? { imageEngine: null }
+        : {}),
+    };
 
     const provider = await providerService.updateProvider(providerId, updatePayload);
 
