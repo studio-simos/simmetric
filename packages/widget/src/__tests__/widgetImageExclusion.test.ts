@@ -23,12 +23,10 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import { widgetChatRequestSchema } from "@simmetric-chat/shared";
-// `widgetConfigResponseSchema` is deliberately NOT re-exported by the shared
-// barrel (`schemas/index.ts` keeps only its inferred types). The contract
-// reads the schema value straight from its module so `.shape` is the real
-// runtime shape, never a hand-copied key list.
-import { widgetConfigResponseSchema } from "../../../shared/src/schemas/widget.schema";
+import * as ts from "typescript";
+
+import { widgetChatRequestSchema, widgetConfigResponseSchema } from "@simmetric-chat/shared";
+import { toWireConfig } from "../routes/config";
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");
 const MESSAGE_BUBBLE_PATH = path.resolve(__dirname, "../widget/components/MessageBubble.tsx");
@@ -53,17 +51,34 @@ const MESSAGE_BUBBLE_PROPS = [
 const FAVICON_MIME = "image/svg+xml";
 
 /**
- * Strip comments so the scans pin CODE, not prose. Mirrors the
- * widgetPrivacyContract.test.ts idiom: drop `//` and JSDoc `*` lines, then
- * strip block-comment bodies (including the JSX comment braces) so prose can
- * never satisfy — or trip — a code pin.
+ * Strip comments so the scans pin CODE, not prose — via the TypeScript
+ * scanner rather than a regex. The scanner tokenizes strings and templates
+ * first, so a `*` `/` pair inside a literal is never mistaken for a
+ * block-comment boundary; the original formatting is preserved everywhere
+ * else (only comment ranges are blanked), so the structural regexes below
+ * keep matching the real source shape.
  */
-const codeOnly = (src: string): string =>
-  src
-    .split("\n")
-    .filter((line) => !line.trim().startsWith("//") && !line.trim().startsWith("*"))
-    .join("\n")
-    .replace(/\/\*[\s\S]*?\*\//g, "");
+const codeOnly = (src: string): string => {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.JSX, src);
+  const ranges: Array<[number, number]> = [];
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (
+      token === ts.SyntaxKind.SingleLineCommentTrivia ||
+      token === ts.SyntaxKind.MultiLineCommentTrivia
+    ) {
+      ranges.push([scanner.getTokenPos(), scanner.getTextPos()]);
+    }
+  }
+  let out = "";
+  let pos = 0;
+  for (const [start, end] of ranges) {
+    out += src.slice(pos, start) + " ";
+    pos = end;
+  }
+  return out + src.slice(pos);
+};
+
+const SOURCE_EXTENSIONS = /\.(?:[cm]?ts|tsx|js|jsx)$/;
 
 const routeFiles = (): string[] =>
   fs.readdirSync(ROUTES_DIR).filter((name) => name.endsWith(".ts")).sort();
@@ -193,6 +208,16 @@ describe("MessageBubble renderer (D-15)", () => {
 
 describe("image_generation never reaches the widget (D-16)", () => {
   const SELF = path.resolve(__filename);
+  const BANNED_TOKENS = [
+    "image_generation",
+    "imageEngine",
+    "imageId",
+    "image:generate",
+    "isImage",
+    "GeneratedImage",
+    "/images",
+  ];
+  const isTestFile = (file: string): boolean => file.split(path.sep).includes("__tests__");
 
   const walk = (dir: string, out: string[] = []): string[] => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -200,17 +225,34 @@ describe("image_generation never reaches the widget (D-16)", () => {
       if (entry.isDirectory()) {
         if (entry.name === "node_modules") continue;
         walk(full, out);
-      } else if (/\.(t|j)sx?$/.test(entry.name)) {
+      } else if (SOURCE_EXTENSIONS.test(entry.name)) {
         out.push(full);
       }
     }
     return out;
   };
 
-  it("does not appear in any widget source file (this contract excluded)", () => {
-    const offenders = walk(WIDGET_SRC_ROOT)
-      .filter((file) => path.resolve(file) !== SELF)
-      .filter((file) => codeOnly(fs.readFileSync(file, "utf-8")).includes("image_generation"));
+  const productionSources = (): string[] =>
+    walk(WIDGET_SRC_ROOT).filter(
+      (file) => path.resolve(file) !== SELF && !isTestFile(file),
+    );
+
+  it("no widget source file carries an image-generation identifier", () => {
+    const offenders: Array<{ file: string; token: string }> = [];
+    for (const file of productionSources()) {
+      const source = codeOnly(fs.readFileSync(file, "utf-8"));
+      for (const token of BANNED_TOKENS) {
+        if (source.includes(token)) offenders.push({ file, token });
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("no widget source file carries any other image surface (favicon MIME exempt)", () => {
+    const offenders = productionSources().filter((file) => {
+      const source = codeOnly(fs.readFileSync(file, "utf-8")).split(FAVICON_MIME).join("");
+      return /image/i.test(source);
+    });
     expect(offenders).toEqual([]);
   });
 
@@ -219,23 +261,24 @@ describe("image_generation never reaches the widget (D-16)", () => {
     expect(schemaSource).not.toContain("image_generation");
   });
 
-  it("the widget-visible config payload carries no licence feature flag", () => {
-    // No widget config fixture exposes a feature list (the wire carries only
-    // the derived booleans `whiteLabel`/`creditsVisible`). Pin that the
-    // response schema has no feature container and that the emitted wire
-    // object has none either.
-    expect(Object.keys(widgetConfigResponseSchema.shape)).not.toContain("features");
-    const wireFixture = {
+  it("the config emitter drops any key the wire contract does not declare", () => {
+    // The route passes every response through `toWireConfig`, so an unknown
+    // key — a stray `features` container or an image flag — never reaches the
+    // iframe. Assert the real emitter function, not a hand-built fixture.
+    const routeSource = codeOnly(fs.readFileSync(path.join(ROUTES_DIR, "config.ts"), "utf-8"));
+    expect(routeSource).toContain("toWireConfig(");
+    const wire = toWireConfig({
       id: "widget-1",
       name: "Test Widget",
       position: "bottom-right",
       isActive: true,
       workspaceId: "550e8400-e29b-41d4-a716-446655440000",
       workspaceIds: ["550e8400-e29b-41d4-a716-446655440000"],
-      whiteLabel: false,
-      creditsVisible: true,
-    };
-    expect(wireFixture).not.toHaveProperty("features");
+      features: { image_generation: true },
+    }) as Record<string, unknown>;
+    expect(wire).not.toHaveProperty("features");
+    expect(JSON.stringify(wire)).not.toContain("image_generation");
+    expect(wire).toMatchObject({ id: "widget-1", workspaceIds: [expect.any(String)] });
   });
 
   it("MessageBubble silently ignores metadata outside its prop allowlist", () => {

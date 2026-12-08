@@ -114,7 +114,7 @@ export type { InitializeInput } from "./system.schema";
 // inside widget.schema.ts's own create/update/resolve compositions
 // (contactConfig field) and the widget package consumes the inferred
 // WidgetContactOptions type (knip sweep quick-260921-o5z).
-export { widgetChatRequestSchema, widgetSessionCreateSchema, createWidgetSchema, updateWidgetSchema, widgetUsersSetSchema, widgetQuotaSetSchema, widgetOwnerUserSearchSchema, widgetSessionIncrementSchema, widgetSearchRequestSchema, widgetLeadSubmitSchema, widgetAnalyticsQuerySchema, widgetWorkspaceArchiveFilterSchema, WIDGET_LOCALES, isHttpUrl, resolveWidgetTexts, resolveSuggestedQuestions, isPlausibleWidgetLocale, CHAT_MEMORY_MODES, CHAT_MEMORY_HOURS_MAX, CHAT_MEMORY_DAYS_MAX, normalizeChatMemoryMode, resolveChatMemoryValue } from "./widget.schema";
+export { widgetConfigResponseSchema, widgetChatRequestSchema, widgetSessionCreateSchema, createWidgetSchema, updateWidgetSchema, widgetUsersSetSchema, widgetQuotaSetSchema, widgetOwnerUserSearchSchema, widgetSessionIncrementSchema, widgetSearchRequestSchema, widgetLeadSubmitSchema, widgetAnalyticsQuerySchema, widgetWorkspaceArchiveFilterSchema, WIDGET_LOCALES, isHttpUrl, resolveWidgetTexts, resolveSuggestedQuestions, isPlausibleWidgetLocale, CHAT_MEMORY_MODES, CHAT_MEMORY_HOURS_MAX, CHAT_MEMORY_DAYS_MAX, normalizeChatMemoryMode, resolveChatMemoryValue } from "./widget.schema";
 export type { WidgetConfigResponse, WidgetConfigResponseInput, WidgetCredits, WidgetContactOptions, WidgetWorkspaceArchiveFilterInput, WidgetSuggestedQuestions, WidgetLocalizedTexts, ChatMemoryMode } from "./widget.schema";
 
 // The resolved loader->browser block (its own module: see the file header for

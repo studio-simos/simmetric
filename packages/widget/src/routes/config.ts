@@ -5,6 +5,7 @@
 
 import { Router, type Request, type Response, type Router as RouterType } from "express";
 import crypto from "crypto";
+import { widgetConfigResponseSchema } from "@simmetric-chat/shared";
 import {
   bustWidgetConfig,
   loadWidgetConfigCached,
@@ -16,6 +17,21 @@ import { forwardedVisitorOrigin } from "../utils/visitorOrigin";
 import { logger } from "../utils/logger";
 
 const router: RouterType = Router();
+
+/**
+ * Phase 264 (D-15/D-16) — every config response passes through the wire-key
+ * filter, so a key the contract does not declare (a stray `features` container
+ * or an image flag) is dropped instead of forwarded to the iframe. The payload
+ * is otherwise untouched: the internal server API remains the authority for
+ * its shape, and this pass is the structural guarantee the widget cannot
+ * inherit a licence feature from the workspace.
+ */
+const WIRE_KEYS = new Set(Object.keys(widgetConfigResponseSchema.shape));
+
+export function toWireConfig(config: unknown): unknown {
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return config;
+  return Object.fromEntries(Object.entries(config).filter(([key]) => WIRE_KEYS.has(key)));
+}
 
 /**
  * Constant-time comparison of the presented X-Api-Key against the expected
@@ -42,13 +58,13 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
   // across widget-service instances); Layer 2: node-local memory.
   const peeked = await peekCachedConfig(widgetId);
   if (peeked) {
-    res.json(peeked);
+    res.json(toWireConfig(peeked));
     return;
   }
 
   const memCached = peekMemoryConfig(widgetId);
   if (memCached) {
-    res.json(memCached);
+    res.json(toWireConfig(memCached));
     return;
   }
 
@@ -56,7 +72,7 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
   // both layers on success (Redis setex with the pinned 5-minute TTL).
   try {
     const config = await loadWidgetConfigCached(widgetId, forwardedVisitorOrigin(req));
-    res.json(config);
+    res.json(toWireConfig(config));
   } catch (err: any) {
     if (err.response?.status === 404) {
       res.status(404).json({ error: "Widget not found" });
