@@ -121,8 +121,9 @@ jest.mock("../../services/images/imageNormalize", () => ({
   removeNormalizedImage: jest.fn(async () => undefined),
 }));
 
-import { PRIVACY_PAYLOAD_CAP } from "../../services/privacyLedgerService";
+import { maskPayload, PRIVACY_PAYLOAD_CAP } from "../../services/privacyLedgerService";
 import { recordProviderCall } from "../../services/privacyLedgerService";
+import { getActiveCompiledPatterns } from "../../services/dlpPatternService";
 import { createImageRequest } from "../../services/images/imageService";
 import { processImageJob } from "../../services/images/imageJob";
 import { a1111Adapter } from "../../services/images/a1111Adapter";
@@ -131,6 +132,7 @@ import { dlpPlugin } from "../../filters/plugins/dlp";
 
 const mockLedger = recordProviderCall as jest.Mock;
 const mockGenerate = a1111Adapter.generate as jest.Mock;
+const mockGetPatterns = getActiveCompiledPatterns as jest.Mock;
 
 const PROVIDER = {
   id: "provider-1",
@@ -157,6 +159,14 @@ beforeEach(() => {
   jest.clearAllMocks();
   dbRows = [];
   nextId = 1;
+
+  // Default: the DB pattern service is unreachable, so the built-in
+  // DB-free fallback is the deterministic scan (see the mock factory above).
+  // Individual tests may override for their duration; this re-arms the
+  // default before every case.
+  mockGetPatterns.mockImplementation(async () => {
+    throw new Error("pattern db unavailable");
+  });
 
   mockWorkspace.findFirst.mockResolvedValue({ organizationId: "org-1" });
   mockProviderModel.findFirst.mockResolvedValue({
@@ -253,5 +263,34 @@ describe("image prompt DLP (D-07)", () => {
     );
     expect(ledgerArgs.bytes).toBeLessThanOrEqual(PRIVACY_PAYLOAD_CAP);
     expect(ledgerArgs.ctx.pipeline).toBe("image");
+  });
+
+  it("masks the negative prompt through the org DLP patterns that maskPayload misses", async () => {
+    // A custom organizational pattern — the DB-free maskPayload scanner knows
+    // nothing about it, but the inlet/DLP choke point does.
+    const customPatterns = [
+      { type: "org_codename", regex: /PROJECT-FALCON-\d+/g },
+    ];
+    mockGetPatterns.mockImplementation(async () => customPatterns);
+
+    const rawNegative = "avoid PROJECT-FALCON-42 render";
+
+    // The sibling-path regression: maskPayload alone leaves the org token in
+    // clear (this is exactly why the negative prompt must ride runInlet).
+    expect(maskPayload(rawNegative)).toBe(rawNegative);
+
+    await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a clean prompt",
+      negativePrompt: rawNegative,
+      count: 1,
+    });
+
+    const row = dbRows[0]!;
+    expect(row.negativePrompt).toBe("avoid [REDACTED] render");
+    expect(row.negativePrompt).not.toContain("PROJECT-FALCON");
   });
 });

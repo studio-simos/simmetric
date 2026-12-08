@@ -34,7 +34,7 @@ import {
 import prisma from "../../utils/prisma";
 import { logger } from "../../utils/logger";
 import { runInlet } from "../../filters/filterChain";
-import { maskPayload } from "../privacyLedgerService";
+import type { FilterContext } from "../../filters/types";
 import { reserveCostQuota, settleCostHold } from "../costQuotaService";
 import { send } from "../jobQueue";
 import { IMAGE_GENERATION_QUEUE } from "./imageJob";
@@ -141,10 +141,12 @@ export async function createImageRequest(
   }
   const engine = provider.imageEngine;
 
-  // D-07: the same DLP choke point as chat. The persisted row and the ledger
-  // payload carry the masked text, never the raw prompt.
-  const inletCtx = await runInlet({
-    message: input.prompt,
+  // D-07: the SAME DLP choke point as chat, run IDENTICALLY for the main
+  // prompt and the outbound negative prompt. Both fields leave the process
+  // (A1111 txt2img sends both), so both must pass the org's active patterns
+  // and the audit hook. The DB-free `maskPayload` scan alone would miss an
+  // organization's custom patterns on this sibling path (F1).
+  const inletBase: Omit<FilterContext, "message"> = {
     chatId: input.chatId,
     workspaceId: input.workspaceId,
     userId: input.userId,
@@ -153,12 +155,13 @@ export async function createImageRequest(
     streaming: false,
     source: "chat",
     userRoles: input.userRoles ?? [],
-  });
-  const maskedPrompt = inletCtx.message;
-  // The negative prompt shares the DLP masking rules (and the ledger's
-  // defensive scan) without re-running the full inlet for auxiliary text.
+  };
+  const maskedPrompt = (
+    await runInlet({ ...inletBase, message: input.prompt })
+  ).message;
+  // Only the masked negative prompt is persisted and forwarded.
   const maskedNegativePrompt = input.negativePrompt
-    ? maskPayload(input.negativePrompt)
+    ? (await runInlet({ ...inletBase, message: input.negativePrompt })).message
     : undefined;
 
   // THE cost formula (see the module header). One hold for the request.
