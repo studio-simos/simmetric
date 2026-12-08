@@ -249,6 +249,58 @@ describe("refreshModels — image discovery egress (F7)", () => {
   });
 });
 
+describe("refreshModels — remote image discovery is pinned (WR-04)", () => {
+  beforeEach(() => {
+    (prisma.providerModel.upsert as jest.Mock).mockResolvedValue({});
+    (prisma.provider.update as jest.Mock).mockResolvedValue({});
+  });
+
+  it("pins the OpenAI image discovery GET: proxy off, no redirects, byte-capped", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
+      ...a1111Row,
+      imageEngine: "openai",
+      baseUrl: "http://127.0.0.1:8000/v1",
+    });
+    mockAxiosGet.mockResolvedValue({ data: { data: [{ id: "gpt-image-1" }] } });
+
+    await refreshModels("p-img");
+
+    expect(mockAxiosGet).toHaveBeenCalledWith(
+      "http://127.0.0.1:8000/v1/models",
+      expect.objectContaining({
+        proxy: false,
+        maxRedirects: 0,
+        maxContentLength: IMAGE_MAX_RESPONSE_BYTES,
+        maxBodyLength: IMAGE_MAX_RESPONSE_BYTES,
+        httpAgent: expect.anything(),
+      }),
+    );
+  });
+
+  it("pins the Gemini image discovery GET with the same posture", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
+      ...a1111Row,
+      imageEngine: "gemini",
+      baseUrl: "http://127.0.0.1:8000",
+      apiKey: "enc:goog-key",
+    });
+    mockAxiosGet.mockResolvedValue({ data: { models: [] } });
+
+    await refreshModels("p-img");
+
+    expect(mockAxiosGet).toHaveBeenCalledWith(
+      "http://127.0.0.1:8000/v1beta/models",
+      expect.objectContaining({
+        proxy: false,
+        maxRedirects: 0,
+        maxContentLength: IMAGE_MAX_RESPONSE_BYTES,
+        maxBodyLength: IMAGE_MAX_RESPONSE_BYTES,
+        httpAgent: expect.anything(),
+      }),
+    );
+  });
+});
+
 describe("refreshModels — bounded discovery response (F8)", () => {
   beforeEach(() => {
     (prisma.provider.findUnique as jest.Mock).mockResolvedValue(a1111Row);

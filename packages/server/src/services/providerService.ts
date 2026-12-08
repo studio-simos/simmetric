@@ -403,6 +403,7 @@ async function discoverOllamaModels(baseUrl: string, apiKey?: string | null): Pr
 async function discoverOpenAIModels(
   baseUrl: string,
   apiKey?: string | null,
+  pinned?: Record<string, unknown>,
 ): Promise<DiscoveredModel[]> {
   // Phase 258 (PROV-05, D-04): the helper owns the version rule. A base URL
   // that already ends in /v1 gets one /v1/models (never /v1/v1/models), and a
@@ -415,6 +416,8 @@ async function discoverOpenAIModels(
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     },
     timeout: 15000,
+    // WR-04: the image branch passes the pinned agent + fail-closed posture.
+    ...(pinned ?? {}),
   });
   const models: Array<{ id: string }> = response.data.data || [];
   return models.map((m) => ({ name: m.id, isLocal: false }));
@@ -436,12 +439,18 @@ async function discoverAnthropicModels(baseUrl: string, apiKey: string): Promise
 //   { name: "models/gemini-1.5-pro", supportedGenerationMethods: ["generateContent", ...] }
 // We keep only models that support `generateContent` and strip the `models/`
 // prefix so the stored ProviderModel.name is the bare model id.
-async function discoverGeminiModels(baseUrl: string, apiKey: string): Promise<DiscoveredModel[]> {
+async function discoverGeminiModels(
+  baseUrl: string,
+  apiKey: string,
+  pinned?: Record<string, unknown>,
+): Promise<DiscoveredModel[]> {
   // Phase 258 (PROV-05, D-04): a base ending in /v1beta (or /v1beta/) gets
   // one /v1beta/models, never /v1beta/v1beta/models.
   const response = await axios.get(buildProviderUrl(baseUrl, "gemini", "/models"), {
     headers: { "x-goog-api-key": apiKey },
     timeout: 15000,
+    // WR-04: the image branch passes the pinned agent + fail-closed posture.
+    ...(pinned ?? {}),
   });
   const models: Array<{ name: string; supportedGenerationMethods?: string[] }> =
     response.data.models || [];
@@ -513,6 +522,36 @@ async function discoverA1111Models(baseUrl: string): Promise<DiscoveredModel[]> 
 }
 
 /**
+ * WR-04 (Phase 263 review) — the pinned-agent posture shared by the remote
+ * image discovery arms, exactly the one the generation adapters use. The
+ * validated URL is already pinned to an IP literal by `assertSafeProbeUrl`,
+ * so the agent's lookup can never re-resolve the hostname; redirects are
+ * fail-closed (`maxRedirects: 0`), the ambient proxy is bypassed and the
+ * response is byte-capped. Chat discovery keeps its pre-existing (unpinned)
+ * call because `assertSafeProbeUrl` resolves DNS and blocks public hosts —
+ * only the image path is destination-validated up front.
+ */
+function pinnedImageRequestOptions(validated: URL): Record<string, unknown> {
+  const pinnedHostname = validated.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(pinnedHostname) === 0) {
+    throw new Error("The configured image engine URL could not be pinned");
+  }
+  const agent =
+    validated.protocol === "https:"
+      ? new HttpsAgent({ lookup: createPinnedLookup(pinnedHostname) })
+      : new HttpAgent({ lookup: createPinnedLookup(pinnedHostname) });
+  return {
+    ...(validated.protocol === "https:"
+      ? { httpsAgent: agent }
+      : { httpAgent: agent }),
+    proxy: false,
+    maxRedirects: 0,
+    maxContentLength: IMAGE_MAX_RESPONSE_BYTES,
+    maxBodyLength: IMAGE_MAX_RESPONSE_BYTES,
+  };
+}
+
+/**
  * Phase 263 (IMG-01, D-04) — dispatch image discovery on the provider's
  * engine. This runs INSTEAD of `effectiveProviderType`: an image provider may
  * be `type: "generic"` with no `endpointType`, so normalizing it as a chat
@@ -527,8 +566,9 @@ async function discoverImageModels(
   // exactly as it covers generation: a public destination is refused, and a
   // cloud-metadata/link-local/URA target is refused unconditionally. This runs
   // before any DNS/HTTP from the engine-specific handlers below.
+  let validated: URL;
   try {
-    await assertImageEgressAllowed(provider.baseUrl);
+    validated = await assertImageEgressAllowed(provider.baseUrl);
   } catch (err) {
     // A typed egress refusal keeps its code so refreshModels records it in
     // lastError and a caller can map it; the guard's validation faults
@@ -536,13 +576,16 @@ async function discoverImageModels(
     if (err instanceof ImageEngineError) throw err;
     throw new Error("The configured image engine URL is not allowed", { cause: err });
   }
+  // WR-04: the remote arms ride the SAME pinned/fail-closed posture as the
+  // A1111 arm below and the generation adapters.
+  const pinned = pinnedImageRequestOptions(validated);
 
   switch (provider.imageEngine) {
     case "openai":
-      return discoverOpenAIModels(provider.baseUrl, apiKey);
+      return discoverOpenAIModels(provider.baseUrl, apiKey, pinned);
     case "gemini":
       if (!apiKey) throw new Error("API key required for Gemini model discovery");
-      return discoverGeminiModels(provider.baseUrl, apiKey);
+      return discoverGeminiModels(provider.baseUrl, apiKey, pinned);
     case "a1111":
       return discoverA1111Models(provider.baseUrl);
     case null:
