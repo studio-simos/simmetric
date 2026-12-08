@@ -26,9 +26,19 @@
 
 const LOCAL_LOOPS = new Set(["localhost", "[::1]", "::1", "localhost.local"]);
 
+/** The host is a dotted-quad IPv4 literal. Leading zeros are refused (some
+ *  resolvers read `010.0.0.1` as octal), so an ambiguous spelling fails toward
+ *  ONLINE rather than being classified local by prefix. */
+function isIpv4Literal(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+}
+
 function isLoopbackHost(host: string): boolean {
   if (LOCAL_LOOPS.has(host)) return true;
-  if (host.startsWith("127.")) return true;
+  // A literal only: `127.0.0.1.evil.com` must NOT match (parser differential).
+  if (isIpv4Literal(host) && host.startsWith("127.")) return true;
   if (host.startsWith("[::1]")) return true;
   // 0.0.0.0 / :: unspecified binds are machine-local by definition.
   if (host === "0.0.0.0" || host === "[::]" || host === "::") return true;
@@ -36,8 +46,9 @@ function isLoopbackHost(host: string): boolean {
 }
 
 function isPrivateV4(host: string): boolean {
-  // RFC1918 + link-local — dot-numbered v4 hosts only; the caller has already
-  // stripped brackets/ports.
+  // RFC1918 + link-local — a dotted-quad literal only; a DNS name starting with
+  // the same octets (`10.example.com`) is NOT private.
+  if (!isIpv4Literal(host)) return false;
   if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) {
     return true;
   }
@@ -67,10 +78,19 @@ export function isLocalDestination(url: string): boolean {
   if (!host) return true; // non-http(s) transport — never leaves the machine
   if (isLoopbackHost(host)) return true;
   if (isPrivateV4(host)) return true;
-  // Docker/compose service names + .local mDNS + *.home-style suffix: a
-  // dot-less host cannot be resolved on the public internet.
+  // Docker/compose service names + mDNS + private-use suffixes: names that
+  // cannot resolve on the public internet. Everything else (an FQDN) is ONLINE
+  // even when it might resolve to a private address — the ledger must not
+  // under-report egress from a string it cannot prove local.
   if (!host.includes(".")) return true;
-  if (host.endsWith(".local")) return true;
+  if (
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
   return false;
 }
 
