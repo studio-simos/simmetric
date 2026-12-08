@@ -27,10 +27,14 @@ import { recordProviderCall } from "../privacyLedgerService";
 import { settleCostHold } from "../costQuotaService";
 import { createQueue, getBoss, schedule } from "../jobQueue";
 import { a1111Adapter } from "./a1111Adapter";
+import { geminiImagesAdapter } from "./geminiImagesAdapter";
+import { openaiImagesAdapter } from "./openaiImagesAdapter";
 import { normalizeImage, removeNormalizedImage } from "./imageNormalize";
 import {
   ImageEngineError,
   type ImageAdapter,
+  type ImageAdapterContext,
+  type ImageAdapterOutput,
   type ImageGenerationParams,
 } from "./types";
 
@@ -96,13 +100,42 @@ function pickGenerationParams(row: GeneratedImageRow): Partial<ImageGenerationPa
 }
 
 function adapterFor(engine: string): ImageAdapter {
+  if (engine === "openai") return openaiImagesAdapter;
+  if (engine === "gemini") return geminiImagesAdapter;
   if (engine === "a1111") return a1111Adapter;
-  // The remote engines are added by the next plan; until then a row carrying
-  // one is a typed provider failure, never an unhandled crash.
   throw new ImageEngineError(
     "image.provider_unavailable",
     "No adapter is available for this image engine",
   );
+}
+
+/**
+ * Bounded transient retry (T-263-24). Only an adapter failure explicitly
+ * marked `retryable` is retried, only while NO image has been produced (so a
+ * retry can never double-charge), and at most twice. The hold is opened once
+ * by the service and settled once by this worker; a retry never reserves
+ * again.
+ */
+const IMAGE_MAX_RETRIES = 2;
+const IMAGE_RETRY_BACKOFF_MS = 250;
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
 }
 
 /**
@@ -259,19 +292,58 @@ export async function processImageJob(
     }
 
     const adapter = adapterFor(lead.engine);
-    const outputs = await adapter.generate(
-      {
-        prompt: lead.prompt,
-        ...(lead.negativePrompt ? { negativePrompt: lead.negativePrompt } : {}),
-        count: pending.length,
-        ...pickGenerationParams(lead),
-      },
-      {
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey ? decrypt(provider.apiKey) : null,
-        signal: controller.signal,
-      },
-    );
+    const adapterContext: ImageAdapterContext = {
+      baseUrl: provider.baseUrl,
+      ...(lead.model ? { model: lead.model } : {}),
+      apiKey: provider.apiKey ? decrypt(provider.apiKey) : null,
+      signal: controller.signal,
+    };
+    const baseParams: ImageGenerationParams = {
+      prompt: lead.prompt,
+      ...(lead.negativePrompt ? { negativePrompt: lead.negativePrompt } : {}),
+      count: pending.length,
+      ...pickGenerationParams(lead),
+    };
+
+    const images: ImageAdapterOutput[] = [];
+    const retryState = { retries: 0 };
+    const callAdapter = async (
+      adapterParams: ImageGenerationParams,
+    ): Promise<ImageAdapterOutput[]> => {
+      for (;;) {
+        try {
+          const produced = await adapter.generate(adapterParams, adapterContext);
+          images.push(...produced);
+          return produced;
+        } catch (err) {
+          // Bounded transient retry only before any image exists (T-263-24).
+          if (
+            !(err instanceof ImageEngineError) ||
+            !err.retryable ||
+            images.length > 0 ||
+            retryState.retries >= IMAGE_MAX_RETRIES ||
+            controller.signal.aborted
+          ) {
+            throw err;
+          }
+          retryState.retries += 1;
+          await sleep(IMAGE_RETRY_BACKOFF_MS * retryState.retries, controller.signal);
+        }
+      }
+    };
+
+    let outputs: ImageAdapterOutput[];
+    if (lead.engine === "gemini") {
+      // Gemini's image contract has no batch count: one engine call per
+      // requested image, concatenated into the request's outputs.
+      for (let index = 0; index < pending.length; index++) {
+        await callAdapter({ ...baseParams, count: 1 });
+      }
+      outputs = images;
+    } else {
+      // OpenAI-compatible and A1111 answer the whole batch in one call.
+      outputs = await callAdapter(baseParams);
+    }
 
     if (cancelObserved || controller.signal.aborted) {
       const closed = await markRowsTerminal(
