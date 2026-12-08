@@ -227,7 +227,7 @@ describe("applyTenantReadScope — NON-TENANT MODELS (group 7)", () => {
 });
 
 describe("TENANT_READ_MODELS INVENTORY (group 8)", () => {
-  it("contains exactly the 28 direct non-null-org models (spot-assert all 28)", () => {
+  it("contains exactly the 29 direct non-null-org models (spot-assert all 29)", () => {
     const expected = [
       "ApiKey",
       "AgentSkill",
@@ -253,6 +253,9 @@ describe("TENANT_READ_MODELS INVENTORY (group 8)", () => {
       // the org. The admin-gated plugin mount bypasses this extension and
       // therefore adds its own explicit organizationId filter (plan 07).
       "DlpUnmaskEvent",
+      // Phase 263 (IMG-01/D-01): generated-image rows carry a direct non-null
+      // organizationId; request-path reads AND-merge the caller's org.
+      "GeneratedImage",
       "MCPConnection",
       "OcrJob",
       "OrganizationMember",
@@ -280,7 +283,8 @@ describe("TENANT_READ_MODELS INVENTORY (group 8)", () => {
     // injected a nonexistent scalar into findUnique and Prisma rejected the
     // query at runtime (connector session resolution 500).
     // Phase 248 (CORE-02 / UNMASK-06): 27 → 28 with DlpUnmaskEvent.
-    expect(TENANT_READ_MODELS.size).toBe(28);
+    // Phase 263 (IMG-01/D-01): 28 → 29 with GeneratedImage.
+    expect(TENANT_READ_MODELS.size).toBe(29);
     for (const name of expected) {
       expect(TENANT_READ_MODELS.has(name)).toBe(true);
     }

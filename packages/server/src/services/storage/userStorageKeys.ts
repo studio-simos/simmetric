@@ -37,7 +37,14 @@ import { logger } from "../../utils/logger";
  * their first writer is a one-line purpose constant away. No empty
  * folders are minted.
  */
-export const USER_STORAGE_PURPOSES = ["uploads", "documents", "logs", "exports"] as const;
+// Phase 263 (IMG-05, D-05): `images` is appended for generated-image bytes.
+export const USER_STORAGE_PURPOSES = [
+  "uploads",
+  "documents",
+  "logs",
+  "exports",
+  "images",
+] as const;
 
 export type UserStoragePurpose = (typeof USER_STORAGE_PURPOSES)[number];
 

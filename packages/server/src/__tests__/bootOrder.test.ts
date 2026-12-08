@@ -1308,3 +1308,62 @@ describe("index.ts boot order — cost-enforcement posture (HARDEN-01, D-03)", (
     );
   });
 });
+
+// ─── Phase 263 (IMG-02/D-01, T-263-33): image-generation scheduler ──
+//
+// Without an awaited `initImageGenerationScheduler()` inside the production
+// scheduler block, the image_generation queue is never created and enqueued
+// requests are never processed. This pin fails the build on removal,
+// reordering or a non-awaited import-site call.
+describe("index.ts boot order — image-generation scheduler (Phase 263, D-01)", () => {
+  const src = readIndexTsSource();
+  const lines = src.split(/\r?\n/);
+
+  const imageInitLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+initImageGenerationScheduler\s*\(\s*\)/,
+  );
+  const jobQueueStartLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+startJobQueue\s*\(\s*\)/,
+  );
+  const dlpBackfillLine = lineNumberOfFirstMatch(
+    lines,
+    /await\s+initDlpBackfillScheduler\s*\(\s*\)/,
+  );
+  const schedulerBlockLine = lineNumberOfFirstMatch(
+    lines,
+    /if\s*\(\s*env\.NODE_ENV\s*===\s*["']production["']\s*\)/,
+  );
+  const blockEndLine = lineNumberOfFirstMatch(
+    lines,
+    /cleanupOrphanedRawFiles/,
+  );
+
+  test("initImageGenerationScheduler is awaited (async pg-boss registration)", () => {
+    expect(imageInitLine).toBeGreaterThan(0);
+  });
+
+  test("sits inside the production scheduler block", () => {
+    expect(schedulerBlockLine).toBeGreaterThan(0);
+    expect(blockEndLine).toBeGreaterThan(0);
+    expect(imageInitLine).toBeGreaterThan(schedulerBlockLine);
+    expect(imageInitLine).toBeLessThan(blockEndLine);
+  });
+
+  test("runs AFTER startJobQueue (pg-boss must be up first)", () => {
+    expect(jobQueueStartLine).toBeGreaterThan(0);
+    expect(imageInitLine).toBeGreaterThan(jobQueueStartLine);
+  });
+
+  test("runs AFTER initDlpBackfillScheduler (plan insert position)", () => {
+    expect(dlpBackfillLine).toBeGreaterThan(0);
+    expect(imageInitLine).toBeGreaterThan(dlpBackfillLine);
+  });
+
+  test("is imported from ./services/images/imageJob", () => {
+    expect(src).toMatch(
+      /import\s*\{\s*initImageGenerationScheduler\s*\}\s*from\s*["']\.\/services\/images\/imageJob["']/,
+    );
+  });
+});

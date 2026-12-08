@@ -4155,7 +4155,9 @@ describe("Phase 210 FILEORG-01 — v2 user-scoped storage surfaces (cross-cuttin
     // key — its per-user naming contract (storage/uploads/ocr-sources/{org}/
     // users/{folder}/{draftId}_{name}) is pinned by uploadDraftService.test.ts.
     // The builder's purpose taxonomy names all four reserved surfaces:
-    expect(USER_STORAGE_PURPOSES).toEqual(["uploads", "documents", "logs", "exports"]);
+    // Phase 263 (IMG-05/D-05): `images` joins the taxonomy for generated-image
+    // bytes (the writer is imageJob's StorageProvider put).
+    expect(USER_STORAGE_PURPOSES).toEqual(["uploads", "documents", "logs", "exports", "images"]);
   });
 
   it("cleanup consumers receive the SAME v2 key the writer minted (identity through the classifier)", async () => {

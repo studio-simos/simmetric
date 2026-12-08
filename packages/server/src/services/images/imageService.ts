@@ -1,0 +1,274 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 263 (IMG-02/IMG-05, D-01/D-02/D-06/D-07) — image-request orchestration.
+ *
+ * The request path: validate the chat/prompt precondition, mask the prompt
+ * through the SAME `runInlet` choke point the chat uses (D-07), resolve the
+ * image provider/model through the tenant-scoped client, reserve ONE hold for
+ * the whole request, write the per-image `GeneratedImage` rows and enqueue a
+ * requestId-only job.
+ *
+ * The cost formula is stated HERE once (D-06):
+ *
+ *   unitCents    = round(pricePerImage × 100)    // per image, computed once
+ *   holdCents    = count × unitCents
+ *   settleCents  = produced × unitCents
+ *   releaseCents = holdCents − settleCents
+ *
+ * The worker reads `unitCents` from the row params rather than recomputing
+ * `round(produced × price × 100)`: rounding a total would let two images
+ * price differently from one doubled image.
+ */
+
+import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
+import {
+  IMAGE_ENGINES,
+  imageJobPayloadSchema,
+  type ImageEngine,
+} from "@simmetric-chat/shared";
+import prisma from "../../utils/prisma";
+import { logger } from "../../utils/logger";
+import { runInlet } from "../../filters/filterChain";
+import { maskPayload } from "../privacyLedgerService";
+import { reserveCostQuota, settleCostHold } from "../costQuotaService";
+import { send } from "../jobQueue";
+import { IMAGE_GENERATION_QUEUE } from "./imageJob";
+import { ImageEngineError } from "./types";
+
+export interface CreateImageRequestInput {
+  workspaceId: string;
+  userId: string;
+  /** Required by runInlet; the route validates the chat belongs to the workspace. */
+  chatId: string;
+  modelId: string;
+  prompt: string;
+  negativePrompt?: string;
+  count: number;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfgScale?: number;
+  seed?: number;
+  userRoles?: string[];
+}
+
+export interface CreatedImageRow {
+  id: string;
+  status: string;
+  progress: number;
+  [key: string]: unknown;
+}
+
+export interface CreateImageRequestResult {
+  requestId: string;
+  images: CreatedImageRow[];
+}
+
+/**
+ * D-06 — the ONE rounding rule: price per image → integer cents. "No
+ * configured price" resolves to 0, never NULL/N/A (D-03).
+ */
+export function computeUnitCents(
+  pricePerImage: Prisma.Decimal | null | undefined,
+): number {
+  if (pricePerImage == null) return 0;
+  const cents = new Prisma.Decimal(pricePerImage).times(100).round().toNumber();
+  return Number.isFinite(cents) && cents >= 0 ? cents : 0;
+}
+
+function isImageEngine(value: string | null): value is ImageEngine {
+  return value !== null && (IMAGE_ENGINES as readonly string[]).includes(value);
+}
+
+/**
+ * Create one image request: DLP-mask, resolve the image model, reserve the
+ * hold, write the rows and enqueue the worker.
+ */
+export async function createImageRequest(
+  input: CreateImageRequestInput,
+): Promise<CreateImageRequestResult> {
+  if (!input.chatId || input.chatId.trim() === "") {
+    // runInlet keys the DLP audit on a real chat id; a synthetic/empty value
+    // would pollute addDlpMatches("").
+    throw new ImageEngineError(
+      "image.invalid_parameters",
+      "A chat is required for image generation",
+    );
+  }
+  if (!input.prompt || input.prompt.trim() === "") {
+    throw new ImageEngineError(
+      "image.invalid_parameters",
+      "A prompt is required for image generation",
+    );
+  }
+  const count = Math.max(1, Math.floor(input.count));
+
+  // Organization comes from the workspace; the tenant extension AND-merges the
+  // caller's org on this read in the request path.
+  const workspace = await prisma.workspace.findFirst({
+    where: { id: input.workspaceId, deletedAt: null },
+    select: { organizationId: true },
+  });
+  if (!workspace) {
+    throw new ImageEngineError(
+      "image.invalid_parameters",
+      "The image workspace could not be resolved",
+    );
+  }
+  const organizationId = workspace.organizationId;
+
+  const model = await prisma.providerModel.findFirst({
+    where: { id: input.modelId, isImage: true },
+    include: { provider: true },
+  });
+  if (!model || !model.provider) {
+    throw new ImageEngineError(
+      "image.invalid_parameters",
+      "The requested image model is not available",
+    );
+  }
+  const provider = model.provider;
+  if (provider.kind !== "image" || !isImageEngine(provider.imageEngine)) {
+    throw new ImageEngineError(
+      "image.invalid_parameters",
+      "The requested model is not an image model",
+    );
+  }
+  const engine = provider.imageEngine;
+
+  // D-07: the same DLP choke point as chat. The persisted row and the ledger
+  // payload carry the masked text, never the raw prompt.
+  const inletCtx = await runInlet({
+    message: input.prompt,
+    chatId: input.chatId,
+    workspaceId: input.workspaceId,
+    userId: input.userId,
+    role: "user",
+    metadata: { surface: "image" },
+    streaming: false,
+    source: "chat",
+    userRoles: input.userRoles ?? [],
+  });
+  const maskedPrompt = inletCtx.message;
+  // The negative prompt shares the DLP masking rules (and the ledger's
+  // defensive scan) without re-running the full inlet for auxiliary text.
+  const maskedNegativePrompt = input.negativePrompt
+    ? maskPayload(input.negativePrompt)
+    : undefined;
+
+  // THE cost formula (see the module header). One hold for the request.
+  const unitCents = computeUnitCents(model.pricePerImage);
+  const holdCents = count * unitCents;
+  const hold = await reserveCostQuota(input.userId, holdCents);
+
+  const requestId = randomUUID();
+  const currency = model.currency ?? "USD";
+  const paramsBase: Record<string, unknown> = {
+    ...(input.width !== undefined ? { width: input.width } : {}),
+    ...(input.height !== undefined ? { height: input.height } : {}),
+    ...(input.steps !== undefined ? { steps: input.steps } : {}),
+    ...(input.cfgScale !== undefined ? { cfgScale: input.cfgScale } : {}),
+    ...(input.seed !== undefined ? { seed: input.seed } : {}),
+    unitCents,
+    currency,
+  };
+
+  let created: CreatedImageRow[];
+  try {
+    created = await prisma.$transaction(async (tx) => {
+      const rows: CreatedImageRow[] = [];
+      for (let index = 0; index < count; index++) {
+        const row = await tx.generatedImage.create({
+          data: {
+            organizationId,
+            workspaceId: input.workspaceId,
+            chatId: input.chatId,
+            userId: input.userId,
+            requestId,
+            costHoldId: hold.holdId || null,
+            providerId: provider.id,
+            model: model.name,
+            engine,
+            status: "queued",
+            progress: 0,
+            prompt: maskedPrompt,
+            negativePrompt: maskedNegativePrompt ?? null,
+            currency,
+            params: {
+              ...paramsBase,
+              index,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        rows.push(row as CreatedImageRow);
+      }
+      return rows;
+    });
+  } catch (err) {
+    // The hold must not leak when the rows never materialize.
+    await settleCostHold(hold.holdId, 0);
+    throw err;
+  }
+
+  // D-02: only the request id travels on the persisted queue payload.
+  try {
+    const payload = imageJobPayloadSchema.parse({ requestId });
+    await send(IMAGE_GENERATION_QUEUE, payload);
+  } catch (err) {
+    // pg-boss offline: the request stays queued rather than failing the HTTP
+    // call; the stale-row sweep settles the hold if it never runs.
+    logger.warn("[image-service] enqueue failed — request left queued", {
+      requestId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  return { requestId, images: created };
+}
+
+/** Read one request's rows (status polling). Workspace-scoped; org via ALS. */
+export async function getImageRequest(requestId: string, workspaceId: string) {
+  return prisma.generatedImage.findMany({
+    where: { requestId, workspaceId },
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+/** Resolve one image row for the authenticated streaming route. */
+export async function getImageForServing(imageId: string, workspaceId: string) {
+  return prisma.generatedImage.findFirst({
+    where: { id: imageId, workspaceId, deletedAt: null },
+  });
+}
+
+/**
+ * Mark a request cancelled (D-02). Idempotent: unknown ids return null and a
+ * terminal request is returned unchanged. The worker observes the flag and
+ * discards a late engine response.
+ */
+export async function cancelImageRequest(requestId: string, workspaceId: string) {
+  const rows = await prisma.generatedImage.findMany({
+    where: { requestId, workspaceId },
+  });
+  if (rows.length === 0) return null;
+
+  await prisma.generatedImage.updateMany({
+    where: {
+      requestId,
+      workspaceId,
+      status: { in: ["queued", "running"] },
+      cancelRequestedAt: null,
+    },
+    data: { cancelRequestedAt: new Date() },
+  });
+
+  return prisma.generatedImage.findMany({
+    where: { requestId, workspaceId },
+    orderBy: { createdAt: "asc" },
+  });
+}

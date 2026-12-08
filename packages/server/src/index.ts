@@ -263,6 +263,11 @@ import { initConnectors } from "./services/connectors/initConnectors";
 // themselves (pg-boss offline = scan offline, logged at warn).
 import { initDlpDocumentScanScheduler, initDlpBackfillScheduler } from "./services/dlpDocumentScanJob";
 
+// Phase 263 (IMG-02/D-01): the image-generation queue consumer. Registered by
+// one awaited init in the production scheduler block — without it enqueued
+// image requests are never processed (T-263-33).
+import { initImageGenerationScheduler } from "./services/images/imageJob";
+
 // License
 import { initLicense } from "./services/licenseService";
 
@@ -1517,6 +1522,10 @@ if (isMainModule) {
       // logged at warn — never blocks boot).
       await initDlpDocumentScanScheduler();
       await initDlpBackfillScheduler();
+      // Phase 263 (IMG-02/D-01, T-263-33): the image-generation consumer + its
+      // stale-row sweep. Awaited like every pg-boss registration; null-guards
+      // getBoss() internally (pg-boss offline → warn, never blocks boot).
+      await initImageGenerationScheduler();
       // Phase 195 (MCPO-01 D-12): proactive OAuth token refresh — 5-min cron
       // AFTER initDlpBackfillScheduler() and BEFORE the
       // initializeMCPConnections() fire-and-forget (boot-order invariant,

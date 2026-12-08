@@ -71,6 +71,10 @@ const PIPELINE_WHITELIST = new Set([
   "topic",
   "memory",
   "plan",
+  // Phase 263 (IMG-05/D-06): generated-image engine calls carry pipeline
+  // "image" — without this entry every image row is coerced to "other" and
+  // the provenance filter returns nothing.
+  "image",
   "other",
 ]);
 

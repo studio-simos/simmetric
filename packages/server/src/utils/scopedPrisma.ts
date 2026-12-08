@@ -105,6 +105,10 @@ export const TENANT_READ_MODELS = new Set<string>([
   // Tier-B, scoped transitively through their org-owned ChatConnector row,
   // mirroring the WidgetSession exclusion note above.
   "ChatConnector",
+  // Phase 263 (IMG-01/D-01): generated-image rows carry a direct non-null
+  // organizationId; the request-path reads (status, serving, cancel) AND-merge
+  // the caller's org. The worker runs outside ALS and asserts org explicitly.
+  "GeneratedImage",
   // Phase 202 (research Open Q 1): PluginInstall stays OUT — instance-scoped
   // admin surface (nullable org seam column, null = instance-scoped),
   // mirroring the ProviderPreset/McpCatalogEntry documented class exemption.

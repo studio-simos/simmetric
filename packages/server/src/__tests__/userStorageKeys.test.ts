@@ -77,7 +77,8 @@ describe("buildUserStorageKey (Phase 210 D-01/D-05)", () => {
   });
 
   it("USER_STORAGE_PURPOSES is the frozen as-const taxonomy (D-03: uploads is the only writer this phase)", () => {
-    expect(USER_STORAGE_PURPOSES).toEqual(["uploads", "documents", "logs", "exports"]);
+    // Phase 263 (IMG-05/D-05): `images` is the generated-image purpose.
+    expect(USER_STORAGE_PURPOSES).toEqual(["uploads", "documents", "logs", "exports", "images"]);
   });
 
   it("filename leaf is caller-supplied verbatim (drafts/ sub-structure rides inside the leaf)", async () => {
