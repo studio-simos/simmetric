@@ -456,41 +456,53 @@ export async function processImageJob(
       }
 
       const normalized = await normalizeImage(output.bytes);
-      try {
-        const key = await buildUserStorageKey({
-          organizationId,
-          userId: row.userId,
-          purpose: "images",
-          filename: `${row.id}.png`,
-        });
-        const put = await storage.put(normalized.tempPath, key);
-        const won = await transitionRow(row.id, organizationId, {
-          status: "succeeded",
-          progress: 100,
-          errorCode: null,
-          storageKey: put.key,
-          mimeType: normalized.mimeType,
-          sizeBytes: put.size ?? normalized.sizeBytes,
-          width: normalized.width,
-          height: normalized.height,
-          costCents: unitCents,
-          currency,
-        });
-        if (!won) {
-          // Lost to the sweep between the read above and this write: remove
-          // the orphaned object and never count it as produced.
-          try {
-            await storage.delete?.(put.key);
-          } catch {
-            // best-effort cleanup of an unowned object
-          }
-          continue;
+      // WR-06: a persist fault is a STORAGE fault, not a provider fault. Only
+      // the key build + put are wrapped, so a DB error in the transition below
+      // keeps its own classification. The temp file is unlinked on every path.
+      const put = await (async () => {
+        try {
+          const key = await buildUserStorageKey({
+            organizationId,
+            userId: row.userId,
+            purpose: "images",
+            filename: `${row.id}.png`,
+          });
+          return await storage.put(normalized.tempPath, key);
+        } catch (err) {
+          if (err instanceof ImageEngineError) throw err;
+          throw new ImageEngineError(
+            "image.storage_failed",
+            "The generated image could not be stored",
+            { cause: err },
+          );
+        } finally {
+          await removeNormalizedImage(normalized.tempPath);
         }
-        produced += 1;
-        transitioned += 1;
-      } finally {
-        await removeNormalizedImage(normalized.tempPath);
+      })();
+      const won = await transitionRow(row.id, organizationId, {
+        status: "succeeded",
+        progress: 100,
+        errorCode: null,
+        storageKey: put.key,
+        mimeType: normalized.mimeType,
+        sizeBytes: put.size ?? normalized.sizeBytes,
+        width: normalized.width,
+        height: normalized.height,
+        costCents: unitCents,
+        currency,
+      });
+      if (!won) {
+        // Lost to the sweep between the read above and this write: remove
+        // the orphaned object and never count it as produced.
+        try {
+          await storage.delete?.(put.key);
+        } catch {
+          // best-effort cleanup of an unowned object
+        }
+        continue;
       }
+      produced += 1;
+      transitioned += 1;
     }
 
     // One ledger row per engine call (D-06/IMG-05) is written in the finally

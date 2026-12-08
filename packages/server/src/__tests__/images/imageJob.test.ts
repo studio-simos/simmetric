@@ -408,6 +408,27 @@ describe("image service + job (direct tracer, A1111 path)", () => {
     );
   });
 
+  it("WR-06: a storage fault maps to image.storage_failed, not a provider fault", async () => {
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a stored image",
+      count: 1,
+    });
+    mockGetStorageProvider.mockResolvedValue({
+      put: jest.fn(async () => {
+        throw new Error("disk full");
+      }),
+    });
+
+    await processImageJob({ requestId: result.requestId });
+
+    expect(dbRows[0]!.status).toBe("failed");
+    expect(dbRows[0]!.errorCode).toBe("image.storage_failed");
+  });
+
   it("a second worker pass over the succeeded row performs no engine call and no settle", async () => {
     const result = await createImageRequest({
       workspaceId: "workspace-1",
