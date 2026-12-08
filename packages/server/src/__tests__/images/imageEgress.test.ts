@@ -75,3 +75,21 @@ describe("assertImageEgressAllowed (destination-keyed)", () => {
     ).rejects.toThrow();
   });
 });
+
+describe("ambient NETWORK_EGRESS_BLOCKED (the named CI air-gap step)", () => {
+  // IN-03 (Phase 263 review): the CI "Image egress proof" step exports the
+  // switch but every in-suite call passed an explicit env, so the step proved
+  // nothing about the production read of process.env. This case calls the
+  // guard with NO env object: it exercises the ambient switch when the job
+  // sets it and skips in an ordinary local run.
+  const ambientBlocked = isImageEgressBlocked(process.env);
+
+  (ambientBlocked ? it : it.skip)(
+    "applies the ambient process.env switch when no env object is passed",
+    async () => {
+      await expect(
+        assertImageEgressAllowed("http://203.0.113.10:7860"),
+      ).rejects.toMatchObject({ code: "image.egress_blocked" });
+    },
+  );
+});
