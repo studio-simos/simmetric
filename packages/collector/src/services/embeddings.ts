@@ -129,10 +129,12 @@ class LocalEmbeddingProvider implements EmbeddingProvider {
       // download when the cache is empty; set to false for air-gapped deployments.
       env.allowRemoteModels = process.env.HF_ALLOW_REMOTE_MODELS !== "false";
       env.allowLocalModels = true;
-      // XENOVA_CACHE_DIR env-var name kept for deployment compatibility: v4's
-      // q8 dtype resolves the same "_quantized" filenames the Xenova v2 seeds
-      // used, so pointing at an existing seed dir needs no cache migration.
-      env.cacheDir = process.env.XENOVA_CACHE_DIR || env.cacheDir;
+      // XENOVA_CACHE_DIR is the legacy deployment name (docker-compose sets
+      // it); HF_CACHE_DIR is the documented air-gap cache dir the desktop
+      // shell seeds. Either wins over the package default, so the bundled
+      // `<data>/models` cache is found with allowRemoteModels=false.
+      env.cacheDir =
+        process.env.XENOVA_CACHE_DIR || process.env.HF_CACHE_DIR || env.cacheDir;
       const progress_callback = (progress: { status?: string; file?: string; progress?: number }) => {
         const parts = [
           `[embeddings] model load progress: ${progress.status ?? ""}`,
@@ -687,10 +689,11 @@ export async function checkEmbeddingModelAvailability(
 
   // 3. Local provider (HF v4 since collector-tensor-location): file-presence
   //    check on the cache directory. cacheDir resolution mirrors
-  //    LocalEmbeddingProvider.initialize: XENOVA_CACHE_DIR env var wins, else
-  //    the transformers default.
+  //    LocalEmbeddingProvider.initialize: XENOVA_CACHE_DIR then HF_CACHE_DIR
+  //    win, else the transformers default.
   const { env: localEnv } = await import("@huggingface/transformers");
-  const cacheDir = process.env.XENOVA_CACHE_DIR || localEnv.cacheDir;
+  const cacheDir =
+    process.env.XENOVA_CACHE_DIR || process.env.HF_CACHE_DIR || localEnv.cacheDir;
   const modelDir = `${cacheDir}/${effectiveModel}`;
 
   // 260721-np3 Task 1 — the 4 files the quantized pipeline loads (verified
