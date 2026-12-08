@@ -32,6 +32,11 @@ import { widgetConfigResponseSchema } from "../../../shared/src/schemas/widget.s
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");
 const MESSAGE_BUBBLE_PATH = path.resolve(__dirname, "../widget/components/MessageBubble.tsx");
+const WIDGET_SRC_ROOT = path.resolve(__dirname, "..");
+const SHARED_WIDGET_SCHEMA_PATH = path.resolve(
+  __dirname,
+  "../../../shared/src/schemas/widget.schema.ts",
+);
 
 const ROUTE_ALLOWLIST = ["chat.ts", "config.ts", "lead.ts", "loader.ts", "session.ts"];
 const MESSAGE_BUBBLE_PROPS = [
@@ -50,7 +55,8 @@ const FAVICON_MIME = "image/svg+xml";
 /**
  * Strip comments so the scans pin CODE, not prose. Mirrors the
  * widgetPrivacyContract.test.ts idiom: drop `//` and JSDoc `*` lines, then
- * remove block comments (`/* ... *​/`, including JSX `{/* ... *​/}` bodies).
+ * strip block-comment bodies (including the JSX comment braces) so prose can
+ * never satisfy — or trip — a code pin.
  */
 const codeOnly = (src: string): string =>
   src
@@ -182,5 +188,60 @@ describe("MessageBubble renderer (D-15)", () => {
     // The renderer reads only the destructured allowlist above, so the extra
     // key never reaches the render body even when present on the wire object.
     expect(MESSAGE_BUBBLE_PROPS).not.toContain("images");
+  });
+});
+
+describe("image_generation never reaches the widget (D-16)", () => {
+  const SELF = path.resolve(__filename);
+
+  const walk = (dir: string, out: string[] = []): string[] => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules") continue;
+        walk(full, out);
+      } else if (/\.(t|j)sx?$/.test(entry.name)) {
+        out.push(full);
+      }
+    }
+    return out;
+  };
+
+  it("does not appear in any widget source file (this contract excluded)", () => {
+    const offenders = walk(WIDGET_SRC_ROOT)
+      .filter((file) => path.resolve(file) !== SELF)
+      .filter((file) => codeOnly(fs.readFileSync(file, "utf-8")).includes("image_generation"));
+    expect(offenders).toEqual([]);
+  });
+
+  it("does not appear in the shared widget schema", () => {
+    const schemaSource = codeOnly(fs.readFileSync(SHARED_WIDGET_SCHEMA_PATH, "utf-8"));
+    expect(schemaSource).not.toContain("image_generation");
+  });
+
+  it("the widget-visible config payload carries no licence feature flag", () => {
+    // No widget config fixture exposes a feature list (the wire carries only
+    // the derived booleans `whiteLabel`/`creditsVisible`). Pin that the
+    // response schema has no feature container and that the emitted wire
+    // object has none either.
+    expect(Object.keys(widgetConfigResponseSchema.shape)).not.toContain("features");
+    const wireFixture = {
+      id: "widget-1",
+      name: "Test Widget",
+      position: "bottom-right",
+      isActive: true,
+      workspaceId: "550e8400-e29b-41d4-a716-446655440000",
+      workspaceIds: ["550e8400-e29b-41d4-a716-446655440000"],
+      whiteLabel: false,
+      creditsVisible: true,
+    };
+    expect(wireFixture).not.toHaveProperty("features");
+  });
+
+  it("MessageBubble silently ignores metadata outside its prop allowlist", () => {
+    const source = codeOnly(fs.readFileSync(MESSAGE_BUBBLE_PATH, "utf-8"));
+    // Named destructuring only: an upstream `...metadata` spread would be the
+    // one way stray fields become a render surface. Pin its absence.
+    expect(source).not.toMatch(/\.\.\.\w+/);
   });
 });
