@@ -48,6 +48,7 @@ import {
   listWorkspaceImages,
   softDeleteWorkspaceImage,
 } from "../services/images/imageService";
+import { resolveImageQuota } from "../services/images/imageQuotaService";
 import { IMAGE_BYTE_PURGE_QUEUE } from "../services/images/imageBytePurgeJob";
 
 const router = Router();
@@ -127,11 +128,15 @@ router.get(
     try {
       // Chat mode: the card hydration read (D-07/D-22), actor-scoped.
       if (chatId !== "") {
-        const rows = await listImagesForChat(workspaceId, chatId, req.userId!);
+        const [rows, quota] = await Promise.all([
+          listImagesForChat(workspaceId, chatId, req.userId!),
+          resolveImageQuota(workspaceId),
+        ]);
         res.json(
           imageGalleryListResponseSchema.parse({
             items: rows.map(toGalleryRow),
             nextCursor: null,
+            quota,
           }),
         );
         return;
@@ -164,14 +169,18 @@ router.get(
         cursor = decoded;
       }
 
-      const page = await listWorkspaceImages(workspaceId, {
-        limit,
-        ...(cursor ? { cursor } : {}),
-      });
+      const [page, quota] = await Promise.all([
+        listWorkspaceImages(workspaceId, {
+          limit,
+          ...(cursor ? { cursor } : {}),
+        }),
+        resolveImageQuota(workspaceId),
+      ]);
       res.json(
         imageGalleryListResponseSchema.parse({
           items: page.items.map(toGalleryRow),
           nextCursor: page.nextCursor,
+          quota,
         }),
       );
     } catch (err) {

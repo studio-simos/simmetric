@@ -11,6 +11,7 @@ import {
   type ImageGalleryRowView,
   type ImageJobStatus,
   type ImageModelOption,
+  type ImageQuotaView,
   type ImageStatusRowView,
 } from "./image-types";
 
@@ -140,6 +141,17 @@ function normalizeGalleryRow(raw: unknown): ImageGalleryRowView | null {
  * the last page. A malformed envelope throws (TanStack surfaces an error), and
  * an individual malformed row is skipped so one bad row cannot blank the grid.
  */
+function readQuota(raw: unknown): ImageQuotaView {
+  const record = asRecord(raw);
+  const usedBytes = record ? readNonNegativeInt(record["usedBytes"]) : 0;
+  const capValue = record ? record["capBytes"] : null;
+  const capBytes =
+    typeof capValue === "number" && Number.isFinite(capValue) && capValue >= 0
+      ? Math.trunc(capValue)
+      : null;
+  return { usedBytes, capBytes };
+}
+
 export function normalizeImageGalleryPage(raw: unknown): ImageGalleryPage {
   const record = asRecord(raw);
   if (!record || !Array.isArray(record["items"])) invalidResponse();
@@ -150,6 +162,7 @@ export function normalizeImageGalleryPage(raw: unknown): ImageGalleryPage {
       return row ? [row] : [];
     }),
     nextCursor: nextCursor && nextCursor.length > 0 ? nextCursor : null,
+    quota: readQuota(record["quota"]),
   };
 }
 

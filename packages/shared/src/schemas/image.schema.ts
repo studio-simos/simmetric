@@ -177,9 +177,29 @@ export const imageGalleryRowSchema = imageStatusRowSchema.extend({
 });
 export type ImageGalleryRow = z.infer<typeof imageGalleryRowSchema>;
 
-/** GET /workspaces/:workspaceId/images?chatId= response. */
+/**
+ * Phase 264 (IMG-03, D-12) — one workspace's image-byte usage.
+ *
+ * `usedBytes` is the integer sum of `sizeBytes` over non-deleted rows;
+ * `capBytes` is `null` only when the admin explicitly chose unlimited (a
+ * stored `""`/`0`). An unconfigured install resolves the 1024 MB default, so
+ * the wire never confuses "unset" with "unlimited".
+ */
+export const imageGalleryQuotaSchema = z.object({
+  usedBytes: z.number().int().min(0),
+  capBytes: z.number().int().min(0).nullable(),
+});
+export type ImageGalleryQuota = z.infer<typeof imageGalleryQuotaSchema>;
+
+/**
+ * GET /workspaces/:workspaceId/images response (both modes).
+ *
+ * `quota` is the one source of truth for the gallery's quota line: the client
+ * formats these bytes, it never recomputes them.
+ */
 export const imageGalleryListResponseSchema = z.object({
   items: z.array(imageGalleryRowSchema),
   nextCursor: z.string().nullable(),
+  quota: imageGalleryQuotaSchema,
 });
 export type ImageGalleryListResponse = z.infer<typeof imageGalleryListResponseSchema>;

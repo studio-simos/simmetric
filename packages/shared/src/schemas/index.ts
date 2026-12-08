@@ -510,6 +510,7 @@ export {
   imageModelCatalogEntrySchema,
   imageModelCatalogSchema,
   imageGalleryRowSchema,
+  imageGalleryQuotaSchema,
   imageGalleryListResponseSchema,
 } from "./image.schema";
 export type {
@@ -524,6 +525,7 @@ export type {
   ImageModelCatalogEntry,
   ImageModelCatalog,
   ImageGalleryRow,
+  ImageGalleryQuota,
   ImageGalleryListResponse,
 } from "./image.schema";
 

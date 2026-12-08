@@ -159,10 +159,14 @@ export function useImages(workspaceId: string | null) {
   });
 
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+  // The quota is workspace-wide, so every page carries the same value; read
+  // the first so it is stable while later pages append.
+  const quota = query.data?.pages[0]?.quota ?? null;
 
   return {
     ...query,
     items,
+    quota,
     hasMore: query.hasNextPage,
     loadMore: () => {
       if (query.hasNextPage && !query.isFetchingNextPage) {

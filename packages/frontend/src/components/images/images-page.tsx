@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import { formatBytes } from "@/lib/format-bytes";
 import type { ImageGalleryRowView } from "@/lib/image-types";
 import { useDeleteImage, useImages } from "@/queries/use-images";
 import { useWorkspaces } from "@/queries/use-workspaces";
@@ -68,6 +69,18 @@ export function ImagesPage() {
     setDeleting(row);
   };
 
+  // D-12: the quota line reads the server aggregate and formats it; it is
+  // never recomputed from the loaded page (which is only a slice).
+  const quota = imagesQuery.quota;
+  const quotaText = quota
+    ? quota.capBytes === null
+      ? t("image.gallery.quotaUnlimited", { used: formatBytes(quota.usedBytes) })
+      : t("image.gallery.quota", {
+          used: formatBytes(quota.usedBytes),
+          cap: formatBytes(quota.capBytes),
+        })
+    : null;
+
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 px-3">
@@ -94,59 +107,69 @@ export function ImagesPage() {
           <p className="py-10 text-center text-sm text-muted-foreground">
             {t("image.gallery.noWorkspace")}
           </p>
-        ) : imagesQuery.isLoading ? (
-          <div role="status" aria-label={t("common.loading")} className={GRID_CLASS}>
-            {Array.from({ length: GALLERY_SKELETON_TILES }).map((_, index) => (
-              <Skeleton key={index} className="aspect-square w-full rounded-xl" />
-            ))}
-          </div>
-        ) : imagesQuery.isError ? (
-          <div className="flex flex-col items-center gap-3 py-10 text-center">
-            <p className="text-sm text-muted-foreground">{t("image.gallery.loadError")}</p>
-            <Button type="button" onClick={() => void imagesQuery.refetch()}>
-              {t("common.retry")}
-            </Button>
-          </div>
-        ) : items.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 py-10 text-center">
-            <p className="text-sm font-semibold">{t("image.gallery.emptyTitle")}</p>
-            <p className="text-sm text-muted-foreground">{t("image.gallery.emptyBody")}</p>
-            <Button asChild>
-              <Link to="/" data-testid="images-empty-cta">
-                {t("image.gallery.emptyCta")}
-              </Link>
-            </Button>
-          </div>
         ) : (
-          <div className="space-y-6">
-            <div className={GRID_CLASS}>
-              {items.map((row) => (
-                <ImageGridItem
-                  key={row.imageId}
-                  workspaceId={workspaceId ?? ""}
-                  row={row}
-                  onPreview={openPreview}
-                  onDelete={openDelete}
-                />
-              ))}
-            </div>
-            {imagesQuery.hasMore ? (
-              <div className="flex justify-center">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={imagesQuery.isFetchingNextPage}
-                  onClick={imagesQuery.loadMore}
-                >
-                  {imagesQuery.isFetchingNextPage ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-                  ) : null}
-                  {t("image.gallery.loadMore")}
+          <>
+            {imagesQuery.isLoading ? (
+              <Skeleton className="h-4 w-40" />
+            ) : quotaText ? (
+              <p className="text-xs font-semibold text-muted-foreground">{quotaText}</p>
+            ) : null}
+
+            {imagesQuery.isLoading ? (
+              <div role="status" aria-label={t("common.loading")} className={GRID_CLASS}>
+                {Array.from({ length: GALLERY_SKELETON_TILES }).map((_, index) => (
+                  <Skeleton key={index} className="aspect-square w-full rounded-xl" />
+                ))}
+              </div>
+            ) : imagesQuery.isError ? (
+              <div className="flex flex-col items-center gap-3 py-10 text-center">
+                <p className="text-sm text-muted-foreground">{t("image.gallery.loadError")}</p>
+                <Button type="button" onClick={() => void imagesQuery.refetch()}>
+                  {t("common.retry")}
                 </Button>
               </div>
-            ) : null}
-          </div>
+            ) : items.length === 0 ? (
+              <div className="flex flex-col items-center gap-3 py-10 text-center">
+                <p className="text-sm font-semibold">{t("image.gallery.emptyTitle")}</p>
+                <p className="text-sm text-muted-foreground">{t("image.gallery.emptyBody")}</p>
+                <Button asChild>
+                  <Link to="/" data-testid="images-empty-cta">
+                    {t("image.gallery.emptyCta")}
+                  </Link>
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-6">
+                <div className={GRID_CLASS}>
+                  {items.map((row) => (
+                    <ImageGridItem
+                      key={row.imageId}
+                      workspaceId={workspaceId ?? ""}
+                      row={row}
+                      onPreview={openPreview}
+                      onDelete={openDelete}
+                    />
+                  ))}
+                </div>
+                {imagesQuery.hasMore ? (
+                  <div className="flex justify-center">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={imagesQuery.isFetchingNextPage}
+                      onClick={imagesQuery.loadMore}
+                    >
+                      {imagesQuery.isFetchingNextPage ? (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                      ) : null}
+                      {t("image.gallery.loadMore")}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </>
         )}
       </main>
 

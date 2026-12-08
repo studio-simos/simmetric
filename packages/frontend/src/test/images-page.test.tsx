@@ -86,6 +86,7 @@ function galleryRow(overrides: Partial<ImageGalleryRowView> = {}): ImageGalleryR
 function imagesState(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     items: [galleryRow()],
+    quota: { usedBytes: 0, capBytes: null },
     isLoading: false,
     isError: false,
     isFetchingNextPage: false,
@@ -214,7 +215,8 @@ describe("ImagesPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(document.querySelectorAll(".animate-pulse")).toHaveLength(8);
+      // Eight tile skeletons in the real grid plus the quota-line skeleton.
+      expect(document.querySelectorAll(".animate-pulse")).toHaveLength(9);
     });
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
@@ -278,6 +280,32 @@ describe("ImagesPage", () => {
     );
     // Soft delete: the tile leaves the grid without waiting for the refetch.
     await waitFor(() => expect(screen.queryByRole("img")).toBeNull());
+  });
+
+  it("shows the capped quota line from the server aggregate", async () => {
+    state.images = imagesState({
+      quota: { usedBytes: 2 * 1024 * 1024, capBytes: 1024 * 1024 * 1024 },
+    });
+    renderPage();
+
+    expect(
+      await screen.findByText(
+        i18n.t("image.gallery.quota", { used: "2.0 MB", cap: "1.0 GB" }),
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the unlimited quota line when the cap is null", async () => {
+    state.images = imagesState({
+      quota: { usedBytes: 512 * 1024, capBytes: null },
+    });
+    renderPage();
+
+    expect(
+      await screen.findByText(
+        i18n.t("image.gallery.quotaUnlimited", { used: "512.0 KB" }),
+      ),
+    ).toBeInTheDocument();
   });
 
   it("loads the next cursor page from the Load more button", async () => {

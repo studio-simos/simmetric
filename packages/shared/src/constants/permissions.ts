@@ -779,6 +779,14 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // Phase 84 — Chat message retention default OFF ("" = OFF per Pitfall 4;
   // Record<string,string> cannot hold null; reaper treats "" as no-op per D-15).
   chat_message_retention_days: "",
+  // Phase 264 (IMG-03, D-12/D-13) — generated-image retention and quota.
+  // `image_retention_days` defaults "" = OFF (keep indefinitely), the same
+  // sentinel as chat retention. `image_quota_mb` defaults "1024" = the 1 GiB
+  // per-workspace cap applied when no admin value is stored; an explicitly
+  // stored ""/0 is unlimited and stays distinct from this default
+  // (resolveImageQuota). Sole write path: PUT /api/system/settings/images.
+  image_retention_days: "",
+  image_quota_mb: "1024",
   // Phase 93 — CrossEncoder reranker (SC1 default OFF; D-03 over-fetch ratio).
   // `rag_reranker_enabled` default "false" → SC1 zero behavior change at rest;
   // `rag_reranker_candidate_pool` default "4" → over-fetch 4× final K (capped 100).

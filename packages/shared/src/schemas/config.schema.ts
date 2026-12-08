@@ -173,6 +173,16 @@ export const configKeySchema = z.enum([
   // Phase 84 — Chat message retention (default "" = OFF; sole write path is
   // PUT /api/system/chat-retention, rejected by bulk updateSettings per D-09).
   "chat_message_retention_days",
+  // Phase 264 (IMG-03, D-12/D-13) — generated-image retention and per-workspace
+  // storage quota. Both are instance-global (D-11). CONFIG_DEFAULTS seeds ""
+  // for image_retention_days (OFF = keep indefinitely) and "1024" for
+  // image_quota_mb (the 1 GiB default); a stored ""/0 for the quota is an
+  // explicit "unlimited" and stays distinct from the unset default. The SOLE
+  // write path is the dedicated route PUT /api/system/settings/images — the
+  // generic bulk PUT rejects both keys at the schema boundary
+  // (bulkSetConfigSchema). See imageQuotaService.resolveImageQuota.
+  "image_retention_days",
+  "image_quota_mb",
 
   // Phase 93 — CrossEncoder reranker gate (SC1 default OFF; admin-editable).
   // `rag_reranker_enabled` gates the server→collector /ingest/rerank call;
@@ -397,6 +407,22 @@ export const bulkSetConfigSchema = z
           path: ["configs", index, "key"],
           message:
             "AVATAR_MAX_SIZE_KB is written only through PUT /api/system/settings/avatar-cap",
+        });
+      }
+      // Phase 264 (IMG-03, D-11/D-12) — image retention/quota have a DEDICATED
+      // write surface (PUT /api/system/settings/images). The generic bulk path
+      // must reject both keys at the schema boundary so an org-targeted or
+      // malformed write can never be absorbed into a 200 `rejected[]` item
+      // (the chat_message_retention_days / AVATAR_MAX_SIZE_KB precedent).
+      if (
+        config.key === "image_retention_days" ||
+        config.key === "image_quota_mb"
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index, "key"],
+          message:
+            "Image retention and quota are written only through PUT /api/system/settings/images",
         });
       }
       if (seen.has(config.key)) {

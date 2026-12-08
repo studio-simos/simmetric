@@ -72,10 +72,21 @@ export interface ImageGalleryRowView extends ImageStatusRowView {
 }
 
 /**
+ * One workspace's image-byte usage (D-12). Server truth: the client formats
+ * these bytes for the quota line, it never recomputes them.
+ */
+export interface ImageQuotaView {
+  usedBytes: number;
+  /** `null` only when the admin explicitly chose unlimited. */
+  capBytes: number | null;
+}
+
+/**
  * One workspace-gallery page (`GET /images?limit=&cursor=`). The cursor is
  * opaque: the client only stores and replays it, never builds one.
  */
 export interface ImageGalleryPage {
   items: ImageGalleryRowView[];
   nextCursor: string | null;
+  quota: ImageQuotaView;
 }

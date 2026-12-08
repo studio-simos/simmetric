@@ -284,6 +284,8 @@ export function createMockPrisma() {
       deleteMany: jest.fn(async () => ({ count: 0 })),
       count: jest.fn(),
       delete: jest.fn(),
+      // Phase 264 (IMG-03/D-12): resolveImageQuota aggregates sizeBytes.
+      aggregate: jest.fn(async () => ({ _sum: { sizeBytes: 0 } })),
     },
     ocrJob: {
       findMany: jest.fn(),
