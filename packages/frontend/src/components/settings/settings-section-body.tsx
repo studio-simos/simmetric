@@ -21,6 +21,7 @@ import { DlpPatternsPanel } from "./dlp-patterns-panel";
 import { EmbedPanel } from "./embed-panel";
 import { FiltersPanel } from "./filters-panel";
 import { HtmlSnippetsPanel } from "./html-snippets-panel";
+import { ImagesSettingsPanel } from "./images-settings-panel";
 import { InstructionsPanel } from "./instructions-panel";
 import { LanguagesSettingsPanel } from "./languages-settings-panel";
 import { LicensePanel } from "./license-panel";
@@ -79,6 +80,7 @@ const PANELS: Record<string, (props: SettingsPanelProps) => ReactNode> = {
   "caricamenti-non-admin": NonAdminUploadsPanel,
   "mail-registrazione": MailRegistrationPanel,
   "dati-chat": ChatRetentionPanel,
+  immagini: ImagesSettingsPanel,
   "reset-db": ResetDatabasePanel,
   "modelli-settore": TemplatesPanel,
   manutenzione: MaintenancePanel,

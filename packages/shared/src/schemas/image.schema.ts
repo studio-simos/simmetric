@@ -203,3 +203,25 @@ export const imageGalleryListResponseSchema = z.object({
   quota: imageGalleryQuotaSchema,
 });
 export type ImageGalleryListResponse = z.infer<typeof imageGalleryListResponseSchema>;
+
+/**
+ * Phase 264 (IMG-03, D-11/D-12/D-13) — the whole body of the dedicated admin
+ * route `PUT /api/system/settings/images`.
+ *
+ * `retentionDays: null` is the OFF sentinel (images kept indefinitely); a
+ * number is the whole-day window. `quotaMb: null` is the explicit UNLIMITED
+ * sentinel; a positive number is the per-workspace byte cap in megabytes, and
+ * `0` is the alternate unlimited spelling the resolver already honours.
+ *
+ * `strictObject` rejects unknown keys instead of silently stripping them, so an
+ * `organizationId` in the body is an explicit 400 (both keys are
+ * instance-global, D-11). The upper bounds keep a hostile value from
+ * overflowing the integer byte arithmetic downstream: 3650 days is ten years,
+ * and the MB value stays inside `Number.MAX_SAFE_INTEGER` when multiplied by
+ * 1024×1024 by `resolveImageQuota`.
+ */
+export const imageSettingsSchema = z.strictObject({
+  retentionDays: z.number().int().min(0).max(3650).nullable(),
+  quotaMb: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+});
+export type ImageSettingsInput = z.infer<typeof imageSettingsSchema>;

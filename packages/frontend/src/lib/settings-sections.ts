@@ -86,6 +86,7 @@ export const settingsGroups: SettingsGroup[] = [
       item("manutenzione"),
       item("backup"),
       item("dati-chat"),
+      item("immagini"),
       item("reset-db"),
       item("prezzi-saas"),
     ],

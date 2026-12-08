@@ -750,6 +750,23 @@ async function updateSettingsInner(
       continue;
     }
 
+    // Phase 264 (IMG-03, D-11/D-12/D-13, T-264-08): instance image retention and
+    // per-workspace quota have a DEDICATED write surface
+    // (PUT /api/system/settings/images) whose strict whole-pair schema and
+    // cache invalidation own their contract. bulkSetConfigSchema already rejects
+    // both keys at the route boundary; this branch is DEFENCE IN DEPTH for any
+    // service caller that bypasses the route schema, so the dedicated route
+    // stays the sole write path (the avatar-cap / UI-language / INSTANCE_LICENSE
+    // precedent).
+    if (config.key === "image_retention_days" || config.key === "image_quota_mb") {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected an image settings key outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/images",
+      });
+      continue;
+    }
+
     if (configValueRejected(config.key, config.value)) {
       rejected.push(config.key);
       logger.warn("[config] Config value rejected", { key: config.key });

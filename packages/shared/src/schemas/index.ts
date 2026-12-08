@@ -512,6 +512,7 @@ export {
   imageGalleryRowSchema,
   imageGalleryQuotaSchema,
   imageGalleryListResponseSchema,
+  imageSettingsSchema,
 } from "./image.schema";
 export type {
   ImageEngineInput,
@@ -527,5 +528,6 @@ export type {
   ImageGalleryRow,
   ImageGalleryQuota,
   ImageGalleryListResponse,
+  ImageSettingsInput,
 } from "./image.schema";
 

@@ -8,7 +8,13 @@ import { timingSafeEqual } from "crypto";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
-import { getAllSettings, getSetting, updateSettings } from "../services/systemConfigService";
+import {
+  getAllSettings,
+  getSetting,
+  invalidateGlobalConfigCache,
+  updateSettings,
+  upsertSystemConfigRow,
+} from "../services/systemConfigService";
 import { decrypt } from "../services/encryptionService";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
@@ -19,6 +25,7 @@ import {
   mailTestSchema,
   languagePolicySchema,
   avatarCapSchema,
+  imageSettingsSchema,
   NON_ADMIN_SETTINGS_READ_KEYS,
   orgIdQuerySchema,
   vectorDbTestSchema,
@@ -448,6 +455,78 @@ router.put("/avatar-cap", requireAdmin, async (req: Request, res: Response) => {
       organizationId: null,
     });
     res.json(echo);
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// PUT /api/system/settings/images — dedicated admin write surface for the
+// instance-wide generated-image retention and per-workspace storage quota
+// (Phase 264, IMG-03, D-11/D-12/D-13). The body is the WHOLE pair
+// ({ retentionDays: number | null, quotaMb: number | null }); both keys are
+// global-only, so an organizationId body key (rejected by the strict schema)
+// or an organizationId query param is an explicit 400. `null` writes the empty
+// sentinel (a row is never deleted): OFF for retention, UNLIMITED for quota.
+// The global config cache is invalidated per key after every write, and the
+// 200 is the effective echo. The generic bulk PUT is NOT a second write path:
+// bulkSetConfigSchema rejects both keys and updateSettings rejects them again
+// for any service caller (defence in depth — T-264-08).
+router.put("/images", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract: an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for image settings",
+      });
+      return;
+    }
+    const parsed = imageSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid image settings",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    const retentionStored =
+      parsed.data.retentionDays === null ? "" : String(parsed.data.retentionDays);
+    const quotaStored = parsed.data.quotaMb === null ? "" : String(parsed.data.quotaMb);
+
+    await upsertSystemConfigRow(prisma, {
+      key: "image_retention_days",
+      value: retentionStored,
+    });
+    await upsertSystemConfigRow(prisma, {
+      key: "image_quota_mb",
+      value: quotaStored,
+    });
+    await Promise.all([
+      invalidateGlobalConfigCache("image_retention_days"),
+      invalidateGlobalConfigCache("image_quota_mb"),
+    ]);
+    await Promise.all([
+      logEvent("system_config", "image_retention_days", "config.updated", req.userId ?? null, {
+        key: "image_retention_days",
+        organizationId: null,
+      }),
+      logEvent("system_config", "image_quota_mb", "config.updated", req.userId ?? null, {
+        key: "image_quota_mb",
+        organizationId: null,
+      }),
+    ]);
+
+    // The effective echo: "" (or a stored 0) for quota means unlimited, so the
+    // panel's OFF/unlimited status line is derived from the same meaning the
+    // resolver applies.
+    const quotaEffective = quotaStored === "" || Number(quotaStored) === 0 ? null : Number(quotaStored);
+    res.json({
+      retentionDays: retentionStored === "" ? null : Number(retentionStored),
+      quotaMb: quotaEffective,
+    });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
