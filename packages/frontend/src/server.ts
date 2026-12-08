@@ -17,6 +17,7 @@ import "./lib/ssr-language.server";
 
 import { randomBytes } from "node:crypto";
 
+import { proxyTo } from "./lib/api-proxy.server";
 import { buildAppCsp, resolveApiOrigin } from "./lib/csp";
 import { nonceStore } from "./lib/csp-nonce.server";
 import { consumeLastCapturedError } from "./lib/error-capture";
@@ -73,8 +74,11 @@ function isH3SwallowedErrorBody(body: string): boolean {
 // consumed body stream on the second call.
 const HEALTHZ_BODY = '{"status":"ok"}';
 
-function healthzResponse(method: string): Response {
-  return new Response(method === "HEAD" ? null : HEALTHZ_BODY, {
+function healthzResponse(method: string, instanceNonce?: string): Response {
+  const body = instanceNonce
+    ? JSON.stringify({ status: "ok", instanceNonce })
+    : HEALTHZ_BODY;
+  return new Response(method === "HEAD" ? null : body, {
     status: 200,
     headers: {
       "content-type": "application/json",
@@ -120,7 +124,15 @@ export default {
     // falls through to the SSR entry unchanged.
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz" && (request.method === "GET" || request.method === "HEAD")) {
-      return healthzResponse(request.method);
+      return healthzResponse(request.method, process.env["SIM_INSTANCE_NONCE"] || undefined);
+    }
+
+    // Desktop only: there is no nginx in front of Nitro (Pitfall 1), so the
+    // same-origin API surface is forwarded here. With the variable unset this
+    // branch is unreachable and the SSR path is byte-identical to today.
+    const proxyOrigin = process.env["API_PROXY_ORIGIN"];
+    if (proxyOrigin && /^\/(api|avatars|branding|webstudio)(\/|$)/.test(pathname)) {
+      return proxyTo(proxyOrigin, request);
     }
 
     // Phase 252 (D-06): one random nonce per request, bound to the rendering
