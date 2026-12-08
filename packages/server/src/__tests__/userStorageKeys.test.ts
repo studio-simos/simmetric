@@ -95,6 +95,50 @@ describe("buildUserStorageKey (Phase 210 D-01/D-05)", () => {
   });
 });
 
+describe("images purpose (Phase 263, IMG-05 / T-263-29)", () => {
+  it("emits the v2 key with the images purpose segment", async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({ username: "Alice" });
+    const key = await buildUserStorageKey({
+      organizationId: ORG,
+      userId: USER_ID,
+      purpose: "images",
+      filename: "9f1c2a3b-4d5e-4f60-a7b8-c9d0e1f2a3b4.png",
+    });
+    expect(key).toBe(
+      `org-abc/users/alice-${CODE6}/images/9f1c2a3b-4d5e-4f60-a7b8-c9d0e1f2a3b4.png`,
+    );
+    // The images branch keeps the same org-merge key shape as uploads.
+    expect(key.startsWith(`${ORG}/users/`)).toBe(true);
+    expect(key.split(/[\\/]/).includes("..")).toBe(false);
+    expect(path.isAbsolute(key)).toBe(false);
+  });
+
+  it("keeps the provider path rules for an images leaf: traversal is rejected", async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({ username: "alice" });
+    // A traversal segment in the caller-supplied leaf is still caught by the
+    // provider's validateKey (the builder owns no filesystem resolution).
+    const traversal = await buildUserStorageKey({
+      organizationId: ORG,
+      userId: USER_ID,
+      purpose: "images",
+      filename: "../escape.png",
+    });
+    expect(traversal.split(/[\\/]/).includes("..")).toBe(true);
+    expect(() => new LocalFSProvider().resolve(traversal)).toThrow();
+
+    // An absolute-looking leaf cannot make the key absolute: the v2 prefix
+    // anchors it under the organization root.
+    const absoluteLeaf = await buildUserStorageKey({
+      organizationId: ORG,
+      userId: USER_ID,
+      purpose: "images",
+      filename: "/etc/passwd",
+    });
+    expect(absoluteLeaf.startsWith(`${ORG}/users/`)).toBe(true);
+    expect(path.isAbsolute(absoluteLeaf)).toBe(false);
+  });
+});
+
 describe("sanitizeUsernameSlug (via buildUserStorageKey)", () => {
   beforeEach(() => {
     mockPrisma.user.findUnique.mockResolvedValue({});

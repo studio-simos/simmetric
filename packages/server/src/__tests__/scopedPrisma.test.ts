@@ -179,6 +179,44 @@ describe("applyTenantReadScope — CALLER ORG COEXISTS (group 4)", () => {
   });
 });
 
+describe("applyTenantReadScope — GeneratedImage arm (Phase 263, IMG-01 / T-263-27)", () => {
+  it("findMany AND-merges the caller org onto generated-image rows", () => {
+    const args: any = { where: { status: "succeeded" } };
+    const out = applyTenantReadScope({
+      model: "GeneratedImage",
+      operation: "findMany",
+      args,
+      store: ORG_STORE,
+    });
+
+    expect(out).toEqual({
+      where: { AND: [{ organizationId: "org-a" }, { status: "succeeded" }] },
+    });
+  });
+
+  it("an admin bypass store passes generated-image reads through unchanged", () => {
+    const args: any = { where: { userId: "u1" } };
+    const out = applyTenantReadScope({
+      model: "GeneratedImage",
+      operation: "findMany",
+      args,
+      store: BYPASS_STORE,
+    });
+    expect(out).toBeNull();
+  });
+
+  it("an absent store (the worker path) passes generated-image reads through unchanged", () => {
+    const args: any = { where: { requestId: "r1" } };
+    const out = applyTenantReadScope({
+      model: "GeneratedImage",
+      operation: "findMany",
+      args,
+      store: undefined,
+    });
+    expect(out).toBeNull();
+  });
+});
+
 describe("applyTenantReadScope — BYPASS STORE (group 5, D-05)", () => {
   const scopedOps = ["findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy", "updateMany", "deleteMany", "findUnique", "findUniqueOrThrow", "update", "delete"];
 

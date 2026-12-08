@@ -32,7 +32,7 @@ jest.mock("../agent/llmStreaming/openaiParser", () => ({
 
 import prisma from "../utils/prisma";
 import { getOllamaClient } from "../services/ollamaClient";
-import { getAndClearPrivacyRunSummary, recordProviderCall } from "../services/privacyLedgerService";
+import { getAndClearPrivacyRunSummary, recordPrivacyLedgerEntry, recordProviderCall, PRIVACY_PAYLOAD_CAP } from "../services/privacyLedgerService";
 
 const createMock = prisma.privacyLedger.create as jest.Mock;
 
@@ -155,6 +155,34 @@ describe("recordProviderCall decision site (D-01/:cloud-first)", () => {
   it("non-http destination (absent url) → local metadata-only", async () => {
     await recordProviderCall({ ctx: { pipeline: "plan" }, model: "m", payload: "secret prompt" });
     expect(rowKinds()).toEqual(["local"]);
+    expect(createMock.mock.calls[0]![0].data.payload).toBeNull();
+  });
+});
+
+describe("image pipeline coverage (Phase 263, IMG-05 / T-263-28)", () => {
+  it("persists pipeline image verbatim — never coerced to other", async () => {
+    await recordPrivacyLedgerEntry({ kind: "online", pipeline: "image", payload: "a red bicycle" });
+
+    expect(rowKinds()).toEqual(["online"]);
+    expect(createMock.mock.calls[0]![0].data.pipeline).toBe("image");
+  });
+
+  it("an online image row carries the masked, 64KB-capped payload", async () => {
+    const huge = `contact user@example.com ${"A".repeat(PRIVACY_PAYLOAD_CAP + 2048)}`;
+    await recordPrivacyLedgerEntry({ kind: "online", pipeline: "image", payload: huge });
+
+    const payload = createMock.mock.calls[0]![0].data.payload as string;
+    expect(payload).toContain("[REDACTED]");
+    expect(payload).not.toContain("user@example.com");
+    expect(payload).toContain("[privacy-ledger: payload truncated at");
+    // Head cap + the short truncation marker; the raw payload never lands whole.
+    expect(Buffer.byteLength(payload, "utf8")).toBeLessThan(PRIVACY_PAYLOAD_CAP + 200);
+  });
+
+  it("a local image row is metadata-only (no payload)", async () => {
+    await recordPrivacyLedgerEntry({ kind: "local", pipeline: "image", payload: "prompt text" });
+
+    expect(createMock.mock.calls[0]![0].data.pipeline).toBe("image");
     expect(createMock.mock.calls[0]![0].data.payload).toBeNull();
   });
 });
