@@ -47,7 +47,7 @@ export const IMAGE_GENERATION_QUEUE = "image_generation";
  * a retry would double the work and risk a second charge. One attempt only,
  * one hour of runway (D-13 / T-263-11).
  */
-export const IMAGE_QUEUE_EXPIRE_SECONDS = 3600;
+const IMAGE_QUEUE_EXPIRE_SECONDS = 3600;
 const IMAGE_QUEUE_OPTIONS = {
   expireInSeconds: IMAGE_QUEUE_EXPIRE_SECONDS,
   retryLimit: 0,

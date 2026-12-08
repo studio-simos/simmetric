@@ -21,12 +21,6 @@ export const IMAGE_JOB_STATUSES = [
 
 export type ImageJobStatus = (typeof IMAGE_JOB_STATUSES)[number];
 
-export const TERMINAL_IMAGE_STATUSES = [
-  "succeeded",
-  "failed",
-  "cancelled",
-] as const;
-
 export const IMAGE_ENGINES = ["openai", "gemini", "a1111"] as const;
 export type ImageEngine = (typeof IMAGE_ENGINES)[number];
 

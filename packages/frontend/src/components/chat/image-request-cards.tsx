@@ -20,7 +20,7 @@ export interface ImageRequestGroup {
  * Group the chat-scoped rows by request, ordered by their earliest row so a
  * reloaded chat renders its cards in the order the requests were made.
  */
-export function groupImageRows(rows: ImageGalleryRowView[]): ImageRequestGroup[] {
+function groupImageRows(rows: ImageGalleryRowView[]): ImageRequestGroup[] {
   const groups = new Map<string, ImageRequestGroup>();
   for (const row of rows) {
     const existing = groups.get(row.requestId);

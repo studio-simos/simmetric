@@ -36,7 +36,7 @@ export function downloadObjectUrl(url: string, filename = "generated-image"): vo
  * is revoked when the tile unmounts (and only then — the preview dialog
  * reuses the same blob).
  */
-export function useGalleryObjectUrl(workspaceId: string, imageId: string) {
+function useGalleryObjectUrl(workspaceId: string, imageId: string) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 

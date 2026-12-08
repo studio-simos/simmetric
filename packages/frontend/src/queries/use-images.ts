@@ -26,12 +26,12 @@ import type {
 import { queryKeys } from "@/lib/query-keys";
 
 /** Gallery page size — the server defaults to the same value. */
-export const IMAGE_GALLERY_PAGE_SIZE = 24;
+const IMAGE_GALLERY_PAGE_SIZE = 24;
 
 /** First polling delay while an image row is still running (D-05). */
-export const IMAGE_POLL_BASE_MS = 1500;
+const IMAGE_POLL_BASE_MS = 1500;
 /** The backoff cap — never slower than this, so a long run stays observable. */
-export const IMAGE_POLL_MAX_MS = 8000;
+const IMAGE_POLL_MAX_MS = 8000;
 
 /**
  * D-05 — conditional polling with a doubling backoff to an 8s cap.
@@ -41,7 +41,7 @@ export const IMAGE_POLL_MAX_MS = 8000;
  * 6000, then 8000 for every later round. It returns `false` on an empty list
  * and as soon as every row is terminal, so the card stops asking the server.
  */
-export function imagePollInterval(
+function imagePollInterval(
   dataUpdateCount: number,
   images: ImageStatusRowView[] | undefined,
 ): number | false {
