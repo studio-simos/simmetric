@@ -393,9 +393,16 @@ describe("DELETE /api/workspaces/:workspaceId/images/:imageId", () => {
       .set(authFor(imageUser.id));
 
     expect(res.status).toBe(204);
+    // imageUser owns the workspace's project, so the write gate resolves them
+    // as the owner: the delete is workspace-wide, not scoped to creator rows.
     expect(prisma.generatedImage.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: IMG_1, workspaceId: WS_ID, deletedAt: null },
+        where: {
+          id: IMG_1,
+          workspaceId: WS_ID,
+          deletedAt: null,
+          status: "succeeded",
+        },
         data: { deletedAt: expect.any(Date) },
       }),
     );
@@ -445,7 +452,7 @@ describe("purgeImageBytes", () => {
     );
   });
 
-  it("is a no-op for a null key and swallows a provider failure", async () => {
+  it("is a no-op for a null key and re-throws a provider failure for retry", async () => {
     expect(
       await purgeImageBytes({ organizationId: "org-default", storageKey: null }),
     ).toBe(false);
@@ -456,11 +463,11 @@ describe("purgeImageBytes", () => {
         throw new Error("ENOENT");
       }),
     });
-    expect(
-      await purgeImageBytes({
+    await expect(
+      purgeImageBytes({
         organizationId: "org-default",
         storageKey: "org-default/users/abc/images/missing.png",
       }),
-    ).toBe(false);
+    ).rejects.toThrow("ENOENT");
   });
 });

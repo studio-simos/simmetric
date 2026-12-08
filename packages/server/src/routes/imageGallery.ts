@@ -36,8 +36,10 @@ import {
   requirePermission,
   requireWorkspaceAccess,
   requireWorkspaceRead,
+  requireWorkspaceWriteAccess,
 } from "../middleware/rbac";
 import { requireFeature } from "../middleware/license";
+import { isAdmin } from "../utils/auth";
 import { decodeCursor, sendError, sendInternalServerError } from "../utils/httpError";
 import { logger } from "../utils/logger";
 import { send } from "../services/jobQueue";
@@ -251,13 +253,19 @@ router.get(
 router.delete(
   "/:workspaceId/images/:imageId",
   requireWorkspaceAccess,
+  requireWorkspaceWriteAccess({ minRole: "editor" }),
   requirePermission("image:generate"),
   requireFeature("image_generation"),
   async (req: Request, res: Response) => {
     const workspaceId = req.params.workspaceId as string;
     const imageId = req.params.imageId as string;
     try {
-      const deleted = await softDeleteWorkspaceImage(imageId, workspaceId);
+      // D-21 ownership: a member deletes only their own image; an admin or the
+      // workspace owner may delete any row (the write gate above sets the role).
+      const canDeleteAny = isAdmin(req.user) || req.workspaceRole === "owner";
+      const deleted = await softDeleteWorkspaceImage(imageId, workspaceId, {
+        ...(canDeleteAny ? {} : { userId: req.userId! }),
+      });
       if (!deleted) {
         sendError(res, 404, "image.not_found", "Image not found");
         return;

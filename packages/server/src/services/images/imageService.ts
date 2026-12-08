@@ -492,12 +492,30 @@ export async function getImageForGalleryServing(
  * non-enumerating 404 and the aggregate never goes negative. The bytes are
  * purged out of band by `purge_generated-image`.
  */
+/**
+ * Soft-delete one succeeded workspace image (D-10/D-23).
+ *
+ * Only terminal `succeeded` rows are deletable: a queued/running row has no
+ * bytes yet, and tombstoning it would let the async purge run before the
+ * worker writes the key (delete-vs-generation race). Cancelling an in-flight
+ * request is the dedicated cancel route's job.
+ *
+ * `options.userId` scopes the delete to the caller's own rows; route callers
+ * omit it only for an admin or the workspace owner (D-21).
+ */
 export async function softDeleteWorkspaceImage(
   imageId: string,
   workspaceId: string,
+  options?: { userId?: string },
 ): Promise<boolean> {
   const result = await prisma.generatedImage.updateMany({
-    where: { id: imageId, workspaceId, deletedAt: null },
+    where: {
+      id: imageId,
+      workspaceId,
+      deletedAt: null,
+      status: "succeeded",
+      ...(options?.userId ? { userId: options.userId } : {}),
+    },
     data: { deletedAt: new Date() },
   });
   return result.count > 0;

@@ -27,7 +27,8 @@ jest.mock("../../utils/prisma", () => {
       return false;
     if (where.userId !== undefined && row.userId !== where.userId) return false;
     if (where.deletedAt === null && row.deletedAt != null) return false;
-    const status = where.status as { in?: string[] } | undefined;
+    const status = where.status as { in?: string[] } | string | undefined;
+    if (typeof status === "string" && row.status !== status) return false;
     if (status?.in && !status.in.includes(row.status as string)) return false;
     if (where.cancelRequestedAt === null && row.cancelRequestedAt != null)
       return false;
@@ -68,6 +69,7 @@ import {
   cancelImageRequest,
   getImageForServing,
   getImageRequest,
+  softDeleteWorkspaceImage,
 } from "../../services/images/imageService";
 
 const rows = (prisma as unknown as { __rows: Array<Record<string, unknown>> })
@@ -102,6 +104,24 @@ function seed(): void {
       userId: "user-1",
       workspaceId: "ws-2",
       status: "queued",
+      cancelRequestedAt: null,
+      deletedAt: null,
+    },
+    {
+      id: "img-done-own",
+      requestId: "req-done-own",
+      userId: "user-1",
+      workspaceId: "ws-1",
+      status: "succeeded",
+      cancelRequestedAt: null,
+      deletedAt: null,
+    },
+    {
+      id: "img-done-other",
+      requestId: "req-done-other",
+      userId: "user-2",
+      workspaceId: "ws-1",
+      status: "succeeded",
       cancelRequestedAt: null,
       deletedAt: null,
     },
@@ -142,5 +162,27 @@ describe("service reads are scoped on the authenticated actor (F3)", () => {
     const cancelled = await cancelImageRequest("req-owned", OWNER);
     expect(cancelled?.[0]?.cancelRequestedAt).toBeInstanceOf(Date);
     expect(rows.find((row) => row.id === "img-other-user")!.cancelRequestedAt).toBeNull();
+  });
+});
+
+describe("softDeleteWorkspaceImage (D-10/D-21/D-23)", () => {
+  it("refuses a non-terminal row — queued/running have no bytes to purge", async () => {
+    expect(await softDeleteWorkspaceImage("img-owned", "ws-1")).toBe(false);
+    expect(rows.find((row) => row.id === "img-owned")!.deletedAt).toBeNull();
+  });
+
+  it("scopes a member's delete to their own row", async () => {
+    expect(
+      await softDeleteWorkspaceImage("img-done-own", "ws-1", { userId: "user-1" }),
+    ).toBe(true);
+    expect(
+      await softDeleteWorkspaceImage("img-done-other", "ws-1", { userId: "user-1" }),
+    ).toBe(false);
+    expect(rows.find((row) => row.id === "img-done-other")!.deletedAt).toBeNull();
+  });
+
+  it("the owner/admin arm deletes any succeeded row in the workspace", async () => {
+    expect(await softDeleteWorkspaceImage("img-done-other", "ws-1")).toBe(true);
+    expect(rows.find((row) => row.id === "img-done-other")!.deletedAt).toBeInstanceOf(Date);
   });
 });

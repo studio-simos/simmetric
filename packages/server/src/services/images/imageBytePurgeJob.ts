@@ -14,8 +14,9 @@
  * through the tenant-aware StorageProvider (localfs and S3 alike).
  *
  * Idempotent by construction: a missing row, a null `storageKey`, or a key the
- * provider no longer holds each resolves to a no-op. The handler catches and
- * RESOLVES so a failed purge never becomes a retry storm.
+ * provider no longer holds each resolves to a no-op. A provider failure is
+ * re-thrown so pg-boss retries; the daily tombstone sweep (Plan 264-03) is the
+ * operational backstop.
  */
 
 import prisma from "../../utils/prisma";
@@ -34,24 +35,17 @@ export interface ImageBytePurgeRow {
 /**
  * Delete one image's bytes through the row's tenant provider.
  *
- * Returns `true` when a provider delete was attempted successfully; `false`
- * when there was nothing to delete or the provider rejected it. A rejection is
- * logged and swallowed — the row is already tombstoned and the quota already
- * freed, so a purge failure is operational, not a request failure.
+ * Returns `true` when the provider delete succeeded; `false` when the row has
+ * no key (already purged — a no-op). A provider failure is RE-THROWN so the
+ * pg-boss job fails and is retried; the daily tombstone sweep added by Plan
+ * 264-03 is the operational backstop. The row is already tombstoned and the
+ * quota already freed, so a retry is safe and idempotent.
  */
 export async function purgeImageBytes(row: ImageBytePurgeRow): Promise<boolean> {
   if (!row.storageKey) return false;
-  try {
-    const provider = await getStorageProvider(row.organizationId);
-    await provider.delete(row.storageKey);
-    return true;
-  } catch (err) {
-    logger.warn("[image-byte-purge] storage delete failed", {
-      organizationId: row.organizationId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return false;
-  }
+  const provider = await getStorageProvider(row.organizationId);
+  await provider.delete(row.storageKey);
+  return true;
 }
 
 /**
@@ -76,14 +70,26 @@ export async function initImageBytePurgeWorker(): Promise<void> {
       try {
         const row = await prisma.generatedImage.findFirst({
           where: { id: imageId },
-          select: { organizationId: true, storageKey: true },
+          select: { id: true, organizationId: true, storageKey: true },
         });
-        if (row) await purgeImageBytes(row);
+        if (row) {
+          const purged = await purgeImageBytes(row);
+          if (purged) {
+            // The key is gone: clear the reference so the daily tombstone
+            // sweep stops re-selecting this row (bounded purge).
+            await prisma.generatedImage.updateMany({
+              where: { id: imageId, storageKey: row.storageKey },
+              data: { storageKey: null },
+            });
+          }
+        }
       } catch (err) {
-        logger.warn("[image-byte-purge] job failed — resolving without retry", {
+        // Leave the job for pg-boss to retry; the sweep is the backstop.
+        logger.warn("[image-byte-purge] job failed — left for retry", {
           imageId,
           error: err instanceof Error ? err.message : String(err),
         });
+        throw err;
       }
     }
   });
