@@ -121,6 +121,15 @@ jest.mock("../../services/images/imageNormalize", () => ({
   removeNormalizedImage: jest.fn(async () => undefined),
 }));
 
+// Phase 264 (IMG-03, D-14): the byte-quota gates are a sibling service and not
+// the subject of this DLP suite — pass through so usage never refuses.
+jest.mock("../../services/images/imageQuotaService", () => ({
+  __esModule: true,
+  resolveImageQuota: jest.fn(async () => ({ usedBytes: 0, capBytes: null })),
+  assertImageQuotaAtSubmit: jest.fn(async () => undefined),
+  imageBytesFit: jest.fn(async () => true),
+}));
+
 import { maskPayload, PRIVACY_PAYLOAD_CAP } from "../../services/privacyLedgerService";
 import { recordProviderCall } from "../../services/privacyLedgerService";
 import { getActiveCompiledPatterns } from "../../services/dlpPatternService";

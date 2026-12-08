@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
@@ -37,9 +37,11 @@ vi.mock("@/queries/use-images", () => ({
 vi.mock("@/lib/api", () => {
   class ApiError extends Error {
     status: number;
-    constructor(status: number, message: string) {
+    code: string | undefined;
+    constructor(status: number, message: string, code?: string) {
       super(message);
       this.status = status;
+      this.code = code;
     }
   }
   return {
@@ -53,6 +55,7 @@ vi.mock("@/lib/api", () => {
 
 import "@/i18n";
 import { i18n } from "@/i18n";
+import { ApiError } from "@/lib/api";
 import {
   ImageGenerationPopover,
   sizePresetsFor,
@@ -136,8 +139,32 @@ describe("ImageGenerationPopover", () => {
     );
   });
 
-  it("blocks generation without a conversation and never opens the panel", () => {
-    render(<ImageGenerationPopover workspaceId="ws-1" chatId={null} />);
+  it("maps a 400 image.quota_exceeded submit to the workspace-full copy (D-25)", () => {
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const panel = openPanel();
+
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.promptLabel")), {
+      target: { value: "a cat riding a bike" },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.submit") }),
+    );
+    expect(state.createMutate).toHaveBeenCalledTimes(1);
+
+    const config = state.createMutate.mock.calls[0]![1] as {
+      onError: (error: unknown) => void;
+    };
+    act(() => {
+      config.onError(new ApiError(400, "workspace full", "image.quota_exceeded"));
+    });
+
+    // The submit seam shows the workspace-at-cap copy, never the per-image one.
+    expect(within(panel).getByRole("alert").textContent).toBe(
+      i18n.t("image.errors.quotaSubmit"),
+    );
+  });
+
+  it("blocks generation without a conversation and never opens the panel", () => {    render(<ImageGenerationPopover workspaceId="ws-1" chatId={null} />);
     const trigger = screen.getByRole("button", { name: i18n.t("image.composer.button") });
 
     expect(trigger).toHaveAttribute("aria-disabled", "true");

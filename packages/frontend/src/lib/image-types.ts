@@ -30,6 +30,26 @@ export const TERMINAL_IMAGE_STATUSES = [
 export const IMAGE_ENGINES = ["openai", "gemini", "a1111"] as const;
 export type ImageEngine = (typeof IMAGE_ENGINES)[number];
 
+/**
+ * Phase 264 (IMG-03/D-25) — the closed typed error family, mirrored locally so
+ * the card's copy map is EXHAUSTIVE (a new server code makes this file fail to
+ * compile until it earns a localized sentence). Append-only, matching
+ * `packages/shared/src/constants/image.ts`.
+ */
+export const IMAGE_ERROR_CODES = [
+  "image.engine_unreachable",
+  "image.egress_blocked",
+  "image.moderation_blocked",
+  "image.invalid_parameters",
+  "image.provider_unavailable",
+  "image.storage_failed",
+  "image.cancelled",
+  "image.request_not_found",
+  "image.not_found",
+  "image.quota_exceeded",
+] as const;
+export type ImageErrorCode = (typeof IMAGE_ERROR_CODES)[number];
+
 /** One pickable image model from `GET /providers/models/image`. */
 export interface ImageModelOption {
   id: string;

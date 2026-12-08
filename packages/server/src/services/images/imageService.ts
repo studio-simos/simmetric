@@ -47,6 +47,7 @@ import { reserveCostQuota, settleCostHold } from "../costQuotaService";
 import { send } from "../jobQueue";
 import { encodeCursor, keysetWhere } from "../../utils/httpError";
 import { IMAGE_GENERATION_QUEUE, IMAGE_HOLD_TTL_MS } from "./imageJob";
+import { assertImageQuotaAtSubmit } from "./imageQuotaService";
 import { ImageEngineError } from "./types";
 
 export interface CreateImageRequestInput {
@@ -233,6 +234,12 @@ export async function createImageRequest(
     );
   }
   const organizationId = workspace.organizationId;
+
+  // D-14 (submit seam): a workspace already at its byte cap refuses BEFORE the
+  // model resolution, the DLP work and the cost hold — an at-cap refusal
+  // costs nothing. The request is scoped to `input.workspaceId`; quota usage
+  // is per workspace (D-11/D-12).
+  await assertImageQuotaAtSubmit(input.workspaceId);
 
   const model = await prisma.providerModel.findFirst({
     // WR-05: enablement is a boundary, not just a UI toggle — the same

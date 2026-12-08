@@ -172,6 +172,25 @@ describe("ImageRequestCard", () => {
     expect(screen.getByText(i18n.t("chat.privacy.airGapped"))).toBeTruthy();
   });
 
+  it("renders the persist-time quota copy for a row failed with image.quota_exceeded (D-25)", () => {
+    const failed = galleryRow({
+      status: "failed",
+      errorCode: "image.quota_exceeded",
+      progress: 100,
+    });
+    state.status = statusFor(REQ_1, [
+      statusRow({ status: "failed", errorCode: "image.quota_exceeded" }),
+    ]);
+
+    render(
+      <ImageRequestCard workspaceId={WS_ID} requestId={REQ_1} initialRows={[failed]} />,
+    );
+
+    // The per-image persist copy, never the submit-time workspace copy.
+    expect(screen.getByText(i18n.t("image.errors.quotaImage"))).toBeTruthy();
+    expect(screen.queryByText(i18n.t("image.errors.quotaSubmit"))).toBeNull();
+  });
+
   it("builds alt text from the stored masked prompt truncated to 120 characters", async () => {
     const longPrompt = `MASKED:${"a".repeat(200)}`;
     state.status = statusFor(REQ_1, [statusRow()]);

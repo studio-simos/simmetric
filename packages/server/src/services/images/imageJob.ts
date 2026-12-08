@@ -30,6 +30,7 @@ import { a1111Adapter } from "./a1111Adapter";
 import { geminiImagesAdapter } from "./geminiImagesAdapter";
 import { openaiImagesAdapter } from "./openaiImagesAdapter";
 import { normalizeImage, removeNormalizedImage } from "./imageNormalize";
+import { imageBytesFit } from "./imageQuotaService";
 import {
   ImageEngineError,
   type ImageAdapter,
@@ -475,10 +476,33 @@ export async function processImageJob(
       }
 
       const normalized = await normalizeImage(output.bytes);
+      // Phase 264 (IMG-03, D-14/D-25, T-264-06): the per-image byte quota is
+      // re-checked at persist, INSIDE the same transaction that writes the
+      // row. `imageBytesFit` takes the advisory lock on the workspace, reads
+      // the aggregate through the transaction and returns the decision; the
+      // losing side of a concurrent pair fails here, alone and uncharged.
+      //
       // WR-06: a persist fault is a STORAGE fault, not a provider fault. Only
       // the key build + put are wrapped, so a DB error in the transition below
       // keeps its own classification. The temp file is unlinked on every path.
-      const put = await (async () => {
+      const persist = await prisma.$transaction(async (tx) => {
+        const fits = await imageBytesFit(row.workspaceId, normalized.sizeBytes, tx);
+        if (!fits) {
+          // Do not store the bytes and do not charge: the row fails alone with
+          // the typed code. A count of 0 means the sweep already closed it.
+          const { count } = await tx.generatedImage.updateMany({
+            where: { id: row.id, organizationId, status: { notIn: [...TERMINAL_STATUSES] } },
+            data: {
+              status: "failed",
+              progress: 100,
+              errorCode: "image.quota_exceeded",
+              costCents: 0,
+            },
+          });
+          return { kind: "quota" as const, won: count > 0, key: null as string | null };
+        }
+
+        let put: { key: string; size?: number | null };
         try {
           const key = await buildUserStorageKey({
             organizationId,
@@ -486,7 +510,7 @@ export async function processImageJob(
             purpose: "images",
             filename: `${row.id}.png`,
           });
-          return await storage.put(normalized.tempPath, key);
+          put = await storage.put(normalized.tempPath, key);
         } catch (err) {
           if (err instanceof ImageEngineError) throw err;
           throw new ImageEngineError(
@@ -497,26 +521,40 @@ export async function processImageJob(
         } finally {
           await removeNormalizedImage(normalized.tempPath);
         }
-      })();
-      const won = await transitionRow(row.id, organizationId, {
-        status: "succeeded",
-        progress: 100,
-        errorCode: null,
-        storageKey: put.key,
-        mimeType: normalized.mimeType,
-        sizeBytes: put.size ?? normalized.sizeBytes,
-        width: normalized.width,
-        height: normalized.height,
-        costCents: unitCents,
-        currency,
+
+        const { count } = await tx.generatedImage.updateMany({
+          where: { id: row.id, organizationId, status: { notIn: [...TERMINAL_STATUSES] } },
+          data: {
+            status: "succeeded",
+            progress: 100,
+            errorCode: null,
+            storageKey: put.key,
+            mimeType: normalized.mimeType,
+            sizeBytes: put.size ?? normalized.sizeBytes,
+            width: normalized.width,
+            height: normalized.height,
+            costCents: unitCents,
+            currency,
+          },
+        });
+        return { kind: "stored" as const, won: count > 0, key: put.key as string | null };
       });
-      if (!won) {
+
+      if (persist.kind === "quota") {
+        // The row is terminal (failed) but no bytes were written and no cost
+        // is charged; it still counts as a transition so the hold settles.
+        if (persist.won) transitioned += 1;
+        continue;
+      }
+      if (!persist.won) {
         // Lost to the sweep between the read above and this write: remove
         // the orphaned object and never count it as produced.
-        try {
-          await storage.delete?.(put.key);
-        } catch {
-          // best-effort cleanup of an unowned object
+        if (persist.key) {
+          try {
+            await storage.delete?.(persist.key);
+          } catch {
+            // best-effort cleanup of an unowned object
+          }
         }
         continue;
       }

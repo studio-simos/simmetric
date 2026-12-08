@@ -31,7 +31,12 @@ jest.mock("../../services/systemConfigService", () => ({
 }));
 
 import { bulkSetConfigSchema } from "@simmetric-chat/shared";
-import { resolveImageQuota } from "../../services/images/imageQuotaService";
+import {
+  assertImageQuotaAtSubmit,
+  imageBytesFit,
+  resolveImageQuota,
+} from "../../services/images/imageQuotaService";
+import { ImageEngineError } from "../../services/images/types";
 import { getSetting } from "../../services/systemConfigService";
 import prisma from "../../utils/prisma";
 
@@ -116,5 +121,94 @@ describe("bulkSetConfigSchema (image keys are dedicated-route only)", () => {
       configs: [{ key: "chat_message_retention_days", value: "30" }],
     });
     expect(result.success).toBe(true);
+  });
+});
+
+describe("assertImageQuotaAtSubmit (D-14 submit seam)", () => {
+  it("throws image.quota_exceeded when usage is already at the cap", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "1" });
+    (prisma.generatedImage.aggregate as jest.Mock).mockResolvedValue({
+      _sum: { sizeBytes: 1 * MB },
+    });
+
+    await expect(assertImageQuotaAtSubmit(WS_ID)).rejects.toMatchObject({
+      code: "image.quota_exceeded",
+      name: "ImageEngineError",
+    });
+  });
+
+  it("allows a workspace one byte under the cap", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "1" });
+    (prisma.generatedImage.aggregate as jest.Mock).mockResolvedValue({
+      _sum: { sizeBytes: 1 * MB - 1 },
+    });
+
+    await expect(assertImageQuotaAtSubmit(WS_ID)).resolves.toBeUndefined();
+  });
+
+  it("never throws for an unlimited workspace", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "" });
+    (prisma.generatedImage.aggregate as jest.Mock).mockResolvedValue({
+      _sum: { sizeBytes: 10 * MB },
+    });
+
+    await expect(assertImageQuotaAtSubmit(WS_ID)).resolves.toBeUndefined();
+  });
+
+  it("throws the shared typed error (not a plain Error)", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "1" });
+    (prisma.generatedImage.aggregate as jest.Mock).mockResolvedValue({
+      _sum: { sizeBytes: 1 * MB },
+    });
+
+    await expect(assertImageQuotaAtSubmit(WS_ID)).rejects.toBeInstanceOf(ImageEngineError);
+  });
+});
+
+describe("imageBytesFit (D-14 persist seam)", () => {
+  function fakeTx(usedBytes: number) {
+    return {
+      $queryRawUnsafe: jest.fn(async () => [{ "pg_advisory_xact_lock": null }]),
+      generatedImage: {
+        aggregate: jest.fn(async () => ({ _sum: { sizeBytes: usedBytes } })),
+      },
+    };
+  }
+
+  it("allows usage that lands exactly on the cap", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "1" });
+    const tx = fakeTx(1 * MB - 100);
+
+    await expect(imageBytesFit(WS_ID, 100, tx as never)).resolves.toBe(true);
+    expect(tx.$queryRawUnsafe).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRawUnsafe.mock.calls[0][0]).toContain("pg_advisory_xact_lock");
+    expect(tx.$queryRawUnsafe.mock.calls[0][1]).toBe(WS_ID);
+  });
+
+  it("refuses one byte above the cap", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "1" });
+    const tx = fakeTx(1 * MB - 100);
+
+    await expect(imageBytesFit(WS_ID, 101, tx as never)).resolves.toBe(false);
+  });
+
+  it("reads the aggregate through the supplied transaction client", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "1" });
+    const tx = fakeTx(0);
+
+    await imageBytesFit(WS_ID, 10, tx as never);
+    expect(tx.generatedImage.aggregate).toHaveBeenCalledWith({
+      where: { workspaceId: WS_ID, deletedAt: null },
+      _sum: { sizeBytes: true },
+    });
+    // The global client is not consulted from the persist gate.
+    expect(prisma.generatedImage.aggregate).not.toHaveBeenCalled();
+  });
+
+  it("always fits an unlimited workspace", async () => {
+    (getSetting as jest.Mock).mockResolvedValue({ value: "0" });
+    const tx = fakeTx(Number.MAX_SAFE_INTEGER);
+
+    await expect(imageBytesFit(WS_ID, 5, tx as never)).resolves.toBe(true);
   });
 });

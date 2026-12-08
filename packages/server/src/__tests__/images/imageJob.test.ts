@@ -104,6 +104,16 @@ jest.mock("../../services/images/imageNormalize", () => ({
   removeNormalizedImage: jest.fn(async () => undefined),
 }));
 
+// Phase 264 (IMG-03, D-14): the quota gate is a sibling service. Default to
+// "fits" so the existing lifecycle scenarios keep their byte-exact shape; the
+// quota test flips one call to false.
+jest.mock("../../services/images/imageQuotaService", () => ({
+  __esModule: true,
+  resolveImageQuota: jest.fn(),
+  assertImageQuotaAtSubmit: jest.fn(async () => undefined),
+  imageBytesFit: jest.fn(async () => true),
+}));
+
 import { Prisma } from "@prisma/client";
 import {
   cancelImageRequest,
@@ -116,6 +126,7 @@ import {
 } from "../../services/images/imageJob";
 import { a1111Adapter } from "../../services/images/a1111Adapter";
 import { normalizeImage } from "../../services/images/imageNormalize";
+import { assertImageQuotaAtSubmit, imageBytesFit } from "../../services/images/imageQuotaService";
 import { reserveCostQuota, settleCostHold } from "../../services/costQuotaService";
 import { send } from "../../services/jobQueue";
 import { getStorageProvider } from "../../services/storageProvider";
@@ -124,6 +135,8 @@ import { recordProviderCall } from "../../services/privacyLedgerService";
 
 const mockGenerate = a1111Adapter.generate as jest.Mock;
 const mockNormalize = normalizeImage as jest.Mock;
+const mockImageBytesFit = imageBytesFit as jest.Mock;
+const mockAssertQuotaAtSubmit = assertImageQuotaAtSubmit as jest.Mock;
 const mockReserve = reserveCostQuota as jest.Mock;
 const mockSettle = settleCostHold as jest.Mock;
 const mockSend = send as jest.Mock;
@@ -382,6 +395,37 @@ describe("image service + job (direct tracer, A1111 path)", () => {
         }),
       }),
     );
+  });
+
+  it("D-14: an image that would exceed the byte cap fails alone, stores nothing and is not charged", async () => {
+    // The submit gate passes; the PERSIST gate is the one that refuses.
+    mockImageBytesFit.mockResolvedValueOnce(false);
+
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a red fox",
+      count: 1,
+    });
+    expect(mockAssertQuotaAtSubmit).toHaveBeenCalledWith("workspace-1");
+
+    await processImageJob({ requestId: result.requestId });
+
+    // No bytes were written for the refused image.
+    const storage = await mockGetStorageProvider.mock.results[0]!.value;
+    expect(storage.put).not.toHaveBeenCalled();
+
+    const rows = dbRows.filter((row) => row.requestId === result.requestId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe("failed");
+    expect(rows[0]!.errorCode).toBe("image.quota_exceeded");
+    expect(rows[0]!.costCents).toBe(0);
+    expect(rows[0]!.storageKey ?? null).toBeNull();
+
+    // The hold is settled with zero produced images: nothing was charged.
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0, expect.anything());
   });
 
   it("WR-03: a failed engine call still records one ledger row for the attempt", async () => {

@@ -134,11 +134,18 @@ export function sizePresetsFor(engine: ImageEngine) {
   return SIZE_PRESETS[engine];
 }
 
-/** A 402 is the licence, a 403 the permission, anything else generic (D-18). */
+/**
+ * A 402 is the licence, a 403 the permission, a 400 carrying the typed
+ * `image.quota_exceeded` is the workspace-at-cap refusal (D-25 — distinct from
+ * the persist-time copy the card shows), anything else generic (D-18).
+ */
 function imageRequestErrorKey(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 402) return "image.errors.license";
     if (error.status === 403) return "image.errors.permission";
+    if (error.status === 400 && error.code === "image.quota_exceeded") {
+      return "image.errors.quotaSubmit";
+    }
   }
   return "image.errors.generic";
 }

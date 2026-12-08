@@ -18,9 +18,11 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiDownload } from "@/lib/api";
 import { isTerminalImageStatus } from "@/lib/image-normalize";
-import type {
-  ImageGalleryRowView,
-  ImageStatusRowView,
+import {
+  IMAGE_ERROR_CODES,
+  type ImageErrorCode,
+  type ImageGalleryRowView,
+  type ImageStatusRowView,
 } from "@/lib/image-types";
 import { useCancelImageRequest, useImageRequestStatus } from "@/queries/use-images";
 import { ChatCostBadge } from "./chat-cost-badge";
@@ -33,7 +35,7 @@ import { ChatPrivacyBadge } from "./chat-privacy-badge";
  * `image.errors.${code}` literal, and every code maps to a distinct localized
  * sentence (D-18).
  */
-const ERROR_COPY: Record<string, string> = {
+const ERROR_COPY: Record<ImageErrorCode, string> = {
   "image.engine_unreachable": "image.errors.engineUnreachable",
   "image.egress_blocked": "image.errors.egressBlocked",
   "image.moderation_blocked": "image.errors.moderationBlocked",
@@ -43,11 +45,17 @@ const ERROR_COPY: Record<string, string> = {
   "image.cancelled": "image.errors.cancelled",
   "image.request_not_found": "image.errors.requestNotFound",
   "image.not_found": "image.errors.notFound",
+  // D-25: the PERSIST failure — this image did not fit. Distinct from the
+  // submit-time `image.errors.quotaSubmit` the composer renders.
+  "image.quota_exceeded": "image.errors.quotaImage",
 };
 
+function isImageErrorCode(code: string): code is ImageErrorCode {
+  return (IMAGE_ERROR_CODES as readonly string[]).includes(code);
+}
+
 function errorCopyKey(code: string | null): string {
-  const key = code ? ERROR_COPY[code] : undefined;
-  return key ?? "image.errors.generic";
+  return code && isImageErrorCode(code) ? ERROR_COPY[code] : "image.errors.generic";
 }
 
 /** D-17: alt text is the server-masked prompt truncated to 120 code points. */

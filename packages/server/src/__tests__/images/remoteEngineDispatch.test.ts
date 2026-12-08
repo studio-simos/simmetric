@@ -112,6 +112,15 @@ jest.mock("../../services/images/imageNormalize", () => ({
   removeNormalizedImage: jest.fn(async () => undefined),
 }));
 
+// Phase 264 (IMG-03, D-14): the byte-quota gates are a sibling service and not
+// the subject of this dispatch suite — pass through so usage never refuses.
+jest.mock("../../services/images/imageQuotaService", () => ({
+  __esModule: true,
+  resolveImageQuota: jest.fn(async () => ({ usedBytes: 0, capBytes: null })),
+  assertImageQuotaAtSubmit: jest.fn(async () => undefined),
+  imageBytesFit: jest.fn(async () => true),
+}));
+
 import { createImageRequest } from "../../services/images/imageService";
 import { processImageJob } from "../../services/images/imageJob";
 import { a1111Adapter } from "../../services/images/a1111Adapter";

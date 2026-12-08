@@ -43,6 +43,11 @@ export type ImageJobStatus = (typeof IMAGE_JOB_STATUSES)[number];
  * envelope. The last two codes are route-level not-found results; every
  * image code the server can emit, route ones included, belongs to this one
  * family (W10). Adapter text is never forwarded — only these codes.
+ *
+ * Phase 264 (IMG-03, D-14/D-25) APPENDS `image.quota_exceeded` at the END:
+ * the family is append-only so every earlier index is stable. The code is
+ * emitted at submit (workspace already at the cap) and at persist (this image
+ * did not fit); the client renders two DISTINCT copies for the two seams.
  */
 export const IMAGE_ERROR_CODES = [
   "image.engine_unreachable",
@@ -54,6 +59,7 @@ export const IMAGE_ERROR_CODES = [
   "image.cancelled",
   "image.request_not_found",
   "image.not_found",
+  "image.quota_exceeded",
 ] as const;
 export type ImageErrorCode = (typeof IMAGE_ERROR_CODES)[number];
 
