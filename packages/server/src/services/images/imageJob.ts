@@ -24,7 +24,7 @@ import { decrypt } from "../encryptionService";
 import { getStorageProvider } from "../storageProvider";
 import { buildUserStorageKey } from "../storage/userStorageKeys";
 import { recordProviderCall } from "../privacyLedgerService";
-import { settleCostHold } from "../costQuotaService";
+import { settleCostHold, type SettleImageUsage } from "../costQuotaService";
 import { createQueue, getBoss, schedule } from "../jobQueue";
 import { a1111Adapter } from "./a1111Adapter";
 import { geminiImagesAdapter } from "./geminiImagesAdapter";
@@ -86,6 +86,38 @@ function readParams(row: { params: unknown }): Record<string, unknown> {
 
 function readNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function readCurrency(row: { params: unknown }): string | null {
+  const value = readParams(row).currency;
+  return typeof value === "string" ? value : null;
+}
+
+/** The structural slice every settle site carries to the CR-01 ledger row. */
+type ImageSettleRow = {
+  organizationId: string;
+  workspaceId: string;
+  userId: string;
+  chatId: string | null;
+  model: string | null;
+  engine: string;
+  params: unknown;
+};
+
+/** CR-01 — the ledger provenance for the request's produced-image charge. */
+function imageSettleUsage(
+  row: ImageSettleRow,
+  count: number,
+): SettleImageUsage {
+  return {
+    organizationId: row.organizationId,
+    workspaceId: row.workspaceId,
+    userId: row.userId,
+    chatId: row.chatId,
+    model: row.model ?? row.engine,
+    currency: readCurrency(row),
+    count,
+  };
 }
 
 function pickGenerationParams(row: GeneratedImageRow): Partial<ImageGenerationParams> {
@@ -459,8 +491,11 @@ export async function processImageJob(
     // THE single terminal settle (D-06): produced images × the rounded unit.
     // Only the path that actually transitioned a row settles; when the sweep
     // already closed the request (transitioned === 0) it owns the settle.
+    // CR-01: the same flip writes the ledger row `getCostUsageCents` prices.
     if (transitioned > 0) {
-      await settleCostHold(costHoldId, produced * unitCents);
+      await settleCostHold(costHoldId, produced * unitCents, {
+        imageUsage: imageSettleUsage(lead, produced),
+      });
     }
   } catch (err) {
     if (cancelObserved || controller.signal.aborted) {
@@ -473,7 +508,10 @@ export async function processImageJob(
         "cancelled",
         "image.cancelled",
       );
-      if (closed > 0) await settleCostHold(costHoldId, produced * unitCents);
+      if (closed > 0)
+        await settleCostHold(costHoldId, produced * unitCents, {
+          imageUsage: imageSettleUsage(lead, produced),
+        });
       return;
     }
     const code =
@@ -485,7 +523,10 @@ export async function processImageJob(
       "failed",
       code,
     );
-    if (closed > 0) await settleCostHold(costHoldId, produced * unitCents);
+    if (closed > 0)
+      await settleCostHold(costHoldId, produced * unitCents, {
+        imageUsage: imageSettleUsage(lead, produced),
+      });
   } finally {
     clearInterval(cancelWatcher);
     jobSignal?.removeEventListener("abort", onJobAbort);
@@ -521,6 +562,11 @@ export async function recoverStaleImageRequests(
       id: true,
       requestId: true,
       organizationId: true,
+      workspaceId: true,
+      userId: true,
+      chatId: true,
+      model: true,
+      engine: true,
       cancelRequestedAt: true,
       costHoldId: true,
       params: true,
@@ -573,7 +619,9 @@ export async function recoverStaleImageRequests(
     });
     const unitCents = readNumber(readParams(rows[0]!).unitCents) ?? 0;
     const holdId = rows.find((row) => row.costHoldId)?.costHoldId ?? "";
-    await settleCostHold(holdId, succeeded * unitCents);
+    await settleCostHold(holdId, succeeded * unitCents, {
+      imageUsage: imageSettleUsage(rows[0]!, succeeded),
+    });
   }
 
   if (failed > 0 || cancelled > 0) {

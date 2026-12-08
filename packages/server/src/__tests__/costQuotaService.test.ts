@@ -571,3 +571,91 @@ describe("settleCostHold concurrency (F6)", () => {
     });
   });
 });
+
+// ── CR-01: image spend reaches the ledger (never erased by a rebuild) ──────
+describe("settleCostHold imageUsage ledger row (CR-01)", () => {
+  const IMAGE_USAGE = {
+    organizationId: "org-1",
+    workspaceId: "ws-1",
+    userId: "u1",
+    chatId: "chat-1",
+    model: "sd15",
+    currency: "USD",
+    count: 2,
+  };
+
+  function primeCostHold(): void {
+    quotaHold.findUnique.mockResolvedValue({
+      id: "hImg",
+      userId: "u1",
+      kind: COST_KIND,
+      estimateCents: 6,
+      status: "pending",
+    } as never);
+    quotaHold.updateMany.mockResolvedValue({ count: 1 } as never);
+    quotaBalance.updateMany.mockResolvedValue({ count: 1 } as never);
+  }
+
+  it("writes ONE ledger row per produced image on the winning settle flip", async () => {
+    primeCostHold();
+    await settleCostHold("hImg", 4, { imageUsage: IMAGE_USAGE });
+
+    expect(usage.create).toHaveBeenCalledTimes(1);
+    const data = usage.create.mock.calls[0]![0].data;
+    expect(data).toEqual(
+      expect.objectContaining({
+        organizationId: "org-1",
+        workspaceId: "ws-1",
+        userId: "u1",
+        chatId: "chat-1",
+        model: "sd15",
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        currency: "USD",
+      }),
+    );
+    // 2 images × 2 cents = 4 cents = $0.04
+    expect(new Prisma.Decimal(data.totalCost).toNumber()).toBe(0.04);
+  });
+
+  it("writes NO row when the request produced nothing", async () => {
+    primeCostHold();
+    await settleCostHold("hImg", 0, { imageUsage: { ...IMAGE_USAGE, count: 0 } });
+    expect(usage.create).not.toHaveBeenCalled();
+  });
+
+  it("writes NO row when the flip loses (voided/settled elsewhere) — no second write", async () => {
+    primeCostHold();
+    quotaHold.updateMany.mockResolvedValue({ count: 0 } as never);
+    await settleCostHold("hImg", 4, { imageUsage: IMAGE_USAGE });
+    expect(usage.create).not.toHaveBeenCalled();
+  });
+
+  it("the written row is what getCostUsageCents prices and buildCostBalance preserves", async () => {
+    primeCostHold();
+    userTable.findUnique.mockResolvedValue(userWithLimit as never);
+    await settleCostHold("hImg", 4, { imageUsage: IMAGE_USAGE });
+
+    const written = usage.create.mock.calls[0]![0].data;
+    usage.findMany.mockResolvedValue([
+      {
+        totalCost: written.totalCost,
+        currency: written.currency,
+        promptTokens: 0,
+        completionTokens: 0,
+        model: written.model,
+      },
+    ] as never);
+    quotaHold.aggregate.mockResolvedValue({ _sum: { estimateCents: 0 } } as never);
+
+    const read = await getCostUsageCents("u1");
+    expect(read.usedCents).toBe(4);
+
+    const rebuilt = await buildCostBalance("u1");
+    expect(rebuilt.spentCents).toBe(4);
+    expect(quotaBalance.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ spentCents: 4 }) }),
+    );
+  });
+});

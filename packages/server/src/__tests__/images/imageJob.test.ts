@@ -360,7 +360,20 @@ describe("image service + job (direct tracer, A1111 path)", () => {
     );
 
     expect(mockSettle).toHaveBeenCalledTimes(1);
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "hold-1",
+      0,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({
+          organizationId: "org-1",
+          workspaceId: "workspace-1",
+          userId: "user-1",
+          chatId: "chat-1",
+          model: "sd15",
+          count: 1,
+        }),
+      }),
+    );
   });
 
   it("a second worker pass over the succeeded row performs no engine call and no settle", async () => {
@@ -475,7 +488,13 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
       "org-1/users/alice-a1b2c3/images/succeeded.png",
     );
     // produced count (1) × the single rounded unit (round(0.015 × 100) = 2).
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 2);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "hold-1",
+      2,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({ count: 1 }),
+      }),
+    );
   });
 
   it("recoverStaleImageRequests marks a stale row cancelled when cancelRequestedAt is set", async () => {
@@ -497,7 +516,13 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
     expect(summary.cancelled).toBe(1);
     expect(row.status).toBe("cancelled");
     expect(row.errorCode).toBe("image.cancelled");
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "hold-1",
+      0,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({ count: 0 }),
+      }),
+    );
     expect(result.requestId).toEqual(expect.any(String));
   });
 

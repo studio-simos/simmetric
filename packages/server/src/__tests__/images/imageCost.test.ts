@@ -309,7 +309,13 @@ describe("image cost — reserve, settle and release", () => {
 
     // produced = 2 → 2 × 2 = 4 (never round(2 × 1.5) = 3).
     expect(mockSettle).toHaveBeenCalledTimes(1);
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 4);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "hold-1",
+      4,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({ count: 2, model: "sd15" }),
+      }),
+    );
     expect(dbRows.filter((row) => row.status === "failed")).toHaveLength(1);
   });
 
@@ -321,7 +327,13 @@ describe("image cost — reserve, settle and release", () => {
     await processImageJob({ requestId });
 
     expect(mockSettle).toHaveBeenCalledTimes(1);
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "hold-1",
+      0,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({ count: 0 }),
+      }),
+    );
     expect(dbRows.every((row) => row.status === "failed")).toBe(true);
   });
 
@@ -347,7 +359,13 @@ describe("image cost — reserve, settle and release", () => {
       { bytes: Buffer.from("p2"), mime: "image/png" },
     ]);
     await processImageJob({ requestId });
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "hold-1",
+      0,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({ count: 2 }),
+      }),
+    );
   });
 
   it("an unlimited principal reserves nothing and still settles harmlessly", async () => {
@@ -360,6 +378,12 @@ describe("image cost — reserve, settle and release", () => {
 
     // Empty hold id: the real settleCostHold is a no-op on it.
     expect(mockSettle).toHaveBeenCalledTimes(1);
-    expect(mockSettle).toHaveBeenCalledWith("", 2);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "",
+      2,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({ count: 1 }),
+      }),
+    );
   });
 });

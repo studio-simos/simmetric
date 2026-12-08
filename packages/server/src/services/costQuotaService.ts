@@ -652,10 +652,31 @@ export interface SettleTokensFallback {
   model: string;
 }
 
+/**
+ * CR-01 (Phase 263 review) — the image-spend LEDGER row. The image pipeline
+ * charges through a `QuotaHold` (reserve + settle) only; without a
+ * `WorkspaceTokenUsage` row the settled spend is invisible to
+ * `getCostUsageCents` and is silently refunded by every `buildCostBalance`
+ * rebuild — a cost-wall bypass. The row is written INSIDE the settle
+ * transaction, and ONLY by the path whose conditional flip actually wins
+ * (`flip.count !== 0`): exactly one ledger row per settled request, and never
+ * a second one when the worker and the stale sweep race for the same hold.
+ */
+export interface SettleImageUsage {
+  organizationId: string;
+  workspaceId: string;
+  userId: string;
+  chatId?: string | null;
+  model: string;
+  currency: string | null;
+  /** Produced images this settle charges for; a row is written only when > 0. */
+  count: number;
+}
+
 export async function settleCostHold(
   holdId: string,
   actualCents: number | null,
-  opts?: { tokensFallback?: SettleTokensFallback },
+  opts?: { tokensFallback?: SettleTokensFallback; imageUsage?: SettleImageUsage },
 ): Promise<void> {
   if (!holdId) return; // unlimited path reserved nothing
   await prisma.$transaction(async (tx) => {
@@ -702,6 +723,30 @@ export async function settleCostHold(
       await tx.quotaBalance.updateMany({
         where: { userId: hold.userId, kind: hold.kind, spentCents: { gte: refund } },
         data: { spentCents: { decrement: refund } },
+      });
+    }
+    // CR-01: the image-spend ledger row rides the SAME transaction as the
+    // winning flip, so `getCostUsageCents` (the consumption truth) prices it
+    // and `buildCostBalance` preserves it across every rebuild. Token-kind
+    // holds are not image spend; a zero-produced request writes no row.
+    if (
+      opts?.imageUsage &&
+      opts.imageUsage.count > 0 &&
+      hold.kind !== TOKENS_KIND
+    ) {
+      await tx.workspaceTokenUsage.create({
+        data: {
+          organizationId: opts.imageUsage.organizationId,
+          userId: opts.imageUsage.userId,
+          workspaceId: opts.imageUsage.workspaceId,
+          chatId: opts.imageUsage.chatId ?? null,
+          model: opts.imageUsage.model,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          totalCost: new Prisma.Decimal(actual).div(100),
+          currency: opts.imageUsage.currency,
+        },
       });
     }
   });
