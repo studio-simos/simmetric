@@ -63,15 +63,19 @@ function isPrivateV4(host: string): boolean {
  *  `0177.0.0.1` → `127.0.0.1`), which is exactly the ambiguity a prefix match
  *  gets wrong; the regex fallback covers a string the parser rejects. */
 function destinationHost(url: string): string {
+  const trimmed = url.trim();
+  // A scheme-less provider base URL (`api.example.com:11434`, the spelling
+  // ollama-js tolerates) must classify the same as its http form — otherwise
+  // the parser throws, the host comes back empty, and a public FQDN is read as
+  // local. Normalize the missing scheme before parsing.
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
   try {
-    const parsed = new URL(url.trim());
-    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.hostname) {
-      return parsed.hostname.toLowerCase();
-    }
+    const parsed = new URL(candidate);
+    if (parsed.hostname) return parsed.hostname.toLowerCase();
   } catch {
     // fall through to the regex
   }
-  const m = /^https?:\/\/([^/?#]+)/i.exec(url.trim());
+  const m = /^https?:\/\/([^/?#]+)/i.exec(candidate);
   if (!m) return "";
   const rest = m[1] ?? "";
   const at = rest.lastIndexOf("@");
@@ -89,13 +93,12 @@ export function isLocalDestination(url: string): boolean {
   if (!host) return true; // non-http(s) transport — never leaves the machine
   if (isLoopbackHost(host)) return true;
   if (isPrivateV4(host)) return true;
-  // Docker/compose service names + mDNS: names that cannot resolve on the
-  // public internet. Only the RFC 6761/8375 special-use suffixes qualify —
-  // `.internal` and `.lan` are NOT a locality guarantee (a deployment can
-  // point one at a public resolver), and misclassifying those local would
-  // UNDER-report egress in the ledger. Everything else (an FQDN) is ONLINE
-  // even when it might resolve to a private address: the ledger must not
-  // under-report egress from a string it cannot prove local.
+  // Single-label names are the repo's compose convention (`http://ollama:11434`
+  // is the shipped default). A bare label cannot be resolved by the public DNS
+  // unless the deployment's own search domain appends a suffix, which is an
+  // operator-controlled choice — RESIDUAL ASSUMPTION: a deployment whose
+  // resolver expands `ollama` to a public FQDN would have its ledger read as
+  // local. `.local` / `.home.arpa` are the only suffixes with an RFC guarantee.
   if (!host.includes(".")) return true;
   if (host.endsWith(".local") || host.endsWith(".home.arpa")) {
     return true;

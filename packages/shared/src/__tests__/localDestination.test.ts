@@ -46,6 +46,9 @@ describe("isLocalDestination", () => {
     // a public resolver, so they must not under-report egress to the ledger.
     "http://host.docker.internal:11434",
     "https://nas.lan",
+    // Scheme-less spelling of a public FQDN: must agree with its http form.
+    "api.example.com:11434",
+    "api.openai.com/v1",
   ])("classifies %s as online", (url) => {
     expect(isLocalDestination(url)).toBe(false);
   });
