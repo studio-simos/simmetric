@@ -12,6 +12,8 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin, requirePermission } from "../middleware/rbac";
 import { assertSectionModify } from "../services/visibilityService"; // Phase 219 (SETP-02): section-modify gate
 import { createProviderSchema, updateProviderSchema, probeProviderSchema, updateProviderModelSchema } from "@simmetric-chat/shared";
+import { imageModelCatalogSchema } from "@simmetric-chat/shared";
+import { requireFeature } from "../middleware/license";
 import { maskApiKey } from "../services/encryptionService";
 import * as providerService from "../services/providerService";
 import { getEnv } from "../config/env";
@@ -47,6 +49,27 @@ router.get("/models/available", requirePermission("provider:read"), async (req: 
     res.status(500).json({ error: "Internal server error" });
   }
 });
+
+// GET /models/image — Phase 264 (IMG-04, D-03/D-28): the image-model catalog
+// the composer picks from. A DEDICATED gate on purpose — `image:generate` +
+// `image_generation`, never `provider:read`: whoever may generate an image
+// must be able to choose a model without admin provider privileges. Must be
+// before /:id routes (same reason as /models/available).
+router.get(
+  "/models/image",
+  requirePermission("image:generate"),
+  requireFeature("image_generation"),
+  async (_req: Request, res: Response) => {
+    try {
+      const models = await providerService.listImageModels();
+      res.json(imageModelCatalogSchema.parse({ models }));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error("[providers] Error listing image models", { error: message });
+      res.status(500).json({ error: "Internal server error" });
+    }
+  },
+);
 
 // POST /probe — Phase 258 (PROV-07, D-06): dry-run discovery BEFORE saving.
 // Must be before /:id routes to avoid route conflicts (same reason as

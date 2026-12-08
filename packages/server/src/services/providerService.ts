@@ -24,7 +24,7 @@ import { buildGeminiRequestBody, extractGeminiText } from "./geminiRequest";
 // (the ollama arm rides the client-method wrapper — one row per call).
 import { recordProviderCall } from "./privacyLedgerService";
 import type { AbortableAsyncIterator, ProgressResponse } from "ollama";
-import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, IMAGE_MAX_DISCOVERED_MODELS, IMAGE_MAX_RESPONSE_BYTES, type ProviderConfig, type ProviderType, type EndpointType } from "@simmetric-chat/shared";
+import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, IMAGE_MAX_DISCOVERED_MODELS, IMAGE_MAX_RESPONSE_BYTES, IMAGE_ENGINES, type ProviderConfig, type ProviderType, type EndpointType, type ImageModelCatalogEntry } from "@simmetric-chat/shared";
 // Phase 263 (F7): model discovery is egress too. The shared destination-keyed
 // guard runs before any dispatch so an air-gapped install cannot discover
 // models over the network while generation is already blocked.
@@ -205,14 +205,56 @@ export async function listAvailableProviders(userId?: string) {
     .filter((p): p is NonNullable<typeof p> => p !== null);
 }
 
+/**
+ * Phase 264 (IMG-04, D-03/D-28) — the composer's image-model catalog.
+ *
+ * A SIBLING of `listAvailableProviders`, never a loosening of it: the chat
+ * picker keeps hiding image rows. This projection returns only enabled image
+ * providers with their enabled+available `isImage` models, flattened to the
+ * allowlisted fields the shared `imageModelCatalogEntrySchema` pins (id, name,
+ * model, engine, price, locality). `apiKey`, `baseUrl` and adapter text never
+ * leave the server. A provider whose engine is missing or outside the closed
+ * vocabulary contributes no entries rather than an invalid row.
+ */
+export async function listImageModels(): Promise<ImageModelCatalogEntry[]> {
+  const providers = await prisma.provider.findMany({
+    where: { isEnabled: true, kind: "image" },
+    include: {
+      models: {
+        where: { isEnabled: true, isAvailable: true, isImage: true },
+        orderBy: { name: "asc" },
+      },
+    },
+    orderBy: { name: "asc" },
+  });
+
+  const entries: ImageModelCatalogEntry[] = [];
+  for (const provider of providers) {
+    const engine = provider.imageEngine;
+    if (!engine || !(IMAGE_ENGINES as readonly string[]).includes(engine)) continue;
+    for (const model of provider.models) {
+      entries.push({
+        id: model.id,
+        providerId: provider.id,
+        providerName: provider.name,
+        name: model.name,
+        model: model.name,
+        engine: engine as ImageModelCatalogEntry["engine"],
+        pricePerImage:
+          model.pricePerImage != null ? Number(model.pricePerImage) : null,
+        isLocal: model.isLocal === true,
+      });
+    }
+  }
+  return entries;
+}
+
 export async function getProvider(id: string) {
   return prisma.provider.findUnique({
     where: { id },
     include: { models: true },
   });
-}
-
-export async function createProvider(data: {
+}export async function createProvider(data: {
   name: string;
   type: string;
   // Phase 258 (PROV-04, D-08): only a `generic` provider carries it; the

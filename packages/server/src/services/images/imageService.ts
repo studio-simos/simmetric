@@ -384,6 +384,26 @@ export async function getImageRequest(requestId: string, actor: ImageActor) {
 }
 
 /**
+ * Phase 264 (IMG-04, D-07/D-22) — the chat-scoped image list the result card
+ * hydrates from after a reload.
+ *
+ * Actor-scoped on `userId` + `workspaceId` exactly like the 263 status route:
+ * a shared chat's member sees the workspace gallery (plan 02) but never
+ * another user's card. `chatId` narrows to one conversation; `deletedAt: null`
+ * excludes a soft-deleted row from the card.
+ */
+export async function listImagesForChat(
+  workspaceId: string,
+  chatId: string,
+  userId: string,
+) {
+  return prisma.generatedImage.findMany({
+    where: { workspaceId, chatId, userId, deletedAt: null },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+}
+
+/**
  * Resolve one image row for the authenticated streaming route. The row must
  * belong to the actor and its workspace; anything else resolves to null, the
  * same shape as a missing row.

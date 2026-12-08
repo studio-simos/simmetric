@@ -1,0 +1,241 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  models: [] as Array<Record<string, unknown>>,
+  modelsLoading: false,
+  modelsError: false,
+  refetch: vi.fn(),
+  createMutate: vi.fn(),
+  cancelMutate: vi.fn(),
+  status: undefined as unknown,
+  list: [] as Array<Record<string, unknown>>,
+}));
+
+vi.mock("@/queries/use-image-models", () => ({
+  useImageModels: () => ({
+    data: state.models,
+    isLoading: state.modelsLoading,
+    isError: state.modelsError,
+    refetch: state.refetch,
+  }),
+}));
+
+vi.mock("@/queries/use-images", () => ({
+  useCreateImageRequest: () => ({ mutate: state.createMutate, isPending: false }),
+  useImageRequestStatus: () =>
+    state.status ?? { data: undefined, isError: false, refetch: vi.fn() },
+  useChatImages: () => ({ data: state.list, isLoading: false, isError: false }),
+  useCancelImageRequest: () => ({ mutate: state.cancelMutate, isPending: false }),
+}));
+
+vi.mock("@/lib/api", () => {
+  class ApiError extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  }
+  return {
+    ApiError,
+    apiDownload: vi.fn(async () => ({
+      blob: new Blob(["image-bytes"], { type: "image/png" }),
+      filename: null,
+    })),
+  };
+});
+
+import "@/i18n";
+import { i18n } from "@/i18n";
+import { ImageGenerationPopover } from "@/components/chat/image-generation-popover";
+import { ImageRequestCards } from "@/components/chat/image-request-cards";
+
+const CHAT_ID = "dddddddd-0000-4000-8000-0000000000d1";
+
+const OPENAI_MODEL = {
+  id: "model-openai-1",
+  providerId: "prov-openai",
+  providerName: "OpenAI",
+  name: "gpt-image-1",
+  model: "gpt-image-1",
+  engine: "openai",
+  pricePerImage: 0.04,
+  isLocal: false,
+};
+
+const A1111_MODEL = {
+  id: "model-a1111-1",
+  providerId: "prov-a1111",
+  providerName: "Local A1111",
+  name: "sd15",
+  model: "sd15",
+  engine: "a1111",
+  pricePerImage: null,
+  isLocal: true,
+};
+
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeEach(() => {
+  state.models = [OPENAI_MODEL];
+  state.modelsLoading = false;
+  state.modelsError = false;
+  state.createMutate = vi.fn();
+  state.cancelMutate = vi.fn();
+  state.status = undefined;
+  state.list = [];
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver =
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver ?? ResizeObserverStub;
+  URL.createObjectURL = vi.fn(() => "blob:image-1");
+  URL.revokeObjectURL = vi.fn();
+});
+
+function openPanel() {
+  const trigger = screen.getByRole("button", { name: i18n.t("image.composer.button") });
+  fireEvent.click(trigger);
+  return screen.getByRole("dialog");
+}
+
+describe("ImageGenerationPopover", () => {
+  it("submits one request for one prompt and sends the engine's default preset", () => {
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const panel = openPanel();
+
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.promptLabel")), {
+      target: { value: "a cat riding a bike" },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.submit") }),
+    );
+
+    expect(state.createMutate).toHaveBeenCalledTimes(1);
+    expect(state.createMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatId: CHAT_ID,
+        modelId: "model-openai-1",
+        prompt: "a cat riding a bike",
+        count: 1,
+        width: 1024,
+        height: 1024,
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it("blocks generation without a conversation and never opens the panel", () => {
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={null} />);
+    const trigger = screen.getByRole("button", { name: i18n.t("image.composer.button") });
+
+    expect(trigger).toHaveAttribute("aria-disabled", "true");
+    expect(trigger).toHaveAttribute("title", i18n.t("image.composer.noThread"));
+
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows promptRequired for a whitespace-only prompt and never posts", () => {
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const panel = openPanel();
+
+    fireEvent.change(within(panel).getByLabelText(i18n.t("image.composer.promptLabel")), {
+      target: { value: "   " },
+    });
+    fireEvent.click(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.submit") }),
+    );
+
+    expect(state.createMutate).not.toHaveBeenCalled();
+    expect(within(panel).getByRole("alert").textContent).toBe(
+      i18n.t("image.composer.promptRequired"),
+    );
+  });
+
+  it("shows the A1111-only advanced fields only when the engine is a1111", () => {
+    state.models = [A1111_MODEL];
+    const { unmount } = render(
+      <ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />,
+    );
+    const panel = openPanel();
+    expect(
+      within(panel).getByRole("button", { name: i18n.t("image.composer.advanced") }),
+    ).toBeTruthy();
+    unmount();
+
+    state.models = [OPENAI_MODEL];
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const openaiPanel = openPanel();
+    expect(
+      within(openaiPanel).queryByRole("button", { name: i18n.t("image.composer.advanced") }),
+    ).toBeNull();
+  });
+
+  it("shows the no-model empty state instead of an empty select", () => {
+    state.models = [];
+    render(<ImageGenerationPopover workspaceId="ws-1" chatId={CHAT_ID} />);
+    const panel = openPanel();
+    expect(panel.textContent).toContain(i18n.t("image.composer.noModels"));
+    expect(panel.textContent).toContain(i18n.t("image.composer.openProviders"));
+    expect(within(panel).queryByRole("combobox")).toBeNull();
+  });
+
+  it("renders one card for one chat-scoped row (tracer: one prompt -> one card)", async () => {
+    state.list = [
+      {
+        imageId: "img-1",
+        requestId: "req-1",
+        chatId: CHAT_ID,
+        engine: "a1111",
+        prompt: "MASKED:a cat",
+        status: "succeeded",
+        progress: 100,
+        errorCode: null,
+        mimeType: "image/png",
+        sizeBytes: 12,
+        width: 512,
+        height: 512,
+        costCents: 2,
+        currency: "USD",
+        createdAt: "2026-12-08T08:00:00.000Z",
+      },
+    ];
+    state.status = {
+      data: {
+        requestId: "req-1",
+        images: [
+          {
+            imageId: "img-1",
+            status: "succeeded",
+            progress: 100,
+            errorCode: null,
+            mimeType: "image/png",
+            sizeBytes: 12,
+            width: 512,
+            height: 512,
+            costCents: 2,
+            currency: "USD",
+          },
+        ],
+      },
+      isError: false,
+      refetch: vi.fn(),
+    };
+
+    render(<ImageRequestCards workspaceId="ws-1" chatId={CHAT_ID} />);
+
+    expect(await screen.findByRole("img")).toBeInTheDocument();
+    expect(screen.getByText(i18n.t("image.card.title"))).toBeTruthy();
+    expect(screen.getByRole("img").getAttribute("alt")).toBe(
+      i18n.t("image.card.alt", { prompt: "MASKED:a cat" }),
+    );
+  });
+});

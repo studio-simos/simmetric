@@ -24,6 +24,7 @@ import { OfflineNotice } from "@/components/pwa/offline-notice";
 import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
 import { Composer } from "@/components/chat/composer";
+import { ImageRequestCards } from "@/components/chat/image-request-cards";
 import { ModelSelector } from "@/components/chat/model-selector";
 import { PlanBanner } from "@/components/chat/plan-banner";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -632,6 +633,11 @@ export function ChatView({ threadId }: { threadId?: string }) {
                   />
                 </Fragment>
               ))}
+              {/* D-04/D-07: synthetic image cards, recovered from the server
+                  by chatId after a reload — never a ChatMessage. */}
+              {threadId !== undefined && workspaceId !== null ? (
+                <ImageRequestCards workspaceId={workspaceId} chatId={threadId} />
+              ) : null}
             </div>
           </>
         )}
@@ -661,6 +667,9 @@ export function ChatView({ threadId }: { threadId?: string }) {
             skillsError={skillsQuery.isError}
             onRetrySkills={() => void skillsQuery.refetch()}
             sendBlocked={selectedModel === null || !isOnline}
+            imageWorkspaceId={workspaceId}
+            imageChatId={threadId ?? null}
+            imageDisabled={!isOnline}
             modelSlot={
               <ModelSelector
                 models={availableModels}

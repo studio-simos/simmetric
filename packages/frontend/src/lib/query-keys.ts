@@ -243,6 +243,19 @@ export const queryKeys = {
     list: (archiveId: string) => ["ocr", "list", archiveId] as const,
     job: (archiveId: string, jobId: string) => ["ocr", "job", archiveId, jobId] as const,
   },
+  /**
+   * Phase 264 (IMG-04) — the composer's image surfaces. `list` is the
+   * chat-scoped hydration read, `status` the 263 polling route and `models`
+   * the dedicated image-model catalog.
+   */
+  images: {
+    all: ["images"] as const,
+    list: (workspaceId: string, chatId: string | null) =>
+      ["images", "list", workspaceId, chatId ?? "none"] as const,
+    status: (workspaceId: string, requestId: string) =>
+      ["images", "status", workspaceId, requestId] as const,
+    models: ["images", "models"] as const,
+  },
   /** The enterprise audit log (`/event-logs`), licence + `eventlog:read` gated. */
   eventLog: {
     list: (query: string) => ["eventLog", "list", query] as const,

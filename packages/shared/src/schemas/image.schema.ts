@@ -132,3 +132,54 @@ export const imageCancelResponseSchema = z.object({
   requestId: z.string().uuid(),
 });
 export type ImageCancelResponse = z.infer<typeof imageCancelResponseSchema>;
+
+/**
+ * Phase 264 (IMG-04, D-03/D-28) — the composer's image-model catalog.
+ *
+ * A dedicated projection: only non-sensitive provider/model fields may cross
+ * to the browser. `apiKey`, `baseUrl` and any adapter text never serialize.
+ * `pricePerImage` is the per-image price in the model currency (null when no
+ * price is configured — the composer shows the same "no price" state as the
+ * server's zero rule).
+ */
+export const imageModelCatalogEntrySchema = z.object({
+  id: z.string().min(1),
+  providerId: z.string().min(1),
+  providerName: z.string(),
+  name: z.string().min(1),
+  model: z.string().min(1),
+  engine: imageEngineSchema,
+  pricePerImage: z.number().min(0).nullable(),
+  isLocal: z.boolean(),
+});
+export type ImageModelCatalogEntry = z.infer<typeof imageModelCatalogEntrySchema>;
+
+/** GET /providers/models/image response. */
+export const imageModelCatalogSchema = z.object({
+  models: z.array(imageModelCatalogEntrySchema),
+});
+export type ImageModelCatalog = z.infer<typeof imageModelCatalogSchema>;
+
+/**
+ * Phase 264 (IMG-04, D-07/D-17/D-22) — one chat-scoped gallery row.
+ *
+ * The 263 status row fields PLUS the request anchor, the stored DLP-masked
+ * prompt (never the client draft), the row's engine (provenance is read from
+ * it, never inferred from the currently selected model) and its creation time.
+ * Extends `imageStatusRowSchema` additively — the card polls the same fields.
+ */
+export const imageGalleryRowSchema = imageStatusRowSchema.extend({
+  requestId: z.string().uuid(),
+  chatId: z.string().uuid().nullable(),
+  engine: imageEngineSchema,
+  prompt: z.string(),
+  createdAt: z.string(),
+});
+export type ImageGalleryRow = z.infer<typeof imageGalleryRowSchema>;
+
+/** GET /workspaces/:workspaceId/images?chatId= response. */
+export const imageGalleryListResponseSchema = z.object({
+  items: z.array(imageGalleryRowSchema),
+  nextCursor: z.string().nullable(),
+});
+export type ImageGalleryListResponse = z.infer<typeof imageGalleryListResponseSchema>;

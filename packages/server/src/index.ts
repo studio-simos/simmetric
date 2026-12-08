@@ -116,6 +116,9 @@ import chatTokenRoutes from "./routes/chatTokens";
 // Phase 263 (IMG-02/IMG-05): the image request lifecycle — generation submit,
 // status polling, authenticated file streaming and cancel.
 import imageRoutes from "./routes/images";
+// Phase 264 (IMG-04, D-07/D-22): the chat-scoped image list behind the
+// composer's result card.
+import imageGalleryRoutes from "./routes/imageGallery";
 // quick 261015-gou: the member-facing per-chat/today cost endpoints, wired
 // for the FIRST time here (the 203-03 file was never mounted; billedByCurrency
 // = the client dashboard's expense dimension).
@@ -915,6 +918,11 @@ export function createApp(): Express {
   // workspace router; every route carries its own auth/tenant/permission/
   // feature chain. No widget or public mount.
   app.use("/api/workspaces", imageRoutes);
+  // Phase 264 (IMG-04, D-07/D-22): the chat-scoped image list. Mounted after
+  // the lifecycle router; its `/:workspaceId/images` path is distinct from
+  // `/:workspaceId/images/:imageId/file`, so registration order is a
+  // read-order convention only.
+  app.use("/api/workspaces", imageGalleryRoutes);
   // quick 261015-gou: the member cost endpoints (per-chat + today) — the
   // client expense dashboard's data source, mounted BELOW the token routes
   // (Express matches in registration order; paths are distinct so the

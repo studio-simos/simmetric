@@ -507,6 +507,10 @@ export {
   imageStatusRowSchema,
   imageStatusResponseSchema,
   imageCancelResponseSchema,
+  imageModelCatalogEntrySchema,
+  imageModelCatalogSchema,
+  imageGalleryRowSchema,
+  imageGalleryListResponseSchema,
 } from "./image.schema";
 export type {
   ImageEngineInput,
@@ -517,5 +521,9 @@ export type {
   ImageStatusRow,
   ImageStatusResponse,
   ImageCancelResponse,
+  ImageModelCatalogEntry,
+  ImageModelCatalog,
+  ImageGalleryRow,
+  ImageGalleryListResponse,
 } from "./image.schema";
 

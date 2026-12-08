@@ -19,6 +19,7 @@ import type { CustomSkillRow } from "@/lib/skill-row-normalize";
 import { cn } from "@/lib/utils";
 import { ArchiveAttachPicker } from "./archive-attach-picker";
 import { AttachmentChip } from "./attachment-chip";
+import { ImageGenerationPopover } from "./image-generation-popover";
 import { SKILLS_PALETTE_MAX_ROWS, SkillsPalette } from "./skills-palette";
 import type { AttachedDocument } from "./use-chat-attachment";
 import { toBcp47, useSpeechRecognition } from "./use-speech-recognition";
@@ -66,6 +67,11 @@ export interface ComposerProps {
   skillsLoading?: boolean;
   skillsError?: boolean;
   onRetrySkills?: () => void;
+  /** Phase 264 (IMG-04): the image-generation entry's workspace + chat. */
+  imageWorkspaceId?: string | null;
+  imageChatId?: string | null;
+  /** Streaming/offline: the image trigger follows its siblings. */
+  imageDisabled?: boolean;
 }
 
 export function Composer({
@@ -84,6 +90,9 @@ export function Composer({
   skillsLoading = false,
   skillsError = false,
   onRetrySkills,
+  imageWorkspaceId = null,
+  imageChatId = null,
+  imageDisabled = false,
 }: ComposerProps) {
   const { t, i18n } = useTranslation();
   const [value, setValue] = useState("");
@@ -448,6 +457,11 @@ export function Composer({
                 />
               </PopoverContent>
             </Popover>
+            <ImageGenerationPopover
+              workspaceId={imageWorkspaceId}
+              chatId={imageChatId}
+              disabled={imageDisabled || isStreaming}
+            />
           </div>
           {isStreaming ? (
             <button
