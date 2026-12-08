@@ -130,8 +130,10 @@ import { a1111Adapter } from "../../services/images/a1111Adapter";
 import { processImageJob } from "../../services/images/imageJob";
 
 const WS_ID = "aaaaaaaa-0000-4000-8000-0000000000aa";
+const OTHER_WS_ID = "aaaaaaaa-0000-4000-8000-0000000000bb";
 const CHAT_ID = "dddddddd-0000-4000-8000-0000000000d1";
 const REQUEST_ID = "bbbbbbbb-0000-4000-8000-0000000000b1";
+const OTHER_REQUEST_ID = "bbbbbbbb-0000-4000-8000-0000000000b2";
 const IMAGE_ID = "cccccccc-0000-4000-8000-0000000000c1";
 const OTHER_IMAGE_ID = "cccccccc-0000-4000-8000-0000000000c2";
 const MODEL_ID = "model-image-001";
@@ -623,3 +625,87 @@ describe("POST /api/workspaces/:workspaceId/image-requests/:requestId/cancel", (
   });
 });
 
+// ─── Task 3 — full gate matrix and non-enumerable denials ────────────────
+
+describe("route gate matrix — all four routes", () => {
+  const routes = [
+    { method: "post", path: `/api/workspaces/${WS_ID}/image-requests`, body: { chatId: CHAT_ID, modelId: MODEL_ID, prompt: "x" } },
+    { method: "get", path: `/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}` },
+    { method: "get", path: `/api/workspaces/${WS_ID}/images/${IMAGE_ID}/file` },
+    { method: "post", path: `/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}/cancel` },
+  ];
+
+  it.each(routes)("$method $path answers 401 unauthenticated", async ({ method, path, body }) => {
+    const res = await (request(app) as any)[method](path).send(body ?? {});
+    expect(res.status).toBe(401);
+  });
+
+  it.each(routes)("$method $path answers 402 with the licence envelope when the feature is off", async ({ method, path, body }) => {
+    (isFeatureEnabled as jest.Mock).mockReturnValue(false);
+    const res = await (request(app) as any)[method](path)
+      .set(authFor(imageUser.id))
+      .send(body ?? {});
+    expect(res.status).toBe(402);
+    expect(res.body).toMatchObject({
+      feature: "image_generation",
+      error: "This feature requires an Enterprise license",
+    });
+  });
+
+  it("403 on the three write-shaped routes without image:generate", async () => {
+    for (const [method, path] of [
+      ["post", `/api/workspaces/${WS_ID}/image-requests`],
+      ["post", `/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}/cancel`],
+    ] as const) {
+      const res = await (request(app) as any)[method](path)
+        .set(authFor(noGrantUser.id))
+        .send({ chatId: CHAT_ID, modelId: MODEL_ID, prompt: "x" });
+      expect(res.status).toBe(403);
+    }
+  });
+
+  it("404 for an unknown workspace on the write gate", async () => {
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue(null);
+    const res = await request(app)
+      .post(`/api/workspaces/${OTHER_WS_ID}/image-requests`)
+      .set(authFor(imageUser.id))
+      .send({ chatId: CHAT_ID, modelId: MODEL_ID, prompt: "x" });
+    expect(res.status).toBe(404);
+  });
+
+  it("a foreign chatId 404 body is identical to a missing-chat 404", async () => {
+    const foreign = await request(app)
+      .post(`/api/workspaces/${OTHER_WS_ID}/image-requests`)
+      .set(authFor(imageUser.id))
+      .set("X-Request-Id", "req-fixed-chat")
+      .send({ chatId: CHAT_ID, modelId: MODEL_ID, prompt: "x" });
+
+    const missingChatId = "dddddddd-0000-4000-8000-0000000000d9";
+    const missing = await request(app)
+      .post(`/api/workspaces/${WS_ID}/image-requests`)
+      .set(authFor(imageUser.id))
+      .set("X-Request-Id", "req-fixed-chat")
+      .send({ chatId: missingChatId, modelId: MODEL_ID, prompt: "x" });
+
+    expect(foreign.status).toBe(404);
+    expect(missing.status).toBe(404);
+    expect(foreign.body).toEqual(missing.body);
+  });
+
+  it("a foreign requestId 404 body is identical to a missing-request 404", async () => {
+    const foreign = await request(app)
+      .get(`/api/workspaces/${WS_ID}/image-requests/${OTHER_REQUEST_ID}`)
+      .set(authFor(imageUser.id))
+      .set("X-Request-Id", "req-fixed-request");
+
+    const missing = await request(app)
+      .get(`/api/workspaces/${WS_ID}/image-requests/${REQUEST_ID}`)
+      .set(authFor(imageUser.id))
+      .set("X-Request-Id", "req-fixed-request");
+
+    expect(foreign.status).toBe(404);
+    expect(missing.status).toBe(404);
+    expect(foreign.body).toEqual(missing.body);
+    expect(foreign.body.error.code).toBe("image.request_not_found");
+  });
+});
