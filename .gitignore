@@ -148,3 +148,5 @@ src-tauri/binaries/
 src-tauri/runtime/
 src-tauri/gen/
 .cache/tauri/
+# Spike matrix build cache and logs (scripts/tauri/spike-matrix.cjs).
+.cache/tauri-spike/

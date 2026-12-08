@@ -164,8 +164,8 @@ fn install_signal_shutdown(app: AppHandle) {
     }
     SIGNAL_WRITE_FD.store(fds[1], Ordering::SeqCst);
     unsafe {
-        libc::signal(libc::SIGTERM, on_terminate_signal as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_terminate_signal as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_terminate_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_terminate_signal as *const () as libc::sighandler_t);
     }
     std::thread::spawn(move || {
         let mut file = unsafe { std::fs::File::from_raw_fd(fds[0]) };

@@ -374,8 +374,14 @@ function launchApp({ binary, home, logPath }) {
   fs.mkdirSync(env.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 });
   if (binary.endsWith('.AppImage')) {
     env.APPIMAGE_EXTRACT_AND_RUN = '1';
-    if (!env.WEBKIT_DISABLE_DMABUF_RENDERER) env.WEBKIT_DISABLE_DMABUF_RENDERER = '1';
   }
+  // Headless Xvfb has no GPU and no compositor: force the software paths so
+  // WebKitGTK builds a window instead of aborting on DMA-BUF/GL probing.
+  if (!env.WEBKIT_DISABLE_DMABUF_RENDERER) env.WEBKIT_DISABLE_DMABUF_RENDERER = '1';
+  if (!env.WEBKIT_DISABLE_COMPOSITING_MODE) env.WEBKIT_DISABLE_COMPOSITING_MODE = '1';
+  if (!env.LIBGL_ALWAYS_SOFTWARE) env.LIBGL_ALWAYS_SOFTWARE = '1';
+  if (!env.GDK_BACKEND) env.GDK_BACKEND = 'x11';
+  if (!env.NO_AT_BRIDGE) env.NO_AT_BRIDGE = '1';
   const fd = fs.openSync(logPath, 'a');
   const child = spawn(binary, [], { env, detached: false, stdio: ['ignore', fd, fd] });
   child.on('error', () => {});
@@ -443,6 +449,7 @@ async function runSmoke(opts) {
       return 1;
     }
     report.pass('non-root', `uid ${typeof process.getuid === 'function' ? process.getuid() : 'n/a'}`);
+    report.pass('node-runtime', process.version);
 
     if (!fs.existsSync(opts.binary)) {
       report.fail('artifact', `binary not found: ${opts.binary}`);
@@ -692,12 +699,14 @@ async function runSmoke(opts) {
     };
 
     if (opts.ragProvider === 'pgvector') {
-      const extension = psql("SELECT extname FROM pg_extension WHERE extname = 'vector'");
-      if (extension !== 'vector') {
+      const extension = psql(
+        "SELECT extname || ' ' || extversion FROM pg_extension WHERE extname = 'vector'",
+      );
+      if (!extension.startsWith('vector ')) {
         report.fail('pg-extension', `CREATE EXTENSION vector not present (got ${JSON.stringify(extension)})`);
         return 1;
       }
-      report.pass('pg-extension');
+      report.pass('pg-extension', extension);
 
       const count = Number(psql('SELECT count(*) FROM chunk_vectors_384'));
       if (!Number.isFinite(count) || count < 1) {
@@ -988,7 +997,7 @@ function selfTest() {
 function reexecUnderXvfb(argv) {
   const inner = [process.execPath, __filename, ...argv].map(shellQuote).join(' ');
   const command =
-    'gnome-keyring-daemon --unlock </dev/null >/dev/null 2>&1 || true; ' +
+    "printf '\\n' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true; " +
     `exec xvfb-run -a ${inner}`;
   const result = spawnSync('dbus-run-session', ['--', 'bash', '-c', command], {
     stdio: 'inherit',

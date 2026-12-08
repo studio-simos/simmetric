@@ -246,8 +246,18 @@ export DEBIAN_FRONTEND=noninteractive
 echo "[build] ubuntu:22.04 packages + Node 26 + Rust"
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \\
-  ca-certificates curl git build-essential pkg-config libssl-dev file xz-utils \\
+  ca-certificates curl git build-essential pkg-config libssl-dev file xz-utils libfuse2 \\
   libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev
+
+# The dev tree links two PRIVATE sibling repos that the public CI tree strips
+# (prepare-public-release.cjs). Empty, name-matching stubs let the frozen
+# lockfile resolve without pulling private code into the artifact; the staged
+# runtime drops them again below.
+mkdir -p /simmetric-saas /simmetric-enterprise
+printf '%s\\n' '{"name":"@simmetric-chat/saas","version":"0.0.0","main":"index.js"}' > /simmetric-saas/package.json
+printf '%s\\n' 'module.exports = {};' > /simmetric-saas/index.js
+printf '%s\\n' '{"name":"@simmetric-chat/enterprise","version":"0.0.0","main":"index.js"}' > /simmetric-enterprise/package.json
+printf '%s\\n' 'module.exports = {};' > /simmetric-enterprise/index.js
 
 curl -fsSL https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz -o /tmp/node.tar.xz
 tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
@@ -259,23 +269,111 @@ export CARGO_HOME=/cache/cargo
 export RUSTUP_HOME=/cache/rustup
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \\
   | sh -s -- -y --default-toolchain stable --profile minimal
-export PATH="$CARGO_HOME/bin:$PATH"
+export PATH="$CARGO_HOME/bin:/usr/local/bin:$PATH"
+rustup default stable
+rustup target add wasm32-unknown-unknown
+# Turbo 2 runs tasks in strict env mode and filters CARGO_HOME/RUSTUP_HOME, so
+# rustup must also be reachable at its conventional ~/.cargo and ~/.rustup
+# paths. Symlink them at the cache mount instead of duplicating the toolchain.
+ln -sfn /cache/cargo "$HOME/.cargo"
+ln -sfn /cache/rustup "$HOME/.rustup"
 rustc --version
+# CI pins wasm-pack 0.15.1 (ci.yml); packages/wasm-core's build needs it.
+cargo install wasm-pack --version 0.15.1 --locked --root /usr/local
+wasm-pack --version
 
 cd /work
 export TURBO_FORCE=true
-pnpm install --frozen-lockfile
+# The host has an allowBuilds config; a bare container does not, and pnpm
+# would skip @prisma/engines' schema-engine download (needed by
+# prepare-desktop.cjs) and the other native postinstalls.
+pnpm install --frozen-lockfile \\
+  --allow-build=@prisma/engines --allow-build=prisma --allow-build=@prisma/client \\
+  --allow-build=sharp --allow-build=esbuild --allow-build=@swc/core \\
+  --allow-build=tesseract.js --allow-build=@parcel/watcher --allow-build=msw \\
+  --allow-build=ssh2 --allow-build=cpu-features --allow-build=protobufjs \\
+  --allow-build=unrs-resolver
 pnpm db:generate
 pnpm --filter @simmetric-chat/shared build
 pnpm --filter @simmetric-chat/wasm-core-node build
 pnpm build
 node scripts/tauri/prepare-desktop.cjs
 
+# Private sibling links resolved through the stubs above must not reach the
+# artifact (community build, no private code). pnpm deploy may have preserved
+# them as symlinks; a dangling one would abort the Tauri resource copy.
+for name in saas enterprise; do
+  rm -rf "/work/src-tauri/runtime/server/node_modules/@simmetric-chat/\${name}"
+  rm -rf "/work/src-tauri/runtime/collector/node_modules/@simmetric-chat/\${name}"
+done
+
+# esbuild is a build-time tool that survived the production deploy (both the
+# flat 'esbuild' package and '@esbuild/linux-x64'). linuxdeploy treats its
+# statically linked ELF as a fatal patchelf error, and no runtime code imports
+# it.
+find /work/src-tauri/runtime -name esbuild -type f -delete
+
 echo "[build] asserting the staged runtime before tauri build"
 node /scripts/assert-runtime.js
 
 echo "[build] tauri build (deb + appimage)"
+# Tauri's AppImage bundler shells out to linuxdeploy, itself an AppImage. The
+# build container has no FUSE mount; extract-and-run is the supported path.
+export APPIMAGE_EXTRACT_AND_RUN=1
+rm -f /work/src-tauri/target/release/bundle/deb/*.deb
+rm -f /work/src-tauri/target/release/bundle/appimage/*.AppImage
+set +e
 pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles deb,appimage
+TAURI_BUILD_RC=$?
+set -e
+
+if [ "\${TAURI_BUILD_RC}" -ne 0 ]; then
+  # linuxdeploy resolves NEEDED libraries only from system paths; the bundled
+  # node_modules/@img/sharp-* pair is invisible to it even though ldd resolves
+  # the RPATH, so Tauri's AppImage step aborts. The .deb built by the same
+  # command already carries the complete payload, so assemble the AppImage from
+  # it with Tauri's own linuxdeploy-plugin-appimage. Same binary, same
+  # resources, same AppImage runtime; only linuxdeploy's dependency pass is
+  # skipped (the target distro supplies WebKitGTK/GTK, as the .deb does).
+  echo "[build] Tauri linuxdeploy failed; assembling the AppImage from the .deb payload"
+  DEB="$(find /work/src-tauri/target/release/bundle/deb -name '*.deb' | head -n 1)"
+  if [ -z "\${DEB}" ]; then
+    echo "MISSING_DEB"
+    exit 1
+  fi
+  WORK=/work/src-tauri/target/release/bundle/appimage-manual
+  rm -rf "\${WORK}"
+  mkdir -p "\${WORK}/AppDir" "\${WORK}/out"
+  dpkg-deb -x "\${DEB}" "\${WORK}/AppDir"
+  cat > "\${WORK}/AppDir/AppRun" <<'RUN'
+#!/bin/bash
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="\${APPDIR:-$HERE}"
+exec "$APPDIR/usr/bin/simmetric-chat" "$@"
+RUN
+  chmod +x "\${WORK}/AppDir/AppRun"
+  DESKTOP="$(find "\${WORK}/AppDir/usr/share/applications" -name '*.desktop' | head -n 1)"
+  cp "\${DESKTOP}" "\${WORK}/AppDir/$(basename "\${DESKTOP}")"
+  ICON="$(find "\${WORK}/AppDir/usr/share/icons" -name '*.png' | sort -r | head -n 1)"
+  cp "\${ICON}" "\${WORK}/AppDir/.DirIcon"
+  cp "\${ICON}" "\${WORK}/AppDir/simmetric-chat.png"
+  PLUGIN="$(find /work/src-tauri/target/release/bundle/appimage/tools -name 'linuxdeploy-plugin-appimage.AppImage' | head -n 1)"
+  if [ -z "\${PLUGIN}" ]; then
+    echo "MISSING_APPIMAGE_PLUGIN"
+    exit 1
+  fi
+  chmod +x "\${PLUGIN}"
+  ( cd "\${WORK}/out" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "\${PLUGIN}" --appdir "\${WORK}/AppDir" )
+  OUT="$(find "\${WORK}/out" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+  if [ -z "\${OUT}" ]; then
+    echo "MISSING_APPIMAGE_OUTPUT"
+    exit 1
+  fi
+  cp "\${OUT}" "/work/src-tauri/target/release/bundle/appimage/Simmetric Chat_0.1.0_amd64.AppImage"
+  rm -rf "\${WORK}" "/work/src-tauri/target/release/bundle/appimage/Simmetric Chat.AppDir"
+  echo "[build] assembled AppImage from the .deb payload"
+fi
+
 echo "[build] BUILD_OK"
 `;
 }
@@ -380,7 +478,7 @@ echo "[run] ubuntu-22.04 runtime packages"
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \\
   libwebkit2gtk-4.1-0 libgtk-3-0 xvfb dbus gnome-keyring iproute2 ca-certificates
-dpkg -i /artifacts/${artifactName} >/tmp/dpkg.log 2>&1 || { cat /tmp/dpkg.log; apt-get -f install -y -qq; }
+dpkg -i "/artifacts/${artifactName}" >/tmp/dpkg.log 2>&1 || { cat /tmp/dpkg.log; apt-get -f install -y -qq; }
 useradd -m -u 1000 desktop
 
 NODE_BIN="$(command -v simmetric-node || true)"
@@ -403,7 +501,7 @@ write_session() {
   provider="$1"
   cat > "/home/desktop/session-\${provider}.sh" <<EOS
 #!/bin/bash
-gnome-keyring-daemon --unlock </dev/null >/dev/null 2>&1 || true
+printf '\n' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true
 exec xvfb-run -a \${NODE_BIN} \${HARNESS} --binary \${APP_BIN} --rag-provider \${provider}
 EOS
   chmod +x "/home/desktop/session-\${provider}.sh"
@@ -445,7 +543,7 @@ dnf install -y --setopt=install_weak_deps=False \\
   webkit2gtk4.1 xorg-x11-server-Xvfb dbus gnome-keyring iproute
 dnf install -y --setopt=install_weak_deps=False fuse fuse-libs || true
 useradd -m -u 1000 spike
-cp /artifacts/${artifactName} /home/spike/Simmetric-Chat.AppImage
+cp "/artifacts/${artifactName}" /home/spike/Simmetric-Chat.AppImage
 chmod +x /home/spike/Simmetric-Chat.AppImage
 chown spike:spike /home/spike/Simmetric-Chat.AppImage
 runuser -u spike -- bash -c 'cd /home/spike && ./Simmetric-Chat.AppImage --appimage-extract >/dev/null 2>&1'
@@ -467,8 +565,8 @@ write_session() {
   provider="$1"
   cat > "/home/spike/session-\${provider}.sh" <<EOS
 #!/bin/bash
-gnome-keyring-daemon --unlock </dev/null >/dev/null 2>&1 || true
-exec xvfb-run -a \${NODE_BIN} \${HARNESS} --binary /home/spike/Simmetric-Chat.AppImage --rag-provider \${provider}
+printf '\n' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true
+exec xvfb-run -a \${NODE_BIN} \${HARNESS} --binary /home/spike/Simmetric-Chat.AppImage --resource-root /home/spike/squashfs-root/usr/lib --rag-provider \${provider}
 EOS
   chmod +x "/home/spike/session-\${provider}.sh"
 }

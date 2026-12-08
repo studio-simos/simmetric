@@ -785,6 +785,57 @@ function resolveModels(dest) {
   return manifest;
 }
 
+function materializeSymlinks(root = SRC_TAURI) {
+  const staged = path.join(root, 'runtime');
+  if (!fs.existsSync(staged)) return 0;
+
+  const links = [];
+  const stack = [staged];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const name of fs.readdirSync(dir)) {
+      // `.bin` holds CLI shims only; the boot path runs node_modules/... paths
+      // directly, and a shim copy would reintroduce statically linked tools
+      // (esbuild) to linuxdeploy's ELF scan.
+      if (name === '.bin') continue;
+      const full = path.join(dir, name);
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) links.push(full);
+      else if (stat.isDirectory()) stack.push(full);
+    }
+  }
+
+  let replaced = 0;
+  for (const link of links) {
+    let target;
+    try {
+      target = fs.realpathSync(link);
+    } catch {
+      continue; // dangling — removeDanglingSymlinks owns it
+    }
+    if (!target.startsWith(`${staged}${path.sep}`)) {
+      // The private sibling stubs resolve outside the tree. Leave the link:
+      // Tauri drops it, and private code must never enter the community
+      // artifact.
+      console.log(`leaving out-of-tree symlink ${rel(link)}`);
+      continue;
+    }
+    const targetStat = fs.statSync(target);
+    fs.unlinkSync(link);
+    fs.cpSync(target, link, {
+      recursive: targetStat.isDirectory(),
+      force: true,
+      dereference: true,
+    });
+    if (targetStat.isFile()) fs.chmodSync(link, targetStat.mode & 0o777);
+    replaced += 1;
+  }
+  if (replaced > 0) {
+    console.log(`materialized ${replaced} symlink(s) for the Tauri resource copy`);
+  }
+  return replaced;
+}
+
 function stageRuntime(root = SRC_TAURI, options = {}) {
   const entries = options.entries || planRuntimeStaging(root);
   const run = options.run || runCommand;
@@ -796,9 +847,15 @@ function stageRuntime(root = SRC_TAURI, options = {}) {
     if (entry.kind === 'deploy') {
       fs.rmSync(entry.to, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(entry.to), { recursive: true });
-      const result = run('pnpm', ['--filter', entry.package, 'deploy', '--prod', entry.to], {
-        cwd: REPO_ROOT,
-      });
+      const result = run(
+        'pnpm',
+        // Hoisted, not isolated: Tauri's resource copier does not follow
+        // symlinks, so a pnpm-store `node_modules` arrives in the AppDir empty
+        // (express, prisma, sharp all missing). `hoisted` produces a flat tree
+        // of real directories the bundler can copy.
+        ['--filter', entry.package, 'deploy', '--prod', '--node-linker=hoisted', entry.to],
+        { cwd: REPO_ROOT },
+      );
       if (result.error) throw result.error;
       if (result.status !== 0) {
         throw new Error(`pnpm deploy failed for ${entry.package}\n${result.stderr || ''}`);
@@ -824,6 +881,7 @@ function stageRuntime(root = SRC_TAURI, options = {}) {
   stageSharp(root, run);
   const schemaEngine = stagePrismaEngine(root);
   if (seed) stageSeed(root, run);
+  materializeSymlinks(root);
   const manifest = mergeManifest(root, {
     schemaEngine: path.join('runtime', 'server', 'prisma-engine', schemaEngine).split(path.sep).join('/'),
   });
@@ -1023,6 +1081,7 @@ module.exports = {
   stagePrismaEngine,
   stageSeed,
   resolveModels,
+  materializeSymlinks,
   stageRuntime,
   runCheck,
   payload,
