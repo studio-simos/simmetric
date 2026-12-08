@@ -28,9 +28,8 @@
 
 import "./helpers/setupEnv";
 
-jest.mock("../utils/prisma", () => ({
-  __esModule: true,
-  default: {
+jest.mock("../utils/prisma", () => {
+  const mock = {
     organizationMember: {
       findFirst: jest.fn().mockResolvedValue({ organizationId: "org-default" }),
     },
@@ -67,9 +66,21 @@ jest.mock("../utils/prisma", () => ({
     synthesisRun: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     wikiEditRun: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     backupDestination: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-  },
-  withSoftDelete: (where: unknown) => where,
-}));
+    // Phase 263 (security review): DELETE /api/users/:id purges the user's
+    // generated-image bytes and rows before the hard delete (empty by default).
+    generatedImage: {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+  };
+  return {
+    __esModule: true,
+    default: mock,
+    // Phase 263 (security review): the image purge rides the unextended client.
+    prismaUnscoped: mock,
+    withSoftDelete: (where: unknown) => where,
+  };
+});
 
 jest.mock("../config/env", () => ({
   getEnv: jest.fn(() => ({
