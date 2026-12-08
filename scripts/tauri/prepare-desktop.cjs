@@ -1,0 +1,999 @@
+#!/usr/bin/env node
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+'use strict';
+
+/**
+ * scripts/tauri/prepare-desktop.cjs
+ *
+ * Build the pinned, self-hosted runtime payload the Tauri desktop bundles:
+ * PostgreSQL 19.0 + pgvector 0.8.7 + Node 26.13.1, plus every `src-tauri/runtime`
+ * tree the bundle config and the boot path read.
+ *
+ * Zero dependencies. Paths come from `__dirname`, never `process.cwd()`.
+ *
+ * Modes (exactly one):
+ *   --check    offline, write-free: validate pins, print every pinned artifact,
+ *              every runtime destination, the sharp payload path and the
+ *              single schema-engine payload path.
+ *   --payload  download + verify + extract the PostgreSQL/pgvector .debs and the
+ *              bundled Node binary only (no workspace build).
+ *   --spike    --payload, then an ubuntu:22.04 container probe: initdb as a
+ *              non-root account, CREATE EXTENSION vector, an HNSW index, and the
+ *              bundled Node version. Prints SPIKE_PAYLOAD_OK on success.
+ *   (none)     --payload plus `stageRuntime()`: the complete runtime tree.
+ *
+ * Never reads an environment variable as a bypass.
+ */
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const SRC_TAURI = path.join(REPO_ROOT, 'src-tauri');
+const RUNTIME_ROOT = path.join(SRC_TAURI, 'runtime');
+const PG_ROOT = path.join(RUNTIME_ROOT, 'pg');
+const BINARIES_ROOT = path.join(SRC_TAURI, 'binaries');
+const CACHE_ROOT = path.join(REPO_ROOT, '.cache', 'tauri');
+
+const NODE_VERSION = '26.13.1';
+const NODE_SHA256 = '5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864';
+const NODE_BIN_NAME = 'simmetric-node-x86_64-unknown-linux-gnu';
+const NODE_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz`;
+
+// Pinned PGDG jammy packages (verified 2026-12-08). The pgvector deb is the
+// 0.8.7-1 packaging the research recorded; the pool still serves it.
+const PG_ARTIFACTS = [
+  {
+    id: 'postgresql-19',
+    version: '19.0-1.pgdg22.04+1',
+    sha256: '1db3f04194118f0de70ed5c440b93109e5f707a4b6b8d4b92aa70abc05df2915',
+    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-19_19.0-1.pgdg22.04+1_amd64.deb',
+  },
+  {
+    id: 'postgresql-19-pgvector',
+    version: '0.8.7-1.pgdg22.04+1',
+    sha256: '467a43527ccc9dffcfb780653e9db71d95c5d032920126bc942dca13a3248b54',
+    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-19-pgvector_0.8.7-1.pgdg22.04+1_amd64.deb',
+  },
+  {
+    id: 'postgresql-client-19',
+    version: '19.0-1.pgdg22.04+1',
+    sha256: '1ba8c86427499a2675fc6cf3b5e2d7e5afcc14c7d75eb939aac1d78e37375454',
+    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-client-19_19.0-1.pgdg22.04+1_amd64.deb',
+  },
+  {
+    id: 'libpq5',
+    version: '19.0-1.pgdg22.04+1',
+    sha256: '56e72477174619d241bb37f9dcda3e550848cdf442b91720b2b5d45a15f69fb7',
+    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/libpq5_19.0-1.pgdg22.04+1_amd64.deb',
+  },
+];
+
+// Sonames Fedora 45 lacks, verified with `ldconfig -p` in 265-RESEARCH.md.
+// The minimal ubuntu:22.04 image lacks the same set plus a few more (xml2,
+// numa, uring, readline); the pinned library payload below supplies the whole
+// closure so the same tree runs on both distros (D-01). 265-08 adds the
+// redistribution notices.
+const FEDORA_MISSING_SONAMES = [
+  'libicuuc.so.70',
+  'libicui18n.so.70',
+  'libicudata.so.70',
+  'libldap-2.5.so.0',
+  'liblber-2.5.so.0',
+  'libpq.so.5',
+  'libsasl2.so.2',
+];
+
+// Ubuntu jammy packages providing the non-glibc shared-library closure the
+// PGDG binaries need. Every URL is pinned by sha256 and checked before
+// extraction; only the matching library files are staged.
+const RUNTIME_LIB_ARTIFACTS = [
+  {
+    id: 'libicu70',
+    version: '70.1-2ubuntu1.2',
+    sha256: '32669b090f1451b81f79b41995889f9c8e4594debacb081e2f08d6b0d01357c0',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/i/icu/libicu70_70.1-2ubuntu1.2_amd64.deb',
+    prefixes: ['libicuuc.so', 'libicui18n.so', 'libicudata.so'],
+  },
+  {
+    id: 'libxml2',
+    version: '2.9.13+dfsg-1ubuntu0.14',
+    sha256: '16e395b2c52d6ab232053468febc69f0876956ec2fae357a941a2a8dab36574f',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13%2Bdfsg-1ubuntu0.14_amd64.deb',
+    prefixes: ['libxml2.so'],
+  },
+  {
+    id: 'libnuma1',
+    version: '2.0.14-3ubuntu2',
+    sha256: '0721c89001fbbd1ada23e89da5d60e762763c1a7b3dc814a2e9a518480a8043d',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/n/numactl/libnuma1_2.0.14-3ubuntu2_amd64.deb',
+    prefixes: ['libnuma.so'],
+  },
+  {
+    id: 'libldap-2.5-0',
+    version: '2.5.20+dfsg-0ubuntu0.22.04.1',
+    sha256: 'a3ee4ac116a2c50c9ddfe9de91c0781a50704244771474334340cdce02f5cd4f',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/o/openldap/libldap-2.5-0_2.5.20%2Bdfsg-0ubuntu0.22.04.1_amd64.deb',
+    prefixes: ['libldap-2.5.so', 'liblber-2.5.so'],
+  },
+  {
+    id: 'liburing2',
+    version: '2.1-2build1',
+    sha256: 'f6e9bdf50c9683cd9a74ad92d51dde085f40baf0a5fcd8a56fc68425c1bd3c5f',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/libu/liburing/liburing2_2.1-2build1_amd64.deb',
+    prefixes: ['liburing.so'],
+  },
+  {
+    id: 'libreadline8',
+    version: '8.1.2-1',
+    sha256: '51fd16f608efa710c987e4b071ffba0bec63a9ac8e55eddd5770f5e5252edc09',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/r/readline/libreadline8_8.1.2-1_amd64.deb',
+    prefixes: ['libreadline.so'],
+  },
+  {
+    id: 'libsasl2-2',
+    version: '2.1.27+dfsg2-3ubuntu1.4',
+    sha256: 'e6d9e0139aa982e014fca56b6208930ab6c036a312a323ee7e18d27afd457db2',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/c/cyrus-sasl2/libsasl2-2_2.1.27%2Bdfsg2-3ubuntu1.4_amd64.deb',
+    prefixes: ['libsasl2.so'],
+  },
+  {
+    id: 'libatomic1',
+    version: '12.3.0-1ubuntu1~22.04.3',
+    sha256: '56573c81b5dd84817882400cfea49fe671f5e6cfdd0f88b5d3a894c08b150462',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-12/libatomic1_12.3.0-1ubuntu1%7e22.04.3_amd64.deb',
+    prefixes: ['libatomic.so'],
+  },
+];
+
+// The sonames the bundled tree must contain: the Fedora-missing set plus the
+// libraries the minimal ubuntu:22.04 image also lacks (and libatomic for Node).
+const REQUIRED_BUNDLED_SONAMES = [
+  ...FEDORA_MISSING_SONAMES,
+  'libxml2.so.2',
+  'libnuma.so.1',
+  'liburing.so.2',
+  'libreadline.so.8',
+  'libatomic.so.1',
+];
+
+const MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
+const MODEL_RERANKER_ID = 'Xenova/bge-reranker-base';
+
+const GITIGNORE_CONTRACT = [
+  'src-tauri/target/',
+  'src-tauri/binaries/',
+  'src-tauri/runtime/',
+  '.cache/tauri/',
+];
+
+function rel(p) {
+  return path.relative(REPO_ROOT, p).split(path.sep).join('/');
+}
+
+function runCommand(command, args, options = {}) {
+  return spawnSync(command, args, {
+    encoding: 'utf8',
+    maxBuffer: 128 * 1024 * 1024,
+    ...options,
+  });
+}
+
+function sha256File(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function checksumMatches(file, expected) {
+  if (!fs.existsSync(file)) return false;
+  return sha256File(file) === expected;
+}
+
+/* ─────────────────────────── pin validation ─────────────────────────── */
+
+function pinFailures() {
+  const failures = [];
+  for (const artifact of PG_ARTIFACTS) {
+    if (!/^[0-9a-f]{64}$/.test(artifact.sha256)) {
+      failures.push(`pin ${artifact.id}: sha256 is not 64 lowercase hex characters`);
+    }
+    if (!artifact.url.startsWith('https://')) {
+      failures.push(`pin ${artifact.id}: url is not https`);
+    }
+  }
+  if (!/^[0-9a-f]{64}$/.test(NODE_SHA256)) {
+    failures.push('pin node: sha256 is not 64 lowercase hex characters');
+  }
+  if (!NODE_URL.startsWith('https://')) {
+    failures.push('pin node: url is not https');
+  }
+  for (const artifact of RUNTIME_LIB_ARTIFACTS) {
+    if (!/^[0-9a-f]{64}$/.test(artifact.sha256)) {
+      failures.push(`pin ${artifact.id}: sha256 is not 64 lowercase hex characters`);
+    }
+    if (!artifact.url.startsWith('https://')) {
+      failures.push(`pin ${artifact.id}: url is not https`);
+    }
+  }
+  return failures;
+}
+
+function gitignoreFailures(root = REPO_ROOT) {
+  const failures = [];
+  const gitignorePath = path.join(root, '.gitignore');
+  let content = '';
+  try {
+    content = fs.readFileSync(gitignorePath, 'utf8');
+  } catch {
+    failures.push('.gitignore is missing');
+    return failures;
+  }
+  for (const entry of GITIGNORE_CONTRACT) {
+    if (!content.split(/\r?\n/).some((line) => line.trim() === entry)) {
+      failures.push(`.gitignore is missing the entry: ${entry}`);
+    }
+  }
+  if (/^\s*\/?src-tauri\/Cargo\.lock\s*$/m.test(content)) {
+    failures.push('.gitignore must not ignore src-tauri/Cargo.lock (tracked on purpose)');
+  }
+  return failures;
+}
+
+/* ─────────────────────────── payload assembly ───────────────────────── */
+
+function downloadVerified(artifact) {
+  fs.mkdirSync(CACHE_ROOT, { recursive: true });
+  let cacheName;
+  try {
+    cacheName = decodeURIComponent(path.basename(new URL(artifact.url).pathname));
+  } catch {
+    cacheName = path.basename(new URL(artifact.url).pathname);
+  }
+  const dest = path.join(CACHE_ROOT, cacheName);
+  if (checksumMatches(dest, artifact.sha256)) {
+    console.log(`cache hit: ${path.basename(dest)}`);
+    return dest;
+  }
+
+  const partial = `${dest}.part`;
+  fs.rmSync(partial, { force: true });
+  const result = runCommand('curl', [
+    '-fsSL',
+    '--retry',
+    '3',
+    '--connect-timeout',
+    '20',
+    '-o',
+    partial,
+    artifact.url,
+  ]);
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    fs.rmSync(partial, { force: true });
+    throw new Error(`download failed: ${artifact.url}\n${result.stderr || ''}`);
+  }
+  if (!checksumMatches(partial, artifact.sha256)) {
+    fs.rmSync(partial, { force: true });
+    // The mismatch line is printed before any extraction can run.
+    throw new Error(`sha256 mismatch: ${path.basename(dest)}`);
+  }
+  fs.renameSync(partial, dest);
+  console.log(`downloaded: ${path.basename(dest)}`);
+  return dest;
+}
+
+function extractDataArchive(archivePath, destRoot) {
+  fs.mkdirSync(destRoot, { recursive: true });
+  const result = runCommand('tar', ['-xf', archivePath, '--no-same-owner', '-C', destRoot]);
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`tar extraction failed: ${archivePath}\n${result.stderr || ''}`);
+  }
+}
+
+function extractIfVerified(archivePath, expectedSha256, destRoot) {
+  if (!checksumMatches(archivePath, expectedSha256)) return false;
+  extractDataArchive(archivePath, destRoot);
+  return true;
+}
+
+function hasDpkgDeb() {
+  return runCommand('dpkg-deb', ['--version']).status === 0;
+}
+
+function extractDeb(debPath, destRoot) {
+  if (hasDpkgDeb()) {
+    fs.mkdirSync(destRoot, { recursive: true });
+    const result = runCommand('dpkg-deb', ['-x', debPath, destRoot]);
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      throw new Error(`dpkg-deb extraction failed: ${debPath}\n${result.stderr || ''}`);
+    }
+    return;
+  }
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-deb-'));
+  try {
+    const result = runCommand('ar', ['x', debPath], { cwd: scratch });
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      throw new Error(`ar extraction failed: ${debPath}\n${result.stderr || ''}`);
+    }
+    const dataFile = fs.readdirSync(scratch).find((name) => /^data\.tar/.test(name));
+    if (!dataFile) throw new Error(`no data.tar.* inside ${path.basename(debPath)}`);
+    extractDataArchive(path.join(scratch, dataFile), destRoot);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function extractNode(tarPath) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-node-'));
+  try {
+    const result = runCommand('tar', ['-xf', tarPath, '--no-same-owner', '-C', scratch]);
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      throw new Error(`Node extraction failed: ${tarPath}\n${result.stderr || ''}`);
+    }
+    const dir = fs.readdirSync(scratch).find((name) => name.startsWith('node-v'));
+    if (!dir) throw new Error(`unexpected Node tarball layout: ${path.basename(tarPath)}`);
+    const source = path.join(scratch, dir, 'bin', 'node');
+    if (!fs.existsSync(source)) throw new Error(`Node tarball has no bin/node: ${path.basename(tarPath)}`);
+    fs.mkdirSync(BINARIES_ROOT, { recursive: true });
+    const dest = path.join(BINARIES_ROOT, NODE_BIN_NAME);
+    fs.copyFileSync(source, dest);
+    fs.chmodSync(dest, 0o755);
+    console.log(`staged binaries/${NODE_BIN_NAME}`);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Stage the pinned non-glibc shared-library closure into the bundled lib
+ * directory. Every package is checksum-verified before extraction and only the
+ * matching `lib*.so*` entries (symlink + versioned file) are copied, so the same
+ * tree runs on the minimal ubuntu:22.04 image and on Fedora 45.
+ */
+function stageRuntimeLibs() {
+  const libDir = path.join(PG_ROOT, 'usr', 'lib', 'x86_64-linux-gnu');
+  fs.mkdirSync(libDir, { recursive: true });
+  const staged = [];
+
+  for (const artifact of RUNTIME_LIB_ARTIFACTS) {
+    const archive = downloadVerified(artifact);
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-lib-'));
+    try {
+      extractDeb(archive, scratch);
+      // Debian packages ship libs under either usr/lib or the pre-merge /lib.
+      const sourceDirs = [
+        path.join(scratch, 'usr', 'lib', 'x86_64-linux-gnu'),
+        path.join(scratch, 'lib', 'x86_64-linux-gnu'),
+      ].filter((dir) => fs.existsSync(dir));
+      const matches = [];
+      for (const sourceDir of sourceDirs) {
+        for (const entry of fs.readdirSync(sourceDir, { withFileTypes: true })) {
+          if (artifact.prefixes.some((prefix) => entry.name.startsWith(prefix))) {
+            matches.push({ source: path.join(sourceDir, entry.name), name: entry.name });
+          }
+        }
+      }
+      if (matches.length === 0) {
+        throw new Error(`package ${artifact.id} did not contain ${artifact.prefixes.join(', ')}`);
+      }
+      for (const entry of matches) {
+        const dest = path.join(libDir, entry.name);
+        fs.rmSync(dest, { recursive: true, force: true });
+        fs.cpSync(entry.source, dest, {
+          recursive: true,
+          force: true,
+          dereference: false,
+          // Keep the package's relative soname symlinks relative; the default
+          // rewrites them to absolute temp paths that break after cleanup.
+          verbatimSymlinks: true,
+        });
+        staged.push(entry.name);
+      }
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  for (const soname of REQUIRED_BUNDLED_SONAMES) {
+    if (!fs.existsSync(path.join(libDir, soname))) {
+      throw new Error(`bundled library closure is missing ${soname}`);
+    }
+  }
+  console.log(`bundled library closure: ${staged.length} files`);
+}
+
+function mergeManifest(root, extra) {
+  const manifestPath = path.join(root, 'runtime', 'MANIFEST.json');
+  let current = {};
+  try {
+    current = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch {
+    current = {};
+  }
+  const next = { ...current, ...extra, updatedAt: new Date().toISOString() };
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, `${JSON.stringify(next, null, 2)}\n`);
+  return next;
+}
+
+function payload() {
+  for (const artifact of PG_ARTIFACTS) {
+    const archive = downloadVerified(artifact);
+    // Bytes are verified before this call; dpkg-deb is used when present,
+    // ar + tar otherwise (the Fedora build host has no dpkg-deb).
+    extractDeb(archive, PG_ROOT);
+  }
+
+  const node = downloadVerified({
+    id: 'node',
+    version: NODE_VERSION,
+    sha256: NODE_SHA256,
+    url: NODE_URL,
+  });
+  extractNode(node);
+  stageRuntimeLibs();
+
+  mergeManifest(SRC_TAURI, {
+    artifacts: PG_ARTIFACTS.map((artifact) => ({
+      artifact: artifact.id,
+      version: artifact.version,
+      sha256: artifact.sha256,
+      extractedTo: 'runtime/pg',
+    })),
+    runtimeLibs: RUNTIME_LIB_ARTIFACTS.map((artifact) => ({
+      artifact: artifact.id,
+      version: artifact.version,
+      sha256: artifact.sha256,
+      extractedTo: 'runtime/pg/usr/lib/x86_64-linux-gnu',
+    })),
+    node: {
+      version: NODE_VERSION,
+      sha256: NODE_SHA256,
+      extractedTo: `binaries/${NODE_BIN_NAME}`,
+    },
+  });
+  console.log('payload: PostgreSQL 19.0 + pgvector 0.8.7 + Node 26.13.1 assembled');
+}
+
+/* ─────────────────────────── runtime staging ────────────────────────── */
+
+function planRuntimeStaging(root = SRC_TAURI) {
+  return [
+    {
+      kind: 'deploy',
+      package: '@simmetric-chat/server',
+      to: path.join(root, 'runtime', 'server'),
+    },
+    {
+      kind: 'deploy',
+      package: '@simmetric-chat/collector',
+      to: path.join(root, 'runtime', 'collector'),
+    },
+    {
+      kind: 'copy',
+      from: path.join(REPO_ROOT, 'packages', 'frontend', '.output'),
+      to: path.join(root, 'runtime', 'frontend', '.output'),
+      produces: 'pnpm build',
+    },
+    {
+      kind: 'copy',
+      from: path.join(REPO_ROOT, 'packages', 'server', 'node_modules', '.prisma'),
+      to: path.join(root, 'runtime', 'server', 'node_modules', '.prisma'),
+      produces: 'pnpm db:generate',
+    },
+    {
+      kind: 'copy',
+      from: path.join(REPO_ROOT, 'packages', 'wasm-core-node', 'native', 'rrf.node'),
+      to: path.join(root, 'runtime', 'server', 'native', 'rrf.node'),
+      produces: 'pnpm --filter @simmetric-chat/wasm-core-node build',
+    },
+    {
+      kind: 'copy',
+      from: path.join(REPO_ROOT, 'packages', 'server', 'assets', 'ocr', 'tessdata'),
+      to: path.join(root, 'runtime', 'assets', 'ocr', 'tessdata'),
+      produces: 'git checkout packages/server/assets/ocr/tessdata',
+    },
+    {
+      kind: 'models',
+      to: path.join(root, 'runtime', 'models'),
+    },
+  ];
+}
+
+function assertSource(from, produces) {
+  if (fs.existsSync(from)) return;
+  throw new Error(`missing runtime input: ${rel(from)}; produce it with: ${produces}`);
+}
+
+function stageSharp(root, run = runCommand) {
+  const sharpDir = path.join(root, 'runtime', 'server', 'node_modules', 'sharp');
+  if (!fs.existsSync(sharpDir)) {
+    throw new Error(
+      'runtime/server/node_modules/sharp is missing from the deployed server tree; pnpm deploy must ship sharp',
+    );
+  }
+  const nodeBin = path.join(root, 'binaries', NODE_BIN_NAME);
+  if (!fs.existsSync(nodeBin)) {
+    throw new Error(`missing bundled Node: ${rel(nodeBin)}; run --payload first`);
+  }
+  const result = run(
+    nodeBin,
+    ['-e', 'require("sharp"); process.stdout.write("SHARP_OK")'],
+    { cwd: path.join(root, 'runtime', 'server') },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0 || !String(result.stdout || '').includes('SHARP_OK')) {
+    throw new Error(
+      `runtime/server/node_modules/sharp did not load (exit ${result.status}): ${result.stderr || ''}`,
+    );
+  }
+  const out = String(result.stdout).trim();
+  if (out) console.log(out);
+  return out;
+}
+
+function findSchemaEngines(baseDir) {
+  const found = new Map();
+  const visited = new Set();
+
+  function walk(dir) {
+    let real;
+    try {
+      real = fs.realpathSync(dir);
+    } catch {
+      return;
+    }
+    if (visited.has(real)) return;
+    visited.add(real);
+
+    let entries;
+    try {
+      entries = fs.readdirSync(real, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      const full = path.join(real, entry.name);
+      let stat;
+      try {
+        stat = fs.statSync(full);
+      } catch {
+        continue;
+      }
+      if (/^schema-engine-/.test(entry.name) && stat.isFile()) {
+        try {
+          const realFile = fs.realpathSync(full);
+          found.set(realFile, realFile);
+        } catch {
+          // A dangling symlink is not a usable engine.
+        }
+      } else if (stat.isDirectory()) {
+        walk(full);
+      }
+    }
+  }
+
+  if (fs.existsSync(baseDir)) walk(baseDir);
+  return [...found.values()];
+}
+
+function stagePrismaEngine(root) {
+  const nodeModules = path.join(root, 'runtime', 'server', 'node_modules');
+  const candidates = findSchemaEngines(nodeModules);
+  if (candidates.length !== 1) {
+    const shown = candidates.length === 0 ? '(none)' : candidates.map(rel).join(', ');
+    throw new Error(
+      `expected exactly one schema-engine-* under ${rel(nodeModules)}, found ${candidates.length}: ${shown}`,
+    );
+  }
+
+  const source = candidates[0];
+  const name = path.basename(source);
+  const destDir = path.join(root, 'runtime', 'server', 'prisma-engine');
+  fs.rmSync(destDir, { recursive: true, force: true });
+  fs.mkdirSync(destDir, { recursive: true });
+  const dest = path.join(destDir, name);
+  fs.copyFileSync(source, dest);
+  fs.chmodSync(dest, fs.statSync(source).mode & 0o777);
+  return name;
+}
+
+function findFile(dir, basename) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const nested = findFile(full, basename);
+      if (nested) return nested;
+    } else if (entry.name === basename) {
+      return full;
+    }
+  }
+  return undefined;
+}
+
+function stageSeed(root, run = runCommand) {
+  const seedSource = path.join(REPO_ROOT, 'packages', 'server', 'prisma', 'seed.ts');
+  if (!fs.existsSync(seedSource)) {
+    throw new Error(`missing seed source: ${rel(seedSource)}`);
+  }
+  const tsc = path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+  if (!fs.existsSync(tsc)) {
+    throw new Error('missing TypeScript compiler: node_modules/typescript/bin/tsc (run pnpm install)');
+  }
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-seed-'));
+  try {
+    const result = run(
+      process.execPath,
+      [
+        tsc,
+        seedSource,
+        '--module',
+        'commonjs',
+        '--target',
+        'ES2022',
+        '--esModuleInterop',
+        '--skipLibCheck',
+        '--noEmitOnError',
+        'false',
+        '--outDir',
+        outDir,
+      ],
+      { cwd: REPO_ROOT },
+    );
+    // `--noEmitOnError false` still emits with type errors; the emitted file is
+    // the success signal, not the compiler exit code.
+    const emitted = findFile(outDir, 'seed.js');
+    if (!emitted) {
+      throw new Error(`tsc produced no seed.js\n${result.stderr || ''}`);
+    }
+    const dest = path.join(root, 'runtime', 'server', 'dist', 'prisma', 'seed.js');
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(emitted, dest);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
+function sha256Tree(root) {
+  const files = {};
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        const key = path.relative(root, full).split(path.sep).join('/');
+        files[key] = sha256File(full);
+      }
+    }
+  }
+  walk(root);
+  return files;
+}
+
+function verifyModelManifest(dest, manifest) {
+  for (const [key, expected] of Object.entries(manifest.files || {})) {
+    const file = path.join(dest, key);
+    if (!checksumMatches(file, expected)) {
+      throw new Error(`model cache ${rel(file)} does not match MANIFEST.json (offline re-run must not download)`);
+    }
+  }
+}
+
+function resolveModels(dest) {
+  const manifestPath = path.join(dest, 'MANIFEST.json');
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    verifyModelManifest(dest, manifest);
+    console.log(`models cache verified offline: ${rel(dest)}`);
+    return manifest;
+  }
+
+  fs.mkdirSync(dest, { recursive: true });
+  const script = [
+    "import { env, pipeline } from '@huggingface/transformers';",
+    'const cacheDir = process.env.MODEL_CACHE_DIR;',
+    'env.allowRemoteModels = true;',
+    'env.allowLocalModels = true;',
+    'env.cacheDir = cacheDir;',
+    `await pipeline('feature-extraction', '${MODEL_ID}');`,
+    `await pipeline('text-classification', '${MODEL_RERANKER_ID}');`,
+    'const revisions = {};',
+    `for (const id of ['${MODEL_ID}', '${MODEL_RERANKER_ID}']) {`,
+    '  try {',
+    "    const response = await fetch('https://huggingface.co/api/models/' + id);",
+    '    revisions[id] = (await response.json()).sha ?? null;',
+    '  } catch { revisions[id] = null; }',
+    '}',
+    "process.stdout.write('MODELS_RESOLVED ' + JSON.stringify(revisions));",
+  ].join('\n');
+
+  const result = runCommand(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: path.join(REPO_ROOT, 'packages', 'collector'),
+    env: { ...process.env, MODEL_CACHE_DIR: dest, HF_ALLOW_REMOTE_MODELS: 'true' },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`model cache population failed\n${result.stderr || ''}`);
+  }
+  const line = String(result.stdout || '')
+    .split('\n')
+    .find((entry) => entry.startsWith('MODELS_RESOLVED '));
+  const revisions = line ? JSON.parse(line.slice('MODELS_RESOLVED '.length)) : {};
+  const manifest = {
+    models: [
+      { id: MODEL_ID, revision: revisions[MODEL_ID] ?? null },
+      { id: MODEL_RERANKER_ID, revision: revisions[MODEL_RERANKER_ID] ?? null },
+    ],
+    files: sha256Tree(dest),
+  };
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
+}
+
+function stageRuntime(root = SRC_TAURI, options = {}) {
+  const entries = options.entries || planRuntimeStaging(root);
+  const run = options.run || runCommand;
+  const models = options.models || resolveModels;
+  const seed = options.seed !== false;
+  const postDeploy = options.postDeploy !== false;
+
+  for (const entry of entries) {
+    if (entry.kind === 'deploy') {
+      fs.rmSync(entry.to, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(entry.to), { recursive: true });
+      const result = run('pnpm', ['--filter', entry.package, 'deploy', '--prod', entry.to], {
+        cwd: REPO_ROOT,
+      });
+      if (result.error) throw result.error;
+      if (result.status !== 0) {
+        throw new Error(`pnpm deploy failed for ${entry.package}\n${result.stderr || ''}`);
+      }
+      if (!fs.existsSync(entry.to)) {
+        throw new Error(`pnpm deploy produced no ${rel(entry.to)} for ${entry.package}`);
+      }
+      console.log(`staged ${rel(entry.to)}`);
+    } else if (entry.kind === 'copy') {
+      assertSource(entry.from, entry.produces);
+      fs.mkdirSync(path.dirname(entry.to), { recursive: true });
+      fs.cpSync(entry.from, entry.to, { recursive: true, force: true, dereference: false });
+      console.log(`staged ${rel(entry.to)}`);
+    } else if (entry.kind === 'models') {
+      models(entry.to);
+    } else {
+      throw new Error(`unknown staging kind: ${String(entry.kind)}`);
+    }
+  }
+
+  if (!postDeploy) return {};
+
+  stageSharp(root, run);
+  const schemaEngine = stagePrismaEngine(root);
+  if (seed) stageSeed(root, run);
+  const manifest = mergeManifest(root, {
+    schemaEngine: path.join('runtime', 'server', 'prisma-engine', schemaEngine).split(path.sep).join('/'),
+  });
+  console.log('runtime staging complete');
+  return manifest;
+}
+
+/* ─────────────────────────────── spike ───────────────────────────────── */
+
+const ROOT_PROBE_SCRIPT = `set -euo pipefail
+useradd -m -u "\${SPIKE_UID}" spike
+chown -R spike:spike /pgdata
+chmod 0700 /pgdata
+runuser -u spike -- bash /probe/run-spike.sh
+`;
+
+const SPIKE_SCRIPT = `set -euo pipefail
+test "$(id -u)" -ne 0
+ROOT=/sim/runtime/pg
+BIN="$ROOT/usr/lib/postgresql/19/bin"
+export PATH="$BIN:$PATH"
+export LD_LIBRARY_PATH="$ROOT/usr/lib/x86_64-linux-gnu:$ROOT/usr/lib/postgresql/19/lib:\${LD_LIBRARY_PATH:-}"
+PGDATA=/pgdata
+initdb -D "$PGDATA" -U simmetricchat --auth-local=trust --auth-host=scram-sha-256 --encoding=UTF8 --locale=C.UTF-8 --no-instructions -L "$ROOT/usr/share/postgresql/19"
+mkdir -p "$PGDATA/sock"
+pg_ctl -D "$PGDATA" -l "$PGDATA/pg.log" -o "-c listen_addresses=127.0.0.1 -p 55432 -c unix_socket_directories=$PGDATA/sock" start
+ready=0
+for i in $(seq 1 60); do
+  if pg_isready -h "$PGDATA/sock" -p 55432 -U simmetricchat >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
+test "$ready" = "1"
+psql -h "$PGDATA/sock" -p 55432 -U simmetricchat -d postgres -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector;"
+psql -h "$PGDATA/sock" -p 55432 -U simmetricchat -d postgres -v ON_ERROR_STOP=1 -c "CREATE TABLE probe (id int, embedding vector(3));"
+psql -h "$PGDATA/sock" -p 55432 -U simmetricchat -d postgres -v ON_ERROR_STOP=1 -c "INSERT INTO probe VALUES (1, '[1,2,3]');"
+psql -h "$PGDATA/sock" -p 55432 -U simmetricchat -d postgres -v ON_ERROR_STOP=1 -c "CREATE INDEX probe_hnsw ON probe USING hnsw (embedding vector_cosine_ops) WITH (m=16, ef_construction=64);"
+index=$(psql -h "$PGDATA/sock" -p 55432 -U simmetricchat -d postgres -tAc "SELECT indexname FROM pg_indexes WHERE indexname = 'probe_hnsw';")
+echo "probe index: $index"
+test "$index" = "probe_hnsw"
+pg_ctl -D "$PGDATA" -l "$PGDATA/pg.log" stop -m fast -w -t 30
+"/sim/binaries/${NODE_BIN_NAME}" --version
+echo SPIKE_PAYLOAD_OK
+`;
+
+function runSpike() {
+  const initdb = path.join(PG_ROOT, 'usr', 'lib', 'postgresql', '19', 'bin', 'initdb');
+  const nodeBin = path.join(BINARIES_ROOT, NODE_BIN_NAME);
+  if (!fs.existsSync(initdb)) {
+    throw new Error('payload is missing initdb; run --payload first');
+  }
+  if (!fs.existsSync(nodeBin)) {
+    throw new Error(`payload is missing ${rel(nodeBin)}; run --payload first`);
+  }
+
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-spike-'));
+  const pgdata = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-pgdata-'));
+  fs.writeFileSync(path.join(probeDir, 'run-root.sh'), ROOT_PROBE_SCRIPT, { mode: 0o755 });
+  fs.writeFileSync(path.join(probeDir, 'run-spike.sh'), SPIKE_SCRIPT, { mode: 0o755 });
+
+  const hostUid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  console.log('spike: ubuntu:22.04 container (initdb + pgvector + HNSW + bundled Node)');
+
+  try {
+    const result = runCommand(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--security-opt',
+        'label=disable',
+        '-e',
+        `SPIKE_UID=${hostUid}`,
+        '-v',
+        `${SRC_TAURI}:/sim:ro`,
+        '-v',
+        `${probeDir}:/probe:ro`,
+        '-v',
+        `${pgdata}:/pgdata`,
+        'ubuntu:22.04',
+        'bash',
+        '/probe/run-root.sh',
+      ],
+      { timeout: 20 * 60 * 1000 },
+    );
+    if (result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`spike container exited ${String(result.status)}`);
+    if (!String(result.stdout || '').includes('SPIKE_PAYLOAD_OK')) {
+      throw new Error('spike finished without SPIKE_PAYLOAD_OK');
+    }
+  } finally {
+    try {
+      fs.rmSync(probeDir, { recursive: true, force: true });
+    } catch {
+      // A container-created file owned by another uid is left for the operator.
+    }
+    try {
+      fs.rmSync(pgdata, { recursive: true, force: true });
+    } catch {
+      // Same as above.
+    }
+  }
+}
+
+/* ─────────────────────────────── check ───────────────────────────────── */
+
+function runCheck(root = SRC_TAURI) {
+  const failures = [...pinFailures(), ...gitignoreFailures()];
+
+  for (const artifact of PG_ARTIFACTS) {
+    console.log(`artifact ${artifact.id} ${artifact.version} sha256:${artifact.sha256}`);
+  }
+  console.log(`node ${NODE_VERSION} sha256:${NODE_SHA256}`);
+  console.log('runtime-destination src-tauri/runtime/pg');
+  for (const entry of planRuntimeStaging(root)) {
+    console.log(`runtime-destination ${rel(entry.to)}`);
+  }
+  console.log('runtime-required src-tauri/runtime/server/node_modules/sharp');
+  console.log('runtime-required src-tauri/runtime/server/prisma-engine/schema-engine-*');
+
+  if (failures.length > 0) {
+    for (const failure of failures) console.error(`FAIL ${failure}`);
+    return 1;
+  }
+  console.log('TAURI_PREPARE_DESKTOP_CHECK_OK');
+  return 0;
+}
+
+/* ─────────────────────────────── main ────────────────────────────────── */
+
+function parseArgs(argv) {
+  const flags = argv.filter((arg) => arg.startsWith('--'));
+  const unknown = flags.filter((arg) => !['--check', '--payload', '--spike'].includes(arg));
+  if (unknown.length > 0) throw new Error(`unknown argument(s): ${unknown.join(', ')}`);
+  if (flags.length > 1) throw new Error(`choose exactly one mode: ${flags.join(' ')}`);
+  if (flags.length === 0) return 'default';
+  return flags[0].slice(2);
+}
+
+function main(argv = process.argv.slice(2)) {
+  let mode;
+  try {
+    mode = parseArgs(argv);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+
+  try {
+    if (mode === 'check') return runCheck();
+    if (mode === 'payload') {
+      payload();
+      return 0;
+    }
+    if (mode === 'spike') {
+      payload();
+      runSpike();
+      return 0;
+    }
+    payload();
+    stageRuntime(SRC_TAURI);
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
+module.exports = {
+  REPO_ROOT,
+  SRC_TAURI,
+  PINS: PG_ARTIFACTS,
+  NODE_VERSION,
+  NODE_SHA256,
+  NODE_BIN_NAME,
+  NODE_URL,
+  MODEL_ID,
+  MODEL_RERANKER_ID,
+  FEDORA_MISSING_SONAMES,
+  REQUIRED_BUNDLED_SONAMES,
+  RUNTIME_LIB_ARTIFACTS,
+  GITIGNORE_CONTRACT,
+  parseArgs,
+  pinFailures,
+  gitignoreFailures,
+  sha256File,
+  checksumMatches,
+  extractDataArchive,
+  extractIfVerified,
+  planRuntimeStaging,
+  assertSource,
+  stageSharp,
+  stageRuntimeLibs,
+  findSchemaEngines,
+  stagePrismaEngine,
+  stageSeed,
+  resolveModels,
+  stageRuntime,
+  runCheck,
+  payload,
+  runSpike,
+  main,
+};
+
+if (require.main === module) {
+  process.exit(main());
+}

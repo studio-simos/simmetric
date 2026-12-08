@@ -1,0 +1,360 @@
+#!/usr/bin/env node
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+'use strict';
+
+/**
+ * scripts/tauri-prepare-desktop.test.cjs
+ *
+ * Self-test for scripts/tauri/prepare-desktop.cjs. Zero dependencies, network
+ * free and Docker free: every filesystem behaviour is exercised on fixtures.
+ *
+ * Lives directly in scripts/ because scripts/run-script-selftests.cjs globs only
+ * `scripts/*.test.cjs` (non-recursive).
+ */
+
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const tool = require('./tauri/prepare-desktop.cjs');
+
+const fixtures = [];
+
+function makeFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-prepare-test-'));
+  fixtures.push(dir);
+  return dir;
+}
+
+function pass(label) {
+  console.log(`PASS ${label}`);
+}
+
+function assertThrowsMessage(fn, needles) {
+  let thrown;
+  try {
+    fn();
+  } catch (error) {
+    thrown = error;
+  }
+  assert.ok(thrown, 'expected the call to throw');
+  for (const needle of needles) {
+    assert.ok(
+      String(thrown.message).includes(needle),
+      `expected the error to name "${needle}", got: ${thrown.message}`,
+    );
+  }
+}
+
+try {
+  // ── Group 1: the exported pin table matches the researched constants ──────
+  {
+    const byId = Object.fromEntries(tool.PINS.map((artifact) => [artifact.id, artifact]));
+    assert.strictEqual(tool.PINS.length, 4);
+    assert.strictEqual(
+      byId['postgresql-19'].sha256,
+      '1db3f04194118f0de70ed5c440b93109e5f707a4b6b8d4b92aa70abc05df2915',
+    );
+    assert.strictEqual(
+      byId['postgresql-19-pgvector'].sha256,
+      '467a43527ccc9dffcfb780653e9db71d95c5d032920126bc942dca13a3248b54',
+    );
+    assert.strictEqual(
+      byId['postgresql-client-19'].sha256,
+      '1ba8c86427499a2675fc6cf3b5e2d7e5afcc14c7d75eb939aac1d78e37375454',
+    );
+    assert.strictEqual(
+      byId.libpq5.sha256,
+      '56e72477174619d241bb37f9dcda3e550848cdf442b91720b2b5d45a15f69fb7',
+    );
+    assert.strictEqual(tool.NODE_VERSION, '26.13.1');
+    assert.strictEqual(
+      tool.NODE_SHA256,
+      '5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864',
+    );
+    assert.strictEqual(byId['postgresql-19'].version, '19.0-1.pgdg22.04+1');
+    assert.strictEqual(byId['postgresql-19-pgvector'].version, '0.8.7-1.pgdg22.04+1');
+    assert.deepStrictEqual(tool.pinFailures(), []);
+    pass('pin table matches the researched sha256/version constants');
+  }
+
+  // ── Group 2: REPO_ROOT is the root manifest directory, not scripts/ ──────
+  {
+    assert.strictEqual(tool.REPO_ROOT, path.resolve(__dirname, '..'));
+    assert.notStrictEqual(tool.REPO_ROOT, path.join(tool.REPO_ROOT, 'scripts'));
+    assert.notStrictEqual(path.basename(tool.REPO_ROOT), 'scripts');
+    const packageJson = path.join(tool.REPO_ROOT, 'package.json');
+    assert.ok(fs.existsSync(packageJson), `missing ${packageJson}`);
+    const manifest = JSON.parse(fs.readFileSync(packageJson, 'utf8'));
+    assert.strictEqual(manifest.name, 'simmetric-chat');
+    pass('repository root equals the directory containing the root package.json');
+  }
+
+  // ── Group 3: checksum abort happens before extraction; layout is preserved ─
+  {
+    const root = makeFixture();
+    const source = path.join(root, 'source');
+    fs.mkdirSync(path.join(source, 'usr', 'lib', 'postgresql', '19', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(source, 'usr', 'share', 'postgresql', '19'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'usr', 'lib', 'postgresql', '19', 'bin', 'postgres'), 'bin');
+    fs.writeFileSync(path.join(source, 'usr', 'share', 'postgresql', '19', 'postgres.bki'), 'bki');
+
+    const archive = path.join(root, 'data.tar');
+    const tar = spawnSync('tar', ['-cf', archive, '-C', source, 'usr'], { encoding: 'utf8' });
+    assert.strictEqual(tar.status, 0, tar.stderr);
+
+    const wrongDest = path.join(root, 'wrong');
+    assert.strictEqual(tool.checksumMatches(archive, '0'.repeat(64)), false);
+    assert.strictEqual(tool.extractIfVerified(archive, '0'.repeat(64), wrongDest), false);
+    assert.strictEqual(fs.existsSync(wrongDest), false, 'a mismatch must not create the destination');
+
+    const goodDest = path.join(root, 'dest');
+    assert.strictEqual(tool.extractIfVerified(archive, tool.sha256File(archive), goodDest), true);
+    assert.ok(fs.existsSync(path.join(goodDest, 'usr', 'lib', 'postgresql', '19', 'bin', 'postgres')));
+    assert.ok(fs.existsSync(path.join(goodDest, 'usr', 'share', 'postgresql', '19', 'postgres.bki')));
+    pass('tampered checksum aborts before extraction; relative PG layout preserved');
+  }
+
+  // ── Group 4: planRuntimeStaging names the seven destinations ──────────────
+  {
+    const root = path.join(os.tmpdir(), 'tauri-stage-plan-fixture');
+    const entries = tool.planRuntimeStaging(root);
+    const expected = [
+      'runtime/server',
+      'runtime/collector',
+      'runtime/frontend/.output',
+      'runtime/models',
+      'runtime/server/node_modules/.prisma',
+      'runtime/server/native/rrf.node',
+      'runtime/assets/ocr/tessdata',
+    ];
+    assert.strictEqual(entries.length, expected.length);
+    for (const suffix of expected) {
+      assert.ok(
+        entries.some((entry) => entry.to.endsWith(suffix)),
+        `planRuntimeStaging is missing ${suffix}`,
+      );
+    }
+    pass('planRuntimeStaging names all seven runtime destinations');
+  }
+
+  // ── Group 5: a missing copy source fails naming the input and its producer ─
+  {
+    const root = makeFixture();
+    const missingFrom = path.join(root, 'packages', 'wasm-core-node', 'native', 'rrf.node');
+    assertThrowsTool(() =>
+      tool.stageRuntime(root, {
+        entries: [
+          {
+            kind: 'copy',
+            from: missingFrom,
+            to: path.join(root, 'runtime', 'server', 'native', 'rrf.node'),
+            produces: 'pnpm --filter @simmetric-chat/wasm-core-node build',
+          },
+        ],
+        postDeploy: false,
+      }),
+    );
+    assert.strictEqual(
+      fs.existsSync(path.join(root, 'runtime', 'server', 'native')),
+      false,
+      'stageRuntime must not create an empty destination',
+    );
+    pass('stageRuntime aborts naming a missing source and its producing command');
+  }
+
+  // ── Group 6: sharp probe and the single schema-engine staging ─────────────
+  {
+    // 6a: missing sharp fails naming the payload path.
+    {
+      const root = makeFixture();
+      fs.mkdirSync(path.join(root, 'runtime', 'server', 'node_modules'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'binaries'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'binaries', tool.NODE_BIN_NAME), '');
+      assertThrowsTool(
+        () =>
+          tool.stageRuntime(root, {
+            entries: [],
+            seed: false,
+            models: () => {},
+            run: () => ({ status: 0, stdout: 'SHARP_OK' }),
+          }),
+        ['runtime/server/node_modules/sharp'],
+      );
+    }
+
+    // 6b: one engine is copied to the stable path, marked executable and recorded.
+    {
+      const root = makeFixture();
+      fs.mkdirSync(path.join(root, 'runtime', 'server', 'node_modules', 'sharp'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'binaries'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'binaries', tool.NODE_BIN_NAME), '');
+      const engine =
+        'runtime/server/node_modules/.pnpm/@prisma+engines@7.10.1/node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x';
+      const enginePath = path.join(root, engine);
+      fs.mkdirSync(path.dirname(enginePath), { recursive: true });
+      fs.writeFileSync(enginePath, 'engine');
+      fs.chmodSync(enginePath, 0o755);
+
+      const manifest = tool.stageRuntime(root, {
+        entries: [],
+        seed: false,
+        models: () => {},
+        run: () => ({ status: 0, stdout: 'SHARP_OK' }),
+      });
+      const dest = path.join(
+        root,
+        'runtime',
+        'server',
+        'prisma-engine',
+        'schema-engine-debian-openssl-3.0.x',
+      );
+      assert.ok(fs.existsSync(dest), 'the single engine must be copied to the stable path');
+      assert.notStrictEqual(fs.statSync(dest).mode & 0o111, 0, 'the copied engine must be executable');
+      assert.strictEqual(
+        manifest.schemaEngine,
+        'runtime/server/prisma-engine/schema-engine-debian-openssl-3.0.x',
+      );
+      const onDisk = JSON.parse(fs.readFileSync(path.join(root, 'runtime', 'MANIFEST.json'), 'utf8'));
+      assert.strictEqual(onDisk.schemaEngine, manifest.schemaEngine);
+    }
+
+    // 6c: zero matches fails naming the observed count.
+    {
+      const root = makeFixture();
+      fs.mkdirSync(path.join(root, 'runtime', 'server', 'node_modules', 'sharp'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'binaries'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'binaries', tool.NODE_BIN_NAME), '');
+      assertThrowsTool(
+        () =>
+          tool.stageRuntime(root, {
+            entries: [],
+            seed: false,
+            models: () => {},
+            run: () => ({ status: 0, stdout: 'SHARP_OK' }),
+          }),
+        ['schema-engine', 'found 0'],
+      );
+    }
+
+    // 6d: two matches fails naming every candidate.
+    {
+      const root = makeFixture();
+      fs.mkdirSync(path.join(root, 'runtime', 'server', 'node_modules', 'sharp'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'binaries'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'binaries', tool.NODE_BIN_NAME), '');
+      const base = path.join(
+        root,
+        'runtime',
+        'server',
+        'node_modules',
+        '.pnpm',
+        '@prisma+engines@7.10.1',
+        'node_modules',
+        '@prisma',
+        'engines',
+      );
+      fs.mkdirSync(base, { recursive: true });
+      fs.writeFileSync(path.join(base, 'schema-engine-debian-openssl-3.0.x'), 'a');
+      fs.writeFileSync(path.join(base, 'schema-engine-rhel-openssl-3.0.x'), 'b');
+      assertThrowsTool(
+        () =>
+          tool.stageRuntime(root, {
+            entries: [],
+            seed: false,
+            models: () => {},
+            run: () => ({ status: 0, stdout: 'SHARP_OK' }),
+          }),
+        ['found 2', 'schema-engine-debian-openssl-3.0.x', 'schema-engine-rhel-openssl-3.0.x'],
+      );
+    }
+
+    pass('sharp probe and single schema-engine staging (zero/two fail naming candidates)');
+  }
+
+  // ── Group 7: --check is green and lists every payload path ────────────────
+  {
+    const result = spawnSync(
+      'node',
+      [path.join(tool.REPO_ROOT, 'scripts', 'tauri', 'prepare-desktop.cjs'), '--check'],
+      { encoding: 'utf8', cwd: tool.REPO_ROOT },
+    );
+    assert.strictEqual(result.status, 0, result.stderr);
+    const out = result.stdout;
+    for (const artifact of tool.PINS) {
+      assert.ok(out.includes(artifact.id), `--check output is missing ${artifact.id}`);
+      assert.ok(out.includes(artifact.sha256), `--check output is missing the sha256 of ${artifact.id}`);
+    }
+    assert.ok(out.includes(`node ${tool.NODE_VERSION}`));
+    for (const destination of [
+      'src-tauri/runtime/pg',
+      'src-tauri/runtime/server',
+      'src-tauri/runtime/collector',
+      'src-tauri/runtime/frontend/.output',
+      'src-tauri/runtime/models',
+      'src-tauri/runtime/server/node_modules/.prisma',
+      'src-tauri/runtime/server/native/rrf.node',
+      'src-tauri/runtime/assets/ocr/tessdata',
+      'src-tauri/runtime/server/node_modules/sharp',
+      'src-tauri/runtime/server/prisma-engine/schema-engine-*',
+    ]) {
+      assert.ok(out.includes(destination), `--check output is missing ${destination}`);
+    }
+    pass('--check exits 0 and names every pinned artifact and payload path');
+  }
+
+  // ── Group 8: .gitignore contract; Cargo.lock stays tracked ────────────────
+  {
+    const gitignore = fs.readFileSync(path.join(tool.REPO_ROOT, '.gitignore'), 'utf8');
+    const lines = gitignore.split(/\r?\n/).map((line) => line.trim());
+    for (const entry of tool.GITIGNORE_CONTRACT) {
+      assert.ok(lines.includes(entry), `.gitignore is missing ${entry}`);
+    }
+    const ignored = spawnSync('git', ['check-ignore', 'src-tauri/Cargo.lock'], {
+      cwd: tool.REPO_ROOT,
+      encoding: 'utf8',
+    });
+    assert.notStrictEqual(ignored.status, 0, 'src-tauri/Cargo.lock must stay tracked');
+    pass('.gitignore covers generated trees and leaves src-tauri/Cargo.lock trackable');
+  }
+
+  // ── Group 9: the dated spike skeleton exists with both distro rows ────────
+  {
+    const doc = fs.readFileSync(path.join(tool.REPO_ROOT, 'docs', 'TAURI_SPIKE.md'), 'utf8');
+    assert.ok(doc.includes('2026-12-08'), 'the spike doc must be dated 2026-12-08');
+    assert.ok(doc.includes('ubuntu-22.04'));
+    assert.ok(doc.includes('fedora-45'));
+    assert.ok(doc.includes('Decision: PENDING — finalized by 265-04'));
+    for (const column of [
+      'Node 26.13.1',
+      'PostgreSQL 19.0',
+      'pgvector 0.8.7',
+      'initdb',
+      'migrations',
+      'wizard',
+      'chat',
+      'RAG',
+      'HNSW',
+      'shutdown',
+    ]) {
+      assert.ok(doc.includes(column), `the spike matrix is missing ${column}`);
+    }
+    pass('docs/TAURI_SPIKE.md is dated and carries both distro rows');
+  }
+
+  console.log('\ntauri-prepare-desktop self-test: OK');
+} finally {
+  for (const dir of fixtures) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function assertThrowsTool(fn, needles = ['missing runtime input', 'native/rrf.node', 'pnpm --filter @simmetric-chat/wasm-core-node build']) {
+  assertThrowsMessage(fn, needles);
+}
