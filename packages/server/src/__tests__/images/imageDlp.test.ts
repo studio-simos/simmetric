@@ -211,9 +211,32 @@ beforeEach(() => {
     },
   );
   mockGeneratedImage.updateMany.mockImplementation(
-    async (args: { data: Record<string, unknown> }) => {
-      for (const row of dbRows) Object.assign(row, args.data);
-      return { count: dbRows.length };
+    async (args: {
+      where?: {
+        id?: string | { in?: string[] };
+        requestId?: string;
+        status?: { in?: string[]; notIn?: string[] };
+      };
+      data: Record<string, unknown>;
+    }) => {
+      const where = args.where ?? {};
+      let count = 0;
+      for (const row of dbRows) {
+        if (typeof where.id === "string" && row.id !== where.id) continue;
+        if (
+          where.id &&
+          typeof where.id === "object" &&
+          where.id.in !== undefined &&
+          !where.id.in.includes(row.id as string)
+        )
+          continue;
+        if (where.requestId !== undefined && row.requestId !== where.requestId) continue;
+        if (where.status?.in && !where.status.in.includes(row.status as string)) continue;
+        if (where.status?.notIn && where.status.notIn.includes(row.status as string)) continue;
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
     },
   );
 });

@@ -252,6 +252,7 @@ beforeEach(() => {
   mockGeneratedImage.updateMany.mockImplementation(
     async (args: {
       where?: {
+        id?: string | { in?: string[] };
         requestId?: string;
         organizationId?: string;
         status?: { in?: string[]; notIn?: string[] };
@@ -262,6 +263,14 @@ beforeEach(() => {
       const where = args.where ?? {};
       let count = 0;
       for (const row of dbRows) {
+        if (typeof where.id === "string" && row.id !== where.id) continue;
+        if (
+          where.id &&
+          typeof where.id === "object" &&
+          where.id.in !== undefined &&
+          !where.id.in.includes(row.id)
+        )
+          continue;
         if (where.requestId !== undefined && row.requestId !== where.requestId) continue;
         if (where.organizationId !== undefined && row.organizationId !== where.organizationId)
           continue;

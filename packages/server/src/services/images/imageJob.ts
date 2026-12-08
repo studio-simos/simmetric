@@ -49,12 +49,19 @@ const IMAGE_QUEUE_OPTIONS = {
 
 /**
  * Stale-row sweep cadence and threshold (Pitfall 14). A crashed/expired
- * request must not leave a row `running` and its hold open: the sweep runs
- * every 15 minutes and reclaims rows older than the 30-minute hold TTL.
+ * request must not leave a row `running` and its hold open.
+ *
+ * The threshold sits STRICTLY beyond the job's own expiry plus a margin: if
+ * the sweep could select a row while its worker is still alive, the sweep and
+ * the worker would race to terminalize the same row and settle the same hold
+ * (a double charge). `expireInSeconds + 15 min` guarantees the queue has
+ * already expired a genuinely stuck job before the sweep looks.
  */
 const IMAGE_SWEEP_QUEUE = "image_generation_sweep";
 const IMAGE_SWEEP_CRON = "*/15 * * * *";
-export const IMAGE_STALE_THRESHOLD_MS = 30 * 60 * 1000;
+const IMAGE_STALE_MARGIN_MS = 15 * 60 * 1000;
+export const IMAGE_STALE_THRESHOLD_MS =
+  IMAGE_QUEUE_OPTIONS.expireInSeconds * 1000 + IMAGE_STALE_MARGIN_MS;
 
 /** Bounded in-flight cancel watcher (D-02). */
 const IMAGE_CANCEL_POLL_MS = 5_000;
@@ -98,14 +105,20 @@ function adapterFor(engine: string): ImageAdapter {
   );
 }
 
+/**
+ * Terminalize a set of rows CONDITIONALLY (status notIn TERMINAL). Returns how
+ * many rows this call actually transitioned; 0 means another path (the stale
+ * sweep, a cancel, a prior pass) already owns them — the caller must not
+ * overwrite them nor settle the hold a second time.
+ */
 async function markRowsTerminal(
   ids: string[],
   organizationId: string,
   status: "failed" | "cancelled",
   errorCode: string,
-): Promise<void> {
-  if (ids.length === 0) return;
-  await prisma.generatedImage.updateMany({
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const { count } = await prisma.generatedImage.updateMany({
     where: {
       id: { in: ids },
       organizationId,
@@ -113,17 +126,24 @@ async function markRowsTerminal(
     },
     data: { status, progress: 100, errorCode, costCents: 0 },
   });
+  return count;
 }
 
-async function updateRow(
+/**
+ * Every per-row terminal write is conditional on the row still being
+ * non-terminal. Returns false when the sweep (or a cancel) closed the row
+ * first, so a late success is discarded instead of overwriting it.
+ */
+async function transitionRow(
   id: string,
   organizationId: string,
   data: Record<string, unknown>,
-): Promise<void> {
-  await prisma.generatedImage.update({
-    where: { id, organizationId },
+): Promise<boolean> {
+  const { count } = await prisma.generatedImage.updateMany({
+    where: { id, organizationId, status: { notIn: [...TERMINAL_STATUSES] } },
     data,
   });
+  return count > 0;
 }
 
 /**
@@ -172,13 +192,15 @@ export async function processImageJob(
 
   // A cancel requested before the engine call starts: cancel without a charge.
   if (pending.some((row) => row.cancelRequestedAt)) {
-    await markRowsTerminal(
+    const closed = await markRowsTerminal(
       pending.map((row) => row.id),
       organizationId,
       "cancelled",
       "image.cancelled",
     );
-    await settleCostHold(costHoldId, 0);
+    // Only the path that actually closed the rows may settle; a 0 count means
+    // the sweep already did.
+    if (closed > 0) await settleCostHold(costHoldId, 0);
     return;
   }
 
@@ -193,6 +215,9 @@ export async function processImageJob(
 
   const lead = pending[0]!;
   let produced = 0;
+  // Counts the rows THIS worker actually transitioned; a 0 count at terminal
+  // time means the stale sweep already closed the request and owns the settle.
+  let transitioned = 0;
 
   // D-02: combine the pg-boss job signal with a bounded watcher that re-reads
   // cancelRequestedAt. A set flag aborts the in-flight HTTP call; the late
@@ -249,13 +274,13 @@ export async function processImageJob(
     );
 
     if (cancelObserved || controller.signal.aborted) {
-      await markRowsTerminal(
+      const closed = await markRowsTerminal(
         pending.map((row) => row.id),
         organizationId,
         "cancelled",
         "image.cancelled",
       );
-      await settleCostHold(costHoldId, 0);
+      if (closed > 0) await settleCostHold(costHoldId, 0);
       return;
     }
 
@@ -265,13 +290,13 @@ export async function processImageJob(
       where: { requestId, organizationId },
     });
     if (after.some((row) => row.cancelRequestedAt && !TERMINAL_STATUSES.has(row.status))) {
-      await markRowsTerminal(
+      const closed = await markRowsTerminal(
         pending.map((row) => row.id),
         organizationId,
         "cancelled",
         "image.cancelled",
       );
-      await settleCostHold(costHoldId, 0);
+      if (closed > 0) await settleCostHold(costHoldId, 0);
       return;
     }
 
@@ -281,16 +306,27 @@ export async function processImageJob(
         ? (readParams(lead).currency as string)
         : null;
 
+    // The stale sweep may have terminalized rows while the engine ran. A late
+    // success must be discarded: no storage put, no overwrite, no charge.
+    const latestStatus = new Map(after.map((row) => [row.id, row.status]));
+
     for (let index = 0; index < pending.length; index++) {
       const row = pending[index]!;
+      if (TERMINAL_STATUSES.has(latestStatus.get(row.id) ?? "")) {
+        continue; // the sweep closed this row first
+      }
       const output = outputs[index];
       if (!output) {
-        await updateRow(row.id, organizationId, {
-          status: "failed",
-          progress: 100,
-          errorCode: "image.provider_unavailable",
-          costCents: 0,
-        });
+        if (
+          await transitionRow(row.id, organizationId, {
+            status: "failed",
+            progress: 100,
+            errorCode: "image.provider_unavailable",
+            costCents: 0,
+          })
+        ) {
+          transitioned += 1;
+        }
         continue;
       }
 
@@ -303,7 +339,7 @@ export async function processImageJob(
           filename: `${row.id}.png`,
         });
         const put = await storage.put(normalized.tempPath, key);
-        await updateRow(row.id, organizationId, {
+        const won = await transitionRow(row.id, organizationId, {
           status: "succeeded",
           progress: 100,
           errorCode: null,
@@ -315,7 +351,18 @@ export async function processImageJob(
           costCents: unitCents,
           currency,
         });
+        if (!won) {
+          // Lost to the sweep between the read above and this write: remove
+          // the orphaned object and never count it as produced.
+          try {
+            await storage.delete?.(put.key);
+          } catch {
+            // best-effort cleanup of an unowned object
+          }
+          continue;
+        }
         produced += 1;
+        transitioned += 1;
       } finally {
         await removeNormalizedImage(normalized.tempPath);
       }
@@ -338,30 +385,35 @@ export async function processImageJob(
     });
 
     // THE single terminal settle (D-06): produced images × the rounded unit.
-    await settleCostHold(costHoldId, produced * unitCents);
+    // Only the path that actually transitioned a row settles; when the sweep
+    // already closed the request (transitioned === 0) it owns the settle.
+    if (transitioned > 0) {
+      await settleCostHold(costHoldId, produced * unitCents);
+    }
   } catch (err) {
     if (cancelObserved || controller.signal.aborted) {
       // The engine call was aborted by a cancel (or the job signal): the
-      // produced count so far is charged, the rest is released.
-      await markRowsTerminal(
+      // produced count so far is charged, the rest is released. A 0 count
+      // means the sweep already closed the rows and settled the hold.
+      const closed = await markRowsTerminal(
         pending.map((row) => row.id),
         organizationId,
         "cancelled",
         "image.cancelled",
       );
-      await settleCostHold(costHoldId, produced * unitCents);
+      if (closed > 0) await settleCostHold(costHoldId, produced * unitCents);
       return;
     }
     const code =
       err instanceof ImageEngineError ? err.code : "image.provider_unavailable";
     logger.warn("[image-job] image generation failed", { requestId, code });
-    await markRowsTerminal(
+    const closed = await markRowsTerminal(
       pending.map((row) => row.id),
       organizationId,
       "failed",
       code,
     );
-    await settleCostHold(costHoldId, produced * unitCents);
+    if (closed > 0) await settleCostHold(costHoldId, produced * unitCents);
   } finally {
     clearInterval(cancelWatcher);
     jobSignal?.removeEventListener("abort", onJobAbort);
@@ -430,12 +482,17 @@ export async function recoverStaleImageRequests(
       where: {
         requestId,
         organizationId,
-        status: { in: ["queued", "running"] },
+        status: { notIn: [...TERMINAL_STATUSES] },
       },
       data: { status, progress: 100, errorCode, costCents: 0 },
     });
     if (isCancelled) cancelled += result.count;
     else failed += result.count;
+
+    // F5 — if nothing was transitioned here, the worker (or another path)
+    // already owns these rows and will settle. Never settle a hold this sweep
+    // did not close.
+    if (result.count === 0) continue;
 
     // Settle with the produced count: succeeded rows already carry their
     // per-image cost; the hold's remainder is released.

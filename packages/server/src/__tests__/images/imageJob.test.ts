@@ -285,6 +285,7 @@ beforeEach(() => {
   mockGeneratedImage.updateMany.mockImplementation(
     async (args: {
       where?: {
+        id?: string | { in?: string[] };
         requestId?: string;
         organizationId?: string;
         status?: { in?: string[]; notIn?: string[] };
@@ -295,6 +296,14 @@ beforeEach(() => {
       const where = args.where ?? {};
       let count = 0;
       for (const row of dbRows) {
+        if (typeof where.id === "string" && row.id !== where.id) continue;
+        if (
+          where.id &&
+          typeof where.id === "object" &&
+          where.id.in !== undefined &&
+          !where.id.in.includes(row.id)
+        )
+          continue;
         if (where.requestId !== undefined && row.requestId !== where.requestId) continue;
         if (where.organizationId !== undefined && row.organizationId !== where.organizationId)
           continue;
@@ -490,5 +499,46 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
     expect(row.errorCode).toBe("image.cancelled");
     expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
     expect(result.requestId).toEqual(expect.any(String));
+  });
+
+  it("discards a late success when the stale sweep already closed the request (no storage put, no second charge)", async () => {
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a storm",
+      count: 1,
+    });
+    const row = dbRows[0]!;
+    // Old enough for the sweep's threshold, but the worker is live.
+    row.createdAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+    let release!: (outputs: unknown) => void;
+    mockGenerate.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const run = processImageJob({ requestId: result.requestId });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Sweep runs while the worker is inside the engine call.
+    const summary = await recoverStaleImageRequests();
+    expect(summary.failed).toBe(1);
+    expect(row.status).toBe("failed");
+    expect(mockSettle).toHaveBeenCalledTimes(1); // the sweep settled
+
+    release([{ bytes: Buffer.from("late"), mime: "image/png" }]);
+    await run;
+
+    // The late success is discarded: the row stays failed, nothing is stored
+    // and the hold is not settled a second time.
+    expect(row.status).toBe("failed");
+    const storage = await mockGetStorageProvider.mock.results[0]!.value;
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(mockSettle).toHaveBeenCalledTimes(1);
   });
 });
