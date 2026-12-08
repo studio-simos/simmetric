@@ -72,6 +72,12 @@ export const envSchema = z.object({
     .enum(["development", "production", "test"])
     .default("development"),
   SERVER_PORT: z.coerce.number().default(3000),
+  // Phase 265 (TAURI-02, Pitfall 2): explicit listen host. NO default — an
+  // unset value keeps Node's all-interfaces bind that Docker relies on; the
+  // desktop shell passes 127.0.0.1 so the sidecar is loopback-only. ENV-only
+  // infra key: NOT in ALWAYS_READONLY and NOT registered in
+  // systemConfigService — read via getEnv() only, same posture as REDIS_URL.
+  SERVER_HOST: z.string().optional(),
   COLLECTOR_PORT: z.coerce.number().default(3210),
   SERVER_URL: z.string().default("http://localhost:3000"),
   COLLECTOR_URL: z.string().default("http://localhost:3210"),

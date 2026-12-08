@@ -1167,14 +1167,20 @@ if (isMainModule) {
   }
 
   const PORT = env.SERVER_PORT;
+  // Phase 265 (TAURI-02, Pitfall 2): SERVER_HOST is optional. Undefined keeps
+  // Node's all-interfaces bind (the Docker behaviour); the desktop shell sets
+  // 127.0.0.1 so the sidecar is loopback-only. The `as string` cast only
+  // satisfies the Express overload — Node treats an undefined host as "all
+  // interfaces" (verified: address() reports ::).
+  const HOST = env.SERVER_HOST ?? "0.0.0.0";
   const app = createApp();
 
   // Phase 1 (web-studio risk spike, CORE-01): the handle is captured (not
   // discarded) so the upgrade dispatcher can be attached to the SAME server
   // Express listens on. The plugin loader needs it before the listener can
   // exist; see the attach call after `loadManagedPlugins`.
-  const server = app.listen(PORT, async () => {
-    logger.info(`[server] Listening on port ${PORT}`);
+  const server = app.listen(PORT, env.SERVER_HOST as string, async () => {
+    logger.info(`[server] Listening on ${HOST}:${PORT}`);
 
     // Phase 162 (ENC-01, D-01): ENCRYPTION_KEY is REQUIRED in production.
     // Replaces the Phase 157 advisory logger.warn with a hard fail-loud

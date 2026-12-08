@@ -51,7 +51,7 @@ describe("server envSchema ↔ root .env.example parity", () => {
     expect(missing).toEqual([]);
   });
 
-  it("introspects the full server schema (133 keys — the Phase 2 WEBSTUDIO_* surface + the Phase 263 NETWORK_EGRESS_BLOCKED key + the Phase 223 120 base)", () => {
+  it("introspects the full server schema (134 keys — the Phase 2 WEBSTUDIO_* surface + the Phase 263 NETWORK_EGRESS_BLOCKED key + the Phase 265 SERVER_HOST key + the Phase 223 120 base)", () => {
     // Structural sentinel: if this drifts, the schema changed and the root
     // .env.example must be re-checked against the new surface. Phase 193
     // (D-05): 84 → 94 with the 10 optional LDAP_* keys. Phase 195 (MCPO-01):
@@ -105,6 +105,9 @@ describe("server envSchema ↔ root .env.example parity", () => {
     // Phase 263 (IMG-02/IMG-06, D-08): 132 → 133 with NETWORK_EGRESS_BLOCKED
     // (the operator-facing air-gap switch, .default(false); documented in the
     // [server] Feature gates block).
-    expect(schemaKeys.length).toBe(133);
+    // Phase 265 (TAURI-02, Pitfall 2): 133 → 134 with SERVER_HOST (optional
+    // explicit listen host — unset keeps Docker's all-interfaces bind; the
+    // desktop shell passes 127.0.0.1; documented in the service-ports block).
+    expect(schemaKeys.length).toBe(134);
   });
 });

@@ -1,0 +1,93 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 265 plan 02 (TAURI-02, Pitfall 2 / Pitfall 12) — the API sidecar's
+ * installed-layout seams:
+ *
+ *   1. SERVER_HOST is an optional env key: when set it reaches
+ *      `app.listen(port, host, ...)`; when unset the parsed value is
+ *      undefined, which preserves Docker's all-interfaces bind.
+ *   2. GET /healthz is a cheap readiness probe that echoes
+ *      SIM_INSTANCE_NONCE without any DB/collector/disk work.
+ *
+ * Source pins (the same style as bootGuards.test.ts) keep a future rewrite
+ * from silently dropping either seam. DB-free and network-free.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { envSchema } from "../config/env";
+
+const INDEX_SOURCE = fs.readFileSync(
+  path.resolve(__dirname, "../index.ts"),
+  "utf8",
+);
+const HEALTH_SOURCE = fs.readFileSync(
+  path.resolve(__dirname, "../routes/health.ts"),
+  "utf8",
+);
+
+/** A copy of process.env with SERVER_HOST removed, keeping required secrets. */
+function envWithoutServerHost(): NodeJS.ProcessEnv {
+  const copy: NodeJS.ProcessEnv = { ...process.env };
+  delete copy.SERVER_HOST;
+  copy.JWT_SECRET =
+    copy.JWT_SECRET ?? "test-jwt-secret-for-unit-tests-32ch";
+  copy.COLLECTOR_SECRET =
+    copy.COLLECTOR_SECRET ?? "test-collector-secret-for-unit-tests";
+  return copy;
+}
+
+describe("SERVER_HOST — explicit listen host (TAURI-02)", () => {
+  it("parses SERVER_HOST when set", () => {
+    const parsed = envSchema.parse({
+      ...envWithoutServerHost(),
+      SERVER_HOST: "127.0.0.1",
+    });
+
+    expect(parsed.SERVER_HOST).toBe("127.0.0.1");
+  });
+
+  it("leaves SERVER_HOST undefined when unset (today's Docker behaviour)", () => {
+    const parsed = envSchema.parse(envWithoutServerHost());
+
+    expect(parsed.SERVER_HOST).toBeUndefined();
+  });
+
+  it("forwards the host to Express' listen call", () => {
+    // The desktop shell relies on this exact call shape. Keep the callback
+    // body and the attachUpgradeDispatcher ordering untouched.
+    expect(INDEX_SOURCE).toContain("app.listen(PORT, env.SERVER_HOST");
+    expect(INDEX_SOURCE).toContain("attachUpgradeDispatcher(server");
+  });
+});
+
+describe("GET /healthz — cheap readiness probe (Pitfall 12)", () => {
+  it("echoes SIM_INSTANCE_NONCE and does no DB/collector/disk work", () => {
+    const start = HEALTH_SOURCE.indexOf('router.get("/healthz"');
+    expect(start).toBeGreaterThan(-1);
+
+    const nextRoute = HEALTH_SOURCE.indexOf("router.get(", start + 1);
+    const block = HEALTH_SOURCE.slice(
+      start,
+      nextRoute === -1 ? undefined : nextRoute,
+    );
+
+    expect(block).toContain('status: "ok"');
+    expect(block).toContain('service: "server"');
+    expect(block).toContain("process.env.SIM_INSTANCE_NONCE ?? null");
+    // No Prisma, no collector probe, no filesystem check in the liveness arm.
+    expect(block).not.toMatch(/prisma/i);
+    expect(block).not.toMatch(/checkCollectorHealth/);
+    expect(block).not.toMatch(/statfsSync/);
+  });
+
+  it("keeps the full /api/health checks intact and separate", () => {
+    expect(HEALTH_SOURCE).toContain('router.get("/api/health"');
+    expect(HEALTH_SOURCE).toContain("SELECT 1");
+    expect(HEALTH_SOURCE).toContain("checkCollectorHealth()");
+  });
+});

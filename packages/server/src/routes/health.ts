@@ -17,6 +17,19 @@ router.get("/", (_req: Request, res: Response) => {
   res.json({ status: "ok", uptime: process.uptime() });
 });
 
+// GET /healthz — cheap liveness for the desktop shell readiness handshake
+// (265-RESEARCH Pitfall 12). No DB, collector or disk work: the shell polls
+// this before any user exists and compares the echoed instance nonce. Mounted
+// with this router at "/" BEFORE every auth router, so it needs no principal.
+// The existing /api/health below keeps its full checks untouched.
+router.get("/healthz", (_req: Request, res: Response) => {
+  res.json({
+    status: "ok",
+    service: "server",
+    instanceNonce: process.env.SIM_INSTANCE_NONCE ?? null,
+  });
+});
+
 // GET /api/health — Main health check: DB, collector, disk.
 router.get("/api/health", async (_req: Request, res: Response) => {
   const start = Date.now();
