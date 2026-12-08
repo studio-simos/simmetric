@@ -34,6 +34,11 @@ loadRootEnv(__dirname);
 // introspection only — do not mutate (.shape is mutable in Zod).
 export const envSchema = z.object({
   COLLECTOR_PORT: z.coerce.number().default(3210),
+  // Phase 265 (TAURI-02, Pitfall 2): explicit listen host. NO default — an
+  // unset value keeps Node's all-interfaces bind that Docker relies on; the
+  // desktop shell passes 127.0.0.1 so the sidecar is loopback-only. ENV-only
+  // infra key (not registered in systemConfigService).
+  COLLECTOR_HOST: z.string().optional(),
   COLLECTOR_URL: z.string().default("http://localhost:3210"),
   SERVER_URL: z.string().default("http://localhost:3000"),
   // D-05 (Phase 89-03): "hf-local" is the additive HF v3 provider (@huggingface/transformers).

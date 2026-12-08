@@ -53,13 +53,16 @@ describe("collector envSchema ↔ root .env.example parity", () => {
     expect(missing).toEqual([]);
   });
 
-  it("introspects the full collector schema (17 keys — MAX_UPLOAD_SIZE_MB + the Phase 223 16 base)", () => {
+  it("introspects the full collector schema (18 keys — MAX_UPLOAD_SIZE_MB + the Phase 265 COLLECTOR_HOST key + the Phase 223 16 base)", () => {
     // Structural sentinel: regeneration must track schema drift.
     // 16 → 17: MAX_UPLOAD_SIZE_MB (runtime-configurable upload wall — mirrors
     // the server's env key; collector multer cap in routes/ingest.ts;
     // documented in the [server] section of the ROOT .env.example, shared
     // by both packages).
-    expect(schemaKeys.length).toBe(17);
+    // 17 → 18: COLLECTOR_HOST (Phase 265, TAURI-02 — optional explicit listen
+    // host; unset keeps Docker's all-interfaces bind; the desktop shell passes
+    // 127.0.0.1; documented in the service-ports block).
+    expect(schemaKeys.length).toBe(18);
   });
 
   it("keeps the OPENAI dual-path key out of active assignments (raw channel here)", () => {

@@ -11,6 +11,11 @@ import ingestRoutes from "./routes/ingest";
 
 const env = getEnv();
 const PORT = env.COLLECTOR_PORT;
+// Phase 265 (TAURI-02, Pitfall 2): COLLECTOR_HOST is optional. Undefined keeps
+// Node's all-interfaces bind (Docker); the desktop shell sets 127.0.0.1. The
+// cast only satisfies the Express overload — Node treats an undefined host as
+// "all interfaces".
+const HOST = env.COLLECTOR_HOST ?? "0.0.0.0";
 
 const app = express();
 
@@ -30,9 +35,15 @@ app.use(cors({ origin: false }));
 // own parser AFTER the secret (see routes/ingest.ts); multipart routes stay on
 // multer and body-less routes take no parser at all.
 
-// Health check
+// Health check — also the desktop shell's readiness handshake (Phase 265,
+// Pitfall 12): instanceNonce echoes SIM_INSTANCE_NONCE (null when unset).
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", service: "collector", timestamp: new Date().toISOString() });
+  res.json({
+    status: "ok",
+    service: "collector",
+    timestamp: new Date().toISOString(),
+    instanceNonce: process.env.SIM_INSTANCE_NONCE ?? null,
+  });
 });
 
 // Ingestion routes
@@ -72,10 +83,34 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
   res.status(500).json({ error: "Internal server error" });
 });
 
-app.listen(PORT, () => {
-  logger.info(`[collector] Listening on port ${PORT}`);
+const server = app.listen(PORT, env.COLLECTOR_HOST as string, () => {
+  logger.info(`[collector] Listening on ${HOST}:${PORT}`);
   logger.info(`[collector] Embedding provider: ${env.EMBEDDING_PROVIDER}`);
   logger.info(`[collector] Vector DB provider: ${env.VECTOR_DB_PROVIDER}`);
 });
+
+/**
+ * Phase 265 (TAURI-02, D-04): graceful shutdown for the desktop shell. Close
+ * the listener so in-flight ingest can finish, then exit (code 0); a 5 s cap
+ * mirrors the server's shutdownSequence hard timeout so the shell never waits
+ * forever. Logs once per process — a second signal is a no-op.
+ */
+let shuttingDown = false;
+export function shutdownCollector(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info(`[collector] ${signal} received — closing listener`);
+  const forced = setTimeout(() => {
+    logger.warn("[collector] shutdown exceeded 5000ms — forcing exit");
+    process.exit(0);
+  }, 5000);
+  server.close(() => {
+    clearTimeout(forced);
+    process.exit(0);
+  });
+}
+
+process.on("SIGTERM", () => shutdownCollector("SIGTERM"));
+process.on("SIGINT", () => shutdownCollector("SIGINT"));
 
 export default app;
