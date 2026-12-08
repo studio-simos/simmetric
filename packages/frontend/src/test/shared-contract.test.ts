@@ -23,7 +23,7 @@ describe("shared source contract", () => {
     // Anti-vacuity: a silently empty module must fail here rather than pass
     // the length assertion.
     expect(PERMISSION_NAMES.length).toBeGreaterThan(0);
-    expect(PERMISSION_NAMES).toHaveLength(48);
+    expect(PERMISSION_NAMES).toHaveLength(49);
     expect(PERMISSION_NAMES).toContain("workspace:read");
   });
 

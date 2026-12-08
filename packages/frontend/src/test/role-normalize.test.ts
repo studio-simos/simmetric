@@ -69,10 +69,10 @@ describe("vocabolari", () => {
     }
   });
 
-  it("i gruppi coprono tutti i 48 permessi", () => {
+  it("i gruppi coprono tutti i 49 permessi", () => {
     const grouped = PERMISSION_GROUPS.flatMap((group) => group.permissions);
-    expect(PERMISSION_NAMES).toHaveLength(48);
-    expect(grouped).toHaveLength(48);
+    expect(PERMISSION_NAMES).toHaveLength(49);
+    expect(grouped).toHaveLength(49);
     expect([...grouped].sort()).toEqual([...PERMISSION_NAMES].sort());
   });
 
@@ -84,6 +84,7 @@ describe("vocabolari", () => {
       "privacy:ledger:read",
       "webstudio:read",
       "webstudio:write",
+      "image:generate",
     ]) {
       expect(PERMISSION_NAMES).toContain(name);
     }

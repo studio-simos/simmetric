@@ -306,6 +306,13 @@ export const envSchema = z.object({
   // Phase 99 (WEB-01 D-07): web search env keys — ALLOW_WEB_SEARCH hard gate
   // (default false), SEARXNG_URL default localhost:8888, TAVILY_API_KEY optional.
   ALLOW_WEB_SEARCH: envBoolean.default(false),
+  // Phase 263 (IMG-02/IMG-06, D-08): the operator-facing air-gap switch. When
+  // true, the remote image engines (openai / gemini) fail closed with the
+  // typed `image.egress_blocked` error BEFORE any DNS/HTTP; an unreachable
+  // local A1111 uses the distinct `image.engine_unreachable` code. Typed here
+  // (not a raw process.env read) so it is documented and discoverable; CI's
+  // test-airgap job sets it to 1 and the image egress test runs under it.
+  NETWORK_EGRESS_BLOCKED: envBoolean.default(false),
   SEARXNG_URL: z.string().default("http://localhost:8888"),
   TAVILY_API_KEY: z.string().optional(),
   // Bootstrap admin — auto-seeded on first startup when no admin user exists

@@ -99,7 +99,7 @@ describe("seedRbac", () => {
     expect(allSql).toContain('ON CONFLICT ("roleId", "permissionName") DO NOTHING');
   });
 
-  it("Test 4: the number of INSERT INTO \"permissions\" value tuples matches PERMISSION_NAMES.length (48, runtime-derived)", async () => {
+  it("Test 4: the number of INSERT INTO \"permissions\" value tuples matches PERMISSION_NAMES.length (49, runtime-derived)", async () => {
     const calls = captureExecuteRaw();
     await seedRbac();
     const allSql = calls.join("\n");
@@ -115,10 +115,12 @@ describe("seedRbac", () => {
     // Phase 221 (PRIVLOG-03/04): 45 → 46 with privacy:ledger:read (the seed.ts
     // twin-entry fix surfaced by the v0.29 map/UAT — the same-change bump rule).
     // Phase 2 (CORE-04): 46 → 48 with webstudio:read + webstudio:write appended.
-    expect(permissionNames.length).toBe(48); // ledger pin: 46 (221) + 2 Web Studio grants (Phase 2)
+    // Phase 263 (IMG-01, D-12): 48 → 49 with image:generate appended (the
+    // seed twin-entry sync + the DEFAULT_USER_ROLE grant land together).
+    expect(permissionNames.length).toBe(49); // ledger pin: 48 (Phase 2) + image:generate (263)
   });
 
-  it("Test 5: the admin role is linked to all permissions, the user role to 18 (11 base + 4 Phase 190 skill grants + the 261005-scn widget:manage own-widget grant + the Phase 2 webstudio:read/webstudio:write grants — quota/gate enforcement is Phase 3; Phase 192 dlp:unmask, Phase 195 mcp:oauth:manage, Phase 198 connector:manage/connector:view, Phase 202 plugins:manage and Phase 209 user:costs:manage stay admin-only)", async () => {
+  it("Test 5: the admin role is linked to all permissions, the user role to 19 (11 base + 4 Phase 190 skill grants + the 261005-scn widget:manage own-widget grant + the Phase 2 webstudio:read/webstudio:write grants + the Phase 263 image:generate grant — quota/gate enforcement is Phase 3; Phase 192 dlp:unmask, Phase 195 mcp:oauth:manage, Phase 198 connector:manage/connector:view, Phase 202 plugins:manage and Phase 209 user:costs:manage stay admin-only)", async () => {
     const calls = captureExecuteRaw();
     await seedRbac();
     const allSql = calls.join("\n");
@@ -136,11 +138,13 @@ describe("seedRbac", () => {
       // Phase 2 (CORE-04): the default user edits their own Web Studio site;
       // the per-project gate and the freemium limit remain Phase 3.
       "webstudio:read", "webstudio:write",
+      // Phase 263 (IMG-01, D-12): image generation rides the user role.
+      "image:generate",
     ];
     for (const p of userPerms) {
       expect(allSql).toContain(p);
     }
-    expect(userPerms.length).toBe(18);
+    expect(userPerms.length).toBe(19);
     // The elevated dlp:unmask grant (Phase 192), the mcp:oauth:manage grant
     // (Phase 195) and the connector:manage/connector:view grants (Phase 198)
     // ride the ADMIN role only: they appear in the seed SQL and are NOT part
@@ -155,14 +159,50 @@ describe("seedRbac", () => {
     expect(userGrantBlock).not.toContain("connector:manage");
     expect(userGrantBlock).not.toContain("connector:view");
     const userRole = DEFAULT_ROLES.find((r) => r.name === "user");
-    // 18 = 16 pre-Phase-2 + the two Web Studio grants (CORE-04).
-    expect(userRole?.permissions).toHaveLength(18);
+    // 19 = 18 pre-Phase-263 + the image:generate grant (IMG-01 D-12).
+    expect(userRole?.permissions).toHaveLength(19);
     expect(userRole?.permissions).toContain("widget:manage");
     expect(userRole?.permissions).toContain("skill:delete");
+    expect(userRole?.permissions).toContain("image:generate");
     expect(userRole?.permissions).not.toContain("dlp:unmask");
     expect(userRole?.permissions).not.toContain("mcp:oauth:manage");
     expect(userRole?.permissions).not.toContain("connector:manage");
     expect(userRole?.permissions).not.toContain("connector:view");
+  });
+
+  it("Test 7: every seeded role grant block equals its DEFAULT_ROLES permission set (drift in either direction fails)", async () => {
+    const calls = captureExecuteRaw();
+    await seedRbac();
+    const allSql = calls.join("\n");
+
+    // The procedure emits one `WHERE "name" IN (...)` grant block per
+    // non-admin DEFAULT_ROLE, in this order: user, Utente Cloud, Web Agency
+    // (the admin block is the unpredicated spread of ALL permissions).
+    const segments = allSql.split('WHERE "name" IN (').slice(1);
+    expect(segments).toHaveLength(3);
+
+    const parseGrantList = (segment: string): string[] => {
+      const close = segment.indexOf(")");
+      expect(close).toBeGreaterThanOrEqual(0);
+      return [...segment.slice(0, close).matchAll(/'([^']+)'/g)].map(
+        (match) => match[1]!,
+      );
+    };
+
+    const roleNames = ["user", "Utente Cloud", "Web Agency"];
+    roleNames.forEach((roleName, index) => {
+      const expected = DEFAULT_ROLES.find((role) => role.name === roleName);
+      expect(expected).toBeDefined();
+      // Set equality both directions: a permission added to a DEFAULT_ROLES
+      // entry without its seed array (or vice versa) fails here.
+      expect(new Set(parseGrantList(segments[index]!))).toEqual(
+        new Set(expected!.permissions),
+      );
+    });
+    // image:generate is granted to user + Web Agency, never to Utente Cloud.
+    expect(parseGrantList(segments[0]!)).toContain("image:generate");
+    expect(parseGrantList(segments[1]!)).not.toContain("image:generate");
+    expect(parseGrantList(segments[2]!)).toContain("image:generate");
   });
 });
 

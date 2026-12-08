@@ -451,6 +451,10 @@ const DEFAULT_USER_ROLE = {
     // The per-project access gate and the freemium limit stay in Phase 3.
     "webstudio:read",
     "webstudio:write",
+    // Phase 263 (IMG-01, D-12): the default user may generate images. The
+    // v0.39 image composer ships to the community web chat; the cost gate is
+    // the per-request hold/settle, not the role. Owner ratification pending.
+    "image:generate",
   ] as PermissionName[],
 } as const;
 
@@ -515,6 +519,9 @@ const DEFAULT_WEB_AGENCY_ROLE = {
     // per-project gate and the freemium count are Phase 3.
     "webstudio:read",
     "webstudio:write",
+    // Phase 263 (IMG-01, D-12): an agency building client sites must be able
+    // to generate their images; the least-privilege Utente Cloud stays out.
+    "image:generate",
   ] as PermissionName[],
 } as const;
 

@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Forty-eight checkboxes in one flat list are unreadable, and granting a whole
+ * Forty-nine checkboxes in one flat list are unreadable, and granting a whole
  * area at once is the common operation. `key` doubles as the i18n suffix.
  *
  * This is presentation grouping only: the canonical permission list lives in
@@ -23,7 +23,7 @@ export const PERMISSION_GROUPS: ReadonlyArray<{ key: string; permissions: readon
   { key: "chat", permissions: ["chat:read", "chat:write", "chat:delete"] },
   { key: "document", permissions: ["document:read", "document:write", "document:delete"] },
   { key: "archive", permissions: ["archive:read", "archive:write", "archive:delete"] },
-  { key: "provider", permissions: ["provider:read", "provider:write"] },
+  { key: "provider", permissions: ["provider:read", "provider:write", "image:generate"] },
   { key: "admin", permissions: ["admin:users", "admin:settings", "admin:roles"] },
   {
     key: "backup",

@@ -63,6 +63,9 @@ const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // Mirrored verbatim in prisma/seed.ts and prisma/seed_rbac()'s twin list.
   "webstudio:read": "View Web Studio projects and the IDE shell",
   "webstudio:write": "Create and modify Web Studio projects",
+  // Phase 263 (IMG-01, D-12): image generation — 49th permission. Mirrored
+  // verbatim in prisma/seed.ts.
+  "image:generate": "Generate images with configured image providers",
 };
 
 /** Seed permissions into the database (idempotent; internal step of seedAll) */

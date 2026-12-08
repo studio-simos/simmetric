@@ -328,7 +328,7 @@ describe("PATCH /api/filters/:name", () => {
 // ─── Permission constant ─────────────────────────────────────────────────
 
 describe("PERMISSION_NAMES — filters:manage (D-09)", () => {
-  it("includes 'filters:manage' at index 30 (length 48 after the Phase 2 webstudio:* appends)", () => {
+  it("includes 'filters:manage' at index 30 (length 49 after the Phase 263 image:generate append)", () => {
     expect(PERMISSION_NAMES).toContain("filters:manage");
     const idx = PERMISSION_NAMES.indexOf("filters:manage");
     const memoryWriteIdx = PERMISSION_NAMES.indexOf("memory:write");
@@ -349,7 +349,9 @@ describe("PERMISSION_NAMES — filters:manage (D-09)", () => {
     // Phase 221 (PRIVLOG): appends privacy:ledger:read as the 46° grant.
     // Phase 2 (CORE-04): appends webstudio:read + webstudio:write as the
     // 47°-48° grants (length 48); the pinned index-30 position is untouched.
+    // Phase 263 (IMG-01, D-12): appends image:generate as the 49° grant —
+    // still after filters:manage, so the pinned position is untouched.
     expect(idx).toBe(30);
-    expect(PERMISSION_NAMES).toHaveLength(48);
+    expect(PERMISSION_NAMES).toHaveLength(49);
   });
 });

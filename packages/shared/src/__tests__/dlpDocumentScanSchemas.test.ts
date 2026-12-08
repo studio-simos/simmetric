@@ -248,7 +248,10 @@ describe("dlp:unmask permission", () => {
     // (stale-pin precedent, Phase 223 execution; append-only unchanged).
     // Phase 2 (CORE-04): 46 → 48 with webstudio:read + webstudio:write
     // appended (0-based 46/47; append-only keeps every index pin above stable).
-    expect(PERMISSION_NAMES.length).toBe(48);
+    // Phase 263 (IMG-01, D-12): 48 → 49 with image:generate appended
+    // (0-based 48; the same append-only discipline).
+    expect(PERMISSION_NAMES.length).toBe(49);
+    expect(PERMISSION_NAMES[48]).toBe("image:generate");
     expect(PERMISSION_NAMES[46]).toBe("webstudio:read");
     expect(PERMISSION_NAMES[47]).toBe("webstudio:write");
     expect(PERMISSION_NAMES[36]).toBe("mcp:oauth:manage");

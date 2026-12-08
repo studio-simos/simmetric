@@ -242,6 +242,15 @@ export async function seedRbac(): Promise<void> {
       name: "webstudio:write",
       description: "Create and modify Web Studio projects",
     },
+    // Phase 263 (IMG-01, D-12) — 49th: image generation. Twin-entry sync with
+    // PERMISSION_NAMES (index-ordered; the length AND order invariants below
+    // enforce it). Description mirrors the seedService PERMISSION_DESCRIPTIONS
+    // entry verbatim. Granted to the user + Web Agency roles, never to the
+    // least-privilege Utente Cloud.
+    {
+      name: "image:generate",
+      description: "Generate images with configured image providers",
+    },
   ];
   // Sanity check: the static list MUST match PERMISSION_NAMES from shared.
   if (allPermissions.length !== PERMISSION_NAMES.length) {
@@ -264,8 +273,8 @@ export async function seedRbac(): Promise<void> {
 
   // The user role permissions (DEFAULT_USER_ROLE.permissions — 11 base entries
   // + the Phase 190 skill grants + the Quick 261005-scn widget:manage grant +
-  // the Phase 2 webstudio:read/webstudio:write grants = 18; mirrors the shared
-  // constant, Pitfall 8).
+  // the Phase 2 webstudio:read/webstudio:write grants + the Phase 263
+  // image:generate grant = 19; mirrors the shared constant, Pitfall 8).
   const userPerms = [
     "workspace:read", "chat:read", "chat:write", "document:read",
     "document:write", "archive:read", "provider:read", "project:create",
@@ -281,6 +290,9 @@ export async function seedRbac(): Promise<void> {
     "widget:manage",
     // Phase 2 (CORE-04): Web Studio — the default user edits their own site.
     "webstudio:read", "webstudio:write",
+    // Phase 263 (IMG-01, D-12): image generation — mirrors
+    // DEFAULT_USER_ROLE.permissions (drift fails seed.test Test 7).
+    "image:generate",
   ];
   const userPermList = userPerms.map((p) => `'${p}'`).join(", ");
 
@@ -307,6 +319,9 @@ export async function seedRbac(): Promise<void> {
     // Phase 2 (CORE-04): building and editing client sites IS the agency use
     // case — both grants ride the role (delegable, not denylisted).
     "webstudio:read", "webstudio:write",
+    // Phase 263 (IMG-01, D-12): agencies build client sites, so they generate
+    // their images. Mirrors DEFAULT_WEB_AGENCY_ROLE.permissions.
+    "image:generate",
   ];
   const webAgencyPermList = webAgencyPerms.map((p) => `'${p}'`).join(", ");
 
