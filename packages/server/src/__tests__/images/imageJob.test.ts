@@ -382,6 +382,30 @@ describe("image service + job (direct tracer, A1111 path)", () => {
     );
   });
 
+  it("WR-03: a failed engine call still records one ledger row for the attempt", async () => {
+    const result = await createImageRequest({
+      workspaceId: "workspace-1",
+      userId: "user-1",
+      chatId: "chat-1",
+      modelId: "model-1",
+      prompt: "a broken engine",
+      count: 1,
+    });
+    mockGenerate.mockRejectedValue(new Error("engine down"));
+
+    await processImageJob({ requestId: result.requestId });
+
+    expect(dbRows[0]!.status).toBe("failed");
+    expect(mockLedger).toHaveBeenCalledTimes(1);
+    expect(mockLedger.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({
+        destinationUrl: PROVIDER.baseUrl,
+        payload: "MASKED:a broken engine",
+        ctx: expect.objectContaining({ pipeline: "image" }),
+      }),
+    );
+  });
+
   it("a second worker pass over the succeeded row performs no engine call and no settle", async () => {
     const result = await createImageRequest({
       workspaceId: "workspace-1",
@@ -456,6 +480,8 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
     expect(dbRows[0]!.status).toBe("cancelled");
     expect(mockGetStorageProvider).not.toHaveBeenCalled();
     expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    // WR-03: the cancelled call still left a ledger row.
+    expect(mockLedger).toHaveBeenCalledTimes(1);
   });
 
   it("recoverStaleImageRequests fails a stale running row, settles the produced count and never rewrites a succeeded row", async () => {

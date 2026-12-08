@@ -295,6 +295,11 @@ export async function processImageJob(
   // Counts the rows THIS worker actually transitioned; a 0 count at terminal
   // time means the stale sweep already closed the request and owns the settle.
   let transitioned = 0;
+  // WR-03: the engine attempt is recorded ONCE (in the finally) whether it
+  // succeeded, failed, timed out or was aborted by a cancel — a call that left
+  // the machine must never be invisible to the privacy audit.
+  let engineInvoked = false;
+  let engineBaseUrl: string | undefined;
 
   // D-02: combine the pg-boss job signal with a bounded watcher that re-reads
   // cancelRequestedAt. A set flag aborts the in-flight HTTP call; the late
@@ -336,6 +341,7 @@ export async function processImageJob(
     }
 
     const adapter = adapterFor(lead.engine);
+    engineBaseUrl = provider.baseUrl;
     const adapterContext: ImageAdapterContext = {
       baseUrl: provider.baseUrl,
       ...(lead.model ? { model: lead.model } : {}),
@@ -377,6 +383,9 @@ export async function processImageJob(
     };
 
     let outputs: ImageAdapterOutput[];
+    // WR-03: mark the attempt BEFORE the first outbound call, so a throw,
+    // timeout or cancel still records the one ledger row in the finally.
+    engineInvoked = true;
     if (lead.engine === "gemini") {
       // Gemini's image contract has no batch count: one engine call per
       // requested image, concatenated into the request's outputs.
@@ -484,23 +493,8 @@ export async function processImageJob(
       }
     }
 
-    // One ledger row per engine call (D-06/IMG-05). WR-02: the online/local
-    // split is keyed on the RESOLVED destination, never the engine label —
-    // `recordProviderCall` classifies loopback/RFC1918 itself, so an
-    // a1111-labelled provider pointed at a public host is logged as online.
-    await recordProviderCall({
-      destinationUrl: provider.baseUrl,
-      isCloudModel: false,
-      ctx: {
-        pipeline: "image",
-        userId: lead.userId,
-        providerId: lead.providerId ?? undefined,
-        chatId: lead.chatId ?? undefined,
-      },
-      model: lead.model ?? undefined,
-      payload: lead.prompt,
-      bytes: Buffer.byteLength(lead.prompt, "utf8"),
-    });
+    // One ledger row per engine call (D-06/IMG-05) is written in the finally
+    // below, so a failed, timed-out or cancelled call leaves its trace too.
 
     // THE single terminal settle (D-06): produced images × the rounded unit.
     // Only the path that actually transitioned a row settles; when the sweep
@@ -544,6 +538,26 @@ export async function processImageJob(
   } finally {
     clearInterval(cancelWatcher);
     jobSignal?.removeEventListener("abort", onJobAbort);
+    // WR-03: EXACTLY ONE privacy-ledger row per engine attempt, whatever the
+    // outcome. WR-02: the online/local split is keyed on the RESOLVED
+    // destination, never the engine label — `recordProviderCall` classifies
+    // loopback/RFC1918 itself, so an a1111-labelled provider pointed at a
+    // public host is logged as online. The payload is the DLP-masked prompt.
+    if (engineInvoked && engineBaseUrl !== undefined) {
+      await recordProviderCall({
+        destinationUrl: engineBaseUrl,
+        isCloudModel: false,
+        ctx: {
+          pipeline: "image",
+          userId: lead.userId,
+          providerId: lead.providerId ?? undefined,
+          chatId: lead.chatId ?? undefined,
+        },
+        model: lead.model ?? undefined,
+        payload: lead.prompt,
+        bytes: Buffer.byteLength(lead.prompt, "utf8"),
+      });
+    }
   }
 }
 
