@@ -166,6 +166,7 @@ function providerFor(engine: string) {
     organizationId: "org-1",
     kind: "image",
     imageEngine: engine,
+    isEnabled: true,
     baseUrl: "http://127.0.0.1:9000",
     apiKey: null,
   };
@@ -182,6 +183,7 @@ function modelFor(engine: string) {
     id: "model-1",
     name,
     isImage: true,
+    isEnabled: true,
     pricePerImage: null,
     currency: "USD",
     provider: providerFor(engine),
@@ -401,6 +403,12 @@ describe("image worker engine dispatch", () => {
     );
     expect(mockReserve).toHaveBeenCalledTimes(1);
     expect(mockSettle).toHaveBeenCalledTimes(1);
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith(
+      "hold-1",
+      0,
+      expect.objectContaining({
+        imageUsage: expect.objectContaining({ count: 0 }),
+      }),
+    );
   });
 });

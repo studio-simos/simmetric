@@ -139,6 +139,7 @@ const PROVIDER = {
   organizationId: "org-1",
   kind: "image",
   imageEngine: "a1111",
+  isEnabled: true,
   baseUrl: "http://127.0.0.1:7860",
   apiKey: null,
 };
@@ -173,6 +174,7 @@ beforeEach(() => {
     id: "model-1",
     name: "sd15",
     isImage: true,
+    isEnabled: true,
     pricePerImage: null,
     currency: "USD",
     provider: PROVIDER,

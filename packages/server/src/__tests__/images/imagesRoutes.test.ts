@@ -275,12 +275,15 @@ beforeEach(() => {
   (prisma.providerModel.findFirst as jest.Mock).mockResolvedValue({
     id: MODEL_ID,
     name: MODEL_ID,
+    isImage: true,
+    isEnabled: true,
     pricePerImage: null,
     currency: "USD",
     provider: {
       id: "prov-1",
       kind: "image",
       imageEngine: "a1111",
+      isEnabled: true,
       baseUrl: "http://127.0.0.1:7860",
     },
   });
@@ -387,7 +390,9 @@ describe("POST /api/workspaces/:workspaceId/image-requests", () => {
       }),
     );
     // No configured price ⇒ hold 0 (the shared "no price means 0" rule).
-    expect(reserveCostQuota).toHaveBeenCalledWith(imageUser.id, 0);
+    expect(reserveCostQuota).toHaveBeenCalledWith(imageUser.id, 0, {
+      ttlMs: expect.any(Number),
+    });
     expect(send).toHaveBeenCalledWith("image_generation", {
       requestId: res.body.requestId,
     });

@@ -123,6 +123,7 @@ const PROVIDER = {
   organizationId: "org-1",
   kind: "image",
   imageEngine: "a1111",
+  isEnabled: true,
   baseUrl: "http://127.0.0.1:7860",
   apiKey: null,
 };
@@ -159,6 +160,7 @@ function setModelPrice(price: Prisma.Decimal | null): void {
     id: "model-1",
     name: "sd15",
     isImage: true,
+    isEnabled: true,
     pricePerImage: price,
     currency: "USD",
     provider: PROVIDER,
@@ -385,6 +387,42 @@ describe("image cost — reserve, settle and release", () => {
         imageUsage: expect.objectContaining({ count: 1 }),
       }),
     );
+  });
+});
+
+describe("WR-05 — a disabled provider/model is refused before the hold", () => {
+  it("rejects a disabled provider with image.invalid_parameters before reserving", async () => {
+    mockProviderModel.findFirst.mockResolvedValue({
+      id: "model-1",
+      name: "sd15",
+      isImage: true,
+      isEnabled: true,
+      pricePerImage: null,
+      currency: "USD",
+      provider: { ...PROVIDER, isEnabled: false },
+    });
+
+    await expect(create(1)).rejects.toMatchObject({
+      code: "image.invalid_parameters",
+    });
+    expect(mockReserve).not.toHaveBeenCalled();
+  });
+
+  it("rejects a disabled model with image.invalid_parameters before reserving", async () => {
+    mockProviderModel.findFirst.mockResolvedValue({
+      id: "model-1",
+      name: "sd15",
+      isImage: true,
+      isEnabled: false,
+      pricePerImage: null,
+      currency: "USD",
+      provider: PROVIDER,
+    });
+
+    await expect(create(1)).rejects.toMatchObject({
+      code: "image.invalid_parameters",
+    });
+    expect(mockReserve).not.toHaveBeenCalled();
   });
 });
 

@@ -234,7 +234,11 @@ export async function createImageRequest(
   const organizationId = workspace.organizationId;
 
   const model = await prisma.providerModel.findFirst({
-    where: { id: input.modelId, isImage: true },
+    // WR-05: enablement is a boundary, not just a UI toggle — the same
+    // provider/model gate the chat resolver enforces. The DB arm filters the
+    // model; the explicit checks below cover a direct service caller whose
+    // client (or a mock) returns the row anyway.
+    where: { id: input.modelId, isImage: true, isEnabled: true },
     include: { provider: true },
   });
   if (!model || !model.provider) {
@@ -243,7 +247,19 @@ export async function createImageRequest(
       "The requested image model is not available",
     );
   }
+  if (model.isEnabled !== true) {
+    throw new ImageEngineError(
+      "image.invalid_parameters",
+      "The requested image model is disabled",
+    );
+  }
   const provider = model.provider;
+  if (provider.isEnabled !== true) {
+    throw new ImageEngineError(
+      "image.invalid_parameters",
+      "The requested image provider is disabled",
+    );
+  }
   if (provider.kind !== "image" || !isImageEngine(provider.imageEngine)) {
     throw new ImageEngineError(
       "image.invalid_parameters",
