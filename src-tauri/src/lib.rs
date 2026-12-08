@@ -3,7 +3,14 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
+mod migrate;
+mod paths;
+mod pg;
+mod ports;
+
 use tauri::Manager;
+#[cfg(not(debug_assertions))]
+use tauri_plugin_shell::ShellExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

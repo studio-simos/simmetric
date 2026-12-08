@@ -146,4 +146,5 @@ wordpress-plugin/dist/
 src-tauri/target/
 src-tauri/binaries/
 src-tauri/runtime/
+src-tauri/gen/
 .cache/tauri/

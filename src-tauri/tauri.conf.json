@@ -7,7 +7,7 @@
     "beforeBuildCommand": "node scripts/tauri-frozen.cjs && pnpm build",
     "beforeDevCommand": "node scripts/tauri-frozen.cjs && ( pnpm --filter server dev & pnpm --filter collector dev & sleep 3 )",
     "devUrl": "http://localhost:5173",
-    "frontendDist": "../packages/frontend/dist"
+    "frontendDist": "splash-dist"
   },
   "app": {
     "windows": [
@@ -28,19 +28,9 @@
     "active": true,
     "targets": ["deb", "dmg", "msi", "appimage"],
     "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "../packages/frontend/public/pwa-512x512.png"
     ],
-    "resources": [
-      "../packages/server/dist/**",
-      "../packages/collector/dist/**",
-      "../packages/shared/dist/**",
-      "../packages/server/prisma/**",
-      "../packages/server/node_modules/.prisma/**"
-    ]
+    "resources": []
   },
   "plugins": {
     "shell": {

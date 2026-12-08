@@ -1,0 +1,128 @@
+<!doctype html>
+<!-- Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat) -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- This file is part of the Simmetric Chat community build. -->
+<!-- See LICENSE and NOTICE at the repository root for full terms. -->
+<!-- i18n-exempt: pre-boot splash, rendered before any locale catalog is served -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>Simmetric Chat</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        background: #0f1115;
+        color: #e6e8ee;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      main { width: 100%; padding: 20px 24px; }
+      h1 { font-size: 16px; margin: 0 0 12px; font-weight: 600; letter-spacing: 0.2px; }
+      #status { margin: 0 0 10px; font-size: 13px; color: #aab2c0; }
+      ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+      li {
+        font-size: 12px;
+        color: #7f8798;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      li::before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #2a2f3a;
+        flex: none;
+      }
+      li.active { color: #e6e8ee; }
+      li.active::before { background: #4f7cff; }
+      li.done { color: #9aa4b5; }
+      li.done::before { background: #2ec27e; }
+      #error {
+        margin-top: 12px;
+        padding: 8px 10px;
+        border: 1px solid #6a2b2b;
+        border-radius: 6px;
+        background: #2a1515;
+        color: #ffb4b4;
+        font-size: 12px;
+        line-height: 1.4;
+        max-height: 88px;
+        overflow: auto;
+        white-space: pre-wrap;
+      }
+      #error[hidden] { display: none; }
+      .log { margin: 10px 0 0; font-size: 11px; color: #6b7385; }
+      .log span { color: #8a93a6; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Simmetric Chat</h1>
+      <p id="status">Starting…</p>
+      <ol id="steps">
+        <li data-step="postgres">PostgreSQL</li>
+        <li data-step="migrations">Migrations</li>
+        <li data-step="services">Services</li>
+        <li data-step="window">Window</li>
+      </ol>
+      <div id="error" role="alert" hidden></div>
+      <p class="log">
+        Log: <span>~/.local/share/simmetric-chat/logs/desktop.log</span>
+      </p>
+    </main>
+    <script>
+      (function () {
+        var order = ["postgres", "migrations", "services", "window"];
+        var labels = {
+          postgres: "Preparing PostgreSQL…",
+          migrations: "Applying migrations…",
+          services: "Starting services…",
+          window: "Opening Simmetric Chat…"
+        };
+
+        function mark(step) {
+          var index = order.indexOf(step);
+          var items = document.querySelectorAll("#steps li[data-step]");
+          items.forEach(function (item, i) {
+            item.classList.remove("active");
+            if (index >= 0 && i < index) item.classList.add("done");
+            if (i === index) item.classList.add("active");
+          });
+          if (labels[step]) {
+            document.getElementById("status").textContent = labels[step];
+          }
+        }
+
+        window.__setStep = function (step) {
+          try { mark(String(step)); } catch (_) {}
+        };
+
+        window.__setError = function (message) {
+          try {
+            var box = document.getElementById("error");
+            box.textContent = String(message);
+            box.hidden = false;
+            document.getElementById("status").textContent = "Startup failed";
+            document.querySelectorAll("#steps li[data-step]").forEach(function (item) {
+              item.classList.remove("active");
+            });
+          } catch (_) {}
+        };
+
+        window.__setStep("postgres");
+      })();
+    </script>
+  </body>
+</html>
