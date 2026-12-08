@@ -30,7 +30,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -130,6 +130,51 @@ fn stop_postgres(state: &PgProcess, root: &Path) {
             "[shutdown] PostgreSQL could not be stopped"
         },
     );
+}
+
+/// Write end of the self-pipe read by the SIGTERM/SIGINT handler thread.
+#[cfg(unix)]
+static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// Async-signal-safe handler: record the signal in the self-pipe.
+#[cfg(unix)]
+extern "C" fn on_terminate_signal(_signal: libc::c_int) {
+    let fd = SIGNAL_WRITE_FD.load(Ordering::SeqCst);
+    if fd >= 0 {
+        let byte = [1u8];
+        unsafe {
+            libc::write(fd, byte.as_ptr() as *const libc::c_void, byte.len());
+        }
+    }
+}
+
+/// Turn SIGTERM/SIGINT into the same ordered shutdown as closing the window
+/// (TAURI-03). Without this, an OS logout or `kill` terminates the Tauri
+/// process and leaves the sidecars and PostgreSQL orphaned, because the GTK
+/// event loop never sees a window-close event.
+#[cfg(unix)]
+fn install_signal_shutdown(app: AppHandle) {
+    use std::io::Read;
+    use std::os::unix::io::FromRawFd;
+
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        eprintln!("[simmetric-chat] could not create the shutdown self-pipe");
+        return;
+    }
+    SIGNAL_WRITE_FD.store(fds[1], Ordering::SeqCst);
+    unsafe {
+        libc::signal(libc::SIGTERM, on_terminate_signal as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_terminate_signal as libc::sighandler_t);
+    }
+    std::thread::spawn(move || {
+        let mut file = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let mut byte = [0u8; 1];
+        if file.read_exact(&mut byte).is_ok() {
+            // `exit` emits RunEvent::ExitRequested, which runs BootState::shutdown.
+            app.exit(0);
+        }
+    });
 }
 
 fn log_line(root: &Path, line: &str) {
@@ -536,6 +581,8 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let splash = splash::open_splash(app.handle())?;
+            #[cfg(unix)]
+            install_signal_shutdown(app.handle().clone());
 
             let root = match paths::data_root() {
                 Ok(root) => root,
