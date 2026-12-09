@@ -102,14 +102,18 @@ const GUARD_IMPORT_RE =
 // shared ollamaGuardOptions helper and the local hostOf helper was removed,
 // net -11 lines; pins recomputed from grep: seed 312, probe 491, 513, 530,
 // 605, 616, 640.
+// Phase 265 (e20bfd21c): the setup-token scoping fix grew the initialize block
+// above the probe block by 18 lines — all 7 guard calls present (grep-verified),
+// pins shifted +18: 312→330, 491→509, 513→531, 530→548, 605→623, 616→634,
+// 640→658.
 const KNOWN_CALL_SITES: Array<{ file: string; line: number }> = [
-  { file: "system.ts", line: 312 },
-  { file: "system.ts", line: 491 },
-  { file: "system.ts", line: 513 },
-  { file: "system.ts", line: 530 },
-  { file: "system.ts", line: 605 },
-  { file: "system.ts", line: 616 },
-  { file: "system.ts", line: 640 },
+  { file: "system.ts", line: 330 },
+  { file: "system.ts", line: 509 },
+  { file: "system.ts", line: 531 },
+  { file: "system.ts", line: 548 },
+  { file: "system.ts", line: 623 },
+  { file: "system.ts", line: 634 },
+  { file: "system.ts", line: 658 },
 ];
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");

@@ -32,6 +32,8 @@ jest.mock("@prisma/client", () => {
 });
 
 jest.mock("node:fs/promises", () => ({
+  mkdtemp: jest.fn(async () => "/tmp/simmetric-bootstrap-test"),
+  mkdir: jest.fn(async () => undefined),
   writeFile: jest.fn(async () => undefined),
   unlink: jest.fn(async () => undefined),
 }));

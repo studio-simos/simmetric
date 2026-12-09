@@ -197,7 +197,7 @@ describe("index.ts boot order — ENCRYPTION_KEY hard-default (Phase 162, ENC-01
   );
   const listeningLine = lineNumberOfFirstMatch(
     lines,
-    /logger\.info\(\s*`?\[server\]\s*Listening on port/,
+    /logger\.info\(\s*`?\[server\]\s*Listening on\b/,
   );
   const prismaConnectLine = lineNumberOfFirstMatch(
     lines,
@@ -277,7 +277,7 @@ describe("index.ts boot order — REDIS_URL warning (Phase 161, DR-04)", () => {
   );
   const listeningLine = lineNumberOfFirstMatch(
     lines,
-    /logger\.info\(\s*`?\[server\]\s*Listening on port/,
+    /logger\.info\(\s*`?\[server\]\s*Listening on\b/,
   );
   const prismaConnectLine = lineNumberOfFirstMatch(
     lines,
