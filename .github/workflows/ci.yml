@@ -1057,6 +1057,12 @@ jobs:
         # script header). Zero-dep — no install step (runs on git ls-files).
         run: node scripts/repo-boundary-check.cjs
 
+      - name: Coolify upstream automation guard
+        # INVARIANT (266, D-10): no workflow or script opens a PR or pushes to
+        # the Coolify upstream. Documents may cite the URLs; scripts may not
+        # act on them. Zero-dep — runs on git ls-files.
+        run: node scripts/coolify-upstream-guard.cjs
+
       - name: Tier boundary gate (enterprise/SaaS/web-studio symbols)
         # quick 261026-1ib: tier identifiers and tier-named paths must either
         # live in the exact-path allowlist (each entry carries a reason) or

@@ -147,6 +147,16 @@
       // require path at runtime — same untraceable seam class as the entries
       // above. Per-file, never a glob.
       "scripts/coolify-template-check.cjs",
+      // Phase 266: the AC-6 verifier exports its check* functions and the
+      // injectable fetch/exec seams for coolify-ac6-check.test.cjs, which
+      // builds the require path at runtime — same untraceable seam class as
+      // the entries above. Per-file, never a glob.
+      "scripts/coolify-ac6-check.cjs",
+      // Phase 266: scanFiles/FORBIDDEN/SKIP_PREFIXES are consumed only by its
+      // sibling coolify-upstream-guard.test.cjs (computed require path); the
+      // CLI itself is also invoked from `check:docs` and the CI
+      // repo-boundary-check job. Per-file, never a glob.
+      "scripts/coolify-upstream-guard.cjs",
       // Phase 999.11 (plan 03): PATHS/CI_REL/IMAGE/checkPins are consumed only
       // by postgres-image-pin-check.test.cjs, which builds the require path at
       // runtime (`const gate = path.join(...); require(gate)`) — same
@@ -172,7 +182,12 @@
       // remaining CLI/self-test exports read as unused. Per-file, never a glob.
       "scripts/tauri/spike-matrix.cjs",
       "scripts/tauri/smoke-desktop.cjs",
-      "scripts/tauri/upgrade-smoke.cjs"],
+      "scripts/tauri/upgrade-smoke.cjs",
+      // Phase 265: check-doc-artifacts.cjs is a zero-dependency CLI gate under
+      // `scripts/tauri/` (the `scripts/*` entry glob does not reach it). It
+      // reads built bundle artifacts and is never imported, so knip flags it
+      // as an unused file at HEAD. Per-file, never a glob.
+      "scripts/tauri/check-doc-artifacts.cjs"],
     "entry": ["turbo.json", "scripts/*"],
       // Root production deps:
       //  - @simmetric-chat/enterprise: the loader require.resolve()s this
