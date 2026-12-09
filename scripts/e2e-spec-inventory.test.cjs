@@ -55,6 +55,7 @@ const ADDITIVE_SPECS = Object.freeze([
   'widget-origin-allowlist.spec.ts',
   'header-language-pref.spec.ts',
   'theme-header-pref.spec.ts',
+  'images-uat.spec.ts',
 ]);
 
 /**

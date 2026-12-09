@@ -28,6 +28,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { makeE2ePrisma } from "./lib/prisma";
+import { FRONTEND_ORIGIN } from "./lib/endpoints";
 import type { PrismaClient } from "@prisma/client";
 
 const WORKSPACE_ID = "9a334821-b880-411b-affc-805664e7fd66"; // "Elegregio"
@@ -229,7 +230,7 @@ async function loginAsAdmin(page: Page, theme: "light" | "dark" | "hacker" = "da
     { workspaceId: WORKSPACE_ID, selectedTheme: theme },
   );
 
-  await page.goto("/");
+  await page.goto(`${FRONTEND_ORIGIN}/`);
   await page.waitForSelector("input#username", { timeout: 8000 }).catch(() => {});
   const username = page.locator("input#username");
   if (await username.isVisible().catch(() => false)) {

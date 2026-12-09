@@ -1,0 +1,167 @@
+<!-- generated-by: gsd-doc-writer -->
+# Desktop application (Linux)
+
+Simmetric Chat ships as a standalone Linux desktop application: a Tauri shell
+that starts PostgreSQL 19 + pgvector, runs the Prisma migrations, seeds the
+local model cache and launches the API server, the collector and the Nitro
+gateway as bundled Node sidecars. No Docker, no external database and no
+package repository are required, and the app never talks to the network unless
+the operator explicitly configures a provider.
+
+The evidence behind this page (the TAURI-01 go/no-go, per-distro matrix, dates)
+is in [TAURI_SPIKE.md](TAURI_SPIKE.md).
+
+## Supported systems
+
+| Distribution | Artifact | Notes |
+|--------------|----------|-------|
+| Ubuntu 22.04 LTS / Debian 12 | `.deb` and AppImage | Primary baseline (glibc 2.35, WebKitGTK 4.1) |
+| Fedora 45 | AppImage | Baseline WebKitGTK 4.1; OpenSSL 4 is covered by the bundled `libssl3` |
+
+Ubuntu 24.04 does **not** replace the Ubuntu 22.04 baseline: the artifacts are
+built against glibc 2.35 and WebKitGTK 4.1, and both baselines are exercised by
+the phase matrix. There is no Windows or macOS artifact in this phase.
+
+## Install
+
+### From the `.deb`
+
+```bash
+sudo apt install ./Simmetric\ Chat_<version>_amd64.deb
+```
+
+The package declares `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libc6 (>= 2.35)`
+as dependencies. Everything else (Node, PostgreSQL, pgvector, the Prisma CLI,
+the models) is inside the package. Start it from the desktop menu or with
+`simmetric-chat`.
+
+### From the AppImage
+
+```bash
+chmod +x Simmetric\ Chat_<version>_amd64.AppImage
+./Simmetric\ Chat_<version>_amd64.AppImage
+```
+
+The AppImage needs FUSE 2 to mount itself on a normal desktop. On Fedora Atomic
+and other systems without FUSE 2, run it with extraction instead of a mount:
+
+```bash
+APPIMAGE_EXTRACT_AND_RUN=1 ./Simmetric\ Chat_<version>_amd64.AppImage
+```
+
+The application mounts read-only; all state is written to the data directory,
+never under `/usr` or the mounted AppDir.
+
+## Data directory and first run
+
+Everything the desktop owns lives under a single user-scoped root (D-07),
+independent of the Tauri identifier:
+
+```text
+~/.local/share/simmetric-chat/
+├── pgdata/      private PostgreSQL 19 cluster (never a system cluster)
+├── storage/     LocalFS documents and avatars
+├── plugins/     managed plugins
+├── logs/        postgres.log, initdb.log, migrate.log, seed.log, server.log,
+│                collector.log, nitro.log, desktop.log
+├── models/      HuggingFace/ONNX cache, seeded once from the bundle
+├── bootstrap/   one-shot seed data
+└── runtime.json ephemeral ports and PIDs only (mode 0600, no secret)
+```
+
+The first launch runs `initdb`, applies `prisma migrate deploy`, seeds the model
+cache and opens the existing web wizard at `/setup` in the native window. The
+wizard is the same one the web build uses (D-05): there is no second, native
+setup UI and no new translations. The splash screen only reports progress and
+errors; it renders before PostgreSQL, the server and Nitro exist, so no locale
+catalog is reachable and no new i18n keys ship for it (D-05/D-06).
+
+The loopback ports are chosen per launch (D-08), so the desktop can run next to
+a Docker instance on `3000`/`5432`. A second launch focuses the running window
+and exits (D-09); two PostgreSQL clusters can never share one data tree.
+
+## Backup
+
+Stop the application (close the window, or send `SIGTERM`) and copy the data
+directory:
+
+```bash
+cp -a ~/.local/share/simmetric-chat ~/simmetric-chat-backup-$(date +%F)
+```
+
+Copy it while the app is stopped: the backup includes the PostgreSQL cluster
+and must not race a running postmaster. Restoring is the inverse — stop the
+app, replace `~/.local/share/simmetric-chat`, start it.
+
+## Updating
+
+The in-app updater is **off by default** (`bundle.createUpdaterArtifacts` is
+`false` and no updater plugin is loaded). No telemetry or update egress exists
+until an operator explicitly configures their own updater endpoint and key; the
+air-gap stays intact on the default path (D-10). The supported update paths are
+the package manager and the manual replacement below.
+
+### `.deb`
+
+Install the newer package over the existing one (`sudo apt install
+./Simmetric\ Chat_<new>_amd64.deb`). The data directory is outside the package,
+so the workspace, users and documents survive; migrations are additive and are
+re-run idempotently at boot.
+
+### AppImage (manual replacement)
+
+1. Download the newer AppImage next to the old one.
+2. Stop the running application (close the window or send `SIGTERM`).
+3. Replace the old file with the new one (same file name or a new one).
+4. Start it again.
+
+The data directory, the workspace, a chat and the admin session survive, and
+`/setup` is not shown again. If the app is still running, a second launch only
+focuses it and exits, so the replacement never races a live cluster.
+
+## Models and air gap
+
+The bundle ships the q8 ONNX cache for the embedding model and the reranker.
+The first boot copies it to `~/.local/share/simmetric-chat/models` once; later
+boots are a no-op. The sidecars run with `HF_ALLOW_REMOTE_MODELS=false` and
+`HF_CACHE_DIR` pointing at that writable copy, so document ingest (including
+LanceDB and the local ONNX providers) works with egress blocked.
+
+Ollama is not bundled: the desktop detects a local daemon on
+`127.0.0.1:11434`. It is optional for the core workspace.
+
+## pgvector on PostgreSQL 19
+
+The bundle ships PostgreSQL 19.0 and pgvector 0.8.7. pgvector upstream does not
+declare PostgreSQL 19, but PGDG compiles it and the phase spike verified
+`CREATE EXTENSION vector` (0.8.7) plus an HNSW index on `chunk_vectors_384` on
+both Ubuntu 22.04 and Fedora 45 on 2026-12-09 (D-03). This is an accepted,
+dated out-of-matrix risk, on the same model already accepted for Prisma 7 on
+PostgreSQL 19 — see [TAURI_SPIKE.md](TAURI_SPIKE.md).
+
+## Artifact sizes
+
+The runtime is pruned at bundle time to what the boot path reads: dev-only
+trees (`src/`, `coverage/`, `storage/`, test caches), foreign-platform
+`onnxruntime` binaries, the browser (`onnxruntime-web`) provider bundle, source
+maps and type declarations, the build-only `esbuild` binary, and the duplicate
+schema engine inside `@prisma/engines`. The self-contained requirement is not
+weakened: PostgreSQL + pgvector, the Node sidecars, Prisma, `sharp`, `rrf.node`,
+tessdata and both ONNX models stay in the artifact.
+
+<!-- MEASURED-SIZES -->
+
+## Known limits
+
+- **NVIDIA and WebKitGTK**: on some proprietary NVIDIA driver + recent Mesa
+  combinations the WebView can fail to render. Start the app with
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1` in that case.
+- **FUSE 2**: a normal AppImage mount needs FUSE 2. Without it (Fedora Atomic,
+  minimal containers) use `APPIMAGE_EXTRACT_AND_RUN=1`.
+- **Secret Service**: the desktop stores its generated secrets in the session
+  Secret Service (GNOME Keyring / KWallet). In a minimal session with no Secret
+  Service it fails closed with an actionable error and never writes a secret in
+  clear text.
+- **One cluster per data directory**: this is enforced. A concurrent second
+  instance only focuses the first; it never starts a second cluster.
+- **Ubuntu 24.04** is not a supported replacement for the 22.04 baseline.
