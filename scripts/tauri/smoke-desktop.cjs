@@ -468,6 +468,16 @@ async function runSmoke(opts) {
     const pgRoot = path.join(resourceDir, 'pg');
     report.pass('resource-dir', resourceDir);
 
+    // The readiness probe must run on a genuinely fresh cluster: no data dir
+    // and no application database before launch, so the shell's
+    // wait_ready → ensure_database order is the only path that can succeed.
+    const freshDataRoot = path.join(home, '.local', 'share', APP_DIR_NAME);
+    if (fs.existsSync(freshDataRoot)) {
+      report.fail('fresh-data-dir', `${freshDataRoot} exists before launch`);
+      return 1;
+    }
+    report.pass('fresh-data-dir', `${freshDataRoot} absent before launch`);
+
     // ── launch ────────────────────────────────────────────────────────────
     const launched = launchApp({ binary: opts.binary, home, logPath: appLog });
     child = launched.child;
