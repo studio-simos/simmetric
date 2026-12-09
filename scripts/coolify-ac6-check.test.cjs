@@ -27,10 +27,17 @@ const verifier = path.join(__dirname, 'coolify-ac6-check.cjs');
 const {
   checkHealthz,
   checkWizardActive,
+  checkWizardCompleted,
   checkDefaultCredentialRejected,
+  checkInitializeClosed,
+  checkRegisterClosed,
+  resolvePostgresContainer,
+  checkPostgresVersion,
   runPhase,
   main,
 } = require(verifier);
+
+const REGISTER_CLOSED_MESSAGE = 'Registration is disabled. Only admins can create users.';
 
 const tests = [];
 let failed = 0;
@@ -292,6 +299,322 @@ test('runPhase pre: one FAIL line means exit 1', async () => {
       assert.strictEqual(code, 1, 'a non-PASS check must exit 1');
       assert.match(lines[0], /^FAIL healthz /, 'healthz line must be a named FAIL');
       assert.strictEqual(lines.length, 3, 'every check still prints one line');
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Task 2 — post-phase checks, container discovery, PostgreSQL/pgvector parsing
+// ---------------------------------------------------------------------------
+
+test('wizard-completed: "completed" in the post phase is PASS', async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { initialized: true, setupWizardMode: 'completed' }),
+    async (base) => {
+      assertStatus(await checkWizardCompleted(base, { fetchImpl: fetch }), 'PASS', 'wizard completed');
+    },
+  );
+});
+
+test('wizard-completed: "active" in the post phase is FAIL', async () => {
+  await withServer(
+    (req, res) => sendJson(res, 200, { initialized: false, setupWizardMode: 'active' }),
+    async (base) => {
+      assertStatus(await checkWizardCompleted(base, { fetchImpl: fetch }), 'FAIL', 'wizard active in post');
+    },
+  );
+});
+
+test('initialize-closed: 404 {"error":"Not found"} is PASS', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/system/initialize') {
+        return sendJson(res, 404, { error: 'Not found' });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      assertStatus(await checkInitializeClosed(base, { fetchImpl: fetch }), 'PASS', 'initialize closed');
+    },
+  );
+});
+
+test('initialize-closed: a 200 is FAIL', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/system/initialize') {
+        return sendJson(res, 200, { token: 'should-not-exist' });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      assertStatus(await checkInitializeClosed(base, { fetchImpl: fetch }), 'FAIL', 'initialize open');
+    },
+  );
+});
+
+test('initialize-closed: a 404 with a different body is FAIL', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/system/initialize') {
+        return sendJson(res, 404, { error: 'Already initialized' });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      assertStatus(
+        await checkInitializeClosed(base, { fetchImpl: fetch }),
+        'FAIL',
+        'initialize wrong 404 body',
+      );
+    },
+  );
+});
+
+test('register-closed: 403 with the exact message is PASS', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/auth/register') {
+        return sendJson(res, 403, { error: REGISTER_CLOSED_MESSAGE });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      assertStatus(await checkRegisterClosed(base, { fetchImpl: fetch }), 'PASS', 'register closed');
+    },
+  );
+});
+
+test('register-closed: a 201 is FAIL', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/auth/register') {
+        return sendJson(res, 201, { user: { id: 'created' } });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      assertStatus(await checkRegisterClosed(base, { fetchImpl: fetch }), 'FAIL', 'register open');
+    },
+  );
+});
+
+test('register-closed: a different 403 body is FAIL (exact-message contract)', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/auth/register') {
+        return sendJson(res, 403, { error: 'Forbidden' });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      assertStatus(
+        await checkRegisterClosed(base, { fetchImpl: fetch }),
+        'FAIL',
+        'register wrong message',
+      );
+    },
+  );
+});
+
+test('register-closed: 429 is INCONCLUSIVE, never PASS', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/auth/register') {
+        return sendJson(res, 429, { error: 'Too many authentication attempts, please try again later' });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      const actual = await checkRegisterClosed(base, { fetchImpl: fetch });
+      assertStatus(actual, 'INCONCLUSIVE', 'register 429');
+      assert.match(actual.detail, /429/, 'INCONCLUSIVE detail must name the rate limit');
+    },
+  );
+});
+
+test('postgres-version: 19.3 and 0.8.7 is PASS', async () => {
+  const calls = [];
+  const execImpl = (bin, args) => {
+    calls.push([bin, ...args]);
+    const sql = args[args.length - 1];
+    if (sql === 'SHOW server_version;') return '19.3\n';
+    if (sql.includes('extversion')) return '0.8.7\n';
+    throw new Error('unexpected SQL: ' + sql);
+  };
+  assertStatus(await checkPostgresVersion('simmetricchat-postgres-1', { execImpl }), 'PASS', 'pg 19.3/0.8.7');
+  assert.strictEqual(calls[0][0], 'docker', 'the binary is docker');
+  assert.deepStrictEqual(calls[0].slice(1, 4), ['exec', 'simmetricchat-postgres-1', 'psql']);
+});
+
+test('postgres-version: PostgreSQL 18.4 is FAIL', async () => {
+  const execImpl = (bin, args) => {
+    const sql = args[args.length - 1];
+    if (sql === 'SHOW server_version;') return '18.4\n';
+    return '0.8.7\n';
+  };
+  const actual = await checkPostgresVersion('pg', { execImpl });
+  assertStatus(actual, 'FAIL', 'pg 18.4');
+  assert.match(actual.detail, /18\.4/, 'detail must show the observed version');
+});
+
+test('postgres-version: pgvector 0.8.6 is FAIL', async () => {
+  const execImpl = (bin, args) => {
+    const sql = args[args.length - 1];
+    if (sql === 'SHOW server_version;') return '19.3\n';
+    return '0.8.6\n';
+  };
+  const actual = await checkPostgresVersion('pg', { execImpl });
+  assertStatus(actual, 'FAIL', 'pgvector 0.8.6');
+  assert.match(actual.detail, /0\.8\.6/, 'detail must show the observed extversion');
+});
+
+test('postgres-version: ENOENT is a named FAIL for docker, never a skip', async () => {
+  const execImpl = () => {
+    const err = new Error('spawn docker ENOENT');
+    err.code = 'ENOENT';
+    throw err;
+  };
+  const actual = await checkPostgresVersion('pg', { execImpl });
+  assertStatus(actual, 'FAIL', 'docker missing');
+  assert.strictEqual(actual.name, 'docker', 'the named line must be docker');
+  assert.match(actual.detail, /binary not found on PATH/);
+});
+
+test('postgres-version: a container name with a shell metacharacter is rejected before exec', async () => {
+  let called = false;
+  const execImpl = () => {
+    called = true;
+    return '19.3\n';
+  };
+  assert.throws(
+    () => checkPostgresVersion('pg; rm -rf /', { execImpl }),
+    (err) => err && err.exitCode === 2,
+    'a metacharacter container name must raise a usage error (exit 2)',
+  );
+  assert.strictEqual(called, false, 'execImpl must not run for an unsafe container name');
+});
+
+test('resolvePostgresContainer: one match returns the name', async () => {
+  const execImpl = () => 'simmetricchat-postgres-abc\n';
+  const resolved = await resolvePostgresContainer({ execImpl });
+  assert.strictEqual(resolved.status, 'PASS', 'one match is PASS');
+  assert.strictEqual(resolved.container, 'simmetricchat-postgres-abc');
+});
+
+test('resolvePostgresContainer: zero matches is a named FAIL asking for the flag', async () => {
+  const execImpl = () => '\n';
+  const resolved = await resolvePostgresContainer({ execImpl });
+  assert.strictEqual(resolved.status, 'FAIL');
+  assert.match(resolved.detail, /--postgres-container/, 'detail must tell the operator the flag');
+});
+
+test('resolvePostgresContainer: two matches exits 2 listing both names', async () => {
+  const execImpl = () => 'pg-one\npg-two\n';
+  assert.throws(
+    () => resolvePostgresContainer({ execImpl }),
+    (err) => err && err.exitCode === 2 && /pg-one/.test(err.message) && /pg-two/.test(err.message),
+    'more than one container must be a usage error listing both',
+  );
+});
+
+test('resolvePostgresContainer: ENOENT during discovery is a named docker FAIL', async () => {
+  const execImpl = () => {
+    const err = new Error('spawn docker ENOENT');
+    err.code = 'ENOENT';
+    throw err;
+  };
+  const resolved = await resolvePostgresContainer({ execImpl });
+  assert.strictEqual(resolved.status, 'FAIL');
+  assert.strictEqual(resolved.name, 'docker');
+  assert.match(resolved.detail, /binary not found on PATH/);
+});
+
+test('runPhase post: six named lines in order and exit 0', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.url === '/healthz') return sendJson(res, 200, { status: 'ok' });
+      if (req.url === '/api/system/is-initialized') {
+        return sendJson(res, 200, { initialized: true, setupWizardMode: 'completed' });
+      }
+      if (req.method === 'POST' && req.url === '/api/auth/login') {
+        return sendJson(res, 401, { error: 'Invalid credentials' });
+      }
+      if (req.method === 'POST' && req.url === '/api/system/initialize') {
+        return sendJson(res, 404, { error: 'Not found' });
+      }
+      if (req.method === 'POST' && req.url === '/api/auth/register') {
+        return sendJson(res, 403, { error: REGISTER_CLOSED_MESSAGE });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      const lines = [];
+      const execImpl = (bin, args) => {
+        const sql = args[args.length - 1];
+        return sql === 'SHOW server_version;' ? '19.3\n' : '0.8.7\n';
+      };
+      const code = await runPhase(base, 'post', {
+        fetchImpl: fetch,
+        log: (line) => lines.push(line),
+        postgresContainer: 'simmetricchat-postgres-1',
+        execImpl,
+      });
+      assert.strictEqual(code, 0, 'all-green post phase must exit 0');
+      assert.deepStrictEqual(lines, [
+        'PASS healthz',
+        'PASS wizard-completed',
+        'PASS default-credential',
+        'PASS initialize-closed',
+        'PASS register-closed',
+        'PASS postgres-version',
+      ]);
+    },
+  );
+});
+
+test('runPhase post: a FAIL line means exit 1 and every check still prints', async () => {
+  await withServer(
+    (req, res) => {
+      if (req.url === '/healthz') return sendJson(res, 200, { status: 'ok' });
+      if (req.url === '/api/system/is-initialized') {
+        return sendJson(res, 200, { initialized: true, setupWizardMode: 'completed' });
+      }
+      if (req.method === 'POST' && req.url === '/api/auth/login') {
+        return sendJson(res, 401, { error: 'Invalid credentials' });
+      }
+      if (req.method === 'POST' && req.url === '/api/system/initialize') {
+        return sendJson(res, 404, { error: 'Not found' });
+      }
+      if (req.method === 'POST' && req.url === '/api/auth/register') {
+        return sendJson(res, 403, { error: REGISTER_CLOSED_MESSAGE });
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (base) => {
+      const lines = [];
+      const execImpl = (bin, args) => {
+        const sql = args[args.length - 1];
+        return sql === 'SHOW server_version;' ? '18.4\n' : '0.8.7\n';
+      };
+      const code = await runPhase(base, 'post', {
+        fetchImpl: fetch,
+        log: (line) => lines.push(line),
+        postgresContainer: 'simmetricchat-postgres-1',
+        execImpl,
+      });
+      assert.strictEqual(code, 1, 'a non-PASS check must exit 1');
+      assert.strictEqual(lines.length, 6, 'every check still prints one line');
+      assert.match(lines[5], /^FAIL postgres-version /);
     },
   );
 });
