@@ -49,7 +49,37 @@ const FILES = [
 
 const CHANGELOG = 'CHANGELOG.md'
 
+// The Coolify Service template pins the four project images to the release
+// version. It is NOT a manifest (it carries no `version` field): the bump
+// treats it as a separate, fail-loud rewrite (D-08). `coolify-template-check`
+// remains the independent verifier of tag === package.json.
+const TEMPLATE = 'templates/compose/simmetric-chat.yaml'
+
 const SEMVER_RE = /^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/
+
+// Only the four project images carry the `ghcr.io/studio-simos/` prefix: the
+// pgvector and redis infrastructure images are structurally unreachable, so a
+// bump can never move them (D-08).
+const PROJECT_IMAGE_RE =
+  /^([ \t]+image:\s+ghcr\.io\/studio-simos\/(simmetric-chat-(?:frontend-coolify|server|collector|widget)):)(\S+)([ \t]*)$/gm
+
+/**
+ * Rewrite the tag of every project image in the Coolify template. Returns
+ * `null` unless exactly four project image lines matched — a short template is
+ * the invariant breach the fail-loud contract exists for (the caller aborts
+ * before writing anything).
+ * @param {string} content template contents
+ * @param {string} version target version
+ * @returns {string|null}
+ */
+function bumpTemplateImages(content, version) {
+  let count = 0
+  const updated = content.replace(PROJECT_IMAGE_RE, (_match, head, _repo, _tag, tail) => {
+    count += 1
+    return head + version + tail
+  })
+  return count === 4 ? updated : null
+}
 
 /**
  * Rewrite the `version` inside the Cargo `[package]` section only — never a
@@ -100,7 +130,12 @@ function main(argv) {
     return 1
   }
 
-  // 1. Bump every manifest (6 package.json + 2 Tauri files)
+  // Compute EVERY update before the first fs.writeFileSync. A template failure
+  // must never leave the manifests at the new version and the template at the
+  // old one (T-266-10).
+  const updates = []
+
+  // 1. Compute every manifest (6 package.json + 2 Tauri files).
   for (const rel of FILES) {
     const file = path.resolve(__dirname, '..', rel)
     let content
@@ -133,16 +168,30 @@ function main(argv) {
       return 1
     }
 
-    try {
-      fs.writeFileSync(file, updated)
-    } catch (e) {
-      console.error('✗ ' + rel + ': cannot write — ' + e.message)
-      return 1
-    }
-    console.log('✓ ' + rel + ': version → ' + version)
+    updates.push({ rel, content: updated })
   }
 
-  // 2. CHANGELOG interaction (per D-03)
+  // 2. Compute the template rewrite. A short template aborts the whole bump
+  //    before a single manifest is written.
+  const templatePath = path.resolve(__dirname, '..', TEMPLATE)
+  let templateContent
+  try {
+    templateContent = fs.readFileSync(templatePath, 'utf8')
+  } catch (e) {
+    console.error('✗ ' + TEMPLATE + ': cannot read — ' + e.message)
+    return 1
+  }
+  const templateUpdated = bumpTemplateImages(templateContent, version)
+  if (templateUpdated === null) {
+    console.error(
+      '✗ ' +
+        TEMPLATE +
+        ': expected exactly four project image lines (ghcr.io/studio-simos/simmetric-chat-*)'
+    )
+    return 1
+  }
+
+  // 3. Compute the CHANGELOG outcome (per D-03) before writing.
   const clPath = path.resolve(__dirname, '..', CHANGELOG)
   let changelog
   try {
@@ -152,17 +201,15 @@ function main(argv) {
     return 1
   }
 
+  let changelogUpdate = null // null = idempotent no-op
+  let changelogDate = null
   const unreleasedIdx = changelog.indexOf('## [Unreleased]')
   if (unreleasedIdx === -1) {
     // No [Unreleased] section — this is the idempotent case (already renamed)
-    // OR a real error (CHANGELOG malformed). Per the fail-loud contract, if the
-    // target version header already exists, treat as no-op (idempotent); if NOT,
-    // it's a real error (the bump cannot rename a section that doesn't exist).
+    // OR a real error (CHANGELOG malformed). If the target version header
+    // already exists, treat as no-op; if NOT, it's a real error.
     const versionHeader = '## [v' + version + '] —'
-    if (changelog.indexOf(versionHeader) !== -1) {
-      // Already bumped to this version — idempotent no-op on the CHANGELOG
-      console.log('· CHANGELOG.md: [v' + version + '] already present — no-op')
-    } else {
+    if (changelog.indexOf(versionHeader) === -1) {
       console.error(
         '✗ CHANGELOG.md missing "## [Unreleased]" section header — cannot rename'
       )
@@ -170,32 +217,65 @@ function main(argv) {
     }
   } else {
     const versionHeader = '## [v' + version + '] —'
-    if (changelog.indexOf(versionHeader) !== -1) {
-      console.log('· CHANGELOG.md: [v' + version + '] already present — no-op')
-    } else {
-      const date = new Date().toISOString().slice(0, 10)
-      const replacement = '## [Unreleased]\n\n## [v' + version + '] — ' + date
-      const updated =
+    if (changelog.indexOf(versionHeader) === -1) {
+      changelogDate = new Date().toISOString().slice(0, 10)
+      const replacement =
+        '## [Unreleased]\n\n## [v' + version + '] — ' + changelogDate
+      changelogUpdate =
         changelog.slice(0, unreleasedIdx) +
         replacement +
         changelog.slice(unreleasedIdx + '## [Unreleased]'.length)
-      try {
-        fs.writeFileSync(clPath, updated)
-      } catch (e) {
-        console.error('✗ CHANGELOG.md: cannot write — ' + e.message)
-        return 1
-      }
-      console.log('✓ CHANGELOG.md: [Unreleased] → [v' + version + '] — ' + date)
     }
   }
 
+  // 4. Write every computed file.
+  for (const { rel, content } of updates) {
+    try {
+      fs.writeFileSync(path.resolve(__dirname, '..', rel), content)
+    } catch (e) {
+      console.error('✗ ' + rel + ': cannot write — ' + e.message)
+      return 1
+    }
+    console.log('✓ ' + rel + ': version → ' + version)
+  }
+
+  try {
+    fs.writeFileSync(templatePath, templateUpdated)
+  } catch (e) {
+    console.error('✗ ' + TEMPLATE + ': cannot write — ' + e.message)
+    return 1
+  }
+  console.log('✓ ' + TEMPLATE + ': 4 project image tags → ' + version)
+
+  if (changelogUpdate !== null) {
+    try {
+      fs.writeFileSync(clPath, changelogUpdate)
+    } catch (e) {
+      console.error('✗ CHANGELOG.md: cannot write — ' + e.message)
+      return 1
+    }
+    console.log('✓ CHANGELOG.md: [Unreleased] → [v' + version + '] — ' + changelogDate)
+  } else {
+    console.log('· CHANGELOG.md: [v' + version + '] already present — no-op')
+  }
+
   console.log(
-    'Version bump complete: ' + version + ' (6 package.json + 2 Tauri + CHANGELOG)'
+    'Version bump complete: ' +
+      version +
+      ' (6 package.json + 2 Tauri + template + CHANGELOG)'
   )
   return 0
 }
 
-module.exports = { main, FILES, bumpCargoToml }
+module.exports = {
+  main,
+  FILES,
+  CHANGELOG,
+  SEMVER_RE,
+  bumpCargoToml,
+  TEMPLATE,
+  bumpTemplateImages,
+}
 
 // CLI entrypoint — only runs when invoked directly, not when required by tests.
 if (require.main === module) {
