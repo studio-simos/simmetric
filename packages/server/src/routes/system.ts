@@ -101,12 +101,13 @@ router.post("/initialize", async (req: Request, res: Response) => {
   const EXISTING_USER = Symbol("EXISTING_USER");
 
   try {
-    // Desktop: the shell injects the per-launch nonce into the window URL
-    // fragment and the /setup page sends it as a header. A co-located process
-    // that cannot read the window cannot initialize the owner's fresh install.
-    // Docker leaves SIM_INSTANCE_NONCE unset, so this is a no-op there.
-    const instanceNonce = process.env.SIM_INSTANCE_NONCE;
-    if (instanceNonce && req.get("x-sim-instance-nonce") !== instanceNonce) {
+    // Desktop: the shell injects the per-launch SETUP TOKEN into the window URL
+    // fragment and the /setup page sends it as a header. The token is never
+    // echoed by any health endpoint (the readiness nonce is a separate value),
+    // so a co-located process cannot read it and claim the fresh install.
+    // Docker leaves SIM_SETUP_TOKEN unset, so this is a no-op there.
+    const setupToken = process.env.SIM_SETUP_TOKEN;
+    if (setupToken && req.get("x-sim-instance-nonce") !== setupToken) {
       res.status(404).json({ error: "Not found" });
       return;
     }

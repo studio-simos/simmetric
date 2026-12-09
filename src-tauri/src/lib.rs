@@ -336,6 +336,11 @@ fn boot(
             .map_err(|err| format!("could not allocate the web port: {err}"))?,
     };
     let nonce = generate_nonce()?;
+    // The readiness nonce is echoed by the health endpoints; it must NOT be the
+    // credential that authorizes /api/system/initialize. A separate per-launch
+    // setup token travels only in the window URL fragment (never to any HTTP
+    // server the shell polls) and authorizes the one bootstrap call.
+    let setup_token = generate_nonce()?;
     let socket_dir = dirs.pgdata.join("sock");
     let database_url = pg::database_url(ports.pg, &bundle.pg_password);
     let node = node_executable()?;
@@ -451,18 +456,25 @@ fn boot(
         &api_origin,
         &nonce,
     );
-    child_env.extend(secrets::child_env(&bundle));
+    // Secrets are scoped to the sidecar that reads them (security review):
+    //   server    — JWT/ENCRYPTION/API_KEY_HMAC/COLLECTOR + DSN + setup token
+    //   collector — COLLECTOR_SECRET only (validates X-Collector-Secret)
+    //   nitro     — none (it only proxies)
+    let mut collector_env = child_env.clone();
+    collector_env.push(("COLLECTOR_SECRET", bundle.collector_secret.clone()));
 
-    // The DB DSN is scoped to the server sidecar only (security review: no
-    // over-broad credential grant to the collector and Nitro).
     let mut server_env = child_env.clone();
+    server_env.extend(secrets::child_env(&bundle));
     server_env.push(("DATABASE_URL", database_url.clone()));
+    server_env.push(("SIM_SETUP_TOKEN", setup_token.clone()));
+
+    let nitro_env = child_env.clone();
 
     let specs = [
         sidecars::SidecarSpec {
             name: "collector",
             script: collector_dir.join("dist").join("index.js"),
-            env: child_env.clone(),
+            env: collector_env,
         },
         sidecars::SidecarSpec {
             name: "server",
@@ -475,7 +487,7 @@ fn boot(
                 .join(".output")
                 .join("server")
                 .join("index.mjs"),
-            env: child_env.clone(),
+            env: nitro_env,
         },
     ];
     for spec in &specs {
@@ -529,7 +541,7 @@ fn boot(
     // The per-launch nonce rides in the URL fragment: it is never sent to the
     // HTTP server by the browser, is invisible to other local processes, and
     // the /setup page reads it to authorize the one mutating bootstrap call.
-    let window_url = format!("http://127.0.0.1:{}/#sim-nonce={nonce}", ports.nitro);
+    let window_url = format!("http://127.0.0.1:{}/#sim-nonce={setup_token}", ports.nitro);
     let url = window_url
         .parse::<tauri::Url>()
         .map_err(|err| format!("invalid window URL: {err}"))?;

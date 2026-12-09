@@ -85,8 +85,18 @@ export async function proxyTo(origin: string, request: Request): Promise<Respons
           headers: responseHeaders,
         };
         if (proxyRes.statusMessage) init.statusText = proxyRes.statusMessage;
+        // 204/205/304 carry no body; the Response constructor throws for a
+        // non-null body on those statuses, and this callback has no try/catch
+        // (an uncaught throw would kill the Nitro process). DELETE
+        // /api/images/:id and the widget preflight both return 204.
+        const status = init.status;
+        const nullBody = status === 204 || status === 205 || status === 304;
+        if (nullBody) proxyRes.resume();
         resolve(
-          new Response(Readable.toWeb(proxyRes) as unknown as BodyInit, init),
+          new Response(
+            nullBody ? null : (Readable.toWeb(proxyRes) as unknown as BodyInit),
+            init,
+          ),
         );
       },
     );

@@ -60,30 +60,47 @@ const REDISTRIBUTED_SECTION = [
   '',
   'The desktop bundle (`.deb` / AppImage) redistributes the following binaries.',
   'They are not npm packages, so the auto-generated dependency table below cannot',
-  'list them; their licenses are recorded here.',
+  'list them; their licenses are recorded here. The jammy library closure is staged',
+  'into both artifacts (`stageRuntimeLibs`), not only on hosts that lack a soname.',
   '',
   '| Component | Version | License | Source |',
   '|-----------|---------|---------|--------|',
   '| PostgreSQL (PGDG `postgresql-19`) | 19.0-1.pgdg22.04+1 | PostgreSQL License | https://www.postgresql.org/ |',
   '| pgvector (PGDG `postgresql-19-pgvector`) | 0.8.7-1.pgdg22.04+1 | PostgreSQL License | https://github.com/pgvector/pgvector |',
+  '| PostgreSQL client tools (PGDG `postgresql-client-19`, `libpq5`) | 19.0-1.pgdg22.04+1 | PostgreSQL License | https://www.postgresql.org/ |',
   '| Node.js (official linux-x64) | 26.13.1 | MIT, plus the third-party notices bundled in the tarball | https://nodejs.org/dist/v26.13.1/ |',
-  '| jammy compatibility libraries | Ubuntu 22.04 (`libicu` 70, `libldap-2.5`, `liblber-2.5`, `libpq5`, `libsasl2`) | ICU / OpenLDAP Public License / PostgreSQL License / CMU Cyrus SASL | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libicu70` | 70.1-2ubuntu1.2 | ICU License | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libxml2` | 2.9.13+dfsg-1ubuntu0.14 | MIT | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libnuma1` | 2.0.14-3ubuntu2 | LGPL-2.1-only | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libldap-2.5-0` | 2.5.20+dfsg-0ubuntu0.22.04.1 | OpenLDAP Public License | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `liburing2` | 2.1-2build1 | LGPL-2.1-only | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libreadline8` | 8.1.2-1 | GPL-3.0-or-later | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libsasl2-2` | 2.1.27+dfsg2-3ubuntu1.4 | CMU Cyrus SASL License | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libatomic1` | 12.3.0-1ubuntu1~22.04.3 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| `libssl3` | 3.0.2-0ubuntu1.31 | Apache-2.0 | https://archive.ubuntu.com/ubuntu/ (jammy) |',
   '',
-  'PostgreSQL and pgvector are redistributed under the PostgreSQL License (a',
-  'permissive, BSD-style license). Node.js is MIT-licensed and its tarball ships',
-  'its own bundled third-party notices. The jammy libraries are bundled only when',
-  'their soname is absent on the target distribution (Fedora 45); host-compatible',
-  'libraries are never redistributed.',
+  'PostgreSQL, pgvector and the client tools are redistributed under the',
+  'PostgreSQL License (a permissive, BSD-style license). Node.js is MIT-licensed',
+  'and its tarball ships its own bundled third-party notices. The jammy libraries',
+  'are bundled in both artifacts. For the GPL/LGPL components (`libreadline8`,',
+  '`libatomic1`, `libnuma1`, `liburing2`), the corresponding source is offered at',
+  'the exact Ubuntu jammy version recorded above from the Ubuntu archive; this',
+  'notice is the written offer required by those licenses.',
   '',
 ].join('\n')
 
-/** Insert the manual redistributed-binary section before the npm table (idempotent). */
+/** Replace (or insert) the manual redistributed-binary section, so `--check` detects drift. */
 function ensureRedistributedSection(content) {
-  if (content.includes(REDISTRIBUTED_HEADING)) return content
-  const anchor = '## Dependency Licenses'
-  const idx = content.indexOf(anchor)
-  if (idx === -1) return content
-  return content.slice(0, idx) + REDISTRIBUTED_SECTION + '\n' + content.slice(idx)
+  const headingIdx = content.indexOf(REDISTRIBUTED_HEADING)
+  if (headingIdx === -1) {
+    const anchor = '## Dependency Licenses'
+    const idx = content.indexOf(anchor)
+    if (idx === -1) return content
+    return content.slice(0, idx) + REDISTRIBUTED_SECTION + '\n' + content.slice(idx)
+  }
+  const nextIdx = content.indexOf('\n## ', headingIdx + REDISTRIBUTED_HEADING.length)
+  const end = nextIdx === -1 ? content.length : nextIdx + 1
+  return content.slice(0, headingIdx) + REDISTRIBUTED_SECTION + '\n' + content.slice(end)
 }
 
 function fetchLicenses() {

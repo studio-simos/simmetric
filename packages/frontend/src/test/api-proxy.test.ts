@@ -76,6 +76,22 @@ describe("proxyTo", () => {
     await reader.cancel();
   });
 
+  it("proxies a 204 with no body without throwing", async () => {
+    // DELETE /api/images/:id and the widget preflight return 204; a non-null
+    // body makes the Response constructor throw and would kill Nitro.
+    const fixture = await startServer((_req, res) => {
+      res.writeHead(204);
+      res.end();
+    });
+
+    const response = await proxyTo(
+      fixture.url,
+      new Request(`${fixture.url}/api/images/img-1`, { method: "DELETE" }),
+    );
+    expect(response.status).toBe(204);
+    expect(response.body).toBeNull();
+  });
+
   it("round-trips a 2 MB request body byte-identically", async () => {
     const payload = Buffer.alloc(2 * 1024 * 1024);
     for (let index = 0; index < payload.length; index += 1) payload[index] = index % 251;

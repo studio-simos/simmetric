@@ -574,7 +574,8 @@ async function runSmoke(opts) {
     report.pass('wizard-mode-active');
 
     // ── 3. wizard: POST /api/system/initialize ───────────────────────────
-    const databaseUrl = readEnviron(manifest.pids[1])?.DATABASE_URL;
+    const serverEnviron = readEnviron(manifest.pids[1]);
+    const databaseUrl = serverEnviron?.DATABASE_URL;
     if (!databaseUrl) {
       report.fail('wizard-initialize', 'could not read DATABASE_URL from the API sidecar /proc environ');
       return 1;
@@ -584,9 +585,11 @@ async function runSmoke(opts) {
       method: 'POST',
       path: '/api/system/initialize',
       // The server gates the one mutating bootstrap call on the per-launch
-      // nonce when SIM_INSTANCE_NONCE is set (Phase 265 hardening); the 265-04
-      // artifact ignored it, so the harness must send it to stay valid on both.
-      headers: { 'x-sim-instance-nonce': manifest.nonce },
+      // SETUP TOKEN (SIM_SETUP_TOKEN), which the shell passes in the window
+      // URL fragment and never echoes on any health endpoint. The headless
+      // harness reads it from the server sidecar's /proc environ (same user),
+      // exactly as it reads DATABASE_URL.
+      headers: { 'x-sim-instance-nonce': serverEnviron?.SIM_SETUP_TOKEN ?? '' },
       json: {
         username: WIZARD.username,
         email: WIZARD.email,

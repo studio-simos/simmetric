@@ -23,9 +23,9 @@ const SOURCE = fs.readFileSync(
 );
 
 describe("POST /api/system/initialize — desktop authorization", () => {
-  it("requires the per-launch nonce when the desktop sets one", () => {
-    expect(SOURCE).toContain("process.env.SIM_INSTANCE_NONCE");
-    expect(SOURCE).toContain('req.get("x-sim-instance-nonce") !== instanceNonce');
+  it("requires the per-launch setup token when the desktop sets one", () => {
+    expect(SOURCE).toContain("process.env.SIM_SETUP_TOKEN");
+    expect(SOURCE).toContain('req.get("x-sim-instance-nonce") !== setupToken');
   });
 
   it("opens an empty wizard row only before an admin exists", () => {
