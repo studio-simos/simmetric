@@ -11,7 +11,7 @@
  * 6 package.json files + CHANGELOG.md and writes them back — the stub captures
  * the writes so tests can assert on the written content.
  *
- * 11 scenarios per the PLAN <behavior> blocks:
+ * 12 scenarios per the PLAN <behavior> blocks:
  *  1. happy path (1.4.0 → 1.5.0): all 6 pkg version → 1.5.0; CHANGELOG renamed
  *  2. invalid SemVer (1.4, no patch) → exit 1, no writes
  *  3. leading-v strip (v1.5.0 → 1.5.0) → exit 0
@@ -20,9 +20,10 @@
  *  6. missing version arg → exit 1, usage message
  *  7. CHANGELOG missing [Unreleased] header → exit 1
  *  8. a missing Tauri manifest is a hard error → exit 1 (never skipped)
- *  9. FILES carries both Tauri manifests for the version lockstep
+ *  9. FILES carries both Tauri manifests; the template is not a manifest
  * 10. happy path: four template project tags move, infra pins untouched
  * 11. atomicity: a template with three project tags writes nothing
+ * 12. idempotency: two consecutive bumps are byte-identical
  */
 
 const assert = require('node:assert')
@@ -337,12 +338,22 @@ const tests = [
     ),
   ],
   [
-    '9. FILES carries both Tauri manifests for the version lockstep',
+    '9. FILES carries both Tauri manifests; the template is not a manifest',
     async () => {
-      const { FILES } = require('./version-bump.cjs')
-      assert.ok(FILES.includes(TAURI_JSON), 'FILES must include ' + TAURI_JSON)
-      assert.ok(FILES.includes(TAURI_TOML), 'FILES must include ' + TAURI_TOML)
-      assert.ok(!FILES.includes(TEMPLATE), 'the template is not a manifest')
+      const mod = require('./version-bump.cjs')
+      assert.ok(mod.FILES.includes(TAURI_JSON), 'FILES must include ' + TAURI_JSON)
+      assert.ok(mod.FILES.includes(TAURI_TOML), 'FILES must include ' + TAURI_TOML)
+      assert.ok(!mod.FILES.includes(TEMPLATE), 'the template is not a manifest')
+      assert.strictEqual(
+        mod.TEMPLATE,
+        TEMPLATE,
+        'TEMPLATE must point at the Coolify template'
+      )
+      assert.strictEqual(
+        typeof mod.bumpTemplateImages,
+        'function',
+        'bumpTemplateImages must be exported'
+      )
     },
   ],
   [
@@ -406,6 +417,50 @@ const tests = [
         assert.ok(!writes['CHANGELOG.md'], 'no CHANGELOG write expected')
       }
     ),
+  ],
+  [
+    '12. idempotency: two consecutive bumps are byte-identical',
+    async () => {
+      const first = makeScript(
+        stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'], templateFixture('1.4.0'))
+      )
+      assert.strictEqual(first.mainCode, 0, 'first bump must exit 0')
+      const firstTemplate = first.writes[TEMPLATE]
+      assert.ok(firstTemplate, 'first bump must write the template')
+      const firstChangelog = first.writes['CHANGELOG.md']
+      assert.ok(firstChangelog, 'first bump must write the CHANGELOG')
+
+      // The second run starts from the state the first run left on disk.
+      const second = makeScript(
+        stubFromFixture('1.5.0', firstChangelog, ['1.5.0'], firstTemplate)
+      )
+      assert.strictEqual(second.mainCode, 0, 'second bump must exit 0')
+      const secondTemplate = second.writes[TEMPLATE]
+      assert.ok(secondTemplate, 'second bump still rewrites the template')
+      assert.strictEqual(
+        secondTemplate,
+        firstTemplate,
+        'the second template write must equal the first'
+      )
+
+      const secondChangelog = second.writes['CHANGELOG.md'] || firstChangelog
+      assert.strictEqual(
+        (secondChangelog.match(/## \[v1\.5\.0\] —/g) || []).length,
+        1,
+        'no duplicate [v1.5.0] release heading'
+      )
+
+      for (const content of [firstTemplate, secondTemplate]) {
+        assert.ok(
+          content.includes('image: pgvector/pgvector:0.8.7-pg19'),
+          'pgvector pin survives both runs'
+        )
+        assert.ok(
+          content.includes('image: redis:7.4.12-alpine'),
+          'redis pin survives both runs'
+        )
+      }
+    },
   ],
 ]
 
