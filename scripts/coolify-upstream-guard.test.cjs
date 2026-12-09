@@ -62,8 +62,18 @@ console.log('PASS (a) forbidden literals: ' + FORBIDDEN.join(' · '));
 
 assert.deepStrictEqual(
   SCAN_PREFIXES,
-  ['.github/workflows/', '.github/actions/', 'scripts/'],
-  'the scan set is the executable directory surfaces, composite actions included',
+  [
+    '.github/workflows/',
+    '.github/actions/',
+    'scripts/',
+    'e2e/',
+    'packages/frontend/scripts/',
+    'packages/server/scripts/',
+    'packages/collector/scripts/',
+    'packages/widget/scripts/',
+    'packages/shared/scripts/',
+  ],
+  'the scan set is every executable directory surface CI runs',
 );
 assert.deepStrictEqual(
   SCAN_BASENAMES,
@@ -155,7 +165,7 @@ try {
   // The upstream identity in a docs path is out of scope.
   const docsCoRel = 'docs/notes.md';
   writeFixture(tmp, docsCoRel, 'coollabsio/simmetric-chat is the upstream.\n');
-  assert.deepStrictEqual(scanOne(tmp, docsCoRel), { violations: [], scanned: 0 });
+  assert.deepStrictEqual(scanOne(tmp, docsCoRel), { violations: [], scanned: 0, errors: [] });
   console.log('PASS (f) coollabsio under docs/ out of scope: 0 violations, 0 scanned');
 
   // The same literal under a workflow IS a violation.
@@ -179,7 +189,7 @@ try {
   // An allowlisted path is skipped even when it carries the literal.
   const allowedRel = 'scripts/coolify-upstream-guard.test.cjs';
   writeFixture(tmp, allowedRel, "const upstream = 'coollabsio';\n");
-  assert.deepStrictEqual(scanOne(tmp, allowedRel), { violations: [], scanned: 0 });
+  assert.deepStrictEqual(scanOne(tmp, allowedRel), { violations: [], scanned: 0, errors: [] });
   console.log('PASS (f) allowlisted gate self-test skipped');
 
   // ── (g) bypass matrix — the fixes from the automated security review ──────
@@ -239,6 +249,41 @@ try {
   assert.strictEqual(nulScan.scanned, 1, 'a NUL-bearing file is still scanned');
   console.log('PASS (g) NUL byte does not bypass the scan');
 
+  // UTF-16 text is decoded, not read as empty latin1 garbage.
+  const utf16Rel = 'scripts/release/utf16.cjs';
+  fs.mkdirSync(path.dirname(path.join(tmp, utf16Rel)), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmp, utf16Rel),
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("const u='coollabsio';\n", 'utf16le')]),
+  );
+  assert.strictEqual(scanOne(tmp, utf16Rel).violations.length, 1, 'UTF-16 literals must be found');
+  console.log('PASS (g) UTF-16 files are decoded');
+
+  // A non-ASCII path is scanned like any other (the CLI reads git ls-files -z).
+  const nonAsciiRel = 'scripts/pwné.cjs';
+  writeFixture(tmp, nonAsciiRel, "const u='coollabsio';\n");
+  assert.strictEqual(scanOne(tmp, nonAsciiRel).violations.length, 1, 'non-ASCII paths must be scanned');
+  const nonAsciiPkg = 'packages/café/package.json';
+  writeFixture(tmp, nonAsciiPkg, '{"scripts":{"x":"coollabsio"}}\n');
+  assert.strictEqual(scanOne(tmp, nonAsciiPkg).violations.length, 1, 'non-ASCII manifest dirs must be scanned');
+  console.log('PASS (g) non-ASCII paths are scanned');
+
+  // Case-insensitive matching: a tracked capitalised spelling must not evade
+  // the scan set on a case-insensitive filesystem.
+  const upperRel = 'Scripts/Upper.cjs';
+  writeFixture(tmp, upperRel, "const u='coollabsio';\n");
+  assert.strictEqual(scanOne(tmp, upperRel).violations.length, 1, 'capitalised dirs must be scanned');
+  const upperPkg = 'Packages/Server/Package.json';
+  writeFixture(tmp, upperPkg, '{"scripts":{"x":"coollabsio"}}\n');
+  assert.strictEqual(scanOne(tmp, upperPkg).violations.length, 1, 'capitalised manifests must be scanned');
+  console.log('PASS (g) case variants of the scan set are covered');
+
+  // An unreadable in-scope file is an error, never a silent skip.
+  fs.mkdirSync(path.join(tmp, 'scripts/unreadable'), { recursive: true });
+  const unreadable = scanFiles(tmp, ['scripts/unreadable']);
+  assert.strictEqual(unreadable.errors.length, 1, 'a read error must be reported');
+  console.log('PASS (g) read errors fail closed');
+
   // A mixed list proves the scan set is closed: only the scripts file counts.
   const mixed = scanFiles(tmp, [docsCoRel, publishRel]);
   assert.strictEqual(mixed.scanned, 1, 'only the scripts/ file belongs to the scan set');
@@ -251,8 +296,18 @@ try {
   }
   assert.deepStrictEqual(
     SCAN_PREFIXES,
-    ['.github/workflows/', '.github/actions/', 'scripts/'],
-    'the scan set must stay the executable directory surfaces',
+    [
+      '.github/workflows/',
+      '.github/actions/',
+      'scripts/',
+      'e2e/',
+      'packages/frontend/scripts/',
+      'packages/server/scripts/',
+      'packages/collector/scripts/',
+      'packages/widget/scripts/',
+      'packages/shared/scripts/',
+    ],
+    'the scan set must stay every executable directory surface',
   );
   assert.deepStrictEqual(
     SCAN_BASENAMES,
@@ -264,9 +319,8 @@ try {
   // The real tree stays green after the matrix.
   const real = scanFiles(
     REPO_ROOT,
-    execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' })
-      .split('\n')
-      .map((line) => line.trim())
+    execFileSync('git', ['ls-files', '-z'], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .split('\0')
       .filter(Boolean),
   );
   assert.strictEqual(real.violations.length, 0, 'the real tree must be green');

@@ -155,8 +155,17 @@ function main(argv) {
         console.error('✗ ' + rel + ': cannot parse — ' + e.message)
         return 1
       }
+      // Replace the version value in place so the manifest's formatting is
+      // preserved (a JSON.stringify round-trip reflowed tauri.conf.json's
+      // compact arrays for a one-value change). The first `"version"` key is
+      // the top-level one in every manifest this script writes.
+      const versionField = /("version"\s*:\s*")[^"]*(")/
+      if (!versionField.test(content)) {
+        console.error('✗ ' + rel + ': no top-level version field to bump')
+        return 1
+      }
       parsed.version = version
-      updated = JSON.stringify(parsed, null, 2) + '\n'
+      updated = content.replace(versionField, '$1' + version + '$2')
     } else if (rel.endsWith('Cargo.toml')) {
       updated = bumpCargoToml(content, version)
       if (updated === null) {

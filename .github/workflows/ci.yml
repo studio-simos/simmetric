@@ -106,12 +106,13 @@ jobs:
       # gate; the self-test stops the run if the detector itself is broken.
       - name: i18n parity gate
         run: pnpm i18n:check
-      # Phase 172 VER-01 / D-02: fail CI if root package.json major.minor ≠
       # Phase 173 CL-01 / D-04: fail CI if [Unreleased] is empty on PRs
       # touching packages/*/src/** (excluding __tests__/ at any depth). Pairs
       # with release.yml note extraction (awk between ## [TAG] headers) — the
-      # section-header format is a contract. Runs right after version:check
-      # (same job, same checkout, no new job).
+      # section-header format is a contract. NOTE: `version:check` is a local
+      # gate only; it compares the root manifest with the latest git tag and is
+      # expected red between a version bump and the owner's release tag, so it
+      # is deliberately NOT a CI step.
       - name: Changelog discipline check ([Unreleased] non-empty + KaC format)
         run: pnpm changelog:check
 

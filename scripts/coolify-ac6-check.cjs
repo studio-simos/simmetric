@@ -37,7 +37,9 @@ const USAGE =
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_BODY_CHARS = 200;
-const DEFAULT_CREDENTIALS = { email: 'admin', password: 'admin123' };
+// loginSchema requires `username` (packages/shared/src/schemas/auth.schema.ts);
+// sending `email` makes the route answer 400 before any credential comparison.
+const DEFAULT_CREDENTIALS = { username: 'admin', password: 'admin123' };
 const REGISTER_CLOSED_MESSAGE = 'Registration is disabled. Only admins can create users.';
 
 /**
@@ -261,7 +263,9 @@ async function checkDefaultCredentialRejected(base, opts = {}) {
   if (response.status === 401) {
     return result('PASS');
   }
-  return result('FAIL', 'expected 401, got ' + response.status + (text ? ' — ' + text : ''));
+  // Never echo an auth response body: a misbehaving instance that answers 200
+  // would put a minted JWT in the operator's output (and into 266-UAT.md).
+  return result('FAIL', 'expected 401, got ' + response.status + ' (auth body redacted)');
 }
 
 /**
@@ -281,10 +285,11 @@ async function checkInitializeClosed(base, opts = {}) {
     return result('FAIL', 'request failed: ' + truncate(err && err.message));
   }
   if (response.status !== 404) {
-    return result('FAIL', 'expected 404, got ' + response.status + (text ? ' — ' + text : ''));
+    return result('FAIL', 'expected 404, got ' + response.status + ' (auth body redacted)');
   }
   if (!body || typeof body !== 'object' || body.error !== 'Not found') {
-    return result('FAIL', 'expected {"error":"Not found"}, got ' + text);
+    // The initialize route can mint a token on success; report the shape only.
+    return result('FAIL', 'expected {"error":"Not found"}, got a different body');
   }
   return result('PASS');
 }
@@ -370,7 +375,7 @@ function firstLine(text) {
  */
 function runDocker(execImpl, args) {
   try {
-    const out = execImpl('docker', args, { encoding: 'utf8' });
+    const out = execImpl('docker', args, { encoding: 'utf8', timeout: 15000 });
     if (out && typeof out === 'object' && 'status' in out) {
       if (out.status !== 0) {
         return { ok: false, detail: firstLine(out.stderr) || 'exit ' + out.status };

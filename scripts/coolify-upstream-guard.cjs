@@ -19,6 +19,8 @@
  *   `.github/workflows/`  CI definitions run by GitHub
  *   `.github/actions/`    composite actions run by those workflows
  *   `scripts/`            repository scripts and the release helpers
+ *   `e2e/`                browser suites CI runs
+ *   `packages/<pkg>/scripts/`  build, freshness and release helpers per package
  *   `package.json`        script bodies executed by pnpm (any workspace depth)
  *   `turbo.json`          task graph the package scripts run through (any depth)
  *   `pnpm-workspace.yaml` workspace definition
@@ -61,8 +63,22 @@ const path = require('node:path');
 /** Closed literal list, kept for the inventory contract. `git push` is intentionally absent. */
 const FORBIDDEN = ['coollabsio', 'gh pr create', 'gh repo fork'];
 
-/** Executable directory surfaces this gate governs. Documents are out of scope. */
-const SCAN_PREFIXES = ['.github/workflows/', '.github/actions/', 'scripts/'];
+/**
+ * Executable directory surfaces this gate governs. Documents are out of scope.
+ * The package-level `scripts/` directories and `e2e/` are included because CI
+ * runs them (build, freshness check, browser suites).
+ */
+const SCAN_PREFIXES = [
+  '.github/workflows/',
+  '.github/actions/',
+  'scripts/',
+  'e2e/',
+  'packages/frontend/scripts/',
+  'packages/server/scripts/',
+  'packages/collector/scripts/',
+  'packages/widget/scripts/',
+  'packages/shared/scripts/',
+];
 
 /**
  * Executable files matched by BASENAME at any tracked depth (script bodies and
@@ -105,20 +121,55 @@ const DETECTORS = [
   { label: 'gh api pulls/forks', re: /\bgh\s+api\b[^\r\n]*\/(pulls|forks)\b/i },
 ];
 
-/** True when a repo-relative path belongs to the executable scan set. */
+/** Bound a message so one long error cannot flood the printed report. */
+function truncate(value, max = 200) {
+  const text = String(value == null ? '' : value);
+  return text.length > max ? text.slice(0, max) + '…' : text;
+}
+
+/**
+ * True when a repo-relative path belongs to the executable scan set. Matching
+ * is case-insensitive: on a case-insensitive filesystem git preserves the
+ * tracked spelling, so `Scripts/x.cjs` or `Packages/Server/Package.json` must
+ * not fall outside a control that a case-sensitive compare would miss.
+ */
 function inScanSet(norm) {
-  const base = norm.split('/').pop();
-  return SCAN_PREFIXES.some((prefix) => norm.startsWith(prefix)) || SCAN_BASENAMES.includes(base);
+  const lower = norm.toLowerCase();
+  const base = lower.split('/').pop();
+  return SCAN_PREFIXES.some((prefix) => lower.startsWith(prefix)) || SCAN_BASENAMES.includes(base);
+}
+
+/**
+ * Decode a tracked file without losing literal bytes. UTF-16 BOMs are honoured
+ * (a UTF-16 file containing a literal must not scan as empty text); everything
+ * else is read as latin1, one char per byte, so a NUL or any non-ASCII byte
+ * cannot hide a following literal.
+ * @param {Buffer} buf
+ * @returns {string}
+ */
+function decode(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.toString('utf16le', 2);
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.alloc(buf.length - 2);
+    for (let i = 2; i + 1 < buf.length; i += 2) {
+      swapped[i - 2] = buf[i + 1];
+      swapped[i - 1] = buf[i];
+    }
+    return swapped.toString('utf16le');
+  }
+  return buf.toString('latin1');
 }
 
 /**
  * Pure scan (self-testable): counts as a violation any occurrence of a
- * forbidden pattern in a tracked text file under the scan set that is neither
- * structurally skipped nor allowlisted.
- * @returns {{violations: Array<{file: string, line: number, pattern: string, text: string}>, scanned: number}}
+ * forbidden pattern in a tracked file under the scan set that is neither
+ * structurally skipped nor allowlisted. A file that cannot be read is an
+ * error, never a silent skip.
+ * @returns {{violations: Array<{file: string, line: number, pattern: string, text: string}>, scanned: number, errors: Array<{file: string, message: string}>}}
  */
 function scanFiles(rootDir, files) {
   const violations = [];
+  const errors = [];
   let scanned = 0;
   for (const rel of files) {
     const norm = rel.replace(/\\/g, '/');
@@ -129,14 +180,12 @@ function scanFiles(rootDir, files) {
     let buf;
     try {
       buf = fs.readFileSync(path.resolve(rootDir, rel));
-    } catch {
+    } catch (err) {
+      errors.push({ file: norm, message: truncate(err && err.message) });
       continue;
     }
-    // Decode losslessly (latin1 maps one byte to one char) and scan even files
-    // that carry a NUL byte: skipping "binary-looking" files is a bypass — a
-    // NUL prepended to a shell script would hide every literal after it.
     scanned++;
-    buf.toString('latin1').split('\n').forEach((lineText, idx) => {
+    decode(buf).split('\n').forEach((lineText, idx) => {
       for (const detector of DETECTORS) {
         if (detector.re.test(lineText)) {
           violations.push({
@@ -150,23 +199,30 @@ function scanFiles(rootDir, files) {
       }
     });
   }
-  return { violations, scanned };
+  return { violations, scanned, errors };
 }
 
 function main() {
   const root = path.resolve(__dirname, '..');
   let files;
   try {
-    files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' })
-      .split('\n')
-      .map((line) => line.trim())
+    // -z: paths are NUL-separated and never C-quoted, so a non-ASCII or
+    // whitespace path arrives verbatim and cannot escape the scan set.
+    files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' })
+      .split('\0')
       .filter(Boolean);
   } catch {
     console.error('✗ coolify upstream guard: `git ls-files` failed — run inside the repo work tree');
     process.exit(1);
   }
 
-  const { violations, scanned } = scanFiles(root, files);
+  const { violations, scanned, errors } = scanFiles(root, files);
+
+  if (errors.length > 0) {
+    console.error(`✗ coolify upstream guard: ${errors.length} tracked file(s) could not be read — refusing to pass`);
+    for (const e of errors.slice(0, 20)) console.error(`   ${e.file}: ${e.message}`);
+    process.exit(1);
+  }
 
   if (scanned === 0) {
     console.error('✗ coolify upstream guard: scanned 0 tracked text files — refusing to pass vacuously');

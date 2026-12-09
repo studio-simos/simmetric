@@ -194,7 +194,36 @@ test('default-credential: 401 is PASS', async () => {
   );
 });
 
-test('default-credential: a 200 (admin/admin123 authenticated) is FAIL', async () => {
+test('default-credential: the login body carries username, never email', async () => {
+  let seen = null;
+  await withServer(
+    (req, res) => {
+      if (req.method === 'POST' && req.url === '/api/auth/login') {
+        const chunks = [];
+        req.on('data', (chunk) => chunks.push(chunk));
+        req.on('end', () => {
+          seen = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          sendJson(res, 401, { error: 'Invalid credentials' });
+        });
+        return undefined;
+      }
+      res.writeHead(404);
+      res.end();
+      return undefined;
+    },
+    async (base) => {
+      assertStatus(
+        await checkDefaultCredentialRejected(base, { fetchImpl: fetch }),
+        'PASS',
+        'default credential body shape',
+      );
+    },
+  );
+  assert.deepStrictEqual(seen, { username: 'admin', password: 'admin123' }, 'loginSchema requires username');
+  assert.ok(!Object.prototype.hasOwnProperty.call(seen, 'email'), 'email is not a login field');
+});
+
+test('default-credential: a 200 (admin/admin123 authenticated) is FAIL and redacts the token', async () => {
   await withServer(
     (req, res) => {
       if (req.method === 'POST' && req.url === '/api/auth/login') {
@@ -202,13 +231,13 @@ test('default-credential: a 200 (admin/admin123 authenticated) is FAIL', async (
       }
       res.writeHead(404);
       res.end();
+      return undefined;
     },
     async (base) => {
-      assertStatus(
-        await checkDefaultCredentialRejected(base, { fetchImpl: fetch }),
-        'FAIL',
-        'default credential 200',
-      );
+      const actual = await checkDefaultCredentialRejected(base, { fetchImpl: fetch });
+      assertStatus(actual, 'FAIL', 'default credential 200');
+      assert.ok(!String(actual.detail).includes('leaked-in-test-only'), 'the minted token must be redacted');
+      assert.match(actual.detail, /redacted/, 'the failure must say the body was redacted');
     },
   );
 });

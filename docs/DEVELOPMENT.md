@@ -93,7 +93,7 @@ Because of the package-level turbo edges, `pnpm build`, `pnpm lint`, `pnpm typec
 | `pnpm db:migrate:guard` / `pnpm db:migrate:reset:guard` | Consent guards for destructive migrate/reset |
 | `pnpm i18n:check` | Validate 8-locale translation parity and usage (frontend + widget) |
 | `pnpm license:check` | Verify the configured license without booting the server (exit `0` valid or no key → Community, `1` token doesn't entitle, `2` env-load error) |
-| `pnpm version:check` / `pnpm version:bump <ver>` | Root `package.json` major.minor vs the latest git tag; `bump` updates the root + five TypeScript package manifests (6 files) + CHANGELOG (the Rust crates keep their own `0.1.0`) |
+| `pnpm version:check` / `pnpm version:bump <ver>` | Root `package.json` major.minor vs the latest git tag; `bump` updates the 8 manifests (root + five packages + the two Tauri manifests), the 4 project image pins in the Coolify template, and CHANGELOG |
 | `pnpm changelog:check` | Requires a `[Unreleased]` CHANGELOG.md entry when `packages/*/src/**` changed (excluding `__tests__/` at any depth), and rejects Italian narrative prose (the changelog is the verbatim source of the GitHub release notes) |
 | `pnpm license:check-self` | Asserts the root + five TypeScript package manifests stay `AGPL-3.0-or-later`, with `packages/shared` keeping `AGPL-3.0-or-later OR LicenseRef-Simmetric-Commercial` |
 | `pnpm deps:check` | Offline dependency-policy gate: npm license allowlist plus `THIRD_PARTY_NOTICES.md` / `docs/LICENSE_AUDIT.md` drift; included in `pnpm check` |
