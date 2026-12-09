@@ -27,6 +27,7 @@
       "icons/icon.ico"
     ],
     "externalBin": ["binaries/simmetric-node"],
+    "createUpdaterArtifacts": false,
     "resources": {
       "runtime/server": "server",
       "runtime/collector": "collector",
@@ -38,6 +39,9 @@
     "linux": {
       "deb": {
         "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libc6 (>= 2.35)"]
+      },
+      "appimage": {
+        "files": {}
       }
     }
   }

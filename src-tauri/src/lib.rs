@@ -206,19 +206,6 @@ fn open_log(root: &Path, name: &str) -> Result<fs::File, String> {
         .map_err(|err| format!("could not open {}: {err}", path.display()))
 }
 
-/// Resolve a bundled resource root: `resource_dir()` in a package, the
-/// executable's directory for AppImage layouts where it fails.
-fn resource_root(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Ok(dir) = app.path().resource_dir() {
-        return Ok(dir);
-    }
-    let exe = std::env::current_exe()
-        .map_err(|err| format!("could not locate the application executable: {err}"))?;
-    exe.parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "the application executable has no parent directory".to_string())
-}
-
 fn node_executable() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("could not locate the application executable: {err}"))?;
@@ -327,11 +314,14 @@ fn boot(
 
     // ── Runtime payload and secrets ─────────────────────────────────────
     splash::set_step(splash, "postgres").ok();
-    let runtime_root = resource_root(app)?;
-    let layout = pg::PgLayout::new(runtime_root.join("pg"));
-    let server_dir = runtime_root.join("server");
-    let collector_dir = runtime_root.join("collector");
-    let frontend_dir = runtime_root.join("frontend");
+    let runtime_root = paths::resource_root(app).map_err(|err| err.to_string())?;
+    let layout = pg::PgLayout::new(
+        paths::resource_rel(app, "pg").map_err(|err| err.to_string())?,
+    );
+    let server_dir = paths::resource_rel(app, "server").map_err(|err| err.to_string())?;
+    let collector_dir = paths::resource_rel(app, "collector").map_err(|err| err.to_string())?;
+    let frontend_dir = paths::resource_rel(app, "frontend").map_err(|err| err.to_string())?;
+    let models_dir = paths::resource_rel(app, "models").map_err(|err| err.to_string())?;
 
     let bundle = secrets::load_bundle().map_err(|err| err.to_string())?;
 
@@ -447,7 +437,7 @@ fn boot(
         }
     }
 
-    seed_models(&runtime_root.join("models"), &dirs.models)?;
+    seed_models(&models_dir, &dirs.models)?;
 
     // ── Three Node sidecars ──────────────────────────────────────────────
     splash::set_step(splash, "services").ok();
