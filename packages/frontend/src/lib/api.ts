@@ -86,12 +86,42 @@ async function handleResponse<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+const INSTANCE_NONCE_KEY = "sim-instance-nonce";
+
+/**
+ * The desktop shell passes the per-launch nonce in the URL fragment. Keep it
+ * in sessionStorage (per-tab, in-memory) so client-side navigation and reloads
+ * retain it; a fragment never reaches the HTTP server, and another local
+ * process cannot read it. Docker leaves the fragment absent.
+ */
+function captureInstanceNonce(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const match = /(?:^#|&)sim-nonce=([0-9a-f]+)/.exec(window.location.hash);
+    if (match?.[1]) window.sessionStorage.setItem(INSTANCE_NONCE_KEY, match[1]);
+  } catch {
+    // sessionStorage unavailable — the header is simply omitted
+  }
+}
+
+function instanceNonceHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const value = window.sessionStorage.getItem(INSTANCE_NONCE_KEY);
+    return value ? { "X-Sim-Instance-Nonce": value } : {};
+  } catch {
+    return {};
+  }
+}
+
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  captureInstanceNonce();
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers: {
       "Content-Type": "application/json",
       ...authHeaders(),
+      ...instanceNonceHeaders(),
       ...(options.headers || {}),
     },
   });

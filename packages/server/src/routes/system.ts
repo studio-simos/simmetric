@@ -101,6 +101,16 @@ router.post("/initialize", async (req: Request, res: Response) => {
   const EXISTING_USER = Symbol("EXISTING_USER");
 
   try {
+    // Desktop: the shell injects the per-launch nonce into the window URL
+    // fragment and the /setup page sends it as a header. A co-located process
+    // that cannot read the window cannot initialize the owner's fresh install.
+    // Docker leaves SIM_INSTANCE_NONCE unset, so this is a no-op there.
+    const instanceNonce = process.env.SIM_INSTANCE_NONCE;
+    if (instanceNonce && req.get("x-sim-instance-nonce") !== instanceNonce) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+
     // OUTER fast-path 404 gate (D-10): the initialize endpoint is reachable
     // ONLY while setup_wizard_mode === "active". After the wizard completes
     // (mode → "completed") this gate returns 404 — closing the re-
@@ -118,7 +128,12 @@ router.post("/initialize", async (req: Request, res: Response) => {
     // before its async boot chain derives this key, and `/is-initialized`
     // already reports that state as "active". Treating it as closed here made
     // a fast first-run desktop 404 the wizard it had just been shown.
-    if (wizardMode.value && wizardMode.value !== "active") {
+    //
+    // It stays open ONLY on a fresh install: an empty row on an instance that
+    // already has an admin is closed with the same uniform 404, so an empty
+    // key can never reopen re-initialization (security review, 2026-12-09).
+    const modeMissing = !wizardMode.value;
+    if (modeMissing ? await isInitialized() : wizardMode.value !== "active") {
       res.status(404).json({ error: "Not found" });
       return;
     }

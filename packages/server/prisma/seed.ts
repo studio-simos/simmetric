@@ -5,7 +5,7 @@ import { Pool } from "pg";
 import { DEFAULT_ORG_ID, DEFAULT_ROLE_MENU_SECTIONS, PERMISSION_NAMES, PROVIDER_PRESETS } from "@simmetric-chat/shared";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
-import { writeFile, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -866,10 +866,11 @@ export async function seedAdminUser(): Promise<void> {
       const newPassword = crypto.randomBytes(12).toString("base64url");
       const passwordHash = await bcrypt.hash(newPassword, salt);
       // The one-time password must not go to the log sink. Write it to a
-      // 0600 file: cwd first, then a tmpdir fallback. If neither works, do NOT
-      // rotate — the entrypoint ignores a failed seed, so aborting would not
-      // fail closed either, and an unrecoverable random password would lock
-      // the operator out. The skip is loud and actionable.
+      // 0600 file created O_EXCL inside a private 0700 directory (the app data
+      // dir when SIM_BOOTSTRAP_DIR is set, else a fresh mkdtemp). If no private
+      // location works, do NOT rotate — the entrypoint ignores a failed seed,
+      // so aborting would not fail closed either, and an unrecoverable random
+      // password would lock the operator out. The skip is loud and actionable.
       const passwordFile = await writeBootstrapPassword(newPassword);
       if (!passwordFile) {
         console.error(
@@ -1023,14 +1024,32 @@ async function invalidateAuthCacheInSeed(userId: string): Promise<void> {
 
 /**
  * Persist a one-time password for the operator, never to the log sink.
- * Tries the working directory first, then the OS temp dir (a container may
- * mount the workdir read-only). Returns the path actually written, or null.
+ *
+ * A credential must never land at a predictable path in a shared directory:
+ * another local user could pre-create a symlink there and read it. Prefer the
+ * app's 0700 data dir (the desktop passes `SIM_BOOTSTRAP_DIR`), otherwise a
+ * fresh 0700 `mkdtemp` under the OS temp dir. The file is created with
+ * O_EXCL (`flag: "wx"`) so an existing entry is never followed or overwritten.
+ * Returns the path actually written, or null.
  */
 async function writeBootstrapPassword(password: string): Promise<string | null> {
-  for (const dir of [process.cwd(), os.tmpdir()]) {
-    const file = path.join(dir, ".bootstrap-admin-password");
+  const dirs: string[] = [];
+  const configured = process.env.SIM_BOOTSTRAP_DIR;
+  if (configured) dirs.push(configured);
+  try {
+    dirs.push(await mkdtemp(path.join(os.tmpdir(), "simmetric-bootstrap-")));
+  } catch {
+    // no private temp dir available — fall through to the error below
+  }
+
+  for (const dir of dirs) {
     try {
-      await writeFile(file, `${password}\n`, { mode: 0o600 });
+      if (dir === configured) {
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+      }
+      const name = `admin-password-${crypto.randomBytes(8).toString("hex")}`;
+      const file = path.join(dir, name);
+      await writeFile(file, `${password}\n`, { mode: 0o600, flag: "wx" });
       return file;
     } catch {
       // try the next location

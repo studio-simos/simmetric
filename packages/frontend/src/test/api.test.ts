@@ -170,4 +170,20 @@ describe("api client", () => {
     });
     expect(getToken()).toBeNull();
   });
+
+  it("sends the desktop instance nonce read from the URL fragment", async () => {
+    fetchMock.mockResolvedValue(response({ ok: true }));
+    window.sessionStorage.clear();
+    window.location.hash = "#sim-nonce=abc123";
+    try {
+      await apiGet("/system/is-initialized");
+      const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      expect((init.headers as Record<string, string>)["X-Sim-Instance-Nonce"]).toBe(
+        "abc123",
+      );
+    } finally {
+      window.location.hash = "";
+      window.sessionStorage.clear();
+    }
+  });
 });

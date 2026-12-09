@@ -465,7 +465,9 @@ fn boot(
             // first boot creates `admin`, `isInitialized()` returns true, and
             // the `/setup` wizard (D-05) never appears.
             .env("NODE_ENV", "production")
-            .env("DATABASE_URL", &database_url);
+            .env("DATABASE_URL", &database_url)
+            // A rotated one-time password lands O_EXCL inside this 0700 dir.
+            .env("SIM_BOOTSTRAP_DIR", dirs.root.join("bootstrap"));
         seed_cmd.stdout(Stdio::from(
             seed_log
                 .try_clone()
@@ -567,7 +569,11 @@ fn boot(
 
     // ── Window on the Nitro gateway ──────────────────────────────────────
     splash::set_step(splash, "window").ok();
-    let url = format!("http://127.0.0.1:{}/", ports.nitro)
+    // The per-launch nonce rides in the URL fragment: it is never sent to the
+    // HTTP server by the browser, is invisible to other local processes, and
+    // the /setup page reads it to authorize the one mutating bootstrap call.
+    let window_url = format!("http://127.0.0.1:{}/#sim-nonce={nonce}", ports.nitro);
+    let url = window_url
         .parse::<tauri::Url>()
         .map_err(|err| format!("invalid window URL: {err}"))?;
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
