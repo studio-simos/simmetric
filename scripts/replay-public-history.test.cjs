@@ -214,6 +214,10 @@ function baseOf(pub) {
     'storage/blob.bin': 'x',
     'graphify-out/g.json': '{}\n',
     'src-tauri/tauri.conf.json': '{}\n',
+    'src-tauri/src/lib.rs': '// source\n',
+    'src-tauri/target/debug/artifact': 'x',
+    'src-tauri/binaries/node': 'x',
+    'src-tauri/runtime/server/index.js': 'x',
     'dist/out.js': 'x',
     '.env.local': 'LOCAL_ONLY=1\n',
     '.env.example': 'PORT=3000\n',
@@ -243,7 +247,9 @@ function baseOf(pub) {
     '.claude/settings.json',
     'storage/blob.bin',
     'graphify-out/g.json',
-    'src-tauri/tauri.conf.json',
+    'src-tauri/target/debug/artifact',
+    'src-tauri/binaries/node',
+    'src-tauri/runtime/server/index.js',
     'dist/out.js',
     '.env.local',
   ]) {
@@ -251,6 +257,8 @@ function baseOf(pub) {
   }
   assert.ok(paths.includes('.env.example'), 'root .env.example is kept');
   assert.ok(paths.includes('packages/server/.env.test'), 'server .env.test is kept');
+  assert.ok(paths.includes('src-tauri/tauri.conf.json'), 'desktop source is published (TAURI-05)');
+  assert.ok(paths.includes('src-tauri/src/lib.rs'), 'desktop Rust source is published (TAURI-05)');
   assert.ok(paths.includes('README.md'), 'ordinary files are kept');
 
   assert.strictEqual(entries.find((entry) => entry.path === 'bin/run.sh').mode, '100755', 'executable mode preserved');
