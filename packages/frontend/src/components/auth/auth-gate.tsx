@@ -14,10 +14,10 @@ import { Button } from "@/components/ui/button";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMounted } from "@/hooks/use-mounted";
-import { useToken } from "@/hooks/use-token";
+import { useToken, useTokenHydrated } from "@/hooks/use-token";
 import { ApiError } from "@/lib/api";
 import { resolveAuthPhase, routeFromPathname } from "@/lib/auth-state";
-import { clearToken } from "@/lib/auth-token";
+import { clearToken, hydrateToken } from "@/lib/auth-token";
 import { useMe } from "@/queries/use-auth";
 import { useSystemIsInitialized } from "@/queries/use-auth-lifecycle";
 
@@ -38,8 +38,13 @@ function AuthSkeleton({ label }: { label: string }) {
 
 /**
  * Client-side auth gate. The JWT lives in localStorage, so it is unknowable
- * during SSR: everything renders as a skeleton until `useMounted` flips, then
- * the token decides between login, redirect and the authenticated shell.
+ * during SSR: everything renders as a skeleton until `useMounted` flips.
+ *
+ * In the desktop shell the token also has an origin-independent keyring copy
+ * (G-265-1). `hydrateToken()` restores it before the gate settles, and the gate
+ * treats "mounted AND hydrated" as readiness so it never renders the login page
+ * while a desktop restore is still in flight. Outside the shell `hydrated` is
+ * immediately true, so the web build's first paint is unchanged.
  *
  * The SidebarProvider sits OUTSIDE the phase switch: route transitions (logout
  * included) must never leave a lingering `SidebarTrigger` without its context.
@@ -55,14 +60,24 @@ export function AuthGate() {
 function AuthGateContent() {
   const { t } = useTranslation();
   const mounted = useMounted();
+  const hydrated = useTokenHydrated();
   const token = useToken();
+  // Readiness: the client owns the render AND any desktop keyring restore has
+  // resolved. A false `ready` keeps every downstream decision on "loading".
+  const ready = mounted && hydrated;
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const meQuery = useMe(mounted && token !== null);
+  const meQuery = useMe(ready && token !== null);
   // Public: the wizard decision is server-derived and must be known before the
   // gate renders a terminal surface on /login or /setup.
-  const setupQuery = useSystemIsInitialized(mounted);
+  const setupQuery = useSystemIsInitialized(ready);
+
+  // Desktop shell (G-265-1): restore the keyring-backed JWT before the gate can
+  // settle on /login. On the web path this resolves immediately.
+  useEffect(() => {
+    void hydrateToken();
+  }, []);
 
   const meStatus = meQuery.isLoading
     ? "pending"
@@ -73,7 +88,7 @@ function AuthGateContent() {
         : "pending";
 
   const phase = resolveAuthPhase({
-    mounted,
+    mounted: ready,
     hasToken: token !== null,
     route: routeFromPathname(pathname),
     setupWizardMode: setupQuery.data?.setupWizardMode,
