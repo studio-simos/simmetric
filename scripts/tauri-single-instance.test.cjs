@@ -35,6 +35,15 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const LIB_RS = path.join(REPO_ROOT, 'src-tauri', 'src', 'lib.rs');
 const CARGO = path.join(REPO_ROOT, 'src-tauri', 'Cargo.toml');
 
+// `src-tauri/` is excluded from the publication tree until TAURI-05 lifts it
+// (prepare-public-release.cjs). In that tree the source is absent, so this
+// gate is a loud skip, exactly like tauri-frozen.test.cjs.
+if (!fs.existsSync(LIB_RS) || !fs.existsSync(CARGO)) {
+  console.log('SKIP src-tauri is not part of the publication tree');
+  console.log('\ntauri-single-instance self-test: OK');
+  process.exit(0);
+}
+
 const source = fs.readFileSync(LIB_RS, 'utf8');
 
 /** Start offsets of every `.plugin(` registration, in source order. */

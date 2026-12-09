@@ -472,6 +472,11 @@ async function phaseOne(opts) {
       port: nitro,
       method: 'POST',
       path: '/api/system/initialize',
+      // A rebuilt artifact gates the first-run bootstrap on the per-launch
+      // nonce (the shell injects it into the window URL fragment). The 265-04
+      // artifact predates that gate and ignores the header, so sending it is
+      // safe for both.
+      headers: { 'x-sim-instance-nonce': manifest.nonce },
       json: {
         username: WIZARD.username,
         email: WIZARD.email,

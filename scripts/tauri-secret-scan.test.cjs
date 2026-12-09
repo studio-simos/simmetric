@@ -29,6 +29,15 @@ const path = require('node:path');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SRC_DIR = path.join(REPO_ROOT, 'src-tauri', 'src');
 const SECRETS_RS = path.join(SRC_DIR, 'secrets.rs');
+
+// `src-tauri/` is excluded from the publication tree until TAURI-05 lifts it.
+// There the Rust source is absent; skip loudly instead of crashing.
+if (!fs.existsSync(SRC_DIR) || !fs.existsSync(SECRETS_RS)) {
+  console.log('SKIP src-tauri is not part of the publication tree');
+  console.log('\ntauri-secret-scan self-test: OK');
+  process.exit(0);
+}
+
 const SECRET_NAMES = [
   'JWT_SECRET',
   'COLLECTOR_SECRET',
