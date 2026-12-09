@@ -23,9 +23,9 @@
  *   (e) the real tree is green and the scan count is non-zero.
  *
  * The bypass matrix in (g) pins the hardening from the automated security
- * review: exact-path skips (no prefix escape), case-insensitive and REST PR
- * verbs, extensionless/.py coverage with binary detection at read time, and
- * `package.json` / `.github/actions/` inside the scan set.
+ * reviews: exact-path skips (no prefix escape), case-insensitive and REST PR
+ * verbs, extensionless/.py coverage, NUL bytes that must not hide a literal,
+ * workspace manifests at any depth and `.github/actions/` inside the scan set.
  *
  * Fixtures live in a tmp directory; the real tree uses the same pure
  * `scanFiles` / CLI code path the gate runs in CI.
@@ -38,7 +38,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const GATE = path.join(__dirname, 'coolify-upstream-guard.cjs');
-const { FORBIDDEN, SCAN_PREFIXES, SCAN_FILES, SKIP_FILES, ALLOWLIST_FILES, scanFiles } = require(GATE);
+const { FORBIDDEN, SCAN_PREFIXES, SCAN_BASENAMES, SKIP_FILES, ALLOWLIST_FILES, scanFiles } = require(GATE);
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -66,16 +66,16 @@ assert.deepStrictEqual(
   'the scan set is the executable directory surfaces, composite actions included',
 );
 assert.deepStrictEqual(
-  SCAN_FILES,
-  ['package.json', 'turbo.json'],
-  'the scan set includes the exact files whose bodies run release automation',
+  SCAN_BASENAMES,
+  ['package.json', 'turbo.json', 'pnpm-workspace.yaml'],
+  'the scan set includes the files whose bodies run release automation, at any workspace depth',
 );
 assert.deepStrictEqual(
   [...SKIP_FILES].sort(),
   ['scripts/coolify-upstream-guard.cjs', 'scripts/coolify-upstream-guard.test.cjs'],
   'structural skips are exact paths, never prefixes',
 );
-console.log('PASS (a) scan set: ' + SCAN_PREFIXES.join(' ') + ' + ' + SCAN_FILES.join(' '));
+console.log('PASS (a) scan set: ' + SCAN_PREFIXES.join(' ') + ' + ' + SCAN_BASENAMES.join(' '));
 
 const allowKeys = Object.keys(ALLOWLIST_FILES).sort();
 assert.deepStrictEqual(
@@ -217,22 +217,27 @@ try {
   assert.strictEqual(scanOne(tmp, hookRel).violations.length, 1, 'extensionless hooks must be scanned');
   console.log('PASS (g) .py and extensionless files are scanned');
 
-  // The exact-file surfaces are in scope: package.json bodies and composite actions.
-  const pkgRel = 'package.json';
-  writeFixture(tmp, pkgRel, '{"scripts":{"x":"gh repo fork"}}\n');
-  assert.strictEqual(scanOne(tmp, pkgRel).violations.length, 1, 'package.json script bodies must be scanned');
+  // Workspace manifests are in scope at any depth, and the workspace file too.
+  const wsPkgRel = 'packages/server/package.json';
+  writeFixture(tmp, wsPkgRel, '{"scripts":{"x":"gh repo fork"}}\n');
+  assert.strictEqual(scanOne(tmp, wsPkgRel).violations.length, 1, 'workspace package.json bodies must be scanned');
+  const wsRel = 'pnpm-workspace.yaml';
+  writeFixture(tmp, wsRel, '- coollabsio\n');
+  assert.strictEqual(scanOne(tmp, wsRel).violations.length, 1, 'pnpm-workspace.yaml must be scanned');
   const actRel = '.github/actions/build/action.yml';
   writeFixture(tmp, actRel, 'run: echo coollabsio\n');
   assert.strictEqual(scanOne(tmp, actRel).violations.length, 1, 'composite actions must be scanned');
-  console.log('PASS (g) package.json and .github/actions/ are scanned');
+  console.log('PASS (g) workspace manifests and .github/actions/ are scanned');
 
-  // Binary detection at read time replaces the extension allowlist: a NUL byte
-  // marks the file as non-text, so an image-like fixture is not decoded.
-  const binRel = 'scripts/assets/logo.bin';
-  fs.mkdirSync(path.dirname(path.join(tmp, binRel)), { recursive: true });
-  fs.writeFileSync(path.join(tmp, binRel), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x63, 0x6f]));
-  assert.deepStrictEqual(scanOne(tmp, binRel), { violations: [], scanned: 0 });
-  console.log('PASS (g) binary content skipped at read time');
+  // A NUL byte is NOT a skip: prepending one to a script must not hide a
+  // literal after it (the file is decoded losslessly and scanned).
+  const nulRel = 'scripts/release/nul.cjs';
+  fs.mkdirSync(path.dirname(path.join(tmp, nulRel)), { recursive: true });
+  fs.writeFileSync(path.join(tmp, nulRel), Buffer.concat([Buffer.from([0x00]), Buffer.from("const u='coollabsio';\n")]));
+  const nulScan = scanOne(tmp, nulRel);
+  assert.strictEqual(nulScan.violations.length, 1, 'a NUL byte must not hide a literal');
+  assert.strictEqual(nulScan.scanned, 1, 'a NUL-bearing file is still scanned');
+  console.log('PASS (g) NUL byte does not bypass the scan');
 
   // A mixed list proves the scan set is closed: only the scripts file counts.
   const mixed = scanFiles(tmp, [docsCoRel, publishRel]);
@@ -249,7 +254,11 @@ try {
     ['.github/workflows/', '.github/actions/', 'scripts/'],
     'the scan set must stay the executable directory surfaces',
   );
-  assert.deepStrictEqual(SCAN_FILES, ['package.json', 'turbo.json'], 'the exact-file scan set must stay closed');
+  assert.deepStrictEqual(
+    SCAN_BASENAMES,
+    ['package.json', 'turbo.json', 'pnpm-workspace.yaml'],
+    'the basename scan set must stay closed',
+  );
   console.log('PASS (f) allowlist has no glob; scan set and exact files stay closed');
 
   // The real tree stays green after the matrix.

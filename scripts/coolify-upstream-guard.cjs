@@ -19,8 +19,9 @@
  *   `.github/workflows/`  CI definitions run by GitHub
  *   `.github/actions/`    composite actions run by those workflows
  *   `scripts/`            repository scripts and the release helpers
- *   `package.json`        script bodies executed by pnpm
- *   `turbo.json`          task graph the package scripts run through
+ *   `package.json`        script bodies executed by pnpm (any workspace depth)
+ *   `turbo.json`          task graph the package scripts run through (any depth)
+ *   `pnpm-workspace.yaml` workspace definition
  *
  * Documents are deliberately OUT of scope: `docs/` may cite the official
  * Coolify URLs, the upstream repository name and the contribution guide. The
@@ -45,9 +46,9 @@
  *   - the gate and its self-test are skipped by EXACT path (`SKIP_FILES`), not
  *     by prefix — a `scripts/coolify-upstream-guard.cjs.bak.cjs` copy is still
  *     scanned and flagged.
- *   - binary content is detected at read time (NUL byte), never by an
- *     extension allowlist: `.py`, extensionless shebang hooks and every other
- *     tracked text file under the scan set are covered.
+ *   - every tracked file under the scan set is read and scanned (decoded
+ *     losslessly as latin1), never skipped by extension or by a NUL byte: a
+ *     NUL prepended to a script is otherwise a trivial bypass.
  *
  * Usage: node scripts/coolify-upstream-guard.cjs
  * Exit 0 = no upstream reference outside the allowlist · Exit 1 = violation(s).
@@ -63,8 +64,12 @@ const FORBIDDEN = ['coollabsio', 'gh pr create', 'gh repo fork'];
 /** Executable directory surfaces this gate governs. Documents are out of scope. */
 const SCAN_PREFIXES = ['.github/workflows/', '.github/actions/', 'scripts/'];
 
-/** Exact executable files outside the directory surfaces (script bodies and the task graph). */
-const SCAN_FILES = ['package.json', 'turbo.json'];
+/**
+ * Executable files matched by BASENAME at any tracked depth (script bodies and
+ * the task graph). `git ls-files` never lists `node_modules`, so this covers
+ * the workspace manifests without pulling in dependencies.
+ */
+const SCAN_BASENAMES = ['package.json', 'turbo.json', 'pnpm-workspace.yaml'];
 
 /**
  * Structural skips — matched by EXACT path so a suffix copy is not exempt.
@@ -102,12 +107,8 @@ const DETECTORS = [
 
 /** True when a repo-relative path belongs to the executable scan set. */
 function inScanSet(norm) {
-  return SCAN_PREFIXES.some((prefix) => norm.startsWith(prefix)) || SCAN_FILES.includes(norm);
-}
-
-/** Binary detection at read time: a NUL byte marks the file as non-text. */
-function isBinary(buf) {
-  return buf.includes(0);
+  const base = norm.split('/').pop();
+  return SCAN_PREFIXES.some((prefix) => norm.startsWith(prefix)) || SCAN_BASENAMES.includes(base);
 }
 
 /**
@@ -131,10 +132,11 @@ function scanFiles(rootDir, files) {
     } catch {
       continue;
     }
-    if (isBinary(buf)) continue;
-
+    // Decode losslessly (latin1 maps one byte to one char) and scan even files
+    // that carry a NUL byte: skipping "binary-looking" files is a bypass — a
+    // NUL prepended to a shell script would hide every literal after it.
     scanned++;
-    buf.toString('utf8').split('\n').forEach((lineText, idx) => {
+    buf.toString('latin1').split('\n').forEach((lineText, idx) => {
       for (const detector of DETECTORS) {
         if (detector.re.test(lineText)) {
           violations.push({
@@ -187,7 +189,7 @@ function main() {
 module.exports = {
   FORBIDDEN,
   SCAN_PREFIXES,
-  SCAN_FILES,
+  SCAN_BASENAMES,
   SKIP_FILES,
   ALLOWLIST_FILES,
   DETECTORS,
