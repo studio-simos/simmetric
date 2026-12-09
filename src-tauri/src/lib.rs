@@ -594,6 +594,21 @@ fn boot(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // TAURI-03/D-09: register single-instance FIRST. Plugins run in the
+        // order they are added, and the callback must win the process race
+        // before any boot work can begin. A second launch focuses the running
+        // window (or the splash while the first instance is still booting)
+        // and exits; it never reaches the PG/migrate/spawn sequence, so two
+        // PostgreSQL clusters can never share one data tree.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            } else if let Some(splash) = app.get_webview_window("splash") {
+                let _ = splash.show();
+                let _ = splash.set_focus();
+            }
+        }))
         .setup(|app| {
             let splash = splash::open_splash(app.handle())?;
             #[cfg(unix)]
