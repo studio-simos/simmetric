@@ -1,0 +1,530 @@
+#!/usr/bin/env node
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+'use strict'; // eslint-disable-line
+
+/**
+ * scripts/tauri/verify-bundle.cjs — the produced-artifact gate (TAURI-04).
+ *
+ * It reads the `.deb` and the AppImage under `src-tauri/target/release/bundle`
+ * (never the source tree) and proves the bundle is self-sufficient: the Node
+ * sidecar, the bundled PostgreSQL 19 + pgvector, `rrf.node`, the tessdata, the
+ * model manifest, the generated Prisma client, the Prisma CLI, `sharp` and
+ * exactly one `schema-engine-*` live under the resource directory the bundler
+ * actually produced. It also refuses build-machine leaks (`/home/` anywhere
+ * under the runtime tree) and build-tree RPATH/RUNPATH entries.
+ *
+ * The resource directory is discovered (`usr/lib/<productName>/pg`) rather than
+ * assumed: `productName` is "Simmetric Chat" so the spelling contains a space
+ * and may change with the bundler (A4).
+ *
+ * Zero dependencies. `main()` returns the exit code; helpers are exported for
+ * `scripts/tauri-verify-bundle.test.cjs`. The AppImage is extracted with
+ * `--appimage-extract`; the artifact itself is never launched unless
+ * `--run-check` is passed.
+ *
+ * Usage:
+ *   node scripts/tauri/verify-bundle.cjs
+ *   node scripts/tauri/verify-bundle.cjs --bundle-dir <dir> [--run-check]
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const DEFAULT_BUNDLE_DIR = path.join(REPO_ROOT, 'src-tauri', 'target', 'release', 'bundle');
+
+const PG_BINARIES = ['postgres', 'initdb', 'pg_ctl', 'psql'];
+
+/** The files every artifact must carry under its discovered resource root. */
+function requiredRuntimePaths(resourceRel) {
+  const join = (...parts) => path.join(...parts);
+  return [
+    join(resourceRel, 'pg', 'usr', 'lib', 'postgresql', '19', 'bin', 'postgres'),
+    join(resourceRel, 'pg', 'usr', 'share', 'postgresql', '19', 'extension', 'vector.control'),
+    join(resourceRel, 'server', 'native', 'rrf.node'),
+    join(resourceRel, 'server', 'assets', 'ocr', 'tessdata', 'ita.traineddata'),
+    join(resourceRel, 'server', 'node_modules', 'prisma', 'build', 'index.js'),
+    join(resourceRel, 'server', 'node_modules', 'sharp', 'package.json'),
+  ];
+}
+
+function isFile(p) {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDir(p) {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isExecutable(p) {
+  try {
+    return (fs.statSync(p).mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The single `usr/lib/<productName>` directory that owns a `pg/` payload. */
+function discoverResourceDir(treeRoot) {
+  const libDir = path.join(treeRoot, 'usr', 'lib');
+  if (!isDir(libDir)) return { dir: null, candidates: [] };
+  const candidates = fs
+    .readdirSync(libDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .filter((name) => isDir(path.join(libDir, name, 'pg')))
+    .sort();
+  if (candidates.length !== 1) {
+    return { dir: null, candidates };
+  }
+  return { dir: path.join(libDir, candidates[0]), candidates };
+}
+
+/** Schema-engine files under `<resource>/server/prisma-engine`. */
+function schemaEngines(resourceDir) {
+  const dir = path.join(resourceDir, 'server', 'prisma-engine');
+  if (!isDir(dir)) return { dir, engines: [] };
+  const engines = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.startsWith('schema-engine-'))
+    .map((entry) => entry.name)
+    .sort();
+  return { dir, engines };
+}
+
+/**
+ * Directories whose content this build produces (as opposed to vendor assets:
+ * `node_modules` and the PostgreSQL locale catalogs legitimately embed upstream
+ * `/home/<maintainer>/...` comments, and the Node runtime embeds `/home/iojs`).
+ * A leak in these trees is our build machine's path.
+ */
+const SCANNED_RUNTIME_DIRS = [
+  'server/dist',
+  'collector/dist',
+  'frontend/.output',
+  'server/prisma',
+  'server/native',
+  'server/assets',
+];
+
+/** Usernames whose `/home/<user>/` prefix is a build-machine leak. */
+function leakUsers() {
+  const users = new Set(['runner']);
+  try {
+    users.add(os.userInfo().username);
+  } catch {
+    // No passwd entry: the generic patterns and REPO_ROOT still apply.
+  }
+  return users;
+}
+
+/**
+ * Read `path` and report whether it embeds the current checkout or a
+ * `/home/<build-user>/` path. Vendor example paths such as
+ * `/home/ops/.local/...` in a code comment are not a leak.
+ */
+function buildPathHit(file, content, repoRoot, users) {
+  if (repoRoot && content.includes(repoRoot)) {
+    return `${path.basename(file)} contains the build checkout ${repoRoot}`;
+  }
+  for (const user of users) {
+    const marker = `/home/${user}/`;
+    if (content.includes(marker)) {
+      return `${path.basename(file)} contains ${marker}`;
+    }
+  }
+  return null;
+}
+
+/** Scan the produced runtime trees plus the MANIFEST files for build paths. */
+function buildPathLeaks(resourceDir, repoRoot, users = leakUsers()) {
+  const targets = SCANNED_RUNTIME_DIRS.map((rel) => path.join(resourceDir, rel)).filter(isDir);
+  for (const manifest of [
+    path.join(resourceDir, 'MANIFEST.json'),
+    path.join(resourceDir, 'models', 'MANIFEST.json'),
+    path.join(resourceDir, 'server', 'MANIFEST.json'),
+  ]) {
+    if (isFile(manifest)) targets.push(manifest);
+  }
+
+  const hits = [];
+  const stack = targets.slice();
+  while (stack.length > 0) {
+    const target = stack.pop();
+    if (isFile(target)) {
+      let content;
+      try {
+        content = fs.readFileSync(target, 'utf8');
+      } catch {
+        continue;
+      }
+      const hit = buildPathHit(target, content, repoRoot, users);
+      if (hit) hits.push({ file: target, hit });
+      continue;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(target, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(target, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) stack.push(full);
+    }
+  }
+  return hits;
+}
+
+/** Recursively read every regular file and report those containing `needle`. */
+function findBytes(treeRoot, needle) {
+  const target = Buffer.from(needle);
+  const hits = [];
+  const stack = [treeRoot];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      let fd;
+      try {
+        fd = fs.openSync(full, 'r');
+        const chunk = Buffer.allocUnsafe(1 << 20);
+        let carry = Buffer.alloc(0);
+        for (;;) {
+          const read = fs.readSync(fd, chunk, 0, chunk.length, null);
+          if (read === 0) break;
+          const window = Buffer.concat([carry, chunk.subarray(0, read)]);
+          if (window.includes(target)) {
+            hits.push(full);
+            break;
+          }
+          carry = window.subarray(Math.max(0, window.length - (target.length - 1)));
+        }
+      } catch {
+        // Unreadable files cannot leak a path into the artifact; skip.
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
+    }
+  }
+  return hits;
+}
+
+/** Extract `[value1:value2]` from a `readelf -d` RPATH/RUNPATH line. */
+function rpathEntries(line) {
+  const marker = line.includes('RUNPATH') ? 'RUNPATH' : 'RPATH';
+  if (!line.includes(marker)) return [];
+  const match = line.match(/\[(.*)\]\s*$/);
+  if (!match) return [];
+  return match[1]
+    .split(':')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Fail-closed RPATH rule: no entry at all, or only `$ORIGIN`-relative entries.
+ * Any absolute path (the build tree) is drift (T-265-16).
+ */
+function rpathFailures(readelfOutput, label) {
+  const failures = [];
+  for (const line of String(readelfOutput).split(/\r?\n/)) {
+    if (!line.includes('RPATH') && !line.includes('RUNPATH')) continue;
+    for (const entry of rpathEntries(line)) {
+      if (!entry.startsWith('$ORIGIN')) {
+        failures.push(`[rpath] ${label}: ${entry} is an absolute build path`);
+      }
+    }
+  }
+  return failures;
+}
+
+/** Command used to unpack an AppImage without launching the application. */
+function appImageExtractCommand(appImagePath) {
+  return { command: appImagePath, args: ['--appimage-extract'] };
+}
+
+/**
+ * Inspect an extracted tree (a `.deb` root or an AppImage `squashfs-root`).
+ * @param {string} treeRoot absolute extracted-tree root
+ * @param {{label: string, elf?: boolean}} options
+ * @returns {{failures: string[], resourceDir: string|null}}
+ */
+function inspectTree(treeRoot, options = {}) {
+  const label = options.label || treeRoot;
+  const checkElf = options.elf !== false;
+  const fail = [];
+  const add = (message) => fail.push(message);
+
+  for (const rel of [path.join('usr', 'bin', 'simmetric-chat'), path.join('usr', 'bin', 'simmetric-node')]) {
+    if (!isFile(path.join(treeRoot, rel))) add(`[missing] ${label}: ${rel}`);
+  }
+
+  const discovered = discoverResourceDir(treeRoot);
+  if (!discovered.dir) {
+    add(
+      `[resource-dir] ${label}: expected exactly one usr/lib/*/pg, found ${discovered.candidates.length}` +
+        (discovered.candidates.length ? ` (${discovered.candidates.join(', ')})` : ''),
+    );
+    return { failures: fail, resourceDir: null };
+  }
+  const resourceRel = path.relative(treeRoot, discovered.dir);
+
+  for (const required of requiredRuntimePaths(resourceRel)) {
+    if (!isFile(path.join(treeRoot, required))) add(`[missing] ${label}: ${required}`);
+  }
+
+  // The generated client is a directory of runtime files (Prisma 7 ships the
+  // WASM query compiler there); require it to exist and be non-empty.
+  const prismaClient = path.join(discovered.dir, 'server', 'node_modules', '.prisma', 'client');
+  const prismaClientPresent =
+    isFile(prismaClient) || (isDir(prismaClient) && fs.readdirSync(prismaClient).length > 0);
+  if (!prismaClientPresent) {
+    add(
+      `[missing] ${label}: ${path.relative(treeRoot, prismaClient)} is missing or empty`,
+    );
+  }
+
+  const manifest = path.join(discovered.dir, 'models', 'MANIFEST.json');
+  if (!isFile(manifest) || fs.statSync(manifest).size === 0) {
+    add(`[manifest] ${label}: ${path.relative(treeRoot, manifest)} is missing or empty`);
+  }
+
+  const { dir: engineDir, engines } = schemaEngines(discovered.dir);
+  if (engines.length !== 1) {
+    add(
+      `[schema-engine] ${label}: expected exactly one schema-engine-* under ` +
+        `${path.relative(treeRoot, engineDir)}, found ${engines.length}` +
+        (engines.length ? ` (${engines.join(', ')})` : ''),
+    );
+  }
+
+  for (const name of PG_BINARIES) {
+    const binary = path.join(discovered.dir, 'pg', 'usr', 'lib', 'postgresql', '19', 'bin', name);
+    if (!isFile(binary)) continue;
+    if (!isExecutable(binary)) add(`[exec] ${label}: ${path.relative(treeRoot, binary)} is not executable`);
+  }
+
+  const leaks = buildPathLeaks(discovered.dir, options.repoRoot || REPO_ROOT, leakUsers());
+  for (const leak of leaks) {
+    add(`[build-path] ${label}: ${path.relative(treeRoot, leak.file)} — ${leak.hit}`);
+  }
+
+  if (checkElf) {
+    const postgres = path.join(discovered.dir, 'pg', 'usr', 'lib', 'postgresql', '19', 'bin', 'postgres');
+    if (isFile(postgres)) {
+      const readelf = spawnSync('readelf', ['-d', postgres], { encoding: 'utf8', maxBuffer: 16 << 20 });
+      if (readelf.error) {
+        add(`[readelf] ${label}: cannot inspect ${path.relative(treeRoot, postgres)}: ${readelf.error.message}`);
+      } else if (readelf.status !== 0) {
+        add(`[readelf] ${label}: readelf exited ${readelf.status} on ${path.relative(treeRoot, postgres)}`);
+      } else {
+        for (const message of rpathFailures(readelf.stdout, `${label} postgres`)) add(message);
+      }
+    }
+  }
+
+  return { failures: fail, resourceDir: discovered.dir };
+}
+
+function filesWithSuffix(dir, suffix) {
+  if (!isDir(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(suffix))
+    .map((entry) => path.join(dir, entry.name))
+    .sort();
+}
+
+function extractDeb(debPath) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-deb-'));
+  const ar = spawnSync('ar', ['x', debPath], { cwd: work, encoding: 'utf8' });
+  if (ar.error) throw new Error(`ar is required to inspect the .deb: ${ar.error.message}`);
+  if (ar.status !== 0) throw new Error(`ar failed on ${debPath}: ${ar.stderr || ar.stdout}`);
+  const archive = fs
+    .readdirSync(work)
+    .filter((name) => name.startsWith('data.tar'))
+    .sort()
+    .pop();
+  if (!archive) throw new Error(`no data.tar.* inside ${debPath}`);
+  const tree = path.join(work, 'root');
+  fs.mkdirSync(tree, { recursive: true });
+  const tar = spawnSync('tar', ['-xf', path.join(work, archive), '-C', tree], { encoding: 'utf8' });
+  if (tar.error) throw new Error(`tar is required to inspect the .deb: ${tar.error.message}`);
+  if (tar.status !== 0) throw new Error(`tar failed on ${archive}: ${tar.stderr || tar.stdout}`);
+  return { work, tree };
+}
+
+function extractAppImage(appImagePath) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-appimage-'));
+  const { command, args } = appImageExtractCommand(appImagePath);
+  const result = spawnSync(command, args, { cwd: work, encoding: 'utf8', timeout: 300_000 });
+  if (result.error) {
+    throw new Error(`could not extract the AppImage (${command} ${args.join(' ')}): ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(`AppImage --appimage-extract exited ${result.status}: ${(result.stderr || '').trim()}`);
+  }
+  const tree = path.join(work, 'squashfs-root');
+  if (!isDir(tree)) throw new Error(`AppImage extraction produced no squashfs-root under ${work}`);
+  return { work, tree };
+}
+
+function runCheck(appImagePath) {
+  const result = spawnSync(appImagePath, [], {
+    encoding: 'utf8',
+    env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: '1' },
+    timeout: 8_000,
+  });
+  // A GUI app that is still running when the timeout fires did launch.
+  if (result.error && result.error.code !== 'ETIMEDOUT') {
+    return [`[appimage-run] ${appImagePath} did not launch: ${result.error.message}`];
+  }
+  if (!result.error && result.status !== 0) {
+    return [`[appimage-run] ${appImagePath} exited ${result.status} on launch`];
+  }
+  return [];
+}
+
+function parseArgs(argv) {
+  const opts = { bundleDir: DEFAULT_BUNDLE_DIR, runCheck: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--bundle-dir') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) throw new Error('--bundle-dir requires a directory');
+      opts.bundleDir = path.resolve(value);
+      i += 1;
+    } else if (arg === '--run-check') {
+      opts.runCheck = true;
+    } else {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+function main(argv = process.argv.slice(2)) {
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch (error) {
+    console.error(`FAIL [args] ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+
+  const failures = [];
+  const workDirs = [];
+  const debDir = path.join(opts.bundleDir, 'deb');
+  const appImageDir = path.join(opts.bundleDir, 'appimage');
+  const debs = filesWithSuffix(debDir, '.deb');
+  const appImages = filesWithSuffix(appImageDir, '.AppImage');
+
+  if (debs.length !== 1) {
+    failures.push(
+      `[artifact] expected exactly one .deb under ${debDir}, found ${debs.length}` +
+        (debs.length ? ` (${debs.map((p) => path.basename(p)).join(', ')})` : ''),
+    );
+  } else {
+    try {
+      const { work, tree } = extractDeb(debs[0]);
+      workDirs.push(work);
+      const result = inspectTree(tree, { label: path.basename(debs[0]) });
+      if (result.resourceDir) {
+        console.log(`RESOURCE_DIR ${path.basename(debs[0])} ${path.relative(tree, result.resourceDir)}`);
+      }
+      failures.push(...result.failures);
+    } catch (error) {
+      failures.push(`[deb] ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  if (appImages.length !== 1) {
+    failures.push(
+      `[artifact] expected exactly one .AppImage under ${appImageDir}, found ${appImages.length}` +
+        (appImages.length ? ` (${appImages.map((p) => path.basename(p)).join(', ')})` : ''),
+    );
+  } else {
+    try {
+      const { work, tree } = extractAppImage(appImages[0]);
+      workDirs.push(work);
+      const result = inspectTree(tree, { label: path.basename(appImages[0]) });
+      if (result.resourceDir) {
+        console.log(`RESOURCE_DIR ${path.basename(appImages[0])} ${path.relative(tree, result.resourceDir)}`);
+      }
+      failures.push(...result.failures);
+      if (opts.runCheck) failures.push(...runCheck(appImages[0]));
+    } catch (error) {
+      failures.push(`[appimage] ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  for (const work of workDirs) {
+    try {
+      fs.rmSync(work, { recursive: true, force: true });
+    } catch {
+      // Temporary tree cleanup is best-effort.
+    }
+  }
+
+  if (failures.length > 0) {
+    for (const failure of failures) console.error(`FAIL ${failure}`);
+    return 1;
+  }
+  console.log('BUNDLE_OK');
+  return 0;
+}
+
+module.exports = {
+  REPO_ROOT,
+  DEFAULT_BUNDLE_DIR,
+  PG_BINARIES,
+  requiredRuntimePaths,
+  discoverResourceDir,
+  schemaEngines,
+  findBytes,
+  buildPathLeaks,
+  buildPathHit,
+  leakUsers,
+  SCANNED_RUNTIME_DIRS,
+  rpathEntries,
+  rpathFailures,
+  appImageExtractCommand,
+  inspectTree,
+  extractDeb,
+  extractAppImage,
+  parseArgs,
+  main,
+};
+
+if (require.main === module) {
+  process.exit(main());
+}
