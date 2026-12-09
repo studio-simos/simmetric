@@ -257,7 +257,17 @@ try {
     Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("const u='coollabsio';\n", 'utf16le')]),
   );
   assert.strictEqual(scanOne(tmp, utf16Rel).violations.length, 1, 'UTF-16 literals must be found');
-  console.log('PASS (g) UTF-16 files are decoded');
+
+  // A UTF-16 BOM in front of ASCII text must not reinterpret the bytes out of
+  // the scan: both the raw and the decoded view are searched.
+  const bomAsciiRel = 'scripts/release/bom-ascii.cjs';
+  fs.mkdirSync(path.dirname(path.join(tmp, bomAsciiRel)), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmp, bomAsciiRel),
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("const u='coollabsio';\n")]),
+  );
+  assert.strictEqual(scanOne(tmp, bomAsciiRel).violations.length, 1, 'BOM + ASCII must still be flagged');
+  console.log('PASS (g) UTF-16 files are decoded and the raw view is always scanned');
 
   // A non-ASCII path is scanned like any other (the CLI reads git ls-files -z).
   const nonAsciiRel = 'scripts/pwné.cjs';

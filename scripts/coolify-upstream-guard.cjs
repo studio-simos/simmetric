@@ -140,24 +140,29 @@ function inScanSet(norm) {
 }
 
 /**
- * Decode a tracked file without losing literal bytes. UTF-16 BOMs are honoured
- * (a UTF-16 file containing a literal must not scan as empty text); everything
- * else is read as latin1, one char per byte, so a NUL or any non-ASCII byte
- * cannot hide a following literal.
+ * Return every text view worth scanning for a tracked file. The raw latin1 view
+ * (one char per byte) is ALWAYS included, so a NUL, a non-ASCII byte or a BOM
+ * cannot hide a following literal. When a UTF-16 BOM is present the decoded
+ * view is added too — an interpreter may execute either reading, so a match in
+ * EITHER view is a violation. UTF-16 without a BOM is still caught by the raw
+ * view? No: it is not, and that residual is stated rather than papered over;
+ * the BOM-prefixed file is the case this control can decide.
  * @param {Buffer} buf
- * @returns {string}
+ * @returns {string[]}
  */
-function decode(buf) {
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.toString('utf16le', 2);
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+function decodeViews(buf) {
+  const views = [buf.toString('latin1')];
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    views.push(buf.toString('utf16le', 2));
+  } else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
     const swapped = Buffer.alloc(buf.length - 2);
     for (let i = 2; i + 1 < buf.length; i += 2) {
       swapped[i - 2] = buf[i + 1];
       swapped[i - 1] = buf[i];
     }
-    return swapped.toString('utf16le');
+    views.push(swapped.toString('utf16le'));
   }
-  return buf.toString('latin1');
+  return views;
 }
 
 /**
@@ -185,19 +190,26 @@ function scanFiles(rootDir, files) {
       continue;
     }
     scanned++;
-    decode(buf).split('\n').forEach((lineText, idx) => {
-      for (const detector of DETECTORS) {
-        if (detector.re.test(lineText)) {
-          violations.push({
-            file: norm,
-            line: idx + 1,
-            pattern: detector.label,
-            text: lineText.trim().slice(0, 200),
-          });
-          break; // first forbidden pattern per line is enough
+    const seen = new Set();
+    for (const view of decodeViews(buf)) {
+      view.split('\n').forEach((lineText, idx) => {
+        for (const detector of DETECTORS) {
+          if (detector.re.test(lineText)) {
+            const key = norm + ':' + (idx + 1) + ':' + detector.label;
+            if (!seen.has(key)) {
+              seen.add(key);
+              violations.push({
+                file: norm,
+                line: idx + 1,
+                pattern: detector.label,
+                text: lineText.trim().slice(0, 200),
+              });
+            }
+            break; // first forbidden pattern per line is enough
+          }
         }
-      }
-    });
+      });
+    }
   }
   return { violations, scanned, errors };
 }
