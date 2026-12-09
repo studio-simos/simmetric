@@ -12,16 +12,18 @@ are not claimed by the harness.
 
 | Artifact | Size | sha256 |
 |----------|------|--------|
-| `Simmetric Chat_0.1.0_amd64.deb` | 1,086,460,722 B (1.01 GiB) | `7348430ccd89e2c6051463945445db1f75a18ecc603096c1b46a5acfd28dfef9` |
-| `Simmetric Chat_0.1.0_amd64.AppImage` | 873,150,968 B (833 MiB) | `649a02939e5b7f171b11edb7b1723c5bcdaf88b1ff10049eeb5ebde2629c9dae` |
+| `Simmetric Chat_0.1.0_amd64.deb` | 589,430,728 B (562.1 MiB) | `6c1bae03b44e1691b4b3b70a2901fce54f81beed3a960e4edd5c0c801b41ad73` |
+| `Simmetric Chat_0.1.0_amd64.AppImage` | 676,137,464 B (644.8 MiB) | `e45ae13a4bd9ae558ead7b04e3b83c3ad83f89191db05f7559272cf57ad79806` |
 
-Both artifacts were produced from the same build (ubuntu:22.04, Node 26.13.1,
-PostgreSQL 19.0, pgvector 0.8.7). The AppImage is assembled from the `.deb`
-payload with Tauri's linuxdeploy plugin: linuxdeploy 1-alpha cannot resolve
-the depth of the bundled `node_modules`, and the plugin packs the same
-binary/resources without its dependency pass. Measured size budget: AppImage
-within the ≤ 1.0 GiB target; `.deb` exceeds the 600 MiB target and is recorded
-for the 265-06 pruning/reporting gate.
+Both artifacts were rebuilt at the final code-review tree (`be817488b`,
+2026-12-09) after the CR-01..CR-04 fixes, from the same build (ubuntu:22.04,
+Node 26.13.1, PostgreSQL 19.0, pgvector 0.8.7). The AppImage is assembled from
+the `.deb` payload with Tauri's linuxdeploy plugin: linuxdeploy 1-alpha cannot
+resolve the depth of the bundled `node_modules`, and the plugin packs the same
+binary/resources without its dependency pass. Both are within budget after the
+265-06 pruning pass and Debian xz-6 compression: the `.deb` is 562.1 MiB
+(≤ 600 MiB) and the AppImage 644.8 MiB (≤ 1.0 GiB, and under the 900 MiB
+target).
 
 ## Matrix
 
@@ -38,7 +40,7 @@ LanceDB row runs inside `unshare -n` with egress impossible).
 | fedora-45 | lancedb | 26.13.1 | 19.0 | n/a | PASS | PASS | PASS | PENDING | PASS | PASS | n/a | PASS | PASS |
 
 Machine evidence per row (from `src-tauri/target/spike-report.json`,
-generated 2026-12-09T09:32:48Z):
+generated 2026-12-09T13:33:51Z):
 
 - **Fresh first boot:** every row's data dir was absent before launch
   (`fresh-data-dir` PASS) and the shell booted and created the application

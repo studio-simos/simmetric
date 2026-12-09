@@ -149,17 +149,19 @@ schema engine inside `@prisma/engines`. The self-contained requirement is not
 weakened: PostgreSQL + pgvector, the Node sidecars, Prisma, `sharp`, `rrf.node`,
 tessdata and both ONNX models stay in the artifact.
 
-| Artifact | Measured (265-06, 2026-12-09) | Budget |
-|----------|-------------------------------|--------|
-| `.deb` (xz level 6) | 590,778,708 B (563.4 MiB) | ≤ 600 MiB |
-| AppImage | 676,133,368 B (644.8 MiB) | ≤ 1.0 GiB (target ≤ 900 MiB) |
+| Artifact | Measured (final tree, 2026-12-09) | sha256 | Budget |
+|----------|-----------------------------------|--------|--------|
+| `.deb` (xz level 6) | 589,430,728 B (562.1 MiB) | `6c1bae03b44e1691b4b3b70a2901fce54f81beed3a960e4edd5c0c801b41ad73` | ≤ 600 MiB |
+| AppImage | 676,137,464 B (644.8 MiB) | `e45ae13a4bd9ae558ead7b04e3b83c3ad83f89191db05f7559272cf57ad79806` | ≤ 1.0 GiB (target ≤ 900 MiB) |
 
-The 265-04 build, before this pruning pass and Debian xz compression, measured
-1,086,460,722 B (1.01 GiB) for the `.deb` and 873,150,968 B (833 MiB) for the
-AppImage. The 265-06 pass removed 904.5 MiB from the staged runtime (dev trees,
-foreign-platform ONNX binaries, browser ONNX WASM, source maps, and the
-non-PostgreSQL Prisma query compilers) and recompressed the `.deb` with xz; both
-artifacts are now under their budget with the full runtime retained.
+Both artifacts were rebuilt at the final code-review tree (`be817488b`,
+2026-12-09) after the CR-01..CR-04 fixes. The 265-04 build, before this pruning
+pass and Debian xz compression, measured 1,086,460,722 B (1.01 GiB) for the
+`.deb` and 873,150,968 B (833 MiB) for the AppImage. The 265-06 pass removed
+904.5 MiB from the staged runtime (dev trees, foreign-platform ONNX binaries,
+browser ONNX WASM, source maps, and the non-PostgreSQL Prisma query compilers)
+and recompressed the `.deb` with xz; both artifacts are under their budget with
+the full runtime retained.
 
 ## Known limits
 
