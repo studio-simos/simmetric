@@ -433,6 +433,9 @@ fn boot(
     let migrate_log = open_log(root, "migrate.log")?;
     let mut migrate_cmd = migrate::migrate_command(&node, &server_dir, &database_url)
         .map_err(|err| err.to_string())?;
+    // The Prisma schema engine is linked against OpenSSL 3; Fedora 45 ships
+    // OpenSSL 4, so the bundled libssl3/libcrypto3 must be on its search path.
+    migrate_cmd.env("LD_LIBRARY_PATH", pg::library_path(&layout));
     migrate_cmd.stdout(Stdio::from(
         migrate_log
             .try_clone()
@@ -456,6 +459,7 @@ fn boot(
         seed_cmd
             .arg(&seed)
             .current_dir(&server_dir)
+            .env("LD_LIBRARY_PATH", pg::library_path(&layout))
             // The seed's published admin/demo accounts are development-only
             // (seed.ts skips them when NODE_ENV=production). Without this the
             // first boot creates `admin`, `isInitialized()` returns true, and

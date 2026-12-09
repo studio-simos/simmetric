@@ -263,21 +263,28 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
-/// Build a PostgreSQL child command, always with `LD_LIBRARY_PATH` pointing at
-/// the staged `usr/lib/x86_64-linux-gnu` (prepended to any inherited value).
-pub fn pg_command(layout: &PgLayout, exe: &Path, args: &[OsString]) -> Command {
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
+/// `LD_LIBRARY_PATH` for any child that loads a bundled binary: the staged
+/// `usr/lib/x86_64-linux-gnu` prepended to any inherited value. Used by the
+/// PG tools and by the Prisma schema engine (linked against OpenSSL 3, which
+/// Fedora 45 no longer ships).
+pub fn library_path(layout: &PgLayout) -> OsString {
     let lib_dir = layout.lib_dir();
-    let joined = match std::env::var_os("LD_LIBRARY_PATH") {
+    match std::env::var_os("LD_LIBRARY_PATH") {
         Some(existing) if !existing.is_empty() => std::env::join_paths([
             lib_dir.as_os_str(),
             existing.as_os_str(),
         ])
         .unwrap_or_else(|_| lib_dir.clone().into_os_string()),
         _ => lib_dir.into_os_string(),
-    };
-    cmd.env("LD_LIBRARY_PATH", joined);
+    }
+}
+
+/// Build a PostgreSQL child command, always with `LD_LIBRARY_PATH` pointing at
+/// the staged `usr/lib/x86_64-linux-gnu` (prepended to any inherited value).
+pub fn pg_command(layout: &PgLayout, exe: &Path, args: &[OsString]) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(args);
+    cmd.env("LD_LIBRARY_PATH", library_path(layout));
     cmd
 }
 
