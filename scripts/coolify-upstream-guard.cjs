@@ -15,18 +15,25 @@
  * the promise machine-checkable on the surfaces a workflow can actually
  * execute.
  *
- * Scan set — executable surfaces only:
+ * Scan set — executable surfaces only, matched EXACTLY (no prefix allowlist):
  *   `.github/workflows/`  CI definitions run by GitHub
+ *   `.github/actions/`    composite actions run by those workflows
  *   `scripts/`            repository scripts and the release helpers
+ *   `package.json`        script bodies executed by pnpm
+ *   `turbo.json`          task graph the package scripts run through
  *
  * Documents are deliberately OUT of scope: `docs/` may cite the official
  * Coolify URLs, the upstream repository name and the contribution guide. The
- * gate governs code that runs, not prose that explains.
+ * gate governs code that runs, not prose that explains. Docker entrypoints are
+ * also out of scope: the images carry no repository credentials and no
+ * release automation.
  *
- * Forbidden literals (FULL literals, first match per line):
- *   `coollabsio`      the upstream GitHub organisation
- *   `gh pr create`    opens a PR
- *   `gh repo fork`    forks a repository
+ * Forbidden patterns are case-insensitive and cover the documented verbs plus
+ * their alternate spellings and the REST equivalents:
+ *   `coollabsio`                       the upstream GitHub organisation
+ *   `gh pr create` / `gh pr new`       opens a PR
+ *   `gh repo fork`                     forks a repository
+ *   `gh api …/pulls` / `…/forks`       opens a PR or fork through the API
  *
  * A generic `git push` is ALLOWED by design: `scripts/sync-public-release.cjs`
  * and `scripts/replay-public-history.cjs` push to OUR public repository, not
@@ -35,8 +42,12 @@
  * Fail-closed rules:
  *   - `git ls-files` failing is a named error and exit 1.
  *   - `scanned === 0` is exit 1: a gate that scans nothing must not pass.
- *   - only the gate and its self-test are skipped/allowlisted, each with a
- *     reason; there is no glob and no directory-wide allowlist.
+ *   - the gate and its self-test are skipped by EXACT path (`SKIP_FILES`), not
+ *     by prefix — a `scripts/coolify-upstream-guard.cjs.bak.cjs` copy is still
+ *     scanned and flagged.
+ *   - binary content is detected at read time (NUL byte), never by an
+ *     extension allowlist: `.py`, extensionless shebang hooks and every other
+ *     tracked text file under the scan set are covered.
  *
  * Usage: node scripts/coolify-upstream-guard.cjs
  * Exit 0 = no upstream reference outside the allowlist · Exit 1 = violation(s).
@@ -46,20 +57,23 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** Closed literal list. `git push` is intentionally absent (Pitfall 7). */
+/** Closed literal list, kept for the inventory contract. `git push` is intentionally absent. */
 const FORBIDDEN = ['coollabsio', 'gh pr create', 'gh repo fork'];
 
-/** The two executable surfaces this gate governs. Documents are out of scope. */
-const SCAN_PREFIXES = ['.github/workflows/', 'scripts/'];
+/** Executable directory surfaces this gate governs. Documents are out of scope. */
+const SCAN_PREFIXES = ['.github/workflows/', '.github/actions/', 'scripts/'];
+
+/** Exact executable files outside the directory surfaces (script bodies and the task graph). */
+const SCAN_FILES = ['package.json', 'turbo.json'];
 
 /**
- * Structural skips — the files that carry the literals by design and must
- * never be scanned. Every entry also appears in ALLOWLIST_FILES with a reason.
+ * Structural skips — matched by EXACT path so a suffix copy is not exempt.
+ * Every entry also appears in ALLOWLIST_FILES with a reason.
  */
-const SKIP_PREFIXES = [
-  'scripts/coolify-upstream-guard.cjs', // the gate itself
-  'scripts/coolify-upstream-guard.test.cjs', // the self-test fixtures
-];
+const SKIP_FILES = new Set([
+  'scripts/coolify-upstream-guard.cjs',
+  'scripts/coolify-upstream-guard.test.cjs',
+]);
 
 /**
  * Per-file allowlist: tracked files that legitimately carry a forbidden
@@ -75,15 +89,31 @@ const ALLOWLIST_FILES = {
     'the self-test fixtures carry the forbidden literals by design (they prove the detector fires)',
 };
 
-const TEXT_EXT =
-  /\.(c|m|j|t)sx?$|\.md$|\.ya?ml$|\.json$|\.cjs$|\.mjs$|\.sql$|\.txt$|\.snap$|\.html$|\.css$|\.svg$|\.toml$|\.sh$|\.bash$/i;
-const BINARY_EXT =
-  /\.(png|jpe?g|gif|ico|webp|woff2?|ttf|otf|eot|pdf|zip|gz|tgz|wav|mp3|mp4|wasm|node|traineddata)$/i;
+/**
+ * Case-insensitive detectors. `label` is the stable name reported per
+ * violation; the first detector that matches a line wins.
+ */
+const DETECTORS = [
+  { label: 'coollabsio', re: /coollabsio/i },
+  { label: 'gh pr create', re: /\bgh\s+pr\s+(create|new)\b/i },
+  { label: 'gh repo fork', re: /\bgh\s+repo\s+fork\b/i },
+  { label: 'gh api pulls/forks', re: /\bgh\s+api\b[^\r\n]*\/(pulls|forks)\b/i },
+];
+
+/** True when a repo-relative path belongs to the executable scan set. */
+function inScanSet(norm) {
+  return SCAN_PREFIXES.some((prefix) => norm.startsWith(prefix)) || SCAN_FILES.includes(norm);
+}
+
+/** Binary detection at read time: a NUL byte marks the file as non-text. */
+function isBinary(buf) {
+  return buf.includes(0);
+}
 
 /**
  * Pure scan (self-testable): counts as a violation any occurrence of a
- * forbidden literal in a tracked text file under one of the scan prefixes
- * that is neither structurally skipped nor allowlisted.
+ * forbidden pattern in a tracked text file under the scan set that is neither
+ * structurally skipped nor allowlisted.
  * @returns {{violations: Array<{file: string, line: number, pattern: string, text: string}>, scanned: number}}
  */
 function scanFiles(rootDir, files) {
@@ -91,28 +121,29 @@ function scanFiles(rootDir, files) {
   let scanned = 0;
   for (const rel of files) {
     const norm = rel.replace(/\\/g, '/');
-    if (!SCAN_PREFIXES.some((prefix) => norm.startsWith(prefix))) continue;
-    if (SKIP_PREFIXES.some((prefix) => norm.startsWith(prefix))) continue;
+    if (!inScanSet(norm)) continue;
+    if (SKIP_FILES.has(norm)) continue;
     if (Object.prototype.hasOwnProperty.call(ALLOWLIST_FILES, norm)) continue;
-    if (!TEXT_EXT.test(norm) || BINARY_EXT.test(norm)) continue;
 
-    let content;
+    let buf;
     try {
-      content = fs.readFileSync(path.resolve(rootDir, rel), 'utf8');
+      buf = fs.readFileSync(path.resolve(rootDir, rel));
     } catch {
       continue;
     }
+    if (isBinary(buf)) continue;
+
     scanned++;
-    content.split('\n').forEach((lineText, idx) => {
-      for (const pattern of FORBIDDEN) {
-        if (lineText.includes(pattern)) {
+    buf.toString('utf8').split('\n').forEach((lineText, idx) => {
+      for (const detector of DETECTORS) {
+        if (detector.re.test(lineText)) {
           violations.push({
             file: norm,
             line: idx + 1,
-            pattern,
+            pattern: detector.label,
             text: lineText.trim().slice(0, 200),
           });
-          break; // first forbidden literal per line is enough
+          break; // first forbidden pattern per line is enough
         }
       }
     });
@@ -156,8 +187,11 @@ function main() {
 module.exports = {
   FORBIDDEN,
   SCAN_PREFIXES,
-  SKIP_PREFIXES,
+  SCAN_FILES,
+  SKIP_FILES,
   ALLOWLIST_FILES,
+  DETECTORS,
+  inScanSet,
   scanFiles,
   main,
 };

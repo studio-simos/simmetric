@@ -12,14 +12,20 @@
  * The invariant "no automation opens a PR or pushes to Coolify" must be
  * machine-checkable, and a gate that scans nothing cannot pass. This suite
  * proves, with exit codes 0/1:
- *   (a) inventory — the closed literal list, the two executable scan prefixes
- *       and the two-entry per-file allowlist, each entry with a reason;
+ *   (a) inventory — the closed literal list, the executable scan set (three
+ *       directory prefixes plus two exact files), exact-path skips and the
+ *       two-entry per-file allowlist, each entry with a reason;
  *   (b) a `coollabsio` fixture under `scripts/` is flagged with
  *       file:line:pattern;
  *   (c) `gh pr create` and `gh repo fork` fixtures are flagged;
  *   (d) a `docs/` fixture naming the upstream is OUT of the scan set — the gate
  *       governs executable surfaces only (documents may cite the URLs);
  *   (e) the real tree is green and the scan count is non-zero.
+ *
+ * The bypass matrix in (g) pins the hardening from the automated security
+ * review: exact-path skips (no prefix escape), case-insensitive and REST PR
+ * verbs, extensionless/.py coverage with binary detection at read time, and
+ * `package.json` / `.github/actions/` inside the scan set.
  *
  * Fixtures live in a tmp directory; the real tree uses the same pure
  * `scanFiles` / CLI code path the gate runs in CI.
@@ -32,7 +38,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const GATE = path.join(__dirname, 'coolify-upstream-guard.cjs');
-const { FORBIDDEN, SCAN_PREFIXES, ALLOWLIST_FILES, scanFiles } = require(GATE);
+const { FORBIDDEN, SCAN_PREFIXES, SCAN_FILES, SKIP_FILES, ALLOWLIST_FILES, scanFiles } = require(GATE);
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -56,10 +62,20 @@ console.log('PASS (a) forbidden literals: ' + FORBIDDEN.join(' · '));
 
 assert.deepStrictEqual(
   SCAN_PREFIXES,
-  ['.github/workflows/', 'scripts/'],
-  'the scan set is exactly the two executable surfaces',
+  ['.github/workflows/', '.github/actions/', 'scripts/'],
+  'the scan set is the executable directory surfaces, composite actions included',
 );
-console.log('PASS (a) scan set: ' + SCAN_PREFIXES.join(' '));
+assert.deepStrictEqual(
+  SCAN_FILES,
+  ['package.json', 'turbo.json'],
+  'the scan set includes the exact files whose bodies run release automation',
+);
+assert.deepStrictEqual(
+  [...SKIP_FILES].sort(),
+  ['scripts/coolify-upstream-guard.cjs', 'scripts/coolify-upstream-guard.test.cjs'],
+  'structural skips are exact paths, never prefixes',
+);
+console.log('PASS (a) scan set: ' + SCAN_PREFIXES.join(' ') + ' + ' + SCAN_FILES.join(' '));
 
 const allowKeys = Object.keys(ALLOWLIST_FILES).sort();
 assert.deepStrictEqual(
@@ -166,6 +182,58 @@ try {
   assert.deepStrictEqual(scanOne(tmp, allowedRel), { violations: [], scanned: 0 });
   console.log('PASS (f) allowlisted gate self-test skipped');
 
+  // ── (g) bypass matrix — the fixes from the automated security review ──────
+  // A suffix copy is NOT exempt: skips match the exact path, not a prefix.
+  const suffixRel = 'scripts/coolify-upstream-guard.cjs.bak.cjs';
+  writeFixture(tmp, suffixRel, "const upstream = 'coollabsio';\n");
+  const suffix = scanOne(tmp, suffixRel);
+  assert.strictEqual(suffix.violations.length, 1, 'a .bak suffix copy must still be flagged');
+  assert.strictEqual(suffix.violations[0].pattern, 'coollabsio');
+  console.log('PASS (g) suffixed gate copy is not exempt: flagged');
+
+  // Case-insensitive matching: a differently-cased organisation is the same host.
+  const caseRel = 'scripts/release/Case.cjs';
+  writeFixture(tmp, caseRel, "const upstream = 'CoolLabsIO/simmetric-chat';\n");
+  const caseVariant = scanOne(tmp, caseRel);
+  assert.strictEqual(caseVariant.violations.length, 1, 'case variants must be flagged');
+  assert.strictEqual(caseVariant.violations[0].pattern, 'coollabsio');
+  console.log('PASS (g) case variant flagged');
+
+  // Alternate PR verb and the REST equivalents.
+  const newRel = 'scripts/release/pr-new.cjs';
+  writeFixture(tmp, newRel, "run('gh pr new --title x');\n");
+  assert.strictEqual(scanOne(tmp, newRel).violations[0].pattern, 'gh pr create');
+  const apiRel = 'scripts/release/api-pr.cjs';
+  writeFixture(tmp, apiRel, "run('gh api repos/owner/repo/pulls -X POST');\n");
+  assert.strictEqual(scanOne(tmp, apiRel).violations[0].pattern, 'gh api pulls/forks');
+  console.log('PASS (g) gh pr new and gh api .../pulls flagged');
+
+  // Extension allowlist is gone: `.py` and extensionless shebang hooks are scanned.
+  const pyRel = 'scripts/tools/thing.py';
+  writeFixture(tmp, pyRel, "# upstream: coollabsio\n");
+  assert.strictEqual(scanOne(tmp, pyRel).violations.length, 1, '.py files must be scanned');
+  const hookRel = 'scripts/git-hooks/pre-commit';
+  writeFixture(tmp, hookRel, '#!/bin/sh\n# coollabsio\n');
+  assert.strictEqual(scanOne(tmp, hookRel).violations.length, 1, 'extensionless hooks must be scanned');
+  console.log('PASS (g) .py and extensionless files are scanned');
+
+  // The exact-file surfaces are in scope: package.json bodies and composite actions.
+  const pkgRel = 'package.json';
+  writeFixture(tmp, pkgRel, '{"scripts":{"x":"gh repo fork"}}\n');
+  assert.strictEqual(scanOne(tmp, pkgRel).violations.length, 1, 'package.json script bodies must be scanned');
+  const actRel = '.github/actions/build/action.yml';
+  writeFixture(tmp, actRel, 'run: echo coollabsio\n');
+  assert.strictEqual(scanOne(tmp, actRel).violations.length, 1, 'composite actions must be scanned');
+  console.log('PASS (g) package.json and .github/actions/ are scanned');
+
+  // Binary detection at read time replaces the extension allowlist: a NUL byte
+  // marks the file as non-text, so an image-like fixture is not decoded.
+  const binRel = 'scripts/assets/logo.bin';
+  fs.mkdirSync(path.dirname(path.join(tmp, binRel)), { recursive: true });
+  fs.writeFileSync(path.join(tmp, binRel), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x63, 0x6f]));
+  assert.deepStrictEqual(scanOne(tmp, binRel), { violations: [], scanned: 0 });
+  console.log('PASS (g) binary content skipped at read time');
+
   // A mixed list proves the scan set is closed: only the scripts file counts.
   const mixed = scanFiles(tmp, [docsCoRel, publishRel]);
   assert.strictEqual(mixed.scanned, 1, 'only the scripts/ file belongs to the scan set');
@@ -178,10 +246,11 @@ try {
   }
   assert.deepStrictEqual(
     SCAN_PREFIXES,
-    ['.github/workflows/', 'scripts/'],
-    'the scan set must stay exactly the two executable surfaces',
+    ['.github/workflows/', '.github/actions/', 'scripts/'],
+    'the scan set must stay the executable directory surfaces',
   );
-  console.log('PASS (f) allowlist has no glob; scan set is exactly the two surfaces');
+  assert.deepStrictEqual(SCAN_FILES, ['package.json', 'turbo.json'], 'the exact-file scan set must stay closed');
+  console.log('PASS (f) allowlist has no glob; scan set and exact files stay closed');
 
   // The real tree stays green after the matrix.
   const real = scanFiles(
