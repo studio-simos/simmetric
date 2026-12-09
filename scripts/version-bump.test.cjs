@@ -63,6 +63,15 @@ const PKG_FILES = [
   'packages/collector/package.json',
   'packages/widget/package.json',
 ]
+const TAURI_JSON = 'src-tauri/tauri.conf.json'
+const TAURI_TOML = 'src-tauri/Cargo.toml'
+
+function stubTauriFile(rel, pkgVersion) {
+  if (rel === TAURI_JSON) {
+    return JSON.stringify({ productName: 'Simmetric Chat', version: pkgVersion })
+  }
+  return `[package]\nname = "simmetric-chat"\nversion = "${pkgVersion}"\n\n[lib]\nname = "simmetric_chat_lib"\n`
+}
 // Sort longest-first so 'packages/shared/package.json' matches BEFORE the
 // shorter 'package.json' suffix (which would otherwise capture every write).
 const PKG_FILES_LONGEST = PKG_FILES.slice().sort((a, b) => b.length - a.length)
@@ -86,6 +95,11 @@ function stubFromFixture(pkgVersion, changelog, argv) {
             })
           }
         }
+        for (const rel of [TAURI_JSON, TAURI_TOML]) {
+          if (file.endsWith(rel)) {
+            return stubTauriFile(rel, pkgVersion)
+          }
+        }
         if (file.endsWith('CHANGELOG.md')) {
           return changelog
         }
@@ -94,6 +108,12 @@ function stubFromFixture(pkgVersion, changelog, argv) {
       writeFileSync: (file, content) => {
         // Capture writes by suffix (longest-first match) so the test can assert per-file
         for (const rel of PKG_FILES_LONGEST) {
+          if (file.endsWith(rel)) {
+            writes[rel] = content
+            return
+          }
+        }
+        for (const rel of [TAURI_JSON, TAURI_TOML]) {
           if (file.endsWith(rel)) {
             writes[rel] = content
             return
@@ -146,6 +166,18 @@ const tests = [
           const pkg = JSON.parse(writes[rel])
           assert.strictEqual(pkg.version, '1.5.0', rel + ' version should be 1.5.0')
         }
+        assert.ok(writes[TAURI_JSON], 'expected a tauri.conf.json write')
+        assert.strictEqual(
+          JSON.parse(writes[TAURI_JSON]).version,
+          '1.5.0',
+          'tauri.conf.json version should be 1.5.0'
+        )
+        assert.ok(writes[TAURI_TOML], 'expected a Cargo.toml write')
+        assert.match(
+          writes[TAURI_TOML],
+          /\[package\][\s\S]*?version = "1\.5\.0"/,
+          'Cargo.toml [package] version should be 1.5.0'
+        )
         assert.ok(writes['CHANGELOG.md'], 'expected CHANGELOG write')
         const cl = writes['CHANGELOG.md']
         assert.ok(cl.indexOf('## [Unreleased]') !== -1, 'CHANGELOG has [Unreleased]')
@@ -230,6 +262,34 @@ const tests = [
       ]),
       1
     ),
+  ],
+  [
+    '8. a missing Tauri manifest is a hard error → exit 1 (never skipped)',
+    scenario(
+      'missing-tauri',
+      (orig, writes) => {
+        const builder = stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'])(orig, writes)
+        const read = builder.readFileSync
+        builder.readFileSync = (file, enc) => {
+          if (file.endsWith(TAURI_TOML)) {
+            const error = new Error('ENOENT: no such file')
+            error.code = 'ENOENT'
+            throw error
+          }
+          return read(file, enc)
+        }
+        return builder
+      },
+      1
+    ),
+  ],
+  [
+    '9. FILES carries both Tauri manifests for the version lockstep',
+    async () => {
+      const { FILES } = require('./version-bump.cjs')
+      assert.ok(FILES.includes(TAURI_JSON), 'FILES must include ' + TAURI_JSON)
+      assert.ok(FILES.includes(TAURI_TOML), 'FILES must include ' + TAURI_TOML)
+    },
   ],
 ]
 

@@ -327,10 +327,15 @@ try {
   // ── Group 9: the dated spike skeleton exists with both distro rows ────────
   {
     const doc = fs.readFileSync(path.join(tool.REPO_ROOT, 'docs', 'TAURI_SPIKE.md'), 'utf8');
-    assert.ok(doc.includes('2026-12-08'), 'the spike doc must be dated 2026-12-08');
+    assert.match(doc, /^Dated: \d{4}-\d{2}-\d{2}$/m, 'the spike doc must carry a dated header');
     assert.ok(doc.includes('ubuntu-22.04'));
     assert.ok(doc.includes('fedora-45'));
-    assert.ok(doc.includes('Decision: PENDING — finalized by 265-04'));
+    // 265-04 finalized the matrix: the doc carries exactly one GO decision.
+    assert.strictEqual(
+      (doc.match(/^Decision: GO$/gm) || []).length,
+      1,
+      'the spike doc must record exactly one Decision: GO',
+    );
     for (const column of [
       'Node 26.13.1',
       'PostgreSQL 19.0',
@@ -372,6 +377,50 @@ try {
       );
     }
     pass('removeDanglingSymlinks prunes broken links only');
+  }
+
+  // ── Group 11: prune drops dev/foreign payloads and keeps the runtime ─────
+  {
+    const root = makeFixture();
+    const runtime = path.join(root, 'runtime');
+    const keep = [
+      'server/dist/index.js',
+      'server/node_modules/sharp/package.json',
+      'server/node_modules/.prisma/client/index.js',
+      'server/node_modules/prisma/build/index.js',
+      'server/prisma-engine/schema-engine-debian-openssl-3.0.x',
+      'collector/dist/index.js',
+      'collector/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1',
+    ];
+    const drop = [
+      'server/coverage/lcov.info',
+      'server/storage/logs/a.log',
+      'server/.turbo/x.log',
+      'server/src/a.ts',
+      'collector/src/a.ts',
+      'server/node_modules/.bin/foo',
+      'server/node_modules/pkg/index.js.map',
+      'server/node_modules/pkg/index.d.ts',
+      'server/node_modules/esbuild/bin/esbuild',
+      'collector/node_modules/onnxruntime-web/dist/x.js',
+      'collector/node_modules/onnxruntime-node/bin/napi-v6/darwin/x.dylib',
+      'collector/node_modules/onnxruntime-node/bin/napi-v6/win32/x.dll',
+      'collector/node_modules/onnxruntime-node/bin/napi-v6/linux/arm64/x.so',
+      'server/node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x',
+    ];
+    for (const rel of [...keep, ...drop]) {
+      fs.mkdirSync(path.dirname(path.join(runtime, rel)), { recursive: true });
+      fs.writeFileSync(path.join(runtime, rel), 'x');
+    }
+    const removed = tool.pruneRuntime(root);
+    assert.ok(removed > 0, 'prune must report the removed bytes');
+    for (const rel of keep) {
+      assert.ok(fs.existsSync(path.join(runtime, rel)), `prune must keep runtime/${rel}`);
+    }
+    for (const rel of drop) {
+      assert.ok(!fs.existsSync(path.join(runtime, rel)), `prune must remove runtime/${rel}`);
+    }
+    pass('prune removes dev trees, foreign onnx platforms and the duplicate schema engine');
   }
 
   console.log('\ntauri-prepare-desktop self-test: OK');

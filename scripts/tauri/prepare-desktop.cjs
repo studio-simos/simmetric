@@ -24,7 +24,9 @@
  *   --spike    --payload, then an ubuntu:22.04 container probe: initdb as a
  *              non-root account, CREATE EXTENSION vector, an HNSW index, and the
  *              bundled Node version. Prints SPIKE_PAYLOAD_OK on success.
- *   (none)     --payload plus `stageRuntime()`: the complete runtime tree.
+ *   (none)     --payload plus `stageRuntime()` and `pruneRuntime()`: the
+ *              complete runtime tree, pruned to the Linux x64 runtime.
+ *   --prune    prune an already staged `src-tauri/runtime` (no downloads).
  *
  * Never reads an environment variable as a bypass.
  */
@@ -848,6 +850,148 @@ function materializeSymlinks(root = SRC_TAURI) {
   return replaced;
 }
 
+/**
+ * Dev-only trees inside the deployed packages. None is read by the boot path:
+ * `dist/` is the entrypoint, `node_modules` the dependency tree, and the
+ * writable state lives in `~/.local/share/simmetric-chat` (D-07).
+ */
+const PRUNE_RUNTIME_DIRS = [
+  'runtime/server/coverage',
+  'runtime/server/storage',
+  'runtime/server/.turbo',
+  'runtime/server/.jest-cache',
+  'runtime/server/.jest-cache-int',
+  'runtime/server/src',
+  'runtime/collector/coverage',
+  'runtime/collector/storage',
+  'runtime/collector/.turbo',
+  'runtime/collector/.jest-cache',
+  'runtime/collector/.jest-cache-int',
+  'runtime/collector/src',
+];
+
+/**
+ * Platform-specific native payloads for the wrong OS/arch. The artifact is a
+ * Linux x86_64 build (D-11); keep only `napi-v6/linux/x64` in every
+ * `onnxruntime-node` copy, including the one nested under `@lancedb/lancedb`.
+ */
+const PRUNE_ONNX_PLATFORMS = ['darwin', 'win32', path.join('linux', 'arm64')];
+
+/** Provider bundles the Node runtime never imports (the browser/web build). */
+const PRUNE_ONNX_WEB = [
+  'runtime/collector/node_modules/onnxruntime-web',
+  'runtime/collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-web',
+];
+
+/**
+ * Prune the staged runtime down to what the desktop boot path reads (Pitfall
+ * 14, the 600 MiB `.deb` / 1.0 GiB AppImage budget). Every removal is a
+ * dev-only tree, a foreign-platform binary, a source map/type declaration or a
+ * build-time tool — never a runtime requirement. The artifact gate and the
+ * distro matrix prove the boot path still works.
+ * @param {string} root `src-tauri`
+ */
+function pruneRuntime(root = SRC_TAURI) {
+  let removedBytes = 0;
+  const sizeOf = (target) => {
+    try {
+      const stat = fs.lstatSync(target);
+      if (stat.isFile()) return stat.size;
+      if (!stat.isDirectory()) return 0;
+      let total = 0;
+      for (const name of fs.readdirSync(target)) total += sizeOf(path.join(target, name));
+      return total;
+    } catch {
+      return 0;
+    }
+  };
+  const remove = (target) => {
+    if (!fs.existsSync(target)) return;
+    removedBytes += sizeOf(target);
+    fs.rmSync(target, { recursive: true, force: true });
+  };
+
+  for (const rel of PRUNE_RUNTIME_DIRS) remove(path.join(root, rel));
+  for (const rel of PRUNE_ONNX_WEB) remove(path.join(root, rel));
+
+  // Every onnxruntime-node copy: drop non-Linux-x64 platform directories.
+  const stack = [path.join(root, 'runtime')];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (!entry.isDirectory()) continue;
+      if (entry.name === 'onnxruntime-node') {
+        const napi = path.join(full, 'bin', 'napi-v6');
+        for (const platform of PRUNE_ONNX_PLATFORMS) remove(path.join(napi, platform));
+      } else {
+        stack.push(full);
+      }
+    }
+  }
+
+  // The Prisma CLI resolves its engine from PRISMA_SCHEMA_ENGINE_BINARY
+  // (`runtime/server/prisma-engine/schema-engine-*`); the second copy inside
+  // @prisma/engines is redundant (and would make a host-tag glob ambiguous).
+  const prismaEngines = path.join(root, 'runtime', 'server', 'node_modules', '@prisma', 'engines');
+  if (fs.existsSync(prismaEngines)) {
+    for (const name of fs.readdirSync(prismaEngines)) {
+      if (name.startsWith('schema-engine-')) remove(path.join(prismaEngines, name));
+    }
+  }
+
+  // Source maps, type declarations and package docs are not read at runtime.
+  // LICENSE/NOTICE/COPYING stay: redistribution requires them.
+  const pruneNames = ['.bin'];
+  const pruneSuffixes = ['.map', '.d.ts'];
+  const walk = [path.join(root, 'runtime', 'server', 'node_modules'), path.join(root, 'runtime', 'collector', 'node_modules')];
+  while (walk.length > 0) {
+    const dir = walk.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (pruneNames.includes(entry.name)) remove(full);
+        else walk.push(full);
+      } else if (pruneSuffixes.some((suffix) => entry.name.endsWith(suffix))) {
+        remove(full);
+      }
+    }
+  }
+
+  // linuxdeploy treats a statically linked `esbuild` ELF as fatal; no runtime
+  // code imports it (the spike build deletes it for the same reason).
+  const esbuild = [path.join(root, 'runtime', 'server', 'node_modules'), path.join(root, 'runtime', 'collector', 'node_modules')];
+  while (esbuild.length > 0) {
+    const dir = esbuild.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) esbuild.push(full);
+      else if (entry.name === 'esbuild' || entry.name.startsWith('esbuild-')) remove(full);
+    }
+  }
+
+  console.log(`runtime pruned: ${(removedBytes / 1024 / 1024).toFixed(1)} MiB removed`);
+  return removedBytes;
+}
+
 function stageRuntime(root = SRC_TAURI, options = {}) {
   const entries = options.entries || planRuntimeStaging(root);
   const run = options.run || runCommand;
@@ -1027,7 +1171,7 @@ function runCheck(root = SRC_TAURI) {
 
 function parseArgs(argv) {
   const flags = argv.filter((arg) => arg.startsWith('--'));
-  const unknown = flags.filter((arg) => !['--check', '--payload', '--spike'].includes(arg));
+  const unknown = flags.filter((arg) => !['--check', '--payload', '--spike', '--prune'].includes(arg));
   if (unknown.length > 0) throw new Error(`unknown argument(s): ${unknown.join(', ')}`);
   if (flags.length > 1) throw new Error(`choose exactly one mode: ${flags.join(' ')}`);
   if (flags.length === 0) return 'default';
@@ -1054,8 +1198,13 @@ function main(argv = process.argv.slice(2)) {
       runSpike();
       return 0;
     }
+    if (mode === 'prune') {
+      pruneRuntime(SRC_TAURI);
+      return 0;
+    }
     payload();
     stageRuntime(SRC_TAURI);
+    pruneRuntime(SRC_TAURI);
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
@@ -1094,6 +1243,10 @@ module.exports = {
   stageSeed,
   resolveModels,
   materializeSymlinks,
+  pruneRuntime,
+  PRUNE_RUNTIME_DIRS,
+  PRUNE_ONNX_PLATFORMS,
+  PRUNE_ONNX_WEB,
   stageRuntime,
   runCheck,
   payload,
