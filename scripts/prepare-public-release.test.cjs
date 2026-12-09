@@ -32,7 +32,12 @@ const {
   selectTrackedPaths,
   sanitizeGitignoreContent,
   sanitizeManifestContent,
+  isExcluded,
+  runGates,
   PRIVATE_LINK_PACKAGES,
+  EXCLUDE,
+  MUST_BE_ABSENT,
+  MUST_BE_PRESENT,
 } = require('./prepare-public-release.cjs');
 
 // The private sibling names come from the exported contract, so this test file
@@ -158,7 +163,11 @@ try {
     '.planning/private.md',
     '.claude/x',
     'graphify-out/g.json',
-    'src-tauri/x',
+    'src-tauri/src/lib.rs',
+    'src-tauri/Cargo.lock',
+    'src-tauri/target/x',
+    'src-tauri/binaries/x',
+    'src-tauri/runtime/x',
     'storage/x',
     'dist/x',
     '.env.local',
@@ -169,8 +178,15 @@ try {
   const { kept, skipped } = selectTrackedPaths(input);
   assert.deepStrictEqual(
     kept,
-    ['src/index.ts', '.env.example', 'packages/server/.env.test', 'README.md'],
-    'kept paths stay in input order, with the tracked env templates',
+    [
+      'src/index.ts',
+      'src-tauri/src/lib.rs',
+      'src-tauri/Cargo.lock',
+      '.env.example',
+      'packages/server/.env.test',
+      'README.md',
+    ],
+    'kept paths stay in input order, with the desktop source and tracked env templates',
   );
   assert.deepStrictEqual(
     skipped,
@@ -178,12 +194,14 @@ try {
       '.planning/private.md',
       '.claude/x',
       'graphify-out/g.json',
-      'src-tauri/x',
+      'src-tauri/target/x',
+      'src-tauri/binaries/x',
+      'src-tauri/runtime/x',
       'storage/x',
       'dist/x',
       '.env.local',
     ],
-    'excluded and untracked env paths are reported',
+    'excluded generated trees and untracked env paths are reported',
   );
   console.log('PASS selectTrackedPaths keeps the publication filters in one place');
 }
@@ -249,6 +267,38 @@ try {
     'lockfile sanitisation is idempotent',
   );
   console.log('PASS sanitizeManifestContent single-sources the manifest/workspace/lockfile rules');
+}
+
+// ── TAURI-05: the desktop source ships, the generated trees stay out ──
+{
+  assert.ok(!EXCLUDE.includes('src-tauri/'), 'the whole src-tauri tree is no longer excluded');
+  assert.ok(!MUST_BE_ABSENT.includes('src-tauri'), 'the whole src-tauri tree is no longer asserted absent');
+  assert.strictEqual(isExcluded('src-tauri/src/lib.rs'), false, 'desktop source is published');
+  assert.ok(isExcluded('src-tauri/target/x'), 'cargo target tree is excluded');
+  assert.ok(isExcluded('src-tauri/binaries/x'), 'downloaded binaries are excluded');
+  assert.ok(isExcluded('src-tauri/runtime/x'), 'staged runtime tree is excluded');
+  for (const f of ['src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/src/lib.rs']) {
+    assert.ok(MUST_BE_PRESENT.includes(f), `${f} must be asserted present`);
+  }
+
+  // Behavioural check: run the real output gates on a fixture tree.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-src-tauri-'));
+  try {
+    for (const f of MUST_BE_PRESENT) write(root, f, 'fixture\n');
+    assert.deepStrictEqual(
+      runGates(root),
+      [],
+      'a tree with the desktop source and no generated tree passes the gates',
+    );
+    fs.rmSync(path.join(root, 'src-tauri/Cargo.lock'));
+    assert.ok(
+      runGates(root).some((f) => f.includes('src-tauri/Cargo.lock')),
+      'an over-excluded Cargo.lock fails loudly',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  console.log('PASS src-tauri source ships while the generated trees stay out');
 }
 
 console.log('\nprepare-public-release self-test: OK');

@@ -16,10 +16,12 @@
  *                               license-tools or .planning
  *     (d) exclusion assertions — output tree lacks .planning/, node_modules,
  *                               storage, dist, vibe_loop.sh,
- *                               istruzioni-widget-apikey.txt, src-tauri/,
+ *                               istruzioni-widget-apikey.txt, the generated
+ *                               src-tauri/{target,binaries,runtime} trees,
  *                               test-widget.html, .claude/ while containing
- *                               the tracked root .env.example and the regenerated
- *                               .env.test
+ *                               the tracked root .env.example, the regenerated
+ *                               .env.test and the desktop source under
+ *                               src-tauri/ (AGPL source accompanies the binary)
  *
  * Why .cjs (not .ts): runs under plain Node (no tsx), mirroring
  * packages/server/scripts/check-build-freshness.cjs — the only plain-Node CJS
@@ -57,7 +59,15 @@ const EXCLUDE = [
   'dist-widget/',
   '*.tsbuildinfo',
   'license-tools/',
-  'src-tauri/',
+  // Phase 265 (TAURI-05): the desktop source ships in the AGPL publication
+  // tree, but only the source. These three trees are generated at build time
+  // (cargo target, the downloaded Node/PG binaries and the staged runtime
+  // payload) and are gitignored; the explicit entries keep them out even if
+  // one ever becomes tracked. The inverse hazard: removing the whole
+  // `src-tauri/` entry without these would publish a build tree.
+  'src-tauri/target/',
+  'src-tauri/binaries/',
+  'src-tauri/runtime/',
   'packages/server/scripts.claude/',
   'e2e/.tmp/',
   '*.db',
@@ -81,6 +91,33 @@ const EXCLUDE = [
 const ENV_KEEP = [
   '.env.example',
   'packages/server/.env.test',
+];
+
+// Output-tree assertions (d). Kept as module-level constants so the self-test
+// asserts the same list the gate enforces instead of restating it.
+const MUST_BE_ABSENT = [
+  '.planning',
+  'node_modules',
+  'storage',
+  'dist',
+  'vibe_loop.sh',
+  'packages/server/scripts/istruzioni-widget-apikey.txt',
+  'src-tauri/target',
+  'src-tauri/binaries',
+  'src-tauri/runtime',
+  'test-widget.html',
+  '.claude',
+  'packages/frontend/docs/superpowers',
+];
+
+// The AGPL source must accompany the desktop binary (TAURI-05): an accidental
+// over-exclusion of src-tauri/ fails loudly here.
+const MUST_BE_PRESENT = [
+  '.env.example',
+  'packages/server/.env.test',
+  'src-tauri/Cargo.toml',
+  'src-tauri/Cargo.lock',
+  'src-tauri/src/lib.rs',
 ];
 
 // Files whose personal-data tokens are INTENTIONAL and must be excluded from
@@ -448,23 +485,14 @@ function runGates(outDir) {
   }
 
   // (d) exclusion assertions
-  const mustBeAbsent = [
-    '.planning', 'node_modules', 'storage', 'dist', 'vibe_loop.sh',
-    'packages/server/scripts/istruzioni-widget-apikey.txt', 'src-tauri',
-    'test-widget.html', '.claude', 'packages/frontend/docs/superpowers',
-  ];
-  for (const p of mustBeAbsent) {
+  for (const p of MUST_BE_ABSENT) {
     if (fs.existsSync(path.join(outDir, p))) {
       failures.push(`excluded path present in output tree: ${p}`);
     }
   }
-  const mustBePresent = [
-    '.env.example',
-    'packages/server/.env.test',
-  ];
-  for (const p of mustBePresent) {
+  for (const p of MUST_BE_PRESENT) {
     if (!fs.existsSync(path.join(outDir, p))) {
-      failures.push(`required env file missing from output tree: ${p}`);
+      failures.push(`required file missing from output tree: ${p}`);
     }
   }
 
@@ -521,6 +549,8 @@ module.exports = {
   findPrivateLinks,
   EXCLUDE,
   ENV_KEEP,
+  MUST_BE_ABSENT,
+  MUST_BE_PRESENT,
   PERSONAL_PATTERNS,
   PERSONAL_GREP_EXCLUDE,
   BRANDING_PATTERNS,
