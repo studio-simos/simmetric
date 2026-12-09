@@ -57,6 +57,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | [TAURI_DESKTOP.md](TAURI_DESKTOP.md) | Standalone Linux desktop app: `.deb`/AppImage install, data dir, backup, manual update, limits |
 | [COOLIFY.md](COOLIFY.md) | Coolify runbook (Enterprise/SaaS mount, quadruple NODE_PATH, INSTLIC paste-slot) |
 | [COOLIFY_TEMPLATE.md](COOLIFY_TEMPLATE.md) | Coolify Service template: six-service Community stack, magic-variable zero-config, wizard first run, provider setup, UAT checklist |
+| [COOLIFY_SUBMISSION.md](COOLIFY_SUBMISSION.md) | Coolify catalog submission readiness: dated official rules vs observed repo state, metadata checklist, external blockers, owner checklist |
 | [SERVICES.md](SERVICES.md) | Server service layer map — domains, singletons, cron schedulers |
 | [QUOTAS.md](QUOTAS.md) | Usage & cost quota engines: token quotas, hold-and-settle cost quota, tier catalog, token-kind metering wall |
 | [MODEL_COSTS.md](MODEL_COSTS.md) | Per-model pricing doctrine (Phase 203), Decimal snapshots, explicit $0.00 local models |

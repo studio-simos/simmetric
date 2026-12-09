@@ -15,6 +15,22 @@ The rules for entering the Coolify catalog — the dated official requirements,
 the metadata checklist, the observed drift and the external blockers — are
 recorded separately in [COOLIFY_SUBMISSION.md](COOLIFY_SUBMISSION.md).
 
+> Last verified: 2026-12-09 — release `0.38.0`.
+>
+> The template and pin gates (`scripts/coolify-template-check.cjs`,
+> `scripts/postgres-image-pin-check.cjs`) are green on that release. The
+> machine checks in the AC-6 checklist below run through
+> `scripts/coolify-ac6-check.cjs`; the interactive checks (wizard, provider,
+> chat, provider banner) are performed by the operator.
+>
+> The owner's two dated AC-6 runs are recorded in `266-UAT.md` at verify-work:
+> run 1 on `0.38.0` now, and the version-sensitive run 2 on `0.39.0` after the
+> release tag. Each run records its image tags and digests there. Neither run is
+> claimed as passed at plan time.
+>
+> **Scratch domain:** recorded in `266-UAT.md` after run 1. verify-work captures
+> the domain and replaces this slot once run 1 completes.
+
 ## Scope
 
 - Community build. The template is licensed under
@@ -228,9 +244,10 @@ template is considered deployable.
 
 ## Deferred
 
-- **Coolify catalog submission** (`SEED-261202-gaq`): the template lives in the
-  repository; the marketplace pull request waits for contribution rules and a
-  public artifact.
+- **Coolify catalog submission** (`SEED-261202-gaq`): the readiness package is
+  recorded in [COOLIFY_SUBMISSION.md](COOLIFY_SUBMISSION.md). The submission
+  remains an owner gesture; it becomes possible when external contributions
+  reopen and the public repository reaches the 1,000-star threshold.
 - **Separate Ollama template**: a companion Service that adds a local model
   runtime is a future template, not part of this six-service stack.
 - **SMTP, S3 and VAPID configuration**: configured after the deploy from the
