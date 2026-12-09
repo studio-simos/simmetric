@@ -17,8 +17,9 @@
  * PostgreSQL 19 with pgvector 0.8.7.
  *
  * Invariants:
- *   - one named line per check (`PASS healthz`, `FAIL healthz (…)`), exit 1 on
- *     the first non-PASS result, exit 2 on a usage error;
+ *   - one named line per check (`PASS healthz`, `FAIL healthz (…)`); every
+ *     check still runs, then the process exits 1 if any result is non-PASS,
+ *     exit 2 on a usage error;
  *   - a `429` from `authRateLimiter` is INCONCLUSIVE, never PASS;
  *   - a missing `docker` binary is a named FAIL, never a silent skip;
  *   - no Authorization header, no cookie printed, bodies truncated;
@@ -55,23 +56,14 @@ class UsageError extends Error {
 }
 
 /**
- * The result of one check. `toString()` returns the status token so callers
- * can compare loosely, while `detail` carries the reason on the printed line.
+ * The result of one check. `detail` carries the reason on the printed line.
  * @param {'PASS'|'FAIL'|'INCONCLUSIVE'} status
  * @param {string|null} [detail]
  * @param {string|null} [name]  overrides the check name on the printed line
- * @returns {{status: string, detail: string|null, name: string|null, toString(): string}}
+ * @returns {{status: string, detail: string|null, name: string|null}}
  */
 function result(status, detail, name) {
-  const value = {
-    status,
-    detail: detail || null,
-    name: name || null,
-    toString() {
-      return status;
-    },
-  };
-  return value;
+  return { status, detail: detail || null, name: name || null };
 }
 
 /**
