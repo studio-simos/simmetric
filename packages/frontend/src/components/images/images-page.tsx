@@ -62,7 +62,7 @@ export function ImagesPage() {
   const items = imagesQuery.items.filter((row) => !removedIds.has(row.imageId));
   // A11y: after a delete the focus moves to the next tile, or to the empty
   // state when none remain — never lost to `document.body`.
-  const galleryRef = useRef<HTMLElement>(null);
+  const galleryRef = useRef<HTMLDivElement>(null);
 
   const openPreview = (row: ImageGalleryRowView, url: string) => {
     setPreview({ row, url });
