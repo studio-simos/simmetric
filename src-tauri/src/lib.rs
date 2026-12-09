@@ -22,6 +22,7 @@ mod pg;
 mod ports;
 mod readiness;
 mod secrets;
+mod session;
 mod sidecars;
 mod splash;
 
@@ -462,7 +463,8 @@ fn boot(
     // Secrets are scoped to the sidecar that reads them (security review):
     //   server    — JWT/ENCRYPTION/API_KEY_HMAC/COLLECTOR + DSN + setup token
     //   collector — COLLECTOR_SECRET only (validates X-Collector-Secret)
-    //   nitro     — none (it only proxies)
+    //   nitro     — SIM_DESKTOP only (marks the desktop document so its CSP can
+    //               grant the IPC transport; consumed by the frontend CSP arm)
     let mut collector_env = child_env.clone();
     collector_env.push(("COLLECTOR_SECRET", bundle.collector_secret.clone()));
 
@@ -471,7 +473,8 @@ fn boot(
     server_env.push(("DATABASE_URL", database_url.clone()));
     server_env.push(("SIM_SETUP_TOKEN", setup_token.clone()));
 
-    let nitro_env = child_env.clone();
+    let mut nitro_env = child_env.clone();
+    nitro_env.push(("SIM_DESKTOP", "1".to_string()));
 
     let specs = [
         sidecars::SidecarSpec {
@@ -541,6 +544,10 @@ fn boot(
 
     // ── Window on the Nitro gateway ──────────────────────────────────────
     splash::set_step(splash, "window").ok();
+    // The session commands accept exactly this launch's loopback origin, so
+    // record the Nitro port before the window exists (G-265-1).
+    app.state::<session::SessionOrigin>()
+        .set_expected_port(ports.nitro);
     // The per-launch nonce rides in the URL fragment: it is never sent to the
     // HTTP server by the browser, is invisible to other local processes, and
     // the /setup page reads it to authorize the one mutating bootstrap call.
@@ -581,6 +588,13 @@ pub fn run() {
                 let _ = splash.set_focus();
             }
         }))
+        // G-265-1: the keyring-backed session vault, reachable from the main
+        // window only through the generated capability.
+        .invoke_handler(tauri::generate_handler![
+            session::load_session_token,
+            session::save_session_token,
+            session::clear_session_token
+        ])
         .setup(|app| {
             let splash = splash::open_splash(app.handle())?;
             #[cfg(unix)]
@@ -605,6 +619,7 @@ pub fn run() {
             };
 
             app.manage(BootState::new(dirs.root.clone()));
+            app.manage(session::SessionOrigin::default());
             let handle = app.handle().clone();
             {
                 let state = app.state::<BootState>();
