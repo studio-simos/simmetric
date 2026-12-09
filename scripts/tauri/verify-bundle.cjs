@@ -4,7 +4,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-'use strict'; // eslint-disable-line
+'use strict';
 
 /**
  * scripts/tauri/verify-bundle.cjs — the produced-artifact gate (TAURI-04).
@@ -454,6 +454,7 @@ function main(argv = process.argv.slice(2)) {
         (debs.length ? ` (${debs.map((p) => path.basename(p)).join(', ')})` : ''),
     );
   } else {
+    console.log(`ARTIFACT ${path.basename(debs[0])} ${fs.statSync(debs[0]).size} bytes`);
     try {
       const { work, tree } = extractDeb(debs[0]);
       workDirs.push(work);
@@ -473,6 +474,7 @@ function main(argv = process.argv.slice(2)) {
         (appImages.length ? ` (${appImages.map((p) => path.basename(p)).join(', ')})` : ''),
     );
   } else {
+    console.log(`ARTIFACT ${path.basename(appImages[0])} ${fs.statSync(appImages[0]).size} bytes`);
     try {
       const { work, tree } = extractAppImage(appImages[0]);
       workDirs.push(work);

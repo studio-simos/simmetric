@@ -862,6 +862,9 @@ const PRUNE_RUNTIME_DIRS = [
   'runtime/server/.jest-cache',
   'runtime/server/.jest-cache-int',
   'runtime/server/src',
+  // NOT pruned: `prisma/build/cli.js` eagerly requires `@prisma/dev/internal/state`
+  // and `@prisma/studio-core/data/*` at module load, so removing either breaks
+  // every CLI invocation, including `migrate deploy`.
   'runtime/collector/coverage',
   'runtime/collector/storage',
   'runtime/collector/.turbo',
@@ -877,9 +880,14 @@ const PRUNE_RUNTIME_DIRS = [
  */
 const PRUNE_ONNX_PLATFORMS = ['darwin', 'win32', path.join('linux', 'arm64')];
 
-/** Provider bundles the Node runtime never imports (the browser/web build). */
+/**
+ * The nested `@lancedb/lancedb` copy only; the TOP-LEVEL `onnxruntime-web` must
+ * stay. `@huggingface/transformers` imports `onnxruntime-web/webgpu`
+ * unconditionally at module load (its onnx backend imports both backends in a
+ * fixed order), so removing it breaks the collector even though Node executes
+ * the native provider.
+ */
 const PRUNE_ONNX_WEB = [
-  'runtime/collector/node_modules/onnxruntime-web',
   'runtime/collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-web',
 ];
 
@@ -936,13 +944,38 @@ function pruneRuntime(root = SRC_TAURI) {
     }
   }
 
-  // The Prisma CLI resolves its engine from PRISMA_SCHEMA_ENGINE_BINARY
-  // (`runtime/server/prisma-engine/schema-engine-*`); the second copy inside
-  // @prisma/engines is redundant (and would make a host-tag glob ambiguous).
-  const prismaEngines = path.join(root, 'runtime', 'server', 'node_modules', '@prisma', 'engines');
-  if (fs.existsSync(prismaEngines)) {
-    for (const name of fs.readdirSync(prismaEngines)) {
-      if (name.startsWith('schema-engine-')) remove(path.join(prismaEngines, name));
+  // The @prisma/engines schema-engine-* copy stays: `prisma --version` and the
+  // CLI's own resolution name it, and the stable `server/prisma-engine/` copy
+  // is what `PRISMA_SCHEMA_ENGINE_BINARY` points at. Removing one of the two
+  // risks an engine-less CLI for a ~10 MiB saving.
+
+  // Prisma 7 ships a WASM query compiler per database provider. The desktop
+  // datasource is PostgreSQL only (D-01/D-02); keep postgresql and drop the
+  // others (each provider has fast+small, .js+.mjs variants).
+  const prismaRuntime = path.join(
+    root,
+    'runtime',
+    'server',
+    'node_modules',
+    '@prisma',
+    'client',
+    'runtime',
+  );
+  if (fs.existsSync(prismaRuntime)) {
+    for (const name of fs.readdirSync(prismaRuntime)) {
+      if (/^query_compiler_(?:fast|small)_bg\.(?:mysql|sqlite|cockroachdb|sqlserver)\.(?:js|mjs)$/.test(name)) {
+        remove(path.join(prismaRuntime, name));
+      }
+    }
+  }
+
+  // The browser ONNX backend's WASM assets are fetched only when a web
+  // session is created; Node imports the module but runs the native provider.
+  // Keep the JS bundle (the import must resolve) and drop the payloads.
+  const onnxWeb = path.join(root, 'runtime', 'collector', 'node_modules', 'onnxruntime-web', 'dist');
+  if (fs.existsSync(onnxWeb)) {
+    for (const name of fs.readdirSync(onnxWeb)) {
+      if (name.endsWith('.wasm')) remove(path.join(onnxWeb, name));
     }
   }
 

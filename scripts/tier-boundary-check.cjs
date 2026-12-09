@@ -162,6 +162,8 @@ const ALLOWLIST_RAW = {
   'pnpm-lock.yaml': 'lockfile mirror of the workspace links (generated)',
   'pnpm-workspace.yaml': 'catalog/link entries for the private packages (Phase 142 D-04)',
   'scripts/repo-boundary-check.cjs': 'the sibling gate owns the private-package pattern literals by design',
+  'scripts/tauri/spike-matrix.cjs':
+    'phase-265 desktop harness writes throwaway private-package stubs in the build container to prove the community artifact boots without them (TAURI-01, 265-04)',
   'scripts/coolify-template-check.cjs':
     'negative-pattern gate: names the plugin package names its Community template must reject (contract level)',
   'scripts/prepare-public-release.cjs':

@@ -4,7 +4,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-'use strict'; // eslint-disable-line
+'use strict';
 
 /**
  * Self-test for scripts/tauri/verify-bundle.cjs (TAURI-04, T-265-16).

@@ -132,6 +132,7 @@ const ALLOWLIST_FILES = {
   'e2e/widget-embed.spec.ts': 'e2e fixture naming the private package (branding/loader mock)',
   'packages/server/README.md': 'server air-gap install prose referencing the enterprise tarball (contract level)',
   'packages/shared/AGENTS.md': 'shared-package agent notes referencing the sibling consumer (knip-barrel doctrine)',
+  'scripts/tauri/spike-matrix.cjs': 'the phase-265 desktop harness writes throwaway private-package stubs to prove the community artifact boots without them (TAURI-01, 265-04)',
 }
 
 const TEXT_EXT =

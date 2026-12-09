@@ -1204,7 +1204,46 @@ jobs:
       - name: Stage and prune the bundled runtime (pinned Node/PG, full staging)
         run: node scripts/tauri/prepare-desktop.cjs
       - name: Build .deb and AppImage
+        # linuxdeploy resolves NEEDED libraries only from system paths and can
+        # abort on the deep bundled node_modules even though the .deb built by
+        # the same command carries the complete payload. The next step assembles
+        # the AppImage from that .deb with Tauri's own plugin when it does.
+        continue-on-error: true
         run: pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles deb,appimage
+      - name: Assemble the AppImage from the .deb payload when linuxdeploy aborts
+        run: |
+          set -euo pipefail
+          BUNDLE=src-tauri/target/release/bundle
+          if ls "$BUNDLE"/appimage/*.AppImage >/dev/null 2>&1; then
+            echo "Tauri produced the AppImage; no fallback needed"
+            exit 0
+          fi
+          DEB="$(find "$BUNDLE/deb" -name '*.deb' | head -n 1)"
+          if [ -z "$DEB" ]; then echo "MISSING_DEB"; exit 1; fi
+          WORK="$BUNDLE/appimage-manual"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/AppDir" "$WORK/out"
+          dpkg-deb -x "$DEB" "$WORK/AppDir"
+          cat > "$WORK/AppDir/AppRun" <<'RUN'
+          #!/bin/bash
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export APPDIR="${APPDIR:-$HERE}"
+          exec "$APPDIR/usr/bin/simmetric-chat" "$@"
+          RUN
+          chmod +x "$WORK/AppDir/AppRun"
+          DESKTOP="$(find "$WORK/AppDir/usr/share/applications" -name '*.desktop' | head -n 1)"
+          cp "$DESKTOP" "$WORK/AppDir/$(basename "$DESKTOP")"
+          ICON="$(find "$WORK/AppDir/usr/share/icons" -name '*.png' | sort -r | head -n 1)"
+          cp "$ICON" "$WORK/AppDir/.DirIcon"
+          cp "$ICON" "$WORK/AppDir/simmetric-chat.png"
+          PLUGIN="$(find "$BUNDLE/appimage/tools" -name 'linuxdeploy-plugin-appimage.AppImage' | head -n 1)"
+          if [ -z "$PLUGIN" ]; then echo "MISSING_APPIMAGE_PLUGIN"; exit 1; fi
+          chmod +x "$PLUGIN"
+          ( cd "$WORK/out" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$PLUGIN" --appdir "$WORK/AppDir" )
+          OUT="$(find "$WORK/out" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+          if [ -z "$OUT" ]; then echo "MISSING_APPIMAGE_OUTPUT"; exit 1; fi
+          cp "$OUT" "$BUNDLE/appimage/$(basename "$DEB" .deb).AppImage"
+          rm -rf "$WORK" "$BUNDLE/appimage/Simmetric Chat.AppDir"
       - name: Gate the produced artifacts (content, layout, build paths)
         run: node scripts/tauri/verify-bundle.cjs
       - name: Write checksums

@@ -391,6 +391,16 @@ try {
       'server/prisma-engine/schema-engine-debian-openssl-3.0.x',
       'collector/dist/index.js',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1',
+      // @huggingface/transformers imports onnxruntime-web unconditionally;
+      // its JS entry must resolve, only the browser WASM payloads go.
+      'collector/node_modules/onnxruntime-web/dist/ort.webgpu.bundle.min.mjs',
+      'collector/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs',
+      // PostgreSQL is the only desktop datasource: its compiler stays.
+      'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.js',
+      // The Prisma CLI eagerly loads these; never prune them.
+      'server/node_modules/@prisma/dev/index.js',
+      'server/node_modules/@electric-sql/pglite/index.js',
+      'server/node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x',
     ];
     const drop = [
       'server/coverage/lcov.info',
@@ -402,11 +412,12 @@ try {
       'server/node_modules/pkg/index.js.map',
       'server/node_modules/pkg/index.d.ts',
       'server/node_modules/esbuild/bin/esbuild',
-      'collector/node_modules/onnxruntime-web/dist/x.js',
+      'collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-web/dist/x.js',
+      'collector/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/darwin/x.dylib',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/win32/x.dll',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/linux/arm64/x.so',
-      'server/node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x',
+      'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.mysql.js',
     ];
     for (const rel of [...keep, ...drop]) {
       fs.mkdirSync(path.dirname(path.join(runtime, rel)), { recursive: true });
@@ -420,7 +431,7 @@ try {
     for (const rel of drop) {
       assert.ok(!fs.existsSync(path.join(runtime, rel)), `prune must remove runtime/${rel}`);
     }
-    pass('prune removes dev trees, foreign onnx platforms and the duplicate schema engine');
+    pass('prune removes dev trees, foreign onnx payloads and non-Postgres Prisma compilers');
   }
 
   console.log('\ntauri-prepare-desktop self-test: OK');

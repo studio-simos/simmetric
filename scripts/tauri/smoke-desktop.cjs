@@ -583,6 +583,10 @@ async function runSmoke(opts) {
       port: nitro,
       method: 'POST',
       path: '/api/system/initialize',
+      // The server gates the one mutating bootstrap call on the per-launch
+      // nonce when SIM_INSTANCE_NONCE is set (Phase 265 hardening); the 265-04
+      // artifact ignored it, so the harness must send it to stay valid on both.
+      headers: { 'x-sim-instance-nonce': manifest.nonce },
       json: {
         username: WIZARD.username,
         email: WIZARD.email,

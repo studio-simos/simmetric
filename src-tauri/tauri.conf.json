@@ -38,7 +38,8 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libc6 (>= 2.35)"]
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libc6 (>= 2.35)"],
+        "compression": { "type": "xz", "level": 6 }
       },
       "appimage": {
         "files": {}
