@@ -8,10 +8,12 @@
  *
  *   1. THIRD_PARTY_NOTICES.md — sentinel-delimited auto-gen section inserted
  *      between the BEGIN/END markers; manual narrative sections (Open WebUI,
- *      Mintplex Labs, Disclaimer) are preserved untouched.
+ *      Mintplex Labs, Redistributed binary components, Disclaimer) are
+ *      preserved untouched.
  *   2. docs/LICENSE_AUDIT.md  — full SPDX report, regenerated from scratch
- *      every run (no manual narrative; a defensible audit names every
- *      dependency — 972+ packages individually enumerated).
+ *      every run (a summary of the redistributed binaries points back to the
+ *      notices file; a defensible audit names every npm dependency — 968+
+ *      packages individually enumerated).
  *
  * `pnpm licenses list` reports `Unknown` for 1 package (flatbuffers) where
  * the license is detected from a shipped file (LICENSE or README) rather
@@ -46,6 +48,43 @@ const END = '<!-- END AUTO-GENERATED -->'
 const UNKNOWN_FOOTNOTES = [
   { name: 'flatbuffers', actual: 'Apache-2.0 (detected as "Custom: LICENSE.txt" by license-checker-rseidelsohn)' },
 ]
+
+// Phase 265 (TAURI-05): the desktop bundle redistributes binaries that are NOT
+// npm packages, so `pnpm licenses list` cannot enumerate them. This MANUAL
+// section lives OUTSIDE the auto-generated sentinels: `--check` compares only
+// the generated dependency block and preserves this text verbatim. Versions
+// and source URLs are the ones pinned in scripts/tauri/prepare-desktop.cjs.
+const REDISTRIBUTED_HEADING = '## Redistributed binary components'
+const REDISTRIBUTED_SECTION = [
+  REDISTRIBUTED_HEADING,
+  '',
+  'The desktop bundle (`.deb` / AppImage) redistributes the following binaries.',
+  'They are not npm packages, so the auto-generated dependency table below cannot',
+  'list them; their licenses are recorded here.',
+  '',
+  '| Component | Version | License | Source |',
+  '|-----------|---------|---------|--------|',
+  '| PostgreSQL (PGDG `postgresql-19`) | 19.0-1.pgdg22.04+1 | PostgreSQL License | https://www.postgresql.org/ |',
+  '| pgvector (PGDG `postgresql-19-pgvector`) | 0.8.7-1.pgdg22.04+1 | PostgreSQL License | https://github.com/pgvector/pgvector |',
+  '| Node.js (official linux-x64) | 26.13.1 | MIT, plus the third-party notices bundled in the tarball | https://nodejs.org/dist/v26.13.1/ |',
+  '| jammy compatibility libraries | Ubuntu 22.04 (`libicu` 70, `libldap-2.5`, `liblber-2.5`, `libpq5`, `libsasl2`) | ICU / OpenLDAP Public License / PostgreSQL License / CMU Cyrus SASL | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '',
+  'PostgreSQL and pgvector are redistributed under the PostgreSQL License (a',
+  'permissive, BSD-style license). Node.js is MIT-licensed and its tarball ships',
+  'its own bundled third-party notices. The jammy libraries are bundled only when',
+  'their soname is absent on the target distribution (Fedora 45); host-compatible',
+  'libraries are never redistributed.',
+  '',
+].join('\n')
+
+/** Insert the manual redistributed-binary section before the npm table (idempotent). */
+function ensureRedistributedSection(content) {
+  if (content.includes(REDISTRIBUTED_HEADING)) return content
+  const anchor = '## Dependency Licenses'
+  const idx = content.indexOf(anchor)
+  if (idx === -1) return content
+  return content.slice(0, idx) + REDISTRIBUTED_SECTION + '\n' + content.slice(idx)
+}
 
 function fetchLicenses() {
   // quick 261007-fsa (licensing drift fix): on pnpm 12 a root-level
@@ -226,6 +265,15 @@ function renderAuditFile(rows, total, generatedAt) {
   lines.push('misdetected SPDX strings) are justified in')
   lines.push('[`docs/LICENSE_JUSTIFICATIONS.md`](LICENSE_JUSTIFICATIONS.md).')
   lines.push('')
+  lines.push('## Redistributed binary components (not npm packages)')
+  lines.push('')
+  lines.push('The desktop bundle (`.deb` / AppImage) redistributes PostgreSQL 19.0,')
+  lines.push('pgvector 0.8.7 and Node.js 26.13.1, plus the jammy compatibility')
+  lines.push('libraries. They are not npm packages, so the table below cannot')
+  lines.push('enumerate them; versions, licenses and source URLs are recorded in the')
+  lines.push('"Redistributed binary components" section of')
+  lines.push('[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).')
+  lines.push('')
   lines.push('| License | Package | Version(s) | Homepage | Author |')
   lines.push('|---------|---------|------------|----------|--------|')
   for (const r of rows) {
@@ -248,7 +296,7 @@ function renderAuditFile(rows, total, generatedAt) {
 }
 
 function updateNotices(rows, total) {
-  const content = fs.readFileSync(NOTICE_FILE, 'utf8')
+  const content = ensureRedistributedSection(fs.readFileSync(NOTICE_FILE, 'utf8'))
   const updated = composeNotices(content, rows)
   if (updated === null) {
     console.error(`Sentinel markers not found in ${NOTICE_FILE}`)

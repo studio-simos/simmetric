@@ -127,6 +127,25 @@ MIT License notice (Bree's upstream notice, retained verbatim per its terms):
 
 ---
 
+## Redistributed binary components
+
+The desktop bundle (`.deb` / AppImage) redistributes the following binaries.
+They are not npm packages, so the auto-generated dependency table below cannot
+list them; their licenses are recorded here.
+
+| Component | Version | License | Source |
+|-----------|---------|---------|--------|
+| PostgreSQL (PGDG `postgresql-19`) | 19.0-1.pgdg22.04+1 | PostgreSQL License | https://www.postgresql.org/ |
+| pgvector (PGDG `postgresql-19-pgvector`) | 0.8.7-1.pgdg22.04+1 | PostgreSQL License | https://github.com/pgvector/pgvector |
+| Node.js (official linux-x64) | 26.13.1 | MIT, plus the third-party notices bundled in the tarball | https://nodejs.org/dist/v26.13.1/ |
+| jammy compatibility libraries | Ubuntu 22.04 (`libicu` 70, `libldap-2.5`, `liblber-2.5`, `libpq5`, `libsasl2`) | ICU / OpenLDAP Public License / PostgreSQL License / CMU Cyrus SASL | https://archive.ubuntu.com/ubuntu/ (jammy) |
+
+PostgreSQL and pgvector are redistributed under the PostgreSQL License (a
+permissive, BSD-style license). Node.js is MIT-licensed and its tarball ships
+its own bundled third-party notices. The jammy libraries are bundled only when
+their soname is absent on the target distribution (Fedora 45); host-compatible
+libraries are never redistributed.
+
 ## Dependency Licenses
 
 The table below is auto-generated from `pnpm licenses list --prod` and lists

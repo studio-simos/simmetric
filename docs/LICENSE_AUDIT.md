@@ -1,6 +1,6 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-05T18:17:43+01:00
+**Generated:** 2026-12-08T19:17:30+01:00
 **Command:** `pnpm licenses list --json --prod`
 **Total packages:** 968
 
@@ -13,6 +13,15 @@
 Non-standard dependency licenses (weak copyleft, dual-licensed,
 misdetected SPDX strings) are justified in
 [`docs/LICENSE_JUSTIFICATIONS.md`](LICENSE_JUSTIFICATIONS.md).
+
+## Redistributed binary components (not npm packages)
+
+The desktop bundle (`.deb` / AppImage) redistributes PostgreSQL 19.0,
+pgvector 0.8.7 and Node.js 26.13.1, plus the jammy compatibility
+libraries. They are not npm packages, so the table below cannot
+enumerate them; versions, licenses and source URLs are recorded in the
+"Redistributed binary components" section of
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 | License | Package | Version(s) | Homepage | Author |
 |---------|---------|------------|----------|--------|
