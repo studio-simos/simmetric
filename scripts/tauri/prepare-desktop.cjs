@@ -89,6 +89,11 @@ const FEDORA_MISSING_SONAMES = [
   'liblber-2.5.so.0',
   'libpq.so.5',
   'libsasl2.so.2',
+  // Fedora 45 ships OpenSSL 4 (libcrypto.so.4); the PGDG jammy binaries are
+  // linked against OpenSSL 3 (verified by the Fedora spike: initdb failed
+  // with `libssl.so.3: cannot open shared object file`).
+  'libssl.so.3',
+  'libcrypto.so.3',
 ];
 
 // Ubuntu jammy packages providing the non-glibc shared-library closure the
@@ -150,6 +155,13 @@ const RUNTIME_LIB_ARTIFACTS = [
     sha256: '56573c81b5dd84817882400cfea49fe671f5e6cfdd0f88b5d3a894c08b150462',
     url: 'https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-12/libatomic1_12.3.0-1ubuntu1%7e22.04.3_amd64.deb',
     prefixes: ['libatomic.so'],
+  },
+  {
+    id: 'libssl3',
+    version: '3.0.2-0ubuntu1.31',
+    sha256: 'b8ace115e360edf9e1da646a5a3c8f5fa8f721b9db613081a81634039b7a868e',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.2-0ubuntu1.31_amd64.deb',
+    prefixes: ['libssl.so.3', 'libcrypto.so.3'],
   },
 ];
 
