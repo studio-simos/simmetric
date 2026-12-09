@@ -149,7 +149,17 @@ schema engine inside `@prisma/engines`. The self-contained requirement is not
 weakened: PostgreSQL + pgvector, the Node sidecars, Prisma, `sharp`, `rrf.node`,
 tessdata and both ONNX models stay in the artifact.
 
-<!-- MEASURED-SIZES -->
+| Artifact | Measured (265-06, 2026-12-09) | Budget |
+|----------|-------------------------------|--------|
+| `.deb` (xz level 6) | 590,778,708 B (563.4 MiB) | ≤ 600 MiB |
+| AppImage | 676,133,368 B (644.8 MiB) | ≤ 1.0 GiB (target ≤ 900 MiB) |
+
+The 265-04 build, before this pruning pass and Debian xz compression, measured
+1,086,460,722 B (1.01 GiB) for the `.deb` and 873,150,968 B (833 MiB) for the
+AppImage. The 265-06 pass removed 904.5 MiB from the staged runtime (dev trees,
+foreign-platform ONNX binaries, browser ONNX WASM, source maps, and the
+non-PostgreSQL Prisma query compilers) and recompressed the `.deb` with xz; both
+artifacts are now under their budget with the full runtime retained.
 
 ## Known limits
 
