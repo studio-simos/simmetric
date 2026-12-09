@@ -569,7 +569,7 @@ async function runSmoke(opts) {
       report.fail('wizard-initialize', 'could not read DATABASE_URL from the API sidecar /proc environ');
       return 1;
     }
-    const init = await apiJson({
+    const initializeRequest = {
       port: nitro,
       method: 'POST',
       path: '/api/system/initialize',
@@ -586,9 +586,21 @@ async function runSmoke(opts) {
           VECTOR_DB_URL: databaseUrl,
         },
       },
-    });
+    };
+    // The async boot chain may still be writing system config when the first
+    // request lands; a transient 5xx from that window is retried, not hidden.
+    let init = null;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      init = await apiJson(initializeRequest);
+      if (init.status < 500) break;
+      if (attempt < 3) await sleep(2000);
+    }
     if (init.status !== 200 && init.status !== 201) {
-      report.fail('wizard-initialize', `POST /api/system/initialize -> ${init.status}: ${init.text.slice(0, 200)}`);
+      const serverLog = tailLog(path.join(dataRoot, 'logs', 'server.log'), 15);
+      report.fail(
+        'wizard-initialize',
+        `POST /api/system/initialize -> ${init.status}: ${init.text.slice(0, 200)}${serverLog ? `\n${serverLog}` : ''}`,
+      );
       return 1;
     }
     report.pass('wizard-initialize', `status ${init.status}`);
