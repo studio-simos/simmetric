@@ -331,6 +331,139 @@ function formatLine(name, value) {
   return value.status + ' ' + label + (value.detail ? ' (' + value.detail + ')' : '');
 }
 
+// A container name comes from argv or from `docker ps`; it reaches
+// `execFileSync` as an argument, never a shell string, but it is still
+// validated so a stray metacharacter cannot be mistaken for a supported name.
+const CONTAINER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const POSTGRES_SERVICE_FILTER = 'label=com.docker.compose.service=postgres';
+const POSTGRES_USER = 'simmetricchat';
+const POSTGRES_DB = 'simmetricchat';
+const PG_MAJOR = '19';
+const PGVECTOR_VERSION = '0.8.7';
+
+/**
+ * Reject a container name before it reaches Docker. A usage error (exit 2)
+ * is the only safe outcome for an unusable name.
+ * @param {unknown} name
+ */
+function assertSafeContainerName(name) {
+  if (typeof name !== 'string' || !CONTAINER_NAME_RE.test(name)) {
+    throw new UsageError('invalid --postgres-container: ' + JSON.stringify(name));
+  }
+}
+
+/** First non-empty line of a stderr blob, truncated for the printed line. */
+function firstLine(text) {
+  const line = String(text || '')
+    .split('\n')
+    .map((value) => value.trim())
+    .find(Boolean);
+  return line ? truncate(line) : '';
+}
+
+/**
+ * Run a Docker command through the injected exec. Returns a discriminated
+ * result instead of throwing: ENOENT is named for the caller, never a skip.
+ * @param {Function} execImpl
+ * @param {string[]} args
+ * @returns {{ok: true, stdout: string}|{ok: false, detail?: string, dockerMissing?: boolean}}
+ */
+function runDocker(execImpl, args) {
+  try {
+    const out = execImpl('docker', args, { encoding: 'utf8' });
+    if (out && typeof out === 'object' && 'status' in out) {
+      if (out.status !== 0) {
+        return { ok: false, detail: firstLine(out.stderr) || 'exit ' + out.status };
+      }
+      return { ok: true, stdout: String(out.stdout || '') };
+    }
+    return { ok: true, stdout: String(out == null ? '' : out) };
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: false, dockerMissing: true };
+    return { ok: false, detail: truncate(err && err.message) };
+  }
+}
+
+/**
+ * Discover the PostgreSQL container. Coolify generates `container_name`, so
+ * the template omits it; the Compose label is the stable identity. More than
+ * one match is ambiguous and must be resolved with the explicit flag.
+ * @param {{execImpl?: Function}} [opts]
+ * @returns {{status: string, container?: string, detail: string|null, name: string|null}}
+ */
+function resolvePostgresContainer(opts = {}) {
+  const execImpl = opts.execImpl || execFileSync;
+  const listed = runDocker(execImpl, [
+    'ps',
+    '--filter',
+    POSTGRES_SERVICE_FILTER,
+    '--format',
+    '{{.Names}}',
+  ]);
+  if (!listed.ok) {
+    if (listed.dockerMissing) return result('FAIL', 'binary not found on PATH', 'docker');
+    return result('FAIL', listed.detail, 'postgres-container');
+  }
+  const names = listed.stdout
+    .split('\n')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (names.length === 0) {
+    return result(
+      'FAIL',
+      'no running postgres container (' + POSTGRES_SERVICE_FILTER + '); pass --postgres-container <name>',
+      'postgres-container',
+    );
+  }
+  if (names.length > 1) {
+    throw new UsageError(
+      'multiple postgres containers found (' +
+        names.join(', ') +
+        '); pass --postgres-container <name>',
+    );
+  }
+  return { status: 'PASS', container: names[0], detail: null, name: null };
+}
+
+/**
+ * Check PostgreSQL 19 and pgvector 0.8.7 on the deployed container. Two
+ * `psql -tAc` queries through `docker exec` with an argument array.
+ * @param {string} container
+ * @param {{execImpl?: Function}} [opts]
+ * @returns {{status: string, detail: string|null, name: string|null}}
+ */
+function checkPostgresVersion(container, opts = {}) {
+  assertSafeContainerName(container);
+  const execImpl = opts.execImpl || execFileSync;
+  const psqlArgs = ['exec', container, 'psql', '-U', POSTGRES_USER, '-d', POSTGRES_DB, '-tAc'];
+
+  const version = runDocker(execImpl, psqlArgs.concat('SHOW server_version;'));
+  if (!version.ok) {
+    if (version.dockerMissing) return result('FAIL', 'binary not found on PATH', 'docker');
+    return result('FAIL', version.detail);
+  }
+  const rawVersion = version.stdout.trim();
+  const major = (rawVersion.match(/^(\d+)/) || [])[1];
+  if (major !== PG_MAJOR) {
+    return result('FAIL', 'expected PostgreSQL major ' + PG_MAJOR + ', got ' + (rawVersion || '(empty)'));
+  }
+
+  const ext = runDocker(
+    execImpl,
+    psqlArgs.concat("SELECT extversion FROM pg_extension WHERE extname='vector';"),
+  );
+  if (!ext.ok) {
+    if (ext.dockerMissing) return result('FAIL', 'binary not found on PATH', 'docker');
+    return result('FAIL', ext.detail);
+  }
+  const extVersion = ext.stdout.trim();
+  if (extVersion !== PGVECTOR_VERSION) {
+    return result('FAIL', 'expected pgvector ' + PGVECTOR_VERSION + ', got ' + (extVersion || '(empty)'));
+  }
+
+  return result('PASS');
+}
+
 /**
  * Run the check set for a phase, in order, printing one line per check.
  * Every check runs even after a failure so the operator sees the whole
@@ -352,6 +485,22 @@ async function runPhase(base, phase, opts = {}) {
     checks.push(['wizard-completed', () => checkWizardCompleted(base, opts)]);
   }
   checks.push(['default-credential', () => checkDefaultCredentialRejected(base, opts)]);
+  if (phase === 'post') {
+    checks.push(['initialize-closed', () => checkInitializeClosed(base, opts)]);
+    checks.push(['register-closed', () => checkRegisterClosed(base, opts)]);
+    checks.push([
+      'postgres-version',
+      async () => {
+        let container = opts.postgresContainer;
+        if (!container) {
+          const resolved = await resolvePostgresContainer(opts);
+          if (resolved.status !== 'PASS') return resolved;
+          container = resolved.container;
+        }
+        return checkPostgresVersion(container, opts);
+      },
+    ]);
+  }
 
   const log = opts.log || ((line) => console.log(line));
   const results = [];
@@ -473,6 +622,10 @@ module.exports = {
   checkDefaultCredentialRejected,
   checkInitializeClosed,
   checkRegisterClosed,
+  assertSafeContainerName,
+  runDocker,
+  resolvePostgresContainer,
+  checkPostgresVersion,
   formatLine,
   runPhase,
   parseArgs,
