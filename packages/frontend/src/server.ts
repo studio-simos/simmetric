@@ -139,7 +139,14 @@ export default {
     // scope. Start reads it through the seam in router.tsx and stamps it on
     // the inline scripts; the same value is the only nonce in the header.
     const nonce = randomBytes(16).toString("base64");
-    const csp = buildAppCsp(nonce, resolveApiOrigin(import.meta.env["VITE_API_BASE"]));
+    // G-265-1: the Nitro child carries SIM_DESKTOP=1 only in the desktop shell,
+    // where the document must reach the Tauri IPC transport. The web build's
+    // connect-src stays byte-identical because the flag is absent there.
+    const csp = buildAppCsp(
+      nonce,
+      resolveApiOrigin(import.meta.env["VITE_API_BASE"]),
+      process.env["SIM_DESKTOP"] === "1",
+    );
 
     // Phase 256 (LANG-04, D-01/D-05): resolve the effective language BEFORE the
     // render and carry it in an AsyncLocalStorage, so `getRouter()` can read it

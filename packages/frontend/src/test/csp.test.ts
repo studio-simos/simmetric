@@ -41,6 +41,22 @@ describe("buildAppCsp (Phase 252 / D-06)", () => {
     expect(csp).not.toContain("http");
   });
 
+  it("grants the Tauri IPC transport on the desktop arm only (G-265-1)", () => {
+    const csp = buildAppCsp(NONCE, null, true);
+    expect(csp).toContain("connect-src 'self' ipc: http://ipc.localhost");
+  });
+
+  it("keeps the absolute API origin alongside the IPC grant on the desktop arm", () => {
+    const csp = buildAppCsp(NONCE, "https://api.example.com", true);
+    expect(csp).toContain(
+      "connect-src 'self' ipc: http://ipc.localhost https://api.example.com",
+    );
+  });
+
+  it("the desktop flag defaults off, so the web arm carries no IPC source", () => {
+    expect(buildAppCsp(NONCE, null)).not.toContain("ipc:");
+  });
+
   it("the nonce appears exactly once, in the script grant", () => {
     const csp = buildAppCsp(NONCE, null);
     expect(csp.split("nonce-abc123==").length - 1).toBe(1);

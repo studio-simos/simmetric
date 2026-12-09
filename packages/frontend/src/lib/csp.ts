@@ -14,9 +14,18 @@
  * `'wasm-unsafe-eval'` keeps the WASM scanner alive without enabling general
  * `eval`; inline styles stay allowed because the app and the standalone error
  * page both ship them inline.
+ *
+ * `desktop` (G-265-1) grants the Tauri v2 IPC custom protocol to the document
+ * only when the Nitro child received `SIM_DESKTOP=1`. The default arm is
+ * byte-identical to the web policy.
  */
-export function buildAppCsp(nonce: string, apiOrigin: string | null): string {
-  const connectSrc = apiOrigin ? `'self' ${apiOrigin}` : "'self'";
+export function buildAppCsp(
+  nonce: string,
+  apiOrigin: string | null,
+  desktop = false,
+): string {
+  const sameOrigin = desktop ? "'self' ipc: http://ipc.localhost" : "'self'";
+  const connectSrc = apiOrigin ? `${sameOrigin} ${apiOrigin}` : sameOrigin;
   return [
     "default-src 'self'",
     // 'nonce-<value>' is the per-request grant; wasm-unsafe-eval is required by
