@@ -540,7 +540,7 @@ function fedoraRunScript(artifactName) {
   return `set -euo pipefail
 echo "[run] fedora-45 runtime packages"
 dnf install -y --setopt=install_weak_deps=False \\
-  webkit2gtk4.1 xorg-x11-server-Xvfb dbus gnome-keyring iproute
+  webkit2gtk4.1 xorg-x11-server-Xvfb dbus dbus-daemon gnome-keyring iproute
 dnf install -y --setopt=install_weak_deps=False fuse fuse-libs || true
 useradd -m -u 1000 spike
 cp "/artifacts/${artifactName}" /home/spike/Simmetric-Chat.AppImage
