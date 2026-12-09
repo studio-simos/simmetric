@@ -12,18 +12,21 @@ are not claimed by the harness.
 
 | Artifact | Size | sha256 |
 |----------|------|--------|
-| `Simmetric Chat_0.1.0_amd64.deb` | 589,430,728 B (562.1 MiB) | `6c1bae03b44e1691b4b3b70a2901fce54f81beed3a960e4edd5c0c801b41ad73` |
-| `Simmetric Chat_0.1.0_amd64.AppImage` | 676,137,464 B (644.8 MiB) | `e45ae13a4bd9ae558ead7b04e3b83c3ad83f89191db05f7559272cf57ad79806` |
+| `Simmetric Chat_0.1.0_amd64.deb` | 595,932,416 B (568.3 MiB) | `5a4a03189fd054c09e78890fe4a7558db7b3166c6fcf82d35cb08c5537f8ea98` |
+| `Simmetric Chat_0.1.0_amd64.AppImage` | 678,058,488 B (646.6 MiB) | `04eebcf659fb5bd76d6a4908baeac02410a6ec863baac300fa399a4c21f0a411` |
 
-Both artifacts were rebuilt at the final code-review tree (`be817488b`,
-2026-12-09) after the CR-01..CR-04 fixes, from the same build (ubuntu:22.04,
-Node 26.13.1, PostgreSQL 19.0, pgvector 0.8.7). The AppImage is assembled from
-the `.deb` payload with Tauri's linuxdeploy plugin: linuxdeploy 1-alpha cannot
-resolve the depth of the bundled `node_modules`, and the plugin packs the same
-binary/resources without its dependency pass. Both are within budget after the
-265-06 pruning pass and Debian xz-6 compression: the `.deb` is 562.1 MiB
-(≤ 600 MiB) and the AppImage 644.8 MiB (≤ 1.0 GiB, and under the 900 MiB
-target).
+Both artifacts were rebuilt at the gap-closure tree (`cdf228876`, 2026-12-09),
+which carries the session-restore (G-265-1) and second-launch (G-265-2) fixes,
+from the same build (ubuntu:22.04, Node 26.13.1, PostgreSQL 19.0, pgvector
+0.8.7). The earlier 265-06 build at the final code-review tree (`be817488b`,
+2026-12-09) measured 589,430,728 B (562.1 MiB) for the `.deb` and
+676,137,464 B (644.8 MiB) for the AppImage; that record stays as history. The
+AppImage is assembled from the `.deb` payload with Tauri's linuxdeploy plugin:
+linuxdeploy 1-alpha cannot resolve the depth of the bundled `node_modules`, and
+the plugin packs the same binary/resources without its dependency pass. Both
+rebuilt artifacts are within budget after the 265-06 pruning pass and Debian
+xz-6 compression: the `.deb` is 568.3 MiB (≤ 600 MiB) and the AppImage
+646.6 MiB (≤ 1.0 GiB, and under the 900 MiB target).
 
 ## Matrix
 
@@ -40,7 +43,7 @@ LanceDB row runs inside `unshare -n` with egress impossible).
 | fedora-45 | lancedb | 26.13.1 | 19.0 | n/a | PASS | PASS | PASS | PENDING | PASS | PASS | n/a | PASS | PASS |
 
 Machine evidence per row (from `src-tauri/target/spike-report.json`,
-generated 2026-12-09T13:33:51Z):
+generated 2026-12-09T15:57:53Z by the gap-closure rebuild):
 
 - **Fresh first boot:** every row's data dir was absent before launch
   (`fresh-data-dir` PASS) and the shell booted and created the application

@@ -118,10 +118,25 @@ re-run idempotently at boot.
 4. Start it again.
 
 The data directory, the workspace, a chat and the admin session survive, and
-`/setup` is not shown again. If the app is still running, a second launch
-unminimizes and raises it when the compositor allows it, requests critical user
-attention otherwise, and then exits, so the replacement never races a live
-cluster.
+`/setup` is not shown again. The admin session survives because it is stored in
+the OS keyring rather than in the window's per-origin storage (see "Session and
+restart" below). If the app is still running, a second launch unminimizes and
+raises it when the compositor allows it, requests critical user attention
+otherwise, and then exits, so the replacement never races a live cluster.
+
+### Session and restart
+
+The window loads the app over a loopback origin whose port changes on every
+launch (D-08), so the webview's per-origin `localStorage` cannot be the durable
+session store. The desktop shell keeps the admin JWT in the OS keyring instead
+(service `simmetric-chat`, account `session_token`) and restores it before the
+auth gate decides between `/login` and the workspace, so a restart opens the
+workspace rather than the login page. Login, logout and every `401` mirror the
+change to the keyring: logout and `401` clear both the `localStorage` copy and
+the keyring copy. No plaintext file is written, and the existing fail-closed
+keyring behaviour still applies — without a Secret Service the app stops with
+an actionable error instead of falling back to disk. This is what makes the
+manual AppImage replacement preserve the admin session.
 
 ## Models and air gap
 
@@ -153,19 +168,23 @@ schema engine inside `@prisma/engines`. The self-contained requirement is not
 weakened: PostgreSQL + pgvector, the Node sidecars, Prisma, `sharp`, `rrf.node`,
 tessdata and both ONNX models stay in the artifact.
 
-| Artifact | Measured (final tree, 2026-12-09) | sha256 | Budget |
-|----------|-----------------------------------|--------|--------|
-| `.deb` (xz level 6) | 589,430,728 B (562.1 MiB) | `6c1bae03b44e1691b4b3b70a2901fce54f81beed3a960e4edd5c0c801b41ad73` | ≤ 600 MiB |
-| AppImage | 676,137,464 B (644.8 MiB) | `e45ae13a4bd9ae558ead7b04e3b83c3ad83f89191db05f7559272cf57ad79806` | ≤ 1.0 GiB (target ≤ 900 MiB) |
+| Artifact | Measured (gap-closure tree, 2026-12-09) | sha256 | Budget |
+|----------|-----------------------------------------|--------|--------|
+| `.deb` (xz level 6) | 595,932,416 B (568.3 MiB) | `5a4a03189fd054c09e78890fe4a7558db7b3166c6fcf82d35cb08c5537f8ea98` | ≤ 600 MiB |
+| AppImage | 678,058,488 B (646.6 MiB) | `04eebcf659fb5bd76d6a4908baeac02410a6ec863baac300fa399a4c21f0a411` | ≤ 1.0 GiB (target ≤ 900 MiB) |
 
-Both artifacts were rebuilt at the final code-review tree (`be817488b`,
-2026-12-09) after the CR-01..CR-04 fixes. The 265-04 build, before this pruning
-pass and Debian xz compression, measured 1,086,460,722 B (1.01 GiB) for the
-`.deb` and 873,150,968 B (833 MiB) for the AppImage. The 265-06 pass removed
-904.5 MiB from the staged runtime (dev trees, foreign-platform ONNX binaries,
-browser ONNX WASM, source maps, and the non-PostgreSQL Prisma query compilers)
-and recompressed the `.deb` with xz; both artifacts are under their budget with
-the full runtime retained.
+Both artifacts were rebuilt at the gap-closure tree (`cdf228876`, 2026-12-09),
+which carries the session-restore (G-265-1) and second-launch (G-265-2) fixes,
+with the same `ubuntu:22.04` container pipeline used by the 265-06 build. The
+earlier build at the final code-review tree (`be817488b`, 2026-12-09) measured
+589,430,728 B for the `.deb` and 676,137,464 B for the AppImage; that record
+stays as history. The 265-04 build, before the pruning pass and Debian xz
+compression, measured 1,086,460,722 B (1.01 GiB) for the `.deb` and
+873,150,968 B (833 MiB) for the AppImage. The 265-06 pass removed 904.5 MiB
+from the staged runtime (dev trees, foreign-platform ONNX binaries, browser
+ONNX WASM, source maps, and the non-PostgreSQL Prisma query compilers) and
+recompressed the `.deb` with xz; both rebuilt artifacts are under their budget
+with the full runtime retained.
 
 ## Known limits
 
