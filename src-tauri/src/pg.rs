@@ -320,6 +320,25 @@ pub fn start_pg(
     cmd.spawn()
 }
 
+/// `pg_isready` arguments for server readiness.
+///
+/// The probe targets the `postgres` maintenance database, which `initdb`
+/// always creates. Probing the application database would fail on a fresh
+/// cluster (it is created afterwards by [`ensure_database`]) even though the
+/// server is healthy.
+pub fn readiness_args(socket_dir: &Path, port: u16) -> Vec<OsString> {
+    vec![
+        os("-h"),
+        os(socket_dir),
+        os("-p"),
+        os(port.to_string()),
+        os("-U"),
+        os(PG_SUPERUSER),
+        os("-d"),
+        os("postgres"),
+    ]
+}
+
 /// Poll `pg_isready` over the trust Unix socket every 250 ms.
 pub fn wait_ready(
     layout: &PgLayout,
@@ -330,16 +349,7 @@ pub fn wait_ready(
     let start = Instant::now();
     let mut last = String::new();
     while start.elapsed() < timeout {
-        let args = vec![
-            os("-h"),
-            os(socket_dir),
-            os("-p"),
-            os(port.to_string()),
-            os("-U"),
-            os(PG_SUPERUSER),
-            os("-d"),
-            os(PG_DATABASE),
-        ];
+        let args = readiness_args(socket_dir, port);
         match pg_command(layout, &layout.pg_isready(), &args).output() {
             Ok(out) if out.status.success() => return Ok(()),
             Ok(out) => {
@@ -483,6 +493,19 @@ mod tests {
         assert!(joined.contains("--auth-local=trust"));
         assert!(joined.contains("--auth-host=scram-sha-256"));
         assert!(!joined.contains("hunter2"), "no password in argv");
+    }
+
+    #[test]
+    fn readiness_probes_the_postgres_database_not_the_app_database() {
+        // A fresh cluster has no `simmetricchat` database yet; probing it makes
+        // pg_isready fail on a healthy server (observed on the AppImage).
+        let joined =
+            args_strings(&readiness_args(Path::new("/data/pgdata/sock"), 55432)).join(" ");
+        assert!(joined.contains("-d postgres"), "{joined}");
+        // The role is also named simmetricchat; assert the -d pair, not the name.
+        assert!(!joined.contains("-d simmetricchat"), "{joined}");
+        assert!(joined.contains("-h /data/pgdata/sock"), "{joined}");
+        assert!(joined.contains("-p 55432"), "{joined}");
     }
 
     #[test]
