@@ -22,20 +22,39 @@ pub const KEYRING_SERVICE: &str = "simmetric-chat";
 #[derive(Debug)]
 pub enum SecretError {
     /// The platform credential store could not be reached (Secret Service
-    /// absent or locked). Fail closed; never fall back to a file.
-    KeyringUnavailable(String),
+    /// absent or locked). The shell fails closed; it never falls back to a
+    /// plaintext file.
+    KeyringUnavailable {
+        /// The keyring service the shell owns (`KEYRING_SERVICE`).
+        service: &'static str,
+        /// The underlying DBus/keyring failure, for the boot log.
+        detail: String,
+    },
     /// The OS random source failed while generating a new secret.
     Random(String),
+}
+
+/// Where the boot error is recorded, named in the fail-closed message so the
+/// user has somewhere actionable to look.
+fn boot_log_hint() -> String {
+    match crate::paths::data_root() {
+        Ok(root) => crate::paths::log_path(&root, "desktop.log")
+            .display()
+            .to_string(),
+        Err(_) => "~/.local/share/simmetric-chat/logs/desktop.log".to_string(),
+    }
 }
 
 impl std::fmt::Display for SecretError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SecretError::KeyringUnavailable(message) => write!(
+            SecretError::KeyringUnavailable { service, detail } => write!(
                 f,
-                "System keyring unavailable: {message}. Start the Secret Service \
-                 (GNOME Keyring or KWallet) and retry; Simmetric Chat does not \
-                 fall back to a plaintext file."
+                "System keyring unavailable for service '{service}': {detail}. \
+                 Start the Secret Service (GNOME Keyring or KWallet) and retry; \
+                 Simmetric Chat never falls back to a plaintext file. \
+                 Boot log: {}",
+                boot_log_hint()
             ),
             SecretError::Random(message) => {
                 write!(f, "Could not generate a secret: {message}")
@@ -79,9 +98,10 @@ impl std::fmt::Debug for SecretBundle {
 /// Get a keyring entry, mapping an unavailable store to a fail-closed error.
 fn entry(account: &str) -> Result<keyring::Entry, SecretError> {
     keyring::Entry::new(KEYRING_SERVICE, account).map_err(|err| {
-        SecretError::KeyringUnavailable(format!(
-            "could not open entry '{KEYRING_SERVICE}'/'{account}': {err}"
-        ))
+        SecretError::KeyringUnavailable {
+            service: KEYRING_SERVICE,
+            detail: format!("could not open entry '{KEYRING_SERVICE}'/'{account}': {err}"),
+        }
     })
 }
 
@@ -132,15 +152,17 @@ pub fn load_or_create(account: &str) -> Result<String, SecretError> {
         Err(keyring::Error::NoEntry) => {
             let value = generate_secret()?;
             entry.set_password(&value).map_err(|err| {
-                SecretError::KeyringUnavailable(format!(
-                    "could not persist '{KEYRING_SERVICE}'/'{account}': {err}"
-                ))
+                SecretError::KeyringUnavailable {
+                    service: KEYRING_SERVICE,
+                    detail: format!("could not persist '{KEYRING_SERVICE}'/'{account}': {err}"),
+                }
             })?;
             Ok(value)
         }
-        Err(err) => Err(SecretError::KeyringUnavailable(format!(
-            "could not read '{KEYRING_SERVICE}'/'{account}': {err}"
-        ))),
+        Err(err) => Err(SecretError::KeyringUnavailable {
+            service: KEYRING_SERVICE,
+            detail: format!("could not read '{KEYRING_SERVICE}'/'{account}': {err}"),
+        }),
     }
 }
 
@@ -230,6 +252,31 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '='),
             "valid base64 alphabet: {secret}"
+        );
+    }
+
+    #[test]
+    fn keyring_error_names_the_service_secret_service_and_log_path() {
+        let err = SecretError::KeyringUnavailable {
+            service: KEYRING_SERVICE,
+            detail: "DBus session bus is not reachable".to_string(),
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("Secret Service"),
+            "names the Secret Service requirement: {message}"
+        );
+        assert!(
+            message.contains(KEYRING_SERVICE),
+            "names the service: {message}"
+        );
+        assert!(
+            message.contains("desktop.log"),
+            "names the boot log to inspect: {message}"
+        );
+        assert!(
+            message.contains("plaintext"),
+            "states there is no plaintext fallback: {message}"
         );
     }
 }
