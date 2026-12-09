@@ -1,36 +1,100 @@
 # Tauri desktop spike — TAURI-01 evidence matrix
 
-Dated: 2026-12-08
+Dated: 2026-12-09
 
-This is the dated evidence skeleton for the desktop runtime. It is finalized by
-plan 265-04, which fills every cell from an executed run and records the
-GO/NO-GO decision. A cell is never filled from a build that did not execute the
-step: per distro means per distro (D-11, D-12).
+This is the dated evidence record for the desktop runtime. Every cell comes
+from an executed run of the packaged artifact: per distro means per distro
+(D-11, D-12). Machine rows were produced by `scripts/tauri/spike-matrix.cjs`
+and `scripts/tauri/smoke-desktop.cjs`; the manual rows are human checks and
+are not claimed by the harness.
+
+## Artifacts
+
+| Artifact | Size | sha256 |
+|----------|------|--------|
+| `Simmetric Chat_0.1.0_amd64.deb` | 1,086,498,938 B (1.01 GiB) | `a756fc75b18ec9fd9af98efbb8fbda778cd88c000e432b4ee9d5e4f38980872a` |
+| `Simmetric Chat_0.1.0_amd64.AppImage` | 873,138,680 B (833 MiB) | `540dabb641c4b7f2dc0d5741ad03193a2935bc3e89893c3653f1acc9ff29f7f7` |
+
+Both artifacts were produced from the same build (ubuntu:22.04, Node 26.13.1,
+PostgreSQL 19.0, pgvector 0.8.7). The AppImage is assembled from the `.deb`
+payload with Tauri's linuxdeploy plugin: linuxdeploy 1-alpha cannot resolve
+the depth of the bundled `node_modules`, and the plugin packs the same
+binary/resources without its dependency pass. Measured size budget: AppImage
+within the ≤ 1.0 GiB target; `.deb` exceeds the 600 MiB target and is recorded
+for the 265-06 pruning/reporting gate.
 
 ## Matrix
 
-| Distro | Node 26.13.1 | PostgreSQL 19.0 | pgvector 0.8.7 | initdb | migrations | wizard `/setup` | chat | RAG | HNSW | shutdown |
-|--------|--------------|-----------------|---------------|--------|------------|-----------------|------|-----|------|----------|
-| ubuntu-22.04 | pending | pending | pending | pending | pending | pending | pending | pending | pending | pending |
-| fedora-45 | pending | pending | pending | pending | pending | pending | pending | pending | pending | pending |
+Vectors: `pgvector` exercises `CREATE EXTENSION vector`, the
+`chunk_vectors_384` table and its HNSW index through the bundled `psql` on the
+trust socket; `lancedb` exercises the collector's ONNX/LanceDB path (the
+LanceDB row runs inside `unshare -n` with egress impossible).
 
-Decision: PENDING — finalized by 265-04
+| Distro | Provider | Node | PostgreSQL | pgvector | initdb | migrations | wizard `/setup` | chat | RAG ingest | search | HNSW | shutdown | Result |
+|--------|----------|------|------------|----------|--------|------------|-----------------|------|------------|--------|------|----------|--------|
+| ubuntu-22.04 | pgvector | 26.13.1 | 19.0 | 0.8.7 | PASS | PASS | PASS | PENDING | PASS | PASS | PASS | PASS | PASS |
+| ubuntu-22.04 | lancedb | 26.13.1 | 19.0 | n/a | PASS | PASS | PASS | PENDING | PASS | PASS | n/a | PASS | PASS |
+| fedora-45 | pgvector | 26.13.1 | 19.0 | 0.8.7 | PASS | PASS | PASS | PENDING | PASS | PASS | PASS | PASS | PASS |
+| fedora-45 | lancedb | 26.13.1 | 19.0 | n/a | PASS | PASS | PASS | PENDING | PASS | PASS | n/a | PASS | PASS |
+
+Machine evidence per row (from `src-tauri/target/spike-report.json`,
+generated 2026-12-09T00:57:41Z):
+
+- **Both distros, both providers:** booted as a non-root uid (1000);
+  `runtime.json` mode 0600 with three sidecars; Nitro `/healthz` echoed the
+  per-process nonce; `/api/system/initialize` returned 201 and
+  `is-initialized` flipped to true; login, project, workspace and multipart
+  document upload succeeded; the collector ingested one chunk and the document
+  reached `completed`; the collector query returned 1 hit at 384 dimensions;
+  all four app-owned listeners were on `127.0.0.1`; no secret appeared in any
+  `/proc/<pid>/cmdline`; SIGTERM exited the app, all three sidecars and
+  PostgreSQL within 30 s.
+- **pgvector arm:** `vector 0.8.7`, `chunk_vectors_384` with 1 row and HNSW
+  index `chunk_vectors_384_embedding_hnsw` on both distros.
+- **lancedb arm:** the collector query returned 1 hit with egress blocked by
+  `unshare -n`.
+- **Fedora library closure:** bundled `postgres`, `initdb` and `psql` resolve
+  every soname (`ldd` shows no `not found`), including the jammy
+  `libssl.so.3`/`libcrypto.so.3` that Fedora 45 no longer ships (OpenSSL 4).
+
+## Manual checks (human)
+
+These are not confirmable from the headless Xvfb matrix and are recorded as
+human checks. They are the only outstanding evidence for D-12.
+
+| Check | Distros | Status | Instruction |
+|-------|---------|--------|-------------|
+| Splash + main window render | ubuntu-22.04, fedora-45 | PENDING | Open the artifact on a real desktop session; confirm the splash progresses (PostgreSQL → migrations → server → window) and `/setup` renders. |
+| Chat turn with a real local Ollama | ubuntu-22.04, fedora-45 | PENDING | Complete `/setup` with an Ollama endpoint that has a model, send one message, confirm the streamed reply. |
 
 ## Accepted out-of-matrix risk (D-03)
 
 pgvector 0.8.7 on PostgreSQL 19 is an accepted, documented out-of-matrix risk:
 PGDG compiles and ships the package, but upstream pgvector does not declare
 PostgreSQL 19 support. This follows the same model as the already-accepted
-Prisma 7.10.1-on-PostgreSQL-19 risk recorded for the deploy templates. The spike
-proves `CREATE EXTENSION vector` and an HNSW index on both distros before the
-decision is taken; the acceptance is dated 2026-12-08 and is revisited when
-upstream declares or drops PG19 support.
+Prisma 7.10.1-on-PostgreSQL-19 risk recorded for the deploy templates. The
+spike measured `CREATE EXTENSION vector` (0.8.7) and the `chunk_vectors_384`
+HNSW index on **both** Ubuntu 22.04 and Fedora 45 on 2026-12-09. The acceptance
+is dated 2026-12-09 and is revisited when upstream declares or drops PG19
+support.
 
 ## Payload provenance
 
 The pinned artifacts and their sha256 values live in
-`scripts/tauri/prepare-desktop.cjs` and are checked before any extraction. The
-payload proof from plan 265-01 runs `initdb`, `CREATE EXTENSION vector` and an
-HNSW index on ubuntu:22.04 as a non-root account, plus the bundled Node
-`--version`. The full boot path, TCP authentication, Fedora 45 library closure
-and the wizard/chat/RAG cells are exercised by 265-04.
+`scripts/tauri/prepare-desktop.cjs` and are checked before any extraction.
+The spike's build added the Fedora-45 closure the initial research missed:
+OpenSSL 4 (no `libssl.so.3`/`libcrypto.so.3`), so the jammy `libssl3`
+(`3.0.2-0ubuntu1.31`) is staged with the other libraries and placed on the
+schema engine's `LD_LIBRARY_PATH` as well as the PostgreSQL tools'.
+
+## Decision
+
+Decision: NO-GO
+
+The machine evidence passes on both distros and both vector arms. The
+recorded decision stays **NO-GO** until the two manual checks above — a real
+local Ollama chat turn and the visual splash/window rendering — are confirmed
+on Ubuntu 22.04 and Fedora 45 (D-12). Failing step: manual chat/window
+confirmation on ubuntu-22.04 and fedora-45. The blocking-human checkpoint
+ratifies GO (with those checks confirmed) or NO-GO; no installer, updater or
+publication plan may start before that ratification.
