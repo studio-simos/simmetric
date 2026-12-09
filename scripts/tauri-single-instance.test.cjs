@@ -37,7 +37,7 @@ const CARGO = path.join(REPO_ROOT, 'src-tauri', 'Cargo.toml');
 
 // `src-tauri/` is excluded from the publication tree until TAURI-05 lifts it
 // (prepare-public-release.cjs). In that tree the source is absent, so this
-// gate is a loud skip, exactly like tauri-frozen.test.cjs.
+// gate is a loud skip, exactly like the other src-tauri self-tests.
 if (!fs.existsSync(LIB_RS) || !fs.existsSync(CARGO)) {
   console.log('SKIP src-tauri is not part of the publication tree');
   console.log('\ntauri-single-instance self-test: OK');

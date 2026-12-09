@@ -5,8 +5,8 @@
   "identifier": "com.simmetric-chat.desktop",
   "mainBinaryName": "simmetric-chat",
   "build": {
-    "beforeBuildCommand": "node scripts/tauri-frozen.cjs && pnpm build",
-    "beforeDevCommand": "node scripts/tauri-frozen.cjs && ( pnpm --filter server dev & pnpm --filter collector dev & sleep 3 )",
+    "beforeBuildCommand": "pnpm build",
+    "beforeDevCommand": "( pnpm --filter server dev & pnpm --filter collector dev & sleep 3 )",
     "devUrl": "http://localhost:5173",
     "frontendDist": "splash-dist"
   },
