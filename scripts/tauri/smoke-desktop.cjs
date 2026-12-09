@@ -812,7 +812,7 @@ async function runSmoke(opts) {
       port: manifest.collectorPort,
       method: 'POST',
       path: '/api/ingest/query',
-      extraHeaders: { 'X-Collector-Secret': collectorSecret },
+      headers: { 'X-Collector-Secret': collectorSecret },
       json: { query: marker, workspaceId: workspace.id, workspaceName, limit: 5, embeddingModel: EMBEDDING_MODEL },
     });
     const hits = Array.isArray(query.json?.results) ? query.json.results.length : 0;
