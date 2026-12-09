@@ -77,8 +77,10 @@ errors; it renders before PostgreSQL, the server and Nitro exist, so no locale
 catalog is reachable and no new i18n keys ship for it (D-05/D-06).
 
 The loopback ports are chosen per launch (D-08), so the desktop can run next to
-a Docker instance on `3000`/`5432`. A second launch focuses the running window
-and exits (D-09); two PostgreSQL clusters can never share one data tree.
+a Docker instance on `3000`/`5432`. A second launch unminimizes and raises the
+running window when the compositor allows it, requests critical user attention
+otherwise, and always exits without starting a second cluster (D-09); two
+PostgreSQL clusters can never share one data tree.
 
 ## Backup
 
@@ -116,8 +118,10 @@ re-run idempotently at boot.
 4. Start it again.
 
 The data directory, the workspace, a chat and the admin session survive, and
-`/setup` is not shown again. If the app is still running, a second launch only
-focuses it and exits, so the replacement never races a live cluster.
+`/setup` is not shown again. If the app is still running, a second launch
+unminimizes and raises it when the compositor allows it, requests critical user
+attention otherwise, and then exits, so the replacement never races a live
+cluster.
 
 ## Models and air gap
 
@@ -174,6 +178,12 @@ the full runtime retained.
   Secret Service (GNOME Keyring / KWallet). In a minimal session with no Secret
   Service it fails closed with an actionable error and never writes a secret in
   clear text.
+- **Wayland/GNOME focus-stealing prevention**: the compositor may keep the
+  window behind another application when a second launch asks to raise it. The
+  app requests critical user attention instead, and the second launch always
+  exits without racing the cluster.
 - **One cluster per data directory**: this is enforced. A concurrent second
-  instance only focuses the first; it never starts a second cluster.
+  instance unminimizes and raises the first window when the compositor allows
+  it (or requests critical user attention when it does not), then exits; it
+  never starts a second cluster.
 - **Ubuntu 24.04** is not a supported replacement for the 22.04 baseline.

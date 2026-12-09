@@ -77,6 +77,11 @@ const VALUE_ALLOWLIST = new Set([
   "sk_live_ab",
   "sk_live_segreta",
   "xoxb-placeholder",
+  // Rust Tauri session-vault fixture (src-tauri/src/session.rs) — a synthetic
+  // three-segment token with header {"alg":"HS256"}, payload {"userId":"a"} and
+  // signature "signature", used only to exercise the base64url shape check.
+  // Not a real credential.
+  "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiJhIn0.c2lnbmF0dXJl",
 ]);
 
 function listFiles() {
