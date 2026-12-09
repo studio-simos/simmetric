@@ -10,19 +10,29 @@
  * scripts/cargo-license-check.cjs
  *
  * Cargo (Rust) counterpart of scripts/license-policy-check.cjs (Phase 134 /
- * PUB-03-02): runs `cargo metadata` on each Rust crate (packages/wasm-core
- * and packages/wasm-core-node), extracts each CRATE's license field, and
- * enforces the same core allowlist as the npm gate. The native napi binding
- * crate is included because it adds napi/napi-build to the dependency tree;
- * the two Simmetric crates themselves are project code and are skipped.
+ * PUB-03-02): runs `cargo metadata` on each Rust crate (packages/wasm-core,
+ * packages/wasm-core-node and, since Phase 265 / TAURI-05, src-tauri), extracts
+ * each CRATE's license field, and enforces the same core allowlist as the npm
+ * gate. The native napi binding crate is included because it adds
+ * napi/napi-build to the dependency tree; the Simmetric crates themselves
+ * (`simmetric-wasm-core`, `simmetric-wasm-core-node`, `simmetric-chat`) are
+ * project code and are skipped.
  *
  * SPDX parsing note: unlike the npm gate's EXACT string matching
  * (license-checker-rseidelsohn --onlyAllow), cargo license fields are SPDX
  * EXPRESSIONS ("MIT OR Apache-2.0", "(MIT OR Apache-2.0) AND Unicode-3.0").
- * An expression is accepted when EVERY license id inside it is allowlisted
- * (OR/AND both resolve to an allowlisted branch for the ids present). The
- * project's own crate (AGPL-3.0-or-later) is skipped — it is the code under
- * check, not a dependency.
+ * Two normalizations run before parsing:
+ *   1. `/`-separated forms (`MIT/Apache-2.0`, `Apache-2.0 / MIT`) mean a
+ *      disjunction — normalize `/` to ` OR `.
+ *   2. `WITH <exception>` (`Apache-2.0 WITH LLVM-exception`) is a grant of
+ *      ADDITIONAL permissions on the same license id, not a separate license —
+ *      strip the clause and evaluate the base id.
+ * The expression is then read as an OR of AND-groups: a disjunction is
+ * satisfied by ANY acceptable branch (the standard SPDX reading, and what the
+ * npm gate already does for `(MIT OR GPL-3.0-or-later)`), while a conjunction
+ * requires EVERY id to be allowlisted or excepted. A lone unknown id still
+ * fails. The project's own crates (AGPL-3.0-or-later) are skipped — they are
+ * the code under check, not a dependency.
  *
  * Documented exception (mirrors the COPY_VERDICTS pattern in
  * scripts/license-policy-check.cjs):
@@ -46,8 +56,9 @@ const ROOT = path.resolve(__dirname, '..');
 const CRATE_DIRS = [
   path.join(ROOT, 'packages', 'wasm-core'),
   path.join(ROOT, 'packages', 'wasm-core-node'),
+  path.join(ROOT, 'src-tauri'),
 ];
-const PROJECT_CRATES = new Set(['simmetric-wasm-core', 'simmetric-wasm-core-node']);
+const PROJECT_CRATES = new Set(['simmetric-wasm-core', 'simmetric-wasm-core-node', 'simmetric-chat']);
 
 // Core allowlist (D-02) — the same 8 licenses as the npm gate.
 const ALLOWLIST = new Set([
@@ -66,28 +77,95 @@ const ALLOWLIST = new Set([
 // silent passes — every non-standard id is recorded here, like COPY_VERDICTS).
 const EXCEPTIONS = {
   'Unicode-3.0': [
-    'unicode-ident — Unicode Character Database terms (Unicode-3.0) alongside',
-    '  its MIT OR Apache-2.0 grant; permissive UCD terms, required by',
-    '  proc-macro2/syn. Approved addendum (see file header).',
+    'unicode-ident (and the ICU4X `icu_*`/`zerovec` family in the Tauri tree) —',
+    '  Unicode Character Database terms (Unicode-3.0) alongside a permissive',
+    '  MIT/Apache grant; permissive UCD terms, required by proc-macro2/syn.',
+    '  Approved addendum (see file header).',
+  ].join('\n'),
+  'MPL-2.0': [
+    'cssparser, cssparser-macros, dtoa-short, option-ext, selectors — Mozilla',
+    '  Public License 2.0, a FILE-LEVEL weak copyleft. Used unmodified as',
+    '  transitive dependencies of the Tauri/GTK stack; the MPL obligations',
+    '  attach to the individual files and are satisfied by shipping the',
+    '  unmodified crates.',
+  ].join('\n'),
+  'CDLA-Permissive-2.0': [
+    'webpki-root-certs — Community Data License Agreement, Permissive 2.0 (a',
+    '  permissive DATA license). Recorded for the optional Tauri updater tree',
+    '  (tauri-plugin-updater); it is not present in the current shell resolve,',
+    '  so the exception keeps the gate ready when the updater lands. Approved',
+    '  addendum (see file header).',
+  ].join('\n'),
+  'MIT-0': [
+    'constant_time_eq, dunce — the composite "CC0-1.0 OR MIT-0 OR Apache-2.0";',
+    '  MIT-0 is the zero-clause MIT variant (public-domain-equivalent), and all',
+    '  three branches are permissive.',
+  ].join('\n'),
+  'Zlib': [
+    'foldhash, zlib-rs (and the "Zlib OR Apache-2.0 OR MIT" / "MIT OR Zlib OR',
+    '  Apache-2.0" disjunctions) — the zlib license is OSI-approved and',
+    '  permissive: no copyleft, no obligation beyond preserving the notice.',
   ].join('\n'),
 };
 
+/**
+ * Normalize an SPDX license expression before splitting:
+ *   - `/` between ids is a disjunction (`MIT/Apache-2.0` → `MIT OR Apache-2.0`)
+ *   - `WITH <SPDX-exception>` grants extra permissions on the SAME license, so
+ *     drop it (`Apache-2.0 WITH LLVM-exception` → `Apache-2.0`).
+ */
+function normalizeExpression(expr) {
+  return expr.replace(/\s+WITH\s+[A-Za-z0-9.+-]+/gi, '').replace(/\//g, ' OR ');
+}
+
 /** Extract every license id token from an SPDX expression string. */
 function licenseIds(expr) {
-  return expr
+  return normalizeExpression(expr)
     .split(/\s+(?:OR|AND|WITH)\s+/i)
     .map((s) => s.trim().replace(/^[({]+|[)}]+$/g, '').trim())
     .filter(Boolean);
 }
 
+/** Split a normalized expression into its top-level OR branches (paren-aware). */
+function splitTopLevelOr(expr) {
+  const tokens = expr.match(/\(|\)|[^\s()]+/g) || [];
+  const groups = [];
+  let depth = 0;
+  let current = '';
+  for (const token of tokens) {
+    if (token === '(') {
+      depth += 1;
+      current += ` ${token}`;
+    } else if (token === ')') {
+      depth = Math.max(0, depth - 1);
+      current += ` ${token}`;
+    } else if (depth === 0 && token.toUpperCase() === 'OR') {
+      groups.push(current);
+      current = '';
+    } else {
+      current += ` ${token}`;
+    }
+  }
+  groups.push(current);
+  return groups.map((group) => group.trim()).filter(Boolean);
+}
+
+/** A conjunction: every id must be allowlisted or explicitly excepted. */
+function evaluateAndGroup(ids) {
+  const bad = ids.filter((id) => !ALLOWLIST.has(id) && !(id in EXCEPTIONS));
+  const excepted = ids.filter((id) => id in EXCEPTIONS);
+  return { ok: bad.length === 0, bad, excepted };
+}
+
 /** Pure helper (exported for the self-test): verdict for one crate. */
 function verdictFor(name, licenseExpr) {
   if (!licenseExpr) return { ok: false, reason: 'missing license field' };
-  const ids = licenseIds(licenseExpr);
-  const bad = ids.filter((id) => !ALLOWLIST.has(id) && !(id in EXCEPTIONS));
-  if (bad.length) return { ok: false, reason: `non-allowlisted: ${bad.join(', ')}` };
-  const excepted = ids.filter((id) => id in EXCEPTIONS);
-  return { ok: true, excepted };
+  const groups = splitTopLevelOr(normalizeExpression(licenseExpr));
+  const results = groups.map((group) => evaluateAndGroup(licenseIds(group)));
+  const accepted = results.find((result) => result.ok);
+  if (accepted) return { ok: true, excepted: [...new Set(accepted.excepted)] };
+  const bad = [...new Set(results.flatMap((result) => result.bad))];
+  return { ok: false, reason: `non-allowlisted: ${bad.join(', ')}` };
 }
 
 function main() {
@@ -101,6 +179,8 @@ function main() {
         cwd: crateDir,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
+        // The Tauri dependency graph serialises past the 1 MiB default.
+        maxBuffer: 64 * 1024 * 1024,
       });
     } catch (e) {
       console.error(
@@ -143,4 +223,11 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { licenseIds, verdictFor, ALLOWLIST, EXCEPTIONS };
+module.exports = {
+  licenseIds,
+  verdictFor,
+  normalizeExpression,
+  splitTopLevelOr,
+  ALLOWLIST,
+  EXCEPTIONS,
+};
