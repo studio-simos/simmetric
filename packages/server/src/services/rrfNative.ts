@@ -106,6 +106,9 @@ const DEV_CANDIDATES = [
  * `RRF_NATIVE_PATH` (the shell points it at `runtime/server/native/rrf.node`)
  * first, then the repo-relative dev fallbacks. The optional argument exists so
  * the dev order is assertable without mutating process.env after module load.
+ *
+ * @public — consumed by `rrfNativePath.test.ts` through a runtime `require`,
+ * which knip cannot trace.
  */
 export function nativeCandidates(
   override: string | undefined = process.env["RRF_NATIVE_PATH"],

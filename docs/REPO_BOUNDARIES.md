@@ -32,7 +32,7 @@
 | `packages/collector` (parse→chunk→embed, `:3210`; no Prisma client — it opens a raw `pg` Pool only in the pgvector provider) | chat | chat | ingestion microservice AGPL | keep | ✅ in-place |
 | `packages/frontend` (TanStack Start + Nitro SSR) | chat | chat | admin/chat UI AGPL | keep | ✅ in-place |
 | `packages/widget` (service `:3211` + Preact bundle) | chat | chat | embeddable widget AGPL | keep | ✅ in-place |
-| `src-tauri/` | chat | chat | desktop shell (Rust + node sidecar) | keep | ✅ in-place |
+| `src-tauri/` | chat | chat | Tauri v2 desktop shell — supported `.deb`/AppImage Linux app (Rust shell + bundled Node sidecars; see docs/TAURI_DESKTOP.md) | keep | ✅ in-place |
 | `e2e/` (Playwright specs) | chat | chat | community E2E | keep | ✅ in-place |
 | `docker/` (compose + Dockerfiles, ollama/llmster/minio) | chat | chat | deployment topology AGPL | keep | ✅ in-place |
 | `scripts/` license family (license-policy-check, add-headers, generate-notices, license-check-self, audit-publication-secrets) | chat | chat | license audit gates operate on the VERIFY side; private-key material never here | keep | ✅ in-place |

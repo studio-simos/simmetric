@@ -164,7 +164,7 @@ This runs `turbo dev`, which starts the four services below in parallel plus `@s
 
 The server boots slowly the first time (Prisma connect, auto-seed, license init, pg-boss schedulers). The frontend's dev proxy (`packages/frontend/src/lib/dev-proxy.ts`, wired from `vite.config.ts`) retries connection failures for a few seconds — give the server a moment before assuming it is down.
 
-> **Desktop (Tauri) — frozen in v0.32.** The desktop build is not supported: the frontend writes `.output/` while Tauri's `frontendDist` still points at the removed `dist/`, so both Tauri hooks run the fail-closed guard first and `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` exit non-zero by design. See `src-tauri/FROZEN.md`.
+> **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12 and Fedora 45. Both Tauri hooks run the real commands, so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` build the app from the repository root. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
 
 Verify health:
 

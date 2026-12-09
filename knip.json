@@ -20,9 +20,9 @@
   //    is the Nitro entry), so no static import connects them to the graph.
   //  - Root `scripts/*` + `turbo.json` are root workspace entries or the
   //    utility scripts flag as unused files.
-  //  - `src-tauri/` has no package.json (only tauri.conf.json) — there is
-  //    no workspace surface for knip to analyze there (documented per
-  //    PUB-01's "5 packages + src-tauri" wording).
+  //  - `src-tauri/` is the supported Tauri v2 desktop shell (no package.json,
+  //    only `Cargo.toml` + `tauri.conf.json`) — there is no JS workspace
+  //    surface for knip to analyze there; the Rust side runs `cargo test`.
   //  - jest configs / package.json main fields are auto-detected by knip's
   //    built-in plugins — deliberately NOT repeated here (config hints
   //    flagged the redundant entries).
@@ -163,7 +163,16 @@
       // CLI tool. Knip cannot trace any of the three. Per-file, one reason each.
       "wordpress-plugin/assets/admin.js",
       "wordpress-plugin/block/index.js",
-      "wordpress-plugin/tools/build-zip.mjs"],
+      "wordpress-plugin/tools/build-zip.mjs",
+      // Phase 265: the desktop harnesses are CLI entry points under
+      // `scripts/tauri/`, which the `scripts/*` entry glob does not reach.
+      // spike-matrix.cjs and smoke-desktop.cjs are invoked by hand/CI and import
+      // nothing from an entry; upgrade-smoke.cjs is required by its sibling
+      // self-test, but that test destructures only the subset it pins, so the
+      // remaining CLI/self-test exports read as unused. Per-file, never a glob.
+      "scripts/tauri/spike-matrix.cjs",
+      "scripts/tauri/smoke-desktop.cjs",
+      "scripts/tauri/upgrade-smoke.cjs"],
     "entry": ["turbo.json", "scripts/*"],
       // Root production deps:
       //  - @simmetric-chat/enterprise: the loader require.resolve()s this
@@ -263,7 +272,6 @@
         "@radix-ui/react-hover-card",
         "@radix-ui/react-menubar",
         "@radix-ui/react-navigation-menu",
-        "@radix-ui/react-scroll-area",
         "@radix-ui/react-slider",
         "embla-carousel-react",
         "input-otp",

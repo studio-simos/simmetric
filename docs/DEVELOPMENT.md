@@ -110,9 +110,9 @@ Because of the package-level turbo edges, `pnpm build`, `pnpm lint`, `pnpm typec
 | `pnpm smoke:license-e2e` | License E2E smoke test (server) |
 | `pnpm smoke:multi-instance` | Multi-instance Redis scale smoke — needs Redis on `localhost:6379` |
 | `pnpm audit:secrets` | Publication secret audit over all tracked files (complements the CI gitleaks job) |
-| `pnpm tauri:dev` / `pnpm tauri:build` | Tauri v2 desktop shell — **frozen in v0.32**, so both commands fail loudly by design (see `src-tauri/FROZEN.md`) |
+| `pnpm tauri:dev` / `pnpm tauri:build` | Tauri v2 desktop shell — builds the Linux desktop app (`.deb` + AppImage) from the repository root; see [TAURI_DESKTOP.md](TAURI_DESKTOP.md) |
 
-> **Desktop (Tauri) — frozen in v0.32.** The desktop build is not supported: the frontend now writes `.output/` while Tauri's `frontendDist` still points at the removed `dist/`. Both Tauri hooks run the fail-closed guard (`node scripts/tauri-frozen.cjs`) first, so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` exit non-zero before any compile. Reactivation conditions are in `src-tauri/FROZEN.md`.
+> **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12 and Fedora 45. Both Tauri hooks run the real commands (`beforeBuildCommand = pnpm build`, the unguarded dev command), so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` build the app from the repository root. Install, update and limits are in [TAURI_DESKTOP.md](TAURI_DESKTOP.md); the go/no-go evidence is in [TAURI_SPIKE.md](TAURI_SPIKE.md).
 
 ## Testing Strategy
 

@@ -116,8 +116,9 @@ lifting a hold):
   the collector's Milvus SDK are on a different major and must keep moving — a
   global hold would freeze them too.
 - **Cargo:** disabled entirely (`"cargo": { "enabled": false }`). The Tauri
-  shell is frozen by design and the WASM crate has no cadence that justifies a
-  bot.
+  desktop shell's Rust dependencies ship with the app (see
+  [TAURI_DESKTOP.md](TAURI_DESKTOP.md)) and the WASM crate has no cadence that
+  justifies a bot.
 - **docker-compose:** disabled entirely (`"docker-compose": { "enabled": false }`).
   The Dockerfile manager stays active.
 - **The collector image:** `docker/Dockerfile.collector` is excluded from the

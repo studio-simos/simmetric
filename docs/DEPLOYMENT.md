@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # Deployment
 
-Simmetric Chat deploys as a Docker Compose stack (recommended for production), a single all-in-one container for air-gapped environments, or a Coolify-managed stack. All deployment artifacts live in the `docker/` directory. The Tauri desktop shell in `src-tauri/` is **frozen in v0.32** and is not a supported target (see `src-tauri/FROZEN.md`).
+Simmetric Chat deploys as a Docker Compose stack (recommended for production), a single all-in-one container for air-gapped environments, or a Coolify-managed stack. All Docker deployment artifacts live in the `docker/` directory. Simmetric Chat also ships as a standalone Linux desktop application (Tauri v2, `.deb` and AppImage for Ubuntu 22.04/Debian 12 and Fedora 45); see [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
 
 ## AGPL §13 — source offer for network users
 
@@ -28,7 +28,7 @@ is not AGPL-compliant.
 | **Coolify** | Self-hosted PaaS deployment with Traefik TLS termination | `docker/docker-compose.coolify.yml` + `docker/nginx.coolify.conf` + `docker/templates/nginx.coolify.conf.template` (runbook: [docs/COOLIFY.md](COOLIFY.md)) |
 | **Dev overrides (pure Docker)** | Hot-reload with source mounts for `server` and `collector` on top of the production compose. Both are declared in the `full` + `default` profiles and `frontend` moves behind `frontend-prod`, so the override requires an active profile (`--profile default` or `--profile full`); without one, compose rejects the project because `widget` depends on the profiled `server` | `docker/docker-compose.dev.yml` |
 | **Dev infra only** | Dev-container workflow: Postgres always, Qdrant (`--profile qdrant`) and Milvus (`--profile milvus`) opt-in, app runs on the host (Ollama intentionally host-native) | `docker/docker-compose.infra.yml` |
-| **Tauri desktop** | Standalone desktop application (deb/dmg/msi/appimage) — **frozen in v0.32**, not supported | `src-tauri/` |
+| **Tauri desktop** | Standalone Linux desktop application (`.deb` + AppImage) with the full runtime bundled — supported on Ubuntu 22.04/Debian 12 and Fedora 45 ([guide](TAURI_DESKTOP.md)) | `src-tauri/` |
 
 ### Services in the production compose
 
@@ -248,16 +248,14 @@ Manual steps (rsync the enterprise tree to `/opt/simmetric-enterprise`, the SaaS
 
 ## Tauri desktop shell
 
-> **Desktop (Tauri) — frozen in v0.32.** This deployment target is not supported. The frontend build now writes `packages/frontend/.output/` (Nitro `node-server`) and no longer produces the `dist/` tree `frontendDist` points at, so both Tauri hooks run the fail-closed guard (`node scripts/tauri-frozen.cjs`) first and `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` exit non-zero before any compile. The record, the reason and the reactivation conditions live in `src-tauri/FROZEN.md`. The mechanics below describe the frozen shell for whoever reactivates it.
+Simmetric Chat ships as a standalone Linux desktop application (Tauri v2, `com.simmetric-chat.desktop`, bundle targets `deb` and `appimage`). The installer bundles the whole runtime — Node, PostgreSQL 19 + pgvector, the Prisma CLI, the model cache, the server/collector/Nitro sidecars — so the target needs no Docker, external database or package repository. Install, data directory, backup, the manual AppImage update and the known limits are in [TAURI_DESKTOP.md](TAURI_DESKTOP.md); the TAURI-01 go/no-go evidence and the per-distro matrix are in [TAURI_SPIKE.md](TAURI_SPIKE.md).
 
-`src-tauri/` wraps the web app in a Tauri v2 desktop bundle (`com.simmetric-chat.desktop`, targets `deb`, `dmg`, `msi`, `appimage`).
-
-- **Dev mode** (`pnpm tauri:dev`): `beforeDevCommand` boots the server and collector dev processes (`pnpm --filter server dev & pnpm --filter collector dev & sleep 3`), the window loads `devUrl` `http://localhost:5173` (the Vite frontend). The Node sidecar is only spawned in release builds (`#[cfg(not(debug_assertions))]`).
-- **Release build** (`pnpm tauri:build`): `beforeBuild` runs `pnpm build` for all packages, the window loads the built assets from `frontendDist: ../packages/frontend/dist`, and `src-tauri/src/lib.rs` spawns a **Node sidecar** (`app.shell().sidecar("node")` with `../packages/server/dist/index.js`) so the API server runs alongside the UI. Bundled resources include the server/collector/shared `dist/` trees, `prisma/`, and `.prisma` client artifacts.
+- **Dev mode** (`pnpm tauri:dev`): `beforeDevCommand` boots the server and collector dev processes (`pnpm --filter server dev & pnpm --filter collector dev & sleep 3`), and the window loads `devUrl` `http://localhost:5173` (the Vite frontend).
+- **Release build** (`pnpm tauri:build`): `beforeBuildCommand` runs `pnpm build` for all packages; the window loads the pre-boot splash (`frontendDist: splash-dist`) while `src-tauri/src/lib.rs` starts the bundled runtime (PostgreSQL, the Prisma migrations, the API server, the collector and the Nitro gateway) from the artifact's resource directory.
 
 ```bash
 pnpm tauri:dev     # desktop app in dev mode
-pnpm tauri:build   # production installer bundle
+pnpm tauri:build   # production .deb + AppImage bundle
 ```
 
 <!-- VERIFY: Tauri installer output location and code-signing requirements depend on the target OS and your signing certificates. -->
