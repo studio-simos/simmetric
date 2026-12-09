@@ -70,10 +70,12 @@ generated 2026-12-09T09:32:48Z):
 These are not confirmable from the headless Xvfb matrix and are recorded as
 human checks. They are the only outstanding evidence for D-12.
 
-| Check | Distros | Status | Instruction |
-|-------|---------|--------|-------------|
-| Splash + main window render | ubuntu-22.04, fedora-45 | PENDING | Open the artifact on a real desktop session; confirm the splash progresses (PostgreSQL → migrations → server → window) and `/setup` renders. |
-| Chat turn with a real local Ollama | ubuntu-22.04, fedora-45 | PENDING | Complete `/setup` with an Ollama endpoint that has a model, send one message, confirm the streamed reply. |
+| Check | Distro | Status | Source |
+|-------|--------|--------|--------|
+| Splash + main window render | fedora-45 | CONFIRMED | Owner manual check, 2026-12-09: the generated AppImage showed the splash and the window. |
+| Splash + main window render | ubuntu-22.04 | NOT SEPARATELY REPORTED | The owner ratified GO without a separate Ubuntu 22.04 manual report; not claimed. |
+| Chat turn with a real local Ollama | fedora-45 | CONFIRMED | Owner manual check, 2026-12-09: a streamed chat turn with a local Ollama succeeded. |
+| Chat turn with a real local Ollama | ubuntu-22.04 | NOT SEPARATELY REPORTED | Not separately reported by the owner; not claimed. |
 
 ## Accepted out-of-matrix risk (D-03)
 
@@ -97,12 +99,13 @@ schema engine's `LD_LIBRARY_PATH` as well as the PostgreSQL tools'.
 
 ## Decision
 
-Decision: NO-GO
+Decision: GO
 
-The machine evidence passes on both distros and both vector arms. The
-recorded decision stays **NO-GO** until the two manual checks above — a real
-local Ollama chat turn and the visual splash/window rendering — are confirmed
-on Ubuntu 22.04 and Fedora 45 (D-12). Failing step: manual chat/window
-confirmation on ubuntu-22.04 and fedora-45. The blocking-human checkpoint
-ratifies GO (with those checks confirmed) or NO-GO; no installer, updater or
-publication plan may start before that ratification.
+Owner ratification (2026-12-09): on Fedora 45 the generated AppImage showed
+the splash and the window, and a streamed chat turn with a local Ollama
+succeeded. The Ubuntu 22.04 manual render/chat check was **not separately
+reported** by the owner; it remains unconfirmed and is not claimed here. The
+owner's GO ratifies TAURI-01 on the four PASS machine rows (both distros, both
+vector arms) plus the reported Fedora 45 manual checks. The dated D-03 risk
+acceptance stands; 265-05..265-08 are unblocked and proceed under their own
+gates.
