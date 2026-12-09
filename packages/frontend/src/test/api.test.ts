@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiDelete, apiDownload, apiGet, apiUpload } from "@/lib/api";
+import { ApiError, apiDelete, apiDownload, apiGet, apiPost, apiUpload } from "@/lib/api";
 import { clearToken, getToken, setToken } from "@/lib/auth-token";
 
 const response = (
@@ -171,16 +171,21 @@ describe("api client", () => {
     expect(getToken()).toBeNull();
   });
 
-  it("sends the desktop instance nonce read from the URL fragment", async () => {
+  it("sends the desktop setup token only on the initialize call", async () => {
     fetchMock.mockResolvedValue(response({ ok: true }));
     window.sessionStorage.clear();
     window.location.hash = "#sim-nonce=abc123";
     try {
-      await apiGet("/system/is-initialized");
+      await apiPost("/system/initialize", {});
       const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
       expect((init.headers as Record<string, string>)["X-Sim-Instance-Nonce"]).toBe(
         "abc123",
       );
+
+      fetchMock.mockClear();
+      await apiGet("/auth/me");
+      const other = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      expect((other.headers as Record<string, string>)["X-Sim-Instance-Nonce"]).toBeUndefined();
     } finally {
       window.location.hash = "";
       window.sessionStorage.clear();

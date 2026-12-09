@@ -339,7 +339,10 @@ fn boot(
     // The readiness nonce is echoed by the health endpoints; it must NOT be the
     // credential that authorizes /api/system/initialize. A separate per-launch
     // setup token travels only in the window URL fragment (never to any HTTP
-    // server the shell polls) and authorizes the one bootstrap call.
+    // server the shell polls) and authorizes the one bootstrap call. Boundary:
+    // this defends against different-UID and network callers; a same-UID
+    // process can already read /proc and ptrace this app and is outside the
+    // local-security boundary by construction.
     let setup_token = generate_nonce()?;
     let socket_dir = dirs.pgdata.join("sock");
     let database_url = pg::database_url(ports.pg, &bundle.pg_password);

@@ -104,8 +104,10 @@ router.post("/initialize", async (req: Request, res: Response) => {
     // Desktop: the shell injects the per-launch SETUP TOKEN into the window URL
     // fragment and the /setup page sends it as a header. The token is never
     // echoed by any health endpoint (the readiness nonce is a separate value),
-    // so a co-located process cannot read it and claim the fresh install.
-    // Docker leaves SIM_SETUP_TOKEN unset, so this is a no-op there.
+    // so a different-UID or network caller cannot learn it and claim the fresh
+    // install. A same-UID process is outside the local-security boundary (it
+    // can read /proc and ptrace this app). Docker leaves SIM_SETUP_TOKEN unset,
+    // so this is a no-op there.
     const setupToken = process.env.SIM_SETUP_TOKEN;
     if (setupToken && req.get("x-sim-instance-nonce") !== setupToken) {
       res.status(404).json({ error: "Not found" });

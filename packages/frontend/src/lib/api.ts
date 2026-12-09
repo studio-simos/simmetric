@@ -104,8 +104,11 @@ function captureInstanceNonce(): void {
   }
 }
 
-function instanceNonceHeaders(): Record<string, string> {
+function instanceNonceHeaders(path: string): Record<string, string> {
   if (typeof window === "undefined") return {};
+  // Only the one mutating bootstrap call carries the token. Sending it on
+  // every request would widen its exposure to any header-logging layer.
+  if (path !== "/system/initialize") return {};
   try {
     const value = window.sessionStorage.getItem(INSTANCE_NONCE_KEY);
     return value ? { "X-Sim-Instance-Nonce": value } : {};
@@ -121,7 +124,7 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
     headers: {
       "Content-Type": "application/json",
       ...authHeaders(),
-      ...instanceNonceHeaders(),
+      ...instanceNonceHeaders(path),
       ...(options.headers || {}),
     },
   });
