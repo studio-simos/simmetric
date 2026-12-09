@@ -11,7 +11,7 @@
  * 6 package.json files + CHANGELOG.md and writes them back — the stub captures
  * the writes so tests can assert on the written content.
  *
- * 7 scenarios per the PLAN <behavior> block:
+ * 11 scenarios per the PLAN <behavior> blocks:
  *  1. happy path (1.4.0 → 1.5.0): all 6 pkg version → 1.5.0; CHANGELOG renamed
  *  2. invalid SemVer (1.4, no patch) → exit 1, no writes
  *  3. leading-v strip (v1.5.0 → 1.5.0) → exit 0
@@ -19,6 +19,10 @@
  *  5. idempotent (already 1.4.0, no [Unreleased]) → exit 0, no-op
  *  6. missing version arg → exit 1, usage message
  *  7. CHANGELOG missing [Unreleased] header → exit 1
+ *  8. a missing Tauri manifest is a hard error → exit 1 (never skipped)
+ *  9. FILES carries both Tauri manifests for the version lockstep
+ * 10. happy path: four template project tags move, infra pins untouched
+ * 11. atomicity: a template with three project tags writes nothing
  */
 
 const assert = require('node:assert')
@@ -65,6 +69,44 @@ const PKG_FILES = [
 ]
 const TAURI_JSON = 'src-tauri/tauri.conf.json'
 const TAURI_TOML = 'src-tauri/Cargo.toml'
+const TEMPLATE = 'templates/compose/simmetric-chat.yaml'
+
+// The four project images the Coolify template pins to the release version,
+// in the order the real template declares them (frontend, server, collector,
+// widget). The two infrastructure images are deliberately absent: they are
+// not versioned by the bump (D-08).
+const PROJECT_IMAGE_REPOS = [
+  'simmetric-chat-frontend-coolify',
+  'simmetric-chat-server',
+  'simmetric-chat-collector',
+  'simmetric-chat-widget',
+]
+
+/**
+ * Build a template fixture that reproduces the real image lines: `count`
+ * project images carrying `version`, plus the two pinned infrastructure
+ * images the bump must leave byte-identical.
+ * @param {string} version
+ * @param {number} [count] number of project image lines (default 4)
+ * @returns {string}
+ */
+function templateFixture(version, count = PROJECT_IMAGE_REPOS.length) {
+  const lines = ['# Simmetric Chat template fixture', 'services:']
+  for (let i = 0; i < count; i++) {
+    lines.push('  service' + (i + 1) + ':')
+    lines.push('    image: ghcr.io/studio-simos/' + PROJECT_IMAGE_REPOS[i] + ':' + version)
+    lines.push('    environment:')
+    lines.push('      - FIXTURE=1')
+    lines.push('')
+  }
+  lines.push('  postgres:')
+  lines.push('    image: pgvector/pgvector:0.8.7-pg19')
+  lines.push('')
+  lines.push('  redis:')
+  lines.push('    image: redis:7.4.12-alpine')
+  lines.push('')
+  return lines.join('\n')
+}
 
 function stubTauriFile(rel, pkgVersion) {
   if (rel === TAURI_JSON) {
@@ -79,12 +121,19 @@ const PKG_FILES_LONGEST = PKG_FILES.slice().sort((a, b) => b.length - a.length)
 // Build a stub fs that serves the 6 package.json fixtures + CHANGELOG fixture.
 // `pkgVersion` is the version ALL 6 package.json files carry before the bump.
 // `changelog` is the CHANGELOG.md content. `argv` is the CLI args passed to main().
-// `writes` captures all writeFileSync calls keyed by file suffix.
-function stubFromFixture(pkgVersion, changelog, argv) {
+// `templateContent` is the Coolify template fixture (defaults to a four-project
+// image template at `pkgVersion`). `writes` captures all writeFileSync calls
+// keyed by file suffix.
+function stubFromFixture(pkgVersion, changelog, argv, templateContent) {
+  const template = templateContent === undefined ? templateFixture(pkgVersion) : templateContent
   return (orig, writes) => {
     const builder = {
       __argv: argv,
       readFileSync: (file, enc) => {
+        // Match the full template suffix before the short package.json suffixes.
+        if (file.endsWith(TEMPLATE)) {
+          return template
+        }
         for (const rel of PKG_FILES_LONGEST) {
           if (file.endsWith(rel)) {
             // Return a package.json with the given version + a license field
@@ -107,6 +156,10 @@ function stubFromFixture(pkgVersion, changelog, argv) {
       },
       writeFileSync: (file, content) => {
         // Capture writes by suffix (longest-first match) so the test can assert per-file
+        if (file.endsWith(TEMPLATE)) {
+          writes[TEMPLATE] = content
+          return
+        }
         for (const rel of PKG_FILES_LONGEST) {
           if (file.endsWith(rel)) {
             writes[rel] = content
@@ -134,7 +187,7 @@ const UNRELEASED_HEADER = '## [Unreleased]\n'
 
 function scenario(name, setup, expectedExit, assertWrites) {
   return async () => {
-    const { mainCode, exitCode, writes } = makeScript(setup)
+    const { mod, mainCode, exitCode, writes } = makeScript(setup)
     const code = mainCode !== null ? mainCode : exitCode
     assert.strictEqual(
       code,
@@ -142,7 +195,7 @@ function scenario(name, setup, expectedExit, assertWrites) {
       name + ': expected exit ' + expectedExit + ', got ' + code
     )
     if (typeof assertWrites === 'function') {
-      assertWrites(writes)
+      assertWrites(writes, mod)
     }
   }
 }
@@ -289,7 +342,70 @@ const tests = [
       const { FILES } = require('./version-bump.cjs')
       assert.ok(FILES.includes(TAURI_JSON), 'FILES must include ' + TAURI_JSON)
       assert.ok(FILES.includes(TAURI_TOML), 'FILES must include ' + TAURI_TOML)
+      assert.ok(!FILES.includes(TEMPLATE), 'the template is not a manifest')
     },
+  ],
+  [
+    '10. template happy path: four project tags move, infra pins untouched',
+    scenario(
+      'template-happy',
+      stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'], templateFixture('1.4.0')),
+      0,
+      (writes, mod) => {
+        assert.ok(writes[TEMPLATE], 'expected a template write')
+        const out = writes[TEMPLATE]
+        for (const repo of PROJECT_IMAGE_REPOS) {
+          assert.ok(
+            out.includes('image: ghcr.io/studio-simos/' + repo + ':1.5.0'),
+            repo + ' must carry the 1.5.0 tag'
+          )
+        }
+        assert.strictEqual(
+          (
+            out.match(/ghcr\.io\/studio-simos\/simmetric-chat-[a-z-]+:1\.5\.0/g) || []
+          ).length,
+          4,
+          'exactly four project image tags move'
+        )
+        assert.ok(
+          out.includes('image: pgvector/pgvector:0.8.7-pg19'),
+          'pgvector infrastructure pin must stay untouched'
+        )
+        assert.ok(
+          out.includes('image: redis:7.4.12-alpine'),
+          'redis infrastructure pin must stay untouched'
+        )
+        // The pure rewrite is exported and fails loud below four matches.
+        assert.strictEqual(typeof mod.bumpTemplateImages, 'function')
+        assert.strictEqual(
+          typeof mod.bumpTemplateImages(templateFixture('1.4.0'), '1.5.0'),
+          'string',
+          'four matches return the rewritten string'
+        )
+        assert.strictEqual(
+          mod.bumpTemplateImages(templateFixture('1.4.0', 3), '1.5.0'),
+          null,
+          'three matches return null'
+        )
+      }
+    ),
+  ],
+  [
+    '11. atomicity: a template with three project tags writes nothing',
+    scenario(
+      'template-atomic',
+      stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'], templateFixture('1.4.0', 3)),
+      1,
+      (writes) => {
+        for (const rel of PKG_FILES) {
+          assert.ok(!writes[rel], 'no manifest write expected for ' + rel)
+        }
+        assert.ok(!writes[TAURI_JSON], 'no tauri.conf.json write expected')
+        assert.ok(!writes[TAURI_TOML], 'no Cargo.toml write expected')
+        assert.ok(!writes[TEMPLATE], 'no template write expected')
+        assert.ok(!writes['CHANGELOG.md'], 'no CHANGELOG write expected')
+      }
+    ),
   ],
 ]
 
