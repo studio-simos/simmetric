@@ -34,7 +34,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, RunEvent, UserAttentionType, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 /// PostgreSQL handle retained for the ordered shutdown.
 struct PgProcess {
@@ -575,17 +578,26 @@ pub fn run() {
     tauri::Builder::default()
         // TAURI-03/D-09: register single-instance FIRST. Plugins run in the
         // order they are added, and the callback must win the process race
-        // before any boot work can begin. A second launch focuses the running
-        // window (or the splash while the first instance is still booting)
-        // and exits; it never reaches the PG/migrate/spawn sequence, so two
-        // PostgreSQL clusters can never share one data tree.
+        // before any boot work can begin. A second launch unminimizes and
+        // raises the running window (or the splash while the first instance is
+        // still booting) and exits; it never reaches the PG/migrate/spawn
+        // sequence, so two PostgreSQL clusters can never share one data tree.
+        //
+        // G-265-2: on X11 show + unminimize + set_focus raises the window. On
+        // Wayland/GNOME the compositor applies focus-stealing prevention and
+        // may still refuse the raise, so the critical attention request is the
+        // strongest effect the shell can guarantee there. Never force a raise
+        // with a temporary top-most window: the flicker is not worth the hack
+        // and Wayland ignores the hint.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app
+                .get_webview_window("main")
+                .or_else(|| app.get_webview_window("splash"))
+            {
                 let _ = window.show();
+                let _ = window.unminimize();
                 let _ = window.set_focus();
-            } else if let Some(splash) = app.get_webview_window("splash") {
-                let _ = splash.show();
-                let _ = splash.set_focus();
+                let _ = window.request_user_attention(Some(UserAttentionType::Critical));
             }
         }))
         // G-265-1: the keyring-backed session vault, reachable from the main

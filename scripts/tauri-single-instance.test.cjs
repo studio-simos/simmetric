@@ -21,7 +21,9 @@
  *   (a) the first `.plugin(` call is the single-instance init;
  *   (b) nothing registers a plugin before it, and it is registered before `.setup`;
  *   (c) the callback names both the "main" window and the "splash" fallback and
- *       calls `set_focus` on them;
+ *       calls `show`, `unminimize`, `set_focus` and
+ *       `request_user_attention(Some(UserAttentionType::Critical))` on it —
+ *       the Wayland/GNOME focus-stealing fallback;
  *   (d) `tauri-plugin-shell` stays out of `Cargo.toml` (its `kill()` is SIGKILL).
  *
  * The runner (scripts/run-script-selftests.cjs) auto-discovers scripts/*.test.cjs.
@@ -87,7 +89,19 @@ assert.match(
   'the callback must fall back to the "splash" window while the app is booting',
 );
 assert.match(firstWindow, /set_focus\s*\(\s*\)/, 'the callback must call set_focus');
-console.log('PASS (c) the callback focuses "main" and falls back to "splash" via set_focus');
+assert.match(
+  firstWindow,
+  /unminimize\s*\(\s*\)/,
+  'the callback must call unminimize before focusing (G-265-2)',
+);
+assert.match(
+  firstWindow,
+  /request_user_attention\s*\(\s*Some\s*\(\s*UserAttentionType::Critical\s*\)\s*\)/,
+  'the callback must request critical user attention (Wayland focus-stealing fallback, G-265-2)',
+);
+console.log(
+  'PASS (c) the callback focuses "main"/"splash", unminimizes and requests critical attention',
+);
 
 const cargo = fs.readFileSync(CARGO, 'utf8');
 assert.strictEqual(
