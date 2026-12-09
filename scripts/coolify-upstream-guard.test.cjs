@@ -125,6 +125,75 @@ try {
   assert.ok(match, `real run must report a non-zero scan and 0 violations, got: ${stdout.trim()}`);
   assert.ok(Number(match[1]) > 0, 'the gate must scan a non-zero number of files');
   console.log('PASS (e) real tree green: ' + stdout.trim());
+
+  // ── (f) boundary matrix — what is allowed, what stays closed ────────────
+  // Generic publication verbs are NOT the forbidden pattern: the two
+  // publication scripts push to OUR public repository (Pitfall 7).
+  const publishRel = 'scripts/release/publish.cjs';
+  writeFixture(tmp, publishRel, "run('git push origin main');\n");
+  const publish = scanOne(tmp, publishRel);
+  assert.strictEqual(publish.violations.length, 0, 'the generic publication verb must not be flagged');
+  assert.strictEqual(publish.scanned, 1, 'the publication fixture is inside the scan set');
+  console.log('PASS (f) publication verb allowed in scripts/: 0 violations');
+
+  // The upstream identity in a docs path is out of scope.
+  const docsCoRel = 'docs/notes.md';
+  writeFixture(tmp, docsCoRel, 'coollabsio/simmetric-chat is the upstream.\n');
+  assert.deepStrictEqual(scanOne(tmp, docsCoRel), { violations: [], scanned: 0 });
+  console.log('PASS (f) coollabsio under docs/ out of scope: 0 violations, 0 scanned');
+
+  // The same literal under a workflow IS a violation.
+  const wfRel = '.github/workflows/rogue.yml';
+  writeFixture(tmp, wfRel, 'run: echo coollabsio/simmetric-chat\n');
+  const wf = scanOne(tmp, wfRel);
+  assert.strictEqual(wf.violations.length, 1);
+  assert.strictEqual(wf.violations[0].file, wfRel);
+  assert.strictEqual(wf.violations[0].pattern, 'coollabsio');
+  console.log('PASS (f) coollabsio under .github/workflows/ flagged');
+
+  // Comments are not exempt: a disabled automation note still documents the
+  // forbidden action and a reviewer must see it (intentional).
+  const commentRel = 'scripts/release/commented.cjs';
+  writeFixture(tmp, commentRel, '// upstream: coollabsio (legacy note)\n');
+  const commented = scanOne(tmp, commentRel);
+  assert.strictEqual(commented.violations.length, 1, 'comments are NOT exempt (intentional)');
+  assert.strictEqual(commented.violations[0].pattern, 'coollabsio');
+  console.log('PASS (f) comment line still flagged (intentional)');
+
+  // An allowlisted path is skipped even when it carries the literal.
+  const allowedRel = 'scripts/coolify-upstream-guard.test.cjs';
+  writeFixture(tmp, allowedRel, "const upstream = 'coollabsio';\n");
+  assert.deepStrictEqual(scanOne(tmp, allowedRel), { violations: [], scanned: 0 });
+  console.log('PASS (f) allowlisted gate self-test skipped');
+
+  // A mixed list proves the scan set is closed: only the scripts file counts.
+  const mixed = scanFiles(tmp, [docsCoRel, publishRel]);
+  assert.strictEqual(mixed.scanned, 1, 'only the scripts/ file belongs to the scan set');
+  assert.strictEqual(mixed.violations.length, 0);
+  console.log('PASS (f) mixed list scans only the executable surface');
+
+  // Inventory invariants that keep the allowlist honest.
+  for (const key of Object.keys(ALLOWLIST_FILES)) {
+    assert.ok(!key.includes('*'), `allowlist key ${key} must be an exact path, not a glob`);
+  }
+  assert.deepStrictEqual(
+    SCAN_PREFIXES,
+    ['.github/workflows/', 'scripts/'],
+    'the scan set must stay exactly the two executable surfaces',
+  );
+  console.log('PASS (f) allowlist has no glob; scan set is exactly the two surfaces');
+
+  // The real tree stays green after the matrix.
+  const real = scanFiles(
+    REPO_ROOT,
+    execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean),
+  );
+  assert.strictEqual(real.violations.length, 0, 'the real tree must be green');
+  assert.ok(real.scanned > 0, 'the real tree scan must not be vacuous');
+  console.log(`PASS (f) real tree green: ${real.scanned} files scanned, 0 violations`);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
