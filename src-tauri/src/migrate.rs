@@ -6,12 +6,12 @@
 //! First-boot migrations through the shipped Prisma CLI (TAURI-03).
 //!
 //! Mirrors `docker/entrypoint-server.sh`: `prisma migrate deploy` then the
-//! compiled seed, with the DSN masked in diagnostics. The desktop never runs
-//! `prisma generate` (the client is generated at build time, Pitfall 9) and
-//! never uses `npx` (Pitfall 10). Prisma 7 ships one `schema-engine-*` binary;
-//! its host tag differs between builds (`debian` on ubuntu:22.04, `rhel` on
-//! Fedora), so the resolver globs the stable staged directory instead of
-//! hardcoding a tag.
+//! compiled seed, with the DSN masked in diagnostics. The Prisma client is
+//! generated at build time, never at runtime (Pitfall 9), and only the shipped
+//! CLI is invoked — never an unpinned package runner (Pitfall 10). Prisma 7
+//! ships one `schema-engine-*` binary; its host tag differs between builds
+//! (`debian` on ubuntu:22.04, `rhel` on Fedora), so the resolver globs the
+//! stable staged directory instead of hardcoding a tag.
 
 use std::fs;
 use std::io;
@@ -104,6 +104,32 @@ pub fn schema_engine(runtime_server: &Path) -> Result<Option<PathBuf>, MigrateEr
 /// `<runtime_server>/dist/prisma/seed.js` — compiled by the 265-01 staging step.
 pub fn seed_script(runtime_server: &Path) -> PathBuf {
     runtime_server.join("dist").join("prisma").join("seed.js")
+}
+
+/// Build the compiled-seed command, or `None` when no seed was shipped.
+///
+/// Mirrors `docker/entrypoint-server.sh`: the seed runs only after a successful
+/// `migrate deploy`, and its failure is tolerated by the caller. `NODE_ENV`
+/// stays `production` so the seed's development-only admin/demo accounts are
+/// skipped and the `/setup` wizard owns admin creation (D-05). The one-time
+/// bootstrap password lands O_EXCL inside `SIM_BOOTSTRAP_DIR`.
+pub fn seed_command(
+    node: &Path,
+    runtime_server: &Path,
+    database_url: &str,
+    bootstrap_dir: &Path,
+) -> Option<Command> {
+    let seed = seed_script(runtime_server);
+    if !seed.is_file() {
+        return None;
+    }
+    let mut cmd = Command::new(node);
+    cmd.arg(&seed)
+        .current_dir(runtime_server)
+        .env("NODE_ENV", "production")
+        .env("DATABASE_URL", database_url)
+        .env("SIM_BOOTSTRAP_DIR", bootstrap_dir);
+    Some(cmd)
 }
 
 /// Coordinates only: `host:port db=<db> user=<user>` and never the password,
@@ -272,5 +298,50 @@ mod tests {
             seed_script(Path::new("/runtime/server")),
             PathBuf::from("/runtime/server/dist/prisma/seed.js")
         );
+    }
+
+    #[test]
+    fn seed_command_runs_the_compiled_seed_in_production_mode_when_present() {
+        let runtime = temp_runtime("seed");
+        assert!(
+            seed_command(
+                Path::new("/runtime/simmetric-node"),
+                &runtime,
+                "postgresql://simmetricchat:secret@127.0.0.1:55432/simmetricchat",
+                Path::new("/data/bootstrap"),
+            )
+            .is_none(),
+            "no seed.js means no seed command"
+        );
+
+        let seed_dir = runtime.join("dist").join("prisma");
+        fs::create_dir_all(&seed_dir).unwrap();
+        fs::write(seed_dir.join("seed.js"), b"// seed").unwrap();
+
+        let dsn = "postgresql://simmetricchat:hunter2@127.0.0.1:55432/simmetricchat";
+        let cmd = seed_command(
+            Path::new("/runtime/simmetric-node"),
+            &runtime,
+            dsn,
+            Path::new("/data/bootstrap"),
+        )
+        .expect("seed command");
+
+        let argv: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            argv.iter().any(|a| a.ends_with("dist/prisma/seed.js")),
+            "runs the compiled seed: {argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|a| a.contains("hunter2")),
+            "the secret never reaches argv"
+        );
+        assert_eq!(env_value(&cmd, "NODE_ENV").as_deref(), Some("production"));
+        assert_eq!(env_value(&cmd, "SIM_BOOTSTRAP_DIR").as_deref(), Some("/data/bootstrap"));
+        assert_eq!(env_value(&cmd, "DATABASE_URL").as_deref(), Some(dsn));
+        let _ = fs::remove_dir_all(&runtime);
     }
 }

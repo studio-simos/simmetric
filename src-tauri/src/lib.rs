@@ -25,11 +25,10 @@ mod secrets;
 mod sidecars;
 mod splash;
 
-use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -40,7 +39,6 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWind
 struct PgProcess {
     layout: pg::PgLayout,
     pgdata: PathBuf,
-    socket_dir: PathBuf,
 }
 
 /// Boot-time state shared with the `RunEvent::ExitRequested` handler.
@@ -92,44 +90,23 @@ impl BootState {
     }
 }
 
+/// Stop PostgreSQL last, after the Node children. `pg::stop_pg` escalates
+/// `-m fast` → `-m immediate` → SIGKILL and returns an error only when the
+/// postmaster survives all three (TAURI-03).
 fn stop_postgres(state: &PgProcess, root: &Path) {
-    let fast = pg::stop_args(&state.pgdata);
-    let stopped = state
-        .layout
-        .command(&state.layout.pg_ctl(), &fast)
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if stopped {
-        log_line(root, "[shutdown] PostgreSQL stopped");
-        return;
+    match pg::stop_pg(&state.layout, &state.pgdata) {
+        Ok(pg::StopOutcome::Fast) => log_line(root, "[shutdown] PostgreSQL stopped"),
+        Ok(pg::StopOutcome::Immediate) => {
+            log_line(root, "[shutdown] PostgreSQL stopped (immediate)")
+        }
+        Ok(pg::StopOutcome::Killed) => {
+            log_line(root, "[shutdown] PostgreSQL stopped (SIGKILL postmaster)")
+        }
+        Err(err) => log_line(
+            root,
+            &format!("[shutdown] PostgreSQL could not be stopped: {err}"),
+        ),
     }
-
-    log_line(root, "[shutdown] fast stop failed; trying immediate");
-    let immediate: Vec<OsString> = vec![
-        OsString::from("-D"),
-        state.pgdata.clone().into_os_string(),
-        OsString::from("-m"),
-        OsString::from("immediate"),
-        OsString::from("-w"),
-        OsString::from("-t"),
-        OsString::from("30"),
-        OsString::from("stop"),
-    ];
-    let ok = state
-        .layout
-        .command(&state.layout.pg_ctl(), &immediate)
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    log_line(
-        root,
-        if ok {
-            "[shutdown] PostgreSQL stopped (immediate)"
-        } else {
-            "[shutdown] PostgreSQL could not be stopped"
-        },
-    );
 }
 
 /// Write end of the self-pipe read by the SIGTERM/SIGINT handler thread.
@@ -408,7 +385,6 @@ fn boot(
         *slot = Some(PgProcess {
             layout: layout.clone(),
             pgdata: dirs.pgdata.clone(),
-            socket_dir: socket_dir.clone(),
         });
     }
     pg::wait_ready(&layout, &socket_dir, ports.pg, Duration::from_secs(60))
@@ -452,22 +428,13 @@ fn boot(
         ));
     }
 
-    let seed = migrate::seed_script(&server_dir);
-    if seed.is_file() {
+    // The seed runs only after a successful `migrate deploy`; a seed failure is
+    // a warning, matching the Docker entrypoint (TAURI-03).
+    if let Some(mut seed_cmd) =
+        migrate::seed_command(&node, &server_dir, &database_url, &dirs.root.join("bootstrap"))
+    {
+        seed_cmd.env("LD_LIBRARY_PATH", pg::library_path(&layout));
         let seed_log = open_log(root, "seed.log")?;
-        let mut seed_cmd = Command::new(&node);
-        seed_cmd
-            .arg(&seed)
-            .current_dir(&server_dir)
-            .env("LD_LIBRARY_PATH", pg::library_path(&layout))
-            // The seed's published admin/demo accounts are development-only
-            // (seed.ts skips them when NODE_ENV=production). Without this the
-            // first boot creates `admin`, `isInitialized()` returns true, and
-            // the `/setup` wizard (D-05) never appears.
-            .env("NODE_ENV", "production")
-            .env("DATABASE_URL", &database_url)
-            // A rotated one-time password lands O_EXCL inside this 0700 dir.
-            .env("SIM_BOOTSTRAP_DIR", dirs.root.join("bootstrap"));
         seed_cmd.stdout(Stdio::from(
             seed_log
                 .try_clone()

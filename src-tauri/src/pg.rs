@@ -94,6 +94,10 @@ pub enum PgError {
         found: String,
         expected: &'static str,
     },
+    /// The escalation ladder ran out: the cluster survived a fast stop, an
+    /// immediate stop and SIGKILL. Stopping is best-effort, but the caller must
+    /// record a loud error rather than leave an orphan silently (TAURI-03).
+    StillRunning { pgdata: PathBuf },
 }
 
 impl std::fmt::Display for PgError {
@@ -107,14 +111,32 @@ impl std::fmt::Display for PgError {
             } => write!(
                 f,
                 "{} is a PostgreSQL {} data directory, but this build ships PostgreSQL {}. \
-                 Run the one-time dump/restore migration in docs/MIGRATION_SAFETY.md \
-                 (\"PostgreSQL Major Upgrade\") before upgrading.",
+                 This build will not migrate it. Run the one-time dump/restore migration in \
+                 docs/MIGRATION_SAFETY.md (\"PostgreSQL Major Upgrade\") before upgrading.",
                 pgdata.display(),
                 found,
                 expected
             ),
+            PgError::StillRunning { pgdata } => write!(
+                f,
+                "PostgreSQL at {} survived a fast stop, an immediate stop and SIGKILL. \
+                 The postmaster is still alive; kill it manually (see logs/postgres.log) \
+                 before starting Simmetric Chat again.",
+                pgdata.display()
+            ),
         }
     }
+}
+
+/// Which rung of the stop ladder finally made the cluster exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// `pg_ctl stop -m fast -w -t 30` succeeded.
+    Fast,
+    /// `pg_ctl stop -m immediate -w -t 30` succeeded.
+    Immediate,
+    /// Both `pg_ctl` modes failed; SIGKILL to the postmaster PID succeeded.
+    Killed,
 }
 
 impl std::error::Error for PgError {}
@@ -218,18 +240,28 @@ pub fn start_args(pgdata: &Path, port: u16, socket_dir: &Path) -> Vec<OsString> 
     ]
 }
 
-/// `pg_ctl stop` arguments (fast, wait up to 30 s).
-pub fn stop_args(pgdata: &Path) -> Vec<OsString> {
+/// `pg_ctl stop` arguments with an explicit shutdown mode, waiting up to 30 s.
+fn stop_mode_args(pgdata: &Path, mode: &str) -> Vec<OsString> {
     vec![
         os("-D"),
         os(pgdata),
         os("-m"),
-        os("fast"),
+        os(mode),
         os("-w"),
         os("-t"),
         os("30"),
         os("stop"),
     ]
+}
+
+/// `pg_ctl stop` arguments (fast, wait up to 30 s): the first rung.
+pub fn stop_args(pgdata: &Path) -> Vec<OsString> {
+    stop_mode_args(pgdata, "fast")
+}
+
+/// `pg_ctl stop -m immediate` arguments (wait up to 30 s): the second rung.
+pub fn immediate_stop_args(pgdata: &Path) -> Vec<OsString> {
+    stop_mode_args(pgdata, "immediate")
 }
 
 /// The only place the DSN is built (research OQ6).
@@ -431,6 +463,86 @@ pub fn ensure_database(layout: &PgLayout, socket_dir: &Path, port: u16) -> io::R
     Ok(())
 }
 
+/* ───────────────────────────── stop escalation ───────────────────────── */
+
+/// Read the postmaster PID from `<pgdata>/postmaster.pid` (its first line).
+///
+/// Returns `None` when the file is absent or malformed — for example when a
+/// failed `pg_ctl` already removed it. The caller then cannot SIGKILL and must
+/// report the surviving process instead.
+pub fn postmaster_pid(pgdata: &Path) -> Option<i32> {
+    fs::read_to_string(pgdata.join("postmaster.pid"))
+        .ok()
+        .and_then(|raw| raw.lines().next()?.trim().parse::<i32>().ok())
+}
+
+fn process_alive(pid: i32) -> bool {
+    // Signal 0 performs the permission/existence check without delivering a
+    // signal. EPERM means the process exists but belongs to another user.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+/// Run the stop ladder, returning the first rung that made PostgreSQL exit.
+///
+/// Each closure must return `true` only when the cluster is confirmed gone, so
+/// the order (fast → immediate → SIGKILL) is data, not control flow, and can be
+/// pinned by a unit test without a live server (TAURI-03).
+pub fn escalate_stop<F, I, K>(mut fast: F, mut immediate: I, mut kill: K) -> Option<StopOutcome>
+where
+    F: FnMut() -> bool,
+    I: FnMut() -> bool,
+    K: FnMut() -> bool,
+{
+    if fast() {
+        return Some(StopOutcome::Fast);
+    }
+    if immediate() {
+        return Some(StopOutcome::Immediate);
+    }
+    if kill() {
+        return Some(StopOutcome::Killed);
+    }
+    None
+}
+
+/// Stop the private cluster: `-m fast` → `-m immediate` → SIGKILL the postmaster.
+///
+/// Returns an error only when the process survives all three rungs, so the
+/// caller can log a loud, actionable failure instead of pretending the orphan
+/// is gone (TAURI-03).
+pub fn stop_pg(layout: &PgLayout, pgdata: &Path) -> Result<StopOutcome, PgError> {
+    let run = |args: &[OsString]| -> bool {
+        layout
+            .command(&layout.pg_ctl(), args)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    };
+    let kill = || -> bool {
+        let Some(pid) = postmaster_pid(pgdata) else {
+            return false;
+        };
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if !process_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+
+    match escalate_stop(|| run(&stop_args(pgdata)), || run(&immediate_stop_args(pgdata)), kill) {
+        Some(outcome) => Ok(outcome),
+        None => Err(PgError::StillRunning {
+            pgdata: pgdata.to_path_buf(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,6 +654,117 @@ mod tests {
         assert_eq!(args.last().map(String::as_str), Some("stop"));
         assert!(args.contains(&"fast".to_string()));
         assert!(args.contains(&"30".to_string()));
+    }
+
+    #[test]
+    fn immediate_stop_args_are_immediate_and_bounded() {
+        let args = args_strings(&immediate_stop_args(Path::new("/data/pgdata")));
+        assert_eq!(args.last().map(String::as_str), Some("stop"));
+        assert!(args.contains(&"immediate".to_string()));
+        assert!(args.contains(&"30".to_string()));
+    }
+
+    #[test]
+    fn escalate_stop_short_circuits_fast_then_immediate_then_kill() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::<&'static str>::new());
+        let record = |label: &'static str| calls.borrow_mut().push(label);
+        let taken = || calls.borrow().clone();
+
+        let outcome = escalate_stop(
+            || {
+                record("fast");
+                true
+            },
+            || {
+                record("immediate");
+                true
+            },
+            || {
+                record("kill");
+                true
+            },
+        );
+        assert_eq!(outcome, Some(StopOutcome::Fast));
+        assert_eq!(taken(), vec!["fast"], "a successful fast stop stops the ladder");
+
+        calls.borrow_mut().clear();
+        let outcome = escalate_stop(
+            || {
+                record("fast");
+                false
+            },
+            || {
+                record("immediate");
+                true
+            },
+            || {
+                record("kill");
+                true
+            },
+        );
+        assert_eq!(outcome, Some(StopOutcome::Immediate));
+        assert_eq!(taken(), vec!["fast", "immediate"]);
+
+        calls.borrow_mut().clear();
+        let outcome = escalate_stop(
+            || {
+                record("fast");
+                false
+            },
+            || {
+                record("immediate");
+                false
+            },
+            || {
+                record("kill");
+                true
+            },
+        );
+        assert_eq!(outcome, Some(StopOutcome::Killed));
+        assert_eq!(taken(), vec!["fast", "immediate", "kill"]);
+
+        calls.borrow_mut().clear();
+        let outcome = escalate_stop(
+            || {
+                record("fast");
+                false
+            },
+            || {
+                record("immediate");
+                false
+            },
+            || {
+                record("kill");
+                false
+            },
+        );
+        assert_eq!(outcome, None, "an error is returned only when all three rungs fail");
+        assert_eq!(taken(), vec!["fast", "immediate", "kill"]);
+    }
+
+    #[test]
+    fn postmaster_pid_reads_the_first_line_and_rejects_absent_or_garbage() {
+        let dir = temp_dir("postmaster-pid");
+        assert_eq!(postmaster_pid(&dir), None, "absent postmaster.pid is not a pid");
+
+        fs::write(dir.join("postmaster.pid"), "4242\n/data/pgdata\n1700000000\n").unwrap();
+        assert_eq!(postmaster_pid(&dir), Some(4242));
+
+        fs::write(dir.join("postmaster.pid"), "not-a-pid\n").unwrap();
+        assert_eq!(postmaster_pid(&dir), None, "a malformed first line is not a pid");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn still_running_error_names_the_data_dir_and_the_escalation() {
+        let err = PgError::StillRunning {
+            pgdata: PathBuf::from("/data/pgdata"),
+        };
+        let message = err.to_string();
+        assert!(message.contains("/data/pgdata"), "names the data dir: {message}");
+        assert!(message.contains("immediate"), "names the escalation: {message}");
+        assert!(message.contains("SIGKILL"), "names the final rung: {message}");
     }
 
     #[test]
