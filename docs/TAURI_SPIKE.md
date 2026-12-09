@@ -12,8 +12,8 @@ are not claimed by the harness.
 
 | Artifact | Size | sha256 |
 |----------|------|--------|
-| `Simmetric Chat_0.1.0_amd64.deb` | 1,086,498,938 B (1.01 GiB) | `a756fc75b18ec9fd9af98efbb8fbda778cd88c000e432b4ee9d5e4f38980872a` |
-| `Simmetric Chat_0.1.0_amd64.AppImage` | 873,138,680 B (833 MiB) | `540dabb641c4b7f2dc0d5741ad03193a2935bc3e89893c3653f1acc9ff29f7f7` |
+| `Simmetric Chat_0.1.0_amd64.deb` | 1,086,460,722 B (1.01 GiB) | `7348430ccd89e2c6051463945445db1f75a18ecc603096c1b46a5acfd28dfef9` |
+| `Simmetric Chat_0.1.0_amd64.AppImage` | 873,150,968 B (833 MiB) | `649a02939e5b7f171b11edb7b1723c5bcdaf88b1ff10049eeb5ebde2629c9dae` |
 
 Both artifacts were produced from the same build (ubuntu:22.04, Node 26.13.1,
 PostgreSQL 19.0, pgvector 0.8.7). The AppImage is assembled from the `.deb`
@@ -38,7 +38,15 @@ LanceDB row runs inside `unshare -n` with egress impossible).
 | fedora-45 | lancedb | 26.13.1 | 19.0 | n/a | PASS | PASS | PASS | PENDING | PASS | PASS | n/a | PASS | PASS |
 
 Machine evidence per row (from `src-tauri/target/spike-report.json`,
-generated 2026-12-09T00:57:41Z):
+generated 2026-12-09T09:32:48Z):
+
+- **Fresh first boot:** every row's data dir was absent before launch
+  (`fresh-data-dir` PASS) and the shell booted and created the application
+  database itself, so `pg::wait_ready → pg::ensure_database` ran against a
+  fresh cluster. The owner's manual AppImage check found the old probe
+  (`pg_isready -d simmetricchat`) timing out before `ensure_database` created
+  that database; fixed at `a4b89d9c6` (probe the always-present `postgres`
+  database, pinned by a unit test; 29 cargo tests green).
 
 - **Both distros, both providers:** booted as a non-root uid (1000);
   `runtime.json` mode 0600 with three sidecars; Nitro `/healthz` echoed the
