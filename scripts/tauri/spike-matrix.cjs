@@ -375,6 +375,9 @@ RUN
 fi
 
 echo "[build] BUILD_OK"
+# The report is written by the host-side matrix into src-tauri/target; the
+# container runs as root, so hand that one directory back to the mount owner.
+chown "$(stat -c %u:%g /work)" /work/src-tauri/target
 `;
 }
 
