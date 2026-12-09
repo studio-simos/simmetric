@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-session",
+  "description": "G-265-1: lets the main window, loaded from the app's own loopback origin, read, write and clear the keyring-backed admin session token. No core or plugin permission is granted.",
+  "windows": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
+  "permissions": [
+    "allow-load-session-token",
+    "allow-save-session-token",
+    "allow-clear-session-token"
+  ]
+}

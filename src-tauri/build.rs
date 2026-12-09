@@ -4,5 +4,19 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 fn main() {
-    tauri_build::build()
+    // G-265-1: declaring the session commands in the app manifest generates
+    // `allow-load-session-token`, `allow-save-session-token` and
+    // `allow-clear-session-token`, which the `desktop-session` capability
+    // grants to the remote loopback window. A capability naming a permission
+    // this manifest does not generate fails the build.
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "load_session_token",
+                "save_session_token",
+                "clear_session_token",
+            ]),
+        ),
+    )
+    .expect("failed to run tauri-build");
 }
