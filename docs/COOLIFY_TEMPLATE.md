@@ -11,6 +11,10 @@ The manual path in [`COOLIFY.md`](COOLIFY.md) remains the reference for installs
 that mount external plugins into the compose file. This document describes only
 the Community template shipped in the repository.
 
+The rules for entering the Coolify catalog — the dated official requirements,
+the metadata checklist, the observed drift and the external blockers — are
+recorded separately in [COOLIFY_SUBMISSION.md](COOLIFY_SUBMISSION.md).
+
 ## Scope
 
 - Community build. The template is licensed under
