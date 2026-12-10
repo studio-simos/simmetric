@@ -206,8 +206,9 @@ jobs:
           MATRIX_IMAGE: ${{ matrix.image }}
           TAG: ${{ needs.github-release.outputs.tag }}
           VERSION: ${{ needs.github-release.outputs.version }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          OWNER=$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
           IMAGE="$MATRIX_IMAGE"
           echo "image-lower=ghcr.io/${OWNER}/${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -263,8 +264,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.github-release.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          gh release view "$TAG" --repo "${{ github.repository }}"
+          gh release view "$TAG" --repo "$REPO"
           echo "Release $TAG is live."
 
       - name: Log in to GHCR
@@ -277,8 +279,9 @@ jobs:
       - name: Verify server image is pullable
         env:
           VERSION: ${{ needs.github-release.outputs.version }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          OWNER=$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
           docker pull "ghcr.io/${OWNER}/simmetric-chat-server:$VERSION"
           echo "Server image pulled successfully."
 
