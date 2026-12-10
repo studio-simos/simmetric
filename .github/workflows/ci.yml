@@ -1269,7 +1269,7 @@ jobs:
           cp "$ICON" "$WORK/AppDir/.DirIcon"
           cp "$ICON" "$WORK/AppDir/simmetric-chat.png"
           PLUGIN="$(find "$BUNDLE/appimage/tools" -name 'linuxdeploy-plugin-appimage.AppImage' | head -n 1)"
-          PLUGIN_SHA256="992d502a248e14ab185448ddf6f6e7e25558cb84d4623c354c3af350c25fccb3"
+          PLUGIN_SHA256="992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3"
           PLUGIN_URL="https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage"
           # Verify whatever the find resolved to — a copy restored from the Rust
           # target cache may be a different (unverified) build. Fall back to the
