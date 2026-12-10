@@ -180,6 +180,12 @@ const REQUIRED_BUNDLED_SONAMES = [
 
 const MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
 const MODEL_RERANKER_ID = 'Xenova/bge-reranker-base';
+// Pinned Hugging Face revisions (commit shas) for the two bundled models. The
+// release build downloads with `revision` set, so the artifact cannot pick up a
+// moving upstream tip; the staged MANIFEST.json records these revisions and a
+// cache staged from a different revision fails closed instead of shipping.
+const MODEL_REVISION = '751bff37182d3f1213fa05d7196b954e230abad9';
+const MODEL_RERANKER_REVISION = '280bcc27a84e0b898c251e06fddb25171bd9b101';
 
 const GITIGNORE_CONTRACT = [
   'src-tauri/target/',
@@ -740,6 +746,17 @@ function sha256Tree(root) {
 }
 
 function verifyModelManifest(dest, manifest) {
+  const expectedRevisions = {
+    [MODEL_ID]: MODEL_REVISION,
+    [MODEL_RERANKER_ID]: MODEL_RERANKER_REVISION,
+  };
+  for (const model of manifest.models || []) {
+    if (expectedRevisions[model.id] && model.revision !== expectedRevisions[model.id]) {
+      throw new Error(
+        `model cache ${rel(dest)} was staged from revision ${model.revision}, expected ${expectedRevisions[model.id]}`,
+      );
+    }
+  }
   for (const [key, expected] of Object.entries(manifest.files || {})) {
     const file = path.join(dest, key);
     if (!checksumMatches(file, expected)) {
@@ -764,16 +781,8 @@ function resolveModels(dest) {
     'env.allowRemoteModels = true;',
     'env.allowLocalModels = true;',
     'env.cacheDir = cacheDir;',
-    `await pipeline('feature-extraction', '${MODEL_ID}', { dtype: 'q8' });`,
-    `await pipeline('text-classification', '${MODEL_RERANKER_ID}', { dtype: 'q8' });`,
-    'const revisions = {};',
-    `for (const id of ['${MODEL_ID}', '${MODEL_RERANKER_ID}']) {`,
-    '  try {',
-    "    const response = await fetch('https://huggingface.co/api/models/' + id);",
-    '    revisions[id] = (await response.json()).sha ?? null;',
-    '  } catch { revisions[id] = null; }',
-    '}',
-    "process.stdout.write('MODELS_RESOLVED ' + JSON.stringify(revisions));",
+    `await pipeline('feature-extraction', '${MODEL_ID}', { dtype: 'q8', revision: '${MODEL_REVISION}' });`,
+    `await pipeline('text-classification', '${MODEL_RERANKER_ID}', { dtype: 'q8', revision: '${MODEL_RERANKER_REVISION}' });`,
   ].join('\n');
 
   const result = runCommand(process.execPath, ['--input-type=module', '-e', script], {
@@ -784,14 +793,10 @@ function resolveModels(dest) {
   if (result.status !== 0) {
     throw new Error(`model cache population failed\n${result.stderr || ''}`);
   }
-  const line = String(result.stdout || '')
-    .split('\n')
-    .find((entry) => entry.startsWith('MODELS_RESOLVED '));
-  const revisions = line ? JSON.parse(line.slice('MODELS_RESOLVED '.length)) : {};
   const manifest = {
     models: [
-      { id: MODEL_ID, revision: revisions[MODEL_ID] ?? null },
-      { id: MODEL_RERANKER_ID, revision: revisions[MODEL_RERANKER_ID] ?? null },
+      { id: MODEL_ID, revision: MODEL_REVISION },
+      { id: MODEL_RERANKER_ID, revision: MODEL_RERANKER_REVISION },
     ],
     files: sha256Tree(dest),
   };

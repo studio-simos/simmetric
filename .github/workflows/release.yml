@@ -280,7 +280,7 @@ jobs:
   tauri-bundles:
     runs-on: ubuntu-22.04
     permissions:
-      contents: write  # gh release upload
+      contents: read
     needs: [github-release, audit-prod]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -311,6 +311,10 @@ jobs:
       - run: pnpm build
       - name: Stage and prune the bundled runtime (pinned Node/PG, full staging)
         run: node scripts/tauri/prepare-desktop.cjs
+      - name: Clean any cached bundle output before building
+        # The rust-cache restores `target/`; a stale bundle must never be
+        # published as if it were built from this tag.
+        run: rm -rf src-tauri/target/release/bundle
       - name: Build .deb and AppImage
         continue-on-error: true
         env:
@@ -360,17 +364,48 @@ jobs:
           rm -rf "$WORK" "$BUNDLE/appimage/Simmetric Chat.AppDir"
       - name: Gate the produced artifacts (content, layout, build paths)
         run: node scripts/tauri/verify-bundle.cjs
+      - name: Assert the bundles carry the release version
+        run: |
+          VERSION="${{ needs.github-release.outputs.version }}"
+          DEB=$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)
+          APP=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
+          for f in "$DEB" "$APP"; do
+            case "$(basename "$f")" in
+              *"$VERSION"*) ;;
+              *) echo "::error::$(basename "$f") does not carry the release version $VERSION"; exit 1 ;;
+            esac
+          done
       - name: Write checksums
         run: |
           cd src-tauri/target/release/bundle
           sha256sum deb/*.deb appimage/*.AppImage > SHA256SUMS
+      - name: Stage the bundles for the publish job
+        run: |
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/deb/*.deb dist/
+          cp src-tauri/target/release/bundle/appimage/*.AppImage dist/
+          cp src-tauri/target/release/bundle/SHA256SUMS dist/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: tauri-linux-bundles
+          path: dist/
+
+  # Write-scope publish job: it downloads the built bundles and only uploads
+  # them. The build job above runs checkout/install/build with `contents: read`,
+  # preserving the repo's read-only-cannot-publish invariant.
+  tauri-bundles-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    needs: [github-release, tauri-bundles]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: tauri-linux-bundles
+          path: dist
       - name: Attach the desktop bundles to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.github-release.outputs.tag }}
         run: |
-          gh release upload "$TAG" \
-            src-tauri/target/release/bundle/deb/*.deb \
-            src-tauri/target/release/bundle/appimage/*.AppImage \
-            src-tauri/target/release/bundle/SHA256SUMS \
-            --clobber
+          gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/SHA256SUMS --clobber
