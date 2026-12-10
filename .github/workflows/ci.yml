@@ -1248,16 +1248,19 @@ jobs:
           cp "$ICON" "$WORK/AppDir/.DirIcon"
           cp "$ICON" "$WORK/AppDir/simmetric-chat.png"
           PLUGIN="$(find "$BUNDLE/appimage/tools" -name 'linuxdeploy-plugin-appimage.AppImage' | head -n 1)"
-          if [ -z "$PLUGIN" ]; then
-            # The primary build can abort before Tauri downloads the plugin.
-            # Fetch the PINNED versioned release (never the mutable
-            # `continuous` tag) and refuse to execute it on a digest mismatch.
+          PLUGIN_SHA256="992d502a248e14ab185448ddf6f6e7e25558cb84d4623c354c3af350c25fccb3"
+          PLUGIN_URL="https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage"
+          # Verify whatever the find resolved to — a copy restored from the Rust
+          # target cache may be a different (unverified) build. Fall back to the
+          # PINNED versioned release and verify it too; a mismatch aborts before
+          # execution (set -e + sha256sum -c).
+          if [ -z "$PLUGIN" ] || ! echo "$PLUGIN_SHA256  $PLUGIN" | sha256sum -c - >/dev/null 2>&1; then
             mkdir -p "$BUNDLE/appimage/tools"
             PLUGIN="$BUNDLE/appimage/tools/linuxdeploy-plugin-appimage.AppImage"
-            curl -fsSL -o "$PLUGIN" \
-              https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
-            echo "992d502a248e14ab185448ddf6f6e7e25558cb84d4623c354c3af350c25fccb3  $PLUGIN" | sha256sum -c -
+            rm -f "$PLUGIN"
+            curl -fsSL -o "$PLUGIN" "$PLUGIN_URL"
           fi
+          echo "$PLUGIN_SHA256  $PLUGIN" | sha256sum -c -
           chmod +x "$PLUGIN"
           ( cd "$WORK/out" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$PLUGIN" --appdir "$WORK/AppDir" )
           OUT="$(find "$WORK/out" -maxdepth 1 -name '*.AppImage' | head -n 1)"
