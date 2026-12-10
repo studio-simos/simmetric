@@ -35,15 +35,20 @@ jobs:
         id: meta
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "::error::unexpected tag format: $TAG"
+            exit 1
+          fi
           VERSION="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Release tag: $TAG (version: $VERSION)"
 
       - name: Verify package.json version matches tag
+        env:
+          TAG_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           PKG_VERSION=$(jq -r '.version' package.json)
-          TAG_VERSION="${{ steps.meta.outputs.version }}"
           # D-01: compare major.minor components only — a two-part tag (v1.5)
           # must match a three-part package.json version (1.5.0). Mirrors
           # scripts/version-check.cjs normalize() (split on '.', first 2 parts).
@@ -58,12 +63,13 @@ jobs:
 
       - name: Extract release notes from CHANGELOG.md
         id: notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           # Extract the section between the tag header and the next header.
           # Supports both [v1.4] and [1.4] formats, with an optional patch
           # component ([v1.5.0] / [v1.5]) — D-02 fix.
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
 
           # D-02: escape the dots in the tag/version for the awk regex
           # interpolation below (`.` is regex any-char otherwise).
@@ -89,9 +95,10 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh release create "${{ steps.meta.outputs.tag }}" \
-            --title "${{ steps.meta.outputs.tag }}" \
+          gh release create "$TAG" \
+            --title "$TAG" \
             --notes-file /tmp/release-notes.md \
             --verify-tag
 
@@ -195,11 +202,13 @@ jobs:
 
       - name: Extract metadata for image labels
         id: img-meta
+        env:
+          MATRIX_IMAGE: ${{ matrix.image }}
+          TAG: ${{ needs.github-release.outputs.tag }}
+          VERSION: ${{ needs.github-release.outputs.version }}
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          IMAGE="${{ matrix.image }}"
-          TAG="${{ needs.github-release.outputs.tag }}"
-          VERSION="${{ needs.github-release.outputs.version }}"
+          IMAGE="$MATRIX_IMAGE"
           echo "image-lower=ghcr.io/${OWNER}/${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -253,9 +262,10 @@ jobs:
       - name: Verify GitHub Release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.github-release.outputs.tag }}
         run: |
-          gh release view "${{ needs.github-release.outputs.tag }}" --repo "${{ github.repository }}"
-          echo "Release ${{ needs.github-release.outputs.tag }} is live."
+          gh release view "$TAG" --repo "${{ github.repository }}"
+          echo "Release $TAG is live."
 
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
@@ -265,9 +275,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify server image is pullable
+        env:
+          VERSION: ${{ needs.github-release.outputs.version }}
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          docker pull "ghcr.io/${OWNER}/simmetric-chat-server:${{ needs.github-release.outputs.version }}"
+          docker pull "ghcr.io/${OWNER}/simmetric-chat-server:$VERSION"
           echo "Server image pulled successfully."
 
   # ─────────────────────────────────────────────────────────────
@@ -365,8 +377,9 @@ jobs:
       - name: Gate the produced artifacts (content, layout, build paths)
         run: node scripts/tauri/verify-bundle.cjs
       - name: Assert the bundles carry the release version
+        env:
+          VERSION: ${{ needs.github-release.outputs.version }}
         run: |
-          VERSION="${{ needs.github-release.outputs.version }}"
           DEB=$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)
           APP=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
           for f in "$DEB" "$APP"; do
