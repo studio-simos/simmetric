@@ -56,6 +56,14 @@ regexes = [
   # Narrow line fragment — a real secret elsewhere in the same file is still
   # flagged (the whole CHANGELOG path is deliberately NOT allowlisted).
   "bg-card/bg-muted/token borders",
+  # Phase 266 (v0.39.0): synthetic Tauri desktop test fixtures in the published
+  # AGPL source. The JWT is a structurally valid three-segment value built only
+  # to exercise `valid_session_token`; the two sidecar values are literal
+  # `#[cfg(test)]` placeholders. Exact strings — a real token or key elsewhere
+  # is still flagged.
+  "eyJhbGciOiJIUzI1NiJ9\\.eyJ1c2VySWQiOiJhIn0\\.c2lnbmF0dXJl",
+  "collector-SECRET-222",
+  "encryption-SECRET-333",
 ]
 paths = [
   "packages/server/\\.env\\.test",
