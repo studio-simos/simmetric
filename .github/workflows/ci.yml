@@ -1249,13 +1249,14 @@ jobs:
           cp "$ICON" "$WORK/AppDir/simmetric-chat.png"
           PLUGIN="$(find "$BUNDLE/appimage/tools" -name 'linuxdeploy-plugin-appimage.AppImage' | head -n 1)"
           if [ -z "$PLUGIN" ]; then
-            # The primary build can abort before Tauri downloads the plugin;
-            # fetch the same artifact Tauri would have used and run it without
-            # FUSE (the runner has no /dev/fuse).
+            # The primary build can abort before Tauri downloads the plugin.
+            # Fetch the PINNED versioned release (never the mutable
+            # `continuous` tag) and refuse to execute it on a digest mismatch.
             mkdir -p "$BUNDLE/appimage/tools"
             PLUGIN="$BUNDLE/appimage/tools/linuxdeploy-plugin-appimage.AppImage"
             curl -fsSL -o "$PLUGIN" \
-              https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
+              https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+            echo "992d502a248e14ab185448ddf6f6e7e25558cb84d4623c354c3af350c25fccb3  $PLUGIN" | sha256sum -c -
           fi
           chmod +x "$PLUGIN"
           ( cd "$WORK/out" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$PLUGIN" --appdir "$WORK/AppDir" )
