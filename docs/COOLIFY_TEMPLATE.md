@@ -15,8 +15,9 @@ The rules for entering the Coolify catalog — the dated official requirements,
 the metadata checklist, the observed drift and the external blockers — are
 recorded separately in [COOLIFY_SUBMISSION.md](COOLIFY_SUBMISSION.md).
 
-> Last verified: 2026-12-10 — release `0.38.0` (AC-6 run 1 on a clean Coolify
-> 4.7.10 instance at `https://simmetric.bunkerchat.com`).
+> Last verified: 2026-12-10 — release `0.39.0` (AC-6 run 1 on `0.38.0` and run 2
+> on `0.39.0`, on a clean Coolify 4.7.10 instance at
+> `https://simmetric.bunkerchat.com`).
 >
 > The template and pin gates (`scripts/coolify-template-check.cjs`,
 > `scripts/postgres-image-pin-check.cjs`) are green on that release. The
@@ -29,8 +30,8 @@ recorded separately in [COOLIFY_SUBMISSION.md](COOLIFY_SUBMISSION.md).
 > release tag. Each run records its image tags and digests there. Neither run is
 > claimed as passed at plan time.
 >
-> **Scratch domain:** `https://simmetric.bunkerchat.com` (AC-6 run 1, 2026-12-10,
-> on `0.38.0`; evidence in `266-UAT.md`).
+> **Scratch domain:** `https://simmetric.bunkerchat.com` (AC-6 run 1 on `0.38.0`
+> and run 2 on `0.39.0`, both 2026-12-10; evidence in `266-UAT.md`).
 
 ## Scope
 
