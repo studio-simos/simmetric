@@ -386,6 +386,10 @@ jobs:
             rm -f "$PLUGIN"
             curl -fsSL -o "$PLUGIN" "$PLUGIN_URL"
           fi
+          # Re-derived on 2026-12-10 from a fresh download of the pinned release
+          # asset (15,889,136 bytes, matching the GitHub API's size); the release
+          # publishes no checksum file, so the immutable versioned tag is the
+          # anchor.
           echo "$PLUGIN_SHA256  $PLUGIN" | sha256sum -c -
           chmod +x "$PLUGIN"
           ( cd "$WORK/out" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$PLUGIN" --appdir "$WORK/AppDir" )
