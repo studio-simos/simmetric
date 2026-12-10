@@ -210,6 +210,7 @@
       //    here would hide the real findings.
       "ignoreDependencies": [
         "@simmetric-chat/enterprise",
+        "@simmetric-chat/saas",
         "license-checker-rseidelsohn",
         "ollama",
         "sharp",
@@ -231,13 +232,12 @@
     "packages/shared": {},
     "packages/server": {
       "entry": ["scripts/*"],
-      // @simmetric-chat/saas: the loader resolves this STRING at runtime via
-      // __pluginResolver/require.resolve (src/services/saasLoader.ts:52,
-      // `specifier: "@simmetric-chat/saas"`) — no static import exists,
-      // identical seam to the root @simmetric-chat/enterprise ignore entry
-      // (knip cannot follow require.resolve of a file: sibling).
+      // @simmetric-chat/saas is an OPTIONAL PEER (like @simmetric-chat/enterprise):
+      // the loader resolves the string at runtime via require.resolve
+      // (src/services/saasLoader.ts), and the ROOT workspace carries the
+      // `link:` used by a dev checkout — the root ignoreDependencies entry
+      // covers it, so the server workspace needs no ignore of its own.
       "ignoreDependencies": [
-        "@simmetric-chat/saas",
         // web-studio risk spike (CORE-01): declared here for the v3 upgrade
         // dispatcher that WILL consume it; today only the dispatcher's own
         // primitives are wired (upgradeDispatcher.ts), so no import exists
