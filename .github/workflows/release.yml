@@ -299,6 +299,17 @@ jobs:
     needs: [github-release, audit-prod]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      # The hosted runner ships ~14 GB free; the Tauri release build, the
+      # bundled Node/PostgreSQL payload and the AppImage assembly exhaust it
+      # (the 2026-12-10 CI run died with "No space left on device"). Free
+      # ~30 GB before the build, as the docker-images job already does.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet \
+            /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/lib/jvm || true
+          sudo docker image prune -af || true
+          df -h / | tail -1
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4
         # version is sourced from package.json `packageManager` (corepack).
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
@@ -345,6 +356,11 @@ jobs:
           fi
           DEB="$(find "$BUNDLE/deb" -name '*.deb' | head -n 1)"
           if [ -z "$DEB" ]; then echo "MISSING_DEB"; exit 1; fi
+          # A failed linuxdeploy run leaves its extracted AppDir behind (the
+          # `appimage_deb` tree can exceed the .deb several times over); the
+          # .deb alone carries the payload, so reclaim that space first.
+          rm -rf "$BUNDLE/appimage_deb" "$BUNDLE/appimage/Simmetric Chat.AppDir"
+          df -h / | tail -1
           WORK="$BUNDLE/appimage-manual"
           rm -rf "$WORK"
           mkdir -p "$WORK/AppDir" "$WORK/out"
