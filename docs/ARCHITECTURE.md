@@ -58,7 +58,7 @@ graph TD
 
 Key boundary rules (verified in the source):
 
-- Every package declares `@simmetric-chat/shared` as a workspace dependency. The server additionally declares `@simmetric-chat/saas` as a `link:../../../simmetric-saas` dependency and `@simmetric-chat/enterprise` as an optional **peer** dependency (`peerDependenciesMeta.optional`); the workspace root also carries a local `link:../simmetric-enterprise` dependency. All native plugins are resolved at runtime by the plugin loader core (see the plugin seams below); `@simmetric-chat/web-studio` is not declared at all and only resolves if a customer installs it. `pnpm-workspace.yaml` sets `autoInstallPeers: false` so `pnpm install` succeeds when the private packages are absent.
+- Every package declares `@simmetric-chat/shared` as a workspace dependency. The server declares both `@simmetric-chat/enterprise` and `@simmetric-chat/saas` as optional **peer** dependencies (`^1.0.0`, `peerDependenciesMeta.optional`); the workspace root pins both to local paths in `overrides` (`link:../simmetric-enterprise`, `link:../simmetric-saas`). All native plugins are resolved at runtime by the plugin loader core (see the plugin seams below); `@simmetric-chat/web-studio` is not declared at all and only resolves if a customer installs it. `pnpm-workspace.yaml` sets `autoInstallPeers: false` so `pnpm install` succeeds when the private packages are absent.
 - Server and collector never import each other's code. All server-to-collector calls are HTTP with the shared secret on the `X-Collector-Secret` header (17 server source files: `routes/documents.ts`, `routes/archiveImport.ts`, `routes/system.ts`, `routes/settings.ts`, `services/archiveImportService.ts`, `services/archiveConsistencyService.ts`, `services/wikiEmbeddingService.ts`, `services/vectorCleanupJob.ts`, `services/dlpDocumentMasking.ts`, `services/hybridSearchService.ts`, `services/rerankService.ts`, `services/tenantDataPurger.ts`, `agent/builtinSkills.ts`, `agent/memoryService.ts`, `agent/memoryRetrieval.ts`, `agent/mcpServer.ts`, `agent/connectors/ingestBridge.ts`; plus the maintenance scripts `packages/server/scripts/reindex-chunkids.ts`, `packages/server/scripts/inspect-rag.ts` and `packages/server/scripts/inspect-embeddings.ts`). The collector calls back via `PUT ${SERVER_URL}/api/documents/:documentId/status`, archive-import callbacks (`PUT /api/archives/import/:jobId/callback`), the cancellation poll `GET ${SERVER_URL}/api/documents/:documentId/status` (`packages/collector/src/routes/ingest.ts:76`), and two system-settings reads — `GET ${SERVER_URL}/api/system/settings/vector-db-config` (`packages/collector/src/services/vectorStore.ts:1038`) and `GET ${SERVER_URL}/api/system/settings/embedding-config` (`packages/collector/src/services/embeddings.ts:56`); the header name is not centralized as a shared constant — each consumer re-hardcodes the `x-collector-secret` lookup (`routes/documents.ts`, `routes/archiveImport.ts`, and the collector's `requireCollectorSecret` helper in `packages/collector/src/routes/ingest.ts`).
 - The collector has zero Prisma/ORM usage. Its only Postgres touchpoint is the pgvector provider (`packages/collector/src/services/pgVectorProvider.ts`), which opens a raw `pg.Pool` and queries directly — used only when pgvector is the selected vector-store strategy.
 - The shared package's `loadRootEnv()` (`packages/shared/src/config/loadEnv.ts`) is Node-only; the browser bundles must not value-import it (guarded by `packages/shared/src/__tests__/loadEnv.test.ts`).
@@ -140,7 +140,7 @@ At boot, `loadManagedPlugins` runs AFTER `loadWebStudioPlugin` and BEFORE the pl
 ```mermaid
 graph TD
     subgraph "packages/server (Express 5, :3000)"
-        R["routes/ (63 files: 60 domain routers + 3 support modules)"]
+        R["routes/ (65 files: 62 domain routers + 3 support modules)"]
         MW["middleware/<br/>auth, tenantContext, rbac, rateLimit,<br/>license, widgetCors, archiveAccess, uploadGate"]
         FL["filters/<br/>DLP filter chain"]
         AG["agent/<br/>ReAct orchestrator, memory, MCP,<br/>skills, connectors, provider parsers"]
@@ -233,9 +233,9 @@ Frontend state follows two tiers: REST server state via TanStack Query (`package
 - **In-process intervals**: one combined OCR/URL-ingestion scheduler polls every 10 seconds (dev and production), and the synthesis pipeline scheduler polls every 10 seconds. The production-only pg-boss cron registrations above are skipped outside `NODE_ENV=production`, except `initWikiConsistencyScheduler`, which runs in every mode.
 - **Optional Redis layer** (`services/redisService.ts`): rate-limit stores, JWT `jti` revocation, config/auth caches, SSE fan-out, and the cross-instance buses, leases, and locks described below. Every use degrades gracefully when `REDIS_URL` is absent (`getRedis() === null`); multi-instance deployments must set it on every replica.
 
-### Image generation (server domain, Phase 263)
+### Image generation (Phase 263–264)
 
-The image domain is a server-side job pipeline; no UI ships in this phase. A `POST …/image-requests` writes one `GeneratedImage` row per requested image (1–4) and enqueues a pg-boss job. The row is the authoritative state machine (`queued → running → succeeded | failed | cancelled`, with `progress`), and the client polls the row set or the servable file. Three engines are dispatchable — OpenAI-compatible images, Gemini, and a local A1111 — selected from the `Provider.imageEngine` value; the engine list, job statuses and typed error family live once in `packages/shared/src/constants/image.ts`.
+The image domain is a job pipeline with a shipped UI as of Phase 264: the `/images` page (`packages/frontend/src/routes/images.tsx`, gated by the `image:generate` permission and the `image_generation` licence), chat request cards (`packages/frontend/src/components/chat/image-request-cards.tsx`) and the admin settings panel (`packages/frontend/src/components/settings/images-settings-panel.tsx`). A `POST …/image-requests` writes one `GeneratedImage` row per requested image (1–4) and enqueues a pg-boss job. The row is the authoritative state machine (`queued → running → succeeded | failed | cancelled`, with `progress`), and the client polls the row set or the servable file. Three engines are dispatchable — OpenAI-compatible images, Gemini, and a local A1111 — selected from the `Provider.imageEngine` value; the engine list, job statuses and typed error family live once in `packages/shared/src/constants/image.ts`.
 
 **Air-gap (D-08).** `NETWORK_EGRESS_BLOCKED` is the operator-facing switch. When it is set, a remote engine (`openai` / `gemini`) fails closed with `image.egress_blocked` **before any DNS resolution or HTTP connect**; the guard keys on the resolved destination, not on the engine label, so a provider labelled `a1111` pointed at a public host is still egress. A local A1111 that is simply down yields the distinct `image.engine_unreachable` with no retry storm.
 
@@ -247,7 +247,9 @@ The image domain is a server-side job pipeline; no UI ships in this phase. A `PO
 
 **Metadata and cost.** Every saved image is re-encoded through `sharp` without metadata before the storage write, so A1111's generation parameters embedded in PNG text chunks never leave the server. Cost is resolved from the provider/model tier (a hold at submit of `n × pricePerImage`, settled per produced image, with the unused hold released on failure or cancel); a separate per-user image price is left as a future additive tier.
 
-**Tenancy and lifecycle.** Rows carry `organizationId`, `workspaceId` and `userId`; reads are actor- and workspace-scoped and never enumerate. Tenant erasure unlinks image bytes before deleting rows, and a hard user delete purges both even across organizations. Retention-in-days and a per-workspace quota are Phase 264; this phase ships tenant erasure, the soft-delete column and the FK cascade backstop.
+**Tenancy and lifecycle.** Rows carry `organizationId`, `workspaceId` and `userId`; reads are actor- and workspace-scoped and never enumerate. Tenant erasure unlinks image bytes before deleting rows, and a hard user delete purges both even across organizations; rows keep the soft-delete column and the FK cascade backstop.
+
+**Retention and quota (Phase 264).** A daily 03:00 UTC pg-boss cron (`reaper_generated-images`, `services/images/imageRetentionJob.ts`) soft-deletes images strictly older than `image_retention_days` and purges their bytes; OFF (`""`/non-positive/non-finite) disables only the expiry pass, while the tombstone-reclaim sweep still runs every tick as the backstop for failed or unenqueued purges, and the setting is read fresh on every tick. `services/images/imageQuotaService.ts` applies the instance-level `image_quota_mb` setting (seeded `"1024"` = 1 GiB; `""`/0 = unlimited; an invalid value is treated as unlimited) per workspace against the integer sum of `sizeBytes` over non-deleted rows, and is the single MB→bytes mapping so the list route, submit gate and persist gate cannot disagree.
 
 ### Cross-instance and cross-service coordination
 
@@ -269,7 +271,7 @@ Pub/sub is fire-and-forget: a message published while a subscriber reconnects is
 
 | Abstraction | Kind | Location | Purpose |
 |---|---|---|---|
-| `shared` schemas | Zod schemas + inferred types | `packages/shared/src/schemas/*.schema.ts` (45) | The single cross-package contract; handlers validate with `safeParse` |
+| `shared` schemas | Zod schemas + inferred types | `packages/shared/src/schemas/*.schema.ts` (46) | The single cross-package contract; handlers validate with `safeParse` |
 | Shared barrel | Re-export surface | `packages/shared/src/index.ts` | Schemas, constants, connector contract, pure utils, Node-only `loadRootEnv` |
 | Shared Rust compute core | Pure Rust library + two generated bindings | `packages/wasm-core/src/` (`dlp/`, `normalizers.rs`, `rrf.rs`), `packages/wasm-core-node/src/lib.rs` | One implementation of DLP scanning, structural normalizers, and RRF fusion, compiled to WASM (browser) and napi (server); fixed corpora are the parity contract |
 | WASM loader | Same-origin module loader | `packages/frontend/src/lib/wasm-loader.ts`, `wasm-normalizers.ts` | `loadWasmCore()` returns `{ ok, module }` or typed `wasm-load-failed`; never throws, no TS fallback; `getWasmNormalizers()` memoizes the settled result for the page session, success and failure alike |
@@ -312,7 +314,7 @@ Five deduplicated contracts are invariants — a fact lives in exactly one modul
 
 ### Prisma soft-delete pattern
 
-All database access goes through the singleton in `packages/server/src/utils/prisma.ts` — never instantiate `PrismaClient` directly, because the singleton owns the `@prisma/adapter-pg` driver-adapter pool and the `globalThis` guard. Soft deletes via a `deletedAt` timestamp are the norm: 189 server source files (87 excluding tests) filter on `deletedAt: null`, and the exported `withSoftDelete(where)` helper keeps `deletedAt: null` where-clauses type-safe without `as any` casts. Hard deletes are the documented exception (for example MCP connection uninstall). Plugin code receives the same singleton through the plugin context rather than creating its own client.
+All database access goes through the singleton in `packages/server/src/utils/prisma.ts` — never instantiate `PrismaClient` directly, because the singleton owns the `@prisma/adapter-pg` driver-adapter pool and the `globalThis` guard. Soft deletes via a `deletedAt` timestamp are the norm: 202 server source files (93 excluding tests) filter on `deletedAt: null`, and the exported `withSoftDelete(where)` helper keeps `deletedAt: null` where-clauses type-safe without `as any` casts. Hard deletes are the documented exception (for example MCP connection uninstall). Plugin code receives the same singleton through the plugin context rather than creating its own client.
 
 ## External Surfaces: Widget vs MCP vs Chat Connectors
 
@@ -336,7 +338,7 @@ One OAuth stack: the ChatConnector Slack install ("Add to Slack") rides the SAME
 ```
 packages/
   shared/       Zod schemas, constants, types; zod is its only dependency
-                (45 schemas). Built to dist/ for server/collector/widget;
+                (46 schemas). Built to dist/ for server/collector/widget;
                 aliased to src/ for frontend and widget tests. Exists to
                 guarantee one contract across all packages.
   wasm-core/    Rust core (DLP engine, structural normalizers, RRF fusion).
@@ -346,7 +348,7 @@ packages/
   wasm-core-node/ napi-rs twin over wasm-core::rrf. build.mjs runs cargo
                 and stages the platform addon as gitignored
                 native/rrf.node, loaded by path from the server.
-  server/       Express 5 API. routes/ (63 files: 60 domain routers + the
+  server/       Express 5 API. routes/ (65 files: 62 domain routers + the
                 e2eHelpers.ts dev/test module, oauthStartCapacity.ts and
                 pluginAssets.ts), middleware/, filters/, agent/ (ReAct +
                 memory + MCP + skills + connectors), services/ (154 top-level

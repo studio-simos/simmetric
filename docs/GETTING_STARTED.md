@@ -11,7 +11,7 @@ This guide walks you through installing Simmetric Chat from source, configuring 
 |------|---------|----------|-------|
 | Node.js | `>= 26.0.0` | Yes | Enforced via the `engines` field in the root `package.json` |
 | pnpm | `12.25.1` | Yes | Pinned via the `packageManager` field in the root `package.json` |
-| PostgreSQL | `19` | Yes | Primary database for host-native dev, Compose and the all-in-one image; the `pgvector/pgvector:pg19` image bundles pgvector 0.8.7 |
+| PostgreSQL | `19` | Yes | Primary database for host-native dev, Compose and the all-in-one image; the `pgvector/pgvector:0.8.7-pg19` image bundles pgvector 0.8.7 |
 | Git | any | Yes | To clone the repository |
 | Rust toolchain | stable via `rustup` | Yes | The server imports the native RRF addon `packages/wasm-core-node/native/rrf.node` at module load (no TypeScript fallback), so server `build`/`test`/`dev` compile it. CI installs the toolchain with `dtolnay/rust-toolchain` (pinned commit, stable channel) and no root `rust-toolchain.toml`; `docker/Dockerfile` (single-container image), `docker/Dockerfile.frontend` and `docker/Dockerfile.server` all pin `rust:1.99-alpine` |
 | `wasm32-unknown-unknown` target | matching toolchain | Yes for `pnpm wasm:build` | Installed with `rustup target add wasm32-unknown-unknown`; needed to compile the browser WASM core |
@@ -164,12 +164,12 @@ This runs `turbo dev`, which starts the four services below in parallel plus `@s
 
 The server boots slowly the first time (Prisma connect, auto-seed, license init, pg-boss schedulers). The frontend's dev proxy (`packages/frontend/src/lib/dev-proxy.ts`, wired from `vite.config.ts`) retries connection failures for a few seconds — give the server a moment before assuming it is down.
 
-> **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12 and Fedora 45. Both Tauri hooks run the real commands, so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` build the app from the repository root. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
+> **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12, and an AppImage for Fedora 45. Both Tauri hooks run the real commands, so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` build the app from the repository root. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
 
 Verify health:
 
 ```bash
-curl http://localhost:3000/api/health    # server — {"status":"ok",...} (or "degraded" if the collector is unreachable)
+curl http://localhost:3000/api/health    # server — {"status":"ok",...}; "degraded" when any health check (database, collector, disk, queue) fails
 curl http://localhost:3210/api/health    # collector
 curl http://localhost:3211/health        # widget
 ```
@@ -236,7 +236,7 @@ For the full deployment guide (including air-gap and single-container setups), s
 
 ### Server fails to boot: `[env] Missing required key(s): JWT_SECRET ...`
 
-`JWT_SECRET` or `COLLECTOR_SECRET` is absent from the root `.env`. Both are Zod-validated with `.min(1)` in `packages/server/src/config/env.ts` — the server exits rather than start in an undefined state.
+`JWT_SECRET` or `COLLECTOR_SECRET` is absent from the root `.env`. Both are Zod-validated with `.min(1)` in `packages/server/src/config/env.ts` — the server exits rather than starting in an undefined state.
 
 ```bash
 echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
@@ -307,7 +307,7 @@ cargo install wasm-pack --version 0.15.1 --locked
 pnpm wasm:build
 ```
 
-`vite dev` resolves the `@wasm-core` alias to `packages/wasm-core/pkg/simmetric_wasm_core.js`; if that file is missing the dev server still boots (its `dev` script runs `copy-wasm.mjs --if-present`) but the dependency scan logs `UNLOADABLE_DEPENDENCY: Could not load .../simmetric_wasm_core.js` and WASM-backed pages fail to load. (The frontend `lint`/`typecheck`/`test` tasks also need the build, but turbo produces it for them.) `pnpm check:wasm` reports which expected `pkg/` artifact is absent.
+`vite dev` resolves the `@wasm-core` alias to `packages/wasm-core/pkg/simmetric_wasm_core.js`; if that file is missing the dev server still boots (its `dev` script runs `copy-wasm.mjs --if-present`), but Vite logs an unresolved-import error for the `@wasm-core` alias and WASM-backed pages report the localized wasm-failure state (`{ ok: false, error: "wasm-load-failed" }`). (The frontend `lint`/`typecheck`/`test` tasks also need the build, but turbo produces it for them.) `pnpm check:wasm` reports which expected `pkg/` artifact is absent.
 
 ### Server fails on import: `Cannot find module .../packages/wasm-core-node/native/rrf.node`
 

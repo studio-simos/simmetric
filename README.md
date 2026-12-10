@@ -3,19 +3,20 @@
 
 A real Enterprise-grade, Local-First, Privacy-First AI chat Workspace with RAG, RBAC, and Full Air-Gap capability — for teams that need Strict Data Residency, Offline Operations, and Fine-Grained Access Control.
 
-[![Version](https://img.shields.io/badge/version-0.38.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.39.0-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D26-green)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-12.25.1-orange)](https://pnpm.io)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
-Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access control, and an embeddable chat widget — deployable fully air-gapped with zero cloud dependencies. External website visitors can chat with an AI assistant powered by the platform's RAG knowledge, while internal teams get a full chat workspace with fine-grained permissions.
+Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access control, image generation, and an embeddable chat widget — deployable fully air-gapped with zero cloud dependencies. External website visitors can chat with an AI assistant powered by the platform's RAG knowledge, while internal teams get a full chat workspace with fine-grained permissions.
 
 ## Why Simmetric Chat?
 
 - **Privacy-first & air-gap ready** — runs fully offline with Ollama (local LLM), LanceDB (local vector store), and HuggingFace Transformers v4 (local embeddings). Zero cloud dependencies. A DLP filter redacts PII (email, credit cards, API keys, private keys) before it ever leaves your network.
 - **Privacy ledger (online vs local, verifiable)** — every LLM call is logged with an explicit **online** (data left the machine; payload DLP-masked) or **local** (metadata only) verdict; every message shows its server-truth badge, the admin gets a filterable ledger with retention, and the widget receives boolean-only verdicts. See [docs/PRIVACY_LEDGER.md](docs/PRIVACY_LEDGER.md).
 - **RAG with citations + RBAC** — hybrid vector + PostgreSQL full-text search fused with Reciprocal Rank Fusion (RRF), with source citations and relevance scores in every response. 49 permissions across 16 menu sections (incl. a per-role section-visibility lattice), workspace-level access grants, and IDOR prevention keep knowledge siloed by design.
+- **Image generation, air-gap included** — an asynchronous image domain with three engine adapters (OpenAI-compatible, Gemini, and local A1111). Prompts are DLP-masked before any remote send, cost is held and settled per image with online/local provenance in the privacy ledger, and bytes are stored through the tenant-aware storage layer. `NETWORK_EGRESS_BLOCKED` fails every remote engine closed before DNS or HTTP, while A1111 reuses the SSRF guard. The web chat ships a composer and a workspace `/images` gallery with quota and retention controls.
 - **Embeddable widget** — iframe/script embeddable chat widgets for external websites, with isolated anonymous sessions, per-widget origin allowlists, rate limiting, layered knowledge-base access, and lead capture. Powered by the same RAG pipeline and agent infrastructure as the internal chat. (Enterprise tier.)
 - **Rust WASM core** — one Rust crate (`packages/wasm-core`, wasm-bindgen) built with `pnpm wasm:build` ships the client-side DLP PII pre-filter, 12 structural normalizers, and the RRF fusion core as a same-origin `.wasm` — air-gap safe, with no JS fallback (an explicit `wasm.loadError` state replaces it). The server runs the same RRF core through the `packages/wasm-core-node` napi-rs addon; TS-vs-WASM and TS-vs-native parity suites pin both bindings in CI.
 - **Multi-LLM + MCP** — Ollama, OpenAI, Anthropic, and OpenRouter, plus 18 provider presets (Gemini, DeepSeek, Mistral, Kimi/Moonshot, NVIDIA NIM, Qwen, xAI, Z.AI/GLM, MiniMax, LM Studio/llmster, GitHub Copilot, and more) with per-chat model selection, a dedicated model-picker page, side-by-side model comparison (Ctrl/Cmd+Shift+M), and graceful fallback. Bidirectional MCP: expose RAG to IDEs, or connect external MCP servers as agent skills via the marketplace.
@@ -28,6 +29,8 @@ Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access con
 - **Chat connectors** — inbound chat channels: Telegram (webhook/polling), Discord (Gateway), Slack (Events API + HMAC verify), WhatsApp Cloud API — the four platform adapters are in-tree in the community build behind the shared `PlatformAdapter` contract, configured through the admin API
 - **RBAC** — 49 permissions, 16 menu sections, workspace + project access grants, IDOR prevention
 - **Embeddable widget** — iframe/script embed, per-widget origin allowlists, isolated sessions, lead capture, layered knowledge access (Enterprise)
+- **Image generation + gallery** — per-chat composer for OpenAI-compatible, Gemini, and local A1111 engines; per-row progress, cancel, and per-image cost with online/local provenance; a workspace gallery with cursor pagination, quota, and instance-global retention (default OFF)
+- **PWA** — installable app backed by a generated shell service worker that precaches only shell assets, serves navigations network-first with a localized offline page, and never caches authenticated SSR HTML or API/SSE responses
 - **Wiki knowledge engine** — workspace-scoped multi-page archives with wikilinks, graph view, and AI-synthesized wiki pages with a per-archive schema prompt
 - **Custom skills** — `/slug-skill` invocable prompt skills with workspace scoping and a `max_skills` freemium limit (community 3, enterprise unlimited)
 - **Document DLP** — async per-workspace PII scan with numbered placeholders, AES-256-GCM encrypted originals, and permission-gated unmask (`dlp:unmask`)
@@ -39,7 +42,7 @@ Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access con
 - **Analytics** — token usage dashboards (daily, by model, top users) plus per-currency cost aggregates and per-model cost rows
 - **Webhooks + Web Push** — HMAC-SHA256 signed webhooks and VAPID browser push (always-on in Community)
 - **HMAC API keys** — `sk-` prefixed keys verified with a dedicated HMAC-SHA256 secret (`API_KEY_HMAC_SECRET`), decoupled from JWT/encryption key rotation
-- **Job queue** — pg-boss (Postgres-backed): 14 production-only scheduler jobs (12 crons incl. the privacy-ledger retention prune + 2 one-shot DLP queues) plus the every-mode wiki-consistency cron and the shared connector poll ticker; OCR + synthesis pipelines stay as setInterval 10s pollers — works across instances, no extra infrastructure
+- **Job queue** — pg-boss (Postgres-backed): 14 production-only cron schedules (incl. the privacy-ledger and DLP-unmask retention prunes, the generated-image retention reaper, and the image stale-row sweep) plus four queue consumers (two one-shot DLP queues, the image generation consumer, and the image byte-purge worker), plus the every-mode wiki-consistency cron and the shared connector poll ticker; OCR + synthesis pipelines stay as setInterval 10s pollers — works across instances, no extra infrastructure
 - **Multi-instance scaling** — horizontally scalable server behind a load balancer: Redis-backed rate limits, JWT revocation, SSE fan-out relay, distributed locks, connector single-poller election, cross-replica chat-run abort and license convergence, plus an invalidation bus for the DLP-pattern and widget-origin caches (graceful single-instance fallback when Redis is absent)
 - **Enterprise license tiers** — Community vs Enterprise, feature-flagged (SSO, immutable audit logs, white-label, backups, widgets, custom agents + skills, numeric limits) with graceful degradation
 
@@ -151,17 +154,18 @@ Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Layer | Technology |
 |---|---|
 | Backend | Node.js, Express 5, Prisma ORM |
-| Frontend | React 19, TanStack Start + Router + Query, Nitro `node-server` (SSR), Vite 8, Tailwind CSS 4 |
+| Frontend | React 19, TanStack Start + Router + Query, Nitro `node-server` (SSR), Vite 8, Tailwind CSS 4, generated PWA shell worker |
 | Widget | Preact 10 + Vite 8 — loader bundle served by the widget service, Tailwind CSS 4 |
 | WASM core | Rust (wasm-bindgen, `wasm32-unknown-unknown`) via wasm-pack 0.15.1 — client DLP pre-filter, structural normalizers, RRF fusion; napi-rs native addon for the server |
 | State | TanStack Query + Zustand (persisted client stores) + React Context |
 | Database | PostgreSQL 19 (all deployment paths) |
 | Scale layer (optional) | Redis 7 — auth cache, token revocation, SSE fan-out, distributed locks, connector poll election, MCP OAuth refresh lease, cross-instance cache invalidation, Redis-backed rate limits (graceful in-memory fallback when absent) |
-| Job queue | pg-boss (Postgres-backed) — 14 production-only jobs (12 crons + 2 one-shot DLP queues) + the every-mode wiki-consistency cron and connector poll ticker; OCR + synthesis stay setInterval 10s pollers |
+| Job queue | pg-boss (Postgres-backed) — 14 production-only cron schedules + 4 queue consumers (two one-shot DLP queues, image generation, image byte purge) + the every-mode wiki-consistency cron and connector poll ticker; OCR + synthesis stay setInterval 10s pollers |
 | Schema/migrations | Prisma 7 (`@prisma/adapter-pg` driver adapter) |
 | Vector DB | LanceDB (local default) · Qdrant · pgvector · Chroma · **Milvus** (dedicated compose profile) |
 | Embeddings | HuggingFace Transformers v4 (local, default) · Ollama · OpenAI |
 | LLM | Ollama (local) · OpenAI · Anthropic · OpenRouter · Gemini + OpenAI-compatible presets |
+| Image generation | OpenAI-compatible images · Gemini · local A1111 — raw HTTP adapters, no image SDK |
 | Auth | JWT + bcrypt, HMAC-SHA256 API keys (`sk-` prefix), RBAC middleware |
 | Streaming | SSE via `@microsoft/fetch-event-source` |
 | Monorepo | pnpm workspaces (pnpm 12.25.1 pinned via `packageManager`) + Turborepo |
