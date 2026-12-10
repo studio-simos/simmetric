@@ -22,7 +22,8 @@ to submit.
   requires at least 1,000 GitHub stars on the service repository, and external
   contributions are paused with no ETA. Neither condition is reachable by code.
 - **Rule freshness:** every rule below is a dated snapshot taken on
-  `2026-12-09`; the review-by date is `2027-03-09`.
+  `2026-12-09` and re-verified on `2026-12-10`; the review-by date is
+  `2027-03-10`.
 - **This document is not:** a PR template, a fork, a `.mdx` page, or an
   automated push. It only records the rules and the gaps.
 
@@ -49,6 +50,16 @@ state either confirms or contradicts.
 | Reproducible testing steps | "Include detailed testing steps so maintainers can reproduce the result." [documented: https://coolify.io/docs/contribute/guidelines, 2026-12-09] | The AC-6 checklist and its machine verifier give the maintainer a reproducible run. [observed: studio-simos/simmetric@main, 2026-12-09] |
 | Contributor agreement | "Keep the contributor agreement in the pull request description." [documented: https://coolify.io/docs/contribute/guidelines, 2026-12-09] | The owner carries it into the PR description at submission time. [observed: studio-simos/simmetric@main, 2026-12-09] |
 | AI-usage disclosure | "AI tools are allowed, but you must disclose AI usage in the pull request description." [documented: https://coolify.io/docs/contribute/guidelines, 2026-12-09] | The owner checklist below includes the disclosure; this repository does not hide its AI-assisted development. [observed: studio-simos/simmetric@main, 2026-12-09] |
+
+### Re-review 2026-12-10
+
+Re-checked against the upstream sources: external contributions are **still
+paused with no ETA**; the 1,000-star threshold is unchanged; `coollabsio/coolify`
+still exposes `main`, `next`, `v5.x` and `v5-progress` (plus `v5.x-feat/*` topic
+branches) and **no `release/*` branch**; `coollabsio/coolify-docs` still requires
+`next` and keeps `content/docs/services/*.mdx` with logos under
+`public/images/services/`; `studio-simos/simmetric` still has **2 stars**. No rule
+changed; only the observation dates moved.
 
 ## Metadata checklist
 
@@ -92,7 +103,8 @@ Two blockers sit outside this repository and outside any code path:
 
 1. **The 1,000-star threshold.** The service repository must have at least
    **1,000 GitHub stars**. The public `studio-simos/simmetric` repository had
-   **2 stars** on 2026-12-09. This is a reach threshold, not a quality gate.
+   **2 stars** on 2026-12-09 and still **2** on 2026-12-10. This is a reach
+   threshold, not a quality gate.
 2. **External contributions are paused.** The contribution guide states that
    external contributions are **paused** because of low-quality PR spam, and it
    gives **no ETA** for resuming. Until the pause lifts, no template PR can be
@@ -144,8 +156,8 @@ script in this repository performs them.
 
 ## Re-review policy
 
-- Last reviewed: 2026-12-09
-- Review by: 2027-03-09 (90 days)
+- Last reviewed: 2026-12-10
+- Review by: 2027-03-10 (90 days)
 - Trigger: re-check the rules above **before every submission**, even inside
   the 90-day window, because both upstream repositories drift independently of
   this document.
@@ -155,7 +167,7 @@ stale document is corrected by the owner, not by a failing build.
 
 ## Sources
 
-All sources were read or observed on 2026-12-09.
+All sources were read or observed on 2026-12-09 and re-verified on 2026-12-10.
 
 - <https://coolify.io/docs/contribute/service> — template layout, required
   metadata, concrete pin rule, fresh-instance testing, PR target, star
