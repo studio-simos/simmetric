@@ -82,6 +82,14 @@ const EXCLUDE = [
   // packages/frontend/docs/boundary/ stays published (tier-boundary contract).
   'packages/frontend/docs/superpowers/',
   'packages/server/scripts/istruzioni-widget-apikey.txt',
+  // Phase 266 (v0.39.0): the WordPress static self-test is dev-only. Its first
+  // versions in the replayed range carried the maintainer's name as a negative
+  // fixture (fixed at 283ab3c01 to build it at runtime), and the filtered
+  // history replays those trees, so the personal-data gate refuses to publish
+  // them. Excluding the file keeps the public history clean without rewriting
+  // 320 dev commits; the self-test still runs in the dev repo (`pnpm
+  // check:scripts` globs `scripts/*.test.cjs`).
+  'scripts/wordpress-plugin-static.test.cjs',
 ];
 
 // Tracked env files that MUST survive the `.env*` exclusion.

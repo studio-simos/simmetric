@@ -301,4 +301,16 @@ try {
   console.log('PASS src-tauri source ships while the generated trees stay out');
 }
 
+// ── Phase 266: the WordPress static self-test stays out of the public tree ──
+{
+  const WP_TEST = 'scripts/wordpress-plugin-static.test.cjs';
+  assert.ok(EXCLUDE.includes(WP_TEST), 'the WP static test is excluded from publication');
+  assert.ok(isExcluded(WP_TEST), 'the exclusion is enforced by isExcluded');
+  assert.ok(!MUST_BE_PRESENT.includes(WP_TEST), 'the file is not required in the output tree');
+  const { kept, skipped } = selectTrackedPaths([WP_TEST, 'scripts/other.test.cjs']);
+  assert.deepStrictEqual(skipped, [WP_TEST], 'the WP static test is skipped by selectTrackedPaths');
+  assert.deepStrictEqual(kept, ['scripts/other.test.cjs'], 'other script self-tests stay published');
+  console.log('PASS the WordPress static self-test is excluded from the published tree');
+}
+
 console.log('\nprepare-public-release self-test: OK');
