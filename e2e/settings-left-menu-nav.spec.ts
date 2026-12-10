@@ -27,7 +27,7 @@ import { FRONTEND_ORIGIN } from "./lib/endpoints";
  *  (4 profile + 5 providers + 7 security + 22 advanced + 1 team). The rail
  *  renders one link per row; zero plugin entries leaves it byte-identical in
  *  Community (UI-SPEC §4). */
-const SETTINGS_RAIL_ROWS = 39;
+const SETTINGS_RAIL_ROWS = 40;
 
 test("settings left menu navigates between sections and content updates", async ({ adminPage: page }) => {
   test.setTimeout(60000);

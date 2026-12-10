@@ -1215,7 +1215,11 @@ jobs:
         # abort on the deep bundled node_modules even though the .deb built by
         # the same command carries the complete payload. The next step assembles
         # the AppImage from that .deb with Tauri's own plugin when it does.
+        # The runner has no /dev/fuse; APPIMAGE_EXTRACT_AND_RUN makes the
+        # downloaded linuxdeploy AppImages execute without FUSE.
         continue-on-error: true
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles deb,appimage
       - name: Assemble the AppImage from the .deb payload when linuxdeploy aborts
         run: |
@@ -1244,7 +1248,15 @@ jobs:
           cp "$ICON" "$WORK/AppDir/.DirIcon"
           cp "$ICON" "$WORK/AppDir/simmetric-chat.png"
           PLUGIN="$(find "$BUNDLE/appimage/tools" -name 'linuxdeploy-plugin-appimage.AppImage' | head -n 1)"
-          if [ -z "$PLUGIN" ]; then echo "MISSING_APPIMAGE_PLUGIN"; exit 1; fi
+          if [ -z "$PLUGIN" ]; then
+            # The primary build can abort before Tauri downloads the plugin;
+            # fetch the same artifact Tauri would have used and run it without
+            # FUSE (the runner has no /dev/fuse).
+            mkdir -p "$BUNDLE/appimage/tools"
+            PLUGIN="$BUNDLE/appimage/tools/linuxdeploy-plugin-appimage.AppImage"
+            curl -fsSL -o "$PLUGIN" \
+              https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
+          fi
           chmod +x "$PLUGIN"
           ( cd "$WORK/out" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$PLUGIN" --appdir "$WORK/AppDir" )
           OUT="$(find "$WORK/out" -maxdepth 1 -name '*.AppImage' | head -n 1)"

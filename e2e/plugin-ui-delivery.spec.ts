@@ -157,10 +157,10 @@ async function stopChild(child: ChildProcess): Promise<void> {
 }
 
 /**
- * Resolve when the boot has mounted EVERY route. `Listening on port` fires
- * BEFORE the async boot body (plugin loads, asset routes, catch-alls), so the
- * later "Startup model refresh" line — emitted immediately after
- * `mountCatchAlls()` — is the readiness marker.
+ * Resolve when the boot has mounted EVERY route. `[server] Listening on
+ * <host>:<port>` (Phase 265-02) fires BEFORE the async boot body (plugin loads,
+ * asset routes, catch-alls), so the later "Startup model refresh" line — emitted
+ * immediately after `mountCatchAlls()` — is the readiness marker.
  */
 function waitForServerReady(child: ChildProcess, label: string, timeoutMs = 150_000): Promise<void> {
   return new Promise<void>((resolve, reject) => {
@@ -182,7 +182,7 @@ function waitForServerReady(child: ChildProcess, label: string, timeoutMs = 150_
     }, timeoutMs);
     const onData = (chunk: Buffer): void => {
       buffered = (buffered + chunk.toString()).slice(-40_000);
-      const listening = buffered.includes("Listening on port");
+      const listening = buffered.includes("[server] Listening on");
       const mounted =
         buffered.includes("Startup model refresh complete") || buffered.includes("Startup model refresh skipped");
       if (listening && mounted) finish();

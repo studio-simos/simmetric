@@ -54,14 +54,15 @@ describe("SC-3: graceful shutdown on SIGTERM (Phase 146 D-04/D-05, Phase 180 PUB
     const stderrChunks: string[] = [];
     child.stderr.on("data", (chunk) => stderrChunks.push(chunk.toString()));
 
-    // Wait for the server to boot (listen for the "Listening on port" log).
+    // Wait for the server to boot (Phase 265-02 logs
+    // `[server] Listening on <host>:<port>`, not the old "Listening on port").
     await new Promise<void>((bootResolve, bootReject) => {
       const bootTimeout = setTimeout(() => {
         bootReject(new Error("server did not boot within 30s"));
       }, 30000);
       child.stdout.on("data", (chunk) => {
         const text = chunk.toString();
-        if (text.includes("Listening on port")) {
+        if (text.includes("[server] Listening on")) {
           clearTimeout(bootTimeout);
           bootResolve();
         }
@@ -73,7 +74,11 @@ describe("SC-3: graceful shutdown on SIGTERM (Phase 146 D-04/D-05, Phase 180 PUB
       child.on("exit", (code) => {
         if (code !== 0 && code !== null) {
           clearTimeout(bootTimeout);
-          bootReject(new Error(`server exited before boot with code ${code}`));
+          bootReject(
+            new Error(
+              `server exited before boot with code ${code}\nstderr:\n${stderrChunks.join("")}`,
+            ),
+          );
         }
       });
     });

@@ -109,10 +109,14 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
-    "@simmetric-chat/enterprise": "^1.0.0"
+    "@simmetric-chat/enterprise": "^1.0.0",
+    "@simmetric-chat/saas": "^1.0.0"
   },
   "peerDependenciesMeta": {
     "@simmetric-chat/enterprise": {
+      "optional": true
+    },
+    "@simmetric-chat/saas": {
       "optional": true
     }
   }
