@@ -283,6 +283,7 @@ function inspectTree(treeRoot, options = {}) {
   const checkElf = options.elf !== false;
   const fail = [];
   const add = (message) => fail.push(message);
+  console.log(`SCAN ${label}`);
 
   for (const rel of [path.join('usr', 'bin', 'simmetric-chat'), path.join('usr', 'bin', 'simmetric-node')]) {
     if (!isFile(path.join(treeRoot, rel))) add(`[missing] ${label}: ${rel}`);
@@ -341,7 +342,11 @@ function inspectTree(treeRoot, options = {}) {
   if (checkElf) {
     const postgres = path.join(discovered.dir, 'pg', 'usr', 'lib', 'postgresql', '19', 'bin', 'postgres');
     if (isFile(postgres)) {
-      const readelf = spawnSync('readelf', ['-d', postgres], { encoding: 'utf8', maxBuffer: 16 << 20 });
+      const readelf = spawnSync('readelf', ['-d', postgres], {
+        encoding: 'utf8',
+        maxBuffer: 16 << 20,
+        timeout: 60_000,
+      });
       if (readelf.error) {
         add(`[readelf] ${label}: cannot inspect ${path.relative(treeRoot, postgres)}: ${readelf.error.message}`);
       } else if (readelf.status !== 0) {
@@ -366,7 +371,7 @@ function filesWithSuffix(dir, suffix) {
 
 function extractDeb(debPath) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-deb-'));
-  const ar = spawnSync('ar', ['x', debPath], { cwd: work, encoding: 'utf8' });
+  const ar = spawnSync('ar', ['x', debPath], { cwd: work, encoding: 'utf8', timeout: 120_000 });
   if (ar.error) throw new Error(`ar is required to inspect the .deb: ${ar.error.message}`);
   if (ar.status !== 0) throw new Error(`ar failed on ${debPath}: ${ar.stderr || ar.stdout}`);
   const archive = fs
@@ -377,7 +382,10 @@ function extractDeb(debPath) {
   if (!archive) throw new Error(`no data.tar.* inside ${debPath}`);
   const tree = path.join(work, 'root');
   fs.mkdirSync(tree, { recursive: true });
-  const tar = spawnSync('tar', ['-xf', path.join(work, archive), '-C', tree], { encoding: 'utf8' });
+  const tar = spawnSync('tar', ['-xf', path.join(work, archive), '-C', tree], {
+    encoding: 'utf8',
+    timeout: 300_000,
+  });
   if (tar.error) throw new Error(`tar is required to inspect the .deb: ${tar.error.message}`);
   if (tar.status !== 0) throw new Error(`tar failed on ${archive}: ${tar.stderr || tar.stdout}`);
   return { work, tree };
@@ -386,12 +394,21 @@ function extractDeb(debPath) {
 function extractAppImage(appImagePath) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-appimage-'));
   const { command, args } = appImageExtractCommand(appImagePath);
-  const result = spawnSync(command, args, { cwd: work, encoding: 'utf8', timeout: 300_000 });
+  // `stdio: 'ignore'` is deliberate: the extractor emits one line per unpacked
+  // entry (tens of thousands) and, if it forks a helper that keeps stdout open,
+  // a piped spawnSync can wait for an EOF that never comes. The output is not
+  // needed, and SIGKILL on timeout leaves nothing behind.
+  const result = spawnSync(command, args, {
+    cwd: work,
+    timeout: 300_000,
+    killSignal: 'SIGKILL',
+    stdio: 'ignore',
+  });
   if (result.error) {
     throw new Error(`could not extract the AppImage (${command} ${args.join(' ')}): ${result.error.message}`);
   }
   if (result.status !== 0) {
-    throw new Error(`AppImage --appimage-extract exited ${result.status}: ${(result.stderr || '').trim()}`);
+    throw new Error(`AppImage --appimage-extract exited ${String(result.status)}`);
   }
   const tree = path.join(work, 'squashfs-root');
   if (!isDir(tree)) throw new Error(`AppImage extraction produced no squashfs-root under ${work}`);
@@ -456,6 +473,7 @@ function main(argv = process.argv.slice(2)) {
   } else {
     console.log(`ARTIFACT ${path.basename(debs[0])} ${fs.statSync(debs[0]).size} bytes`);
     try {
+      console.log(`EXTRACT ${path.basename(debs[0])}`);
       const { work, tree } = extractDeb(debs[0]);
       workDirs.push(work);
       const result = inspectTree(tree, { label: path.basename(debs[0]) });
@@ -476,6 +494,7 @@ function main(argv = process.argv.slice(2)) {
   } else {
     console.log(`ARTIFACT ${path.basename(appImages[0])} ${fs.statSync(appImages[0]).size} bytes`);
     try {
+      console.log(`EXTRACT ${path.basename(appImages[0])}`);
       const { work, tree } = extractAppImage(appImages[0]);
       workDirs.push(work);
       const result = inspectTree(tree, { label: path.basename(appImages[0]) });

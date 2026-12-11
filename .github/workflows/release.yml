@@ -297,6 +297,8 @@ jobs:
     permissions:
       contents: read
     needs: [github-release, audit-prod]
+    # A wedged step must fail, not hold the job for the 6-hour default.
+    timeout-minutes: 90
     env:
       # Rust embeds source paths (panic locations) in the wasm and native
       # artifacts, and the bundle gate refuses /home/<user>/ inside the
