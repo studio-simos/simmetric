@@ -1033,6 +1033,31 @@ function pruneRuntime(root = SRC_TAURI) {
   return removedBytes;
 }
 
+/**
+ * TanStack Start records each route's absolute source path in the server
+ * manifest's `filePath`. The runtime keeps only `preloads`/`scripts`/`css`
+ * (`getStartManifest` in start-server-core), so the field is informational;
+ * rewrite it relative so the shipped desktop tree carries no build-machine
+ * path (the verify-bundle gate refuses them).
+ */
+function scrubFrontendBuildPaths(outputDir) {
+  const serverDir = path.join(outputDir, 'server');
+  if (!fs.existsSync(serverDir)) return 0;
+  let changed = 0;
+  for (const name of fs.readdirSync(serverDir)) {
+    if (!name.startsWith('_tanstack-start-manifest') || !name.endsWith('.mjs')) continue;
+    const file = path.join(serverDir, name);
+    const before = fs.readFileSync(file, 'utf8');
+    const after = before.split(REPO_ROOT + path.sep).join('');
+    if (after !== before) {
+      fs.writeFileSync(file, after);
+      changed += 1;
+      console.log(`normalized ${rel(file)} (build paths removed)`);
+    }
+  }
+  return changed;
+}
+
 function stageRuntime(root = SRC_TAURI, options = {}) {
   const entries = options.entries || planRuntimeStaging(root);
   const run = options.run || runCommand;
@@ -1072,6 +1097,8 @@ function stageRuntime(root = SRC_TAURI, options = {}) {
       throw new Error(`unknown staging kind: ${String(entry.kind)}`);
     }
   }
+
+  scrubFrontendBuildPaths(path.join(root, 'runtime', 'frontend', '.output'));
 
   if (!postDeploy) return {};
 
@@ -1276,6 +1303,7 @@ module.exports = {
   extractIfVerified,
   planRuntimeStaging,
   assertSource,
+  scrubFrontendBuildPaths,
   stageSharp,
   stageRuntimeLibs,
   removeDanglingSymlinks,

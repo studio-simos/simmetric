@@ -297,6 +297,11 @@ jobs:
     permissions:
       contents: read
     needs: [github-release, audit-prod]
+    env:
+      # Rust embeds source paths (panic locations) in the wasm and native
+      # artifacts, and the bundle gate refuses /home/<user>/ inside the
+      # runtime. Rehome the runner home so no build-machine path ships.
+      RUSTFLAGS: "--remap-path-prefix=/home/runner=/build"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       # The hosted runner ships ~14 GB free; the Tauri release build, the
