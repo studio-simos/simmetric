@@ -1301,7 +1301,16 @@ jobs:
           cp "$OUT" "$BUNDLE/appimage/$(basename "$DEB" .deb).AppImage"
           rm -rf "$WORK" "$BUNDLE/appimage/Simmetric Chat.AppDir"
       - name: Gate the produced artifacts (content, layout, build paths)
-        run: node scripts/tauri/verify-bundle.cjs
+        # Same wedge as the release job: a helper left behind by the AppImage
+        # runtime can hold the step's stdout open after the gate printed
+        # BUNDLE_OK. Redirect to a file and replay it, and bound the gate.
+        timeout-minutes: 20
+        run: |
+          LOG="$RUNNER_TEMP/verify-bundle.log"
+          status=0
+          timeout --signal=KILL 900 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
+          cat "$LOG"
+          exit "$status"
       - name: Write checksums
         run: |
           cd src-tauri/target/release/bundle

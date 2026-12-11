@@ -405,7 +405,19 @@ jobs:
           cp "$OUT" "$BUNDLE/appimage/$(basename "$DEB" .deb).AppImage"
           rm -rf "$WORK" "$BUNDLE/appimage/Simmetric Chat.AppDir"
       - name: Gate the produced artifacts (content, layout, build paths)
-        run: node scripts/tauri/verify-bundle.cjs
+        # The AppImage runtime can outlive its extraction and keep the step's
+        # stdout open. With a piped stdout the runner then waits for an EOF that
+        # never comes and the job dies at its 90-minute cap even though the gate
+        # printed BUNDLE_OK (release run 48860446892). Redirect the gate to a
+        # file and replay it, so the step ends when node does, and bound the
+        # gate so a wedge fails in minutes instead of burning the job.
+        timeout-minutes: 20
+        run: |
+          LOG="$RUNNER_TEMP/verify-bundle.log"
+          status=0
+          timeout --signal=KILL 900 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
+          cat "$LOG"
+          exit "$status"
       - name: Assert the bundles carry the release version
         env:
           VERSION: ${{ needs.github-release.outputs.version }}
