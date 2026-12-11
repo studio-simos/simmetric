@@ -49,32 +49,35 @@ const NODE_SHA256 = '5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143
 const NODE_BIN_NAME = 'simmetric-node-x86_64-unknown-linux-gnu';
 const NODE_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz`;
 
-// Pinned PGDG jammy packages (verified 2026-12-08). The pgvector deb is the
-// 0.8.7-1 packaging the research recorded; the pool still serves it.
+// Pinned PGDG jammy packages (verified 2026-12-08, re-homed 2026-12-11).
+// The main pool prunes superseded revisions: 0.8.7-1 was removed when the pool
+// moved to 1.0.0, so the build 404'd on a URL that had worked the day before.
+// The exact files now come from the official PGDG archive (byte-identical, and
+// the pinned sha256 still guards every download).
 const PG_ARTIFACTS = [
   {
     id: 'postgresql-19',
     version: '19.0-1.pgdg22.04+1',
     sha256: '1db3f04194118f0de70ed5c440b93109e5f707a4b6b8d4b92aa70abc05df2915',
-    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-19_19.0-1.pgdg22.04+1_amd64.deb',
+    url: 'https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-19_19.0-1.pgdg22.04+1_amd64.deb',
   },
   {
     id: 'postgresql-19-pgvector',
     version: '0.8.7-1.pgdg22.04+1',
     sha256: '467a43527ccc9dffcfb780653e9db71d95c5d032920126bc942dca13a3248b54',
-    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-19-pgvector_0.8.7-1.pgdg22.04+1_amd64.deb',
+    url: 'https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-19-pgvector_0.8.7-1.pgdg22.04+1_amd64.deb',
   },
   {
     id: 'postgresql-client-19',
     version: '19.0-1.pgdg22.04+1',
     sha256: '1ba8c86427499a2675fc6cf3b5e2d7e5afcc14c7d75eb939aac1d78e37375454',
-    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-client-19_19.0-1.pgdg22.04+1_amd64.deb',
+    url: 'https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/postgresql-client-19_19.0-1.pgdg22.04+1_amd64.deb',
   },
   {
     id: 'libpq5',
     version: '19.0-1.pgdg22.04+1',
     sha256: '56e72477174619d241bb37f9dcda3e550848cdf442b91720b2b5d45a15f69fb7',
-    url: 'https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/libpq5_19.0-1.pgdg22.04+1_amd64.deb',
+    url: 'https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-19/libpq5_19.0-1.pgdg22.04+1_amd64.deb',
   },
 ];
 
