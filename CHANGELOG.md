@@ -22,6 +22,20 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+## [v0.39.1] — 2026-12-11
+
+### Added
+- **The GitHub Release now carries the Linux desktop packages.** The release workflow rebuilds the `.deb`, the AppImage and `SHA256SUMS` from the tagged tree and attaches them to the release, so the desktop app is downloadable without a separate build. The build job keeps `contents: read` and a separate publish job holds `contents: write`; every tag-derived value reaches `run:` through `env:` (never `${{ }}`), the tag format is validated, a stale cached bundle is wiped before the build and the artifact names are asserted to carry the release version. The AppImage fallback plugin is pinned to `1-alpha-20250213-1` and verified against its sha256 before execution, and the two HuggingFace model revisions are pinned so a manifest mismatch fails closed.
+
+### Fixed
+- **The `tauri-build` job no longer exhausts the hosted runner's disk.** The 2026-12-10 run died with `No space left on device`: the Rust cache restores `target/` including the previous `bundle/` (the extracted `appimage_deb` alone measured 6.3 GB on a runner with ~14 GB free). Both Tauri jobs now free ~30 GB at start, CI removes any cache-restored `bundle/` before building, and the manual AppImage assembly drops the failed linuxdeploy AppDir before extracting the `.deb`; the runner reports 25 GB free at assembly.
+- **The manual AppImage fallback assembles correctly.** The pinned plugin hash had one wrong hex digit, and the assembly invoked the plugin and `--appdir` through relative paths after a `cd`. The constant was re-derived from the official release asset (15,889,136 bytes) and `BUNDLE` is derived from `$PWD` so every path is absolute.
+- **The pinned PGDG packages survive pool churn.** `apt.postgresql.org` pruned `postgresql-19-pgvector_0.8.7-1` when it moved to 1.0.0, 404ing the staging step; the four pinned files now come from the official `apt-archive.postgresql.org` (byte-identical, every sha256 verified). The bundled extension stays 0.8.7.
+- **No build-machine path reaches the shipped desktop bundle.** Rust embeds source paths in the wasm and native addon and TanStack Start records each route's absolute source path in the server manifest; the Tauri jobs build with `--remap-path-prefix=/home/runner=/build`, `RUSTFLAGS` is declared in turbo's `globalEnv` (strict env mode had stripped it), and desktop staging rewrites the manifest's informational `filePath` prefix away. The artifact gate is also hardened: the AppImage extraction runs with `stdio: 'ignore'` and a SIGKILL timeout (a piped extraction wedged the gate for 80 minutes), `ar`/`tar`/`readelf` are bounded, progress lines make a stall visible, and both Tauri jobs are capped at 90 minutes.
+- **The desktop first-run wizard survives the boot seed's transaction.** A fast `POST /api/system/initialize` could overlap the boot seed's Serializable writes, abort at commit with P2034, and be answered `409 "System is already initialized"` although no admin existed. The transaction is now retried up to three times; a competing initializer's retry sees the flipped mode (404/409 as before), while a seed conflict clears and the wizard proceeds. The SSRF grep-gate's line pins were recalibrated after the shift (all seven guard calls intact).
+- **The bundled model cache matches the loader's layout.** The staging downloads with pinned HF revisions, which wrote `Xenova/<id>/<sha>/...`, while the collector loads by id and resolves `Xenova/<id>/onnx/...`; the first air-gapped ingest failed on the missing ONNX. The pinned tree is flattened after the download (same bytes) before the manifest is written.
+- **The CI boot waiters, the settings rail count and the server's private-sibling dependency follow the v0.39 shape.** The e2e and integration waiters match `[server] Listening on <host>:<port>`; the settings navigation expects 40 sections; and `@simmetric-chat/saas` is an optional peer like the enterprise plugin (with the root dev link and the knip ignore at the root), so `pnpm deploy` in CI exits 0 without the private sibling.
+
 ## [v0.39.0] — 2026-12-09
 
 ### Added

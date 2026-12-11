@@ -1,6 +1,6 @@
 [package]
 name = "simmetric-chat"
-version = "0.39.0"
+version = "0.39.1"
 description = "Simmetric Chat — Enterprise AI Chatbot"
 authors = ["Simmetric Chat Team"]
 edition = "2021"

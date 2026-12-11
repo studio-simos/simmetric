@@ -11,7 +11,7 @@
 services:
   # ─── Frontend (nginx + Nitro SSR, HTTP only — Traefik terminates TLS) ───
   frontend:
-    image: ghcr.io/studio-simos/simmetric-chat-frontend-coolify:0.39.0
+    image: ghcr.io/studio-simos/simmetric-chat-frontend-coolify:0.39.1
     environment:
       # Declares the public domain; Coolify routes <domain>:8080 to this
       # container. The base SERVICE_URL_FRONTEND (no port) is what the
@@ -36,7 +36,7 @@ services:
 
   # ─── Server (Express API, auth, RBAC, migrations + seed) ───
   server:
-    image: ghcr.io/studio-simos/simmetric-chat-server:0.39.0
+    image: ghcr.io/studio-simos/simmetric-chat-server:0.39.1
     environment:
       # Load-bearing: prisma db seed gates the hardcoded admin on NODE_ENV,
       # not on SEED_BOOTSTRAP_ADMIN. Production + the explicit flag is what
@@ -82,7 +82,7 @@ services:
 
   # ─── Collector (document ingestion, parsing, embeddings) ───
   collector:
-    image: ghcr.io/studio-simos/simmetric-chat-collector:0.39.0
+    image: ghcr.io/studio-simos/simmetric-chat-collector:0.39.1
     environment:
       - NODE_ENV=production
       - COLLECTOR_PORT=3210
@@ -111,7 +111,7 @@ services:
 
   # ─── Widget (embeddable chat service, same-origin behind the frontend) ───
   widget:
-    image: ghcr.io/studio-simos/simmetric-chat-widget:0.39.0
+    image: ghcr.io/studio-simos/simmetric-chat-widget:0.39.1
     environment:
       - NODE_ENV=production
       - WIDGET_PORT=3211
