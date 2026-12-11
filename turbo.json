@@ -1,5 +1,6 @@
 {
   "$schema": "https://v2-10-7.turborepo.dev/schema.json",
+  "globalEnv": ["RUSTFLAGS"],
   "tasks": {
     "build": {
       "dependsOn": ["^build", "db:generate"],
