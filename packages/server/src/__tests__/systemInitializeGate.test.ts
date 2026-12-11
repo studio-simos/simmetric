@@ -31,4 +31,14 @@ describe("POST /api/system/initialize — desktop authorization", () => {
   it("opens an empty wizard row only before an admin exists", () => {
     expect(SOURCE).toContain("modeMissing ? await isInitialized() : wizardMode.value");
   });
+
+  it("retries a Serializable conflict instead of reporting a false 'already initialized'", () => {
+    // The desktop boot seed runs after the server listens; a fast first-run
+    // wizard POST overlapped it, aborted at commit with P2034 and the outer
+    // catch answered 409 even though no admin existed. The transaction is
+    // retried (a competing initializer's retry then sees the flipped mode).
+    expect(SOURCE).toContain("attempt < MAX_TX_ATTEMPTS");
+    expect(SOURCE).toContain('err.code === "P2034"');
+    expect(SOURCE).toContain("prisma.$transaction(initializeTransaction");
+  });
 });

@@ -179,8 +179,15 @@ router.post("/initialize", async (req: Request, res: Response) => {
     // P2034 → 409). bcrypt is computed INSIDE the transaction — acceptable
     // because the timeout (10s) bounds the wall-clock and the race we are
     // closing is the logical gate, not the bcrypt cost.
-    const user = await prisma.$transaction(
-      async (tx) => {
+    // A Serializable conflict (P2034) can come from ANY concurrent writer —
+    // notably the desktop boot seed, which runs after the server listens. A
+    // fast first-run wizard POST that overlaps it aborted at commit and the
+    // outer catch turned that into "already initialized" (the smoke caught it
+    // on the .deb path). Retry the transaction: a competing initializer wins
+    // and the retry sees the flipped mode (404/409 as before), while a seed
+    // conflict clears and the wizard proceeds.
+    const MAX_TX_ATTEMPTS = 3;
+    const initializeTransaction = async (tx: Prisma.TransactionClient) => {
         // (1) Re-read setup_wizard_mode via tx — a concurrent winner that
         //     flipped it to "completed" must throw GATE_NOT_ACTIVE → outer
         //     catch maps to 404 { error: "Not found" }. A missing/empty row is
@@ -281,9 +288,27 @@ router.post("/initialize", async (req: Request, res: Response) => {
         await upsertSystemConfigRow(tx, { key: "setup_wizard_mode", value: "completed" });
 
         return created;
-      },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 10_000 },
-    );
+    };
+
+    let user;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        user = await prisma.$transaction(initializeTransaction, {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+          timeout: 10_000,
+        });
+        break;
+      } catch (err) {
+        if (
+          err instanceof PrismaClientKnownRequestError &&
+          err.code === "P2034" &&
+          attempt < MAX_TX_ATTEMPTS
+        ) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     // (10) Post-commit: invalidate the Redis cache for setup_wizard_mode
     //      (G-152-1 invariant — mirror updateSettings lines 239-245 + the
