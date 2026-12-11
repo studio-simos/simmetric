@@ -14,7 +14,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-const { scrubFrontendBuildPaths, REPO_ROOT } = require('./tauri/prepare-desktop.cjs')
+const { scrubFrontendBuildPaths, flattenRevisionDirs, REPO_ROOT } = require('./tauri/prepare-desktop.cjs')
 
 function withTempManifest(contents, fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-desktop-test-'))
@@ -62,4 +62,26 @@ try {
   fs.rmSync(empty, { recursive: true, force: true })
 }
 
-console.log('✓ prepare-desktop frontend build-path scrubber')
+// 4. A revision-pinned download is flattened to the layout the runtime loads.
+const modelRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-desktop-test-'))
+try {
+  const model = path.join(modelRoot, 'Xenova', 'all-MiniLM-L6-v2')
+  const rev = '751bff37182d3f1213fa05d7196b954e230abad9'
+  fs.mkdirSync(path.join(model, rev, 'onnx'), { recursive: true })
+  fs.writeFileSync(path.join(model, rev, 'config.json'), '{"a":1}\n')
+  fs.writeFileSync(path.join(model, rev, 'onnx', 'model_quantized.onnx'), 'onnx\n')
+  // transformers.js also leaves a default-layout config.json beside the pinned
+  // directory; the bytes are the same and the flatten replaces it.
+  fs.writeFileSync(path.join(model, 'config.json'), '{"a":1}\n')
+  assert.strictEqual(flattenRevisionDirs(model), 2)
+  assert.ok(!fs.existsSync(path.join(model, rev)), 'the revision directory is gone')
+  assert.strictEqual(
+    fs.readFileSync(path.join(model, 'onnx', 'model_quantized.onnx'), 'utf8'),
+    'onnx\n',
+  )
+  assert.strictEqual(fs.readFileSync(path.join(model, 'config.json'), 'utf8'), '{"a":1}\n')
+} finally {
+  fs.rmSync(modelRoot, { recursive: true, force: true })
+}
+
+console.log('✓ prepare-desktop frontend build-path scrubber and model-cache flattening')

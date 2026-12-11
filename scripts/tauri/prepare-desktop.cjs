@@ -768,6 +768,34 @@ function verifyModelManifest(dest, manifest) {
   }
 }
 
+/**
+ * transformers.js writes a `<revision>/` subdirectory when the download pins a
+ * revision, but the collector loads the model by id and resolves the default
+ * layout (`Xenova/<id>/onnx/...`). Move the pinned tree up so the offline cache
+ * answers the loader; the bytes stay the ones the pin selected.
+ */
+const REVISION_DIR_RE = /^[0-9a-f]{40}$/;
+
+function flattenRevisionDirs(modelDir) {
+  if (!fs.existsSync(modelDir)) return 0;
+  let moved = 0;
+  for (const entry of fs.readdirSync(modelDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !REVISION_DIR_RE.test(entry.name)) continue;
+    const pinned = path.join(modelDir, entry.name);
+    for (const child of fs.readdirSync(pinned)) {
+      const from = path.join(pinned, child);
+      const to = path.join(modelDir, child);
+      // The default-branch config.json already exists at the parent (the same
+      // bytes); replace it so the rename never collides.
+      if (fs.existsSync(to)) fs.rmSync(to, { recursive: true, force: true });
+      fs.renameSync(from, to);
+      moved += 1;
+    }
+    fs.rmdirSync(pinned);
+  }
+  return moved;
+}
+
 function resolveModels(dest) {
   const manifestPath = path.join(dest, 'MANIFEST.json');
   if (fs.existsSync(manifestPath)) {
@@ -795,6 +823,10 @@ function resolveModels(dest) {
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`model cache population failed\n${result.stderr || ''}`);
+  }
+  for (const id of [MODEL_ID, MODEL_RERANKER_ID]) {
+    const moved = flattenRevisionDirs(path.join(dest, id));
+    if (moved > 0) console.log(`models cache: flattened ${moved} pinned files for ${id}`);
   }
   const manifest = {
     models: [
@@ -1304,6 +1336,7 @@ module.exports = {
   planRuntimeStaging,
   assertSource,
   scrubFrontendBuildPaths,
+  flattenRevisionDirs,
   stageSharp,
   stageRuntimeLibs,
   removeDanglingSymlinks,
