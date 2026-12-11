@@ -349,7 +349,7 @@ jobs:
       - name: Assemble the AppImage from the .deb payload when linuxdeploy aborts
         run: |
           set -euo pipefail
-          BUNDLE=src-tauri/target/release/bundle
+          BUNDLE="$PWD/src-tauri/target/release/bundle"
           if ls "$BUNDLE"/appimage/*.AppImage >/dev/null 2>&1; then
             echo "Tauri produced the AppImage; no fallback needed"
             exit 0
