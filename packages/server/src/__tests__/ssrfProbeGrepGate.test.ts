@@ -106,14 +106,18 @@ const GUARD_IMPORT_RE =
 // above the probe block by 18 lines — all 7 guard calls present (grep-verified),
 // pins shifted +18: 312→330, 491→509, 513→531, 530→548, 605→623, 616→634,
 // 640→658.
+// v0.39.1 (2026-12-11): the initialize P2034 retry wrapped the transaction in a
+// named function plus a retry loop, shifting the probe block +25 — all 7 guard
+// calls present (grep-verified): 330→355, 509→534, 531→556, 548→573, 623→648,
+// 634→659, 658→683.
 const KNOWN_CALL_SITES: Array<{ file: string; line: number }> = [
-  { file: "system.ts", line: 330 },
-  { file: "system.ts", line: 509 },
-  { file: "system.ts", line: 531 },
-  { file: "system.ts", line: 548 },
-  { file: "system.ts", line: 623 },
-  { file: "system.ts", line: 634 },
-  { file: "system.ts", line: 658 },
+  { file: "system.ts", line: 355 },
+  { file: "system.ts", line: 534 },
+  { file: "system.ts", line: 556 },
+  { file: "system.ts", line: 573 },
+  { file: "system.ts", line: 648 },
+  { file: "system.ts", line: 659 },
+  { file: "system.ts", line: 683 },
 ];
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");
