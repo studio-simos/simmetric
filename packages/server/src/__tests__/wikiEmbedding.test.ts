@@ -48,16 +48,15 @@ const BODY_TEXT = "ACME Corporation is a leading enterprise software company.";
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The index transition is a conditional updateMany (idempotent retry guard):
+  // every path needs the transitioned count.
+  (prisma.archivePage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
 });
 
 describe("indexWikiPage", () => {
   it("should hash content, call collector, and update ArchivePage metadata", async () => {
     mockedAxios.post.mockResolvedValue({ data: { status: "completed", chunkCount: 3 } });
-    (prisma.archivePage.update as jest.Mock).mockResolvedValue({
-      id: PAGE_ID,
-      vectorContentHash: "abc123",
-      lastIndexedAt: new Date(),
-    });
+    (prisma.archivePage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     await indexWikiPage(ARCHIVE_ID, PAGE_ID, PAGE_SLUG, PAGE_TITLE, BODY_TEXT);
 
@@ -74,9 +73,9 @@ describe("indexWikiPage", () => {
       { timeout: 1800000, headers: { "X-Collector-Secret": expect.any(String) } }
     );
 
-    expect(prisma.archivePage.update).toHaveBeenCalledWith(
+    expect(prisma.archivePage.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: PAGE_ID },
+        where: expect.objectContaining({ id: PAGE_ID }),
         data: expect.objectContaining({
           vectorContentHash: expect.any(String),
           vectorProvider: "lancedb",

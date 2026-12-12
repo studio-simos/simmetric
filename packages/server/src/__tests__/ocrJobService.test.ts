@@ -368,7 +368,7 @@ describe("ocrJobService", () => {
 
   describe("completeOcrJob", () => {
     it("should set status to COMPLETED with result JSON", async () => {
-      mockOcrJob.update.mockResolvedValueOnce({} as any);
+      mockOcrJob.updateMany.mockResolvedValueOnce({ count: 1 } as any);
 
       const result = {
         totalPages: 10,
@@ -380,8 +380,8 @@ describe("ocrJobService", () => {
 
       await completeOcrJob(jobId, result);
 
-      expect(mockOcrJob.update).toHaveBeenCalledWith({
-        where: { id: jobId },
+      expect(mockOcrJob.updateMany).toHaveBeenCalledWith({
+        where: { id: jobId, status: { in: ["PENDING", "PROCESSING"] } },
         data: {
           status: "COMPLETED",
           progress: 100,

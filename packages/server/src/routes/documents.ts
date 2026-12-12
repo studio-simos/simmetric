@@ -370,6 +370,7 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
       let ownerUserId = hold?.userId ?? "";
       if (!hold) {
         try {
+          // scope-gate: allow — attribution by the document's ragJobId for the ledger owner, not a visibility read
           const attribution = await prisma.uploadDraft.findFirst({
             where: { ragJobId: document.id },
             select: { uploadedBy: true },

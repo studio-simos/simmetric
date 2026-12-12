@@ -22,6 +22,9 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Changed
+- **Cost enforcement is wired through the quota seam.** `reserveCostQuota` accepts an optional `ttlMs`, `readCostResolutionInput` is exposed to the enforcement layer, the cost facades delegate to that seam, empty holds settle idempotently and the typed 501 arms are restored.
+
 ## [v0.39.2] — 2026-12-12
 
 ### Changed
