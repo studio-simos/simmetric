@@ -76,7 +76,7 @@ import express, { type Express } from "express";
 import prisma from "../utils/prisma";
 import { resetTokenQuota, QuotaError } from "../services/quotaService";
 import quotaRoutes from "../routes/quota";
-// Phase 26 (F-01b): the policy-write posture is registry-driven — the suite
+// The policy-write posture is registry-driven — the suite
 // exercises the four postures through the REAL seam predicates.
 import { setBillingProvider } from "../services/billingProviderRegistry";
 import { setCommercialLicense, resetLicensePostureForTests } from "../services/licensePostureRegistry";
@@ -184,7 +184,7 @@ const sponsorUser = {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  // Phase 26 (F-01b): start from a clean licence/seam posture and register the
+  // Start from a clean licence/seam posture and register the
   // complete provider double (P4). The 501/Community arms clear the slot below.
   resetLicensePostureForTests();
   resetCostEnforcementStateForTests();
@@ -655,7 +655,7 @@ describe("route-literal shadowing guard (2026-10-02 regression: /me+/rollup were
   });
 });
 
-// ── Phase 26 (F-01b, ENFORCE-04/Decision 3): the typed 501 arms ─────────────
+// ── The typed 501 arms ───────────────────────────────────────────────────────
 
 describe("the licence-aware 501 arms on the POLICY WRITES", () => {
   const TARGET = "00000000-0000-4000-8000-000000000001";

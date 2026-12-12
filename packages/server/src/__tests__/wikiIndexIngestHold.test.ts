@@ -23,7 +23,7 @@ jest.mock("../utils/prisma", () => ({
     $executeRaw: jest.fn(async () => 0),
     archivePage: {
       update: jest.fn(async () => ({})),
-      // Phase 26 (F-01b, D-06): indexWikiPage's conditional hash transition.
+      // IndexWikiPage's conditional hash transition.
       updateMany: jest.fn(async () => ({ count: 1 })),
       findMany: jest.fn(async () => [
         { id: "p1", slug: "uno", title: "Uno", bodyText: "uno ".repeat(50) },
@@ -133,7 +133,7 @@ describe("indexWikiPage ingest-hold (QT-2)", () => {
     expect(mockSettleCostHold).toHaveBeenCalledWith("hold-2", 0);
   });
 
-  it("Phase 26 (D-06): a retried index at the same content/provider writes no second row; a provider change re-embeds", async () => {
+  it("A retried index at the same content/provider writes no second row; a provider change re-embeds", async () => {
     mockAxiosPost.mockResolvedValue({
       status: 200,
       data: { status: "ok", usage: { embeddingTokens: 1234, model: "text-embedding-3-small" } },

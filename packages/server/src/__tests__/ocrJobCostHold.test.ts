@@ -28,7 +28,7 @@ jest.mock("../utils/prisma", () => ({
     ocrJob: {
       findUnique: jest.fn(),
       update: jest.fn(async () => ({})),
-      // Phase 26 (F-01b, D-06): completeOcrJob's conditional transition.
+      // CompleteOcrJob's conditional transition.
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
   },
@@ -169,7 +169,7 @@ describe("OCR ingest wall (QT-2/QT-4)", () => {
     expect(mockSettleCostHold).toHaveBeenCalledWith("hold-tok", 0, { holdKind: "tokens" });
   });
 
-  it("Phase 26 (D-06): a RETRIED completion does not settle twice — the transitioned count is the guard", async () => {
+  it("A RETRIED completion does not settle twice — the transitioned count is the guard", async () => {
     (prisma.ocrJob.findUnique as jest.Mock).mockResolvedValue({
       createdBy: USER_A,
       modelName: "glm-ocr:latest",

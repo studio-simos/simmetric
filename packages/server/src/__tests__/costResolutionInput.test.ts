@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 26 (F-01b, plan 26-02, ENFORCE-02/03) — the leaf settings reader that
+ * The leaf settings reader that
  * feeds the seam: both raw cost-resolution strings, the "" sentinel for an
  * absent value, and the additive `ttlMs` widening on the shared contract.
  */

@@ -105,7 +105,7 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
     });
   }
 
-  // Phase 26 (F-01b, ENFORCE-04/D-06): the hash write is a CONDITIONAL
+  // The hash write is a CONDITIONAL
   // transition — the caller's transitioned count is the only idempotency
   // guard. The `null` arms are mandatory: SQL `{ not: x }` does not match
   // NULL, so without them a first index (null hash/provider) would take

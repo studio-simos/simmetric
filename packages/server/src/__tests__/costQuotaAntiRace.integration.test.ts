@@ -10,7 +10,7 @@
  * The mock-based battery (costQuotaService.test.ts) proves the arms and
  * their exact Prisma args; a mock CANNOT evaluate the conditional
  * `updateMany` predicate — the ATOMICITY (N concurrent gates serialize on
- * the row-locked `spentCents + estimate <= limit` UPDATE) is proven here
+ * The row-locked `spentCents + estimate <= limit` UPDATE) is proven here
  * against real PG, exactly like the crossTenant suite's live-posture.
  *
  * Contract under test (CONTEXT D-03/D-05):
@@ -18,16 +18,31 @@
  *   gate-time instant; convergence at settle; in-flight overshoot (actual >
  *   estimate) is the ACCEPTED window (207 D-06 — no mid-stream kill).
  *
- * Groups:
- *   A. N concurrent reserves vs a full-ish budget — exactly ⌊limit/est⌋ win,
- *      the rest QuotaError(409, quota "cost"); no overshoot at rest.
- *   B. Concurrent ingest reserves: first holds, second breaches.
- *   C. Settle refund exactness (estimate − actual) + at-rest invariant.
- *   D. Settle-vs-void race: flip-first serialization (no double decrement).
- *   E. Hold TTL reaper: voided + refunded; idempotent second run.
- *   F. Reset racing settle: anchor + rebuild — no negative balance.
- *   G. In-flight overshoot documented: actual > estimate settles ABOVE the
- *      limit and the NEXT reserve is blocked.
+ * POST-PORT OWNERSHIP: the atomic gate is now
+ * PROVIDER-owned — `reserveCostQuota` delegates to
+ * `resolveCostEnforcement().reserveCostQuota()`, and the row-locked
+ * conditional UPDATE lives in the provider (the private SaaS plugin), not in
+ * The community facade. This community suite therefore no longer owns the
+ * concurrency matrix: it proves the facade CONTRACT at a real gate site with
+ * real PostgreSQL — the four declared postures, the delegation inputs, and
+ * The Community no-op's no-write guarantee. The atomic anti-race matrix on a
+ * real database lives where the real provider does:
+ *   - `packages/shared` conformance + the plugin parity suite
+ *     (`costEnforcementParity.test.ts` Part B, `SAAS_PARITY_DATABASE_URL`
+ *     armed), provider-level;
+ *   - the SaaS `uat:cost` harness, facade-level with the plugin registered.
+ * The matrix that used to live here was removed because a provider DOUBLE
+ * cannot prove the real gate's atomicity — it would assert the double.
+ *
+ * Groups (post-port):
+ *   P1. Community no-provider — the declared no-op writes NOTHING.
+ *   P2. Commercial no-provider — both reserves fail CLOSED (409).
+ *   P3. Provider registered/unconfigured — the facade forwards and returns.
+ *   P4. Configured limit — the provider's deny maps to QuotaError(409) with
+ *       The cents advisory.
+ *   D.  Delegation inputs — settle/void/reset/balance/attach/find forward the
+ *       exact contract values, and the raw settings ride in on every reserve.
+ *   R.  Real-PG read arm — `getCostUsageCents` queries the live schema.
  *
  * RUN: `pnpm --filter server test:integration -- src/__tests__/costQuotaAntiRace.integration.test.ts`
  * DB-less environments: beforeAll fails LOUDLY (a DB outage must never
@@ -154,7 +169,7 @@ afterAll(async () => {
   if (!prisma) return;
   try {
     // Row-level cleanup (NOT a db drop — an admin-command termination racing
-    // the still-open prisma pool renders unhandled 57P01 noise and can fail
+    // The still-open prisma pool renders unhandled 57P01 noise and can fail
     // attribution). The dedicated db persists between runs (create-if-missing
     // above); users cascade their balances/holds/anchors.
     if (createdUserIds.length) {
@@ -187,182 +202,236 @@ async function seedUser(username: string, limitCents: number): Promise<string> {
   return user.id;
 }
 
-/** The at-rest invariant probe: settled spend + open holds ≤ limit. */
-async function snapshotState(userId: string): Promise<{
-  spentCents: number;
-  holdsCents: number;
-  limitCents: number;
-  holds: { id: string; status: string; estimateCents: number }[];
-}> {
-  const bal = await prisma.quotaBalance.findUnique({
-    where: { userId_kind: { userId, kind: "cost" } },
-  });
-  const pendingAgg = await prisma.quotaHold.aggregate({
-    _sum: { estimateCents: true },
-    where: { userId, kind: "cost", status: "pending" },
-  });
-  const holds = await prisma.quotaHold.findMany({
-    where: { userId, kind: "cost", status: "pending" },
-    select: { id: true, status: true, estimateCents: true },
-  });
-  const limitCents = bal?.limitCents ?? 0;
-  const spentCents = bal?.spentCents ?? 0;
-  const holdsCents = pendingAgg._sum.estimateCents ?? 0;
-  // THE invariant (D-03): ONE count — spentCents already includes the open
-  // holds' estimates (reserve increments; settle/void refund them).
-  expect(spentCents).toBeLessThanOrEqual(limitCents);
-  return { spentCents, holdsCents, limitCents, holds };
+import { setBillingProvider } from "../services/billingProviderRegistry";
+import {
+  resetLicensePostureForTests,
+  setCommercialLicense,
+} from "../services/licensePostureRegistry";
+import {
+  getCostEnforcementPosture,
+  resetCostEnforcementStateForTests,
+} from "../services/costEnforcementSeam";
+import type { BillingProvider } from "@simmetric-chat/shared";
+
+/** The rows a facade call could write on this user: balances + holds. */
+async function countRows(userId: string): Promise<{ balances: number; holds: number }> {
+  const [balances, holds] = await Promise.all([
+    prisma.quotaBalance.count({ where: { userId } }),
+    prisma.quotaHold.count({ where: { userId } }),
+  ]);
+  return { balances, holds };
 }
 
-describe("cost quota — ATOMIC gate anti-race matrix (real PG, SC-2)", () => {
+/**
+ * A complete provider double: every member present, so the seam resolves the
+ * "provider" posture (no partial warning) and each arm can be inspected.
+ * This is a CONTRACT double, not an atomic implementation — the real gate's
+ * atomicity is proven in the SaaS `uat:cost` harness with the real provider.
+ */
+function fullProvider(overrides: Record<string, unknown> = {}): BillingProvider {
+  return {
+    getCostTierCatalog: jest.fn(async () => ({})),
+    resolveCostQuota: jest.fn(async () => ({ limitCents: null, source: "unset" })),
+    reserveUsageHold: jest.fn(
+      async (_userId: string, input: { estimateCents: number }) => ({
+        allowed: true,
+        costHoldId: "hold-u",
+        tokenHoldId: "hold-t",
+        estimateCents: input.estimateCents,
+      }),
+    ),
+    reserveCostQuota: jest.fn(async (_userId: string, estimateCents: number) => ({
+      allowed: true,
+      holdId: "hold-c",
+      estimateCents,
+    })),
+    settleCostHold: jest.fn(async () => undefined),
+    resetCostQuota: jest.fn(async () => ({ inserted: false, at: "2026-12-12T00:00:00.000Z" })),
+    voidExpiredHolds: jest.fn(async () => 0),
+    buildCostBalance: jest.fn(async (input: { usedCents: number; holdsCents: number }) => ({
+      limitCents: null,
+      spentCents: input.usedCents + input.holdsCents,
+      holdsCents: input.holdsCents,
+    })),
+    attachHoldToDocument: jest.fn(async () => undefined),
+    findPendingHoldByDocumentId: jest.fn(async () => null),
+    ...overrides,
+  } as unknown as BillingProvider;
+}
+
+describe("cost enforcement facades — post-port posture + delegation matrix (real PG)", () => {
   beforeAll(async () => {
     if (!dbAvailable) return;
     // The 216-01 state tables MUST be present — a missing-table here means
-    // the migration never landed (fail loud, not vacuous-green).
+    // The migration never landed (fail loud, not vacuous-green).
     const bal = await prisma.quotaBalance.findFirst();
     expect(["undefined-table", typeof bal]).toContain("object");
   });
 
-  it("A. N concurrent reserves against a full budget: exactly the fitting ones hold, the rest 409 — NO overshoot at any instant", async () => {
-    if (!dbAvailable) return;
-    const userId = await seedUser(`race_a_${uniqueSuffix()}`, 100);
-    // 8 gates × 40c estimate vs a 100c limit → exactly 2 fit.
-    const attempts = await Promise.all(
-      Array.from({ length: 8 }, () =>
-        import("../services/costQuotaService").then((m) =>
-          m.reserveCostQuota(userId, 40).then(
-            (r) => ({ ok: true as const, holdId: r.holdId }),
-            (e: unknown) => {
-              expect(e).toBeInstanceOf(QuotaErrorRef);
-              const qe = e as { status?: number; payload?: { quota?: string; limitCents?: number; usedCents?: number } };
-              return { ok: false as const, status: qe.status, payload: qe.payload };
-            },
-          ),
-        ),
-      ),
-    );
-    const held = attempts.filter((a) => a.ok);
-    const breached = attempts.filter((a) => !a.ok);
-    // Exactly 2 of the 8 fit (serialized by the row-locked conditional UPDATE
-    // — a plain check-then-act would let ALL 8 pass a stale read).
-    expect(held).toHaveLength(2);
-    expect(breached).toHaveLength(6);
-    for (const b of breached) {
-      expect(b.status).toBe(409);
-      expect(b.payload).toEqual(expect.objectContaining({ quota: "cost" }));
-    }
-    // Every breach saw the FULL limit in its payload (advisory contract, D-11).
-    expect(breached[0]?.payload?.limitCents).toBe(100);
-    // Settle both holds at actual 20 → refund 20 each → spent=40 (≤ 100).
-    for (const h of held) {
-      await (await import("../services/costQuotaService")).settleCostHold(h.holdId, 20, {
-        holdKind: "cost",
-      });
-    }
-    const state = await snapshotState(userId);
-    expect(state.spentCents).toBe(40);
-    expect(state.holdsCents).toBe(0);
+  beforeEach(() => {
+    setBillingProvider(null);
+    resetLicensePostureForTests();
+    resetCostEnforcementStateForTests();
   });
 
-  it("B. concurrent ingest reservations: the fitting one holds, the over-budget one 409s (site 3/4)", async () => {
+  afterAll(() => {
+    setBillingProvider(null);
+    resetLicensePostureForTests();
+    resetCostEnforcementStateForTests();
+  });
+
+  it("P1. Community no-provider: the declared no-op reserves nothing and writes NOTHING", async () => {
     if (!dbAvailable) return;
-    const userId = await seedUser(`race_b_${uniqueSuffix()}`, 100);
+    const userId = await seedUser(`p1_${uniqueSuffix()}`, 100);
+    const before = await countRows(userId);
     const svc = await import("../services/costQuotaService");
-    const results = await Promise.allSettled([
-      // estimates 60 + 60 vs limit 100: only ONE holds (the row-locked arm
-      // makes the second's predicate evaluate AFTER the first's increment).
-      svc.reserveCostQuota(userId, 60),
-      svc.reserveCostQuota(userId, 60),
-    ]);
-    const okResults = results.filter((r) => r.status === "fulfilled");
-    const rejected = results.filter((r) => r.status === "rejected");
-    expect(okResults).toHaveLength(1);
-    expect(rejected).toHaveLength(1);
-    await snapshotState(userId);
-  });
 
-  it("C. settle refund exactness + at-rest invariant (estimate − actual)", async () => {
-    if (!dbAvailable) return;
-    const userId = await seedUser(`race_c_${uniqueSuffix()}`, 1000);
-    const svc = await import("../services/costQuotaService");
-    const { holdId } = await svc.reserveCostQuota(userId, 700);
-    await svc.settleCostHold(holdId, 250, { holdKind: "cost" }); // actual 250 → refund 450
-    const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
-    expect(bal?.spentCents).toBe(250);
-    const holds = await prisma.quotaHold.findMany({ where: { id: holdId } });
-    expect(holds[0]?.status).toBe("settled");
-    expect(holds[0]?.actualCents).toBe(250);
-    await snapshotState(userId);
-  });
-
-  it("D. settle vs reset race — no negative balance, converge to the window truth + open holds", async () => {
-    if (!dbAvailable) return;
-    const userId = await seedUser(`race_d_${uniqueSuffix()}`, 1000);
-    const svc = await import("../services/costQuotaService");
-    const { holdId } = await svc.reserveCostQuota(userId, 300);
-    const [, res] = await Promise.allSettled([
-      svc.settleCostHold(holdId, 120, { holdKind: "cost" }),
-      svc.resetCostQuota(userId, "cron", { notBefore: new Date(Date.now() + 60_000) }),
-    ]);
-    const settled = jest.mocked(svc.settleCostHold);
-    void settled;
-    const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
-    expect(bal?.spentCents).toBeGreaterThanOrEqual(0);
-    expect(res.status).toBe("fulfilled");
-    // Convergence: spent == Σ(ledger in the CURRENT window) + Σ(open holds),
-    // regardless of which arm won the race.
-    const usage = await svc.getCostUsageCents(userId);
-    const balAfter = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
-    if (balAfter) {
-      expect(balAfter.spentCents).toBe(usage.usedCents + usage.holdsCents);
-    }
-    await snapshotState(userId);
-  });
-
-  it("E. hold TTL reaper: expired pending hold voided + refunded; the settle-vs-void race never double-decrements", async () => {
-    if (!dbAvailable) return;
-    const userId = await seedUser(`race_e_${uniqueSuffix()}`, 1000);
-    const past = new Date(Date.now() - 60_000);
-    const hold = await prisma.quotaHold.create({
-      data: { userId, kind: "cost", estimateCents: 333, expiresAt: past, documentId: null },
+    await expect(svc.reserveCostQuota(userId, 40)).resolves.toEqual({
+      holdId: "",
+      estimateCents: 0,
     });
-    const n = await (await import("../services/costQuotaService")).voidExpiredHolds(new Date());
-    expect(n).toBeGreaterThanOrEqual(1);
-    const row = await prisma.quotaHold.findUnique({ where: { id: hold.id } });
-    expect(row?.status).toBe("voided");
-    const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
-    expect(bal?.spentCents).toBe(0); // the voided estimate was refunded
-    await snapshotState(userId);
+    await expect(
+      svc.reserveUsageHold(userId, { estimateCents: 40, estimateTokens: 10 }),
+    ).resolves.toEqual({ costHoldId: "", tokenHoldId: "", estimateCents: 0 });
+    // The empty-hold settle is the facades' explicit unlimited arm: no call.
+    await expect(svc.settleCostHold("", 0, { holdKind: "cost" })).resolves.toBeUndefined();
+
+    expect(await countRows(userId)).toEqual(before);
+    expect(getCostEnforcementPosture()).toMatchObject({
+      mode: "community-noop",
+      providerPresent: false,
+    });
   });
 
-  it("F. in-flight overshoot is the accepted window: actual > estimate settles ABOVE, the NEXT gate is blocked", async () => {
+  it("P2. Commercial no-provider: both reserves FAIL CLOSED with 409 (cost_enforcement_unavailable)", async () => {
     if (!dbAvailable) return;
-    const userId = await seedUser(`race_f_${uniqueSuffix()}`, 1000);
+    setCommercialLicense(true);
+    const userId = await seedUser(`p2_${uniqueSuffix()}`, 100);
     const svc = await import("../services/costQuotaService");
-    const { holdId } = await svc.reserveCostQuota(userId, 400);
-    await svc.settleCostHold(holdId, 900, { holdKind: "cost" }); // actual > estimate (accepted)
-    const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
-    expect(bal?.spentCents).toBe(900);
-    // The NEXT gate blocks: the conditional predicate spent+0 <= 1000 passes...
-    // but spent+300 <= 1000 fails → 409.
-    await expect(svc.reserveCostQuota(userId, 300)).rejects.toMatchObject({
+
+    await expect(svc.reserveCostQuota(userId, 40)).rejects.toMatchObject({
       status: 409,
-      payload: expect.objectContaining({ quota: "cost", usedCents: 900 }),
-    } as never);
-    await snapshotState(userId);
+      payload: { quota: "cost", error: "Cost enforcement unavailable" },
+    });
+    await expect(
+      svc.reserveUsageHold(userId, { estimateCents: 40, estimateTokens: 10 }),
+    ).rejects.toMatchObject({
+      status: 409,
+      payload: { quota: "cost", error: "Cost enforcement unavailable" },
+    });
+    // A read never fails closed: the tier catalog degrades to {}.
+    await expect(svc.getCostTierCatalog()).resolves.toEqual({});
+    expect(getCostEnforcementPosture()).toMatchObject({ mode: "community-noop" });
   });
 
-  it("G. settle idempotency on a voided/settled hold (flip-first arm)", async () => {
+  it("P3. Provider registered/unconfigured: the facade forwards the raw settings and returns its answer", async () => {
     if (!dbAvailable) return;
-    const userId = await seedUser(`race_g_${uniqueSuffix()}`, 1000);
+    const provider = fullProvider();
+    setBillingProvider(provider);
+    const userId = await seedUser(`p3_${uniqueSuffix()}`, 100);
     const svc = await import("../services/costQuotaService");
-    const { holdId } = await svc.reserveCostQuota(userId, 300);
-    await svc.voidExpiredHolds(new Date(Date.now() - 1)); // different arm — no-op for a live hold
-    await svc.settleCostHold(holdId, 150, { holdKind: "cost" });
-    // double settle: the second sees status settled → no further adjustment
-    await svc.settleCostHold(holdId, 150, { holdKind: "cost" });
-    const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
-    expect(bal?.spentCents).toBe(150);
-    await snapshotState(userId);
+
+    await expect(svc.reserveCostQuota(userId, 40)).resolves.toEqual({
+      holdId: "hold-c",
+      estimateCents: 40,
+    });
+    expect(provider.reserveCostQuota).toHaveBeenCalledTimes(1);
+    const [principal, estimate, input] = (provider.reserveCostQuota as jest.Mock).mock.calls[0];
+    expect(principal).toBe(userId);
+    expect(estimate).toBe(40);
+    // The provider resolves the cost wall from the RAW settings the core reads
+    // (D-05) and from the caller's TTL (D-01) — never from core tables.
+    expect(input).toEqual(
+      expect.objectContaining({
+        tiersRaw: expect.any(String),
+        presetRaw: expect.any(String),
+        ttlMs: expect.any(Number),
+      }),
+    );
+    expect(input).not.toHaveProperty("userId");
+    expect(getCostEnforcementPosture()).toMatchObject({
+      mode: "provider",
+      providerPresent: true,
+      missingMembers: [],
+    });
+  });
+
+  it("P4. Configured limit: the provider's deny maps to QuotaError(409) with the cents advisory", async () => {
+    if (!dbAvailable) return;
+    const provider = fullProvider({
+      reserveCostQuota: jest.fn(async () => ({
+        allowed: false,
+        breach: {
+          kind: "cost",
+          message: "Cost quota reached",
+          limitCents: 100,
+          usedCents: 80,
+        },
+      })),
+    });
+    setBillingProvider(provider);
+    const userId = await seedUser(`p4_${uniqueSuffix()}`, 100);
+    const svc = await import("../services/costQuotaService");
+
+    await expect(svc.reserveCostQuota(userId, 40)).rejects.toMatchObject({
+      status: 409,
+      payload: {
+        quota: "cost",
+        error: "Cost quota reached",
+        limitCents: 100,
+        usedCents: 80,
+      },
+    });
+  });
+
+  it("D. Delegation inputs: settle/void/reset/balance/attach/find forward the contract values", async () => {
+    if (!dbAvailable) return;
+    const provider = fullProvider();
+    setBillingProvider(provider);
+    const userId = await seedUser(`d_${uniqueSuffix()}`, 1000);
+    const svc = await import("../services/costQuotaService");
+
+    await svc.settleCostHold("hold-c", 250, { holdKind: "cost" });
+    expect(provider.settleCostHold).toHaveBeenCalledWith(
+      "hold-c",
+      250,
+      { holdKind: "cost" },
+    );
+
+    const tokensFallback = { promptTokens: 10, completionTokens: 5, model: "m" };
+    await svc.settleCostHold("hold-t", 30, { holdKind: "tokens", tokensFallback });
+    expect(provider.settleCostHold).toHaveBeenLastCalledWith(
+      "hold-t",
+      30,
+      { holdKind: "tokens", tokensFallback },
+    );
+
+    const cutoff = new Date("2026-01-01T00:00:00.000Z");
+    await svc.voidExpiredHolds(cutoff);
+    expect(provider.voidExpiredHolds).toHaveBeenCalledWith(cutoff.toISOString());
+
+    await svc.attachHoldToDocument("hold-c", "doc-1");
+    expect(provider.attachHoldToDocument).toHaveBeenCalledWith("hold-c", "doc-1");
+    await svc.findPendingHoldByDocumentId("doc-1");
+    expect(provider.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1");
+
+    // Real-PG read arm: the facade builds the balance inputs from the live
+    // schema before delegating (fresh user → zero usage).
+    const balance = await svc.buildCostBalance(userId);
+    expect(balance.spentCents).toBe(0);
+    expect(provider.buildCostBalance).toHaveBeenCalledWith(
+      expect.objectContaining({ userId, usedCents: 0, holdsCents: 0 }),
+    );
+  });
+
+  it("R. Real-PG read arm: getCostUsageCents queries the live schema for the caller", async () => {
+    if (!dbAvailable) return;
+    const userId = await seedUser(`r_${uniqueSuffix()}`, 500);
+    const svc = await import("../services/costQuotaService");
+
+    const usage = await svc.getCostUsageCents(userId);
+    expect(usage.usedCents).toBe(0);
+    expect(usage.holdsCents).toBe(0);
+    expect(usage.windowStart).toBeInstanceOf(Date);
   });
 });

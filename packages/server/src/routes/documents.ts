@@ -297,7 +297,7 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
     if (statusMessage) updateData.statusMessage = statusMessage;
     if (typeof parsed.data.progress === "number") updateData.progress = parsed.data.progress;
 
-    // Phase 26 (F-01b, D-06): the terminal transition is CONDITIONAL. With the
+    // The terminal transition is CONDITIONAL. With the
     // empty-hold settle arm enabled a retried terminal callback would write a
     // second priced row and a second refund, so the transitioned row count is
     // the ONLY idempotency guard (no migration, no idempotencyKey, no unique
@@ -360,7 +360,7 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
           payload: null,
         });
       }
-      // Phase 26 (F-01b, ENFORCE-04/D-06): the durable attribution lookup
+      // The durable attribution lookup
       // restores the priced ledger row on the NO-HOLD arm. When the dispatch
       // hold is gone (unlimited principal, reaped TTL, or a token-only hold)
       // the uploader still owns the spend — `uploadDraft.findFirst` by the

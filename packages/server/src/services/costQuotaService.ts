@@ -60,7 +60,7 @@ import type {
 } from "@simmetric-chat/shared";
 import { prisma as _prismaTypeOnly } from "../utils/prisma";
 import { QuotaError, windowStart, resetTokenQuota, resolveTokenQuota } from "./quotaService";
-// Phase 26 (F-01b, D-04): the two raw settings cross the seam through the new
+// The two raw settings cross the seam through the new
 // leaf module — never through `costEnforcementSeam.ts`, which stays
 // byte-for-byte at its Phase 18 contract.
 import { hasCostEnforcementProvider, resolveCostEnforcement } from "./costEnforcementSeam";
@@ -102,7 +102,7 @@ export interface CostLimitResolution {
 }
 
 /**
- * Phase 26 (F-01b, D-04) — the D-08 chain (unlimited → override → tier →
+ * The D-08 chain (unlimited → override → tier →
  * preset) now lives in the enforcement provider. The core supplies the two
  * RAW settings through `readCostResolutionInput()` (so `ENV > Redis >
  * SystemConfig` precedence and org scoping stay core-owned) and the principal
@@ -391,7 +391,7 @@ export function estimateIngestTokens(fileSizeBytes: number): number {
 }
 
 /**
- * Phase 26 (F-01b) — the DUAL-WALL reserve facade. The provider keeps the ONE
+ * The DUAL-WALL reserve facade. The provider keeps the ONE
  * transaction carrying BOTH walls (the € budget, kind "cost"; the TOKEN-COUNT
  * budget, kind "tokens") so a generation/ingest starts only if BOTH pass and
  * the holds land atomically together. The core resolves the TOKEN wall
@@ -431,7 +431,7 @@ export async function reserveUsageHold(
 }
 
 /**
- * Phase 26 (F-01b, Decision 1) — THE atomic single-wall gate, now
+ * THE atomic single-wall gate, now
  * provider-owned. The core forwards the caller's `ttlMs` (defaulting to
  * `QUOTA_HOLD_TTL_MS`) merged with the raw resolution input, so an image hold
  * outlives its queue sweep; the provider keeps the row-locked conditional
@@ -544,7 +544,7 @@ function breachPayload(breach: {
 }
 
 /**
- * Phase 26 (F-01b, D-06/Decision 2) — the settle facade.
+ * The settle facade.
  *
  * The core keeps the work the provider must never own:
  *  - the PRICED `WorkspaceTokenUsage` image row (CR-01), written BEFORE the
@@ -709,7 +709,7 @@ export async function settleEmbedRunHold(
   principalId: string,
   usage: { embeddingTokens: number; model: string; workspaceId: string },
 ): Promise<void> {
-  // Phase 26 (F-01b, ENFORCE-04/D-06): the owner is the ONLY gate. With no
+  // The owner is the ONLY gate. With no
   // ids the priced row is still written (the unlimited/reaped hold arm); the
   // two settle calls below stay id-scoped, so an empty id settles nothing.
   if (!principalId) return;
@@ -789,7 +789,7 @@ export async function settleIngestHold(
     organizationId?: string;
   },
 ): Promise<void> {
-  // Phase 26 (F-01b, ENFORCE-04/D-06): NO early return on an empty hold id.
+  // NO early return on an empty hold id.
   // The priced row is the CORE-owned ledger truth and must be written on the
   // unlimited/reaped hold arm too; the owner gate is the caller's `userId`.
   // Only the settle itself is hold-scoped (`if (holdId)`), so an empty id
@@ -852,7 +852,7 @@ export async function settleIngestHold(
 }
 
 /**
- * Phase 26 (F-01b) — the balance rebuild, now provider-owned. The ledger read
+ * The balance rebuild, now provider-owned. The ledger read
  * stays core: `getCostUsageCents` runs BEFORE the seam so the provider never
  * touches the ledger. Without an enforcement provider the declared Community
  * echo returns no limit and writes nothing (the rows are derived, not a

@@ -46,7 +46,7 @@ import {
 } from "../services/costQuotaService";
 import { getVisibilityScope } from "../services/visibilityScopeService";
 import { assertSectionModify } from "../services/visibilityService"; // Phase 219 (SETP-02) section-modify gate — the team arm of the sponsor quota
-// Phase 26 (F-01b, ENFORCE-04/Decision 3): the typed 501 arms are
+// The typed 501 arms are
 // licence-aware. `hasCostEnforcementProvider()` is NOT the predicate — at this
 // SHA it returns `true` under a commercial licence with no provider, so the
 // arm would never fire; the posture read is the correct signal.
@@ -66,7 +66,7 @@ router.use(tenantContextMiddleware);
 const RESET_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
- * Phase 26 (F-01b, ENFORCE-04/Decision 3): the typed 501 gate for the two
+ * The typed 501 gate for the two
  * POLICY WRITES. Licence-correct for all four postures:
  *   - Community (no commercial licence): documented no-op, never a 501;
  *   - any provider object present: the seam resolves the write normally;
@@ -144,7 +144,7 @@ function computeNextResetAt(resetAnchorDate: Date | null, now: Date): string | n
  */
 router.post("/:userId/reset", requirePermission("agency:users:manage"), async (req: Request, res: Response) => {
   try {
-    // Phase 26 (F-01b): the typed 501 precedes ANY body/target validation.
+    // The typed 501 precedes ANY body/target validation.
     if (costEnforcementRequired(res)) return;
     const parsedBody = manualResetSchema.safeParse(req.body ?? {});
     if (!parsedBody.success) {
@@ -426,7 +426,7 @@ router.put(
   requirePermission("agency:users:manage"),
   async (req: Request, res: Response) => {
   try {
-    // Phase 26 (F-01b): the typed 501 precedes ANY body/target validation.
+    // The typed 501 precedes ANY body/target validation.
     if (costEnforcementRequired(res)) return;
     const targetId = req.params.userId as string;
     if (!/^[0-9a-fA-F-]{36}$/.test(targetId)) {

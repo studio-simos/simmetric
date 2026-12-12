@@ -46,7 +46,7 @@ const mockedPrisma = jest.mocked(prisma);
 const mockedGetBoss = jest.mocked(getBoss);
 
 /**
- * Phase 26 (F-01b): `voidExpiredHolds`, `resolveCostQuota` and
+ * `voidExpiredHolds`, `resolveCostQuota` and
  * `resetCostQuota` now delegate to the seam. A complete provider double is
  * registered so the sweep exercises the delegated facade; the cost arm
  * resolves unlimited (nothing to reset), keeping the token-anchor counts
@@ -122,7 +122,7 @@ describe("runQuotaResetSweep (D-11)", () => {
     expect(tx.quotaReset.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ userId: "u1", kind: "tokens", triggeredBy: "cron" }),
     });
-    // Phase 26 (F-01b): the delegated arms receive the ISO cutoff and the
+    // The delegated arms receive the ISO cutoff and the
     // principal; the cost resolution returns unlimited so no cost anchor lands.
     expect(providerDouble.voidExpiredHolds).toHaveBeenCalledWith(now.toISOString());
     expect(providerDouble.resolveCostQuota).toHaveBeenCalledWith(

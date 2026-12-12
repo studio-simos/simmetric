@@ -8,7 +8,7 @@ import { describeBoundaryError } from "../utils/boundaryError";
 import { logger } from "../utils/logger";
 
 /**
- * Phase 26 (F-01b, D-04/D-05) — read the two raw cost-resolution settings the
+ * Read the two raw cost-resolution settings the
  * seam hands to the provider.
  *
  * Lives in its own leaf module, NOT in `costEnforcementSeam.ts`: the seam

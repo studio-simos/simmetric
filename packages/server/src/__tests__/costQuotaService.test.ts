@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 26 (F-01b) — costQuotaService conformance suite, rewritten IN PLACE
+ * CostQuotaService conformance suite, rewritten IN PLACE
  * around a seam spy (the file is never renamed: CR-01 identifies suites by
  * path).
  *
@@ -752,9 +752,9 @@ describe("findPendingHoldByDocumentId (delegation)", () => {
   });
 });
 
-// ── ENFORCE-04 (D-06): the priced ledger row survives an EMPTY hold id ──────
+// ── The priced ledger row survives an EMPTY hold id ──────
 
-describe("ENFORCE-04: empty-hold ledger rows (D-06)", () => {
+describe("Empty-hold ledger rows (cost-enforcement port)", () => {
   it("settleIngestHold writes ONE priced row with holdId \"\" and calls no seam settle", async () => {
     await settleIngestHold("", {
       embeddingTokens: 5,

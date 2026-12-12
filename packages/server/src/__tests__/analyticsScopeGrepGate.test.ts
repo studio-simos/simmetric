@@ -271,7 +271,7 @@ const EXPECTED_CONTENT_READS: Record<string, number> = {
   rbac: 3, // existence fetches inside the three widened resolvers (allow-marked)
   projectsRoutes: 10, // 1 marked list arm + admin terminal branch + 7 behind requireProjectAccess (allows) + 1 marked manager-arm fetch (Phase 215-07 CR-03)
   workspacesRoutes: 8, // 1 marked list arm + admin terminal branch + create-gate + 4 grantor arms (marked) + 1 behind requireWorkspaceAccess (allow)
-  documentsRoutes: 10, // 1 marked list arm + upload fetch + 7 tri-check fetches (all marked; 7th = the /attachment-status chip poller) + the ENFORCE-04 attribution lookup (allow-marked)
+  documentsRoutes: 10, // 1 marked list arm + upload fetch + 7 tri-check fetches (all marked; 7th = the /attachment-status chip poller) + the cost-enforcement attribution lookup (allow-marked)
   uploadsRoutes: 2, // assertWorkspaceAccess fetch (marked) + the marked /pending arm
   mcpPinsRoutes: 3, // the three inline-replica workspace fetches (marked)
   archivesRoutes: 0, // the list/detail delegate to archiveService (service sites are pinned there)

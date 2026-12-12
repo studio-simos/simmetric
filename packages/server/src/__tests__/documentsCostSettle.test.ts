@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 26 (F-01b, ENFORCE-04/D-06) — the collector terminal callback's
+ * The collector terminal callback's
  * ledger arm, end-to-end through the REAL `costQuotaService`:
  *
  *  - a `completed` callback with usage and NO pending hold still writes ONE
@@ -153,7 +153,7 @@ function callback(body: Record<string, unknown>) {
 
 const USAGE = { promptTokens: 100, model: "text-embedding-3-small", providerId: "openai" };
 
-describe("PUT /api/documents/:id/status — terminal ledger settle (Phase 26)", () => {
+describe("PUT /api/documents/:id/status — terminal ledger settle", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     enforcement.findPendingHoldByDocumentId.mockResolvedValue(null);

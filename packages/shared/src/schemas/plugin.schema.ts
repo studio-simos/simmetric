@@ -910,7 +910,7 @@ export interface BillingProvider {
    * provider resolves the tier/preset arms without reading the settings store
    * itself. A two-argument implementation/caller remains compatible.
    *
-   * Phase 26 (F-01b, Decision 1): `ttlMs` is the additive, optional per-call
+   * `ttlMs` is the additive, optional per-call
    * hold TTL. The image caller passes a TTL that outlives its queue sweep;
    * the provider honours it instead of its fixed default. Still an optional
    * third-argument field, so a two-argument implementation remains

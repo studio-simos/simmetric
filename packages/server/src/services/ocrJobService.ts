@@ -389,7 +389,7 @@ export async function completeOcrJob(
   fullResult?: Record<string, unknown>
 ) {
   const resultToStore = (fullResult ?? result) as Prisma.InputJsonValue;
-  // Phase 26 (F-01b, ENFORCE-04/D-06): the completion is a CONDITIONAL
+  // The completion is a CONDITIONAL
   // transition from a non-terminal state. The transitioned count is the only
   // idempotency guard — a retried completion of an already-terminal run must
   // not settle a second time (and, with the empty-hold arm enabled, must not

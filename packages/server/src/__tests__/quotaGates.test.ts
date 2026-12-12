@@ -93,7 +93,7 @@ const quotaBalance = mockedPrisma.quotaBalance as unknown as { updateMany: jest.
 const provider = mockedPrisma.provider as unknown as { findFirst: jest.Mock };
 
 /**
- * Phase 26 (F-01b): the facade now DELEGATES to the seam. These gates assert
+ * The facade now DELEGATES to the seam. These gates assert
  * the facade's 409 mapping, so a complete provider double is registered and
  * the real seam resolves it. The reserve arms decide on the core-supplied
  * estimate — the breach threshold mirrors the fixture's 500-cent limit.
