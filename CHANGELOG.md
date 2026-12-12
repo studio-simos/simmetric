@@ -23,7 +23,7 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 ## [Unreleased]
 
 ### Fixed
-- **The desktop bundle gate can no longer wedge its job.** In release run `48860446892` `scripts/tauri/verify-bundle.cjs` printed `BUNDLE_OK` and the step never ended: a helper left behind by the AppImage runtime kept the step's stdout open, so the runner waited for that pipe until the 90-minute job cap and `tauri-bundles` was cancelled after its verdict had passed. The gate step in both the release and CI workflows now writes the gate output to a file and replays it, so the step ends when the process does, and the gate is bounded by a 20-minute step timeout plus a `timeout --signal=KILL` wrapper. Because that invocation shape is no longer visible to knip's GitHub Actions parser, `scripts/tauri/verify-bundle.cjs` is now a declared `knip.json` entry. The artifact checks and the `BUNDLE_OK`/`FAIL` verdict are unchanged.
+- **The desktop bundle gate can no longer wedge its job.** In release run `48860446892` `scripts/tauri/verify-bundle.cjs` printed `BUNDLE_OK` and the step never ended, and CI run `48958562925` reproduced it with the gate's stdout already redirected to a file: the process stays alive after printing its verdict. Both the release and CI gate steps now write the output to a file, bound the gate with a 10-minute step timeout and a `timeout --signal=KILL 300` watchdog, and — when the watchdog fires — accept the recorded `BUNDLE_OK` verdict and surface the wedge as a warning; any other non-zero status still fails the step. Because that invocation shape is no longer visible to knip's GitHub Actions parser, `scripts/tauri/verify-bundle.cjs` is a declared `knip.json` entry. The artifact checks and the `BUNDLE_OK`/`FAIL` verdict are unchanged.
 
 ## [v0.39.1] — 2026-12-11
 

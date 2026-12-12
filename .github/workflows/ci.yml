@@ -1301,15 +1301,21 @@ jobs:
           cp "$OUT" "$BUNDLE/appimage/$(basename "$DEB" .deb).AppImage"
           rm -rf "$WORK" "$BUNDLE/appimage/Simmetric Chat.AppDir"
       - name: Gate the produced artifacts (content, layout, build paths)
-        # Same wedge as the release job: a helper left behind by the AppImage
-        # runtime can hold the step's stdout open after the gate printed
-        # BUNDLE_OK. Redirect to a file and replay it, and bound the gate.
-        timeout-minutes: 20
+        # Same wedge as the release job, reproduced in run 48958562925: the
+        # gate prints BUNDLE_OK and the process does not exit. Redirect to a
+        # file, bound it with a watchdog, and accept the recorded BUNDLE_OK
+        # verdict when the watchdog fires (surfaced as a warning).
+        timeout-minutes: 10
         run: |
           LOG="$RUNNER_TEMP/verify-bundle.log"
           status=0
-          timeout --signal=KILL 900 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
+          timeout --signal=KILL 300 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
           cat "$LOG"
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ "$(tail -n 1 "$LOG")" = "BUNDLE_OK" ]; then
+            echo "::warning::verify-bundle printed BUNDLE_OK but the process did not exit (status $status); accepting the recorded verdict"
+            exit 0
+          fi
           exit "$status"
       - name: Write checksums
         run: |
