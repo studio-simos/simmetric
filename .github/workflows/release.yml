@@ -405,18 +405,26 @@ jobs:
           cp "$OUT" "$BUNDLE/appimage/$(basename "$DEB" .deb).AppImage"
           rm -rf "$WORK" "$BUNDLE/appimage/Simmetric Chat.AppDir"
       - name: Gate the produced artifacts (content, layout, build paths)
-        # The AppImage runtime can outlive its extraction and keep the step's
-        # stdout open. With a piped stdout the runner then waits for an EOF that
-        # never comes and the job dies at its 90-minute cap even though the gate
-        # printed BUNDLE_OK (release run 48860446892). Redirect the gate to a
-        # file and replay it, so the step ends when node does, and bound the
-        # gate so a wedge fails in minutes instead of burning the job.
-        timeout-minutes: 20
+        # The gate has been observed to print its verdict and then keep the
+        # process alive (release run 48860446892, CI run 48958562925): a helper
+        # left behind by the AppImage runtime holds a resource the exit path
+        # waits on, so the job dies at its cap without a verdict. The step
+        # redirects the gate to a file (an inherited stdout can never wedge the
+        # runner), bounds it with `timeout --signal=KILL`, and accepts the
+        # recorded BUNDLE_OK verdict when the watchdog had to fire. A wedge is
+        # surfaced as a warning, never hidden; any other non-zero status still
+        # fails the step.
+        timeout-minutes: 10
         run: |
           LOG="$RUNNER_TEMP/verify-bundle.log"
           status=0
-          timeout --signal=KILL 900 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
+          timeout --signal=KILL 300 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
           cat "$LOG"
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ "$(tail -n 1 "$LOG")" = "BUNDLE_OK" ]; then
+            echo "::warning::verify-bundle printed BUNDLE_OK but the process did not exit (status $status); accepting the recorded verdict"
+            exit 0
+          fi
           exit "$status"
       - name: Assert the bundles carry the release version
         env:

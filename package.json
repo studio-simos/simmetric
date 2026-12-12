@@ -1,6 +1,6 @@
 {
   "name": "simmetric-chat",
-  "version": "0.39.1",
+  "version": "0.39.2",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -51,9 +51,10 @@
     "check:scripts": "node scripts/run-script-selftests.cjs && pnpm selftest:smoke-multi-instance && pnpm selftest:preflight-json",
     "selftest:smoke-multi-instance": "pnpm --filter server exec tsx scripts/smoke-multi-instance.ts --self-test",
     "selftest:preflight-json": "node --test e2e/lib/preflight-json.selftest.ts",
-    "check": "pnpm check:hygiene && pnpm check:docs && pnpm check:scripts && pnpm db:generate && pnpm --filter @simmetric-chat/shared build && pnpm typecheck && pnpm lint && pnpm knip && pnpm changelog:check && pnpm version:check && pnpm i18n:check && pnpm deps:check && pnpm license:check-self && pnpm license:sync && pnpm audit:secrets",
+    "check:push": "pnpm check:hygiene && pnpm check:docs && pnpm check:scripts && pnpm db:generate && pnpm --filter @simmetric-chat/shared build && pnpm typecheck && pnpm lint && pnpm knip && pnpm changelog:check && pnpm i18n:check && pnpm deps:check && pnpm license:check-self && pnpm license:sync && pnpm audit:secrets",
+    "check": "pnpm check:push && pnpm version:check",
     "check:full": "pnpm check && pnpm test",
-    "hooks:install": "cp scripts/git-hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit"
+    "hooks:install": "cp scripts/git-hooks/pre-commit scripts/git-hooks/pre-push .git/hooks/ && chmod +x .git/hooks/pre-commit .git/hooks/pre-push"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
