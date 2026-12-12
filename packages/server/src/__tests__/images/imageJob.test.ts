@@ -515,7 +515,7 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
 
     expect(mockGenerate).not.toHaveBeenCalled();
     expect(dbRows[0]!.status).toBe("cancelled");
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0, { holdKind: "cost" });
   });
 
   it("discards a late engine response when the flag is set while the call runs", async () => {
@@ -546,7 +546,7 @@ describe("image job — cancel, late response and stale sweep (D-02/D-06)", () =
 
     expect(dbRows[0]!.status).toBe("cancelled");
     expect(mockGetStorageProvider).not.toHaveBeenCalled();
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0, { holdKind: "cost" });
     // WR-03: the cancelled call still left a ledger row.
     expect(mockLedger).toHaveBeenCalledTimes(1);
   });

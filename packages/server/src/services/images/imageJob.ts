@@ -278,7 +278,7 @@ export async function processImageJob(
     );
     // Only the path that actually closed the rows may settle; a 0 count means
     // the sweep already did.
-    if (closed > 0) await settleCostHold(costHoldId, 0);
+    if (closed > 0) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
     return;
   }
 
@@ -425,7 +425,7 @@ export async function processImageJob(
         outcome.status,
         outcome.code,
       );
-      if (closed > 0) await settleCostHold(costHoldId, 0);
+      if (closed > 0) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
       return;
     }
 
@@ -441,7 +441,7 @@ export async function processImageJob(
         "cancelled",
         "image.cancelled",
       );
-      if (closed > 0) await settleCostHold(costHoldId, 0);
+      if (closed > 0) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
       return;
     }
 
@@ -577,6 +577,7 @@ export async function processImageJob(
     // CR-01: the same flip writes the ledger row `getCostUsageCents` prices.
     if (transitioned > 0) {
       await settleCostHold(costHoldId, produced * unitCents, {
+        holdKind: "cost",
         imageUsage: imageSettleUsage(lead, produced),
       });
     }
@@ -595,6 +596,7 @@ export async function processImageJob(
       );
       if (closed > 0)
         await settleCostHold(costHoldId, produced * unitCents, {
+          holdKind: "cost",
           imageUsage: imageSettleUsage(lead, produced),
         });
       return;
@@ -610,6 +612,7 @@ export async function processImageJob(
     );
     if (closed > 0)
       await settleCostHold(costHoldId, produced * unitCents, {
+        holdKind: "cost",
         imageUsage: imageSettleUsage(lead, produced),
       });
   } finally {
@@ -725,6 +728,7 @@ export async function recoverStaleImageRequests(
     const unitCents = readNumber(readParams(rows[0]!).unitCents) ?? 0;
     const holdId = rows.find((row) => row.costHoldId)?.costHoldId ?? "";
     await settleCostHold(holdId, succeeded * unitCents, {
+      holdKind: "cost",
       imageUsage: imageSettleUsage(rows[0]!, succeeded),
     });
   }

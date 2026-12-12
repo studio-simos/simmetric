@@ -621,7 +621,7 @@ describe("POST /api/workspaces/:workspaceId/image-requests/:requestId/cancel", (
     expect(a1111Adapter.generate).toHaveBeenCalledTimes(1);
     expect(getStorageProvider).not.toHaveBeenCalled();
     expect(storage.put).not.toHaveBeenCalled();
-    expect(settleCostHold).toHaveBeenCalledWith("hold-1", 0);
+    expect(settleCostHold).toHaveBeenCalledWith("hold-1", 0, { holdKind: "cost" });
     expect(prisma.generatedImage.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: "cancelled" }),

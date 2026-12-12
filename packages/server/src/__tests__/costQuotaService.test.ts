@@ -4,14 +4,25 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 216 (Plan 01, T-216-01) — costQuotaService battery:
- * resolution chain (D-08), integer-cents math (COST-01/P3), SC-4 fallback +
- * warn-once (D-06/D-07), windowed consumption read with fallback rows (D-01),
- * the hold-and-settle arms with their exact Prisma args (D-03 — the
- * conditional updateMany IS the atomic arm; true concurrent serialization is
- * integration-proven in costQuotaAntiRace.integration.test.ts, 216-02),
- * reset-as-anchor with balance rebuild (D-10, 207 D-02: history IMMUTABLE),
- * the reaper arms (D-03), and cap-bounded estimates (D-04).
+ * Phase 26 (F-01b) — costQuotaService conformance suite, rewritten IN PLACE
+ * around a seam spy (the file is never renamed: CR-01 identifies suites by
+ * path).
+ *
+ * Post-port the ten facade bodies are DELEGATIONS to
+ * `resolveCostEnforcement()`. This battery therefore asserts, per member:
+ *  - the EXACT seam input (`tiersRaw`, `presetRaw`, `userId`, the core-resolved
+ *    `tokenLimit`, `usedCents`/`holdsCents`, `holdKind`, the ISO cutoff);
+ *  - exactly ONE seam call per operation;
+ *  - the `{ allowed: false, breach }` → `QuotaError(409)` mapping;
+ *  - the core-owned work that stays here: the priced `WorkspaceTokenUsage`
+ *    image row written BEFORE the delegation, the SC-4 `fallbackCents`
+ *    (cost-only), and the reset anchor.
+ *
+ * The transaction/refund/true-up arms are provider-owned now (covered by the
+ * plugin's `__tests__/costEnforcement.test.ts`) and were deliberately removed
+ * from this suite rather than duplicated. The pure core helpers
+ * (`costToCents`, `getFallbackRatesCents`, `getCostUsageCents`,
+ * `buildTokensBalance`) keep their original assertions.
  */
 
 jest.mock("../utils/prisma", () => {
@@ -61,6 +72,30 @@ jest.mock("../services/modelPricingService", () => {
   };
 });
 
+// The facade resolves the enforcement surface PER CALL through the seam. The
+// spy replaces the registry-backed resolver so the suite can assert the exact
+// member inputs without a provider double or a database.
+jest.mock("../services/costEnforcementSeam", () => ({
+  resolveCostEnforcement: jest.fn(),
+  hasCostEnforcementProvider: jest.fn(() => true),
+  isCostEnforcementExpected: jest.fn(() => true),
+  getCostEnforcementPosture: jest.fn(() => ({
+    mode: "provider",
+    providerPresent: true,
+    missingMembers: [],
+    warningLatched: false,
+  })),
+}));
+
+// The raw settings reader is a core leaf (NOT the seam): the facade must call
+// it and hand its answer to the provider.
+jest.mock("../services/costResolutionInput", () => ({
+  readCostResolutionInput: jest.fn(async () => ({
+    tiersRaw: '{"pro":{"limitEur":20}}',
+    presetRaw: "12.50",
+  })),
+}));
+
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { logger } from "../utils/logger";
@@ -69,25 +104,87 @@ import {
   costToCents,
   costToCentsPerRow,
   resolveCostQuota,
+  getCostTierCatalog,
   getCostUsageCents,
   getFallbackRatesCents,
-  estimateTurnCents,
-  estimateIngestCents,
   reserveCostQuota,
+  reserveUsageHold,
   settleCostHold,
   buildCostBalance,
   buildTokensBalance,
   resetCostQuota,
-  reserveUsageHold,
   voidExpiredHolds,
+  attachHoldToDocument,
+  findPendingHoldByDocumentId,
   resetFallbackWarnings,
   COST_KIND,
   QUOTA_HOLD_TTL_MS,
 } from "../services/costQuotaService";
 import { QuotaError } from "../services/quotaService";
+import { resolveCostEnforcement, hasCostEnforcementProvider } from "../services/costEnforcementSeam";
+import { readCostResolutionInput } from "../services/costResolutionInput";
+
+const RAW = { tiersRaw: '{"pro":{"limitEur":20}}', presetRaw: "12.50" };
+
+interface Enforcement {
+  getCostTierCatalog: jest.Mock;
+  resolveCostQuota: jest.Mock;
+  reserveUsageHold: jest.Mock;
+  reserveCostQuota: jest.Mock;
+  settleCostHold: jest.Mock;
+  resetCostQuota: jest.Mock;
+  voidExpiredHolds: jest.Mock;
+  buildCostBalance: jest.Mock;
+  attachHoldToDocument: jest.Mock;
+  findPendingHoldByDocumentId: jest.Mock;
+}
+
+/** A complete seam double — every member is a jest.fn() with a sane answer. */
+function makeEnforcement(): Enforcement {
+  return {
+    getCostTierCatalog: jest.fn(async () => ({ pro: 2000 })),
+    resolveCostQuota: jest.fn(async () => ({ limitCents: 2000, source: "tier" })),
+    reserveUsageHold: jest.fn(
+      async (_userId: string, input: { estimateCents: number; estimateTokens: number }) => ({
+        allowed: true,
+        costHoldId: "cost-hold",
+        tokenHoldId: "token-hold",
+        estimateCents: input.estimateCents,
+      }),
+    ),
+    reserveCostQuota: jest.fn(async (_userId: string, estimateCents: number) => ({
+      allowed: true,
+      holdId: "hold-1",
+      estimateCents,
+    })),
+    settleCostHold: jest.fn(async () => undefined),
+    resetCostQuota: jest.fn(async (input: { inserted: boolean }) => ({
+      inserted: input.inserted,
+      at: "2026-12-12T00:00:00.000Z",
+    })),
+    voidExpiredHolds: jest.fn(async () => 3),
+    buildCostBalance: jest.fn(
+      async (input: { usedCents: number; holdsCents: number }) => ({
+        limitCents: 1000,
+        spentCents: input.usedCents + input.holdsCents,
+        holdsCents: input.holdsCents,
+      }),
+    ),
+    attachHoldToDocument: jest.fn(async () => undefined),
+    findPendingHoldByDocumentId: jest.fn(async () => ({
+      id: "hold-doc",
+      tokenHoldId: "",
+      userId: "u1",
+    })),
+  };
+}
 
 const mockedPrisma = jest.mocked(prisma, { shallow: true });
 const mockedGetSetting = getSetting as jest.Mock;
+const seam = resolveCostEnforcement as jest.Mock;
+const hasProvider = hasCostEnforcementProvider as jest.Mock;
+const readInput = readCostResolutionInput as jest.Mock;
+
 const quotaBalance = mockedPrisma.quotaBalance as unknown as {
   findUnique: jest.Mock;
   create: jest.Mock;
@@ -113,13 +210,9 @@ const quotaReset = mockedPrisma.quotaReset as unknown as {
   create: jest.Mock;
 };
 const userTable = mockedPrisma.user as unknown as { findUnique: jest.Mock };
-const pricingSvc = jest.requireMock("../services/modelPricingService") as {
-  getModelPricingForUser: jest.Mock;
-};
 
-/** $transaction: run the callback against the SAME mock client (the arms
- * execute inline; the atomicity itself is Postgres-side, integration-tested
- * in 216-02). */
+let enforcement: Enforcement;
+
 beforeEach(() => {
   jest.clearAllMocks();
   resetFallbackWarnings();
@@ -128,90 +221,63 @@ beforeEach(() => {
   );
   mockedGetSetting.mockResolvedValue({ key: "QUOTA_COST_EUR_DEFAULT", value: "", readOnly: false });
   quotaReset.findFirst.mockResolvedValue(null); // no anchors → EPOCH window
+  quotaReset.create.mockResolvedValue({} as never);
   usage.findMany.mockResolvedValue([]);
+  usage.create.mockResolvedValue({} as never);
   quotaHold.aggregate.mockResolvedValue({ _sum: { estimateCents: 0 } });
-  quotaBalance.updateMany.mockResolvedValue({ count: 1 });
   quotaHold.updateMany.mockResolvedValue({ count: 1 });
+  quotaBalance.updateMany.mockResolvedValue({ count: 1 });
   userTable.findUnique.mockResolvedValue({
     costQuotaLimitCents: null,
     costQuotaUnlimited: false,
   } as never);
+
+  enforcement = makeEnforcement();
+  seam.mockReturnValue(enforcement);
+  hasProvider.mockReturnValue(true);
+  readInput.mockResolvedValue(RAW);
 });
 
-const userWithLimit = { costQuotaLimitCents: 1000, costQuotaUnlimited: false };
+// ── getCostTierCatalog (delegation) ─────────────────────────────────────────
 
-// ── resolveCostQuota (D-08 chain) ────────────────────────────────────────────
-
-describe("resolveCostQuota (D-08 chain)", () => {
-  it("costQuotaUnlimited=true → null/unlimited WITHOUT reading the preset", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: 5000, costQuotaUnlimited: true } as never);
-    const res = await resolveCostQuota("u1");
-    expect(res).toEqual({ limitCents: null, source: "unlimited" });
+describe("getCostTierCatalog (delegation)", () => {
+  it("P1: no enforcement provider → {} without reading settings or the seam", async () => {
+    hasProvider.mockReturnValue(false);
+    await expect(getCostTierCatalog()).resolves.toEqual({});
+    expect(readInput).not.toHaveBeenCalled();
+    expect(seam).not.toHaveBeenCalled();
     expect(mockedGetSetting).not.toHaveBeenCalled();
   });
 
-  it("per-user override (cents) wins over the preset (D-08 arm 2 > 3)", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: 1250, costQuotaUnlimited: false } as never);
-    mockedGetSetting.mockResolvedValue({ key: "QUOTA_COST_EUR_DEFAULT", value: "99.99", readOnly: false });
-    const res = await resolveCostQuota("u1");
-    expect(res).toEqual({ limitCents: 1250, source: "override" });
+  it("provider present: delegates ONCE with the exact raw settings", async () => {
+    await expect(getCostTierCatalog()).resolves.toEqual({ pro: 2000 });
+    expect(enforcement.getCostTierCatalog).toHaveBeenCalledTimes(1);
+    expect(enforcement.getCostTierCatalog).toHaveBeenCalledWith({
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+    });
+  });
+});
+
+// ── resolveCostQuota (delegation) ───────────────────────────────────────────
+
+describe("resolveCostQuota (delegation)", () => {
+  it("P1: returns unlimited/unset WITHOUT reading settings or the user row", async () => {
+    hasProvider.mockReturnValue(false);
+    await expect(resolveCostQuota("u1")).resolves.toEqual({ limitCents: null, source: "unset" });
+    expect(readInput).not.toHaveBeenCalled();
+    expect(seam).not.toHaveBeenCalled();
+    expect(userTable.findUnique).not.toHaveBeenCalled();
   });
 
-  it("preset arm: EUR string converted €→cents via Decimal (12.50 → 1250)", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: null, costQuotaUnlimited: false } as never);
-    mockedGetSetting.mockResolvedValue({ key: "QUOTA_COST_EUR_DEFAULT", value: "12.50", readOnly: false });
-    const res = await resolveCostQuota("u1");
-    expect(res).toEqual({ limitCents: 1250, source: "preset" });
-    expect(mockedGetSetting).toHaveBeenCalledWith("QUOTA_COST_EUR_DEFAULT");
-  });
-
-  it('sentinel ""/"0" → unset/unlimited (fail-open, D-08)', async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: null, costQuotaUnlimited: false } as never);
-    expect((await resolveCostQuota("u1")).source).toBe("unset");
-    mockedGetSetting.mockResolvedValue({ key: "QUOTA_COST_EUR_DEFAULT", value: "0", readOnly: false });
-    expect((await resolveCostQuota("u1")).source).toBe("unset");
-  });
-
-  // ── QT-3 (quick 20261006-quota-tiers): the named-plan tier arm ─────────────
-
-  it(" QT-3 tier arm: the user's tier resolves through the QUOTA_COST_TIERS catalog (override absent)", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: null, costQuotaUnlimited: false, costQuotaTier: "pro" } as never);
-    mockedGetSetting.mockImplementation(async (key: string) =>
-      key === "QUOTA_COST_TIERS" ? { key, value: '{"basic":{"limitEur":5},"pro":{"limitEur":20}}', readOnly: false } : { key, value: "", readOnly: false },
-    );
-    const res = await resolveCostQuota("u1");
-    expect(res).toEqual({ limitCents: 2000, source: "tier" }); // 20€ × 100
-    expect(mockedGetSetting).toHaveBeenCalledWith("QUOTA_COST_TIERS");
-  });
-
-  it("QT-3: the raw OVERRIDE still beats the tier (arm 2 > 2b)", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: 1250, costQuotaUnlimited: false, costQuotaTier: "pro" } as never);
-    const res = await resolveCostQuota("u1");
-    expect(res).toEqual({ limitCents: 1250, source: "override" });
-  });
-
-  it("QT-3: UNKNOWN tier / broken catalog → the tier arm falls through to the preset (fail-open, D-08)", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: null, costQuotaUnlimited: false, costQuotaTier: "unknown-tier" } as never);
-    mockedGetSetting.mockImplementation(async (key: string) =>
-      key === "QUOTA_COST_TIERS" ? { key, value: '{"basic":{"limitEur":5}}', readOnly: false } : { key, value: "", readOnly: false },
-    );
-    expect((await resolveCostQuota("u1")).source).toBe("unset"); // preset unset → fall to unset
-    // broken JSON catalog → the tier arm disabled + WARN, resolves via the preset arm
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: null, costQuotaUnlimited: false, costQuotaTier: "pro" } as never);
-    mockedGetSetting.mockImplementation(async (key: string) =>
-      key === "QUOTA_COST_TIERS" ? { key, value: 'not-json', readOnly: false } : { key, value: "12.50", readOnly: false },
-    );
-    const res = await resolveCostQuota("u1");
-    expect(res).toEqual({ limitCents: 1250, source: "preset" });
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("QUOTA_COST_TIERS invalid"));
-  });
-
-  it("preset lookup throw → unlimited fail-open + WARN (203 fail-open doctrine)", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: null, costQuotaUnlimited: false } as never);
-    mockedGetSetting.mockRejectedValue(new Error("config store down"));
-    const res = await resolveCostQuota("u1");
-    expect(res).toEqual({ limitCents: null, source: "unset" });
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("QUOTA_COST_EUR_DEFAULT lookup failed"));
+  it("provider present: passes tiersRaw/presetRaw/userId exactly, once", async () => {
+    await expect(resolveCostQuota("u1")).resolves.toEqual({ limitCents: 2000, source: "tier" });
+    expect(enforcement.resolveCostQuota).toHaveBeenCalledTimes(1);
+    expect(enforcement.resolveCostQuota).toHaveBeenCalledWith({
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      userId: "u1",
+    });
   });
 });
 
@@ -234,7 +300,7 @@ describe("costToCents / costToCentsPerRow (money math in Decimal)", () => {
   });
 });
 
-// ── fallback pricing (SC-4, D-06/D-07) ──────────────────────────────────────
+// ── fallback pricing (SC-4, core-owned) ─────────────────────────────────────
 
 describe("getFallbackRatesCents (SC-4)", () => {
   it("unset setting → built-in NON-ZERO floor (never free)", async () => {
@@ -264,7 +330,7 @@ describe("getFallbackRatesCents (SC-4)", () => {
   });
 });
 
-// ── getCostUsageCents (D-01 consumption read) ────────────────────────────────
+// ── getCostUsageCents (D-01 consumption read, core-owned) ───────────────────
 
 describe("getCostUsageCents (D-01 read)", () => {
   it("prices windowed FROZEN snapshots (row cents; where pins userId + window)", async () => {
@@ -298,13 +364,6 @@ describe("getCostUsageCents (D-01 read)", () => {
   });
 
   it("sums in Decimal + rounds ONCE — per-row rounding must not evaporate sub-cent consumption (UAT G-quick-7)", async () => {
-    // The 261015 UAT finding: the OLD code rounded PER ROW (centsRound/
-    // costToCentsPerRow inside the loop) — sub-cent rows all collapsed to 0:
-    // admin's window (13 micro title-gen runs ≈ 0.005c each) displayed "0"
-    // while the rows existed; the 'user' window lost 3 of 12 real cents.
-    // pricing mix: frozen totalCost rows (2 × 0.7c) + SC-4 fallback for the
-    // unpriced micro rows (3 × 10 tokens × 500c/1M = 0.005c EACH):
-    // 1.4 + 0.015 = 1.415 → ONE round → 1 cent (the OLD code returned 0).
     usage.findMany.mockResolvedValue([
       { totalCost: new Prisma.Decimal("0.007"), currency: "USD", promptTokens: 0, completionTokens: 0, model: "frac-a" },
       { totalCost: new Prisma.Decimal("0.007"), currency: "USD", promptTokens: 0, completionTokens: 0, model: "frac-b" },
@@ -346,138 +405,355 @@ describe("getCostUsageCents (D-01 read)", () => {
   });
 });
 
-// ── reserveCostQuota (D-03 atomic gate) ─────────────────────────────────────
+// ── reserveUsageHold (dual-wall delegation) ─────────────────────────────────
 
-describe("reserveCostQuota (D-03 gate)", () => {
-  const balanceRow = { id: "bal1", userId: "u1", kind: COST_KIND, limitCents: 1000, spentCents: 0 };
-
-  function primeBalance(row: typeof balanceRow | null) {
-    quotaBalance.findUnique.mockResolvedValue(row as never);
-  }
-  function primeHoldCreate(id = "hold1") {
-    quotaHold.create.mockResolvedValue({ id } as never);
-  }
-
-  it("UNLIMITED (unset) principal returns a noop hold with ZERO prisma writes (D-08)", async () => {
-    const res = await reserveCostQuota("u1", 42);
-    expect(res.holdId).toBe("");
-    expect(quotaBalance.updateMany).not.toHaveBeenCalled();
-    expect(quotaBalance.create).not.toHaveBeenCalled();
-  });
-
-  it("under-limit: conditional updateMany with `spentCents lte limit-estimate` + hold created (exact args)", async () => {
-    userTable.findUnique.mockResolvedValue(userWithLimit as never);
-    primeBalance(balanceRow);
-    primeHoldCreate();
-    const res = await reserveCostQuota("u1", 300);
-    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", kind: COST_KIND, spentCents: { lte: 1000 - 300 } },
-      data: { spentCents: { increment: 300 } },
-    });
-    expect(res.holdId).toBe("hold1");
-    const created = quotaHold.create.mock.calls[0][0].data;
-    expect(created.estimateCents).toBe(300);
-    expect(created.expiresAt.getTime()).toBeGreaterThan(Date.now() + QUOTA_HOLD_TTL_MS - 60_000);
-    expect(quotaBalance.update).toHaveBeenCalledWith({ where: { id: "bal1" }, data: { limitCents: 1000 } });
-  });
-
-  it("WR-01: honours an explicit ttlMs so an image hold outlives the 30-minute reaper", async () => {
-    userTable.findUnique.mockResolvedValue(userWithLimit as never);
-    primeBalance(balanceRow);
-    primeHoldCreate();
-    const before = Date.now();
-    const ttlMs = 90 * 60 * 1000;
-    await reserveCostQuota("u1", 4, { ttlMs });
-    const created = quotaHold.create.mock.calls[0][0].data;
-    expect(created.expiresAt.getTime()).toBeGreaterThanOrEqual(before + ttlMs - 5_000);
-    expect(created.expiresAt.getTime()).toBeGreaterThan(Date.now() + QUOTA_HOLD_TTL_MS);
-  });
-  it("OVER-limit: count===0 → QuotaError 409 with the cost family payload (D-11)", async () => {
-    userTable.findUnique.mockResolvedValue(userWithLimit as never);
-    primeBalance({ ...balanceRow, spentCents: 998 });
-    quotaBalance.updateMany.mockResolvedValueOnce({ count: 0 } as never);
-    usage.findMany.mockResolvedValue([] as never);
-    const err = await reserveCostQuota("u1", 300).catch((e: unknown) => e as QuotaError);
-    expect(err).toBeInstanceOf(QuotaError);
-    expect((err as QuotaError).status).toBe(409);
-    expect((err as QuotaError).payload).toEqual(
-      expect.objectContaining({ error: "Cost quota reached", quota: "cost" }),
-    );
-    expect(quotaHold.create).not.toHaveBeenCalled();
-  });
-
-  // ── QT-4 (quick 20261006-token-wall): the DUAL-wall reserveUsageHold ──────
-  // The token arms read user/QUOTA_TOKEN_DEFAULT via resolveTokenQuota — the
-  // user mock carries BOTH resolutions (each arm selects its own fields).
-  it("QT-4 dual reserve: both bounded, the TOKEN wall breached → 409 quota 'tokens' (the cost arm landed first)", async () => {
-    userTable.findUnique
-      .mockResolvedValueOnce({ costQuotaLimitCents: 1000, costQuotaUnlimited: false } as never) // cost resolve
-      .mockResolvedValueOnce({ tokenQuotaLimit: 50_000, tokenQuotaUnlimited: false } as never)  // token resolve
-      .mockResolvedValue({} as never);                                                          // (balance reads go via quotaBalance)
-    quotaBalance.findUnique
-      .mockResolvedValueOnce({ id: "balCost", userId: "u1", kind: "cost", limitCents: 1000, spentCents: 0 } as never)
-      .mockResolvedValueOnce({ id: "balTokens", userId: "u1", kind: "tokens", limitCents: 50_000, spentCents: 0 } as never);
-    quotaBalance.updateMany
-      .mockResolvedValueOnce({ count: 1 } as never)  // cost arm passes
-      .mockResolvedValueOnce({ count: 0 } as never); // token arm: 90k > 50k → breach
-    const err = await reserveUsageHold("u1", { estimateCents: 12, estimateTokens: 90_000 }).catch((e: unknown) => e as QuotaError);
-    expect(err).toBeInstanceOf(QuotaError);
-    expect((err as QuotaError).status).toBe(409);
-    expect((err as QuotaError).payload).toEqual(
-      expect.objectContaining({ error: "Token quota reached", quota: "tokens", limitTokens: 50_000, usedTokens: 0 }),
-    );
-    // the cost wall DID evaluate its arms (the predicate exact-args pinned)
-    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", kind: "cost", spentCents: { lte: 1000 - 12 } },
-      data: { spentCents: { increment: 12 } },
-    });
-    // the token wall: the same columns, UNIT-PER-KIND (the increment carries
-    // the 90k token estimate)
-    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", kind: "tokens", spentCents: { lte: 50_000 - 90_000 } },
-      data: { spentCents: { increment: 90_000 } },
-    });
-    // NOTE: the cost hold row WAS created inside the mocked tx (the mock does
-    // not simulate rollback) — the REAL atomic rollback at the throw is the
-    // Postgres transaction's domain (costQuotaAntiRace.integration.test.ts);
-    // this unit pin is about WHICH wall refused.
-    expect(quotaHold.create).toHaveBeenCalledTimes(1);
-    expect(quotaHold.create.mock.calls[0][0].data.kind).toBe("cost");
-  });
-
-  it("QT-4 dual reserve BOTH passing → both holds, kind-mirrored (cost + tokens)", async () => {
-    userTable.findUnique
-      .mockResolvedValueOnce({ costQuotaLimitCents: 1000, costQuotaUnlimited: false } as never)
-      .mockResolvedValueOnce({ tokenQuotaLimit: 200_000, tokenQuotaUnlimited: false } as never);
-    quotaBalance.findUnique
-      .mockResolvedValueOnce({ id: "balCost", userId: "u1", kind: "cost", limitCents: 1000, spentCents: 0 } as never)
-      .mockResolvedValueOnce({ id: "balTokens", userId: "u1", kind: "tokens", limitCents: 200_000, spentCents: 0 } as never);
-    quotaHold.create
-      .mockResolvedValueOnce({ id: "holdCost" } as never)
-      .mockResolvedValueOnce({ id: "holdTok" } as never);
-    const res = await reserveUsageHold("u1", { estimateCents: 12, estimateTokens: 90_000 });
-    expect(res).toEqual({ costHoldId: "holdCost", tokenHoldId: "holdTok", estimateCents: 12 });
-    expect(quotaHold.create).toHaveBeenCalledTimes(2);
-    expect(quotaHold.create.mock.calls[0][0].data.kind).toBe("cost");
-    expect(quotaHold.create.mock.calls[1][0].data.kind).toBe("tokens");
-  });
-
-  it("QT-4 BOTH walls unbounded -> the legacy NOOP (no writes, no holds)", async () => {
-    userTable.findUnique.mockResolvedValue({ costQuotaLimitCents: null, costQuotaUnlimited: false, tokenQuotaLimit: null, tokenQuotaUnlimited: false } as never);
+describe("reserveUsageHold (delegation)", () => {
+  it("P1: the legacy NOOP — no settings read, no token resolution, no seam call", async () => {
+    hasProvider.mockReturnValue(false);
     const res = await reserveUsageHold("u1", { estimateCents: 12, estimateTokens: 90_000 });
     expect(res).toEqual({ costHoldId: "", tokenHoldId: "", estimateCents: 0 });
-    expect(quotaBalance.updateMany).not.toHaveBeenCalled();
-    expect(quotaHold.create).not.toHaveBeenCalled();
+    expect(readInput).not.toHaveBeenCalled();
+    expect(seam).not.toHaveBeenCalled();
+    expect(userTable.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("provider present: passes the CORE-resolved tokenLimit and the exact estimates, once", async () => {
+    userTable.findUnique.mockResolvedValue({
+      tokenQuotaLimit: 50_000,
+      tokenQuotaUnlimited: false,
+    } as never);
+    const res = await reserveUsageHold("u1", { estimateCents: 500, estimateTokens: 100 });
+    expect(res).toEqual({ costHoldId: "cost-hold", tokenHoldId: "token-hold", estimateCents: 500 });
+    expect(enforcement.reserveUsageHold).toHaveBeenCalledTimes(1);
+    expect(enforcement.reserveUsageHold).toHaveBeenCalledWith("u1", {
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      estimateCents: 500,
+      estimateTokens: 100,
+      tokenLimit: 50_000,
+    });
+  });
+
+  it("a denied verdict becomes QuotaError 409 with the cost family payload", async () => {
+    enforcement.reserveUsageHold.mockResolvedValue({
+      allowed: false,
+      breach: { kind: "cost", message: "Cost quota reached", limitCents: 1000, usedCents: 900 },
+    });
+    const err = await reserveUsageHold("u1", { estimateCents: 500, estimateTokens: 0 }).catch(
+      (e: unknown) => e as QuotaError,
+    );
+    expect(err).toBeInstanceOf(QuotaError);
+    expect((err as QuotaError).status).toBe(409);
+    expect((err as QuotaError).payload).toEqual({
+      error: "Cost quota reached",
+      quota: "cost",
+      limitCents: 1000,
+      usedCents: 900,
+    });
+  });
+
+  it("a tokens breach with no message uses the token wire text + token advisory", async () => {
+    enforcement.reserveUsageHold.mockResolvedValue({
+      allowed: false,
+      breach: { kind: "tokens", limitTokens: 50_000, usedTokens: 50_000 },
+    });
+    const err = await reserveUsageHold("u1", { estimateCents: 0, estimateTokens: 90_000 }).catch(
+      (e: unknown) => e as QuotaError,
+    );
+    expect((err as QuotaError).status).toBe(409);
+    expect((err as QuotaError).payload).toEqual({
+      error: "Token quota reached",
+      quota: "tokens",
+      limitTokens: 50_000,
+      usedTokens: 50_000,
+    });
   });
 });
 
-// ── QT-4: buildTokensBalance (the token wall's reconciler) ──────────────────
+// ── reserveCostQuota (single-wall delegation + ttlMs) ───────────────────────
+
+describe("reserveCostQuota (delegation)", () => {
+  it("P1: reserves nothing and reads no setting", async () => {
+    hasProvider.mockReturnValue(false);
+    await expect(reserveCostQuota("u1", 42)).resolves.toEqual({ holdId: "", estimateCents: 0 });
+    expect(readInput).not.toHaveBeenCalled();
+    expect(seam).not.toHaveBeenCalled();
+  });
+
+  it("defaults the TTL to QUOTA_HOLD_TTL_MS when the caller omits it", async () => {
+    await expect(reserveCostQuota("u1", 300)).resolves.toEqual({ holdId: "hold-1", estimateCents: 300 });
+    expect(enforcement.reserveCostQuota).toHaveBeenCalledTimes(1);
+    expect(enforcement.reserveCostQuota).toHaveBeenCalledWith("u1", 300, {
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      ttlMs: QUOTA_HOLD_TTL_MS,
+    });
+  });
+
+  it("forwards an explicit ttlMs so an image hold outlives the 30-minute reaper", async () => {
+    await reserveCostQuota("u1", 4, { ttlMs: 5_400_000 });
+    expect(enforcement.reserveCostQuota).toHaveBeenCalledWith("u1", 4, {
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      ttlMs: 5_400_000,
+    });
+  });
+
+  it("a denied verdict maps to QuotaError 409", async () => {
+    enforcement.reserveCostQuota.mockResolvedValue({
+      allowed: false,
+      breach: { kind: "cost", message: "Cost quota reached", limitCents: 1000, usedCents: 998 },
+    });
+    const err = await reserveCostQuota("u1", 300).catch((e: unknown) => e as QuotaError);
+    expect(err).toBeInstanceOf(QuotaError);
+    expect((err as QuotaError).status).toBe(409);
+    expect((err as QuotaError).payload).toEqual({
+      error: "Cost quota reached",
+      quota: "cost",
+      limitCents: 1000,
+      usedCents: 998,
+    });
+  });
+});
+
+// ── settleCostHold (holdKind, image row pre-delegation, fallback cents) ─────
+
+describe("settleCostHold (delegation)", () => {
+  const IMAGE_USAGE = {
+    organizationId: "org-1",
+    workspaceId: "ws-1",
+    userId: "u1",
+    chatId: "chat-1",
+    model: "sd15",
+    currency: "USD",
+    count: 2,
+  };
+
+  it("cost hold with imageUsage: writes ONE ledger row BEFORE the delegation", async () => {
+    const order: string[] = [];
+    usage.create.mockImplementation(async () => {
+      order.push("row");
+      return {} as never;
+    });
+    enforcement.settleCostHold.mockImplementation(async () => {
+      order.push("seam");
+    });
+
+    await settleCostHold("h1", 250, { holdKind: "cost", imageUsage: IMAGE_USAGE });
+
+    expect(usage.create).toHaveBeenCalledTimes(1);
+    const data = usage.create.mock.calls[0]![0].data;
+    expect(data).toEqual(
+      expect.objectContaining({
+        organizationId: "org-1",
+        workspaceId: "ws-1",
+        userId: "u1",
+        chatId: "chat-1",
+        model: "sd15",
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        currency: "USD",
+      }),
+    );
+    expect(new Prisma.Decimal(data.totalCost).toNumber()).toBe(2.5);
+    expect(enforcement.settleCostHold).toHaveBeenCalledTimes(1);
+    expect(enforcement.settleCostHold).toHaveBeenCalledWith("h1", 250, { holdKind: "cost" });
+    expect(order).toEqual(["row", "seam"]);
+  });
+
+  it("empty hold id: still writes the priced row and does NOT call the seam", async () => {
+    await settleCostHold("", 250, { holdKind: "cost", imageUsage: IMAGE_USAGE });
+    expect(usage.create).toHaveBeenCalledTimes(1);
+    expect(new Prisma.Decimal(usage.create.mock.calls[0]![0].data.totalCost).toNumber()).toBe(2.5);
+    expect(enforcement.settleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("writes NO row when the request produced nothing", async () => {
+    await settleCostHold("h1", 0, { holdKind: "cost", imageUsage: { ...IMAGE_USAGE, count: 0 } });
+    expect(usage.create).not.toHaveBeenCalled();
+    expect(enforcement.settleCostHold).toHaveBeenCalledWith("h1", 0, { holdKind: "cost" });
+  });
+
+  it("a TOKENS hold with imageUsage writes no row (the wall is not image spend)", async () => {
+    await settleCostHold("hTok", 0, { holdKind: "tokens", imageUsage: IMAGE_USAGE });
+    expect(usage.create).not.toHaveBeenCalled();
+    expect(enforcement.settleCostHold).toHaveBeenCalledWith("hTok", 0, { holdKind: "tokens" });
+  });
+
+  it("cost hold, null actual + tokensFallback: computes the core SC-4 fallbackCents", async () => {
+    await settleCostHold("h1", null, {
+      holdKind: "cost",
+      tokensFallback: { promptTokens: 1_000_000, completionTokens: 0, model: "m" },
+    });
+    // 1M prompt × 500c/1M (built-in floor) = 500 cents.
+    expect(enforcement.settleCostHold).toHaveBeenCalledWith("h1", null, {
+      holdKind: "cost",
+      tokensFallback: { promptTokens: 1_000_000, completionTokens: 0, model: "m" },
+      fallbackCents: 500,
+    });
+  });
+
+  it("token hold: passes tokensFallback but NEVER a fallbackCents and reads no fallback setting", async () => {
+    await settleCostHold("hTok", null, {
+      holdKind: "tokens",
+      tokensFallback: { promptTokens: 60_000, completionTokens: 10_000, model: "m" },
+    });
+    const settleOpts = enforcement.settleCostHold.mock.calls[0]![2] as Record<string, unknown>;
+    expect(settleOpts).toEqual({
+      holdKind: "tokens",
+      tokensFallback: { promptTokens: 60_000, completionTokens: 10_000, model: "m" },
+    });
+    expect(settleOpts).not.toHaveProperty("fallbackCents");
+    expect(mockedGetSetting).not.toHaveBeenCalled();
+  });
+
+  it("a seam throw is fail-open: one warn, no rethrow", async () => {
+    enforcement.settleCostHold.mockRejectedValue(new Error("provider down"));
+    await expect(settleCostHold("h1", 10, { holdKind: "cost" })).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("TTL reaper will void"));
+  });
+});
+
+// ── buildCostBalance (ledger read core-owned, rebuild delegated) ────────────
+
+describe("buildCostBalance (delegation)", () => {
+  it("P1: echoes the ledger read without a seam call", async () => {
+    hasProvider.mockReturnValue(false);
+    usage.findMany.mockResolvedValue([
+      { totalCost: new Prisma.Decimal("1.00"), currency: "USD", promptTokens: 0, completionTokens: 0, model: "m" },
+    ] as never);
+    quotaHold.aggregate.mockResolvedValue({ _sum: { estimateCents: 40 } } as never);
+    await expect(buildCostBalance("u1")).resolves.toEqual({
+      limitCents: null,
+      spentCents: 140,
+      holdsCents: 40,
+    });
+    expect(seam).not.toHaveBeenCalled();
+    expect(readInput).not.toHaveBeenCalled();
+  });
+
+  it("provider present: reads the ledger first and passes the exact balance input", async () => {
+    usage.findMany.mockResolvedValue([
+      { totalCost: new Prisma.Decimal("1.00"), currency: "USD", promptTokens: 0, completionTokens: 0, model: "m" },
+    ] as never);
+    quotaHold.aggregate.mockResolvedValue({ _sum: { estimateCents: 40 } } as never);
+
+    await expect(buildCostBalance("u1")).resolves.toEqual({
+      limitCents: 1000,
+      spentCents: 140,
+      holdsCents: 40,
+    });
+    expect(enforcement.buildCostBalance).toHaveBeenCalledTimes(1);
+    expect(enforcement.buildCostBalance).toHaveBeenCalledWith({
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      userId: "u1",
+      usedCents: 100,
+      holdsCents: 40,
+    });
+  });
+});
+
+// ── resetCostQuota (anchor core-owned, rebuild delegated) ───────────────────
+
+describe("resetCostQuota (delegation)", () => {
+  it("P1: writes NO anchor and calls no seam", async () => {
+    hasProvider.mockReturnValue(false);
+    const res = await resetCostQuota("u1", "manual");
+    expect(res.inserted).toBe(false);
+    expect(quotaReset.create).not.toHaveBeenCalled();
+    expect(seam).not.toHaveBeenCalled();
+    expect(readInput).not.toHaveBeenCalled();
+  });
+
+  it("provider present: writes the core anchor and passes {userId, usedCents, holdsCents, atIso, inserted}", async () => {
+    const res = await resetCostQuota("u1", "manual");
+    expect(quotaReset.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ userId: "u1", kind: COST_KIND }) }),
+    );
+    const input = enforcement.resetCostQuota.mock.calls[0]![0] as Record<string, unknown>;
+    expect(input).toEqual(
+      expect.objectContaining({
+        tiersRaw: RAW.tiersRaw,
+        presetRaw: RAW.presetRaw,
+        userId: "u1",
+        usedCents: 0,
+        holdsCents: 0,
+        inserted: true,
+      }),
+    );
+    expect(typeof input.atIso).toBe("string");
+    expect(res).toEqual({ inserted: true, at: new Date("2026-12-12T00:00:00.000Z") });
+  });
+
+  it("a seam throw returns the core anchor result (fail-open, one warn)", async () => {
+    enforcement.resetCostQuota.mockRejectedValue(new Error("provider down"));
+    const res = await resetCostQuota("u1", "manual");
+    expect(res.inserted).toBe(true);
+    expect(res.at).toBeInstanceOf(Date);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("Balance reconcile after reset failed"));
+  });
+});
+
+// ── voidExpiredHolds (cutoff ISO) ───────────────────────────────────────────
+
+describe("voidExpiredHolds (delegation)", () => {
+  it("P1: sweeps nothing", async () => {
+    hasProvider.mockReturnValue(false);
+    await expect(voidExpiredHolds(new Date())).resolves.toBe(0);
+    expect(seam).not.toHaveBeenCalled();
+  });
+
+  it("passes the cutoff as an ISO string to the seam", async () => {
+    const cutoff = new Date("2026-12-12T10:00:00.000Z");
+    await expect(voidExpiredHolds(cutoff)).resolves.toBe(3);
+    expect(enforcement.voidExpiredHolds).toHaveBeenCalledTimes(1);
+    expect(enforcement.voidExpiredHolds).toHaveBeenCalledWith("2026-12-12T10:00:00.000Z");
+  });
+});
+
+// ── attachHoldToDocument / findPendingHoldByDocumentId ──────────────────────
+
+describe("attachHoldToDocument (delegation)", () => {
+  it("empty hold id: no seam call", async () => {
+    await attachHoldToDocument("", "doc-1");
+    expect(seam).not.toHaveBeenCalled();
+  });
+
+  it("delegates the pair to the seam", async () => {
+    await attachHoldToDocument("h1", "doc-1");
+    expect(enforcement.attachHoldToDocument).toHaveBeenCalledWith("h1", "doc-1");
+  });
+
+  it("a seam throw is fail-open: one warn, no rethrow", async () => {
+    enforcement.attachHoldToDocument.mockRejectedValue(new Error("provider down"));
+    await expect(attachHoldToDocument("h1", "doc-1")).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("document-attach failed"));
+  });
+});
+
+describe("findPendingHoldByDocumentId (delegation)", () => {
+  it("P1: null without a seam call", async () => {
+    hasProvider.mockReturnValue(false);
+    await expect(findPendingHoldByDocumentId("doc-1")).resolves.toBeNull();
+    expect(seam).not.toHaveBeenCalled();
+  });
+
+  it("provider present: delegates with the documentId", async () => {
+    await expect(findPendingHoldByDocumentId("doc-1")).resolves.toEqual({
+      id: "hold-doc",
+      tokenHoldId: "",
+      userId: "u1",
+    });
+    expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1");
+  });
+});
+
+// ── QT-4: buildTokensBalance (the token wall's core reconciler) ─────────────
+
 describe("buildTokensBalance (QT-4)", () => {
   beforeEach(() => {
-    jest.clearAllMocks(); // NO resetFallbackWarnings here — harmless
-    (mockedPrisma.$transaction as jest.Mock).mockImplementation(
-      (cb: (client: unknown) => unknown) => cb(mockedPrisma) as unknown,
-    );
     userTable.findUnique.mockResolvedValue({ tokenQuotaLimit: 100_000, tokenQuotaUnlimited: false } as never);
     quotaReset.findFirst.mockResolvedValue(null);
     mockedGetSetting.mockResolvedValue({ key: "QUOTA_TOKEN_DEFAULT", value: "", readOnly: false });
@@ -504,88 +780,9 @@ describe("buildTokensBalance (QT-4)", () => {
   });
 });
 
-// ── QT-4: settleCostHold kind-awareness (the token-wall true-up) ────────────────────────
-describe("settleCostHold kind tokens (QT-4)", () => {
-  const tokenHold = { id: "hTok", userId: "u1", kind: "tokens", estimateCents: 80_000, status: "pending" };
+// ── CR-01: the image row is the consumption truth ───────────────────────────
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    quotaHold.findUnique.mockResolvedValue(tokenHold as never);
-    quotaHold.update.mockResolvedValue({} as never);
-    quotaBalance.updateMany.mockResolvedValue({ count: 1 } as never);
-  });
-
-  it("EXACT true-up: actual tokens = the fallback's raw prompt+completion sum; refund = est - actual", async () => {
-    await settleCostHold("hTok", null, { tokensFallback: { promptTokens: 60_000, completionTokens: 10_000, model: "m" } });
-    expect(quotaHold.updateMany).toHaveBeenCalledWith({ where: { id: "hTok", status: "pending" }, data: { status: "settled", actualCents: 70_000, settledAt: expect.any(Date) } });
-    // 80k reserved vs 70k actual → refund 10k (decrement on the SAME kind row)
-    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", kind: "tokens", spentCents: { gte: 10_000 } },
-      data: { spentCents: { decrement: 10_000 } },
-    });
-  });
-
-  it("true-up BOTH ways: actual > estimate → the negative refund lands as an increment (the accepted overshoot window)", async () => {
-    await settleCostHold("hTok", null, { tokensFallback: { promptTokens: 90_000, completionTokens: 0, model: "m" } });
-    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", kind: "tokens", spentCents: { gte: -10_000 } },
-      data: { spentCents: { decrement: -10_000 } },
-    });
-  });
-
-  it("estimate-grade settle (no fallback) → actual = the reserve → refund 0 → no balance write", async () => {
-    await settleCostHold("hTok", null);
-    expect(quotaHold.updateMany).toHaveBeenCalledWith({ where: { id: "hTok", status: "pending" }, data: expect.objectContaining({ status: "settled", actualCents: 80_000 }) });
-    expect(quotaBalance.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("explicit 0 (a cancel/refund arm) → full refund of the estimate", async () => {
-    await settleCostHold("hTok", 0);
-    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", kind: "tokens", spentCents: { gte: 80_000 } },
-      data: { spentCents: { decrement: 80_000 } },
-    });
-  });
-});
-
-// ── F6: concurrent double-settle (conditional hold flip) ───────────────────
-describe("settleCostHold concurrency (F6)", () => {
-  it("two concurrent terminal paths settle exactly once: the conditional flip serializes and the loser refunds nothing", async () => {
-    const hold = {
-      id: "hRace",
-      userId: "u1",
-      kind: COST_KIND,
-      estimateCents: 500,
-      status: "pending",
-    };
-    quotaHold.findUnique.mockResolvedValue(hold as never);
-    // Both settlers read "pending"; only the first conditional update matches.
-    quotaHold.updateMany
-      .mockResolvedValueOnce({ count: 1 } as never)
-      .mockResolvedValueOnce({ count: 0 } as never);
-    quotaBalance.updateMany.mockClear();
-
-    await Promise.all([
-      settleCostHold("hRace", 200),
-      settleCostHold("hRace", 200),
-    ]);
-
-    expect(quotaHold.updateMany).toHaveBeenCalledTimes(2);
-    expect(quotaHold.updateMany).toHaveBeenCalledWith({
-      where: { id: "hRace", status: "pending" },
-      data: { status: "settled", actualCents: 200, settledAt: expect.any(Date) },
-    });
-    // Exactly ONE refund of estimate − actual (500 − 200).
-    expect(quotaBalance.updateMany).toHaveBeenCalledTimes(1);
-    expect(quotaBalance.updateMany).toHaveBeenCalledWith({
-      where: { userId: "u1", kind: COST_KIND, spentCents: { gte: 300 } },
-      data: { spentCents: { decrement: 300 } },
-    });
-  });
-});
-
-// ── CR-01: image spend reaches the ledger (never erased by a rebuild) ──────
-describe("settleCostHold imageUsage ledger row (CR-01)", () => {
+describe("CR-01 image ledger row (core-owned, pre-delegation)", () => {
   const IMAGE_USAGE = {
     organizationId: "org-1",
     workspaceId: "ws-1",
@@ -596,51 +793,8 @@ describe("settleCostHold imageUsage ledger row (CR-01)", () => {
     count: 2,
   };
 
-  function primeCostHold(): void {
-    quotaHold.findUnique.mockResolvedValue({
-      id: "hImg",
-      userId: "u1",
-      kind: COST_KIND,
-      estimateCents: 6,
-      status: "pending",
-    } as never);
-    quotaHold.updateMany.mockResolvedValue({ count: 1 } as never);
-    quotaBalance.updateMany.mockResolvedValue({ count: 1 } as never);
-  }
-
-  it("writes ONE ledger row per produced image on the winning settle flip", async () => {
-    primeCostHold();
-    await settleCostHold("hImg", 4, { imageUsage: IMAGE_USAGE });
-
-    expect(usage.create).toHaveBeenCalledTimes(1);
-    const data = usage.create.mock.calls[0]![0].data;
-    expect(data).toEqual(
-      expect.objectContaining({
-        organizationId: "org-1",
-        workspaceId: "ws-1",
-        userId: "u1",
-        chatId: "chat-1",
-        model: "sd15",
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        currency: "USD",
-      }),
-    );
-    // 2 images × 2 cents = 4 cents = $0.04
-    expect(new Prisma.Decimal(data.totalCost).toNumber()).toBe(0.04);
-  });
-
-  it("writes NO row when the request produced nothing", async () => {
-    primeCostHold();
-    await settleCostHold("hImg", 0, { imageUsage: { ...IMAGE_USAGE, count: 0 } });
-    expect(usage.create).not.toHaveBeenCalled();
-  });
-
-  it("writes the ledger row even when the cost quota is unlimited (no hold) — CR-01", async () => {
-    // reserveCostQuota returns holdId "" for an unlimited wall; the spend row
-    // must still land in the consumption table analytics price.
-    await settleCostHold("", 4, { imageUsage: IMAGE_USAGE });
+  it("writes the row even when the cost quota is unlimited (no hold)", async () => {
+    await settleCostHold("", 4, { holdKind: "cost", imageUsage: IMAGE_USAGE });
 
     expect(usage.create).toHaveBeenCalledTimes(1);
     const data = usage.create.mock.calls[0]![0].data;
@@ -653,21 +807,13 @@ describe("settleCostHold imageUsage ledger row (CR-01)", () => {
       }),
     );
     expect(new Prisma.Decimal(data.totalCost).toNumber()).toBe(0.04);
-    // No hold existed, so there is no balance movement to make.
+    // No hold existed: no seam settle, no balance movement.
     expect(quotaBalance.updateMany).not.toHaveBeenCalled();
+    expect(enforcement.settleCostHold).not.toHaveBeenCalled();
   });
 
-  it("writes NO row when the flip loses (voided/settled elsewhere) — no second write", async () => {
-    primeCostHold();
-    quotaHold.updateMany.mockResolvedValue({ count: 0 } as never);
-    await settleCostHold("hImg", 4, { imageUsage: IMAGE_USAGE });
-    expect(usage.create).not.toHaveBeenCalled();
-  });
-
-  it("the written row is what getCostUsageCents prices and buildCostBalance preserves", async () => {
-    primeCostHold();
-    userTable.findUnique.mockResolvedValue(userWithLimit as never);
-    await settleCostHold("hImg", 4, { imageUsage: IMAGE_USAGE });
+  it("the written row is what getCostUsageCents prices and buildCostBalance forwards", async () => {
+    await settleCostHold("hImg", 4, { holdKind: "cost", imageUsage: IMAGE_USAGE });
 
     const written = usage.create.mock.calls[0]![0].data;
     usage.findMany.mockResolvedValue([
@@ -686,8 +832,8 @@ describe("settleCostHold imageUsage ledger row (CR-01)", () => {
 
     const rebuilt = await buildCostBalance("u1");
     expect(rebuilt.spentCents).toBe(4);
-    expect(quotaBalance.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ spentCents: 4 }) }),
+    expect(enforcement.buildCostBalance).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "u1", usedCents: 4, holdsCents: 0 }),
     );
   });
 });

@@ -255,7 +255,9 @@ describe("cost quota — ATOMIC gate anti-race matrix (real PG, SC-2)", () => {
     expect(breached[0]?.payload?.limitCents).toBe(100);
     // Settle both holds at actual 20 → refund 20 each → spent=40 (≤ 100).
     for (const h of held) {
-      await (await import("../services/costQuotaService")).settleCostHold(h.holdId, 20);
+      await (await import("../services/costQuotaService")).settleCostHold(h.holdId, 20, {
+        holdKind: "cost",
+      });
     }
     const state = await snapshotState(userId);
     expect(state.spentCents).toBe(40);
@@ -284,7 +286,7 @@ describe("cost quota — ATOMIC gate anti-race matrix (real PG, SC-2)", () => {
     const userId = await seedUser(`race_c_${uniqueSuffix()}`, 1000);
     const svc = await import("../services/costQuotaService");
     const { holdId } = await svc.reserveCostQuota(userId, 700);
-    await svc.settleCostHold(holdId, 250); // actual 250 → refund 450
+    await svc.settleCostHold(holdId, 250, { holdKind: "cost" }); // actual 250 → refund 450
     const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
     expect(bal?.spentCents).toBe(250);
     const holds = await prisma.quotaHold.findMany({ where: { id: holdId } });
@@ -299,7 +301,7 @@ describe("cost quota — ATOMIC gate anti-race matrix (real PG, SC-2)", () => {
     const svc = await import("../services/costQuotaService");
     const { holdId } = await svc.reserveCostQuota(userId, 300);
     const [, res] = await Promise.allSettled([
-      svc.settleCostHold(holdId, 120),
+      svc.settleCostHold(holdId, 120, { holdKind: "cost" }),
       svc.resetCostQuota(userId, "cron", { notBefore: new Date(Date.now() + 60_000) }),
     ]);
     const settled = jest.mocked(svc.settleCostHold);
@@ -338,7 +340,7 @@ describe("cost quota — ATOMIC gate anti-race matrix (real PG, SC-2)", () => {
     const userId = await seedUser(`race_f_${uniqueSuffix()}`, 1000);
     const svc = await import("../services/costQuotaService");
     const { holdId } = await svc.reserveCostQuota(userId, 400);
-    await svc.settleCostHold(holdId, 900); // actual > estimate (accepted)
+    await svc.settleCostHold(holdId, 900, { holdKind: "cost" }); // actual > estimate (accepted)
     const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
     expect(bal?.spentCents).toBe(900);
     // The NEXT gate blocks: the conditional predicate spent+0 <= 1000 passes...
@@ -356,9 +358,9 @@ describe("cost quota — ATOMIC gate anti-race matrix (real PG, SC-2)", () => {
     const svc = await import("../services/costQuotaService");
     const { holdId } = await svc.reserveCostQuota(userId, 300);
     await svc.voidExpiredHolds(new Date(Date.now() - 1)); // different arm — no-op for a live hold
-    await svc.settleCostHold(holdId, 150);
+    await svc.settleCostHold(holdId, 150, { holdKind: "cost" });
     // double settle: the second sees status settled → no further adjustment
-    await svc.settleCostHold(holdId, 150);
+    await svc.settleCostHold(holdId, 150, { holdKind: "cost" });
     const bal = await prisma.quotaBalance.findUnique({ where: { userId_kind: { userId, kind: "cost" } } });
     expect(bal?.spentCents).toBe(150);
     await snapshotState(userId);

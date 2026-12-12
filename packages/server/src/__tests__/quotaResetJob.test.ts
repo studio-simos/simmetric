@@ -37,10 +37,45 @@ jest.mock("../utils/logger", () => ({
 import prisma from "../utils/prisma";
 import { getBoss, createQueue, schedule } from "../services/jobQueue";
 import { initQuotaResetScheduler, runQuotaResetSweep } from "../services/quotaResetJob";
+import { setBillingProvider } from "../services/billingProviderRegistry";
+import { resetCostEnforcementStateForTests } from "../services/costEnforcementSeam";
+import type { BillingProvider } from "@simmetric-chat/shared";
 import type { PgBoss } from "pg-boss";
 
 const mockedPrisma = jest.mocked(prisma);
 const mockedGetBoss = jest.mocked(getBoss);
+
+/**
+ * Phase 26 (F-01b): `voidExpiredHolds`, `resolveCostQuota` and
+ * `resetCostQuota` now delegate to the seam. A complete provider double is
+ * registered so the sweep exercises the delegated facade; the cost arm
+ * resolves unlimited (nothing to reset), keeping the token-anchor counts
+ * below unchanged.
+ */
+const providerDouble = {
+  getCostTierCatalog: jest.fn(async () => ({})),
+  resolveCostQuota: jest.fn(async () => ({ limitCents: null, source: "unset" })),
+  reserveUsageHold: jest.fn(async () => ({
+    allowed: true,
+    costHoldId: "",
+    tokenHoldId: "",
+    estimateCents: 0,
+  })),
+  reserveCostQuota: jest.fn(async () => ({ allowed: true, holdId: "", estimateCents: 0 })),
+  settleCostHold: jest.fn(async () => undefined),
+  resetCostQuota: jest.fn(async () => ({
+    inserted: false,
+    at: "2026-12-12T00:00:00.000Z",
+  })),
+  voidExpiredHolds: jest.fn(async () => 0),
+  buildCostBalance: jest.fn(async (input: { usedCents: number; holdsCents: number }) => ({
+    limitCents: null,
+    spentCents: input.usedCents + input.holdsCents,
+    holdsCents: input.holdsCents,
+  })),
+  attachHoldToDocument: jest.fn(async () => undefined),
+  findPendingHoldByDocumentId: jest.fn(async () => null),
+};
 
 // The sweep resolves each user's quota via quotaService → prisma.user.findUnique
 // and inserts anchors via resetTokenQuota → $transaction(quotaReset.findFirst/create).
@@ -57,6 +92,13 @@ function mockQuotaActive(limit: number | null, unlimited = false) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  setBillingProvider(providerDouble as unknown as BillingProvider);
+  resetCostEnforcementStateForTests();
+});
+
+afterEach(() => {
+  setBillingProvider(null);
+  resetCostEnforcementStateForTests();
 });
 
 describe("runQuotaResetSweep (D-11)", () => {
@@ -80,6 +122,12 @@ describe("runQuotaResetSweep (D-11)", () => {
     expect(tx.quotaReset.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ userId: "u1", kind: "tokens", triggeredBy: "cron" }),
     });
+    // Phase 26 (F-01b): the delegated arms receive the ISO cutoff and the
+    // principal; the cost resolution returns unlimited so no cost anchor lands.
+    expect(providerDouble.voidExpiredHolds).toHaveBeenCalledWith(now.toISOString());
+    expect(providerDouble.resolveCostQuota).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "u1" }),
+    );
   });
 
   it("is idempotent across consecutive sweeps — second sweep inserts nothing (D-11)", async () => {

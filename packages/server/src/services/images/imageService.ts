@@ -354,7 +354,7 @@ export async function createImageRequest(
     });
   } catch (err) {
     // The hold must not leak when the rows never materialize.
-    await settleCostHold(hold.holdId, 0);
+    await settleCostHold(hold.holdId, 0, { holdKind: "cost" });
     throw err;
   }
 

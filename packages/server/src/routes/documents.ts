@@ -354,6 +354,7 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
           if (hold.tokenHoldId) {
             try {
               await settleCostHold(hold.tokenHoldId, null, {
+                holdKind: "tokens",
                 tokensFallback: {
                   promptTokens: parsed.data.usage?.promptTokens ?? 0,
                   completionTokens: 0,
@@ -365,9 +366,9 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
             }
           }
         } else {
-          await settleCostHold(hold.id, 0);
+          await settleCostHold(hold.id, 0, { holdKind: "cost" });
           // quick QT-4: the ingest failed — refund the token wall too
-          if (hold.tokenHoldId) await settleCostHold(hold.tokenHoldId, 0);
+          if (hold.tokenHoldId) await settleCostHold(hold.tokenHoldId, 0, { holdKind: "tokens" });
         }
       }
     }
@@ -1265,7 +1266,7 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     if (!document) {
       // Phase 216: the hold opened before this lookup — a 404 must NOT leak
       // its reservation (settle 0, refund the estimate; D-03).
-      if (costHoldId) await settleCostHold(costHoldId, 0);
+      if (costHoldId) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }

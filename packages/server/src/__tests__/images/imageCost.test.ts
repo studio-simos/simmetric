@@ -324,6 +324,7 @@ describe("image cost — reserve, settle and release", () => {
       "hold-1",
       4,
       expect.objectContaining({
+        holdKind: "cost",
         imageUsage: expect.objectContaining({ count: 2, model: "sd15" }),
       }),
     );
@@ -342,6 +343,7 @@ describe("image cost — reserve, settle and release", () => {
       "hold-1",
       0,
       expect.objectContaining({
+        holdKind: "cost",
         imageUsage: expect.objectContaining({ count: 0 }),
       }),
     );
@@ -356,7 +358,7 @@ describe("image cost — reserve, settle and release", () => {
     await processImageJob({ requestId });
 
     expect(mockGenerate).not.toHaveBeenCalled();
-    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0);
+    expect(mockSettle).toHaveBeenCalledWith("hold-1", 0, { holdKind: "cost" });
     expect(dbRows[0]!.status).toBe("cancelled");
   });
 
@@ -374,6 +376,7 @@ describe("image cost — reserve, settle and release", () => {
       "hold-1",
       0,
       expect.objectContaining({
+        holdKind: "cost",
         imageUsage: expect.objectContaining({ count: 2 }),
       }),
     );
@@ -393,6 +396,7 @@ describe("image cost — reserve, settle and release", () => {
       "",
       2,
       expect.objectContaining({
+        holdKind: "cost",
         imageUsage: expect.objectContaining({ count: 1 }),
       }),
     );

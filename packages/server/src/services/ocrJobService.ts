@@ -308,8 +308,8 @@ export async function cancelOcrJob(jobId: string, message = "Cancelled by user")
 
   // quick QT-2: the ingest stopped by the user — refund the holds.
   const { costHoldId, tokenHoldId } = await jobRunHolds(jobId);
-  if (costHoldId) await settleCostHold(costHoldId, 0);
-  if (tokenHoldId) await settleCostHold(tokenHoldId, 0);
+  if (costHoldId) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
+  if (tokenHoldId) await settleCostHold(tokenHoldId, 0, { holdKind: "tokens" });
 
   logger.info("[ocr] Job cancelled", { jobId });
   return updated;
@@ -444,8 +444,8 @@ export async function failOcrJob(jobId: string, errorMessage: string) {
   // quick QT-2: the ingest did NOT complete — refund the holds (many
   // pre-start failures have no hold: jobUsageHolds returns "" → no-op).
   const { costHoldId, tokenHoldId } = await jobRunHolds(jobId);
-  if (costHoldId) await settleCostHold(costHoldId, 0);
-  if (tokenHoldId) await settleCostHold(tokenHoldId, 0);
+  if (costHoldId) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
+  if (tokenHoldId) await settleCostHold(tokenHoldId, 0, { holdKind: "tokens" });
 
   logger.error("[ocr] Job failed", { jobId, error: errorMessage });
 }

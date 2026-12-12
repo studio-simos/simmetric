@@ -33,10 +33,6 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
-// Phase 18 (HARDEN-02, D-05): the preset-lookup catch is a boundary site — a
-// settings/driver failure must log a fixed code plus the error class, never
-// the raw `err.message`.
-import { describeBoundaryError } from "../utils/boundaryError";
 import { getSetting } from "./systemConfigService";
 import {
   calculateCost,
@@ -51,11 +47,24 @@ import {
 // settle; the empty slot returns the core stamp reference unchanged.
 import { resolveBilledCostStamper } from "./billedCostStamperRegistry";
 // quick 20261006-quota-tiers (QT-3): the named-plan catalog schemas — the
-// QUOTA_COST_TIERS setting validates through the shared schema (fail-open to
-// the preset arm on a broken catalog, D-08 doctrine).
-import { quotaBreach, quotaTierCatalogSchema } from "@simmetric-chat/shared";
+// QUOTA_COST_TIERS setting validates through the shared schema (the provider
+// owns that parse post-port; the core only carries the raw string across the
+// seam).
+import { quotaBreach } from "@simmetric-chat/shared";
+import type {
+  CostBalanceInput,
+  CostQuotaResolutionInput,
+  CostResetInput,
+  SettleHoldOptions,
+  UsageReserveInput,
+} from "@simmetric-chat/shared";
 import { prisma as _prismaTypeOnly } from "../utils/prisma";
 import { QuotaError, windowStart, resetTokenQuota, resolveTokenQuota } from "./quotaService";
+// Phase 26 (F-01b, D-04): the two raw settings cross the seam through the new
+// leaf module — never through `costEnforcementSeam.ts`, which stays
+// byte-for-byte at its Phase 18 contract.
+import { hasCostEnforcementProvider, resolveCostEnforcement } from "./costEnforcementSeam";
+import { readCostResolutionInput } from "./costResolutionInput";
 
 void _prismaTypeGuard;
 function _prismaTypeGuard(): void {
@@ -93,90 +102,33 @@ export interface CostLimitResolution {
 }
 
 /**
- * The D-08 chain, cost edition (order matters — mirrors resolveTokenQuota
- * verbatim): 1. costQuotaUnlimited → exempt from everything; 2. per-user
- * override (cents); 2b. quick QT-3: the user's NAMED TIER through the
- * QUOTA_COST_TIERS catalog (a broken/unknown tier falls through); 3. install
- * preset QUOTA_COST_EUR_DEFAULT (DB > ENV >
- * default, ""/"0" sentinel = unset) converted €→cents ×100; 4. unset →
- * unlimited (fail-open: existing installs without config see ZERO change).
- * A configured cost quota binds admin too (207 D-10).
- */
-/**
- * quick QT-3 (20261006-quota-tiers): parse the QUOTA_COST_TIERS catalog from
- * the system settings into { tierName → limitCents }. Validated by the
- * shared quotaTierCatalogSchema; a broken/unset catalog returns {} (the tier
- * arm then falls through to the preset — D-08 fail-open, config trouble
- * never bricks the quota). Empty-string setting = NO catalog.
+ * Phase 26 (F-01b, D-04) — the D-08 chain (unlimited → override → tier →
+ * preset) now lives in the enforcement provider. The core supplies the two
+ * RAW settings through `readCostResolutionInput()` (so `ENV > Redis >
+ * SystemConfig` precedence and org scoping stay core-owned) and the principal
+ * identity; the provider answers the structural `CostLimitResolution`.
+ *
+ * Without an enforcement provider the declared Community answer is the empty
+ * catalog and unlimited/unset: no user read, no settings read (D-08).
  */
 export async function getCostTierCatalog(): Promise<Record<string, number>> {
-  // "" / whitespace-only is the schema's UNSET sentinel (NO catalog). Return
-  // BEFORE JSON.parse: the schema accepts the empty string, but JSON.parse("")
-  // throws "Unexpected end of JSON input" — which surfaced as a 500 on
-  // GET /api/quota/tiers for every install that never configured the catalog.
-  const raw = String((await getSetting("QUOTA_COST_TIERS"))?.value ?? "").trim();
-  if (raw === "") return {};
-  const parsed = quotaTierCatalogSchema.safeParse(raw);
-  if (!parsed.success) {
-    logger.warn(`[cost-quota] QUOTA_COST_TIERS invalid — the tier arm is off: ${parsed.error.issues[0]?.message ?? "unknown"}`);
-    return {};
-  }
-  const out: Record<string, number> = {};
-  for (const [name, value] of Object.entries(JSON.parse(parsed.data) as Record<string, { limitEur: number }>)) {
-    out[name] = new Prisma.Decimal(value.limitEur).times(100).round().toNumber();
-  }
-  return out;
+  if (!hasCostEnforcementProvider()) return {};
+  // The catalog is provider-owned policy but it is parsed from the
+  // CORE-resolved raw setting, so the raw string crosses the seam exactly
+  // like `resolveCostQuota`'s. The provider applies the `.trim()` /
+  // empty-string guard before `JSON.parse`.
+  return resolveCostEnforcement().getCostTierCatalog(await readCostResolutionInput());
 }
 
 export async function resolveCostQuota(userId: string): Promise<CostLimitResolution> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { costQuotaLimitCents: true, costQuotaUnlimited: true, costQuotaTier: true },
-  });
-  if (!user) {
-    // Fail-closed identity (207 idiom): no user row → no resolution; the
-    // gate's unset arm reserves nothing, so a stale principal cannot ride.
+  if (!hasCostEnforcementProvider()) {
     return { limitCents: null, source: "unset" };
   }
-  if (user.costQuotaUnlimited) {
-    return { limitCents: null, source: "unlimited" };
-  }
-  if (user.costQuotaLimitCents != null) {
-    return { limitCents: user.costQuotaLimitCents, source: "override" };
-  }
-  // quick QT-3: the NAMED PLAN arm — the user's tier resolves THROUGH the
-  // QUOTA_COST_TIERS catalog (between the raw override and the install-wide
-  // preset: an explicitly-assigned plan beats the generic default). A broken
-  // catalog / an unknown tier name fails THIS ARM only (fallback to the
-  // preset — fail-open, D-08).
-  if (user.costQuotaTier != null) {
-    const catalog = await getCostTierCatalog();
-    const tierCents = catalog[user.costQuotaTier];
-    if (tierCents != null) {
-      return { limitCents: tierCents, source: "tier" };
-    }
-    logger.warn(
-      `[cost-quota] Tier "${user.costQuotaTier}" not in the catalog (or catalog broken) → preset arm for ${userId}`,
-    );
-  }
-  try {
-    const preset = await getSetting("QUOTA_COST_EUR_DEFAULT");
-    const raw = String(preset?.value ?? "").trim();
-    if (raw !== "" && raw !== "0") {
-      // € decimal string → integer cents via Decimal (never float × 100).
-      const cents = new Prisma.Decimal(raw).times(100).round().toNumber();
-      if (Number.isFinite(cents) && cents > 0) {
-        return { limitCents: cents, source: "preset" };
-      }
-    }
-  } catch (err: unknown) {
-    // Preset lookup fails open to unlimited (D-08 tier semantics — config
-    // trouble must not brick generation; 203-lookup fail-open doctrine).
-    logger.warn(
-      `[cost-quota] QUOTA_COST_EUR_DEFAULT lookup failed — resolving to unlimited: ${describeBoundaryError("cost_quota_preset_lookup_failed", err)}`,
-    );
-  }
-  return { limitCents: null, source: "unset" };
+  const input: CostQuotaResolutionInput = {
+    ...(await readCostResolutionInput()),
+    userId,
+  };
+  return resolveCostEnforcement().resolveCostQuota(input);
 }
 
 /** USD-amount Decimal → integer cents (×100, rounded). P3 pin: the ONLY
@@ -439,191 +391,71 @@ export function estimateIngestTokens(fileSizeBytes: number): number {
 }
 
 /**
- * quick QT-4 (20261006-token-wall) — the DUAL-WALL reserve: ONE transaction
- * carrying BOTH walls (the € budget, kind "cost"; the TOKEN-COUNT budget,
- * kind "tokens") so a generation/ingest starts only if BOTH pass, and the
- * holds land atomically together. Each wall's arm is INDEPENDENT: an
- * unbounded wall (unlimited/unset) reserves nothing and creates no hold row;
- * both unbounded = the legacy NOOP (byte-identical flow). Breaches: quota
- * "cost" (the existing family) or quota "tokens" (+limitTokens/usedTokens
- * advisories). The unit-per-kind convention applies: the kind "tokens"
- * balance/hold rows carry TOKEN counts in the integer columns (the schema's
- * A4 kind-extension idiom — no migration).
+ * Phase 26 (F-01b) — the DUAL-WALL reserve facade. The provider keeps the ONE
+ * transaction carrying BOTH walls (the € budget, kind "cost"; the TOKEN-COUNT
+ * budget, kind "tokens") so a generation/ingest starts only if BOTH pass and
+ * the holds land atomically together. The core resolves the TOKEN wall
+ * (`resolveTokenQuota` stays here) and hands it in as `tokenLimit`; the raw
+ * settings ride in so the provider resolves the cost wall without reading
+ * core tables.
+ *
+ * Without an enforcement provider the declared Community answer is the legacy
+ * NOOP — empty hold ids, no settings read, no token-limit resolution, no write
+ * (D-08).
  */
 export async function reserveUsageHold(
   principalId: string,
   usage: { estimateCents: number; estimateTokens: number },
 ): Promise<{ costHoldId: string; tokenHoldId: string; estimateCents: number }> {
-  const [costResolution, tokenResolution] = await Promise.all([
-    resolveCostQuota(principalId),
-    resolveTokenQuota(principalId),
-  ]);
-  const costBounded = costResolution.limitCents != null;
-  const tokensBounded = tokenResolution.limit != null;
-  if (!costBounded && !tokensBounded) {
-    // the legacy NOOP — nothing to gate, no writes (D-08)
+  if (!hasCostEnforcementProvider()) {
     return { costHoldId: "", tokenHoldId: "", estimateCents: 0 };
   }
-  return prisma.$transaction(async (tx) => {
-    let costHoldId = "";
-    // ── the COST wall (the reserveCostQuota arms, inlined so BOTH walls
-    // share ONE transaction: a dual-wall reserve never partial-lands).
-    if (costBounded) {
-      const existing = await tx.quotaBalance.findUnique({
-        where: { userId_kind: { userId: principalId, kind: COST_KIND } },
-      });
-      let spent = 0;
-      if (existing) {
-        await tx.quotaBalance.update({
-          where: { id: existing.id },
-          data: { limitCents: costResolution.limitCents! },
-        });
-        spent = existing.spentCents;
-      } else {
-        await tx.quotaBalance.create({
-          data: { userId: principalId, kind: COST_KIND, limitCents: costResolution.limitCents!, spentCents: 0 },
-        });
-      }
-      const arm = await tx.quotaBalance.updateMany({
-        where: {
-          userId: principalId,
-          kind: COST_KIND,
-          spentCents: { lte: costResolution.limitCents! - usage.estimateCents },
-        },
-        data: { spentCents: { increment: usage.estimateCents } },
-      });
-      if (arm.count === 0) {
-        const usedCents = spent;
-        throw new QuotaError(
-          409,
-          quotaBreach("cost", "Cost quota reached", { limitCents: costResolution.limitCents, usedCents }),
-        );
-      }
-      const hold = await tx.quotaHold.create({
-        data: {
-          userId: principalId,
-          kind: COST_KIND,
-          estimateCents: usage.estimateCents, // unit-per-kind: cents for kind cost
-          expiresAt: new Date(Date.now() + QUOTA_HOLD_TTL_MS),
-        },
-      });
-      costHoldId = hold.id;
-    }
-    // ── the TOKEN wall (kind "tokens" — the unit-per-kind convention: the
-    // integer columns of THIS kind's rows carry TOKEN counts).
-    let tokenHoldId = "";
-    if (tokensBounded) {
-      const existing = await tx.quotaBalance.findUnique({
-        where: { userId_kind: { userId: principalId, kind: TOKENS_KIND } },
-      });
-      let spentTokens = 0;
-      if (existing) {
-        await tx.quotaBalance.update({
-          where: { id: existing.id },
-          data: { limitCents: tokenResolution.limit! },
-        });
-        spentTokens = existing.spentCents;
-      } else {
-        await tx.quotaBalance.create({
-          data: { userId: principalId, kind: TOKENS_KIND, limitCents: tokenResolution.limit!, spentCents: 0 },
-        });
-      }
-      const arm = await tx.quotaBalance.updateMany({
-        where: {
-          userId: principalId,
-          kind: TOKENS_KIND,
-          spentCents: { lte: tokenResolution.limit! - usage.estimateTokens },
-        },
-        data: { spentCents: { increment: usage.estimateTokens } },
-      });
-      if (arm.count === 0) {
-        const usedTokens = spentTokens;
-        throw new QuotaError(
-          409,
-          quotaBreach("tokens", "Token quota reached", { limitTokens: tokenResolution.limit, usedTokens }),
-        );
-      }
-      const hold = await tx.quotaHold.create({
-        data: {
-          userId: principalId,
-          kind: TOKENS_KIND,
-          // unit-per-kind: kind "tokens" rows carry TOKEN COUNTS in the
-          estimateCents: usage.estimateTokens, // integer columns (see TOKENS_KIND)
-          expiresAt: new Date(Date.now() + QUOTA_HOLD_TTL_MS),
-        },
-      });
-      tokenHoldId = hold.id;
-    }
-    return { costHoldId, tokenHoldId, estimateCents: usage.estimateCents };
-  });
+  const tokenResolution = await resolveTokenQuota(principalId);
+  const input: UsageReserveInput = {
+    ...(await readCostResolutionInput()),
+    estimateCents: usage.estimateCents,
+    estimateTokens: usage.estimateTokens,
+    tokenLimit: tokenResolution.limit,
+  };
+  const verdict = await resolveCostEnforcement().reserveUsageHold(principalId, input);
+  if (!verdict.allowed) {
+    // A provider reserve THROW was already converted by the seam into this
+    // same fail-closed verdict: the turn never starts.
+    throw new QuotaError(409, breachPayload(verdict.breach));
+  }
+  return {
+    costHoldId: verdict.costHoldId,
+    tokenHoldId: verdict.tokenHoldId,
+    estimateCents: verdict.estimateCents,
+  };
 }
 
 /**
- * D-03 — THE atomic gate. One interactive transaction:
- *   1. resolution (unset/unlimited → a settled NOOP hold, ZERO writes — the
- *      legacy flow stays byte-identical for unlimited principals, D-08),
- *   2. balance row ensure + limit refresh (admin edits apply on this gate),
- *   3. THE conditional updateMany — `spentCents + estimate <= limitCents`
- *      evaluated ROW-LOCKED by Postgres: the first concurrent gate to reach
- *      the row serializes every other one. count === 0 → QuotaError(409,
- *      quota "cost") — the family the frontend/widget/connector key on
- *      (D-11; 206 D-12 / 207 D-04 verbatim),
- *   4. the hold row (pending, TTL) rides the SAME transaction.
+ * Phase 26 (F-01b, Decision 1) — THE atomic single-wall gate, now
+ * provider-owned. The core forwards the caller's `ttlMs` (defaulting to
+ * `QUOTA_HOLD_TTL_MS`) merged with the raw resolution input, so an image hold
+ * outlives its queue sweep; the provider keeps the row-locked conditional
+ * update and the hold insert in ONE transaction.
+ *
+ * Without an enforcement provider the declared Community answer reserves
+ * nothing and reads no setting (D-08).
  */
 export async function reserveCostQuota(
   principalId: string,
   estimateCents: number,
   opts?: { ttlMs?: number },
 ): Promise<{ holdId: string; estimateCents: number }> {
-  const ttlMs = opts?.ttlMs ?? QUOTA_HOLD_TTL_MS;
-  const resolution = await resolveCostQuota(principalId);
-  if (resolution.limitCents == null) {
+  if (!hasCostEnforcementProvider()) {
     return { holdId: "", estimateCents: 0 };
   }
-  return prisma.$transaction(async (tx) => {
-    const existing = await tx.quotaBalance.findUnique({
-      where: { userId_kind: { userId: principalId, kind: COST_KIND } },
-    });
-    let spent = 0;
-    if (existing) {
-      await tx.quotaBalance.update({
-        where: { id: existing.id },
-        data: { limitCents: resolution.limitCents! },
-      });
-      spent = existing.spentCents;
-    } else {
-      await tx.quotaBalance.create({
-        data: { userId: principalId, kind: COST_KIND, limitCents: resolution.limitCents!, spentCents: 0 },
-      });
-    }
-    // THE atomic arm — one statement, row-locked predicate (SC-2).
-    const arm = await tx.quotaBalance.updateMany({
-      where: {
-        userId: principalId,
-        kind: COST_KIND,
-        spentCents: { lte: resolution.limitCents! - estimateCents },
-      },
-      data: { spentCents: { increment: estimateCents } },
-    });
-    if (arm.count === 0) {
-      // The advisory reads the LIVE balance (settled + held-estimates — the
-      // same counter the predicate evaluated), NOT the ledger window: right
-      // after a reserve the balance IS the freshest truth (D-03 semantics).
-      const usedCents = spent;
-      // windowStart stays OUT of this payload — the reset advisory (resetAt)
-      // is what the UX surfaces; windowStart is ledger noise.
-      throw new QuotaError(409, quotaBreach("cost", "Cost quota reached", { limitCents: resolution.limitCents, usedCents }));
-    }
-    const hold = await tx.quotaHold.create({
-      data: {
-        userId: principalId,
-        kind: COST_KIND,
-        estimateCents,
-        expiresAt: new Date(Date.now() + ttlMs),
-      },
-    });
-    return { holdId: hold.id, estimateCents };
+  const verdict = await resolveCostEnforcement().reserveCostQuota(principalId, estimateCents, {
+    ...(await readCostResolutionInput()),
+    ttlMs: opts?.ttlMs ?? QUOTA_HOLD_TTL_MS,
   });
+  if (!verdict.allowed) {
+    throw new QuotaError(409, breachPayload(verdict.breach));
+  }
+  return { holdId: verdict.holdId, estimateCents: verdict.estimateCents };
 }
 
 /** resetAt advisory for the 409 payload — best-effort, never blocking the
@@ -691,83 +523,83 @@ function imageUsageRow(usage: SettleImageUsage, actualCents: number | null) {
   };
 }
 
+/** Map a structural provider breach onto the existing `QuotaError` family:
+ * the advisory carries the wall-matched numbers, and the message falls back
+ * to today's wire text when the provider omits one. */
+function breachPayload(breach: {
+  kind: "cost" | "tokens";
+  message?: string;
+  limitCents?: number;
+  usedCents?: number;
+  limitTokens?: number;
+  usedTokens?: number;
+}) {
+  const message =
+    breach.message ?? (breach.kind === "tokens" ? "Token quota reached" : "Cost quota reached");
+  const advisory =
+    breach.kind === "tokens"
+      ? { limitTokens: breach.limitTokens, usedTokens: breach.usedTokens }
+      : { limitCents: breach.limitCents, usedCents: breach.usedCents };
+  return quotaBreach(breach.kind, message, advisory);
+}
+
+/**
+ * Phase 26 (F-01b, D-06/Decision 2) — the settle facade.
+ *
+ * The core keeps the work the provider must never own:
+ *  - the PRICED `WorkspaceTokenUsage` image row (CR-01), written BEFORE the
+ *    delegation whether or not a hold exists — exactly-once is the caller's
+ *    transitioned/closed count;
+ *  - the SC-4 `fallbackCents` for a COST hold with no actual and a token
+ *    fallback (a TOKEN settle is the raw-count true-up: no pricing, no warn).
+ *
+ * `holdKind` is REQUIRED (D-07): every caller declares the wall it closes, so
+ * the compiler enumerates the call sites instead of a `?? "cost"` default
+ * mislabelling a token hold.
+ */
 export async function settleCostHold(
   holdId: string,
   actualCents: number | null,
-  opts?: { tokensFallback?: SettleTokensFallback; imageUsage?: SettleImageUsage },
+  opts: {
+    holdKind: "cost" | "tokens";
+    tokensFallback?: SettleTokensFallback;
+    imageUsage?: SettleImageUsage;
+  },
 ): Promise<void> {
-  if (!holdId) {
-    // CR-01: the unlimited cost path reserves no hold, but the spend ledger row
-    // is independent of the wall — `getCostUsageCents`/analytics price this
-    // table, so image spend must be recorded here too. The caller guarantees a
-    // single settle path via its transitioned/closed count.
-    if (opts?.imageUsage && opts.imageUsage.count > 0) {
-      await prisma.workspaceTokenUsage.create({
-        data: imageUsageRow(opts.imageUsage, actualCents),
-      });
-    }
-    return;
+  // CR-01: the core-owned priced row lands before the delegation, including
+  // the empty-hold (unlimited) arm. `getCostUsageCents`/analytics price this
+  // table, so image spend must be recorded here too.
+  if (opts.holdKind === "cost" && opts.imageUsage && opts.imageUsage.count > 0) {
+    await prisma.workspaceTokenUsage.create({
+      data: imageUsageRow(opts.imageUsage, actualCents),
+    });
   }
-  await prisma.$transaction(async (tx) => {
-    const hold = await tx.quotaHold.findUnique({ where: { id: holdId } });
-    if (!hold || hold.status !== "pending") return; // idempotent (voided/settled)
-    // quick QT-4 (20261006-token-wall): the KIND-aware settle — a kind "tokens"
-    // hold's integer columns carry TOKEN counts (unit-per-kind): the actual
-    // tokens come from the tokensFallback's raw counts (prompt+completion —
-    // EXACT the true-up, not the price fallback) or estimate-grade (null →
-    // the reserve); the refund decrements the SAME (balance-kind-matched)
-    // row's spentCents, clamped to ≥0-overage skips.
-    let actual: number;
-    if (hold.kind === TOKENS_KIND) {
-      actual =
-        actualCents != null
-          ? actualCents // the raw token count passed explicitly
-          : opts?.tokensFallback
-            ? opts.tokensFallback.promptTokens + opts.tokensFallback.completionTokens
-            : hold.estimateCents;
-    } else if (actualCents != null) {
-      actual = actualCents;
-    } else if (opts?.tokensFallback) {
+  if (!holdId) return; // unlimited path reserved nothing
+  const settleOpts: SettleHoldOptions = {
+    holdKind: opts.holdKind,
+    ...(opts.tokensFallback ? { tokensFallback: opts.tokensFallback } : {}),
+  };
+  try {
+    if (opts.holdKind === "cost" && actualCents == null && opts.tokensFallback) {
       const rates = await getFallbackRatesCents();
       warnFallbackOnce(opts.tokensFallback.model);
-      const est = fallbackCost(rates, opts.tokensFallback.promptTokens, opts.tokensFallback.completionTokens);
-      actual = centsRound(est.totalCost);
-    } else {
-      actual = hold.estimateCents;
+      const est = fallbackCost(
+        rates,
+        opts.tokensFallback.promptTokens,
+        opts.tokensFallback.completionTokens,
+      );
+      settleOpts.fallbackCents = centsRound(est.totalCost);
     }
-    // THE conditional flip is the settle-vs-settle/void serialization point:
-    // two concurrent terminal paths both read "pending" above, but only ONE
-    // updateMany matches the status predicate. The loser (count === 0) returns
-    // WITHOUT touching the balance, so the refund runs exactly once (F6).
-    const flip = await tx.quotaHold.updateMany({
-      where: { id: hold.id, status: "pending" },
-      data: { status: "settled", actualCents: actual, settledAt: new Date() },
-    });
-    if (flip.count === 0) return; // another settler won — no second refund
-    const refund = hold.estimateCents - actual;
-    if (refund !== 0) {
-      // the estimate→actual true-up runs BOTH ways (216 doctrine verbatim):
-      // refund = under-charge returned; negative = the overshoot lands on
-      // the spent counter (the accepted in-flight window).
-      await tx.quotaBalance.updateMany({
-        where: { userId: hold.userId, kind: hold.kind, spentCents: { gte: refund } },
-        data: { spentCents: { decrement: refund } },
-      });
-    }
-    // CR-01: the image-spend ledger row rides the SAME transaction as the
-    // winning flip, so `getCostUsageCents` (the consumption truth) prices it
-    // and `buildCostBalance` preserves it across every rebuild. Token-kind
-    // holds are not image spend; a zero-produced request writes no row.
-    if (
-      opts?.imageUsage &&
-      opts.imageUsage.count > 0 &&
-      hold.kind !== TOKENS_KIND
-    ) {
-      await tx.workspaceTokenUsage.create({
-        data: imageUsageRow(opts.imageUsage, actual),
-      });
-    }
-  });
+    // A TOKEN-kind settle is today's RAW-COUNT true-up: only the
+    // `tokensFallback` rides along — no fallback pricing, no setting read.
+    await resolveCostEnforcement().settleCostHold(holdId, actualCents, settleOpts);
+  } catch (err: unknown) {
+    // Fail-open: the hold keeps its estimate until the TTL reaper. Message
+    // only — never an amount, a principal or a stack.
+    logger.warn(
+      `[cost-quota] Hold settle failed for ${holdId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 /**
@@ -801,8 +633,8 @@ export async function settleOcrRunHold(
   const totalTokens = usage.promptTokens + usage.completionTokens;
   if (totalTokens <= 0) {
     // local-CPU/vision-less runs: $0 real — never a fallback row (D-02)
-    if (costHoldId) await settleCostHold(costHoldId, 0);
-    if (tokenHoldId) await settleCostHold(tokenHoldId, 0);
+    if (costHoldId) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
+    if (tokenHoldId) await settleCostHold(tokenHoldId, 0, { holdKind: "tokens" });
     return;
   }
   try {
@@ -850,8 +682,8 @@ export async function settleOcrRunHold(
         ...billedData,
       },
     });
-    if (costHoldId) await settleCostHold(costHoldId, actualCents);
-    if (tokenHoldId) await settleCostHold(tokenHoldId, totalTokens);
+    if (costHoldId) await settleCostHold(costHoldId, actualCents, { holdKind: "cost" });
+    if (tokenHoldId) await settleCostHold(tokenHoldId, totalTokens, { holdKind: "tokens" });
   } catch (err: unknown) {
     // the settle-failure degrades to the reaper doctrine (the estimates hold
     // until the TTL expiry) — logged, never thrown into the pipeline.
@@ -926,8 +758,8 @@ export async function settleEmbedRunHold(
         },
       });
     }
-    if (costHoldId) await settleCostHold(costHoldId, actualCents);
-    if (tokenHoldId) await settleCostHold(tokenHoldId, usage.embeddingTokens);
+    if (costHoldId) await settleCostHold(costHoldId, actualCents, { holdKind: "cost" });
+    if (tokenHoldId) await settleCostHold(tokenHoldId, usage.embeddingTokens, { holdKind: "tokens" });
   } catch (err: unknown) {
     logger.error(
       `[cost-quota] Wiki embed settle failed for ${principalId} (${usage.model}): ${err instanceof Error ? err.message : String(err)}`,
@@ -998,10 +830,10 @@ export async function settleIngestHold(
       // Local embedding (or a zero-token cloud response): $0 real. Settle 0
       // EXPLICITLY — the null → fallback arm belongs to CLOUD-usage-at-NA,
       // not to local-first consumption (203/216 D-02: never a fallback row).
-      await settleCostHold(holdId, 0);
+      await settleCostHold(holdId, 0, { holdKind: "cost" });
       return;
     }
-    await settleCostHold(holdId, actualCents);
+    await settleCostHold(holdId, actualCents, { holdKind: "cost" });
   } catch (err: unknown) {
     // Settle failure degrades to the reaper: the hold keeps holding its
     // ESTIMATE (the conservative arm) until TTL expiry. Logged, never thrown
@@ -1013,10 +845,11 @@ export async function settleIngestHold(
 }
 
 /**
- * D-03 reconciliation: rebuild the balance row from the TRUTH (ledger read +
- * open holds) and the CURRENT resolution (limit refresh — admin edits apply
- * live). Idempotent by construction; called on reset, by the config route
- * (216-03), and on demand.
+ * Phase 26 (F-01b) — the balance rebuild, now provider-owned. The ledger read
+ * stays core: `getCostUsageCents` runs BEFORE the seam so the provider never
+ * touches the ledger. Without an enforcement provider the declared Community
+ * echo returns no limit and writes nothing (the rows are derived, not a
+ * second meter).
  */
 export async function buildCostBalance(userId: string): Promise<{
   limitCents: number | null;
@@ -1024,88 +857,77 @@ export async function buildCostBalance(userId: string): Promise<{
   holdsCents: number;
 }> {
   const { usedCents, holdsCents } = await getCostUsageCents(userId);
-  const resolution = await resolveCostQuota(userId);
-  const spentCents = usedCents + holdsCents;
-  if (resolution.limitCents == null) {
-    // Unlimited/unset: no meter row (nothing gates) — drop a stale row.
-    await prisma.quotaBalance.deleteMany({ where: { userId, kind: COST_KIND } });
-    return { limitCents: null, spentCents, holdsCents };
+  if (!hasCostEnforcementProvider()) {
+    return { limitCents: null, spentCents: usedCents + holdsCents, holdsCents };
   }
-  const existing = await prisma.quotaBalance.findUnique({
-    where: { userId_kind: { userId, kind: COST_KIND } },
-  });
-  if (existing) {
-    await prisma.quotaBalance.update({
-      where: { id: existing.id },
-      data: { limitCents: resolution.limitCents, spentCents },
-    });
-  } else {
-    await prisma.quotaBalance.create({
-      data: { userId, kind: COST_KIND, limitCents: resolution.limitCents, spentCents },
-    });
-  }
-  return { limitCents: resolution.limitCents, spentCents, holdsCents };
+  const input: CostBalanceInput = {
+    ...(await readCostResolutionInput()),
+    userId,
+    usedCents,
+    holdsCents,
+  };
+  return resolveCostEnforcement().buildCostBalance(input);
 }
 
 /**
  * D-10/COST-05: reset = ledger ANCHOR (207 D-02 verbatim — history never
- * touched) + balance rebuild in the same flow. The (userId, kind, at)
- * unique + latest-anchor in-tx re-check inside resetTokenQuota keep the
- * cron sweep idempotent (notBefore contract carried).
+ * touched) + balance rebuild through the provider. The (userId, kind, at)
+ * unique + latest-anchor in-tx re-check inside resetTokenQuota keep the cron
+ * sweep idempotent (notBefore contract carried). Without an enforcement
+ * provider the declared Community no-op writes NO anchor and rebuilds no
+ * derived balance.
  */
 export async function resetCostQuota(
   userId: string,
   triggeredBy: "manual" | "cron",
   opts?: { notBefore?: Date },
 ): Promise<{ inserted: boolean; at: Date }> {
-  const result = await resetTokenQuota(userId, COST_KIND, triggeredBy, opts);
-  if (result.inserted) {
-    try {
-      await buildCostBalance(userId);
-    } catch (err: unknown) {
-      logger.warn(
-        `[cost-quota] Balance reconcile after reset failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+  if (!hasCostEnforcementProvider()) {
+    return { inserted: false, at: new Date() };
   }
-  return result;
+  // The ledger ANCHOR write stays core (D-02: history is never deleted or
+  // zeroed); only the derived-balance rebuild is provider-owned.
+  const result = await resetTokenQuota(userId, COST_KIND, triggeredBy, opts);
+  let usedCents = 0;
+  let holdsCents = 0;
+  try {
+    const usage = await getCostUsageCents(userId);
+    usedCents = usage.usedCents;
+    holdsCents = usage.holdsCents;
+  } catch (err: unknown) {
+    // Best-effort, exactly like the pre-port reconcile: the anchor landed.
+    logger.warn(
+      `[cost-quota] Balance read after reset failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  try {
+    const input: CostResetInput = {
+      ...(await readCostResolutionInput()),
+      userId,
+      usedCents,
+      holdsCents,
+      atIso: result.at.toISOString(),
+      inserted: result.inserted,
+    };
+    const providerResult = await resolveCostEnforcement().resetCostQuota(input);
+    return { inserted: providerResult.inserted, at: new Date(providerResult.at) };
+  } catch (err: unknown) {
+    logger.warn(
+      `[cost-quota] Balance reconcile after reset failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return result;
+  }
 }
 
 /**
  * Reaper arm (quotaResetJob sweep): void expired PENDING holds and refund
- * their estimates (a crashed run's reservation must not leak spend room).
- * Idempotent — the status-flip UPDATE conditions on pending; a second run
- * finds nothing to flip.
+ * their estimates. Provider-owned post-port; the cutoff crosses the seam as an
+ * ISO string because the contract is Date-free. The Community no-op sweeps
+ * nothing (no DB read, zero count).
  */
 export async function voidExpiredHolds(cutoff = new Date()): Promise<number> {
-  const expired = await prisma.quotaHold.findMany({
-    where: { kind: COST_KIND, status: "pending", expiresAt: { lt: cutoff } },
-    select: { id: true, userId: true, estimateCents: true },
-  });
-  let voided = 0;
-  for (const hold of expired) {
-    try {
-      await prisma.$transaction(async (tx) => {
-        // Conditional flip FIRST — the settle-vs-void race serializes here
-        // exactly like the gate's conditional update (T-216-01a sibling).
-        const flip = await tx.quotaHold.updateMany({
-          where: { id: hold.id, status: "pending" },
-          data: { status: "voided" },
-        });
-        if (flip.count === 0) return; // run settled it while we raced
-        await tx.quotaBalance.updateMany({
-          where: { userId: hold.userId, kind: COST_KIND, spentCents: { gte: hold.estimateCents } },
-          data: { spentCents: { decrement: hold.estimateCents } },
-        });
-      });
-      voided++;
-    } catch (err: unknown) {
-      logger.error(
-        `[cost-quota] Void arm failed for hold ${hold.id}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-  return voided;
+  if (!hasCostEnforcementProvider()) return 0;
+  return resolveCostEnforcement().voidExpiredHolds(cutoff.toISOString());
 }
 // ═══════════════ Ingest metering (D-02 — 216-02) ═══════════════
 
@@ -1194,32 +1016,27 @@ export async function reserveIngestHold(
 
 /** Associate the dispatch hold with its document row (the server creates the
  * row AFTER the gate — the collector's terminal callback keys on documentId).
- * No-op for unlimited principals. */
+ * Provider-owned post-port; no-op for unlimited principals and fail-open. */
 export async function attachHoldToDocument(holdId: string, documentId: string): Promise<void> {
   if (!holdId) return;
   try {
-    await prisma.quotaHold.update({ where: { id: holdId }, data: { documentId } });
+    await resolveCostEnforcement().attachHoldToDocument(holdId, documentId);
   } catch (err: unknown) {
+    // Fail-open: the collector callback then finds no attached hold and the
+    // reaper is the backstop. Message only.
     logger.warn(
       `[cost-quota] Hold document-attach failed for ${holdId} → ${documentId}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }
 
-/** The collector completion callback resolves the dispatch's hold by its
- * document (kind "cost", still pending). null = unlimited/crashed pre-reserve
- * — the settle arms simply skip. */
+/** The collector completion callback resolves the dispatch's pending holds by
+ * document (the first pending hold of EITHER kind; both ids are returned, the
+ * cost id empty for a token-only hold). Provider-owned; the no-op P1 answer is
+ * `null` (no capability → never a pending hold, no DB hit). */
 export async function findPendingHoldByDocumentId(
   documentId: string,
 ): Promise<{ id: string; tokenHoldId: string; userId: string } | null> {
-  const cost = await prisma.quotaHold.findFirst({
-    where: { documentId, kind: COST_KIND, status: "pending" },
-  });
-  // quick QT-4: the token wall's hold rides the SAME documentId — resolved in
-  // PARALLEL so the doc's callback settles BOTH walls.
-  const tokens = await prisma.quotaHold.findFirst({
-    where: { documentId, kind: TOKENS_KIND, status: "pending" },
-  });
-  if (!cost) return null; // the cost hold remains the settle's existence anchor
-  return { id: cost.id, tokenHoldId: tokens?.id ?? "", userId: cost.userId };
+  if (!hasCostEnforcementProvider()) return null;
+  return resolveCostEnforcement().findPendingHoldByDocumentId(documentId);
 }

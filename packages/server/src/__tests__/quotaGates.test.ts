@@ -81,7 +81,9 @@ import { reserveIngestHold } from "../services/costQuotaService";
 import { runConnectorChatTurn } from "../services/connectors/connectorChatService";
 import { getSetting } from "../services/systemConfigService";
 import { runAgent } from "../agent/orchestrator";
-import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
+import { setBillingProvider } from "../services/billingProviderRegistry";
+import { resetCostEnforcementStateForTests } from "../services/costEnforcementSeam";
+import type { BillingProvider, ConnectorPipelineRow } from "@simmetric-chat/shared";
 
 const mockedGetSetting = getSetting as jest.Mock;
 const mockedPrisma = jest.mocked(prisma);
@@ -90,9 +92,61 @@ const quotaHold = mockedPrisma.quotaHold as unknown as { aggregate: jest.Mock; f
 const quotaBalance = mockedPrisma.quotaBalance as unknown as { updateMany: jest.Mock };
 const provider = mockedPrisma.provider as unknown as { findFirst: jest.Mock };
 
+/**
+ * Phase 26 (F-01b): the facade now DELEGATES to the seam. These gates assert
+ * the facade's 409 mapping, so a complete provider double is registered and
+ * the real seam resolves it. The reserve arms decide on the core-supplied
+ * estimate — the breach threshold mirrors the fixture's 500-cent limit.
+ */
+const providerDouble = {
+  getCostTierCatalog: jest.fn(async () => ({})),
+  resolveCostQuota: jest.fn(async () => ({ limitCents: null, source: "unset" })),
+  reserveUsageHold: jest.fn(
+    async (_userId: string, input: { estimateCents: number; estimateTokens: number }) =>
+      input.estimateCents > 500
+        ? {
+            allowed: false,
+            breach: {
+              kind: "cost",
+              message: "Cost quota reached",
+              limitCents: 500,
+              usedCents: 0,
+            },
+          }
+        : {
+            allowed: true,
+            costHoldId: "",
+            tokenHoldId: "",
+            estimateCents: input.estimateCents,
+          },
+  ),
+  reserveCostQuota: jest.fn(async () => ({ allowed: true, holdId: "", estimateCents: 0 })),
+  settleCostHold: jest.fn(async () => undefined),
+  resetCostQuota: jest.fn(async () => ({
+    inserted: false,
+    at: "2026-12-12T00:00:00.000Z",
+  })),
+  voidExpiredHolds: jest.fn(async () => 0),
+  buildCostBalance: jest.fn(async (input: { usedCents: number; holdsCents: number }) => ({
+    limitCents: null,
+    spentCents: input.usedCents + input.holdsCents,
+    holdsCents: input.holdsCents,
+  })),
+  attachHoldToDocument: jest.fn(async () => undefined),
+  findPendingHoldByDocumentId: jest.fn(async () => null),
+};
+
+
 beforeEach(() => {
   jest.clearAllMocks();
   // Preset sentinel: unset → unlimited unless an override/limit is mocked.
+  setBillingProvider(providerDouble as unknown as BillingProvider);
+  resetCostEnforcementStateForTests();
+});
+
+afterEach(() => {
+  setBillingProvider(null);
+  resetCostEnforcementStateForTests();
 });
 
 describe("resolveWidgetQuotaPrincipal (D-05 org-owner attribution + community arm)", () => {

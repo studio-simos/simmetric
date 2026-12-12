@@ -123,15 +123,15 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
       workspaceId: `archive:${archiveId}`,
     });
   } else {
-    if (costHoldId) await settleCostHold(costHoldId, null);
-    if (tokenHoldId) await settleCostHold(tokenHoldId, null);
+    if (costHoldId) await settleCostHold(costHoldId, null, { holdKind: "cost" });
+    if (tokenHoldId) await settleCostHold(tokenHoldId, null, { holdKind: "tokens" });
   }
 
   logger.info(`[wiki-embedding] Indexed page ${pageId} for archive ${archiveId}`);
   } catch (err) {
     // refund both walls — the embed never landed
-    if (costHoldId) await settleCostHold(costHoldId, 0);
-    if (tokenHoldId) await settleCostHold(tokenHoldId, 0);
+    if (costHoldId) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
+    if (tokenHoldId) await settleCostHold(tokenHoldId, 0, { holdKind: "tokens" });
     throw err;
   }
 }

@@ -919,6 +919,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     if (costHoldId) {
       try {
         await settleCostHold(costHoldId, runCost ? costToCents(runCost.totalCost) : null, {
+          holdKind: "cost",
           tokensFallback: {
             promptTokens: snap.tokensPrompt,
             completionTokens: snap.tokensCompletion,
@@ -937,6 +938,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     if (tokenHoldId) {
       try {
         await settleCostHold(tokenHoldId, null, {
+          holdKind: "tokens",
           tokensFallback: {
             promptTokens: snap.tokensPrompt,
             completionTokens: snap.tokensCompletion,
@@ -955,6 +957,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
     if (tokenHoldId) {
       try {
         await settleCostHold(tokenHoldId, null, {
+          holdKind: "tokens",
           tokensFallback: {
             promptTokens: snap.tokensPrompt,
             completionTokens: snap.tokensCompletion,
@@ -1757,6 +1760,7 @@ export async function runAgentStreaming(
     if (costHoldId) {
       try {
         await settleCostHold(costHoldId, runCost ? costToCents(runCost.totalCost) : null, {
+          holdKind: "cost",
           tokensFallback: {
             promptTokens: snap.tokensPrompt,
             completionTokens: snap.tokensCompletion,
