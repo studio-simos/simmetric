@@ -630,6 +630,16 @@ describe("cross-tenant isolation matrix (org-b — SAAS-04d, Pitfall 8 doctrine:
 
     // Secret-gated 200 arm: the row update succeeds (bypass sentinel active —
     // the update flow stays unscoped, 185-01 spike probe 9).
+    // The terminal transition is CONDITIONAL since the cost-enforcement port
+    // (documents.ts: the transitioned row count is the double-settle guard, so
+    // a terminal→terminal callback is refused). The fixture row starts
+    // "completed", so put it back in a non-terminal state: the arm then has a
+    // real unscoped transition to prove, while the 401 above still pins the
+    // gate.
+    await prisma.document.update({
+      where: { id: orgADocumentId },
+      data: { status: "processing" },
+    });
     const ok = await request(app)
       .put(`/api/documents/${orgADocumentId}/status`)
       .set("X-Collector-Secret", env.COLLECTOR_SECRET)
