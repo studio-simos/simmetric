@@ -36,6 +36,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Path-scoped jobs: the desktop bundle (tauri-build + its two smoke jobs) and
+  # the browser E2E suite are the costliest jobs and only make sense when the
+  # push touches their surface. The filter reads the real diff — never a
+  # failure — and an unknown base or a manual dispatch runs everything, so the
+  # gates are scoped, not weakened.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      tauri: ${{ steps.filter.outputs.tauri }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          base="$BEFORE_SHA"
+          if [ "$EVENT_NAME" = "pull_request" ]; then base="$PR_BASE_SHA"; fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            files="$(git ls-tree -r --name-only "$HEAD_SHA")"
+          else
+            files="$(git diff --name-only "$base" "$HEAD_SHA")"
+          fi
+          tauri=false; e2e=false
+          # The desktop bundle carries packages/**, src-tauri/ and scripts/tauri/**.
+          if printf '%s\n' "$files" | grep -qE '^(src-tauri/|scripts/tauri/|packages/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|turbo\.json$|\.github/workflows/)'; then tauri=true; fi
+          # The Playwright suite drives the frontend against the server and widget.
+          if printf '%s\n' "$files" | grep -qE '^(packages/(frontend|server|widget|shared)/|e2e/|playwright\.config\.|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/)'; then e2e=true; fi
+          echo "tauri=$tauri" >> "$GITHUB_OUTPUT"
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+          echo "changed files: $(printf '%s\n' "$files" | wc -l); tauri=$tauri e2e=$e2e"
+
   lint-and-typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -777,7 +814,8 @@ jobs:
 
   test-e2e:
     runs-on: ubuntu-latest
-    needs: test-unit
+    needs: [test-unit, changes]
+    if: needs.changes.outputs.e2e == 'true'
     services:
       postgres:
         image: pgvector/pgvector:pg19
@@ -1180,9 +1218,11 @@ jobs:
   # runtime (Node sidecar, PostgreSQL 19 + pgvector, Prisma, sharp, models).
   tauri-build:
     runs-on: ubuntu-22.04
-    needs: lint-and-typecheck
-    # A wedged step must fail, not hold the job for the 6-hour default (the
-    # 2026-12-11 run sat 80 min in the artifact gate with no timeout).
+    needs: [lint-and-typecheck, changes]
+    if: needs.changes.outputs.tauri == 'true'
+    # The gate step is bounded (300s watchdog + recorded-verdict check); this
+    # job cap stays as a backstop against the 6-hour default (the 2026-12-11
+    # run sat 80 min in the artifact gate).
     timeout-minutes: 90
     env:
       # Rust embeds source paths (panic locations) in the wasm and native
