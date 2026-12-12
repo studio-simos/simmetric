@@ -909,11 +909,17 @@ export interface BillingProvider {
    * plan 06 reconciliation) for the same reason as `getCostTierCatalog`: the
    * provider resolves the tier/preset arms without reading the settings store
    * itself. A two-argument implementation/caller remains compatible.
+   *
+   * Phase 26 (F-01b, Decision 1): `ttlMs` is the additive, optional per-call
+   * hold TTL. The image caller passes a TTL that outlives its queue sweep;
+   * the provider honours it instead of its fixed default. Still an optional
+   * third-argument field, so a two-argument implementation remains
+   * compatible and `API_VERSION` does not move.
    */
   reserveCostQuota?(
     userId: string,
     estimateCents: number,
-    input?: CostResolutionInput,
+    input?: CostResolutionInput & { ttlMs?: number },
   ): Promise<CostReserveVerdict>;
   settleCostHold?(holdId: string, actualCents: number | null, opts?: SettleHoldOptions): Promise<void>;
   resetCostQuota?(input: CostResetInput): Promise<CostResetResult>;

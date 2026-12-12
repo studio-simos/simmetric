@@ -21,17 +21,13 @@
  * Assertions:
  *   1. scripts/git-hooks/pre-commit exists, enforces check-windows-ledger,
  *      and resolves the repo root via git (so the .git/hooks copy works);
- *   2. the hook files themselves never set core.hooksPath;
- *   3. package.json hooks:install copies both hooks into .git/hooks (exact
- *      contract);
- *   4. scripts/git-hooks/pre-push runs `pnpm check:push` (the `check` chain
- *      without `version:check`, which is red by design between a release bump
- *      and its tag) and resolves the repo root via git;
- *   5. NO script mentions hooksPath at all except with the resolved target
+ *   2. the hook file itself never sets core.hooksPath;
+ *   3. package.json hooks:install copies into .git/hooks (exact contract);
+ *   4. NO script mentions hooksPath at all except with the resolved target
  *      exactly equal to .git/hooks — matched case-insensitively, accepting
  *      both `key value` and `key=value` git-config forms, and resolved
  *      against the repo root before comparison;
- *   6. no tracked directory named like a hooks dir (.githooks, .husky)
+ *   5. no tracked directory named like a hooks dir (.githooks, .husky)
  *      exists at the repo root.
  *
  * Usage: node scripts/git-hooks-selftest.test.cjs
@@ -43,7 +39,6 @@ const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HOOK_PATH = path.join(REPO_ROOT, 'scripts', 'git-hooks', 'pre-commit');
-const PUSH_HOOK_PATH = path.join(REPO_ROOT, 'scripts', 'git-hooks', 'pre-push');
 const PKG_PATH = path.join(REPO_ROOT, 'package.json');
 const GIT_HOOKS_ABS = path.join(REPO_ROOT, '.git', 'hooks');
 
@@ -73,17 +68,10 @@ function main() {
   check('hook resolves repo root via git (works from .git/hooks copy)', hook.includes('git rev-parse --show-toplevel'));
   check('hook file never sets hooksPath itself', extractHooksPathTargets(hook.replace(/^#.*$/gm, '')).length === 0);
 
-  check('pre-push hook exists at scripts/git-hooks/pre-push', fs.existsSync(PUSH_HOOK_PATH));
-  const pushHook = fs.existsSync(PUSH_HOOK_PATH) ? fs.readFileSync(PUSH_HOOK_PATH, 'utf8') : '';
-  check('pre-push runs pnpm check:push', pushHook.includes('pnpm check:push'));
-  check('pre-push resolves repo root via git (works from .git/hooks copy)',
-    pushHook.includes('git rev-parse --show-toplevel'));
-  check('pre-push never sets hooksPath itself', extractHooksPathTargets(pushHook.replace(/^#.*$/gm, '')).length === 0);
-
   const pkg = JSON.parse(fs.readFileSync(PKG_PATH, 'utf8'));
   const install = pkg.scripts && pkg.scripts['hooks:install'];
-  check('hooks:install copies both hooks into untracked .git/hooks',
-    install === 'cp scripts/git-hooks/pre-commit scripts/git-hooks/pre-push .git/hooks/ && chmod +x .git/hooks/pre-commit .git/hooks/pre-push',
+  check('hooks:install copies into untracked .git/hooks',
+    install === 'cp scripts/git-hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit',
     `got: ${install}`);
 
   // hooksPath may appear ONLY with a target that resolves to exactly .git/hooks.

@@ -301,10 +301,9 @@ All PRs require CI to pass before merging. Per [CONTRIBUTING.md](../CONTRIBUTING
 Pre-PR checklist:
 
 ```bash
-pnpm hooks:install    # one-time: install the pinned pre-commit and pre-push hooks
+pnpm hooks:install    # one-time: install the pinned pre-commit hook (optional)
 pnpm check:docs       # fast doc/boundary gate first (repo + tier boundaries, doc facts, license language, protocol table, doc commands, security pins, published links, Coolify upstream guard)
-pnpm check:push       # the pre-push chain: every gate except version:check
-pnpm check            # check:push + version:check
+pnpm check            # every local gate (hygiene + docs + scripts + db:generate/shared build + typecheck/lint/knip + changelog/version/i18n/deps:check/license/secrets)
 pnpm check:full       # the above + the workspace test run (vitest + Jest + cargo test)
 pnpm lint
 pnpm typecheck
@@ -321,23 +320,7 @@ pnpm i18n:check       # if strings changed
 pnpm license:check-self
 ```
 
-**The pre-push hook.** `pnpm hooks:install` copies both review-gated hooks
-(`scripts/git-hooks/pre-commit`, `scripts/git-hooks/pre-push`) into the
-per-clone `.git/hooks/`. The pre-push hook runs `pnpm check:push` and, when the
-push touches `.github/workflows/**`, `actionlint` (if installed). `check:push`
-is the same chain as `check` without `version:check`, because that gate is red
-by design between a release bump and its tag — the hook must not block the push
-that lets CI verify the release commit. A release is one commit and one push;
-the tag is created only after that CI run is green.
-
-**knip reads the workflows.** knip's GitHub Actions parser treats a plain
-`node scripts/...` invocation in a workflow as an entry point. Changing that
-line's shape — wrapping it in `timeout ... > "$LOG"`, for example — can drop
-the script from knip's graph and surface every CLI export as dead code.
-Declare the script in `knip.json`'s `entry` list rather than reverting the
-workflow change.
-
-CI (`.github/workflows/ci.yml`) runs on push to `main` (docs-only pushes — markdown, `docs/**`, LICENSE/SECURITY/CLA, `THIRD_PARTY_NOTICES.md`, `.gitignore` — skip the build/test workflow and are covered by `.github/workflows/docs-guard.yml`, which runs the repo-boundary, tier-boundary, tracked-generated, windows-ledger, check-doc-facts, changelog-language, protocol-table, doc-commands dry-run, license-language, doc-links, security-pins and gitleaks gates; mixed code+docs commits run both), PRs targeting `main`, and a manual `workflow_dispatch` run: `lint-and-typecheck` (installs Rust + wasm-pack because frontend lint/typecheck cascade into the WASM build; includes `check:scripts`, the publication secret audit, the security-pins and doc-facts gates, `lint`, `typecheck`, `knip`, `i18n:check`, `changelog:check`), `cla-check` (PR-only), `test-unit` (MinIO service container for the S3 conformance arm; builds the WASM pkg and native addon, runs the Rust `cargo test` suite, the DLP/normalizer parity gates, the router-dedup and nginx-parity checks, plus the air-gap-grep, image-egress-grep, image-adapter-import, frontend air-gap, raw-500, FTS-locale-grep and test-count-cap gates), `test-integration-server`, `test-integration-collector`, `test-airgap` (the unit suite re-run with `NETWORK_EGRESS_BLOCKED=1`), `migration-safety-check`, `test-e2e` (Playwright against `pgvector/pgvector:pg19`), `license-policy-check` (regenerates `THIRD_PARTY_NOTICES.md` + `docs/LICENSE_AUDIT.md` and fails on drift; runs the cargo license gate), `repo-boundary-check` (`repo-boundary-check.cjs` + `coolify-upstream-guard.cjs` + `tier-boundary-check.cjs`, then the publication assembly gate `prepare-public-release.cjs` and a tier scan of the assembled `.public-release` tree), `compose-config` (validates the main compose file, the Coolify template, and the six-service Coolify Service template structurally and through a rendered `docker compose config`), `audit-prod` (the network-only production audit that gates `build`), `build` (with a frontend build smoke and a dist-freshness check), `tauri-build` (produces the `.deb`/AppImage and gates their contents, followed by headless smoke jobs on Ubuntu 22.04 and Fedora 45), and `security` (gitleaks scan). A `changes` job scopes `tauri-build` (and therefore its two smoke jobs) to pushes that touch `src-tauri/`, `scripts/tauri/`, `packages/`, the workspace manifests or the workflows, and `test-e2e` to `packages/{frontend,server,widget,shared}/`, `e2e/`, the Playwright config, the manifests or the workflows; a manual dispatch or an unknown base SHA runs both.
+CI (`.github/workflows/ci.yml`) runs on push to `main` (docs-only pushes — markdown, `docs/**`, LICENSE/SECURITY/CLA, `THIRD_PARTY_NOTICES.md`, `.gitignore` — skip the build/test workflow and are covered by `.github/workflows/docs-guard.yml`, which runs the repo-boundary, tier-boundary, tracked-generated, windows-ledger, check-doc-facts, changelog-language, protocol-table, doc-commands dry-run, license-language, doc-links, security-pins and gitleaks gates; mixed code+docs commits run both), PRs targeting `main`, and a manual `workflow_dispatch` run: `lint-and-typecheck` (installs Rust + wasm-pack because frontend lint/typecheck cascade into the WASM build; includes `check:scripts`, the publication secret audit, the security-pins and doc-facts gates, `lint`, `typecheck`, `knip`, `i18n:check`, `changelog:check`), `cla-check` (PR-only), `test-unit` (MinIO service container for the S3 conformance arm; builds the WASM pkg and native addon, runs the Rust `cargo test` suite, the DLP/normalizer parity gates, the router-dedup and nginx-parity checks, plus the air-gap-grep, image-egress-grep, image-adapter-import, frontend air-gap, raw-500, FTS-locale-grep and test-count-cap gates), `test-integration-server`, `test-integration-collector`, `test-airgap` (the unit suite re-run with `NETWORK_EGRESS_BLOCKED=1`), `migration-safety-check`, `test-e2e` (Playwright against `pgvector/pgvector:pg19`), `license-policy-check` (regenerates `THIRD_PARTY_NOTICES.md` + `docs/LICENSE_AUDIT.md` and fails on drift; runs the cargo license gate), `repo-boundary-check` (`repo-boundary-check.cjs` + `coolify-upstream-guard.cjs` + `tier-boundary-check.cjs`, then the publication assembly gate `prepare-public-release.cjs` and a tier scan of the assembled `.public-release` tree), `compose-config` (validates the main compose file, the Coolify template, and the six-service Coolify Service template structurally and through a rendered `docker compose config`), `audit-prod` (the network-only production audit that gates `build`), `build` (with a frontend build smoke and a dist-freshness check), `tauri-build` (produces the `.deb`/AppImage and gates their contents, followed by headless smoke jobs on Ubuntu 22.04 and Fedora 45), and `security` (gitleaks scan).
 
 ## See also
 

@@ -36,43 +36,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Path-scoped jobs: the desktop bundle (tauri-build + its two smoke jobs) and
-  # the browser E2E suite are the costliest jobs and only make sense when the
-  # push touches their surface. The filter reads the real diff — never a
-  # failure — and an unknown base or a manual dispatch runs everything, so the
-  # gates are scoped, not weakened.
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      tauri: ${{ steps.filter.outputs.tauri }}
-      e2e: ${{ steps.filter.outputs.e2e }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          fetch-depth: 0
-      - id: filter
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.sha }}
-        run: |
-          base="$BEFORE_SHA"
-          if [ "$EVENT_NAME" = "pull_request" ]; then base="$PR_BASE_SHA"; fi
-          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
-            files="$(git ls-tree -r --name-only "$HEAD_SHA")"
-          else
-            files="$(git diff --name-only "$base" "$HEAD_SHA")"
-          fi
-          tauri=false; e2e=false
-          # The desktop bundle carries packages/**, src-tauri/ and scripts/tauri/**.
-          if printf '%s\n' "$files" | grep -qE '^(src-tauri/|scripts/tauri/|packages/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|turbo\.json$|\.github/workflows/)'; then tauri=true; fi
-          # The Playwright suite drives the frontend against the server and widget.
-          if printf '%s\n' "$files" | grep -qE '^(packages/(frontend|server|widget|shared)/|e2e/|playwright\.config\.|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/)'; then e2e=true; fi
-          echo "tauri=$tauri" >> "$GITHUB_OUTPUT"
-          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
-          echo "changed files: $(printf '%s\n' "$files" | wc -l); tauri=$tauri e2e=$e2e"
-
   lint-and-typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -814,8 +777,7 @@ jobs:
 
   test-e2e:
     runs-on: ubuntu-latest
-    needs: [test-unit, changes]
-    if: needs.changes.outputs.e2e == 'true'
+    needs: test-unit
     services:
       postgres:
         image: pgvector/pgvector:pg19
@@ -1218,11 +1180,9 @@ jobs:
   # runtime (Node sidecar, PostgreSQL 19 + pgvector, Prisma, sharp, models).
   tauri-build:
     runs-on: ubuntu-22.04
-    needs: [lint-and-typecheck, changes]
-    if: needs.changes.outputs.tauri == 'true'
-    # The gate step is bounded (300s watchdog + recorded-verdict check); this
-    # job cap stays as a backstop against the 6-hour default (the 2026-12-11
-    # run sat 80 min in the artifact gate).
+    needs: lint-and-typecheck
+    # A wedged step must fail, not hold the job for the 6-hour default (the
+    # 2026-12-11 run sat 80 min in the artifact gate with no timeout).
     timeout-minutes: 90
     env:
       # Rust embeds source paths (panic locations) in the wasm and native
@@ -1341,21 +1301,15 @@ jobs:
           cp "$OUT" "$BUNDLE/appimage/$(basename "$DEB" .deb).AppImage"
           rm -rf "$WORK" "$BUNDLE/appimage/Simmetric Chat.AppDir"
       - name: Gate the produced artifacts (content, layout, build paths)
-        # Same wedge as the release job, reproduced in run 48958562925: the
-        # gate prints BUNDLE_OK and the process does not exit. Redirect to a
-        # file, bound it with a watchdog, and accept the recorded BUNDLE_OK
-        # verdict when the watchdog fires (surfaced as a warning).
-        timeout-minutes: 10
+        # Same wedge as the release job: a helper left behind by the AppImage
+        # runtime can hold the step's stdout open after the gate printed
+        # BUNDLE_OK. Redirect to a file and replay it, and bound the gate.
+        timeout-minutes: 20
         run: |
           LOG="$RUNNER_TEMP/verify-bundle.log"
           status=0
-          timeout --signal=KILL 300 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
+          timeout --signal=KILL 900 node scripts/tauri/verify-bundle.cjs > "$LOG" 2>&1 || status=$?
           cat "$LOG"
-          if [ "$status" -eq 0 ]; then exit 0; fi
-          if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ "$(tail -n 1 "$LOG")" = "BUNDLE_OK" ]; then
-            echo "::warning::verify-bundle printed BUNDLE_OK but the process did not exit (status $status); accepting the recorded verdict"
-            exit 0
-          fi
           exit "$status"
       - name: Write checksums
         run: |

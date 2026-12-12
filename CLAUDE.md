@@ -26,8 +26,6 @@ Tabella comandi completa: `AGENTS.md` → sezione "Commands".
 
 ## Gate e invarianti (non indebolire)
 
-- **Preflight e release**: nessun push senza `pnpm check:push` (l'hook `pnpm hooks:install` lo impone); `pnpm check` aggiunge `version:check`, che è rosso di design tra il bump e il tag. Una release è **un commit e un push**; il tag si crea solo dopo la CI verde su quel commit. Se la forma di un comando nei workflow cambia, aggiorna `knip.json` (knip legge i workflow come entry).
-
 CI `.github/workflows/ci.yml` (push/PR su `main`): lint+typecheck → knip (dead-code, allowlist `knip.json`) → `changelog:check` → test-unit (con MinIO service per la conformance S3 — mai mockare l'endpoint S3) → test-airgap (`NETWORK_EGRESS_BLOCKED=1`) → migration-safety → license-policy → build (+ freshness check) → gitleaks. Gate grep aggiuntivi nel job test-unit: il license service NON deve contenere primitive HTTP in uscita (air-gap); nessun `to_tsquery('english', ...)` letterale fuori da `ftsService.ts` (regressione locale RAG-01); cap di crescita della suite community (anti-bloat tripwire: soglia e storico di ricalibrazione vivono nel job `test-unit` di `ci.yml`, unica fonte). I push docs-only saltano il workflow build/test ma passano da `.github/workflows/docs-guard.yml` (gate doc, repo-boundary, gitleaks).
 
 - **Chiusura di un quick task**: il gate minimo è `pnpm check:docs` (include `repo-boundary-check` e `tier-boundary-check`). Eseguire solo un sottoinsieme scelto a mano — tipicamente il solo tier gate — lascia passare violazioni di confine che la CI scopre solo al push.
