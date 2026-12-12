@@ -110,6 +110,8 @@ import {
   reserveCostQuota,
   reserveUsageHold,
   settleCostHold,
+  settleIngestHold,
+  settleEmbedRunHold,
   buildCostBalance,
   buildTokensBalance,
   resetCostQuota,
@@ -747,6 +749,74 @@ describe("findPendingHoldByDocumentId (delegation)", () => {
       userId: "u1",
     });
     expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1");
+  });
+});
+
+// ── ENFORCE-04 (D-06): the priced ledger row survives an EMPTY hold id ──────
+
+describe("ENFORCE-04: empty-hold ledger rows (D-06)", () => {
+  it("settleIngestHold writes ONE priced row with holdId \"\" and calls no seam settle", async () => {
+    await settleIngestHold("", {
+      embeddingTokens: 5,
+      model: "text-embedding-3-small",
+      providerId: "openai",
+      documentId: "doc-1",
+      userId: "u1",
+      workspaceId: "ws-1",
+      organizationId: "org-1",
+    });
+
+    expect(usage.create).toHaveBeenCalledTimes(1);
+    expect(usage.create.mock.calls[0]![0].data).toEqual(
+      expect.objectContaining({
+        userId: "u1",
+        workspaceId: "ws-1",
+        organizationId: "org-1",
+        promptTokens: 5,
+        totalTokens: 5,
+      }),
+    );
+    // No hold id: the seam settle must never be called.
+    expect(enforcement.settleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("settleIngestHold with zero tokens writes no row and calls no seam", async () => {
+    await settleIngestHold("", {
+      embeddingTokens: 0,
+      model: "local",
+      providerId: "",
+      documentId: "doc-1",
+      userId: "u1",
+      workspaceId: "ws-1",
+    });
+
+    expect(usage.create).not.toHaveBeenCalled();
+    expect(enforcement.settleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("settleEmbedRunHold writes the priced row with BOTH ids empty; the owner gate is the principal", async () => {
+    await settleEmbedRunHold("", "", "u1", {
+      embeddingTokens: 7,
+      model: "text-embedding-3-small",
+      workspaceId: "archive:a1",
+    });
+
+    expect(usage.create).toHaveBeenCalledTimes(1);
+    expect(usage.create.mock.calls[0]![0].data).toEqual(
+      expect.objectContaining({ userId: "u1", promptTokens: 7, totalTokens: 7 }),
+    );
+    expect(enforcement.settleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("settleEmbedRunHold with no principal writes nothing (owner gate preserved)", async () => {
+    await settleEmbedRunHold("", "", "", {
+      embeddingTokens: 7,
+      model: "text-embedding-3-small",
+      workspaceId: "archive:a1",
+    });
+
+    expect(usage.create).not.toHaveBeenCalled();
+    expect(enforcement.settleCostHold).not.toHaveBeenCalled();
   });
 });
 

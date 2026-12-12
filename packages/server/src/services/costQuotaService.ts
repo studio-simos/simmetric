@@ -709,7 +709,10 @@ export async function settleEmbedRunHold(
   principalId: string,
   usage: { embeddingTokens: number; model: string; workspaceId: string },
 ): Promise<void> {
-  if (!costHoldId && !tokenHoldId) return;
+  // Phase 26 (F-01b, ENFORCE-04/D-06): the owner is the ONLY gate. With no
+  // ids the priced row is still written (the unlimited/reaped hold arm); the
+  // two settle calls below stay id-scoped, so an empty id settles nothing.
+  if (!principalId) return;
   try {
     let actualCents: number;
     const pricing = await getModelPricingForUser(principalId, "openai", usage.model);
@@ -786,7 +789,11 @@ export async function settleIngestHold(
     organizationId?: string;
   },
 ): Promise<void> {
-  if (!holdId) return; // unlimited principal — nothing to settle
+  // Phase 26 (F-01b, ENFORCE-04/D-06): NO early return on an empty hold id.
+  // The priced row is the CORE-owned ledger truth and must be written on the
+  // unlimited/reaped hold arm too; the owner gate is the caller's `userId`.
+  // Only the settle itself is hold-scoped (`if (holdId)`), so an empty id
+  // never dereferences a hold.
   try {
     let actualCents: number | null = null;
     if (usage.embeddingTokens > 0) {
@@ -830,10 +837,10 @@ export async function settleIngestHold(
       // Local embedding (or a zero-token cloud response): $0 real. Settle 0
       // EXPLICITLY — the null → fallback arm belongs to CLOUD-usage-at-NA,
       // not to local-first consumption (203/216 D-02: never a fallback row).
-      await settleCostHold(holdId, 0, { holdKind: "cost" });
+      if (holdId) await settleCostHold(holdId, 0, { holdKind: "cost" });
       return;
     }
-    await settleCostHold(holdId, actualCents, { holdKind: "cost" });
+    if (holdId) await settleCostHold(holdId, actualCents, { holdKind: "cost" });
   } catch (err: unknown) {
     // Settle failure degrades to the reaper: the hold keeps holding its
     // ESTIMATE (the conservative arm) until TTL expiry. Logged, never thrown

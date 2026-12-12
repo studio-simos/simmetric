@@ -105,8 +105,21 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
     });
   }
 
-  await prisma.archivePage.update({
-    where: { id: pageId },
+  // Phase 26 (F-01b, ENFORCE-04/D-06): the hash write is a CONDITIONAL
+  // transition — the caller's transitioned count is the only idempotency
+  // guard. The `null` arms are mandatory: SQL `{ not: x }` does not match
+  // NULL, so without them a first index (null hash/provider) would take
+  // `count === 0` and skip its settle. A provider switch still re-embeds.
+  const transition = await prisma.archivePage.updateMany({
+    where: {
+      id: pageId,
+      OR: [
+        { vectorContentHash: { not: contentHash } },
+        { vectorContentHash: null },
+        { vectorProvider: { not: currentProvider } },
+        { vectorProvider: null },
+      ],
+    },
     data: { vectorContentHash: contentHash, vectorProvider: currentProvider, lastIndexedAt: new Date() },
   });
 
@@ -115,9 +128,16 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
   // SC-4 fallback when unpriced, never free; the estimate w/o a priced row
   // would evaporate at the reconcile) + the token wall's EXACT true-up; the
   // no-usage arms keep the estimate-grade settle (the local embeds' reserve
-  // = 0 → net-zero by construction).
-  if ((costHoldId || tokenHoldId) && reportedUsage) {
-    await settleEmbedRunHold(costHoldId, tokenHoldId, principal ?? "", {
+  // = 0 → net-zero by construction). An identical retry (same content and
+  // provider) loses the transition: no second row, no second refund — the
+  // retry's hold is left to the TTL reaper (the declared degrade doctrine).
+  if (transition.count === 0) {
+    logger.info(
+      "[wiki-embedding] page already indexed at this content/provider — idempotent retry, no settle",
+      { pageId },
+    );
+  } else if (reportedUsage && principal) {
+    await settleEmbedRunHold(costHoldId, tokenHoldId, principal, {
       embeddingTokens: reportedUsage.embeddingTokens,
       model: reportedUsage.model,
       workspaceId: `archive:${archiveId}`,

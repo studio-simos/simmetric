@@ -46,6 +46,14 @@ import {
 } from "../services/costQuotaService";
 import { getVisibilityScope } from "../services/visibilityScopeService";
 import { assertSectionModify } from "../services/visibilityService"; // Phase 219 (SETP-02) section-modify gate — the team arm of the sponsor quota
+// Phase 26 (F-01b, ENFORCE-04/Decision 3): the typed 501 arms are
+// licence-aware. `hasCostEnforcementProvider()` is NOT the predicate — at this
+// SHA it returns `true` under a commercial licence with no provider, so the
+// arm would never fire; the posture read is the correct signal.
+import {
+  isCostEnforcementExpected,
+  getCostEnforcementPosture,
+} from "../services/costEnforcementSeam";
 import { logEvent } from "../services/eventLogService";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
@@ -56,6 +64,29 @@ router.use(authMiddleware);
 router.use(tenantContextMiddleware);
 
 const RESET_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Phase 26 (F-01b, ENFORCE-04/Decision 3): the typed 501 gate for the two
+ * POLICY WRITES. Licence-correct for all four postures:
+ *   - Community (no commercial licence): documented no-op, never a 501;
+ *   - any provider object present: the seam resolves the write normally;
+ *   - commercial + no provider: 501 `plugin_required` BEFORE any body/target
+ *     validation (authorization is never bypassed — this runs inside the
+ *     handler's `try`, after `requirePermission`).
+ *
+ * `GET /tiers` deliberately has NO arm: the delegated catalog degrades to `{}`
+ * and the route answers `200 { tiers: [] }`, keeping a read-only dashboard
+ * usable without a provider.
+ */
+function costEnforcementRequired(res: Response): boolean {
+  if (!isCostEnforcementExpected()) return false;
+  if (getCostEnforcementPosture().providerPresent) return false;
+  res.status(501).json({
+    error: "Cost enforcement is provided by the plugin",
+    code: "plugin_required",
+  });
+  return true;
+}
 
 /**
  * D-09 gate helper: admin resets ANY target; a non-admin acts ONLY on users
@@ -113,6 +144,8 @@ function computeNextResetAt(resetAnchorDate: Date | null, now: Date): string | n
  */
 router.post("/:userId/reset", requirePermission("agency:users:manage"), async (req: Request, res: Response) => {
   try {
+    // Phase 26 (F-01b): the typed 501 precedes ANY body/target validation.
+    if (costEnforcementRequired(res)) return;
     const parsedBody = manualResetSchema.safeParse(req.body ?? {});
     if (!parsedBody.success) {
       // D-12: storage (or any non-tokens kind) is never manually resettable.
@@ -393,6 +426,8 @@ router.put(
   requirePermission("agency:users:manage"),
   async (req: Request, res: Response) => {
   try {
+    // Phase 26 (F-01b): the typed 501 precedes ANY body/target validation.
+    if (costEnforcementRequired(res)) return;
     const targetId = req.params.userId as string;
     if (!/^[0-9a-fA-F-]{36}$/.test(targetId)) {
       res.status(400).json({ error: "Invalid userId" });

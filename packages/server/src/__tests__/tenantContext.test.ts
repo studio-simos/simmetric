@@ -738,11 +738,14 @@ describe("Plan-02 principal variants (D-08)", () => {
   it("collector callback — PUT /api/documents/:id/status with a valid X-Collector-Secret keeps the 200-path contract (byte-identical probe, D-05/T-185-08)", async () => {
     // No tenant slot guards this route (secret-gated, no principal) — the
     // update proceeds unscoped regardless of any ALS state.
-    (prisma.document.update as jest.Mock).mockResolvedValue({
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.document.findUnique as jest.Mock).mockResolvedValue({
       id: "doc-185",
       status: "completed",
       storageKey: null,
       filePath: null,
+      workspaceId: "ws-185",
+      organizationId: null,
     });
 
     const res = await request(app)
@@ -756,9 +759,9 @@ describe("Plan-02 principal variants (D-08)", () => {
 
     // The update was NOT org-scoped by any tenant store (no principal —
     // the PK-keyed where reaches the mock unchanged).
-    expect(prisma.document.update).toHaveBeenCalledWith(
+    expect(prisma.document.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "doc-185" },
+        where: expect.objectContaining({ id: "doc-185" }),
       }),
     );
   });
@@ -770,7 +773,7 @@ describe("Plan-02 principal variants (D-08)", () => {
       .send({ status: "completed" });
 
     expect(res.status).toBe(401);
-    expect(prisma.document.update).not.toHaveBeenCalled();
+    expect(prisma.document.updateMany).not.toHaveBeenCalled();
   });
 
   it("bypass inventory grep gate — tenantBypass appears ONLY in the documented D-05 surfaces", () => {

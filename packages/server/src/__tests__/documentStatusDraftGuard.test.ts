@@ -82,7 +82,7 @@ app.use("/api/documents", documentsRouter);
 
 const COLLECTOR_SECRET = "test-collector-secret-for-unit-tests";
 
-/** Document row fixture as prisma.document.update would resolve it. */
+/** Document row fixture as prisma.document.findUnique would resolve it. */
 const docFixture = (overrides: Partial<Record<string, unknown>> = {}) => ({
   id: "doc-1",
   workspaceId: "ws-1",
@@ -120,7 +120,8 @@ describe("PUT /api/documents/:id/status — draft-file callback guard (260829-jv
   });
 
   it("260829-jv7 incident pin: status=completed with a storage/uploads/drafts/ filePath → unlinkSync MUST NOT be called", async () => {
-    (prisma.document.update as jest.Mock).mockResolvedValue(docFixture());
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.document.findUnique as jest.Mock).mockResolvedValue(docFixture());
 
     const res = await request(app)
       .put("/api/documents/doc-1/status")
@@ -142,7 +143,8 @@ describe("PUT /api/documents/:id/status — draft-file callback guard (260829-jv
   });
 
   it("status=failed with a drafts filePath → unlinkSync never called (both terminal statuses suppressed)", async () => {
-    (prisma.document.update as jest.Mock).mockResolvedValue(
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.document.findUnique as jest.Mock).mockResolvedValue(
       docFixture({ filePath: "storage/uploads/drafts/anything.pdf" }),
     );
 
@@ -169,7 +171,8 @@ describe("PUT /api/documents/:id/status — draft-file callback guard (260829-jv
       .mockResolvedValue(undefined);
 
     try {
-      (prisma.document.update as jest.Mock).mockResolvedValue(
+      (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+      (prisma.document.findUnique as jest.Mock).mockResolvedValue(
         docFixture({ storageKey: v2StorageKey, filePath: null }),
       );
 
@@ -194,7 +197,8 @@ describe("PUT /api/documents/:id/status — draft-file callback guard (260829-jv
   });
 
   it("direct-upload multer tmp path (storage/uploads/tmp-abc123.pdf) → unlinkSync IS called (T-69-07 contract preserved)", async () => {
-    (prisma.document.update as jest.Mock).mockResolvedValue(
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.document.findUnique as jest.Mock).mockResolvedValue(
       docFixture({ filePath: "storage/uploads/tmp-abc123.pdf" }),
     );
 
@@ -211,7 +215,8 @@ describe("PUT /api/documents/:id/status — draft-file callback guard (260829-jv
   });
 
   it("drafts-evil sibling prefix (storage/uploads/drafts-evil/x.pdf) → unlinkSync IS called (trailing-sep semantics)", async () => {
-    (prisma.document.update as jest.Mock).mockResolvedValue(
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.document.findUnique as jest.Mock).mockResolvedValue(
       docFixture({ filePath: "storage/uploads/drafts-evil/x.pdf" }),
     );
 
@@ -252,7 +257,8 @@ describe("PUT /api/documents/:id/status — draft-file callback guard (260829-jv
   });
 
   it("missing staged file (existsSync false) + drafts path → unlinkSync still not called (no crash)", async () => {
-    (prisma.document.update as jest.Mock).mockResolvedValue(docFixture());
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.document.findUnique as jest.Mock).mockResolvedValue(docFixture());
     (fs.existsSync as jest.Mock).mockReturnValue(false);
 
     const res = await request(app)

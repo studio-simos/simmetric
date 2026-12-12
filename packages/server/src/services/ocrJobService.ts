@@ -389,8 +389,13 @@ export async function completeOcrJob(
   fullResult?: Record<string, unknown>
 ) {
   const resultToStore = (fullResult ?? result) as Prisma.InputJsonValue;
-  await prisma.ocrJob.update({
-    where: { id: jobId },
+  // Phase 26 (F-01b, ENFORCE-04/D-06): the completion is a CONDITIONAL
+  // transition from a non-terminal state. The transitioned count is the only
+  // idempotency guard — a retried completion of an already-terminal run must
+  // not settle a second time (and, with the empty-hold arm enabled, must not
+  // write a second priced row).
+  const transition = await prisma.ocrJob.updateMany({
+    where: { id: jobId, status: { in: ["PENDING", "PROCESSING"] } },
     data: {
       status: "COMPLETED",
       progress: 100,
@@ -398,6 +403,11 @@ export async function completeOcrJob(
       processedPages: result.totalPages,
     },
   });
+  if (transition.count === 0) {
+    // The run is already terminal (retry or a race) — no second settle.
+    logger.info("[ocr] Complete skipped: job already terminal", { jobId });
+    return;
+  }
 
   // quick QT-2/QT-4 + FT-2 (20261006-ocr-pricing): the OCR settle through the
   // LEDGER — the usage row (priced / SC-4 fallback-priced when unpriced —

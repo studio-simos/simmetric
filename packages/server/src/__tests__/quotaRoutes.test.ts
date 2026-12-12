@@ -76,9 +76,77 @@ import express, { type Express } from "express";
 import prisma from "../utils/prisma";
 import { resetTokenQuota, QuotaError } from "../services/quotaService";
 import quotaRoutes from "../routes/quota";
+// Phase 26 (F-01b): the policy-write posture is registry-driven — the suite
+// exercises the four postures through the REAL seam predicates.
+import { setBillingProvider } from "../services/billingProviderRegistry";
+import { setCommercialLicense, resetLicensePostureForTests } from "../services/licensePostureRegistry";
+import { resetCostEnforcementStateForTests } from "../services/costEnforcementSeam";
 
 const mockedPrisma = jest.mocked(prisma);
 jest.mocked(resetTokenQuota);
+
+/**
+ * A tiny provider-side tier-catalog parser: the plugin provider owns this
+ * parse post-port, so the double mirrors its two accepted shapes (cents, or
+ * the `{ limitEur }` object the settings fixture uses).
+ */
+function parseTiers(raw: unknown): Record<string, number> {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return {};
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, number> = {};
+    for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "number") out[name] = value;
+      else if (value && typeof value === "object" && typeof (value as { limitEur?: unknown }).limitEur === "number") {
+        out[name] = Math.round((value as { limitEur: number }).limitEur * 100);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** A complete ten-member provider double (the P4 posture). */
+function makeProvider() {
+  return {
+    getCostTierCatalog: jest.fn(async (input?: { tiersRaw?: string }) => parseTiers(input?.tiersRaw)),
+    resolveCostQuota: jest.fn(async (input: { userId: string }) => {
+      const row = (await (prisma as unknown as {
+        user: { findUnique: (args: unknown) => Promise<Record<string, unknown> | null> };
+      }).user.findUnique({ where: { id: input.userId } })) as Record<string, unknown> | null;
+      if (!row) return { limitCents: null, source: "unset" };
+      if (row.costQuotaUnlimited === true) return { limitCents: null, source: "unlimited" };
+      if (typeof row.costQuotaLimitCents === "number") {
+        return { limitCents: row.costQuotaLimitCents, source: "override" };
+      }
+      return { limitCents: null, source: "unset" };
+    }),
+    reserveUsageHold: jest.fn(async () => ({ allowed: true, costHoldId: "", tokenHoldId: "", estimateCents: 0 })),
+    reserveCostQuota: jest.fn(async (_userId: string, estimateCents: number) => ({
+      allowed: true,
+      holdId: "",
+      estimateCents,
+    })),
+    settleCostHold: jest.fn(async () => undefined),
+    resetCostQuota: jest.fn(async (input: { inserted: boolean; atIso: string }) => ({
+      inserted: input.inserted,
+      at: input.atIso,
+    })),
+    voidExpiredHolds: jest.fn(async () => 0),
+    buildCostBalance: jest.fn(async (input: { usedCents: number; holdsCents: number }) => ({
+      limitCents: null,
+      spentCents: input.usedCents + input.holdsCents,
+      holdsCents: input.holdsCents,
+    })),
+    attachHoldToDocument: jest.fn(async () => undefined),
+    findPendingHoldByDocumentId: jest.fn(async () => null),
+  };
+}
+
+let providerMock: ReturnType<typeof makeProvider>;
 
 function buildApp(): Express {
   const app = express();
@@ -116,6 +184,12 @@ const sponsorUser = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Phase 26 (F-01b): start from a clean licence/seam posture and register the
+  // complete provider double (P4). The 501/Community arms clear the slot below.
+  resetLicensePostureForTests();
+  resetCostEnforcementStateForTests();
+  providerMock = makeProvider();
+  setBillingProvider(providerMock as never);
   // Tenant middleware fail-closed arm: resolve a membership for the actor.
   mockedPrisma.organizationMember.findFirst.mockResolvedValue({
     organizationId: "org-1",
@@ -578,5 +652,100 @@ describe("route-literal shadowing guard (2026-10-02 regression: /me+/rollup were
     const res = await request(buildApp()).get("/api/quota/rollup");
     expect(res.status).not.toBe(400);
     expect(JSON.stringify(res.body)).not.toContain("Invalid userId");
+  });
+});
+
+// ── Phase 26 (F-01b, ENFORCE-04/Decision 3): the typed 501 arms ─────────────
+
+describe("the licence-aware 501 arms on the POLICY WRITES", () => {
+  const TARGET = "00000000-0000-4000-8000-000000000001";
+
+  it("P2: commercial + no provider → POST reset 501 BEFORE body validation (malformed body)", async () => {
+    setAuthPayload(adminUser);
+    setBillingProvider(null);
+    setCommercialLicense(true);
+
+    const res = await request(buildApp())
+      .post(`/api/quota/${TARGET}/reset`)
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ kind: "definitely-not-a-valid-kind" });
+
+    expect(res.status).toBe(501);
+    expect(res.body).toEqual({
+      error: "Cost enforcement is provided by the plugin",
+      code: "plugin_required",
+    });
+  });
+
+  it("P2: commercial + no provider → PUT with a NON-UUID target 501, not 400 (pre-validation)", async () => {
+    setAuthPayload(adminUser);
+    setBillingProvider(null);
+    setCommercialLicense(true);
+
+    const res = await request(buildApp())
+      .put("/api/quota/not-a-uuid")
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ costQuotaLimitEur: 1.23 });
+
+    expect(res.status).toBe(501);
+    expect(res.body.code).toBe("plugin_required");
+  });
+
+  it("P2: commercial + no provider → GET /tiers degrades to 200 { tiers: [] } (NO arm)", async () => {
+    setAuthPayload(adminUser);
+    setBillingProvider(null);
+    setCommercialLicense(true);
+
+    const res = await request(buildApp())
+      .get("/api/quota/tiers")
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ tiers: [] });
+  });
+
+  it("P1: Community + no provider → POST reset and PUT do NOT 501 (declared no-op, 200)", async () => {
+    setAuthPayload(adminUser);
+    setBillingProvider(null);
+    setCommercialLicense(false);
+
+    const reset = await request(buildApp())
+      .post(`/api/quota/${TARGET}/reset`)
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ kind: "cost" });
+    expect(reset.status).toBe(200);
+
+    const put = await request(buildApp())
+      .put(`/api/quota/${TARGET}`)
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ costQuotaLimitEur: 1.23, storageQuotaGb: 2.5, costQuotaUnlimited: false, storageQuotaUnlimited: false, resetAnchorDate: null });
+    expect(put.status).toBe(200);
+  });
+
+  it("P4: a complete provider → POST reset and PUT reach the seam; GET /tiers returns its catalog", async () => {
+    setAuthPayload(adminUser);
+    // beforeEach registered the complete provider double (P4).
+
+    const reset = await request(buildApp())
+      .post(`/api/quota/${TARGET}/reset`)
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ kind: "cost" });
+    expect(reset.status).toBe(200);
+    expect(providerMock.resetCostQuota).toHaveBeenCalledTimes(1);
+
+    const put = await request(buildApp())
+      .put(`/api/quota/${TARGET}`)
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ costQuotaLimitEur: 1.23 });
+    expect(put.status).toBe(200);
+    expect(providerMock.buildCostBalance).toHaveBeenCalledTimes(1);
+
+    providerMock.getCostTierCatalog.mockResolvedValue({ pro: 5000 });
+    const tiers = await request(buildApp())
+      .get("/api/quota/tiers")
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`);
+    expect(tiers.status).toBe(200);
+    expect(tiers.body).toEqual({ tiers: [{ name: "pro", limitEur: 50 }] });
+    expect(providerMock.getCostTierCatalog).toHaveBeenCalled();
   });
 });

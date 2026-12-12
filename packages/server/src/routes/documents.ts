@@ -297,10 +297,40 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
     if (statusMessage) updateData.statusMessage = statusMessage;
     if (typeof parsed.data.progress === "number") updateData.progress = parsed.data.progress;
 
-    const document = await prisma.document.update({
-      where: { id: req.params.documentId as string },
-      data: updateData,
-    });
+    // Phase 26 (F-01b, D-06): the terminal transition is CONDITIONAL. With the
+    // empty-hold settle arm enabled a retried terminal callback would write a
+    // second priced row and a second refund, so the transitioned row count is
+    // the ONLY idempotency guard (no migration, no idempotencyKey, no unique
+    // constraint). The progress notify keeps the idempotent legacy write.
+    let document: Awaited<ReturnType<typeof prisma.document.findUnique>>;
+    let transitioned = true;
+    if (isProgressNotify) {
+      document = await prisma.document.update({
+        where: { id: req.params.documentId as string },
+        data: updateData,
+      });
+    } else {
+      const transition = await prisma.document.updateMany({
+        where: {
+          id: req.params.documentId as string,
+          status: { notIn: ["completed", "failed", "cancelled"] },
+        },
+        data: updateData,
+      });
+      transitioned = transition.count > 0;
+      // The FULL row is re-read in EVERY branch — the winning settle arm, the
+      // losing retry/race arm, the cleanup block and `res.json(document)` all
+      // need id/workspaceId/organizationId/storageKey/filePath. The read is
+      // deliberately NOT gated on `transitioned`, so the loser still answers
+      // 200 with the complete row instead of dereferencing a partial fixture.
+      document = await prisma.document.findUnique({
+        where: { id: req.params.documentId as string },
+      });
+      if (!document) {
+        // The pre-port unconditional `update` threw P2025 here; keep the 500.
+        throw new Error("Document not found");
+      }
+    }
 
     // Phase 216 (D-02/COST-01/03): TERMINAL settle — the collector's
     // callback carries the cloud-embedding usage (optional; set by the
@@ -312,7 +342,7 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
     //   failed              → settle 0 (nothing durable embedded; the
     //   estimate refund leaves spent reflecting reality; the reaper is the
     //   backstop for missed callbacks)
-    if (!isProgressNotify && (status === "completed" || status === "failed")) {
+    if (!isProgressNotify && transitioned && (status === "completed" || status === "failed")) {
       // Phase 221 (D-05/PRIVLOG-01): the collector's privacy receipt — ONE
       // origin="collector" row per REMOTE collector arm. ABSENT receipt →
       // NESSUNA riga (never invented rows). Metadata only (fire-and-forget); a
@@ -330,16 +360,36 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
           payload: null,
         });
       }
+      // Phase 26 (F-01b, ENFORCE-04/D-06): the durable attribution lookup
+      // restores the priced ledger row on the NO-HOLD arm. When the dispatch
+      // hold is gone (unlimited principal, reaped TTL, or a token-only hold)
+      // the uploader still owns the spend — `uploadDraft.findFirst` by the
+      // document's ragJobId is the tag's attribution horizon. A lookup throw
+      // is message-only and degrades to no owner (never a 500 callback).
       const hold = await findPendingHoldByDocumentId(document.id);
-      if (hold) {
-        if (status === "completed") {
+      let ownerUserId = hold?.userId ?? "";
+      if (!hold) {
+        try {
+          const attribution = await prisma.uploadDraft.findFirst({
+            where: { ragJobId: document.id },
+            select: { uploadedBy: true },
+          });
+          ownerUserId = attribution?.uploadedBy ?? "";
+        } catch (err: unknown) {
+          logger.warn(
+            `[documents] ingest attribution lookup failed for ${document.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      if (status === "completed") {
+        if (ownerUserId) {
           try {
-            await settleIngestHold(hold.id, {
+            await settleIngestHold(hold?.id ?? "", {
               embeddingTokens: parsed.data.usage?.promptTokens ?? 0,
               model: parsed.data.usage?.model ?? "",
               providerId: parsed.data.usage?.providerId ?? "",
               documentId: document.id,
-              userId: hold.userId,
+              userId: ownerUserId,
               workspaceId: document.workspaceId,
               organizationId: document.organizationId ?? undefined,
             });
@@ -351,7 +401,7 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
           // quick QT-4: the token-wall hold settles with the SAME usage (the
           // raw prompt+completion sum EXACTs the token true-up; a local
           // embedding reports 0 tokens → the hold settles 0 — net-zero).
-          if (hold.tokenHoldId) {
+          if (hold?.tokenHoldId) {
             try {
               await settleCostHold(hold.tokenHoldId, null, {
                 holdKind: "tokens",
@@ -365,11 +415,12 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
               logger.warn(`[documents] token settle failed for ${document.id}: ${err instanceof Error ? err.message : String(err)}`);
             }
           }
-        } else {
-          await settleCostHold(hold.id, 0, { holdKind: "cost" });
-          // quick QT-4: the ingest failed — refund the token wall too
-          if (hold.tokenHoldId) await settleCostHold(hold.tokenHoldId, 0, { holdKind: "tokens" });
         }
+      } else if (hold) {
+        // Nothing durable embedded: refund the cost hold (never dereference
+        // `hold.id` outside this guard) and the token wall when it exists.
+        await settleCostHold(hold.id, 0, { holdKind: "cost" });
+        if (hold.tokenHoldId) await settleCostHold(hold.tokenHoldId, 0, { holdKind: "tokens" });
       }
     }
 

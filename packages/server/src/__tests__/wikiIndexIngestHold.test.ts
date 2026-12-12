@@ -23,6 +23,8 @@ jest.mock("../utils/prisma", () => ({
     $executeRaw: jest.fn(async () => 0),
     archivePage: {
       update: jest.fn(async () => ({})),
+      // Phase 26 (F-01b, D-06): indexWikiPage's conditional hash transition.
+      updateMany: jest.fn(async () => ({ count: 1 })),
       findMany: jest.fn(async () => [
         { id: "p1", slug: "uno", title: "Uno", bodyText: "uno ".repeat(50) },
         { id: "p2", slug: "due", title: "Due", bodyText: "due ".repeat(50) },
@@ -64,6 +66,7 @@ const mockAxiosPost = axios.post as jest.Mock;
 import { indexWikiPage, indexAllWikiPages } from "../services/wikiEmbeddingService";
 import { settleEmbedRunHold } from "../services/costQuotaService";
 import { QuotaError } from "../services/quotaService";
+import prisma from "../utils/prisma";
 
 const BODY = "uno ".repeat(50);  // noUncheckedIndexedAccess-safe: no array indexing in assertions
 const PAGES = [
@@ -128,6 +131,41 @@ describe("indexWikiPage ingest-hold (QT-2)", () => {
 
     await expect(indexWikiPage("a1", "p1", "uno", "Uno", BODY, "user-1")).rejects.toThrow("collector down");
     expect(mockSettleCostHold).toHaveBeenCalledWith("hold-2", 0);
+  });
+
+  it("Phase 26 (D-06): a retried index at the same content/provider writes no second row; a provider change re-embeds", async () => {
+    mockAxiosPost.mockResolvedValue({
+      status: 200,
+      data: { status: "ok", usage: { embeddingTokens: 1234, model: "text-embedding-3-small" } },
+    });
+    mockReserveIngestHold.mockResolvedValue({ costHoldId: "hc", tokenHoldId: "ht", estimateCents: 7 });
+
+    // First index wins the conditional transition → one ledger settle.
+    (prisma.archivePage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+    await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
+    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(1);
+
+    // Identical retry (same content hash + provider) loses the transition →
+    // no second row and no second refund; the estimate-grade arms never fire.
+    (prisma.archivePage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+    await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
+    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(1);
+    expect(mockSettleCostHold).not.toHaveBeenCalled();
+
+    // A provider change wins the transition again (the re-embed path is kept).
+    (prisma.archivePage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+    await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
+    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(2);
+
+    // The NULL arms are in the where-clause: a first index (null hash/provider)
+    // must be able to win, because SQL `{ not: x }` never matches NULL.
+    const call = (prisma.archivePage.updateMany as jest.Mock).mock.calls[0][0];
+    expect(call.where.OR).toEqual(
+      expect.arrayContaining([
+        { vectorContentHash: null },
+        { vectorProvider: null },
+      ]),
+    );
   });
 });
 

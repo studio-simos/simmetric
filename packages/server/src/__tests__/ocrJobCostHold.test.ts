@@ -24,7 +24,14 @@
  */
 jest.mock("../utils/prisma", () => ({
   __esModule: true,
-  default: { ocrJob: { findUnique: jest.fn(), update: jest.fn(async () => ({})) } },
+  default: {
+    ocrJob: {
+      findUnique: jest.fn(),
+      update: jest.fn(async () => ({})),
+      // Phase 26 (F-01b, D-06): completeOcrJob's conditional transition.
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+  },
 }));
 jest.mock("../utils/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -71,6 +78,7 @@ describe("OCR ingest wall (QT-2/QT-4)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (prisma.ocrJob.update as jest.Mock).mockResolvedValue({});
+    (prisma.ocrJob.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
   });
 
   it("startOcrJob with a bounded principal → the DUAL reserve + both hold ids persisted in the result JSON", async () => {
@@ -150,14 +158,33 @@ describe("OCR ingest wall (QT-2/QT-4)", () => {
     (prisma.ocrJob.findUnique as jest.Mock).mockResolvedValue({ result: { costHoldId: "hold-1", tokenHoldId: "hold-tok" } });
 
     await failOcrJob(JOB_ID, "pipeline crashed");
-    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-1", 0);
-    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-tok", 0);
+    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-tok", 0, { holdKind: "tokens" });
 
     jest.clearAllMocks();
+    (prisma.ocrJob.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
     (prisma.ocrJob.findUnique as jest.Mock).mockResolvedValue({ status: "PROCESSING", result: { costHoldId: "hold-1", tokenHoldId: "hold-tok" } });
     await cancelOcrJob(JOB_ID, "user cancelled");
-    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-1", 0);
-    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-tok", 0);
+    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenCalledWith("hold-tok", 0, { holdKind: "tokens" });
+  });
+
+  it("Phase 26 (D-06): a RETRIED completion does not settle twice — the transitioned count is the guard", async () => {
+    (prisma.ocrJob.findUnique as jest.Mock).mockResolvedValue({
+      createdBy: USER_A,
+      modelName: "glm-ocr:latest",
+      result: { costHoldId: "hold-1", tokenHoldId: "hold-tok", promptTokens: 8000, completionTokens: 7000, workspaceId: "ws-111" },
+    });
+
+    // First terminal callback wins the transition → one settle.
+    (prisma.ocrJob.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+    await completeOcrJob(JOB_ID, { totalPages: 12 });
+    expect(mockSettleOcrRunHold).toHaveBeenCalledTimes(1);
+
+    // Retry finds an already-terminal run → no second settle.
+    (prisma.ocrJob.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+    await completeOcrJob(JOB_ID, { totalPages: 12 });
+    expect(mockSettleOcrRunHold).toHaveBeenCalledTimes(1);
   });
 
   it("the terminal arms are no-ops without holds (pre-hold failure sites)", async () => {
