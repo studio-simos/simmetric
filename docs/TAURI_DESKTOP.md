@@ -82,6 +82,12 @@ running window when the compositor allows it, requests critical user attention
 otherwise, and always exits without starting a second cluster (D-09); two
 PostgreSQL clusters can never share one data tree.
 
+The desktop sidecar's `SERVER_URL` is intentionally `http://127.0.0.1:<ephemeral>`
+(the bundled Nitro origin) because the app talks to its own sidecars over
+loopback. The public-apex rule for `SERVER_URL` (never a `www.` host, `https` in
+production) applies **only to web deployments** — the packaged desktop has no
+public origin to register.
+
 ## Backup
 
 Stop the application (close the window, or send `SIGTERM`) and copy the data

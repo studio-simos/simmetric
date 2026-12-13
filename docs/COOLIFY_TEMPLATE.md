@@ -54,7 +54,7 @@ services together. The operator does not type any of these.
 | Owned by Coolify | What it provides |
 |---|---|
 | `SERVICE_FQDN_FRONTEND_8080` | Declares that the public domain routes to the `frontend` container on port 8080. |
-| `SERVICE_URL_FRONTEND` | The public origin, schema included, **without** a port. `SERVER_URL` and `ALLOWED_ORIGINS` consume this base form; the base is what matches the public HTTPS endpoint. |
+| `SERVICE_URL_FRONTEND` | The public origin, schema included, **without** a port. `SERVER_URL` and `ALLOWED_ORIGINS` consume this base form; the base is what matches the public HTTPS endpoint. Assign the **apex** domain in Coolify — never a `www.` host: production boot rejects a `www.` `SERVER_URL`, and `www.simmetric.chat` is only the Resend email link-tracking host, not the app origin. The `collector` and `widget` services keep the internal `http://server:3000` (server-to-server). |
 | `SERVICE_PASSWORD_POSTGRES` | Alphanumeric, URL-safe database password, interpolated into `DATABASE_URL`. |
 | `SERVICE_PASSWORD_REDIS` | Redis password. Redis is password-protected: both `REDIS_URL` consumers use `redis://:${SERVICE_PASSWORD_REDIS}@redis:6379`, and Redis starts with `--requirepass`. |
 | `SERVICE_BASE64_64_JWTSECRET`, `_COLLECTORSECRET`, `_WIDGETAPIKEY` | Shared service secrets. The server and the widget read the same widget key; the server and the collector read the same collector secret. |
