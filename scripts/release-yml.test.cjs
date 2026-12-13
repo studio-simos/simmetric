@@ -576,6 +576,38 @@ tests.push([
   },
 ])
 
+// The `tauri-bundles` build job block (from its key to the next top-level job).
+function extractTauriBundlesJob(yml) {
+  const start = yml.indexOf('\n  tauri-bundles:')
+  if (start === -1) {
+    throw new Error('Could not locate the tauri-bundles job in release.yml')
+  }
+  const rest = yml.slice(start + 1)
+  const next = rest.search(/\n  [a-z][a-z0-9-]*:\n/)
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
+tests.push([
+  'tauri-bundles structural: SHA256SUMS carries the release asset names (dots, no bundle dirs)',
+  () => {
+    const job = extractTauriBundlesJob(readReleaseYml())
+    assert.ok(
+      !/sha256sum\s+deb\/\*\.deb/.test(job),
+      'checksums must not hash the bundle dir paths — those names never match the uploaded assets'
+    )
+    assert.match(
+      job,
+      /sha256sum\s+\*\.deb\s+\*\.AppImage/,
+      'checksums must hash the staged asset files the publish job uploads'
+    )
+    assert.match(
+      job,
+      /tr ' ' '\.'/,
+      'spaces are normalized to dots because GitHub rewrites release asset names that way'
+    )
+  },
+])
+
 // ---------------------------------------------------------------------------
 // Runners
 // ---------------------------------------------------------------------------

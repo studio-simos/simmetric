@@ -438,16 +438,21 @@ jobs:
               *) echo "::error::$(basename "$f") does not carry the release version $VERSION"; exit 1 ;;
             esac
           done
-      - name: Write checksums
-        run: |
-          cd src-tauri/target/release/bundle
-          sha256sum deb/*.deb appimage/*.AppImage > SHA256SUMS
-      - name: Stage the bundles for the publish job
+      - name: Stage the bundles and write asset-name checksums
+        # The publish job uploads dist/*.deb and dist/*.AppImage, and GitHub
+        # normalizes spaces to dots in release asset names. Checksum the names
+        # the Release actually carries (dot-separated, no bundle dirs), so the
+        # published SHA256SUMS verifies against the downloaded assets.
         run: |
           mkdir -p dist
           cp src-tauri/target/release/bundle/deb/*.deb dist/
           cp src-tauri/target/release/bundle/appimage/*.AppImage dist/
-          cp src-tauri/target/release/bundle/SHA256SUMS dist/
+          cd dist
+          for f in *.deb *.AppImage; do
+            safe=$(printf '%s' "$f" | tr ' ' '.')
+            [ "$f" = "$safe" ] || mv -- "$f" "$safe"
+          done
+          sha256sum *.deb *.AppImage > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: tauri-linux-bundles
