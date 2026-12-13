@@ -810,13 +810,34 @@ describe("Empty-hold ledger rows (cost-enforcement port)", () => {
       embeddingTokens: 7,
       model: "text-embedding-3-small",
       workspaceId: "archive:a1",
+      organizationId: "org-embed",
     });
 
     expect(usage.create).toHaveBeenCalledTimes(1);
     expect(usage.create.mock.calls[0]![0].data).toEqual(
-      expect.objectContaining({ userId: "u1", promptTokens: 7, totalTokens: 7 }),
+      expect.objectContaining({ userId: "u1", organizationId: "org-embed", promptTokens: 7, totalTokens: 7 }),
     );
     expect(enforcement.settleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("settleEmbedRunHold stamps the supplied organization on the PRICED arm too (267 WR-05)", async () => {
+    mockedPricing.mockResolvedValueOnce({
+      inputCostPerToken: new Prisma.Decimal("0.000001"),
+      outputCostPerToken: new Prisma.Decimal("0"),
+      currency: "USD",
+    } as never);
+
+    await settleEmbedRunHold("cost-hold", "token-hold", "u1", {
+      embeddingTokens: 10,
+      model: "text-embedding-3-small",
+      workspaceId: "archive:a2",
+      organizationId: "org-priced",
+    });
+
+    expect(usage.create).toHaveBeenCalledTimes(1);
+    expect(usage.create.mock.calls[0]![0].data).toEqual(
+      expect.objectContaining({ organizationId: "org-priced", workspaceId: "archive:a2", promptTokens: 10 }),
+    );
   });
 
   it("settleEmbedRunHold with no principal writes nothing (owner gate preserved)", async () => {
@@ -824,6 +845,7 @@ describe("Empty-hold ledger rows (cost-enforcement port)", () => {
       embeddingTokens: 7,
       model: "text-embedding-3-small",
       workspaceId: "archive:a1",
+      organizationId: "org-embed",
     });
 
     expect(usage.create).not.toHaveBeenCalled();

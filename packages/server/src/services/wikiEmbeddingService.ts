@@ -5,6 +5,7 @@
 
 import axios from "axios";
 import { Prisma } from "@prisma/client";
+import { DEFAULT_ORG_ID } from "@simmetric-chat/shared";
 import { getEnv } from "../config/env";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
@@ -164,10 +165,20 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
     );
   }
   if (reportedUsage && principal) {
+    // 267 (WR-05): the ledger row carries the OWNING archive's organization,
+    // resolved FROM THE ROW — jobs run outside the request ALS, so
+    // getTenantContext() must never be consulted here. Archive.organizationId
+    // is non-null (schema default); an unresolvable row falls back to
+    // DEFAULT_ORG_ID inside settleEmbedRunHold.
+    const archiveOrg = await prisma.archive.findUnique({
+      where: { id: archiveId },
+      select: { organizationId: true },
+    });
     await settleEmbedRunHold(costHoldId, tokenHoldId, principal, {
       embeddingTokens: reportedUsage.embeddingTokens,
       model: reportedUsage.model,
       workspaceId: `archive:${archiveId}`,
+      organizationId: archiveOrg?.organizationId ?? DEFAULT_ORG_ID,
     });
   } else {
     if (costHoldId) await settleCostHold(costHoldId, null, { holdKind: "cost" });

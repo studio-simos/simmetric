@@ -22,6 +22,10 @@ jest.mock("../utils/prisma", () => ({
   __esModule: true,
   default: {
     $executeRaw: jest.fn(async () => 0),
+    // 267 (WR-05): indexWikiPage resolves the OWNING org from the Archive row.
+    archive: {
+      findUnique: jest.fn(async () => ({ organizationId: "org-A" })),
+    },
     archivePage: {
       update: jest.fn(async () => ({})),
       // CR-02: the unchanged-content pre-check (null = nothing stored yet).
@@ -112,9 +116,30 @@ describe("indexWikiPage ingest-hold (QT-2)", () => {
       embeddingTokens: 1234,
       model: "text-embedding-3-small",
       workspaceId: "archive:a1",
+      organizationId: "org-A",
     });
     // the estimate-grade settles NEVER fire in this arm
     expect(mockSettleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("267 (WR-05): the usage row carries the OWNING archive's org, read from the row (no ALS)", async () => {
+    mockAxiosPost.mockResolvedValue({ status: 200, data: { status: "ok", usage: { embeddingTokens: 77, model: "text-embedding-3-small" } } });
+    mockReserveIngestHold.mockResolvedValue({ costHoldId: "hc", tokenHoldId: "ht", estimateCents: 7 });
+    // Org B lives only on the Archive row — the job path has no ALS store.
+    (prisma.archive.findUnique as jest.Mock).mockResolvedValueOnce({ organizationId: "org-B" });
+
+    await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
+
+    expect(prisma.archive.findUnique).toHaveBeenCalledWith({
+      where: { id: "a1" },
+      select: { organizationId: true },
+    });
+    expect(mockSettleEmbedRunHold).toHaveBeenCalledWith(
+      "hc",
+      "ht",
+      "user-1",
+      expect.objectContaining({ organizationId: "org-B" }),
+    );
   });
 
   it("no usage reported → the estimate-grade settles (the local-embed arm: reserve 0 → net-zero)", async () => {

@@ -50,7 +50,7 @@ import { resolveBilledCostStamper } from "./billedCostStamperRegistry";
 // QUOTA_COST_TIERS setting validates through the shared schema (the provider
 // owns that parse post-port; the core only carries the raw string across the
 // seam).
-import { quotaBreach } from "@simmetric-chat/shared";
+import { quotaBreach, DEFAULT_ORG_ID } from "@simmetric-chat/shared";
 import type {
   CostBalanceInput,
   CostQuotaResolutionInput,
@@ -712,7 +712,7 @@ export async function settleEmbedRunHold(
   costHoldId: string,
   tokenHoldId: string,
   principalId: string,
-  usage: { embeddingTokens: number; model: string; workspaceId: string },
+  usage: { embeddingTokens: number; model: string; workspaceId: string; organizationId: string },
 ): Promise<void> {
   // The owner is the ONLY gate. With no
   // ids the priced row is still written (the unlimited/reaped hold arm); the
@@ -730,6 +730,7 @@ export async function settleEmbedRunHold(
         data: {
           userId: principalId,
           workspaceId: usage.workspaceId,
+          organizationId: usage.organizationId ?? DEFAULT_ORG_ID,
           model: usage.model,
           promptTokens: usage.embeddingTokens,
           completionTokens: 0,
@@ -755,6 +756,7 @@ export async function settleEmbedRunHold(
         data: {
           userId: principalId,
           workspaceId: usage.workspaceId,
+          organizationId: usage.organizationId ?? DEFAULT_ORG_ID,
           model: usage.model,
           promptTokens: usage.embeddingTokens,
           completionTokens: 0,
