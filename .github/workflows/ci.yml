@@ -38,9 +38,12 @@ concurrency:
 jobs:
   # Path-scoped jobs: the desktop bundle (tauri-build + its two smoke jobs) and
   # the browser E2E suite are the costliest jobs and only make sense when the
-  # push touches their surface. The filter reads the real diff — never a
-  # failure — and an unknown base or a manual dispatch runs everything, so the
-  # gates are scoped, not weakened.
+  # push touches their surface. The filter is FAIL-CLOSED: if a git invocation
+  # throws, scripts/ci-changes.cjs still writes tauri=true and e2e=true, so an
+  # infrastructure error runs both suites instead of silently skipping them.
+  # An unknown base or a manual dispatch likewise runs everything, so the
+  # gates are scoped, not weakened. This contract is pinned by
+  # scripts/ci-workflow-check.cjs and scripts/ci-changes-filter.test.cjs.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -56,22 +59,9 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
-        run: |
-          base="$BEFORE_SHA"
-          if [ "$EVENT_NAME" = "pull_request" ]; then base="$PR_BASE_SHA"; fi
-          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
-            files="$(git ls-tree -r --name-only "$HEAD_SHA")"
-          else
-            files="$(git diff --name-only "$base" "$HEAD_SHA")"
-          fi
-          tauri=false; e2e=false
-          # The desktop bundle carries packages/**, src-tauri/ and scripts/tauri/**.
-          if printf '%s\n' "$files" | grep -qE '^(src-tauri/|scripts/tauri/|packages/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|turbo\.json$|\.github/workflows/)'; then tauri=true; fi
-          # The Playwright suite drives the frontend against the server and widget.
-          if printf '%s\n' "$files" | grep -qE '^(packages/(frontend|server|widget|shared)/|e2e/|playwright\.config\.|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/)'; then e2e=true; fi
-          echo "tauri=$tauri" >> "$GITHUB_OUTPUT"
-          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
-          echo "changed files: $(printf '%s\n' "$files" | wc -l); tauri=$tauri e2e=$e2e"
+        # Fail-closed (DEBT-03): a git error inside the helper forces both
+        # outputs true, so the path-scoped jobs run rather than skip.
+        run: node scripts/ci-changes.cjs >> "$GITHUB_OUTPUT"
 
   lint-and-typecheck:
     runs-on: ubuntu-latest
