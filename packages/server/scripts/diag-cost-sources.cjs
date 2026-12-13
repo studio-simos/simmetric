@@ -25,6 +25,9 @@
  * Usage:
  *   DATABASE_URL=postgresql://... node scripts/diag-cost-sources.cjs [--days 30]
  *       [--workspace <id|all>] [--chat <id>] [--json]
+ *   DATABASE_URL=postgresql://... node scripts/diag-cost-sources.cjs --default-org [--days 30] [--json]
+ *       (267/WR-05: the explicit default-org bucket — historical rows that
+ *        cannot be attributed, grouped by user/workspace; read-only)
  *
  * Exit codes: 0 = all deltas within tolerance (1 cent per currency per source
  * pair window-wide), 1 = a delta beyond tolerance (the report still prints —
@@ -49,6 +52,8 @@ const DAYS = parseInt(getArg("days", "30"), 10);
 const WORKSPACE = getArg("workspace", "all");
 const CHAT = getArg("chat", null);
 const AS_JSON = args.includes("--json");
+// 267 (WR-05, D-01): the explicit default-org bucket report mode.
+const DEFAULT_ORG_MODE = args.includes("--default-org");
 const TOLERANCE_CENTS = 1; // per-currency pair tolerance (rounding boundary 6dp)
 
 function isoDaysAgo(days) {
@@ -66,6 +71,54 @@ async function main() {
   }
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   const since = isoDaysAgo(DAYS);
+
+  // 267 (WR-05, D-01): explicit `default-org` bucket report. Historical
+  // ledger rows that still sit on DEFAULT_ORG_ID cannot be attributed; this
+  // ONE read-only query groups them by user/workspace and labels every group
+  // with the shared bucket constant. Nothing is written; exit 0.
+  if (DEFAULT_ORG_MODE) {
+    // Import the pinned UUID/bucket from the shared package — never a raw
+    // DEFAULT_ORG_ID literal in request/job/diagnostic code.
+    const { DEFAULT_ORG_ID, DEFAULT_ORG_BUCKET } = require("@simmetric-chat/shared");
+    const res = await pool.query(
+      `SELECT r."userId", r."workspaceId", r.currency,
+              COALESCE(SUM(r."totalCost"::numeric), 0) AS total_eur,
+              COUNT(*) AS rows
+         FROM workspace_token_usage r
+        WHERE r."organizationId" = $1::uuid
+          AND r."createdAt" >= $2::timestamptz
+        GROUP BY r."userId", r."workspaceId", r.currency
+        ORDER BY r."userId", r."workspaceId", r.currency`,
+      [DEFAULT_ORG_ID, since]
+    );
+    await pool.end();
+    if (AS_JSON) {
+      console.log(JSON.stringify({
+        mode: "default-org",
+        bucket: DEFAULT_ORG_BUCKET,
+        windowDays: DAYS,
+        since,
+        groups: res.rows.map((row) => ({
+          bucket: DEFAULT_ORG_BUCKET,
+          userId: row.userId,
+          workspaceId: row.workspaceId,
+          currency: row.currency,
+          value: Number(row.total_eur),
+          rows: Number(row.rows),
+        })),
+      }, null, 2));
+    } else {
+      console.log(`# diag-cost-sources --default-org — ${new Date().toISOString()}`);
+      console.log(`# bucket: ${DEFAULT_ORG_BUCKET} | window: last ${DAYS}d (since ${since})\n`);
+      console.log("| bucket | userId | workspaceId | currency | value | rows |");
+      console.log("|---|---|---|---|---|---|");
+      for (const row of res.rows) {
+        console.log(`| ${DEFAULT_ORG_BUCKET} | ${row.userId} | ${row.workspaceId ?? ""} | ${row.currency ?? ""} | ${Number(row.total_eur)} | ${Number(row.rows)} |`);
+      }
+      console.log(`\n# ${res.rows.length} group(s) on the ${DEFAULT_ORG_BUCKET} bucket (read-only — nothing written)`);
+    }
+    process.exit(0);
+  }
 
   const workspaceArm = WORKSPACE === "all" ? "TRUE" : "r.workspace_id = $1::uuid";
   const params = WORKSPACE === "all" ? [] : [WORKSPACE];

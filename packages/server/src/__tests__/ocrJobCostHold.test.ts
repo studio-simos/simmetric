@@ -137,6 +137,24 @@ describe("OCR ingest wall (QT-2/QT-4)", () => {
     );
   });
 
+  it("267 (WR-05): completeOcrJob supplies the job row's organization to the settle", async () => {
+    (prisma.ocrJob.findUnique as jest.Mock).mockResolvedValue({
+      createdBy: USER_A,
+      modelName: "glm-ocr:latest",
+      organizationId: "org-A",
+      result: { costHoldId: "hold-1", tokenHoldId: "hold-tok", promptTokens: 8000, completionTokens: 7000 },
+    });
+
+    await completeOcrJob(JOB_ID, { totalPages: 12 });
+
+    expect(mockSettleOcrRunHold).toHaveBeenCalledWith(
+      "hold-1",
+      "hold-tok",
+      USER_A,
+      expect.objectContaining({ organizationId: "org-A" }),
+    );
+  });
+
   it("completeOcrJob's settle degrades when the args lack the splits (the fallback reads the job's result)", async () => {
     (prisma.ocrJob.findUnique as jest.Mock).mockResolvedValue({
       createdBy: USER_A,

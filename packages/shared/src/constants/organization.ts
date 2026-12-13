@@ -22,6 +22,29 @@
 export const DEFAULT_ORG_ID = "00000000-0000-0000-0000-000000000000";
 
 /**
+ * 267 (WR-05, D-01) — the explicit reporting bucket for historical ledger rows
+ * that stayed on DEFAULT_ORG_ID. The forward-fix stamps new rows with their
+ * owning organization; rows written before it cannot be attributed and are
+ * exposed under this explicit bucket instead of being guessed or silently
+ * merged. No backfill (D-01).
+ */
+export const DEFAULT_ORG_BUCKET = "default-org";
+
+/**
+ * Map a ledger row's `organizationId` onto its reporting bucket:
+ * `null`, `undefined`, or `DEFAULT_ORG_ID` → the explicit `default-org`
+ * bucket; any real org → itself. Pure — no I/O, no ALS.
+ */
+export function defaultOrgUsageBucket(
+  organizationId: string | null | undefined,
+): string {
+  if (!organizationId || organizationId === DEFAULT_ORG_ID) {
+    return DEFAULT_ORG_BUCKET;
+  }
+  return organizationId;
+}
+
+/**
  * Stable slug of the default Organization (M1 INSERT pins the same value).
  * No runtime consumer today (request/job code pins DEFAULT_ORG_ID instead) —
  * the slug lives as a comment so the M1 contract value is still greppable:

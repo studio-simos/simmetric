@@ -330,8 +330,10 @@ async function jobRunHolds(jobId: string): Promise<{
   promptTokens: number | null;
   completionTokens: number | null;
   workspaceId: string | null;
+  /** 267 (WR-05): the job row's owning organization — the metering tenant. */
+  organizationId: string | null;
 }> {
-  const job = await prisma.ocrJob.findUnique({ where: { id: jobId }, select: { createdBy: true, modelName: true, result: true } });
+  const job = await prisma.ocrJob.findUnique({ where: { id: jobId }, select: { createdBy: true, modelName: true, result: true, organizationId: true } });
   const r = job?.result;
   const rec = r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : ({} as Record<string, unknown>);
   const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
@@ -345,6 +347,7 @@ async function jobRunHolds(jobId: string): Promise<{
     promptTokens: num(rec.promptTokens),
     completionTokens: num(rec.completionTokens),
     workspaceId: str(rec.workspaceId),
+    organizationId: job?.organizationId ?? null,
   };
 }
 
@@ -420,6 +423,9 @@ export async function completeOcrJob(
     completionTokens: result.completionTokens ?? run.completionTokens ?? 0,
     model: result.model ?? run.modelName ?? "",
     workspaceId: run.workspaceId,
+    // 267 (WR-05): the ledger row carries the job row's organization, never
+    // the schema default and never the request ALS (jobs run outside it).
+    organizationId: run.organizationId,
   });
 
   // Fire-and-forget event log
