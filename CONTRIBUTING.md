@@ -30,7 +30,7 @@ Quick reference:
 - **Scoped commands**: use `pnpm --filter <pkg> <script>` to run a command in one package (e.g., `pnpm --filter server test`).
 - **Read the package AGENTS.md first**: each package has its own `AGENTS.md` (root, `packages/server`, `packages/frontend`, `packages/collector`, `packages/widget`, `packages/shared`) with package-specific conventions.
 - **Shared rebuilds**: after editing `packages/shared/src/**`, rebuild it (`pnpm --filter @simmetric-chat/shared build`) or run through Turbo, otherwise the server tests a stale `shared/dist`.
-- **Git hooks**: `pnpm hooks:install` copies the pinned pre-commit hook into `.git/hooks/pre-commit` (it runs the Broken Windows ledger consistency gate when `.planning/WINDOWS.md` is staged). The hook is optional locally — the same gate runs in CI through the Docs Guard workflow (`.github/workflows/docs-guard.yml`).
+- **Git hooks**: `pnpm hooks:install` copies the pinned `pre-commit` and `pre-push` hooks from `scripts/git-hooks/` into `.git/hooks/`. The `pre-commit` hook runs the Broken Windows ledger consistency gate (`scripts/check-windows-ledger.cjs`) when `.planning/WINDOWS.md` is staged; the `pre-push` hook runs `pnpm check:push` (and `actionlint` when the push touches `.github/workflows/` and actionlint is installed), so no push leaves the clone without the local gate chain. Both hooks are optional locally — the same gates run in CI (the ledger gate in the Docs Guard workflow, the rest across the `ci.yml` jobs). Skip with `git commit --no-verify` / `git push --no-verify` only for a known grandfathered row or an environment that cannot run the chain, never to bypass a real failure.
 
 ## Coding Standards
 
@@ -72,7 +72,8 @@ Quick reference:
 Run locally before opening a PR:
 
 ```bash
-pnpm hooks:install      # one-time: install the pinned pre-commit hook (optional)
+pnpm hooks:install      # one-time: install the pinned pre-commit + pre-push hooks (optional;
+                        # pre-push enforces `pnpm check:push`)
 pnpm check:docs         # fast docs/boundary gate (repo + tier boundaries, Coolify upstream
                         # guard, doc facts, license language, protocol table, doc commands,
                         # security pins, published links)

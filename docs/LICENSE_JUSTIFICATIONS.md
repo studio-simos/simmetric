@@ -27,7 +27,7 @@ third-party dependencies only.
 
 | License | Packages | Justification |
 |---------|----------|---------------|
-| `BlueOak-1.0.0` | `@isaacs/nonrecursive-glob-match`, `chownr`, `glob`, `lru-cache`, `minimatch`, `minipass`, `path-scurry`, `tar`, `yallist` | Permissive, OSI-approved license with the same grant scope as MIT/Apache. Used by isaacs npm packages (`glob` v11+, `lru-cache` v11+). |
+| `BlueOak-1.0.0` | `@isaacs/nonrecursive-glob-match`, `glob`, `lru-cache`, `minimatch`, `minipass`, `path-scurry`, `tar` | Permissive, OSI-approved license with the same grant scope as MIT/Apache. Used by isaacs npm packages (`glob` v11+, `lru-cache` v11+). |
 | `OFL-1.1` | `@fontsource-variable/geist`, `@fontsource-variable/geist-mono`, `@fontsource-variable/inter` | SIL Open Font License 1.1 — permissive for font usage and redistribution with attribution. No copyleft contamination on the application. |
 | `CC-BY-4.0` | `caniuse-lite` | Creative Commons Attribution 4.0 — data license, attribution required. Build-time data dependency (`browserslist`), not distributed in the application binary. |
 | `EPL-2.0` | `elkjs` | Eclipse Public License 2.0 — weak copyleft (file-level). Used unmodified as a transitive dependency (layout engine). |

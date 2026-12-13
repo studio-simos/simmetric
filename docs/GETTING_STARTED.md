@@ -164,7 +164,7 @@ This runs `turbo dev`, which starts the four services below in parallel plus `@s
 
 The server boots slowly the first time (Prisma connect, auto-seed, license init, pg-boss schedulers). The frontend's dev proxy (`packages/frontend/src/lib/dev-proxy.ts`, wired from `vite.config.ts`) retries connection failures for a few seconds — give the server a moment before assuming it is down.
 
-> **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12, and an AppImage for Fedora 45. Both Tauri hooks run the real commands, so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` build the app from the repository root. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
+> **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12, and an AppImage for Fedora 45. A desktop bundle is not a one-command build: after `pnpm build`, stage the pinned runtime payload with `pnpm tauri:prepare` (pinned Node 26.13.1 / PostgreSQL 19 artifacts under `src-tauri/runtime` and `src-tauri/binaries`) and then run `pnpm tauri:build` — the release workflow runs exactly `pnpm build` → `node scripts/tauri/prepare-desktop.cjs` → `pnpm tauri build --bundles deb,appimage`. The `beforeDevCommand` hook starts the server and collector dev watchers, and the shell's `devUrl` is the frontend dev server on `:5173`, so `pnpm tauri:dev` expects the frontend dev server to be running. `pnpm tauri` forwards to the Tauri CLI. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md).
 
 Verify health:
 

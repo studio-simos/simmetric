@@ -13,8 +13,8 @@ Everything below is importable from the package barrel (`@simmetric-chat/shared`
 | Group | What it provides | Example import |
 |-------|------------------|----------------|
 | Types | Domain interfaces and unions: `Project`, `SourceCitation`/`normalizeSource`, `EntityType`, `LicenseInfo`, `Widget*`, provider types | `import { type Project, normalizeSource } from "@simmetric-chat/shared"` |
-| Schemas | 45 Zod schema modules for request/response validation, each typically shipping an inferred `*Input` type | `import { loginSchema, type LoginInput } from "@simmetric-chat/shared"` |
-| Constants | RBAC permissions, menu sections, license feature flags, `PROVIDER_PRESETS`, DLP retention, UI-language vocabulary, avatar cap vocabulary, placeholder-secret guard | `import { PERMISSION_NAMES, UI_LANGUAGE_CODES, DEFAULT_AVATAR_MAX_SIZE_KB } from "@simmetric-chat/shared"` |
+| Schemas | 46 Zod schema modules for request/response validation, each typically shipping an inferred `*Input` type | `import { loginSchema, type LoginInput } from "@simmetric-chat/shared"` |
+| Constants | RBAC permissions, menu sections, license feature flags, `PROVIDER_PRESETS`, DLP retention, UI-language vocabulary, avatar cap vocabulary, image-generation vocabulary/caps, placeholder-secret guard | `import { PERMISSION_NAMES, UI_LANGUAGE_CODES, DEFAULT_AVATAR_MAX_SIZE_KB, IMAGE_MAX_COUNT } from "@simmetric-chat/shared"` |
 | Connectors | Cross-repo connector contract (`PlatformAdapter`, `IncomingMessage`, `PollBatch`, `ConnectorPipelineRow`) | `import { type PlatformAdapter } from "@simmetric-chat/shared"` |
 | Utils | `sanitizeFileName`, `deriveDocumentName`, `isLocalDestination` | `import { sanitizeFileName } from "@simmetric-chat/shared"` |
 | Config | `loadRootEnv`, `findRepoRoot`, `resolveRootEnvPath` (Node consumers only) | `import { loadRootEnv } from "@simmetric-chat/shared"` |
@@ -28,10 +28,10 @@ src/
 ├── types/          # Shared TypeScript interfaces and type aliases
 ├── schemas/        # Zod validation schemas and inferred input types
 ├── connectors/     # Cross-repo connector contract (platformAdapter.ts — PlatformAdapter, IncomingMessage, PollBatch, ConnectorPipelineRow)
-├── constants/      # RBAC permissions, license feature flags, provider presets, org constants, config defaults, DLP retention constants, UI-language vocabulary, avatar cap vocabulary, scaffolding-secret guard
+├── constants/      # RBAC permissions, license feature flags, provider presets, org constants, config defaults, DLP retention constants, UI-language vocabulary, avatar cap vocabulary, image-generation vocabulary/caps, scaffolding-secret guard
 ├── config/         # Zero-dependency root .env loader (Node-consumers only)
 ├── utils/          # Pure read-side helpers (sanitizeFileName, deriveDocumentName, isLocalDestination)
-└── index.ts        # Barrel export: re-exports types, schemas, constants, config loaders, and utils
+└── index.ts        # Barrel export: re-exports types, schemas, the connector contract, constants, config loaders, and utils
 ```
 
 ### Types (`src/types/`)
@@ -54,7 +54,7 @@ The file also still declares legacy entity interfaces (`Role`, `RoleWithPermissi
 
 ### Schemas (`src/schemas/`)
 
-Zod schemas for request/response validation. Many schema files export both the `z.object()` schema and an inferred `*Input` type (some define their inferred types — and occasionally helper schemas — privately without exporting them). 45 schema files total:
+Zod schemas for request/response validation. Many schema files export both the `z.object()` schema and an inferred `*Input` type (some define their inferred types — and occasionally helper schemas — privately without exporting them). 46 schema files total:
 
 - `agency.schema.ts` — Agency sub-user contracts: `createSubUserSchema`, `resetSubUserPasswordSchema`, `updateSubUserSchema` and their inferred input types
 - `archive.schema.ts` — Page-slug contract `SLUG_PATTERN`/`SLUG_MESSAGE` plus `createArchiveSchema`, `updateArchiveSchema`, `createFromTemplateSchema`, `createPageSchema`, `updatePageSchema`, `archiveSearchQuerySchema`, `archiveConfigSchema`, `archiveSchemaTemplateSchema`, `copyToArchiveRequestSchema`, `copyToArchiveBatchRequestSchema`; `updateArchiveConfigSchema` and `archiveLocalLLMConfigSchema` are file-private (the `ArchiveLocalLLMConfig` type is exported)
@@ -74,6 +74,7 @@ Zod schemas for request/response validation. Many schema files export both the `
 - `filter.schema.ts` — `updateFilterSchema` (filter plugin admin API)
 - `graphWiki.schema.ts` — `graphWikiTriggerSchema` (POST /api/synthesis/trigger-graph-wiki request shape)
 - `htmlSnippet.schema.ts` — HTML snippet contracts: `htmlSnippetCreateSchema` (name 1-100 chars, html up to 20000) and `htmlSnippetUpdateSchema` (the same fields, both optional)
+- `image.schema.ts` — Image-generation contracts (Phase 263): the closed vocabularies `imageEngineSchema` (`openai`/`gemini`/`a1111`), `imageJobStatusSchema` (`queued`/`running`/`succeeded`/`failed`/`cancelled`), `imageErrorCodeSchema` (10 typed `image.*` codes), the request body `imageRequestSchema` (required non-empty `chatId`, optional width/height pair bounded to 64-4096, prompt/steps/cfgScale caps), the requestId-only pg-boss payload `imageJobPayloadSchema`, the polling shapes `imageStatusRowSchema`/`imageStatusResponseSchema`/`imageCancelResponseSchema`, the catalog/gallery shapes (`imageModelCatalogEntrySchema`, `imageModelCatalogSchema`, `imageGalleryRowSchema`, `imageGalleryQuotaSchema`, `imageGalleryListResponseSchema`), and `imageSettingsSchema` (`strictObject`: `retentionDays` where `null` = keep forever, `quotaMb` where `null`/`0` = unlimited)
 - `ingest.schema.ts` — Collector↔server ingestion contract: `IngestChunkSchema`, `IngestResponseSchema`, `IngestStatusCallbackSchema`, `ReembedRequestSchema`, `WikiPagesIngestSchema`, `RagMetadataFilterSchema` (+ `ragFilterDocumentTypeSchema`, `HybridSearchFilters` type), `IngestQueryRequestSchema`, `RerankRequestSchema`, `IngestDeleteRequestSchema`, `IngestUploadBodySchema`, `archivePageParseRequestSchema`, `archivePageParseCallbackSchema`; the `safeIdSchema` allowlist regex (`A-Za-z0-9_:-`) and `ReembedChunkSchema` are file-private
 - `license.schema.ts` — `licensePayloadSchema` (JWT payload shape inside a license token), `setInstanceLicenseSchema`, and the `LicensePayload` type
 - `mcpConnection.schema.ts` — `createMcpConnectionSchema`, `updateMcpConnectionSchema`, `toggleMcpConnectionSchema`, `mcpConnectionIdParamSchema`, `mcpCatalogEntryIdParamSchema`, `installMcpServerSchema`, `uninstallMcpServerSchema`, `mcpHeadersSchema`, `mcpMarketplaceQuerySchema` (workspace-scoped `workspaceId` query guard for the marketplace catalog list/detail reads; the workspace id is validated here and authorized in the route before any connection lookup), the OAuth helpers `oauthStatusSchema`/`oauthStartResponseSchema`, and the catalog-entry schemas `createMcpCatalogEntrySchema`/`updateMcpCatalogEntrySchema` (file-private `healthStatusSchema` / `verificationTierSchema` enums)
@@ -111,6 +112,7 @@ Zod schemas for request/response validation. Many schema files export both the `
 - `providerPresets.ts` — `PROVIDER_PRESETS` (18 one-click LLM provider catalog entries: 14 OpenAI-compatible (including Xiaomi MiMo), 1 Local (LM Studio), 1 Native (Gemini), 2 OAuth (manual: GitHub Copilot, Copilot ACP)), `PROVIDER_VERIFICATION_MAX_AGE_DAYS` (90 — how long a probe-verified preset stays verified), and the exported `ProviderPresetCategory` / `ProviderPresetVerification` types (the category list itself is file-private)
 - `uiLanguages.ts` — Instance UI-language vocabulary (Phase 255, LANG-01/LANG-03): `UI_LANGUAGE_CODES` (canonical ordered 8-code tuple — `it`, `en`, `es`, `fr`, `de`, `pt`, `ru`, `zh`, the order of the language menu), the fail-open resolvers `resolveUiLanguagePolicy(rawEnabledCsv, rawDefault)` (trim + lowercase forgiving read path) and `normalizeUiLanguagePolicy(rawEnabled, rawDefault)` (defence-in-depth for untrusted client payloads), `formatUiLanguageCsv(codes)` for the write seam, plus the `UiLanguageCode` / `ResolvedUiLanguagePolicy` types. Empty or fully unknown input resolves to all 8 codes; a default outside the enabled set falls back to `it` when enabled, else the first enabled code. The write path is strict (`z.enum(UI_LANGUAGE_CODES)` in the config schema) and rejects uppercase/unknown codes with a 400
 - `avatar.ts` — Profile-image size-cap vocabulary (Phase 259, PROF-01): `DEFAULT_AVATAR_MAX_SIZE_KB` (512), `AVATAR_MAX_SIZE_FLOOR_KB` (64), `AVATAR_MAX_SIZE_CEILING_KB` (5120 = 5 MiB), and the one parse/clamp/resolve/bytes chain — `parseAvatarMaxSizeKb(raw)` (canonical decimal integers only, sign accepted so negatives clamp up), `clampAvatarMaxSizeKb(kb)`, `resolveAvatarMaxSizeKb(raw)` (DB > ENV > 512 KB; unparseable → default, out-of-range → clamped), `avatarMaxBytesFromKb(kb)`. The server wall, the public `auth-config` payload and the settings panel read this one source
+- `image.ts` — Image-generation vocabulary and caps (Phase 263, IMG-01/IMG-02/IMG-06): the closed families `IMAGE_ENGINES` (`openai`/`gemini`/`a1111`), `IMAGE_JOB_STATUSES` (`queued`/`running`/`succeeded`/`failed`/`cancelled`), `IMAGE_ERROR_CODES` (append-only `image.*` typed family, including `image.quota_exceeded`), the MIME allowlist `IMAGE_ALLOWED_FORMATS` (`image/png`, `image/jpeg`, `image/webp`), the declared `IMAGE_MODERATION_POLICY` (`provider_refusal_only` — no local classifier in v1), and the caps shared by server adapters and composer: `IMAGE_MAX_COUNT` (4), `IMAGE_MAX_PROMPT_CHARS` (4000), `IMAGE_MAX_NEGATIVE_PROMPT_CHARS` (2000), `IMAGE_MAX_RESPONSE_BYTES` (25 MiB), `IMAGE_MAX_DISCOVERED_MODELS` (500), `IMAGE_MAX_PIXELS` (4096 × 4096), `IMAGE_MIN_DIMENSION`/`IMAGE_MAX_DIMENSION` (64/4096), `IMAGE_MAX_STEPS` (150), `IMAGE_MAX_CFG_SCALE` (30)
 - `secrets.ts` — Scaffolding-secret guard (SEC-06): `PLACEHOLDER_SECRETS` (the two scaffold values the compose files and `.env.example` ship for `JWT_SECRET`/`COLLECTOR_SECRET`), `isPlaceholderSecret(value)` (whitespace-trimmed membership test), and `allowsPlaceholderSecrets(nodeEnv, allowFlag)` (fail-closed — honours the override only when `NODE_ENV` is explicitly `development` or `test`). Server and collector both import this module and reject the placeholders at boot in production; neither re-declares the set. Browser-safe by design (no Node imports)
 
 ### Config loaders (`src/config/`)
@@ -203,7 +205,7 @@ pnpm --filter @simmetric-chat/shared lint       # eslint src/
 pnpm --filter @simmetric-chat/shared test
 ```
 
-Tests run under Jest 30 with the `@swc/jest` transformer (`jest.config.js`: `testEnvironment: node`, `testMatch: **/__tests__/**/*.test.ts`). They are co-located in `src/__tests__/` (35 test files) — key suites:
+Tests run under Jest 30 with the `@swc/jest` transformer (`jest.config.js`: `testEnvironment: node`, `testMatch: **/__tests__/**/*.test.ts`). They are co-located in `src/__tests__/` (36 test files) — key suites:
 - `agencySchema.test.ts` — Agency sub-user schema validation
 - `archiveSchemas.test.ts` — Archive schema validation
 - `authLifecycleSchemas.test.ts` — Auth lifecycle schema (password reset, mail config) validation
@@ -216,6 +218,7 @@ Tests run under Jest 30 with the `@swc/jest` transformer (`jest.config.js`: `tes
 - `fileName.test.ts` — `sanitizeFileName` contract (traversal neutralization, extension preservation, 255-char cap)
 - `ingestSchemas.test.ts` — Ingest contract schema validation (incl. `chunkText` Bug B regression guard)
 - `loadEnv.test.ts` — `loadRootEnv()` marker-walk resolution, merge behavior, and the browser-barrel guard
+- `localDestination.test.ts` — `isLocalDestination()` classifier (loopback, RFC1918, link-local, single-label service names, `.local`, non-http strings local; public destinations online)
 - `mcp-connection-schema.test.ts` — MCP connection schema validation (incl. the write-only static credential arm for `authType: "static"`)
 - `mcpHeadersSchema.test.ts` — MCP headers schema validation
 - `mcpOauthSchema.test.ts` — MCP OAuth fields/refines and the OAuth status/start response schemas

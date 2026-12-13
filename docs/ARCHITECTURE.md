@@ -144,7 +144,7 @@ graph TD
         MW["middleware/<br/>auth, tenantContext, rbac, rateLimit,<br/>license, widgetCors, archiveAccess, uploadGate"]
         FL["filters/<br/>DLP filter chain"]
         AG["agent/<br/>ReAct orchestrator, memory, MCP,<br/>skills, connectors, provider parsers"]
-        SV["services/ (154 top-level .ts files)<br/>hybridSearch, jobQueue, redis,<br/>license, systemConfig, quota, wiki, archive,<br/>privacyLedger, documentAttachment, plugin loaders"]
+        SV["services/ (155 top-level .ts files)<br/>hybridSearch, jobQueue, redis,<br/>license, systemConfig, quota, wiki, archive,<br/>privacyLedger, documentAttachment, plugin loaders"]
         PR["Prisma 7 singleton<br/>utils/prisma.ts"]
     end
 
@@ -351,7 +351,7 @@ packages/
   server/       Express 5 API. routes/ (65 files: 62 domain routers + the
                 e2eHelpers.ts dev/test module, oauthStartCapacity.ts and
                 pluginAssets.ts), middleware/, filters/, agent/ (ReAct +
-                memory + MCP + skills + connectors), services/ (154 top-level
+                memory + MCP + skills + connectors), services/ (155 top-level
                 .ts files, business logic), ocr/, urlIngestion/, templates/
                 (seed templates, copied to dist/templates by build +
                 Dockerfile.server), prisma/ (Prisma schemas including the

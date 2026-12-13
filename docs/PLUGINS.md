@@ -71,7 +71,7 @@ Plugin loads happen at boot, so the effect of install/enable/disable/uninstall l
 
 - **Docker** (`restart: unless-stopped`): `docker compose restart server` — the container restarts itself.
 - **Coolify**: the platform respawns the service automatically after a graceful shutdown.
-- **Tauri desktop app**: ⚠ **the Tauri release build does NOT respawn the server sidecar** (single spawn, no restart policy in `src-tauri/src/lib.rs`). After plugin changes, **restart the desktop application itself**. The sidecar is spawned with no `NODE_ENV`, so the server falls back to its `development` default and reports `restartMode: manual`; the page only shows the corresponding status line ("The server is not supervised: after a restart it has to be started by hand"). The restart button is not gated on `restartMode`, so plan for the app restart.
+- **Tauri desktop app**: ⚠ **the Tauri release build does NOT respawn the server sidecar** (single spawn, no restart policy in `src-tauri/src/lib.rs`). After plugin changes, **restart the desktop application itself**. The sidecar is spawned with `NODE_ENV=production` (`src-tauri/src/sidecars.rs`), so the server reports `restartMode: supervisor`, and the page shows the supervised status line rather than the unsupervised one ("The server is not supervised: after a restart it has to be started by hand"). The restart button is not gated on `restartMode`, so plan for the app restart.
 - **Dev mode** (`tsx watch`): the server reports `restartMode: manual` and the page shows the unsupervised status line. The restart button is still clickable and calls `POST /api/plugins/restart`, which tears the process down with no supervisor to bring it back — restart the dev process yourself.
 
 ## 5. Agent actor seam (web-studio)

@@ -10,7 +10,7 @@ Part of the [Simmetric Chat monorepo](../../README.md). The end-to-end WASM/RRF 
 
 - A Rust `cdylib` crate (`simmetric-wasm-core-node`) that links `simmetric-wasm-core` by path and is loaded by Node as a `.node` shared library.
 - A thin napi boundary only. Extraction and normalization of the input structs deliberately mirror the wasm wrapper, so the core receives identical `RankedItem` / `WorkspaceRankedItem` values on both paths.
-- Consumed in-process by `packages/server/src/services/rrfNative.ts`, which resolves `native/rrf.node` from a repo-root-anchored absolute path (with repo-root-cwd and `packages/server`-cwd fallbacks) and throws a descriptive import-time error when the artifact is missing. **There is no TypeScript fallback by design** — a deployment must never silently rank with different semantics.
+- Consumed in-process by `packages/server/src/services/rrfNative.ts`, which resolves `native/rrf.node` from `RRF_NATIVE_PATH` when set (the installed desktop tree points it at `runtime/server/native/rrf.node`), then from a repo-root-anchored absolute path (with repo-root-cwd and `packages/server`-cwd fallbacks). It throws a descriptive import-time error when the artifact is missing. **There is no TypeScript fallback by design** — a deployment must never silently rank with different semantics.
 
 The package is private and is not published. Consumers do not install it from a registry; they build it from the monorepo.
 
@@ -71,7 +71,7 @@ const fused = addon.fuse(
 );
 ```
 
-If the artifact is absent, the server's loader fails at import time with the exact build command and every path it checked; it does not degrade to the TypeScript reference implementation.
+If the artifact is absent, the server's loader fails at import time with the exact build command and every path it checked; it does not degrade to the TypeScript reference implementation. Set `RRF_NATIVE_PATH` to point the loader at an artifact outside the monorepo layout (the installed desktop shell uses this).
 
 ## API summary
 
@@ -119,6 +119,7 @@ pnpm --filter server test
 - `packages/server/src/services/__tests__/rrfFuse.test.ts` pins the TypeScript reference semantics the native path must match — exact `1/(k + rank + 1)` scores, vector/fts source accumulation, duplicate-chunk handling, first-non-empty FTS fill, the score-DESC/documentId-ASC/chunkIndex-ASC tiebreaker, and the corpus-size `|| 1` guard. It does load the addon indirectly: it imports `hybridSearchService`, which imports `./rrfNative` at module scope, where `rrfNative.ts` calls `loadAddon()` at import time — so the suite fails at import when the artifact is absent.
 - `packages/server/src/services/__tests__/rrfNativeParity.test.ts` runs the shared corpus in `packages/wasm-core/fixtures/rrf-corpus.json` against both the native addon and the TypeScript reference, comparing `JSON.stringify` output (deep equality including key order and omitted optional keys).
 - `packages/server/src/services/__tests__/rrfNativeMissing.test.ts` pins the fail-loud loader contract: descriptive error, build command, checked paths, and rejection of modules missing `fuse` / `fuseWorkspaces`.
+- `packages/server/src/__tests__/rrfNativePath.test.ts` covers the installed-desktop resolver (`TAURI-02`): `RRF_NATIVE_PATH` is candidate #0, the three dev candidates keep their order when it is unset or empty, and the module-level load succeeds through the override.
 
 Turbo wires `@simmetric-chat/wasm-core-node#build` as a dependency of the server's `test`, `build`, and `dev` tasks, so `pnpm test` from the repo root builds the addon first. Running `pnpm --filter server test` or `pnpm --filter server test:integration` directly bypasses that edge and requires the explicit build above; the integration config has no turbo task of its own.
 

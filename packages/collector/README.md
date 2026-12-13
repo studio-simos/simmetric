@@ -97,7 +97,7 @@ scripts/
 └── seed-reranker.ts      # Operator CLI: seed the reranker HF cache (--cache-dir, --revision)
 
 src/
-├── index.ts              # Express app setup and bootstrapping
+├── index.ts              # Express app setup and bootstrapping; health handshake (SIM_INSTANCE_NONCE) and SIGTERM/SIGINT graceful shutdown
 ├── config/
 │   └── env.ts            # Zod-validated environment variable loader and defaults
 ├── routes/
@@ -117,7 +117,7 @@ src/
 │   └── pgVectorProvider.ts # pgvector provider (raw pg Pool, URL via runtime config)
 ├── smoke/
 │   └── ollamaJs.smoke.ts # Dual-runtime ollama resolution smoke checks
-├── __tests__/            # Jest suites: parseWorker, parserCaps, parser, parserOcrRouting, parserPdfMagicBytes, parserXlsx, zipGuard, embeddings, embeddingsUsage, env, hfLocalEmbedding airgap, ingest (progress + cancellation), ingest.rerank, reranker airgap, ollamaClient, ollamaKeepAliveEnv, envExampleParity, rawEnvReads, vectorStore, chromaProvider, pgvectorHelper, pgVectorProvider, milvusProvider (+ integration suites + globalSetup/Teardown)
+├── __tests__/            # Jest suites: parseWorker, parserCaps, parser, parserOcrRouting, parserPdfMagicBytes, parserXlsx, zipGuard, embeddings, embeddingsUsage, env, hfLocalEmbedding airgap, ingest (progress + cancellation), ingest.rerank, reranker airgap, ollamaClient, ollamaKeepAliveEnv, envExampleParity, rawEnvReads, listenHost, vectorStore, chromaProvider, pgvectorHelper, pgVectorProvider, milvusProvider (+ integration suites + globalSetup/Teardown)
 ├── utils/
 │   ├── logger.ts         # Winston logger
 │   ├── fileUtils.ts      # Filename sanitization and unique path resolution
@@ -176,7 +176,7 @@ JSON body parsers are mounted **per route, after** the secret check: 2 MB for `/
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/health` | Service health check. The `src/index.ts` handler returns `{ status, service, timestamp }`; the mounted router declares the same path without `timestamp`, but the earlier registration wins. Unauthenticated by design (liveness probe) |
+| `GET` | `/api/health` | Service health check. The `src/index.ts` handler returns `{ status, service, timestamp }`; when raw `SIM_INSTANCE_NONCE` is set and the caller is loopback, it additionally returns `instanceNonce` (the desktop shell's readiness handshake — never exposed to non-loopback callers). The mounted router declares the same path without `timestamp`, but the earlier registration wins. Unauthenticated by design (liveness probe) |
 | `POST` | `/api/ingest` | Upload and process a document (multipart field `file`). Body validated by `IngestUploadBodySchema` — requires `documentId` and `embeddingModel`; optional `workspaceId`, `workspaceName`, `documentName` (max 255), `ocrModel`, `ocrSkipped`; `ocrMode` is a strict enum (`auto` \| `vision` \| `skip`, default `auto`), `docType` defaults to `md`. Gated by `requireCollectorSecret` (constant-time secret comparison) |
 | `POST` | `/api/ingest/query` | Vector search within a workspace. Body: `{ query, workspaceId, embeddingModel?, limit?, filters? }` (limit defaults to 5, capped at 100; optional `filters` support `documentTypes` (max 6, unique) + `dateFrom`/`dateTo` ISO bounds — RAG metadata filtering). Returns `{ results, dimension }` (`dimension` comes from the embedding provider, present even when the table is empty). Gated by `requireCollectorSecret` |
 | `POST` | `/api/ingest/rerank` | CrossEncoder reranking of RRF-fused candidates. Body: `{ query, candidates: [{ chunkId, documentId, chunkText, score, source?, chunkIndex?, metadata? }] }` (Zod-validated via `RerankRequestSchema`, 1–100 candidates). Returns `{ results: [{ ...candidate, score }] }` sorted DESC by score (sigmoid 0..1). Read-only pure function; gated by `requireCollectorSecret` |
@@ -259,15 +259,16 @@ Strategy pattern with the `VectorStoreProvider` interface (`addDocuments`, `sear
 
 ## Environment variables
 
-Validated by Zod in `src/config/env.ts` (17 schema keys); invalid env causes `process.exit(1)` with an actionable diagnostic naming the resolved `.env` path and missing keys. The `.env` file is resolved by walking up from `__dirname` to the repo-root marker (`pnpm-workspace.yaml`), independent of the operator's `cwd` — **not** `process.cwd()` — with a cwd-adjacent fallback for packaged layouts (e.g. Tauri sidecar) that skip the root merge. The root `.env` is loaded by the zero-dependency `loadRootEnv()` from `@simmetric-chat/shared` (fills only keys absent from `process.env`; per-package `.env` override files have been removed).
+Validated by Zod in `src/config/env.ts` (18 schema keys); invalid env causes `process.exit(1)` with an actionable diagnostic naming the resolved `.env` path and missing keys. The `.env` file is resolved by walking up from `__dirname` to the repo-root marker (`pnpm-workspace.yaml`), independent of the operator's `cwd` — **not** `process.cwd()` — with a cwd-adjacent fallback for packaged layouts (e.g. Tauri sidecar) that skip the root merge. The root `.env` is loaded by the zero-dependency `loadRootEnv()` from `@simmetric-chat/shared` (fills only keys absent from `process.env`; per-package `.env` override files have been removed).
 
-Rows marked **raw** are deliberately outside the Zod schema and read directly from `process.env`; `src/__tests__/rawEnvReads.test.ts` turns RED if any of them is absorbed into Zod, renamed, or its consumption site is removed.
+Rows marked **raw** are deliberately outside the Zod schema and read directly from `process.env`; `src/__tests__/rawEnvReads.test.ts` turns RED if any of them is absorbed into Zod, renamed, or its consumption site is removed (`SIM_INSTANCE_NONCE` is read raw too, but pinned by `listenHost.test.ts` instead).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `COLLECTOR_SECRET` | **Yes** | — | Shared secret for server-collector auth (sent on `X-Collector-Secret` header). Min 1 char; scaffolding placeholders are refused unless `ALLOW_PLACEHOLDER_SECRETS=1` and `NODE_ENV` is `development` or `test` |
 | `ALLOW_PLACEHOLDER_SECRETS` | No | — | Fail-closed override for the placeholder-secret gate, read directly by the env loader's `COLLECTOR_SECRET` validation (not a schema key; pinned in `env.test.ts`): `1` is honoured only when `NODE_ENV` is explicitly `development` or `test` |
 | `COLLECTOR_PORT` | No | `3210` | HTTP port for the microservice |
+| `COLLECTOR_HOST` | No | — | Explicit listen host passed to `app.listen`; unset keeps Node's all-interfaces bind (`0.0.0.0`, the Docker default). The desktop sidecar sets `127.0.0.1` so the collector is loopback-only |
 | `COLLECTOR_URL` | No | `http://localhost:3210` | Self-referencing collector URL (schema key; the collector code itself does not read it — the server uses it to reach this service) |
 | `SERVER_URL` | No | `http://localhost:3000` | Main server endpoint for status callbacks and embedding/vector-DB config fetches |
 | `STORAGE_PATH` | No | `./storage` | Root for LanceDB vector data (`${STORAGE_PATH}/vectors/lancedb`). Uploads use a fixed `storage/uploads/` path relative to the process cwd, not this key |
@@ -288,6 +289,7 @@ Rows marked **raw** are deliberately outside the Zod schema and read directly fr
 | `MILVUS_URL` | Conditional | — | Milvus gRPC endpoint env/compose alias (compose-network convention `http://milvus:19530`; no schema default). Consulted only when neither the settings value nor env `VECTOR_DB_URL` is set |
 | `MAX_UPLOAD_SIZE_MB` | No | `100` | Upload size cap in MB (integer, 1–2048). Shared with the server's `CONNECTOR_INGEST_MAX_BYTES` pre-dispatch wall — keep one value in the root `.env` so both processes agree |
 | `LOG_LEVEL` | No | `info` | **raw** Winston log level, read at module load. Not a collector schema key (the server validates it as a 4-value enum) |
+| `SIM_INSTANCE_NONCE` | No | — | **raw** per-instance anti-spoofing nonce; when set, `GET /api/health` echoes it as `instanceNonce` to a loopback caller only (the desktop shell's readiness handshake). Pinned by `listenHost.test.ts`, not `rawEnvReads.test.ts` |
 
 There is **no** `DATABASE_URL` env var on the collector — the collector never reads one from its own environment. The pgvector provider receives the Postgres URL at runtime from the server's `/api/system/settings/vector-db-config` endpoint. Do not add a `DATABASE_URL` env var.
 
@@ -302,6 +304,7 @@ The collector has a dedicated Jest test suite under `src/__tests__/`:
 | `embeddings.test.ts` | `OllamaEmbeddingProvider` — actionable 404 error messages, generic non-404 errors, successful embedding response; `LocalEmbeddingProvider` cold-start `progress_callback` |
 | `embeddingsUsage.test.ts` | Cloud-embedding metering — `OpenAIEmbeddingProvider.embed` returns `{ embeddings, usage? }` with the response's `usage.prompt_tokens` per call; local/Ollama/HF arms omit `usage` (never a fabricated fallback row) |
 | `env.test.ts` | Env schema pins — `vectorDbProviderSchema` accepts `milvus` with the `lancedb` default invariant, `MILVUS_URL` optional/pass-through, schema declares the key; `COLLECTOR_SECRET` placeholder gate refuses the compose placeholder unless `ALLOW_PLACEHOLDER_SECRETS=1` and `NODE_ENV` is `development`/`test` |
+| `listenHost.test.ts` | Source pins for the desktop sidecar seams — `COLLECTOR_HOST` optional in the schema and threaded to `app.listen`; `SIM_INSTANCE_NONCE` echoed only to a loopback caller; `shutdownCollector` wired to SIGTERM/SIGINT (source-only, never imports `index.ts`) |
 | `envExampleParity.test.ts` | Collector `envSchema` ↔ root `.env.example` parity tripwire (shape-only introspection; one-way schema ⊆ file enforcement) |
 | `rawEnvReads.test.ts` | Raw `process.env` channel behavioral guard — `HF_ALLOW_REMOTE_MODELS`, `XENOVA_CACHE_DIR`, `HF_CACHE_DIR`, reranker cache chain, `OPENAI_API_KEY` dual-path, `LOG_LEVEL`; turns RED if any raw read is absorbed into Zod |
 | `hfLocalEmbedding.airgap.test.ts` | HF v4 provider air-gap stance (`allowRemoteModels=false`, cache miss = hard error, dtype `q8`) |

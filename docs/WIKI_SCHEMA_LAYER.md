@@ -268,4 +268,3 @@ i18n label `knowledge.wiki.config.schemaPrompt`):
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — system overview, agent orchestration layer
 - [TESTING.md](TESTING.md) — test framework and commands
-- `TODO/WIKI_SCHEMA_LAYER_SPEC.md` — the source spec (§2 target design, §1.2 and §2.1 CLAUDE.md analogy)

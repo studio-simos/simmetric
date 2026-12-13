@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # Server Services
 
-This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — **154 modules** (top-level TypeScript service files) that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `pluginLoaderCore.ts` at boot, via the thin `enterpriseLoader.ts` facade).
+This document describes the service layer of the Simmetric Chat server (`packages/server/src/services/`) — **155 modules** (top-level TypeScript service files) that implement the domain logic behind the Express routes. Services are plain TypeScript modules (no framework coupling) that consume the Prisma singleton (`packages/server/src/utils/prisma.ts`), the validated env config (`getEnv()`), the Redis singleton (`getRedis()`), the pg-boss job queue (`getBoss()`), and the winston logger. They are consumed by route handlers (`packages/server/src/routes/`) and by the agent subsystem (`packages/server/src/agent/`), and several of them register pg-boss cron jobs at boot. The layer follows three invariants: **graceful degradation** (Redis, pg-boss, and external providers may be absent — every consumer checks for `null` and falls back), **single-instance singletons** (Redis, pg-boss, encryption keys, license state are cached module-level), and **IoC seams for the enterprise plugin** (`setAuditLogDelegate`, `registerConfigKeyValidator`, `setLimitOverride` are injected by `pluginLoaderCore.ts` at boot, via the thin `enterpriseLoader.ts` facade).
 
 ## Service Domains
 
@@ -166,7 +166,7 @@ await redis.set(`key`, value, "EX", ttl);
 }
 ```
 
-The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 14 pg-boss scheduler initializers registered at `packages/server/src/index.ts:1496-1538` (12 cron jobs + 2 one-shot DLP queue consumers; other schedulers — OCR pipeline, synthesis pipeline, connector poll, wiki consistency — register outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
+The same pattern applies to pg-boss schedulers: `getBoss() === null` means the 17 pg-boss scheduler initializers registered inside the production-only block at `packages/server/src/index.ts:1524-1578` (13 cron jobs + 4 one-shot queue consumers; other schedulers — OCR pipeline, synthesis pipeline, connector poll, wiki consistency — register outside that block) are offline but REST/SSE keep working, and to the enterprise plugin: `logEvent()` no-ops in community builds until `setAuditLogDelegate` is injected.
 
 ### Pattern 3 — Agent skills consume services directly
 

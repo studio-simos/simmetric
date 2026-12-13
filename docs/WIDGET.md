@@ -51,7 +51,7 @@ packages/widget/
 │ │ └── useTriggers.ts # Trigger logic for widget events
 │ ├── config/
 │ │ └── env.ts # Zod-validated env vars
-│ └── __tests__/ # 33 test files
+│ └── __tests__/ # 34 test files
 ├── vite.widget.config.mts # Vite config for IIFE bundle (CSS inlined)
 └── postcss.config.js # PostCSS config
 ```
@@ -336,7 +336,7 @@ This protocol was introduced as `simmetric:*` during the v1.0 rename. There is *
 
 ## Testing
 
-33 test files in `packages/widget/src/__tests__/` (key suites below):
+34 test files in `packages/widget/src/__tests__/` (key suites below):
 
 | Test | Coverage |
 |------|----------|

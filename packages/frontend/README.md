@@ -4,7 +4,8 @@
 Interfaccia web **SSR** di Simmetric Chat — React 19, TanStack Start/Router/Query,
 Vite 8 (rolldown), Tailwind CSS 4 e componenti in stile shadcn/ui (Radix). È il
 pannello interno e di amministrazione: chat con streaming SSE, RAG con citazioni,
-knowledge base, DLP, privacy ledger, analytics, widget, MCP e impostazioni.
+knowledge base, DLP, privacy ledger, analytics, widget, MCP, PWA installabile e
+impostazioni.
 
 Fa parte del monorepo [Simmetric Chat](../../README.md). Il pacchetto è **privato**
 (`"private": true`): non viene pubblicato su npm e si esegue solo dal workspace.
@@ -153,7 +154,7 @@ Tutti i comandi si eseguono dalla root con `pnpm --filter @simmetric-chat/fronte
 | Comando | Cosa fa |
 |---|---|
 | `dev` | `copy-wasm --if-present` → `vite dev` su `:5173` (`strictPort`) |
-| `build` | `copy-wasm` → `vite build` → guardie `check-plugin-runtime` e `check-community-bundle` |
+| `build` | `copy-wasm` → `vite build` → guardie `check-plugin-runtime`, `check-community-bundle` e `check-pwa-artifacts` |
 | `build:dev` | `copy-wasm` → `vite build --mode development` |
 | `preview` | `vite preview` (serve l'output SSR di produzione) |
 | `start` | `node .output/server/index.mjs` |

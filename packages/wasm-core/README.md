@@ -133,7 +133,7 @@ The frontend suites compare the TS references against the compiled WASM and asse
 
 - Every `src/**` file carries the SPDX header `SPDX-License-Identifier: AGPL-3.0-or-later`, including the Rust sources. `node scripts/add-headers.cjs` only scans the TypeScript/TSX sources under `packages/{shared,server,frontend,collector,widget}/src`, so it does not cover this package's Rust files — those headers are maintained manually.
 - Changing a DLP pattern or a ported normalizer requires updating both the TS reference and the Rust implementation, then extending the relevant fixture corpus — the parity gates fail on divergence.
-- Dependencies must stay inside the cargo license allowlist enforced by `scripts/cargo-license-check.cjs` (which includes this crate and `wasm-core-node`). Non-standard license ids require a documented exception in that script's header.
+- Dependencies must stay inside the cargo license allowlist enforced by `scripts/cargo-license-check.cjs` (which covers this crate, `wasm-core-node`, and `src-tauri`). Non-standard license ids require a documented exception in that script's header.
 
 ## License
 
