@@ -19,21 +19,63 @@ const router = Router();
 // Initialize web-push with VAPID keys (from env or generate)
 let vapidKeys: { publicKey: string; privateKey: string };
 
+export interface VapidEnv {
+  NODE_ENV: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+}
+
+/**
+ * Resolve the VAPID key pair (T-267-12 / D-03).
+ *
+ * Production MUST carry both keys: an auto-generated pair is ephemeral, so
+ * every restart would invalidate every stored push subscription. A missing
+ * key is a boot-blocking misconfiguration and throws loudly here (callers run
+ * this at module load, so the process aborts instead of silently minting new
+ * keys). Development/test keeps the generate-and-warn fallback so a fresh
+ * clone works out of the box.
+ */
+export function resolveVapidKeys(env: VapidEnv): { publicKey: string; privateKey: string } {
+  const publicKey = env.VAPID_PUBLIC_KEY;
+  const privateKey = env.VAPID_PRIVATE_KEY;
+
+  if (publicKey && privateKey) {
+    return { publicKey, privateKey };
+  }
+
+  if (env.NODE_ENV === "production") {
+    const missing = [
+      publicKey ? null : "VAPID_PUBLIC_KEY",
+      privateKey ? null : "VAPID_PRIVATE_KEY",
+    ]
+      .filter((key): key is string => key !== null)
+      .join(" and ");
+    throw new Error(
+      `[push] ${missing} must be set in production. Auto-generated VAPID keys are ` +
+        `ephemeral and would invalidate every existing push subscription on restart; ` +
+        `generate a persistent pair with \`npx web-push generate-vapid-keys\` and set ` +
+        `VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY.`,
+    );
+  }
+
+  // Generate keys for development (should be set in production)
+  logger.warn("[push] Using auto-generated VAPID keys. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in production.");
+  return webpush.generateVAPIDKeys();
+}
+
 function initVapid() {
   // Routed through the Zod-validated getEnv() instead of raw process.env so a
   // missing/malformed VAPID config is surfaced through the schema, not silently
   // swallowed until push-send time.
   const env = getEnv();
-  const publicKey = env.VAPID_PUBLIC_KEY;
-  const privateKey = env.VAPID_PRIVATE_KEY;
-
-  if (publicKey && privateKey) {
-    vapidKeys = { publicKey, privateKey };
-  } else {
-    // Generate keys for development (should be set in production)
-    vapidKeys = webpush.generateVAPIDKeys();
-    logger.warn("[push] Using auto-generated VAPID keys. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in production.");
-  }
+  // Production fail-loud: resolveVapidKeys throws at module load when either
+  // key is unset, so the boot aborts instead of regenerating keys and
+  // invalidating every subscription.
+  vapidKeys = resolveVapidKeys({
+    NODE_ENV: env.NODE_ENV,
+    VAPID_PUBLIC_KEY: env.VAPID_PUBLIC_KEY,
+    VAPID_PRIVATE_KEY: env.VAPID_PRIVATE_KEY,
+  });
 
   webpush.setVapidDetails(
     env.VAPID_SUBJECT || "mailto:admin@simmetric-chat.local",

@@ -46,6 +46,37 @@ jest.mock("../services/eventLogService", () => ({
   logEvent: jest.fn().mockResolvedValue(undefined),
 }));
 
+interface MockAuthUser {
+  id: string;
+  roles: Array<{ role: { name: string; permissions: Array<{ permissionName: string }> } }>;
+}
+
+const ADMIN_USER_PAYLOAD: MockAuthUser = {
+  id: "admin-001",
+  roles: [{
+    role: {
+      name: "admin",
+      permissions: [
+        { permissionName: "archive:read" },
+        { permissionName: "archive:write" },
+        { permissionName: "archive:delete" },
+        // Phase 215 (VIS-06, D-04/Pitfall-5): aligned with mockAuth.ts's
+        // adminUser — admin-001 carries admin:settings so isAdmin()
+        // short-circuits getVisibilityScope to visibleUserIds null and
+        // the list where-pin stays byte-green (the D-06
+        // admin-byte-invariance proof for the scoped list arm).
+        { permissionName: "admin:settings" },
+      ],
+    },
+  }],
+};
+
+// T-267-13: mutable per-request identity for the in-file auth mock. The real
+// 403 `archive:write` test flips this to a permission-less user; the factory
+// reads it at request time, and beforeEach resets it to the admin so every
+// other test keeps its byte-identical admin arm.
+let mockAuthUser: MockAuthUser = ADMIN_USER_PAYLOAD;
+
 jest.mock("../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
     const authHeader = req.headers.authorization;
@@ -53,29 +84,11 @@ jest.mock("../middleware/auth", () => ({
       res.status(401).json({ error: "Authentication required" });
       return;
     }
-    req.userId = "admin-001";
-    req.user = {
-      id: "admin-001",
-      roles: [{
-        role: {
-          name: "admin",
-          permissions: [
-            { permissionName: "archive:read" },
-            { permissionName: "archive:write" },
-            { permissionName: "archive:delete" },
-            // Phase 215 (VIS-06, D-04/Pitfall-5): aligned with mockAuth.ts's
-            // adminUser — admin-001 carries admin:settings so isAdmin()
-            // short-circuits getVisibilityScope to visibleUserIds null and
-            // the list where-pin stays byte-green (the D-06
-            // admin-byte-invariance proof for the scoped list arm).
-            { permissionName: "admin:settings" },
-          ],
-        },
-      }],
-    };
+    req.userId = mockAuthUser.id;
+    req.user = mockAuthUser;
     next();
   },
-  apiKeyMiddleware: (req: any, res: any, next: any) => next(),
+  apiKeyMiddleware: (_req: any, _res: any, next: any) => next(),
 }));
 
 import request from "supertest";
@@ -106,6 +119,7 @@ const mockArchive = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockAuthUser = ADMIN_USER_PAYLOAD;
 });
 
 describe("GET /api/archives", () => {
@@ -216,10 +230,22 @@ describe("POST /api/archives", () => {
     expect(res.body.error).toBe("An archive with this slug already exists");
   });
 
-  it.skip("should return 403 without archive:write permission", async () => {
-    // Dynamic permission mocking not supported with current global mock pattern.
-    // Would require per-test auth middleware override.
-    // Future: implement test-specific auth mock with token-based permission resolution.
+  it("should return 403 without archive:write permission", async () => {
+    // A non-admin whose roles carry only archive:read — requirePermission
+    // denies the POST (T-267-13: the real arm, no longer skipped).
+    mockAuthUser = {
+      id: "viewer-001",
+      roles: [{ role: { name: "user", permissions: [{ permissionName: "archive:read" }] } }],
+    };
+
+    const res = await request(app)
+      .post("/api/archives")
+      .set({ Authorization: `Bearer ${generateTestToken("viewer-001")}` })
+      .send({ name: "Forbidden Archive" })
+      .expect(403);
+
+    expect(res.body.error).toBe("Insufficient permissions");
+    expect(prisma.archive.create).not.toHaveBeenCalled();
   });
 });
 
