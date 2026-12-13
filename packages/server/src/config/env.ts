@@ -79,7 +79,30 @@ export const envSchema = z.object({
   // systemConfigService — read via getEnv() only, same posture as REDIS_URL.
   SERVER_HOST: z.string().optional(),
   COLLECTOR_PORT: z.coerce.number().default(3210),
-  SERVER_URL: z.string().default("http://localhost:3000"),
+  // Phase 267 (DEBT-04, D-02): SERVER_URL is ONE public apex truth in a web
+  // deployment. It feeds browser-facing URLs (OAuth redirect URIs, password-
+  // reset links, Telegram webhooks, the embed's public origin), so it must be
+  // the reachable apex the operator registered — never an internal compose
+  // host and never a `www.` host. Trailing slashes normalize away because
+  // callers concatenate paths. `www.simmetric.chat` is ONLY the Resend email
+  // link-tracking host, not the app origin; production boot rejects it.
+  // Deliberately NOT https-only: the all-in-one image is a supported
+  // production deployment and ships http://localhost:3000. The collector and
+  // widget keep their own internal URL by design (server-to-server calls).
+  SERVER_URL: z
+    .string()
+    .default("http://localhost:3000")
+    .transform((value) => value.replace(/\/+$/, ""))
+    .refine(
+      (value) =>
+        process.env.NODE_ENV !== "production" ||
+        !/^https?:\/\/www\./i.test(value),
+      {
+        message:
+          "SERVER_URL must be the public apex origin, never a www. host — " +
+          "www.simmetric.chat is only the Resend email link-tracking host",
+      },
+    ),
   COLLECTOR_URL: z.string().default("http://localhost:3210"),
   // Server→collector POST /api/ingest wait cap (AbortController around the
   // multipart dispatch in forwardToCollector + the builtinSkills ingest tool).

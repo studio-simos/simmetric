@@ -104,7 +104,15 @@ services:
       # Ollama Cloud Login: container name passed to `docker exec` for the
       # daemon's `ollama login` cloud auth flow. See .env.example hardening note.
       - OLLAMA_CONTAINER_NAME=${OLLAMA_CONTAINER_NAME:-simmetric-chat-ollama}
-      - SERVER_URL=http://server:3000
+      # SERVER_URL is supplied by env_file (../.env) — the operator's PUBLIC
+      # APEX origin (https://simmetric.chat in production). Do NOT redeclare it
+      # here: an internal override (http://server:3000) would push OAuth
+      # redirects, password-reset links, Telegram webhooks and the embed's
+      # public origin onto an unreachable compose host. A `${SERVER_URL:-}`
+      # passthrough is equally wrong — it resolves to "" and OVERRIDES env_file
+      # (the same trap as LICENSE_KEY below).
+      # The collector and widget DO keep the internal http://server:3000 below:
+      # they call the API server-to-server inside the compose network.
       - COLLECTOR_URL=http://collector:3210
       - COLLECTOR_PORT=3210
       - WIDGET_SERVICE_URL=http://widget:3211
