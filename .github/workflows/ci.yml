@@ -46,6 +46,7 @@ jobs:
   # scripts/ci-workflow-check.cjs and scripts/ci-changes-filter.test.cjs.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       tauri: ${{ steps.filter.outputs.tauri }}
       e2e: ${{ steps.filter.outputs.e2e }}
@@ -65,6 +66,7 @@ jobs:
 
   lint-and-typecheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -148,6 +150,7 @@ jobs:
     # main is already-merged work and has no PR body to inspect.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
@@ -168,6 +171,7 @@ jobs:
 
   test-unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: lint-and-typecheck
     # Phase 184 (SAAS-03, D-09): the StorageProvider conformance suite's S3
     # arm runs ALWAYS in CI against this MinIO service container (D-02
@@ -550,6 +554,7 @@ jobs:
   # expectations were realigned with the WOWN-01 / VIS-01 shapes.
   test-integration-server:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: lint-and-typecheck
     services:
       postgres:
@@ -612,6 +617,7 @@ jobs:
   # harness. Two jobs keep the two contracts from colliding by construction.
   test-integration-collector:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: lint-and-typecheck
     services:
       pgvector:
@@ -678,6 +684,7 @@ jobs:
     # The airgap-grep step in test-unit is the PRIMARY enforcement; this job
     # is the SECONDARY runtime proof.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: lint-and-typecheck
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -765,6 +772,7 @@ jobs:
 
   migration-safety-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [lint-and-typecheck, test-unit]
     env:
       # Per CONTEXT.md D-08: enforcement is CI-only, not in docker/entrypoint-server.sh
@@ -816,6 +824,7 @@ jobs:
 
   test-e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     needs: [test-unit, changes]
     if: needs.changes.outputs.e2e == 'true'
     services:
@@ -957,6 +966,7 @@ jobs:
 
   license-policy-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [lint-and-typecheck, test-unit]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1059,6 +1069,7 @@ jobs:
     env:
       npm_config_registry: https://registry.npmjs.org
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         # No fetch-depth: the audit reads the lockfile, never git history.
@@ -1082,6 +1093,7 @@ jobs:
 
   repo-boundary-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [lint-and-typecheck]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1129,6 +1141,7 @@ jobs:
 
   compose-config:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [lint-and-typecheck]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1166,6 +1179,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Both real-database gates are blocking: `test-integration-collector` and
     # `test-integration-server` are green on a pristine database (the latter
     # re-measured 2026-12-05 on PostgreSQL 19: 28/28 reported suites pass,
@@ -1374,6 +1388,7 @@ jobs:
 
   tauri-smoke-ubuntu22:
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     needs: tauri-build
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1402,6 +1417,7 @@ jobs:
 
   tauri-smoke-fedora45:
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     needs: tauri-build
     container:
       image: fedora:45
@@ -1463,6 +1479,7 @@ jobs:
   # no history; the private repo's dev-cert history noise stays private.
   security:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: lint-and-typecheck
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

@@ -195,7 +195,20 @@
       // still imports the module, so the file stays reachable; declaring it an
       // entry keeps the CLI surface from reading as dead. Per-file, never a
       // glob.
-      "scripts/tauri/verify-bundle.cjs"],
+      "scripts/tauri/verify-bundle.cjs",
+      // Phase 267 (DEBT-03): computeFilter is consumed only by
+      // ci-changes-filter.test.cjs, which builds the require path at runtime —
+      // same untraceable seam class as the entries above. Per-file, never a
+      // glob.
+      "scripts/ci-changes.cjs",
+      // Phase 267 (DEBT-03): checkWorkflow/splitJobs are consumed only by
+      // ci-workflow-check.test.cjs (computed require path) — same untraceable
+      // seam class. Per-file, never a glob.
+      "scripts/ci-workflow-check.cjs",
+      // Phase 267 (plan 02, forward fix): compose-url-check's exports are read
+      // only by compose-url-check.test.cjs; knip does not trace the CJS
+      // destructured require, so the gate read as dead. Per-file, never a glob.
+      "scripts/compose-url-check.cjs"],
     "entry": ["turbo.json", "scripts/*"],
       // Root production deps:
       //  - @simmetric-chat/enterprise: the loader require.resolve()s this
