@@ -9,7 +9,7 @@
 // PERMISSION_NAMES spread; agencies hold it via the 206 delegation lattice.
 // Per D-09: reset = admin (any target) OR sponsor-of-target; a sponsor
 // touching an unrelated user resolves to 404, never 403 (206 D-04 idiom).
-// Storage is NEVER resettable (D-12) — the schema admits only kind "tokens".
+// Storage is NEVER resettable (D-12) — the schema admits only kind "cost".
 // Config editing (quota columns/presets) is admin-only and lives on the
 // users/system-config routes (Plan 04 wires the UI; D-09).
 // 2026-10-23 agency-self-read fix: the GET /:userId READ arm admits
@@ -122,7 +122,7 @@ function computeNextResetAt(resetAnchorDate: Date | null, now: Date): string | n
  * /api/quota/{userId}/reset:
  *   post:
  *     tags: [Quota]
- *     summary: Manual token-quota reset (admin or sponsor-of-target; CLOUD-06)
+ *     summary: Manual cost-quota reset (admin or sponsor-of-target; COST-05)
  *     parameters:
  *       - in: path
  *         name: userId
@@ -136,10 +136,10 @@ function computeNextResetAt(resetAnchorDate: Date | null, now: Date): string | n
  *             type: object
  *             required: [kind]
  *             properties:
- *               kind: { type: string, enum: [tokens] }
+ *               kind: { type: string, enum: [cost] }
  *     responses:
  *       200: anchor written; usage history untouched (D-02)
- *       400: storage reset attempt (D-12) or malformed body
+ *       400: storage or non-cost reset attempt (D-12) or malformed body
  *       404: target user not found OR out of sponsor scope (D-04 404 idiom)
  */
 router.post("/:userId/reset", requirePermission("agency:users:manage"), async (req: Request, res: Response) => {
@@ -148,9 +148,9 @@ router.post("/:userId/reset", requirePermission("agency:users:manage"), async (r
     if (costEnforcementRequired(res)) return;
     const parsedBody = manualResetSchema.safeParse(req.body ?? {});
     if (!parsedBody.success) {
-      // D-12: storage (or any non-tokens kind) is never manually resettable.
+      // D-12: storage (or any non-cost kind) is never manually resettable.
       res.status(400).json({
-        error: "Only the token quota is resettable — storage is a cap, not a rolling allowance",
+        error: "Only the cost quota is resettable — storage is a cap, not a rolling allowance",
         details: parsedBody.error.flatten().fieldErrors,
       });
       return;
@@ -426,8 +426,31 @@ router.put(
   requirePermission("agency:users:manage"),
   async (req: Request, res: Response) => {
   try {
-    // The typed 501 precedes ANY body/target validation.
-    if (costEnforcementRequired(res)) return;
+    // WR-04 / 266 advisory: the cost-enforcement 501 is KEY-SCOPED. The
+    // cost/token/anchor writes are provider-owned and gate BEFORE ANY
+    // body/target validation (commercial-with-no-provider posture). A
+    // storage-only write is a commercial SPONSOR operation and must reach the
+    // normal path — the cost 501 must never block it by accident.
+    const bodyKeys = Object.keys((req.body ?? {}) as Record<string, unknown>);
+    const ADMIN_ONLY_KEYS = [
+      "tokenQuotaLimit",
+      "tokenQuotaUnlimited",
+      "costQuotaLimitCents",
+      "costQuotaLimitEur",
+      "costQuotaUnlimited",
+      "resetAnchorDate",
+      // quick QT-3 (20261006-quota-tiers): the named-plan assignment is an
+      // ADMIN-only write like the raw cents (the plan catalog is the admin's
+      // to author; a bounded sponsor's sub plan stays ≤ the sponsor's — the
+      // sponsor inherits DOWN only, per the plan-at-birth idiom).
+      "costQuotaTier",
+    ];
+    if (bodyKeys.some((key) => ADMIN_ONLY_KEYS.includes(key))) {
+      // Pre-validation for every cost/token/anchor key — authorization is
+      // never bypassed (this runs inside the handler's `try`, after
+      // `requirePermission`).
+      if (costEnforcementRequired(res)) return;
+    }
     const targetId = req.params.userId as string;
     if (!/^[0-9a-fA-F-]{36}$/.test(targetId)) {
       res.status(400).json({ error: "Invalid userId" });
@@ -444,20 +467,6 @@ router.put(
     // philosophy: no one exceeds their mentor). Cost/token/anchor writes stay
     // ADMIN-ONLY (key-presence gated: a body without the cost keys cannot
     // touch the cost columns — accidental clearing is impossible).
-    const bodyKeys = Object.keys((req.body ?? {}) as Record<string, unknown>);
-    const ADMIN_ONLY_KEYS = [
-      "tokenQuotaLimit",
-      "tokenQuotaUnlimited",
-      "costQuotaLimitCents",
-      "costQuotaLimitEur",
-      "costQuotaUnlimited",
-      "resetAnchorDate",
-      // quick QT-3 (20261006-quota-tiers): the named-plan assignment is an
-      // ADMIN-only write like the raw cents (the plan catalog is the admin's
-      // to author; a bounded sponsor's sub plan stays ≤ the sponsor's — the
-      // sponsor inherits DOWN only, per the plan-at-birth idiom).
-      "costQuotaTier",
-    ];
 
     const parsed = updateQuotaInputSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -652,13 +661,5 @@ router.get("/:userId", requirePermission("agency:users:manage"), async (req: Req
     res.status(500).json({ error: "Quota read failed" });
   }
 });
-
-
-
-
-// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
-// SPDX-License-Identifier: AGPL-3.0-or-later
-// This file is part of the Simmetric Chat community build.
-// See LICENSE and NOTICE at the repository root for full terms.
 
 export default router;

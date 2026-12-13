@@ -748,4 +748,40 @@ describe("the licence-aware 501 arms on the POLICY WRITES", () => {
     expect(tiers.body).toEqual({ tiers: [{ name: "pro", limitEur: 50 }] });
     expect(providerMock.getCostTierCatalog).toHaveBeenCalled();
   });
+
+  // ── WR-04: the 501 is KEY-SCOPED ─────────────────────────────────────────
+
+  it("P2: commercial + no provider → a STORAGE-ONLY PUT is NOT 501 (WR-04 key-scoped gate)", async () => {
+    setAuthPayload(adminUser);
+    setBillingProvider(null);
+    setCommercialLicense(true);
+    mockedPrisma.user.update.mockResolvedValue({ id: TARGET } as never);
+
+    const res = await request(buildApp())
+      .put(`/api/quota/${TARGET}`)
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ storageQuotaGb: 2.5 });
+
+    // The cost/token/anchor keys are absent, so the cost 501 must not fire:
+    // a storage-only sponsor write reaches the normal path.
+    expect(res.status).not.toBe(501);
+    expect(res.status).toBe(200);
+    expect(mockedPrisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { storageQuotaGb: 2.5, storageQuotaUnlimited: false } }),
+    );
+  });
+
+  it("P2: commercial + no provider → a COST-KEY PUT still 501 before validation", async () => {
+    setAuthPayload(adminUser);
+    setBillingProvider(null);
+    setCommercialLicense(true);
+
+    const res = await request(buildApp())
+      .put(`/api/quota/${TARGET}`)
+      .set("Authorization", `Bearer ${ADMIN_TOKEN}`)
+      .send({ costQuotaLimitEur: 1.23 });
+
+    expect(res.status).toBe(501);
+    expect(res.body.code).toBe("plugin_required");
+  });
 });
