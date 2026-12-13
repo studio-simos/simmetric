@@ -541,6 +541,42 @@ tests.push([
 ])
 
 // ---------------------------------------------------------------------------
+// Desktop bundle publication (v0.39.1 feature, fixed after the v0.39.2 run)
+//
+// `tauri-bundles-publish` only downloads the build artifact — it has no
+// checkout — so `gh` cannot infer the repository from a git remote. Release
+// run 49092571731 died with `fatal: not a git repository` and left the
+// release with zero assets. The upload must name the repository explicitly.
+// ---------------------------------------------------------------------------
+
+// The `tauri-bundles-publish` job block (from its key to the next top-level job).
+function extractTauriBundlesPublishJob(yml) {
+  const start = yml.indexOf('\n  tauri-bundles-publish:')
+  if (start === -1) {
+    throw new Error('Could not locate the tauri-bundles-publish job in release.yml')
+  }
+  const rest = yml.slice(start + 1)
+  const next = rest.search(/\n  [a-z][a-z0-9-]*:\n/)
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
+tests.push([
+  'tauri-bundles-publish structural: gh release upload names the repo (the job has no checkout)',
+  () => {
+    const job = extractTauriBundlesPublishJob(readReleaseYml())
+    assert.ok(
+      !job.includes('actions/checkout'),
+      'the publish job intentionally downloads the artifact without a checkout'
+    )
+    assert.match(
+      job,
+      /gh release upload[\s\S]*?--repo\s+"?\$(?:GITHUB_REPOSITORY|\{\{ github\.repository \}\})"?/,
+      'gh release upload must pass --repo: without a checkout there is no git remote to infer it from (v0.39.2 run 49092571731 failed with "fatal: not a git repository")'
+    )
+  },
+])
+
+// ---------------------------------------------------------------------------
 // Runners
 // ---------------------------------------------------------------------------
 

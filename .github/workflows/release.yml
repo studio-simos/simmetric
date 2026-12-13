@@ -471,4 +471,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.github-release.outputs.tag }}
         run: |
-          gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/SHA256SUMS --clobber
+          # This job has no checkout (it only downloads the artifact), so `gh`
+          # cannot infer the repository from a git remote — pass it explicitly.
+          gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
