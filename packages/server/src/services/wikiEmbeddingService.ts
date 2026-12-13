@@ -33,6 +33,31 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
   const env = getEnv();
   const contentHash = crypto.createHash("sha256").update(bodyText).digest("hex");
 
+  // G-131-17: resolve the current vector provider once per call — SystemConfig
+  // wins, env fallback, hard default — mirrors the collector's
+  // fetchVectorDbConfig precedence (vectorStore.ts:830). Persisted so the
+  // hourly wiki-consistency job can detect provider-switch strandings.
+  const currentProvider = (await getSetting("VECTOR_DB_PROVIDER")).value || getEnv().VECTOR_DB_PROVIDER || "lancedb";
+
+  // CR-02 (2026-12-13 review): the collector's wiki-pages route re-embeds EVERY
+  // call — it deletes the page's vectors and embeds every chunk before it
+  // answers. Dispatching a page that is already indexed at this content and
+  // provider therefore pays the provider while the conditional transition
+  // below reports count 0; the old code then skipped the settle, leaving the
+  // spend unmetered. An unchanged reindex is a true no-op: skip before the
+  // reserve AND before the dispatch.
+  const indexed = await prisma.archivePage.findUnique({
+    where: { id: pageId },
+    select: { vectorContentHash: true, vectorProvider: true },
+  });
+  if (indexed && indexed.vectorContentHash === contentHash && indexed.vectorProvider === currentProvider) {
+    logger.info(
+      "[wiki-embedding] page already indexed at this content/provider — no dispatch, no settle",
+      { pageId },
+    );
+    return;
+  }
+
   // quick QT-2: the cost wall — reserve on the acting principal (when given)
   // before ANY paid work; breach stops this page's index with the standard
   // 409 QuotaError family.
@@ -44,12 +69,6 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
     tokenHoldId = hold.tokenHoldId;
   }
   try {
-
-  // G-131-17: resolve the current vector provider once per call — SystemConfig
-  // wins, env fallback, hard default — mirrors the collector's
-  // fetchVectorDbConfig precedence (vectorStore.ts:830). Persisted so the
-  // hourly wiki-consistency job can detect provider-switch strandings.
-  const currentProvider = (await getSetting("VECTOR_DB_PROVIDER")).value || getEnv().VECTOR_DB_PROVIDER || "lancedb";
 
   // 260721-lrm (D-01): Read the admin-configured EMBEDDING_MODEL system
   // setting and pass it to the collector so archive wiki pages are embedded
@@ -105,11 +124,13 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
     });
   }
 
-  // The hash write is a CONDITIONAL
-  // transition — the caller's transitioned count is the only idempotency
-  // guard. The `null` arms are mandatory: SQL `{ not: x }` does not match
-  // NULL, so without them a first index (null hash/provider) would take
-  // `count === 0` and skip its settle. A provider switch still re-embeds.
+  // The hash write stays a CONDITIONAL transition so a concurrent caller
+  // cannot overwrite a newer hash; the idempotency guard for the PAID dispatch
+  // is the unchanged-content early return at the top of this function (the
+  // collector re-embeds every call, so the count alone would not have been a
+  // sound guard). The `null` arms are mandatory: SQL `{ not: x }` does not
+  // match NULL, so without them a first index (null hash/provider) would take
+  // `count === 0`. A provider switch still re-embeds.
   const transition = await prisma.archivePage.updateMany({
     where: {
       id: pageId,
@@ -128,15 +149,21 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
   // SC-4 fallback when unpriced, never free; the estimate w/o a priced row
   // would evaporate at the reconcile) + the token wall's EXACT true-up; the
   // no-usage arms keep the estimate-grade settle (the local embeds' reserve
-  // = 0 → net-zero by construction). An identical retry (same content and
-  // provider) loses the transition: no second row, no second refund — the
-  // retry's hold is left to the TTL reaper (the declared degrade doctrine).
+  // = 0 → net-zero by construction). Every path here follows a dispatched
+  // (paid) collector call, so the settle runs even when the metadata
+  // transition lost a race; the unchanged-content retry never dispatches and
+  // therefore never settles (CR-02, 2026-12-13 review).
   if (transition.count === 0) {
+    // The metadata write lost a concurrency race — but the collector call
+    // above DID perform the paid embed, so this call's usage still settles.
+    // The idempotent-retry guard lives in the early return above, where an
+    // unchanged page never dispatches at all (CR-02, 2026-12-13 review).
     logger.info(
-      "[wiki-embedding] page already indexed at this content/provider — idempotent retry, no settle",
+      "[wiki-embedding] index metadata written by a concurrent call — settling this call's real usage",
       { pageId },
     );
-  } else if (reportedUsage && principal) {
+  }
+  if (reportedUsage && principal) {
     await settleEmbedRunHold(costHoldId, tokenHoldId, principal, {
       embeddingTokens: reportedUsage.embeddingTokens,
       model: reportedUsage.model,

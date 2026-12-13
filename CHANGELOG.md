@@ -22,6 +22,9 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Fixed
+- **The cost-enforcement estimation arms now reserve in cents, and an unchanged wiki reindex costs nothing.** `estimateTurnCents` and `resolveIngestEmbedding` multiplied a per-token currency price by the token count and rounded it as if it were cents, so a priced model's hold was reserved at one hundredth of its value; both arms now cross the money boundary through `costToCents` and an exact ×100. The wiki index path also checks the stored content hash and vector provider before dispatching: the collector re-embeds every call, so the old post-dispatch transition guard paid the provider on an unchanged reindex and settled nothing. A dispatched page now settles its reported usage even when the metadata transition loses a concurrency race. Regression tests pin the priced estimation arms and both wiki paths.
+
 ## [v0.39.2] — 2026-12-12
 
 ### Changed

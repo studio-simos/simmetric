@@ -15,6 +15,7 @@
  *    past the budget) while keeping the per-page continue semantics for
  *    generic failures.
  */
+import crypto from "crypto";
 import axios from "axios";
 
 jest.mock("../utils/prisma", () => ({
@@ -23,6 +24,8 @@ jest.mock("../utils/prisma", () => ({
     $executeRaw: jest.fn(async () => 0),
     archivePage: {
       update: jest.fn(async () => ({})),
+      // CR-02: the unchanged-content pre-check (null = nothing stored yet).
+      findUnique: jest.fn(async () => null),
       // IndexWikiPage's conditional hash transition.
       updateMany: jest.fn(async () => ({ count: 1 })),
       findMany: jest.fn(async () => [
@@ -133,29 +136,50 @@ describe("indexWikiPage ingest-hold (QT-2)", () => {
     expect(mockSettleCostHold).toHaveBeenCalledWith("hold-2", 0);
   });
 
-  it("A retried index at the same content/provider writes no second row; a provider change re-embeds", async () => {
+  it("An unchanged index is a no-op; a transition race still settles the paid call; a provider change re-embeds", async () => {
+    const hash = crypto.createHash("sha256").update("pagina").digest("hex");
     mockAxiosPost.mockResolvedValue({
       status: 200,
       data: { status: "ok", usage: { embeddingTokens: 1234, model: "text-embedding-3-small" } },
     });
     mockReserveIngestHold.mockResolvedValue({ costHoldId: "hc", tokenHoldId: "ht", estimateCents: 7 });
 
-    // First index wins the conditional transition → one ledger settle.
+    // First index: nothing stored yet → dispatch, transition wins, one settle.
+    (prisma.archivePage.findUnique as jest.Mock).mockResolvedValueOnce(null);
     (prisma.archivePage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
     await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
+    expect(mockAxiosPost).toHaveBeenCalledTimes(1);
     expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(1);
 
-    // Identical retry (same content hash + provider) loses the transition →
-    // no second row and no second refund; the estimate-grade arms never fire.
+    // Identical retry: the pre-check sees the stored hash/provider → no
+    // dispatch, no reserve, no second settle.
+    (prisma.archivePage.findUnique as jest.Mock).mockResolvedValueOnce({
+      vectorContentHash: hash,
+      vectorProvider: "lancedb",
+    });
+    await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
+    expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+    expect(mockReserveIngestHold).toHaveBeenCalledTimes(1);
+    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(1);
+
+    // A transition race (another request wrote the same metadata) does NOT
+    // erase this call's spend — the collector was dispatched, so it settles.
+    (prisma.archivePage.findUnique as jest.Mock).mockResolvedValueOnce({
+      vectorContentHash: "stale-hash",
+      vectorProvider: "lancedb",
+    });
     (prisma.archivePage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
     await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
-    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(1);
-    expect(mockSettleCostHold).not.toHaveBeenCalled();
+    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(2);
 
-    // A provider change wins the transition again (the re-embed path is kept).
+    // A provider change is a real re-embed.
+    (prisma.archivePage.findUnique as jest.Mock).mockResolvedValueOnce({
+      vectorContentHash: hash,
+      vectorProvider: "qdrant",
+    });
     (prisma.archivePage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
     await indexWikiPage("a1", "p1", "uno", "Uno", "pagina", "user-1");
-    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleEmbedRunHold).toHaveBeenCalledTimes(3);
 
     // The NULL arms are in the where-clause: a first index (null hash/provider)
     // must be able to win, because SQL `{ not: x }` never matches NULL.

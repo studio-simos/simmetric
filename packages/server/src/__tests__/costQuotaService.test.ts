@@ -50,6 +50,9 @@ jest.mock("../utils/prisma", () => {
       aggregate: jest.fn(),
       create: jest.fn(),
     },
+    // CR-01 (2026-12-13 review): resolveIngestEmbedding resolves the cloud
+    // embedding provider through this delegate.
+    provider: { findFirst: jest.fn() },
   });
   const client = makePrisma();
   (makePrisma as { tx?: unknown }).tx = client;
@@ -103,6 +106,9 @@ import { Prisma } from "@prisma/client";
 import {
   costToCents,
   costToCentsPerRow,
+  estimateTurnCents,
+  estimateIngestCents,
+  resolveIngestEmbedding,
   resolveCostQuota,
   getCostTierCatalog,
   getCostUsageCents,
@@ -125,6 +131,11 @@ import {
 import { QuotaError } from "../services/quotaService";
 import { resolveCostEnforcement, hasCostEnforcementProvider } from "../services/costEnforcementSeam";
 import { readCostResolutionInput } from "../services/costResolutionInput";
+import { getModelPricingForUser } from "../services/modelPricingService";
+
+// CR-01 (2026-12-13 review): the priced estimation arms crossed the money
+// boundary with currency amounts instead of cents.
+const mockedPricing = getModelPricingForUser as jest.Mock;
 
 const RAW = { tiersRaw: '{"pro":{"limitEur":20}}', presetRaw: "12.50" };
 
@@ -905,5 +916,50 @@ describe("CR-01 image ledger row (core-owned, pre-delegation)", () => {
     expect(enforcement.buildCostBalance).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "u1", usedCents: 4, holdsCents: 0 }),
     );
+  });
+});
+
+// CR-01 (2026-12-13 review): `inputCostPerToken`/`outputCostPerToken` are
+// per-token CURRENCY values; the quota is in integer cents. The priced
+// estimation arms must cross that boundary through costToCents (×100) — the
+// pre-fix code rounded the raw currency product and under-reserved a priced
+// model by two orders of magnitude.
+describe("priced estimation arms cross the currency→cents boundary (CR-01)", () => {
+  it("estimateTurnCents reserves cents, not a rounded USD amount", async () => {
+    mockedPricing.mockResolvedValueOnce({
+      inputCostPerToken: new Prisma.Decimal("0.0000015"),
+      outputCostPerToken: new Prisma.Decimal("0.000006"),
+      currency: "USD",
+    } as never);
+
+    // 1000 tokens × 0.000006 USD/token = 0.006 USD = 0.6 cents → 1 cent.
+    // The bug returned round(0.006) === 0.
+    await expect(estimateTurnCents("u1", "provider-1", "gpt-x", 1000)).resolves.toBe(1);
+  });
+
+  it("resolveIngestEmbedding returns a per-token CENTS rate for a priced cloud provider", async () => {
+    mockedGetSetting.mockImplementation(async (key: string) => {
+      if (key === "EMBEDDING_PROVIDER") return { key, value: "openai", readOnly: false } as never;
+      if (key === "EMBEDDING_MODEL") return { key, value: "", readOnly: false } as never;
+      return { key, value: "", readOnly: false } as never;
+    });
+    (mockedPrisma.provider.findFirst as jest.Mock).mockResolvedValue({
+      id: "provider-1",
+      type: "openai",
+      models: [{ name: "text-embedding-3-small" }],
+    } as never);
+    mockedPricing.mockResolvedValueOnce({
+      inputCostPerToken: new Prisma.Decimal("0.0000015"),
+      outputCostPerToken: new Prisma.Decimal("0"),
+      currency: "USD",
+    } as never);
+
+    const metering = await resolveIngestEmbedding("u1");
+    expect(metering.providerId).toBe("provider-1");
+    expect(metering.model).toBe("text-embedding-3-small");
+    // 0.0000015 USD/token × 100 = 0.00015 cents/token (the bug: 0.0000015).
+    expect(String(metering.inputRateCentsPerToken)).toBe("0.00015");
+    // 4 MB → 2,000,000 estimated tokens × 0.00015 cents = 300 cents.
+    expect(estimateIngestCents(4_000_000, metering.inputRateCentsPerToken)).toBe(300);
   });
 });

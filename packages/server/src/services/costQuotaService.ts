@@ -363,7 +363,12 @@ export async function estimateTurnCents(
   const capped = new Prisma.Decimal(maxTotalTokens);
   if (pricing) {
     const blended = Prisma.Decimal.max(pricing.inputCostPerToken, pricing.outputCostPerToken);
-    return Math.ceil(centsRound(blended.times(capped)));
+    // CR-01 (2026-12-13 review): `inputCostPerToken`/`outputCostPerToken` are
+    // per-token CURRENCY values (modelPricingService.calculateCost multiplies
+    // them by token counts to get the cost). `costToCents` owns the only ×100
+    // boundary; passing the raw product through `centsRound` reserved a priced
+    // model at 1/100th of its cents, because it rounded a USD amount.
+    return costToCents(blended.times(capped));
   }
   warnFallbackOnce(model ?? "unknown");
   const rates = await getFallbackRatesCents();
@@ -978,10 +983,14 @@ export async function resolveIngestEmbedding(principalId: string): Promise<Inges
   try {
     const pricing = await getModelPricingForUser(principalId, providerInfo.id, model);
     const rates = await getFallbackRatesCents();
-    const inputCentsPerMillion = pricing
-      ? new Prisma.Decimal(pricing.inputCostPerToken).times(1_000_000)
-      : rates.inputCentsPerMillion;
-    rate = inputCentsPerMillion.div(1_000_000);
+    // CR-01 (2026-12-13 review): per-token CURRENCY → per-token CENTS is a
+    // ×100 conversion; the ×1e6/÷1e6 pair left the priced arm in USD while the
+    // fallback rates are already cents. The ×100 is Decimal-exact, so a
+    // sub-cent per-token price keeps its full precision instead of rounding
+    // to zero.
+    rate = pricing
+      ? new Prisma.Decimal(pricing.inputCostPerToken).times(100)
+      : rates.inputCentsPerMillion.div(1_000_000);
   } catch (err: unknown) {
     const rates = await getFallbackRatesCents();
     rate = rates.inputCentsPerMillion.div(1_000_000);

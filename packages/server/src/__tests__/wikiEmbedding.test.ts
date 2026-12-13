@@ -30,6 +30,16 @@ jest.mock("../services/systemConfigService", () => ({
 
 jest.mock("axios");
 
+// CR-02 (2026-12-13 review): the hold-and-settle seam is observed directly —
+// an unchanged page must neither reserve nor dispatch, and a dispatched page
+// must settle even when the metadata transition loses a race.
+jest.mock("../services/costQuotaService", () => ({
+  reserveIngestHold: jest.fn(async () => ({ costHoldId: "cost-hold", tokenHoldId: "token-hold" })),
+  settleCostHold: jest.fn(async () => undefined),
+  settleEmbedRunHold: jest.fn(async () => undefined),
+}));
+
+import crypto from "crypto";
 import axios from "axios";
 import prisma from "../utils/prisma";
 import {
@@ -37,6 +47,7 @@ import {
   indexAllWikiPages,
   deleteWikiVectors,
 } from "../services/wikiEmbeddingService";
+import { reserveIngestHold, settleCostHold, settleEmbedRunHold } from "../services/costQuotaService";
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
@@ -176,5 +187,70 @@ describe("deleteWikiVectors", () => {
         data: { vectorContentHash: null, vectorProvider: null, lastIndexedAt: null },
       })
     );
+  });
+});
+
+// CR-02 (2026-12-13 review): the collector re-embeds every call, so an
+// unchanged reindex must be skipped BEFORE the reserve and the dispatch; and a
+// dispatched page must settle its reported usage even when the metadata
+// transition loses a concurrency race.
+describe("indexWikiPage — cost settle (CR-02)", () => {
+  const expectedHash = crypto.createHash("sha256").update(BODY_TEXT).digest("hex");
+
+  it("unchanged page: no dispatch, no reserve, no settle, no metadata write", async () => {
+    (prisma.archivePage.findUnique as jest.Mock).mockResolvedValue({
+      vectorContentHash: expectedHash,
+      vectorProvider: "lancedb",
+    });
+
+    await indexWikiPage(ARCHIVE_ID, PAGE_ID, PAGE_SLUG, PAGE_TITLE, BODY_TEXT, "user-1");
+
+    expect(mockedAxios.post).not.toHaveBeenCalled();
+    expect(reserveIngestHold).not.toHaveBeenCalled();
+    expect(settleCostHold).not.toHaveBeenCalled();
+    expect(settleEmbedRunHold).not.toHaveBeenCalled();
+    expect(prisma.archivePage.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("changed page: settles the reported usage even when the transition loses the race", async () => {
+    (prisma.archivePage.findUnique as jest.Mock).mockResolvedValue({
+      vectorContentHash: "stale-hash",
+      vectorProvider: "lancedb",
+    });
+    mockedAxios.post.mockResolvedValue({
+      data: {
+        status: "completed",
+        chunkCount: 2,
+        usage: { embeddingTokens: 1234, model: "text-embedding-3-small" },
+      },
+    });
+    (prisma.archivePage.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+    await indexWikiPage(ARCHIVE_ID, PAGE_ID, PAGE_SLUG, PAGE_TITLE, BODY_TEXT, "user-1");
+
+    expect(reserveIngestHold).toHaveBeenCalledWith("user-1", Buffer.byteLength(BODY_TEXT, "utf8"));
+    expect(settleEmbedRunHold).toHaveBeenCalledWith(
+      "cost-hold",
+      "token-hold",
+      "user-1",
+      expect.objectContaining({
+        embeddingTokens: 1234,
+        model: "text-embedding-3-small",
+        workspaceId: `archive:${ARCHIVE_ID}`,
+      })
+    );
+    expect(settleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("provider switch re-embeds (hash matches but provider differs)", async () => {
+    (prisma.archivePage.findUnique as jest.Mock).mockResolvedValue({
+      vectorContentHash: expectedHash,
+      vectorProvider: "qdrant",
+    });
+    mockedAxios.post.mockResolvedValue({ data: { status: "completed", chunkCount: 1 } });
+
+    await indexWikiPage(ARCHIVE_ID, PAGE_ID, PAGE_SLUG, PAGE_TITLE, BODY_TEXT);
+
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
   });
 });
