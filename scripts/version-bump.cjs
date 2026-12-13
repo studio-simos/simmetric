@@ -148,9 +148,8 @@ function main(argv) {
 
     let updated
     if (rel.endsWith('.json')) {
-      let parsed
       try {
-        parsed = JSON.parse(content)
+        JSON.parse(content)
       } catch (e) {
         console.error('✗ ' + rel + ': cannot parse — ' + e.message)
         return 1
@@ -164,7 +163,6 @@ function main(argv) {
         console.error('✗ ' + rel + ': no top-level version field to bump')
         return 1
       }
-      parsed.version = version
       updated = content.replace(versionField, '$1' + version + '$2')
     } else if (rel.endsWith('Cargo.toml')) {
       updated = bumpCargoToml(content, version)

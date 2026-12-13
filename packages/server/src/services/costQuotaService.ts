@@ -58,19 +58,12 @@ import type {
   SettleHoldOptions,
   UsageReserveInput,
 } from "@simmetric-chat/shared";
-import { prisma as _prismaTypeOnly } from "../utils/prisma";
 import { QuotaError, windowStart, resetTokenQuota, resolveTokenQuota } from "./quotaService";
 // The two raw settings cross the seam through the new
 // leaf module — never through `costEnforcementSeam.ts`, which stays
 // byte-for-byte at its Phase 18 contract.
 import { hasCostEnforcementProvider, resolveCostEnforcement } from "./costEnforcementSeam";
 import { readCostResolutionInput } from "./costResolutionInput";
-
-void _prismaTypeGuard;
-function _prismaTypeGuard(): void {
-  // Type-only guard: keeps the `prisma` default-import above the only source
-  // (utils/prisma) — never a second client instance.
-}
 
 /** The cost meter kind — additively riding QuotaReset.kind + state tables
  * (repo A4: string, not enum). */

@@ -189,7 +189,7 @@
       // as an unused file at HEAD. Per-file, never a glob.
       "scripts/tauri/check-doc-artifacts.cjs",
       // v0.39.2: verify-bundle.cjs is a CLI gate invoked by the CI and release
-      // workflows, but its step now runs it as `timeout --signal=KILL 900 node
+      // workflows, but its step now runs it as `timeout --signal=KILL 300 node
       // scripts/tauri/verify-bundle.cjs > "$LOG"`, a shape knip's GitHub
       // Actions parser does not read as an invocation. The sibling self-test
       // still imports the module, so the file stays reachable; declaring it an
@@ -208,7 +208,12 @@
       // Phase 267 (plan 02, forward fix): compose-url-check's exports are read
       // only by compose-url-check.test.cjs; knip does not trace the CJS
       // destructured require, so the gate read as dead. Per-file, never a glob.
-      "scripts/compose-url-check.cjs"],
+      "scripts/compose-url-check.cjs",
+      // Phase 267 (plan 04, forward fix): checkAccept/extractSection/
+      // REQUIRED_GHSA are consumed only by dependency-accept-check.test.cjs,
+      // which builds the require path at runtime — same untraceable seam
+      // class. Per-file, never a glob.
+      "scripts/dependency-accept-check.cjs"],
     "entry": ["turbo.json", "scripts/*"],
       // Root production deps:
       //  - @simmetric-chat/enterprise: the loader require.resolve()s this
