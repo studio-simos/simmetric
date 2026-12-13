@@ -31,6 +31,14 @@ jest.mock("../config/env", () => ({
     SERVER_PORT: 3000,
     SESSION_EXPIRY: 86400000,
     ALLOW_REGISTRATION: true,
+    // T-267-12 / D-03: this file eagerly imports ../index, so push.ts's
+    // module-load initVapid() runs against this production-shaped mock. A
+    // production boot must carry a persistent VAPID pair (resolveVapidKeys
+    // throws otherwise); a test-only generated pair keeps the mock complete
+    // without weakening the production fail-loud contract.
+    VAPID_PUBLIC_KEY:
+      "BETXTQzr0AtNQBAU0iph79tLxjV6C0pSbwh6hM639SQYWRmiNE7ZQtDFLpMZmfmrjn7CkjhPR4-ad3u_hQVUWUY",
+    VAPID_PRIVATE_KEY: "cxmlCpiM5pi1k7xSQVrH_0mK7CBGXNQ3mhYnAZ1qIcI",
   })),
 }));
 
