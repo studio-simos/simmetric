@@ -24,9 +24,10 @@ requests.
 3. [Cohorts](#cohorts)
 4. [Exclusions](#exclusions)
 5. [Release age](#release-age)
-6. [What Renovate does not do](#what-renovate-does-not-do)
-7. [Before merging a Renovate pull request](#before-merging-a-renovate-pull-request)
-8. [Disabling Renovate](#disabling-renovate)
+6. [Accepted advisories](#accepted-advisories)
+7. [What Renovate does not do](#what-renovate-does-not-do)
+8. [Before merging a Renovate pull request](#before-merging-a-renovate-pull-request)
+9. [Disabling Renovate](#disabling-renovate)
 
 ---
 
@@ -149,6 +150,41 @@ policy, not two thresholds to keep in sync by hand.
 devDependencies to exact versions. The local rules override both: the npm
 release-age is reset to one day, and devDependencies keep the caret convention
 (`rangeStrategy: "replace"`) restored in Phase 253.
+
+## Accepted advisories
+
+An advisory that is deliberately **not** remediated is recorded here with the
+date, the reason, and the condition that lifts the accept. Nothing else carries
+an "accepted" status; an entry that leaves this section is a silent ignore. The
+section is pinned by `scripts/dependency-accept-check.cjs`, which
+`pnpm check:scripts` runs in CI and in `check:push`, so the entry below cannot
+drift away without turning the gate red.
+
+### 2026-12-13 — `css-what@6.2.2` (3 moderate)
+
+- **Advisories:** GHSA-4x64-245j-54h4 (raw CSS structural delimiters accepted
+  and re-emitted — scope escape / CSS injection in consumers),
+  GHSA-2xp8-p559-r942 (deeply nested selectors overflow the parser call stack),
+  GHSA-9j36-46c5-8qff (serializing deeply nested selector ASTs exhausts the call
+  stack). All three are fixed in `css-what@8.1.0`.
+- **Chain:** `@preact/preset-vite` → `vite-prerender-plugin` →
+  `node-html-parser` → `css-select@5.2.2` → `css-what@6.2.2`, rooted in
+  `packages/widget`. It is **dev-only**: the chain belongs to the widget build
+  tooling (the prerender step of `build:widget`) and is never shipped in the
+  widget bundle or any runtime artifact; `pnpm audit --prod` reports zero
+  advisories.
+- **Why not bump:** `css-what@8.1.0` is `"type": "module"` with an ESM-only
+  `exports` map (`{"default": "./dist/index.js"}`, no `require` condition),
+  while its consumer `css-select@5.2.2` is CommonJS (`main: "lib/index.js"`)
+  and `require()`s it. An override to 8.1.0 breaks the widget build at require
+  time — an ESM-only package in a CJS chain is a blocking compatibility failure
+  for this project's module invariant, not a licence or maintenance problem
+  (both packages are BSD-2-Clause and actively maintained).
+- **Unlock condition:** revisit when upstream `vite-prerender-plugin` moves to
+  `node-html-parser >= 9` / `css-select >= 7`, so the lockfile resolves a
+  patched `css-what` with no override. Then this entry is deleted.
+- **Alert disposition:** the owner dismisses the three Dependabot alerts on
+  GitHub as "not used in production" with this rationale.
 
 ## What Renovate does not do
 
