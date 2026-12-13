@@ -297,18 +297,34 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
     if (statusMessage) updateData.statusMessage = statusMessage;
     if (typeof parsed.data.progress === "number") updateData.progress = parsed.data.progress;
 
-    // The terminal transition is CONDITIONAL. With the
-    // empty-hold settle arm enabled a retried terminal callback would write a
-    // second priced row and a second refund, so the transitioned row count is
-    // the ONLY idempotency guard (no migration, no idempotencyKey, no unique
-    // constraint). The progress notify keeps the idempotent legacy write.
+    // The transition is CONDITIONAL on BOTH arms. With the empty-hold settle
+    // arm enabled a retried terminal callback would write a second priced row
+    // and a second refund, so the transitioned row count is the ONLY
+    // idempotency guard (no migration, no idempotencyKey, no unique
+    // constraint). The progress notify carries the SAME terminal guard: a late
+    // or out-of-order progress callback must never reopen a document that has
+    // already reached a terminal state (WR-01, 267). `transitioned` stays true
+    // on the progress arm — a progress-only callback settles no hold.
     let document: Awaited<ReturnType<typeof prisma.document.findUnique>>;
     let transitioned = true;
     if (isProgressNotify) {
-      document = await prisma.document.update({
-        where: { id: req.params.documentId as string },
+      await prisma.document.updateMany({
+        where: {
+          id: req.params.documentId as string,
+          status: { notIn: ["completed", "failed", "cancelled"] },
+        },
         data: updateData,
       });
+      // Re-read the FULL row in every arm — a terminal document keeps its
+      // stored status, and the collector still gets the unchanged row with 200
+      // (no retry storm). The guard's count is deliberately not consulted:
+      // the progress arm never settles.
+      document = await prisma.document.findUnique({
+        where: { id: req.params.documentId as string },
+      });
+      if (!document) {
+        throw new Error("Document not found");
+      }
     } else {
       const transition = await prisma.document.updateMany({
         where: {

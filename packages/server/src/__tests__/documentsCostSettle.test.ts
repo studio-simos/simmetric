@@ -252,4 +252,30 @@ describe("PUT /api/documents/:id/status — terminal ledger settle", () => {
     expect(mockedPrisma.workspaceTokenUsage.create).not.toHaveBeenCalled();
     expect(enforcement.settleCostHold).not.toHaveBeenCalled();
   });
+
+  it("Test 6 (WR-01): a late progress callback cannot reopen a terminal document", async () => {
+    // The terminal guard turns the progress write into a count-0 no-op; the
+    // pre-read snapshot is NOT the guard (the write itself is conditional).
+    mockedPrisma.document.updateMany.mockResolvedValue({ count: 0 });
+    mockedPrisma.document.findUnique.mockResolvedValue(docFixture({ status: "completed" }));
+
+    const res = await callback({ status: "processing", progress: 42 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(expect.objectContaining({ id: "doc-1", status: "completed" }));
+    expect(mockedPrisma.document.updateMany).toHaveBeenCalledWith({
+      where: { id: "doc-1", status: { notIn: ["completed", "failed", "cancelled"] } },
+      data: expect.objectContaining({ status: "processing", progress: 42 }),
+    });
+    // No unconditional write, no ledger row for a progress notify.
+    expect(mockedPrisma.document.update).not.toHaveBeenCalled();
+    expect(mockedPrisma.workspaceTokenUsage.create).not.toHaveBeenCalled();
+
+    // A following terminal retry (also count 0) is still a no-op.
+    mockedPrisma.document.updateMany.mockResolvedValue({ count: 0 });
+    const retry = await callback({ status: "completed", usage: USAGE });
+    expect(retry.status).toBe(200);
+    expect(mockedPrisma.workspaceTokenUsage.create).not.toHaveBeenCalled();
+    expect(enforcement.settleCostHold).not.toHaveBeenCalled();
+  });
 });
