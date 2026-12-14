@@ -96,15 +96,16 @@ describe("cost source matrix — integer-micros comparator", () => {
       balancedTotals({ widgetConnector: { USD: "10.010001" } }),
     );
     expect(breach.containment).toHaveLength(1);
-    expect(breach.containment[0].verdict).toBe("MISMATCH");
-    expect(breach.containment[0].deltaMicros).toBe(10001);
+    const breachRow = breach.containment[0] as ContainmentRow;
+    expect(breachRow.verdict).toBe("MISMATCH");
+    expect(breachRow.deltaMicros).toBe(10001);
     expect(breach.exitCode).toBe(1);
 
     // Equal to the ledger, or exactly one cent over, is contained.
     const contained = compareSpendSources(
       balancedTotals({ widgetConnector: { USD: "10.010000" } }),
     );
-    expect(contained.containment[0].verdict).toBe("OK");
+    expect((contained.containment[0] as ContainmentRow).verdict).toBe("OK");
     expect(contained.exitCode).toBe(0);
   });
 

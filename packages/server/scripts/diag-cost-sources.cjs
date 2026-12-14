@@ -380,6 +380,119 @@ async function main() {
     binds
   );
 
+  // ─── D-17 report buckets (read-only, never gating) ─────────────────────
+  // unpricedRows: rows with no cost at all. The chip's unpriced arm is an
+  // assistant message that carries a `cost` object but no total; a message
+  // with no cost object never entered the surface.
+  const ledgerUnpricedRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM workspace_token_usage r
+      WHERE ${LEDGER_FILTERS}
+        AND r."totalCost" IS NULL`,
+    binds
+  );
+
+  const chipUnpricedRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM chat_messages m
+       JOIN chats c ON c.id = m."chatId"
+      WHERE ${CHIP_FILTERS}
+        AND m.role = 'assistant'
+        AND (m.metadata::jsonb ? 'cost')
+        AND (${CHIP_TOTAL_COST} IS NULL OR ${CHIP_TOTAL_COST} = '')
+        AND ${IN_POPULATION("m")}`,
+    binds
+  );
+
+  // nullCurrencyRows: priced rows with a null or empty currency. Every
+  // equality arm excludes these, so they can never move a delta.
+  const ledgerNullCurrencyRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM workspace_token_usage r
+      WHERE ${LEDGER_FILTERS}
+        AND r."totalCost" IS NOT NULL
+        AND NOT ${PRICED_CURRENCY('r."currency"')}`,
+    binds
+  );
+
+  const chipNullCurrencyRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM chat_messages m
+       JOIN chats c ON c.id = m."chatId"
+      WHERE ${CHIP_FILTERS}
+        AND m.role = 'assistant'
+        AND ${CHIP_TOTAL_COST} IS NOT NULL
+        AND ${CHIP_TOTAL_COST} <> ''
+        AND NOT ${PRICED_CURRENCY(CHIP_CURRENCY)}
+        AND ${IN_POPULATION("m")}`,
+    binds
+  );
+
+  const rollupNullCurrencyRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM workspace_token_usage r
+      WHERE ${rollupFilters(false)}
+        AND r."totalCost" IS NOT NULL
+        AND NOT ${PRICED_CURRENCY('r."currency"')}`,
+    binds
+  );
+
+  // orphanRows: priced rows outside the conversation-linked population. The
+  // ledger has no message link, so soft-deleted MESSAGES stay on both sides of
+  // Group A and are counted separately, for visibility only.
+  const orphanRes = await pool.query(
+    `WITH orphan AS (
+       SELECT r."chatId" AS chat_id,
+              EXISTS (SELECT 1 FROM chats oc WHERE oc.id = r."chatId") AS chat_exists,
+              EXISTS (SELECT 1 FROM chats oc WHERE oc.id = r."chatId" AND oc."deletedAt" IS NOT NULL) AS chat_deleted
+         FROM workspace_token_usage r
+        WHERE ${LEDGER_FILTERS}
+          AND r."totalCost" IS NOT NULL
+          AND ${PRICED_CURRENCY('r."currency"')}
+     )
+     SELECT
+       COUNT(*) FILTER (WHERE chat_id IS NULL) AS chatless,
+       COUNT(*) FILTER (WHERE chat_id IS NOT NULL AND NOT chat_exists) AS dangling_chat,
+       COUNT(*) FILTER (WHERE chat_id IS NOT NULL AND chat_deleted) AS soft_deleted_chat
+       FROM orphan`,
+    binds
+  );
+
+  const softDeletedMessageRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM chat_messages m
+       JOIN chats c ON c.id = m."chatId"
+      WHERE ${CHIP_FILTERS}
+        AND m.role = 'assistant'
+        AND m."deletedAt" IS NOT NULL
+        AND ${CHIP_TOTAL_COST} IS NOT NULL
+        AND ${CHIP_TOTAL_COST} <> ''
+        AND ${PRICED_CURRENCY(CHIP_CURRENCY)}
+        AND ${IN_POPULATION("m")}`,
+    binds
+  );
+
+  // rollupFallback: the explanatory context of the quota read seam. The
+  // rollup re-prices foreign-currency and unpriced rows through the SC-4
+  // fallback by design; those counts explain a delta, they never gate.
+  const rollupUnpricedRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM workspace_token_usage r
+      WHERE ${rollupFilters(false)}
+        AND r."totalCost" IS NULL`,
+    binds
+  );
+
+  // defaultOrg: the explicit unattributable bucket (267/WR-05, D-01). A
+  // report bucket, not one of the five arms, so it carries its own bind list.
+  const defaultOrgRes = await pool.query(
+    `SELECT COUNT(*) AS rows
+       FROM workspace_token_usage r
+      WHERE r."organizationId" = $1::uuid
+        AND r."createdAt" >= $2::timestamp`,
+    [DEFAULT_ORG_ID, sinceUtc]
+  );
+
   await pool.end();
 
   const totals = {
@@ -411,6 +524,47 @@ async function main() {
     "widget-connector": { groupA: toSourceRows(wcRes.rows) },
   };
 
+  const rollupBRows = toSourceRows(rollupBRes.rows);
+  let dominantCurrency = null;
+  let dominantCount = 0;
+  for (const row of rollupBRows) {
+    if (row.rows > dominantCount) {
+      dominantCurrency = row.currency;
+      dominantCount = row.rows;
+    }
+  }
+  const foreignCurrencyRows = rollupBRows
+    .filter((row) => row.currency !== dominantCurrency)
+    .reduce((sum, row) => sum + row.rows, 0);
+
+  const unpricedRows = {
+    ledger: Number(ledgerUnpricedRes.rows[0].rows),
+    chip: Number(chipUnpricedRes.rows[0].rows),
+  };
+  const nullCurrencyRows = {
+    ledger: Number(ledgerNullCurrencyRes.rows[0].rows),
+    chip: Number(chipNullCurrencyRes.rows[0].rows),
+    // The panel is the same ledger aggregate under the same predicate, so its
+    // null/empty-currency exclusion is the ledger's count by construction.
+    panel: Number(ledgerNullCurrencyRes.rows[0].rows),
+    rollup: Number(rollupNullCurrencyRes.rows[0].rows),
+  };
+  const orphanRows = {
+    chatless: Number(orphanRes.rows[0].chatless),
+    danglingChat: Number(orphanRes.rows[0].dangling_chat),
+    softDeletedChat: Number(orphanRes.rows[0].soft_deleted_chat),
+    softDeletedMessage: Number(softDeletedMessageRes.rows[0].rows),
+  };
+  const rollupFallback = {
+    dominantCurrency,
+    foreignCurrencyRows,
+    unpricedRows: Number(rollupUnpricedRes.rows[0].rows),
+  };
+  const defaultOrg = {
+    bucket: DEFAULT_ORG_BUCKET,
+    rows: Number(defaultOrgRes.rows[0].rows),
+  };
+
   const report = {
     windowDays: DAYS,
     since,
@@ -419,6 +573,11 @@ async function main() {
     sources,
     deltas: { groupA: matrix.groupA, groupB: matrix.groupB },
     containment: matrix.containment,
+    unpricedRows,
+    nullCurrencyRows,
+    orphanRows,
+    rollupFallback,
+    defaultOrg,
   };
 
   const mismatches =
@@ -468,6 +627,26 @@ async function main() {
     for (const row of matrix.containment) {
       console.log(`| ${row.currency} | ${row.widgetConnector} | ${row.ledger} | ${row.deltaCents} | ${row.verdict} |`);
     }
+
+    console.log("\n## Buckets\n");
+    console.log("| bucket | value |");
+    console.log("|---|---|");
+    console.log(`| unpricedRows.ledger | ${unpricedRows.ledger} |`);
+    console.log(`| unpricedRows.chip | ${unpricedRows.chip} |`);
+    console.log(`| nullCurrencyRows.ledger | ${nullCurrencyRows.ledger} |`);
+    console.log(`| nullCurrencyRows.chip | ${nullCurrencyRows.chip} |`);
+    console.log(`| nullCurrencyRows.panel | ${nullCurrencyRows.panel} |`);
+    console.log(`| nullCurrencyRows.rollup | ${nullCurrencyRows.rollup} |`);
+    console.log(`| orphanRows.chatless | ${orphanRows.chatless} |`);
+    console.log(`| orphanRows.danglingChat | ${orphanRows.danglingChat} |`);
+    console.log(`| orphanRows.softDeletedChat | ${orphanRows.softDeletedChat} |`);
+    console.log(`| orphanRows.softDeletedMessage | ${orphanRows.softDeletedMessage} |`);
+    console.log(`| rollupFallback.dominantCurrency | ${rollupFallback.dominantCurrency ?? "N/A"} |`);
+    console.log(`| rollupFallback.foreignCurrencyRows | ${rollupFallback.foreignCurrencyRows} |`);
+    console.log(`| rollupFallback.unpricedRows | ${rollupFallback.unpricedRows} |`);
+    console.log(`| defaultOrg.bucket | ${defaultOrg.bucket} |`);
+    console.log(`| defaultOrg.rows | ${defaultOrg.rows} |`);
+    console.log("# null/empty-currency priced rows are excluded from every equality arm and from containment.");
 
     console.log(`\n# verdict: ${mismatches === 0 ? "ALL OK (within 1 cent)" : `MISMATCH ×${mismatches} — the rows above`}`);
   }
