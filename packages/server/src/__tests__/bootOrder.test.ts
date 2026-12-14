@@ -1505,3 +1505,32 @@ describe("index.ts boot order — image-generation scheduler (Phase 263, D-01)",
     );
   });
 });
+
+// Phase 31 (FLOW-02, D-09): the source-level arm of the deferred-bind
+// contract. `server.listen(...)` is the ONLY bind in the process and the LAST
+// boot statement — it must follow `mountCatchAlls(app)`, whose catch-alls are
+// the final mount. The scan reads CODE only (codeOnlyLines) so a docblock that
+// names `server.listen` in prose cannot satisfy it, and a reordering that
+// binds before the catch-alls turns this red.
+describe("bootServer.ts deferred bind — server.listen after mountCatchAlls (FLOW-02, D-09)", () => {
+  const lines = codeOnlyLines(readBootServerSource());
+
+  const catchAllsLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*(?:deps\.)?mountCatchAlls\s*\(\s*app\s*\)/,
+  );
+  const listenLine = lineNumberOfFirstMatch(lines, /^\s*server\.listen\s*\(/);
+
+  test("mountCatchAlls(app) is present in the boot chain", () => {
+    expect(catchAllsLine).toBeGreaterThan(0);
+  });
+
+  test("server.listen( is present in the boot chain", () => {
+    expect(listenLine).toBeGreaterThan(0);
+  });
+
+  test("server.listen is the LAST boot step — after mountCatchAlls(app)", () => {
+    expect(catchAllsLine).toBeGreaterThan(0);
+    expect(listenLine).toBeGreaterThan(catchAllsLine);
+  });
+});
