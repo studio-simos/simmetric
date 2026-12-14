@@ -5,10 +5,11 @@
 
 import { useTranslation } from "react-i18next";
 
+import { formatSpendAmount } from "@simmetric-chat/shared/utils/formatSpend";
+
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatCurrencyAmount } from "@/lib/currency";
 import type { QuotaCost, QuotaStorage } from "@/lib/quota-types";
 import { useMyQuota } from "@/queries/use-quota";
 
@@ -17,7 +18,9 @@ import { useMyQuota } from "@/queries/use-quota";
 const BYTES_PER_GB = 1_000_000_000;
 
 function eur(cents: number, locale: string): string {
-  return formatCurrencyAmount(cents / 100, "EUR", locale);
+  // The amount and currency are always present here, so the null union is
+  // unreachable; the empty fallback keeps the helper's string contract.
+  return formatSpendAmount(cents / 100, "EUR", { locale }) ?? "";
 }
 
 function gb(bytes: number, locale: string): string {

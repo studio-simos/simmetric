@@ -30,8 +30,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { formatSpendAmount } from "@simmetric-chat/shared/utils/formatSpend";
+
 import { ApiError } from "@/lib/api";
-import { formatCurrencyAmount } from "@/lib/currency";
 import type { QuotaSource } from "@/lib/quota-types";
 import type { AdminUser } from "@/lib/user-types";
 import {
@@ -45,7 +46,9 @@ import {
 const BYTES_PER_GB = 1_000_000_000;
 
 function money(amountEur: number, locale: string): string {
-  return formatCurrencyAmount(amountEur, "EUR", locale);
+  // The amount and currency are always present here, so the null union is
+  // unreachable; the empty fallback keeps the helper's string contract.
+  return formatSpendAmount(amountEur, "EUR", { locale }) ?? "";
 }
 
 function formatGb(bytes: number, locale: string): string {
