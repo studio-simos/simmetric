@@ -39,6 +39,7 @@
 import "./helpers/setupEnv";
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   getTestPrisma,
@@ -464,9 +465,21 @@ interface OrphanWorld {
   softDeletedChatId: string;
 }
 
+interface BucketWorld {
+  workspaceId: string;
+  chatId: string;
+}
+
+interface IsolationWorld {
+  workspaceId: string;
+  currency: string;
+}
+
 let worldA: CleanWorld;
 let worldB: SingleWorld;
 let worldC: OrphanWorld;
+let worldD: BucketWorld;
+let worldE: IsolationWorld;
 
 beforeAll(async () => {
   try {
@@ -561,6 +574,61 @@ beforeAll(async () => {
       liveChatId: chatCLive,
       softDeletedChatId: chatCDeleted,
     };
+
+    // ── World D: report buckets ───────────────────────────────────────────
+    const userD = await seedUser("d1");
+    const projectD = await seedProject(userD, "d-project");
+    const workspaceD = await seedWorkspace(projectD, "d-workspace");
+    const chatD1 = await seedChat(workspaceD, "d-chat-1");
+    // Unpriced ledger row (never enters an equality arm) + unpriced chip.
+    await seedUsage({
+      userId: userD,
+      workspaceId: workspaceD,
+      chatId: chatD1,
+      currency: "USD",
+      totalCost: null,
+    });
+    await seedChip(chatD1, { currency: "USD" });
+    // Priced row with a NULL currency: excluded everywhere, reported only.
+    await seedUsage({
+      userId: userD,
+      workspaceId: workspaceD,
+      chatId: chatD1,
+      currency: null,
+      totalCost: "4.000000",
+    });
+    // Chat-less priced row (belongs to no conversation).
+    await seedUsage({
+      userId: userD,
+      workspaceId: workspaceD,
+      chatId: null,
+      currency: "USD",
+      totalCost: "2.000000",
+    });
+    // Dangling chat priced row (chat id that has no chat row).
+    await seedUsage({
+      userId: userD,
+      workspaceId: workspaceD,
+      chatId: randomUUID(),
+      currency: "USD",
+      totalCost: "1.000000",
+    });
+    worldD = { workspaceId: workspaceD, chatId: chatD1 };
+
+    // ── World E: isolation — a currency that exists nowhere else ─────────
+    const userE = await seedUser("e1");
+    const projectE = await seedProject(userE, "e-project");
+    const workspaceE = await seedWorkspace(projectE, "e-workspace");
+    const chatE1 = await seedChat(workspaceE, "e-chat-1");
+    await seedUsage({
+      userId: userE,
+      workspaceId: workspaceE,
+      chatId: chatE1,
+      currency: "GBP",
+      totalCost: "9.000000",
+    });
+    await seedChip(chatE1, { totalCost: "9.000000", currency: "GBP" });
+    worldE = { workspaceId: workspaceE, currency: "GBP" };
   } catch (err) {
     // The loud-fail contract: an outage or a schema drift must never surface
     // as a green suite that ran zero assertions.
@@ -744,6 +812,122 @@ describe("spend cross-check — connector-linked chats (D-01, D-18)", () => {
     expect(report.containment[0]?.verdict).toBe("OK");
     // Nothing about the live control reaches the orphan buckets.
     expect(report.orphanRows.softDeletedChat).toBe(1);
+    expectAllOk(report);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Task 3 — buckets and filters (D-04, D-16, D-17, D-20)
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe("spend cross-check — report buckets (D-16, D-17)", () => {
+  it("counts unpriced, null-currency, chatless and dangling rows without moving a delta", () => {
+    const outcome = runDiag(["--workspace", worldD.workspaceId]);
+    expectStatus(outcome, 0);
+    const report = expectReport(outcome);
+
+    expect(report.unpricedRows).toEqual({ ledger: 1, chip: 1 });
+    expect(report.nullCurrencyRows).toEqual({
+      ledger: 1,
+      chip: 0,
+      panel: 1,
+      rollup: 1,
+    });
+    expect(report.orphanRows).toMatchObject({
+      chatless: 1,
+      danglingChat: 1,
+      softDeletedChat: 0,
+    });
+
+    // The null-currency priced row never meets a USD group: Group A is empty
+    // (unpriced/null/chatless/dangling rows are all outside the population).
+    expect(report.deltas.groupA).toEqual([]);
+
+    // The chat-less and dangling-chat rows ARE priced rows: they belong to
+    // Group B on all three arms (2.00 + 1.00 = 3.00 USD, 2 rows).
+    for (const source of ["ledger", "panel", "rollup"]) {
+      const rows = sourceRows(report, source, "groupB");
+      expect({ source, value: amount(rows, "USD") }).toEqual({
+        source,
+        value: 3,
+      });
+      expect({ source, rows: rowCount(rows, "USD") }).toEqual({
+        source,
+        rows: 2,
+      });
+    }
+    expect(report.deltas.groupB.every((row) => row.verdict === "OK")).toBe(true);
+    expect(report.containment.every((row) => row.verdict === "OK")).toBe(true);
+    // A null currency group never appears in any equality arm.
+    expect(
+      [...report.deltas.groupA, ...report.deltas.groupB].every(
+        (row) => row.currency !== "null" && row.currency !== "",
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("spend cross-check — filters scope every source (D-04, D-20)", () => {
+  it("--workspace reports only that workspace and leaks no other currency", () => {
+    const outcome = runDiag(["--workspace", worldA.workspaceId]);
+    expectStatus(outcome, 0);
+    const report = expectReport(outcome);
+
+    expect(report.workspace).toBe(worldA.workspaceId);
+    // World E's GBP rows exist in the same database and must not leak.
+    expect(worldE.currency).toBe("GBP");
+    expect(JSON.stringify(report)).not.toContain(worldE.currency);
+    expect(amount(sourceRows(report, "ledger", "groupA"), "USD")).toBeCloseTo(1.35, 6);
+    expect(amount(sourceRows(report, "ledger", "groupA"), "EUR")).toBeCloseTo(3.25, 6);
+  });
+
+  it("--chat projects chip, panel, rollup and widget/connector to the chat", () => {
+    const outcome = runDiag([
+      "--workspace",
+      worldA.workspaceId,
+      "--chat",
+      worldA.chatA2,
+    ]);
+    expectStatus(outcome, 0);
+    const report = expectReport(outcome);
+
+    expect(report.chat).toBe(worldA.chatA2);
+
+    // Chat A2 carries USD 0.10 and EUR 0.50; A1's 1.25/2.75 must not appear.
+    const ledgerA = sourceRows(report, "ledger", "groupA");
+    expect(amount(ledgerA, "USD")).toBeCloseTo(0.1, 6);
+    expect(amount(ledgerA, "EUR")).toBeCloseTo(0.5, 6);
+    expect(rowCount(ledgerA, "USD")).toBe(1);
+    expect(rowCount(ledgerA, "EUR")).toBe(1);
+
+    // Chip equals the chat's messages.
+    const chipA = sourceRows(report, "chip", "groupA");
+    expect(amount(chipA, "USD")).toBeCloseTo(0.1, 6);
+    expect(amount(chipA, "EUR")).toBeCloseTo(0.5, 6);
+
+    // Panel equals the chat's ledger rows.
+    const panelA = sourceRows(report, "panel", "groupA");
+    expect(amount(panelA, "USD")).toBeCloseTo(0.1, 6);
+    expect(amount(panelA, "EUR")).toBeCloseTo(0.5, 6);
+
+    // Rollup is the chat owner's projection (the user stamped on the chat's
+    // ledger rows): A2's owner holds no other rows, so it equals the chat.
+    const rollupA = sourceRows(report, "rollup", "groupA");
+    expect(amount(rollupA, "USD")).toBeCloseTo(0.1, 6);
+    expect(amount(rollupA, "EUR")).toBeCloseTo(0.5, 6);
+
+    // Widget/connector is the chat's linked rows.
+    const widget = sourceRows(report, "widget-connector", "groupA");
+    expect(amount(widget, "USD")).toBeCloseTo(0.1, 6);
+    expect(amount(widget, "EUR")).toBeCloseTo(0.5, 6);
+
+    // Group B is scoped to the same chat.
+    for (const source of ["ledger", "panel", "rollup"]) {
+      const rows = sourceRows(report, source, "groupB");
+      expect(amount(rows, "USD")).toBeCloseTo(0.1, 6);
+      expect(amount(rows, "EUR")).toBeCloseTo(0.5, 6);
+    }
+
     expectAllOk(report);
   });
 });
