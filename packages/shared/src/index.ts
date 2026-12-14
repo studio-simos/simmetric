@@ -33,6 +33,11 @@ export * from "./utils/naming";
 // Phase 221 (PRIVLOG-01): the privacy-ledger destination classifier (pure,
 // no DNS) — isLocalDestination.
 export * from "./utils/localDestination";
+// Phase 268 (SPEND-VERIFY-03, D-08): Decision C spend formatter — pure Intl,
+// i18n-free. Node/collector consumers use this barrel export; the frontend
+// client graph must value-import the deep subpath
+// `@simmetric-chat/shared/utils/formatSpend` (browser-barrel guard).
+export * from "./utils/formatSpend";
 
 // Config loaders (Node-consumers only — server/collector/widget; the browser
 // bundle must never value-import this symbol or node:fs enters the graph:
