@@ -11,9 +11,9 @@ import { ChatCostBadge } from "@/components/chat/chat-cost-badge";
 
 describe("ChatCostBadge", () => {
   it("shows the charged amount with a tilde", () => {
-    const { container } = render(<ChatCostBadge cost={{ totalCost: 0.000015, currency: "USD" }} />);
+    const { container } = render(<ChatCostBadge cost={{ totalCost: 1.5, currency: "USD" }} />);
     expect(container.textContent).toContain("≈");
-    expect(container.textContent).toMatch(/0[.,]000015/);
+    expect(container.textContent).toMatch(/1[.,]50/);
   });
 
   it("prefers the billed amount", () => {
@@ -24,14 +24,23 @@ describe("ChatCostBadge", () => {
     expect(container.textContent).not.toMatch(/1[.,]00/);
   });
 
-  it("renders nothing when the price is N/A", () => {
-    const { container } = render(<ChatCostBadge cost={{ totalCost: null, currency: "USD" }} />);
-    expect(container).toBeEmptyDOMElement();
+  it("renders the honesty floor for a sub-cent positive amount", () => {
+    const { container } = render(<ChatCostBadge cost={{ totalCost: 0.000015, currency: "USD" }} />);
+    expect(container.textContent).toContain("≈");
+    expect(container.textContent).toMatch(/<0[.,]0001/);
+    expect(container.textContent).not.toMatch(/0[.,]000015/);
   });
 
-  it("renders nothing without a currency", () => {
+  it("renders N/D when the amount is missing", () => {
+    const { container } = render(<ChatCostBadge cost={{ totalCost: null, currency: "USD" }} />);
+    expect(container.textContent).toContain("≈");
+    expect(container.textContent).toContain("N/D");
+  });
+
+  it("renders N/D when the currency is missing", () => {
     const { container } = render(<ChatCostBadge cost={{ totalCost: 1 }} />);
-    expect(container).toBeEmptyDOMElement();
+    expect(container.textContent).toContain("≈");
+    expect(container.textContent).toContain("N/D");
   });
 
   it("renders nothing when cost is absent", () => {

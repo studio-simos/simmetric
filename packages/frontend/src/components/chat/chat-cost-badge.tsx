@@ -5,19 +5,23 @@
 
 import { useTranslation } from "react-i18next";
 
-import { formatCurrencyAmount } from "@/lib/currency";
+import { formatSpendAmount } from "@simmetric-chat/shared/utils/formatSpend";
+
 import type { ChatCostData } from "@/lib/chat-types";
 
 /**
- * The charged amount for one answer. Server truth only: N/A (no priced total
- * or no currency) renders nothing rather than a fabricated zero.
+ * The charged amount for one answer. Server truth only: an existing cost whose
+ * amount or currency is missing renders the translated N/D rather than
+ * vanishing (D-09), so an unpriced run is distinguishable from a run with no
+ * cost surface at all. An absent cost object still renders nothing.
  */
 export function ChatCostBadge({ cost }: { cost?: ChatCostData | null | undefined }) {
   const { t, i18n } = useTranslation();
-  if (!cost || cost.totalCost == null || !cost.currency) return null;
+  if (!cost) return null;
 
   const charged = cost.billedCost ?? cost.totalCost;
-  const label = formatCurrencyAmount(charged, cost.currency, i18n.language);
+  const formatted = formatSpendAmount(charged, cost.currency, { locale: i18n.language });
+  const label = formatted ?? t("common.notAvailable");
   const aria = t("chat.cost.label", { amount: label });
 
   return (
