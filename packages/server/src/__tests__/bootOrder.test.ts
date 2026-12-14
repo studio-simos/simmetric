@@ -206,10 +206,10 @@ describe("index.ts boot order — setup_wizard_mode (Phase 152, WIZ-02)", () => 
 
 // Phase 162 (ENC-01, D-01): the server must FAIL LOUD at boot when
 // ENCRYPTION_KEY is unset in production — logger.error + process.exit(1),
-// replacing the Phase 157 advisory logger.warn. The hard-default block is
-// placed inside the app.listen callback, AFTER the
-// `logger.info([server] Listening on port` line and BEFORE
-// `await prisma.$connect()` (D-01: fires even if the DB is unreachable). The
+// replacing the Phase 157 advisory logger.warn. Phase 31 (FLOW-02, D-04): the
+// guard now runs BEFORE `const server = createServer(app)` and before the
+// `bootServer(...)` call, so a rejected boot never allocates the http.Server
+// and the port is never opened. The
 // message must mention ENCRYPTION_KEY, scryptSync (the legacy fallback
 // mechanism that rotating JWT_SECRET would invalidate), and point at
 // docs/ENCRYPTION_KEY_ROTATION.md. The guard uses env.ENCRYPTION_KEY (the
@@ -228,40 +228,37 @@ describe("index.ts boot order — ENCRYPTION_KEY hard-default (Phase 162, ENC-01
     lines,
     /^\s*if\b.*(?:ENCRYPTION_KEY.*production|production.*ENCRYPTION_KEY)/,
   );
-  const listeningLine = lineNumberOfFirstMatch(
+  // Phase 31 (FLOW-02, D-04): the guard precedes BOTH the server allocation
+  // and the awaited boot chain.
+  const createServerLine = lineNumberOfFirstMatch(
     lines,
-    /logger\.info\(\s*`?\[server\]\s*Listening on\b/,
+    /^\s*const\s+server\s*=\s*createServer\s*\(\s*app\s*\)/,
   );
-  const prismaConnectLine = lineNumberOfFirstMatch(
+  const bootServerCallLine = lineNumberOfFirstMatch(
     lines,
-    /await\s+prisma\.\$connect\s*\(\s*\)/,
-  );
-  // The Phase 161 REDIS_URL block starts after the ENCRYPTION_KEY block.
-  const redisUrlWarningLine = lineNumberOfFirstMatch(
-    lines,
-    /REDIS_URL.*production|production.*REDIS_URL/,
+    /^\s*(?:void\s+)?bootServer\s*\(/,
   );
 
   test("ENCRYPTION_KEY production hard-default block is present in index.ts", () => {
     expect(encryptionKeyWarningLine).toBeGreaterThan(0);
   });
 
-  test("ENCRYPTION_KEY hard-default fires AFTER logger.info Listening (D-01 placement)", () => {
-    expect(listeningLine).toBeGreaterThan(0);
-    expect(encryptionKeyWarningLine).toBeGreaterThan(listeningLine);
+  test("ENCRYPTION_KEY hard-default fires BEFORE const server = createServer(app) (D-04 placement)", () => {
+    expect(createServerLine).toBeGreaterThan(0);
+    expect(encryptionKeyWarningLine).toBeLessThan(createServerLine);
   });
 
-  test("ENCRYPTION_KEY hard-default fires BEFORE await prisma.$connect() (D-01 placement)", () => {
-    expect(prismaConnectLine).toBeGreaterThan(0);
-    expect(encryptionKeyWarningLine).toBeLessThan(prismaConnectLine);
+  test("ENCRYPTION_KEY hard-default fires BEFORE the bootServer( call (D-04 — no bind on a rejected boot)", () => {
+    expect(bootServerCallLine).toBeGreaterThan(0);
+    expect(encryptionKeyWarningLine).toBeLessThan(bootServerCallLine);
   });
 
   test("ENCRYPTION_KEY block uses logger.error + process.exit(1) (Phase 162 escalation, not Phase 157 warn)", () => {
     // Extract the source substring of the ENCRYPTION_KEY block: from the
-    // guard line up to (but not including) the REDIS_URL block (or the next
-    // blank line / prisma.$connect if REDIS_URL were absent).
+    // guard line up to (but not including) the createServer line (the REDIS
+    // advisory now lives in services/bootServer.ts, not below this block).
     const blockStart = encryptionKeyWarningLine - 1; // 0-based index
-    const blockEnd = redisUrlWarningLine > 0 ? redisUrlWarningLine - 1 : prismaConnectLine - 1;
+    const blockEnd = createServerLine - 1;
     const block = lines.slice(blockStart, blockEnd).join("\n");
     expect(block).toContain("logger.error");
     expect(block).toContain("process.exit(1)");
@@ -281,24 +278,34 @@ describe("index.ts boot order — ENCRYPTION_KEY hard-default (Phase 162, ENC-01
     expect(guardLine).not.toContain("process.env.ENCRYPTION_KEY");
   });
 
-  test("REDIS_URL warning still fires AFTER the ENCRYPTION_KEY block (Phase 161 block ordering preserved)", () => {
+  test("REDIS_URL advisory moved with the boot chain — present in bootServer.ts AFTER $connect (Phase 161 ordering preserved across files)", () => {
+    const bootLines = readBootServerSource().split(/\r?\n/);
+    const redisUrlWarningLine = lineNumberOfFirstMatch(
+      bootLines,
+      /^\s*if\b.*(?:REDIS_URL.*production|production.*REDIS_URL)/,
+    );
+    const prismaConnectLine = lineNumberOfFirstMatch(
+      bootLines,
+      /await\s+prisma\.\$connect\s*\(\s*\)/,
+    );
     expect(redisUrlWarningLine).toBeGreaterThan(0);
-    expect(redisUrlWarningLine).toBeGreaterThan(encryptionKeyWarningLine);
+    expect(prismaConnectLine).toBeGreaterThan(0);
+    expect(redisUrlWarningLine).toBeGreaterThan(prismaConnectLine);
   });
 });
 
 // Phase 161 (DR-04): the server must emit a logger.warn at boot when
-// REDIS_URL is unset in production. The warning is placed inside the
-// app.listen callback, AFTER the Phase 162 ENCRYPTION_KEY hard-default block and
-// BEFORE `await prisma.$connect()` (D-02: fires even if the DB is
-// unreachable). The message must mention REDIS_URL and "single-instance"
-// (D-02 content). It must use `env.REDIS_URL` (the getEnv() cached,
-// Zod-validated path that redisService.ts consumes) NOT `process.env.REDIS_URL`.
-// Logs the key NAME only — never the value (V7 Logging, T-161-12).
-// Source-string assertion — fails the build if the block is reordered or its
-// wording loses the required tokens.
+// REDIS_URL is unset in production. Phase 31 (FLOW-02, D-04): the advisory
+// moved with the boot chain into services/bootServer.ts, immediately AFTER
+// `await prisma.$connect()` and BEFORE the first seed call (a failed DB
+// connection is fatal and never reaches it). The message must mention
+// REDIS_URL and "single-instance" (D-02 content). It must use `env.REDIS_URL`
+// (the getEnv() cached, Zod-validated path that redisService.ts consumes) NOT
+// `process.env.REDIS_URL`. Logs the key NAME only — never the value (V7
+// Logging, T-161-12). Source-string assertion — fails the build if the block
+// is reordered or its wording loses the required tokens.
 describe("index.ts boot order — REDIS_URL warning (Phase 161, DR-04)", () => {
-  const src = readIndexTsSource();
+  const src = readBootServerSource();
   const lines = src.split(/\r?\n/);
 
   // The warning guard line: `if (env.NODE_ENV === "production" && !env.REDIS_URL)`
@@ -308,36 +315,43 @@ describe("index.ts boot order — REDIS_URL warning (Phase 161, DR-04)", () => {
     lines,
     /^\s*if\b.*(?:REDIS_URL.*production|production.*REDIS_URL)/,
   );
-  const listeningLine = lineNumberOfFirstMatch(
-    lines,
-    /logger\.info\(\s*`?\[server\]\s*Listening on\b/,
-  );
   const prismaConnectLine = lineNumberOfFirstMatch(
     lines,
     /await\s+prisma\.\$connect\s*\(\s*\)/,
   );
-  const encryptionKeyWarningLine = lineNumberOfFirstMatch(
+  // The first seed step after the advisory — `await seedDatabase();`.
+  const firstSeedLine = lineNumberOfFirstMatch(
     lines,
-    /^\s*if\b.*(?:ENCRYPTION_KEY.*production|production.*ENCRYPTION_KEY)/,
+    /^\s*await\s+seedDatabase\s*\(\s*\)/,
   );
 
-  test("REDIS_URL production warning block is present in index.ts", () => {
+  test("REDIS_URL production warning block is present in bootServer.ts", () => {
     expect(redisUrlWarningLine).toBeGreaterThan(0);
   });
 
-  test("REDIS_URL warning fires AFTER logger.info Listening (D-02 placement)", () => {
-    expect(listeningLine).toBeGreaterThan(0);
-    expect(redisUrlWarningLine).toBeGreaterThan(listeningLine);
-  });
-
-  test("REDIS_URL warning fires BEFORE await prisma.$connect() (D-02 placement — fires even if DB unreachable)", () => {
+  test("REDIS_URL warning fires AFTER await prisma.$connect() (D-04 placement — a failed connection never reaches it)", () => {
     expect(prismaConnectLine).toBeGreaterThan(0);
-    expect(redisUrlWarningLine).toBeLessThan(prismaConnectLine);
+    expect(redisUrlWarningLine).toBeGreaterThan(prismaConnectLine);
   });
 
-  test("REDIS_URL warning fires AFTER the ENCRYPTION_KEY hard-default block (Phase 162 block, not before it)", () => {
+  test("REDIS_URL warning fires BEFORE the first seed call (D-04 placement)", () => {
+    expect(firstSeedLine).toBeGreaterThan(0);
+    expect(redisUrlWarningLine).toBeLessThan(firstSeedLine);
+  });
+
+  test("ENCRYPTION_KEY guard stays in index.ts BEFORE createServer; REDIS advisory in the boot module (both guards kept their new placement)", () => {
+    const indexLines = readIndexTsSource().split(/\r?\n/);
+    const encryptionKeyWarningLine = lineNumberOfFirstMatch(
+      indexLines,
+      /^\s*if\b.*(?:ENCRYPTION_KEY.*production|production.*ENCRYPTION_KEY)/,
+    );
+    const createServerLine = lineNumberOfFirstMatch(
+      indexLines,
+      /^\s*const\s+server\s*=\s*createServer\s*\(\s*app\s*\)/,
+    );
     expect(encryptionKeyWarningLine).toBeGreaterThan(0);
-    expect(redisUrlWarningLine).toBeGreaterThan(encryptionKeyWarningLine);
+    expect(createServerLine).toBeGreaterThan(0);
+    expect(encryptionKeyWarningLine).toBeLessThan(createServerLine);
   });
 
   test("warning message mentions REDIS_URL + single-instance (D-02 content)", () => {
@@ -523,6 +537,17 @@ describe("index.ts boot order — scheduler init async (Phase 165, Q-02)", () =>
     /await\s+startJobQueue\s*\(\s*\)/,
   );
   const listenLine = lineNumberOfFirstMatch(bootLines, /^\s*server\.listen\s*\(/);
+  // Phase 31 (FLOW-02, D-02): the production scheduler block now lives in
+  // startPostBindWork(), invoked from onListening. Anchor the owner + wiring.
+  const postBindFnLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+startPostBindWork\s*=\s*async/,
+  );
+  const onListeningLine = lineNumberOfFirstMatch(lines, /^\s*const\s+onListening\s*=/);
+  const postBindInvokeLine = lineNumberOfFirstMatch(
+    lines,
+    /void\s+startPostBindWork\s*\(\s*\)/,
+  );
   // Phase 202 (D-06): the stopJobQueue call site lives in the extracted
   // gracefulShutdown body (shutdownSequence.ts) — read that source.
   const jobQueueStopLine = lineNumberOfFirstMatch(
@@ -576,9 +601,11 @@ describe("index.ts boot order — scheduler init async (Phase 165, Q-02)", () =>
     expect(jobQueueStartLine).toBeGreaterThan(0);
     expect(listenLine).toBeGreaterThan(0);
     expect(jobQueueStartLine).toBeLessThan(listenLine);
-    // Use initMCPReaperScheduler as the representative — all 8 inits are in the
-    // same production block, so if one is after startJobQueue they all are.
-    expect(initMCPReaperLine).toBeGreaterThan(0);
+    // The inits live INSIDE startPostBindWork, which onListening invokes.
+    expect(postBindFnLine).toBeGreaterThan(0);
+    expect(initMCPReaperLine).toBeGreaterThan(postBindFnLine);
+    expect(onListeningLine).toBeGreaterThan(0);
+    expect(postBindInvokeLine).toBeGreaterThan(onListeningLine);
   });
 
   test("gracefulShutdown no longer calls shutdownMCPReaper (T-165-14)", () => {
@@ -639,6 +666,17 @@ describe("index.ts boot order — mcp-oauth-refresh scheduler (Phase 195, D-12)"
     lines,
     /if\s*\(\s*env\.NODE_ENV\s*===\s*["']production["']\s*\)/,
   );
+  // Phase 31 (FLOW-02, D-02): the production block is post-bind work inside
+  // startPostBindWork, invoked from onListening.
+  const postBindFnLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+startPostBindWork\s*=\s*async/,
+  );
+  const onListeningLine = lineNumberOfFirstMatch(lines, /^\s*const\s+onListening\s*=/);
+  const postBindInvokeLine = lineNumberOfFirstMatch(
+    lines,
+    /void\s+startPostBindWork\s*\(\s*\)/,
+  );
 
   test("initMCPOAuthRefreshScheduler is awaited (async pg-boss registration)", () => {
     expect(oauthRefreshLine).toBeGreaterThan(0);
@@ -654,9 +692,13 @@ describe("index.ts boot order — mcp-oauth-refresh scheduler (Phase 195, D-12)"
     expect(oauthRefreshLine).toBeLessThan(initializeMCPLine);
   });
 
-  test("initMCPOAuthRefreshScheduler is inside the production-only scheduler block", () => {
+  test("initMCPOAuthRefreshScheduler is inside the production-only scheduler block of startPostBindWork", () => {
     expect(schedulerBlockLine).toBeGreaterThan(0);
     expect(oauthRefreshLine).toBeGreaterThan(schedulerBlockLine);
+    expect(postBindFnLine).toBeGreaterThan(0);
+    expect(oauthRefreshLine).toBeGreaterThan(postBindFnLine);
+    expect(onListeningLine).toBeGreaterThan(0);
+    expect(postBindInvokeLine).toBeGreaterThan(onListeningLine);
   });
 });
 
@@ -674,6 +716,12 @@ describe("index.ts boot order — connector-health scheduler (Phase 200, D-09)",
     lines,
     /if\s*\(\s*env\.NODE_ENV\s*===\s*["']production["']\s*\)/,
   );
+  // Phase 31 (FLOW-02, D-02): the production block is post-bind work inside
+  // startPostBindWork, invoked from onListening.
+  const postBindFnLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+startPostBindWork\s*=\s*async/,
+  );
 
   test("initConnectorHealthCheckScheduler is awaited (async pg-boss registration)", () => {
     expect(connectorHealthLine).toBeGreaterThan(0);
@@ -684,9 +732,11 @@ describe("index.ts boot order — connector-health scheduler (Phase 200, D-09)",
     expect(connectorHealthLine).toBeGreaterThan(oauthRefreshLine);
   });
 
-  test("initConnectorHealthCheckScheduler is inside the production-only scheduler block (mcpHealthCheck precedent)", () => {
+  test("initConnectorHealthCheckScheduler is inside the production-only scheduler block of startPostBindWork (mcpHealthCheck precedent)", () => {
     expect(schedulerBlockLine).toBeGreaterThan(0);
     expect(connectorHealthLine).toBeGreaterThan(schedulerBlockLine);
+    expect(postBindFnLine).toBeGreaterThan(0);
+    expect(connectorHealthLine).toBeGreaterThan(postBindFnLine);
   });
 });
 
@@ -1022,6 +1072,12 @@ describe("index.ts boot order — explicit connectors init (Phase 247, D-04)", (
     lines,
     /^\s*initDiscordGateway\s*\(\s*\)\s*\.catch/,
   );
+  // Phase 31 (FLOW-02, D-02): the connector init cluster lives in
+  // startPostBindWork, invoked from onListening.
+  const postBindFnLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+startPostBindWork\s*=\s*async/,
+  );
   // Phase 247 (D-05): the shutdown body moved to shutdownSequence.ts — the
   // stopConnectors() teardown pin reads THAT source (it clears the 10s
   // reconciler tick and closes every gateway client before $disconnect).
@@ -1059,6 +1115,9 @@ describe("index.ts boot order — explicit connectors init (Phase 247, D-04)", (
     expect(connectorsImportLine).toBeGreaterThan(0);
     expect(connectorsInitLine).toBeGreaterThan(0);
     expect(connectorsInitLine).toBeGreaterThan(pollInitLine);
+    // Post-bind work: the cluster lives inside startPostBindWork.
+    expect(postBindFnLine).toBeGreaterThan(0);
+    expect(connectorsInitLine).toBeGreaterThan(postBindFnLine);
   });
 
   test("the plugin teardown runs BEFORE prisma.$disconnect (gateway close rides the EE teardown chain)", () => {
@@ -1269,8 +1328,10 @@ describe("shutdownSequence.ts teardown order — webstudio upgrade seam (CORE-01
 // harness sets E2E_RUN=1 WITHOUT NODE_ENV=production (playwright.config.ts
 // webServer env + the .env.example NODE_ENV=development default), so it is
 // unaffected. Source-string assertion — same convention as the Phase 162
-// ENCRYPTION_KEY block: guard present, before createApp()/app.listen() (no
+// ENCRYPTION_KEY block: guard present, before createApp()/createServer() (no
 // request-serving window), logger.error + process.exit(1) (never logger.warn).
+// Phase 31 (FLOW-02): the bind anchor is now `const server = createServer(app)`
+// — the entrypoint creates the http.Server without binding.
 describe("index.ts boot order — E2E_RUN production hard-default", () => {
   const src = readIndexTsSource();
   const lines = src.split(/\r?\n/);
@@ -1284,11 +1345,11 @@ describe("index.ts boot order — E2E_RUN production hard-default", () => {
     lines,
     /^\s*const\s+app\s*=\s*createApp\s*\(\s*\)/,
   );
-  // Anchor at the statement, not the `app.listen()` mention in the createApp
-  // docblock (:713) — a plain regex would read that comment line instead.
+  // Phase 31 (FLOW-02, D-01): the server is created without binding —
+  // `app.listen()` is gone. Anchor the createServer allocation.
   const listenLine = lineNumberOfFirstMatch(
     lines,
-    /^\s*const\s+server\s*=\s*app\.listen\s*\(/,
+    /^\s*const\s+server\s*=\s*createServer\s*\(\s*app\s*\)/,
   );
   const portLine = lineNumberOfFirstMatch(
     lines,
@@ -1299,7 +1360,7 @@ describe("index.ts boot order — E2E_RUN production hard-default", () => {
     expect(e2eRunGuardLine).toBeGreaterThan(0);
   });
 
-  test("guard fires BEFORE createApp() and app.listen() (no request-serving window)", () => {
+  test("guard fires BEFORE createApp() and createServer() (no request-serving window)", () => {
     expect(e2eRunGuardLine).toBeGreaterThan(0);
     expect(createAppLine).toBeGreaterThan(0);
     expect(listenLine).toBeGreaterThan(0);
@@ -1406,16 +1467,24 @@ describe("index.ts boot order — image-generation scheduler (Phase 263, D-01)",
     lines,
     /cleanupOrphanedRawFiles/,
   );
+  // Phase 31 (FLOW-02, D-02): the scheduler block lives in startPostBindWork,
+  // invoked from onListening.
+  const postBindFnLine = lineNumberOfFirstMatch(
+    lines,
+    /^\s*const\s+startPostBindWork\s*=\s*async/,
+  );
 
   test("initImageGenerationScheduler is awaited (async pg-boss registration)", () => {
     expect(imageInitLine).toBeGreaterThan(0);
   });
 
-  test("sits inside the production scheduler block", () => {
+  test("sits inside the production scheduler block of startPostBindWork", () => {
     expect(schedulerBlockLine).toBeGreaterThan(0);
     expect(blockEndLine).toBeGreaterThan(0);
     expect(imageInitLine).toBeGreaterThan(schedulerBlockLine);
     expect(imageInitLine).toBeLessThan(blockEndLine);
+    expect(postBindFnLine).toBeGreaterThan(0);
+    expect(imageInitLine).toBeGreaterThan(postBindFnLine);
   });
 
   test("runs AFTER startJobQueue (pg-boss must be up first — startJobQueue is pre-bind)", () => {
