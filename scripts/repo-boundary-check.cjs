@@ -88,10 +88,12 @@ const ALLOWLIST_FILES = {
   'scripts/replay-public-history.test.cjs': 'self-test fixtures for the v0.38.0+ commit-history replay — the private link targets are built from PRIVATE_LINK_PACKAGES to assert the same sanitizer (same basis as the prepare-test entry)',
   // ── Boot wiring (loader CALL SITES, not new seams) ──
   'packages/server/src/index.ts': 'boot order calls loadEnterprisePlugin/loadSaaSPlugin (documented mount chain)',
+  'packages/server/src/services/bootServer.ts': 'boot order calls loadEnterprisePlugin/loadSaaSPlugin (Phase 31 extraction of the index.ts mount chain — same basis as the index.ts entry)',
   'packages/server/src/__tests__/bootOrder.test.ts': 'boot-order invariant pins the plugin-load chain',
   // ── Tests exercising the seam machinery (their job is to load the real contract) ──
   'packages/server/src/__tests__/enterpriseLoader.test.ts': 'loader fixture/mock of the private contract',
   'packages/server/src/__tests__/fixtures/enterpriseMockBootstrap.ts': 'mock fixture implementing the shared contract',
+  'packages/server/src/__tests__/fixtures/bootRaceBootstrap.ts': 'boot-race test fixture mocking the require.resolve seam for the private contracts (same basis as enterpriseMockBootstrap.ts)',
   'packages/server/src/__tests__/managedLoader.test.ts': 'native-wins resolver list asserted',
   'packages/server/src/__tests__/pluginAuthBoundary.test.ts': 'plugin auth-boundary tests (contract level)',
   'packages/server/src/__tests__/pluginManager.test.ts': 'plugin-manager native-wins tests',

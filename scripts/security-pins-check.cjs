@@ -230,8 +230,12 @@ function checkPins(rootDir = REPO_ROOT, notices = []) {
   const settingsRoute = requireFile(rootDir, 'packages/server/src/routes/settings.ts', 'rule-7', failures);
   requireMatch(settingsRoute, 'packages/server/src/routes/settings.ts', /logEvent\s*\(/, 'rule-7', 'does not audit the settings write (logEvent)', failures);
   requireMatch(settingsRoute, 'packages/server/src/routes/settings.ts', /config\.updated/, 'rule-7', 'does not emit the config.updated event', failures);
-  const serverBoot = requireFile(rootDir, 'packages/server/src/index.ts', 'rule-7', failures);
-  requireMatch(serverBoot, 'packages/server/src/index.ts', /workspaceRoleEnforcementWarning\s*\(/, 'rule-7', 'does not warn on a disabled role-grading flag at boot', failures);
+  // Phase 31 extracted the boot chain out of index.ts: index.ts delegates to
+  // services/bootServer.ts, whose real-defaults factory (services/bootDefaults.ts)
+  // binds the workspace-role-grading warning. Pin the module that actually
+  // calls it, not the thin delegating entrypoint.
+  const serverBoot = requireFile(rootDir, 'packages/server/src/services/bootDefaults.ts', 'rule-7', failures);
+  requireMatch(serverBoot, 'packages/server/src/services/bootDefaults.ts', /workspaceRoleEnforcementWarning\s*\(/, 'rule-7', 'does not warn on a disabled role-grading flag at boot', failures);
 
   // ── rule-8: provider endpoint guard ──────────────────────────────────────
   const providersRoute = requireFile(rootDir, 'packages/server/src/routes/providers.ts', 'rule-8', failures);

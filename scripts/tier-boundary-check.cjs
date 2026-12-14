@@ -232,6 +232,8 @@ const ALLOWLIST_RAW = {
   'packages/server/src/services/managedLoader.ts': 'native-wins managed-loader resolver naming the plugin contract',
   'packages/server/src/services/pluginManagerService.ts': 'protected native packages list (:383-384) — private package NAMES only',
   'packages/server/src/index.ts': 'boot order calls loadEnterprisePlugin/loadSaaSPlugin/loadWebStudioPlugin',
+  'packages/server/src/services/bootServer.ts': 'boot order calls loadEnterprisePlugin/loadSaaSPlugin/loadWebStudioPlugin (Phase 31 extraction of the index.ts mount chain — same basis as the index.ts entry)',
+  'packages/server/src/services/bootDefaults.ts': 'defines the default loader bindings for the boot chain (Phase 31 extraction; loader call sites, same basis as the index.ts entry)',
 
   // ── Server package docs/manifest (contract level) ────────────────────────
   'packages/server/README.md': 'air-gap install prose documenting the plugin seams and gated surfaces (contract level)',
