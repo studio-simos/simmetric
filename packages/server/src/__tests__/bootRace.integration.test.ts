@@ -213,6 +213,11 @@ describe("Phase 31 FLOW-02: first connection after the deferred bind", () => {
           await sleep(50);
         }
 
+        // Evidence line: the observed window size and the first HTTP status.
+        console.log(
+          `[boot-race] refused=${refusedCount} firstStatus=${String(firstStatus)} saw404=${String(saw404)}`,
+        );
+
         expect(refusedCount).toBeGreaterThan(0);
         expect(firstStatus).toBe(200);
         expect(saw404).toBe(false);
