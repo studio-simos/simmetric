@@ -4,6 +4,9 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { createHash } from "node:crypto";
+// Phase 31 (FLOW-02, D-01): create the http.Server without binding, so the
+// awaited boot chain completes before any request is accepted.
+import { createServer } from "node:http";
 import path from "path";
 import fs from "fs";
 import express, { json, type Express, type Request, type Response } from "express";
@@ -30,57 +33,18 @@ import { requestIdMiddleware, sendError } from "./utils/httpError";
 import { DistributedLockBusyError, LockUnavailableError } from "./services/distributedLock";
 import prisma from "./utils/prisma";
 
-// Phase 140 (EPA-01) — enterprise plugin loader + shutdown seam.
-import { loadEnterprisePlugin } from "./services/enterpriseLoader";// Phase 186 (SAAS-05, D-08): SaaS plugin loader + shutdown seam — shares the
-// pluginLoaderCore machinery (fail-loud semantics verbatim, D-09).
-import { loadSaaSPlugin } from "./services/saasLoader";
-// Phase 18 (HARDEN-01, D-03): declare the cost-enforcement posture ONCE after
-// the SaaS plugin has had its chance to register a billing provider.
-import { announceCostEnforcementPosture } from "./services/costEnforcementSeam";
-// Phase 2 (CORE-02): the v3 Web Studio native facade — the fourth loader.
-// Boot order is loadEnterprisePlugin → loadSaaSPlugin → loadWebStudioPlugin →
-// loadManagedPlugins, so the reverse (teardown) order is
-// managed → webstudio → saas → enterprise (D-04).
-import { loadWebStudioPlugin } from "./services/webstudioLoader";
-// Phase 202 (PLGM-02): the managed plugin loader wired into REAL boot
-// (the 202-01 tracer skeleton now runs in the actual boot sequence).
-import { loadManagedPlugins } from "./services/managedLoader";
-// Phase 1 (web-studio risk spike, CORE-01): the core-owned WebSocket upgrade
-// seam. `collectUpgradeRoutes` aggregates the per-loader registries;
-// `attachUpgradeDispatcher` installs the single `'upgrade'` listener ONLY when
-// that aggregate is non-empty. The detacher lives in the dispatcher module and
-// is invoked from `shutdownSequence`.
-import { collectUpgradeRoutes } from "./services/pluginLoaderCore";
-import { attachUpgradeDispatcher } from "./services/upgradeDispatcher";
+// Phase 31 (FLOW-02, D-05): the awaited pre-bind boot chain lives in its own
+// module (services/bootServer.ts); the real-defaults factory
+// (services/bootDefaults.ts) binds every DB/seed/loader/mount step. index.ts is
+// still the ONLY place that decides to start the server, creates the app and
+// the http.Server, and wires the post-bind work.
+import { bootServer } from "./services/bootServer";
+import { createBootDependencies } from "./services/bootDefaults";
 import pluginsRoutes from "./routes/plugins";
-// quick 261026-27y (TB-05): installs one authenticated same-origin route per
-// asset mount a plugin registered. An empty registry mounts nothing, so a
-// community build is byte-identical.
-import { installPluginAssetRoutes } from "./routes/pluginAssets";
-// Phase 202 (PLGM-03, D-07/Pitfall 1): the enterprise DB→env instance-license
-// fallback — an additive ASYNC boot step between initLicense() and the
-// enterprise plugin load. NEVER re-declared here — the service is owned
-// by 202-05.
-import { resolveInstanceLicenseFromDB } from "./services/pluginLicenseService";
-import { startLicenseConvergence } from "./services/licenseConvergence";
 // Phase 202 (PLGM-04, D-06): the ONE graceful-shutdown path — extracted to
 // shutdownSequence.ts; SIGTERM/SIGINT AND the restart route all call the
 // same import (never a second restart-specific variant, T-202-10).
 import { gracefulShutdown } from "./services/shutdownSequence";
-import { PLUGINS_STORAGE_DIR } from "./services/pluginManagerService";
-
-// Phase 164 (SCALE-04, Q-01/Q-04): pg-boss job-queue singleton lifecycle.
-// startJobQueue has its own internal try/catch (D-05 graceful degradation) and
-// never throws — it is safe to call unguarded at boot. stopJobQueue is
-// null-safe. Only the start/stop functions are imported here; getBoss /
-// schedule / createQueue are Phase 165 concerns.
-import { startJobQueue } from "./services/jobQueue";
-// pg-boss queue-table self-heal guard (debug session pgboss-queue-pkey-duplicate):
-// detects + repairs index/heap-diverged duplicate rows in pgboss.queue BEFORE the
-// schedulers register. No-op (single aggregate query) on a healthy table. Has its
-// own internal try/catch and never throws — same degradation shape as
-// startJobQueue.
-import { healPgbossQueueDuplicates } from "./services/pgbossQueueHealthService";
 // Phase 165 (Q-02, Plan 04): the inline fidelitySampling scheduler registers
 // via the pg-boss API directly (it stays inline in index.ts — Pitfall 7).
 // getBoss/createQueue/schedule are the same delegators the 7 extracted
@@ -89,9 +53,6 @@ import { getBoss, createQueue, schedule } from "./services/jobQueue";
 
 // Routes
 import authRoutes from "./routes/auth";
-// Phase 193 (D-13): the community composite login route — mounted after the
-// plugin loads (see the boot-sequence mount for the defer-then-serve contract).
-import { createAuthLdapCompositeRouter } from "./routes/authLdapComposite";
 import userRoutes from "./routes/users";
 // Phase 209 (CLOUD-02, COSTS-01/02/03): per-user model-layer routes — mounted
 // BEFORE the generic /:userId patterns in users routes (more-specific paths).
@@ -237,7 +198,6 @@ import { initChatMessageReaperScheduler } from "./services/chatMessageReaperJob"
 // Phase 207 (CLOUD-06, D-11): hourly recurring token-quota reset sweep.
 import { initQuotaResetScheduler } from "./services/quotaResetJob";
 import { initializeMCPConnections } from "./agent/mcpClient";
-import { initFilters } from "./filters/initFilters";
 
 // Vector Cleanup (D-08)
 import { initVectorCleanupScheduler } from "./services/vectorCleanupJob";
@@ -276,37 +236,11 @@ import { initImageGenerationScheduler } from "./services/images/imageJob";
 import { initImageBytePurgeWorker } from "./services/images/imageBytePurgeJob";
 import { initImageRetentionScheduler } from "./services/images/imageRetentionJob";
 
-// License
-import { initLicense } from "./services/licenseService";
-
-// Templates
-import { seedTemplates } from "./services/templateService";
-
-// PostgreSQL FTS
-import { initPostgreSQLFTS } from "./services/ftsService";
-// Ollama auto-detection
-import { autoDetectOllama } from "./services/ollamaAutoDetectService";
+// Phase 31 (FLOW-02, D-05): the seed/backfill/FTS/filter/Ollama helpers moved
+// with the boot chain into services/bootDefaults.ts. Only refreshModels stays —
+// the post-bind Ollama model refresh still runs from this entrypoint (D-02).
 // Provider model refresh
 import { refreshModels } from "./services/providerService";
-
-// Config defaults
-import { seedConfigDefaults, ensureSetupWizardMode, getSetting } from "./services/systemConfigService";
-// Phase 252 plan 04 (S-251-08, D-03): pure boot advisor for the workspace
-// role-grading flag — advisory only, never a hard fail.
-import { workspaceRoleEnforcementWarning } from "./services/bootGuards";
-
-// Auto-seed (roles, permissions, menu sections, catalog entries, service account)
-import { seedDatabase, seedServiceAccount, seedWidgetApiKey, seedBootstrapAdmin } from "./services/seedService";
-// D-11: idempotent backfill of UUID/placeholder ArchivePage titles
-import { backfillArchivePageTitles } from "./services/archivePageTitleBackfill";
-// D-15: idempotent backfill of ArchiveConfig.config.localLLMOnly from
-// WorkspaceTemplate.constraints.localLLMOnly (strictest-wins).
-import { backfillLocalLLMOnlyPropagation } from "./services/archiveLocalLLMOnlyPropagation";
-// WIKI-02 D-02: idempotent startup rename of legacy raw/ -> raw_sources/.
-import { renameRawToRawSources } from "./services/rawSourcesRenameBackfill";
-// Phase 151 (RAG-01): idempotent startup backfill of the multi-locale
-// searchVectorMulti column (7-config concatenated tsvector).
-import { backfillSearchVectorMulti } from "./services/searchVectorMultiBackfill";
 
 /** Maximum number of OCR/URL jobs that can run concurrently. */
 const MAX_CONCURRENT_OCR_JOBS = 2;
@@ -1175,328 +1109,47 @@ if (isMainModule) {
   const HOST = env.SERVER_HOST ?? "0.0.0.0";
   const app = createApp();
 
-  // Phase 1 (web-studio risk spike, CORE-01): the handle is captured (not
-  // discarded) so the upgrade dispatcher can be attached to the SAME server
-  // Express listens on. The plugin loader needs it before the listener can
-  // exist; see the attach call after `loadManagedPlugins`.
-  const server = app.listen(PORT, env.SERVER_HOST as string, async () => {
-    logger.info(`[server] Listening on ${HOST}:${PORT}`);
+  // Phase 162 (ENC-01, D-01): ENCRYPTION_KEY is REQUIRED in production.
+  // Replaces the Phase 157 advisory logger.warn with a hard fail-loud
+  // (logger.error + process.exit(1)), matching the DB-connection convention.
+  // Phase 31 (FLOW-02, D-04): the guard now runs BEFORE `createServer(app)`, so
+  // a rejected boot never allocates the http.Server — and therefore still fires
+  // before prisma.$connect() and before any bind. The legacy
+  // scryptSync(JWT_SECRET) fallback is disabled in production (rotating
+  // JWT_SECRET would silently invalidate every encrypted blob); dev/test
+  // (NODE_ENV !== "production") keeps it. The service-level gate in
+  // encryptionService.ts:getEncryptionKey() is defense-in-depth for CLI callers
+  // (rotate/verify run via tsx, bypass index.ts). Uses env.ENCRYPTION_KEY
+  // (getEnv() Zod-validated cached path), NOT process.env.ENCRYPTION_KEY
+  // (Pitfall 3: index.ts is the validated entry point). No grace-period flag
+  // (D-04 — a flag would silently fail-open, defeating the security contract).
+  if (env.NODE_ENV === "production" && !env.ENCRYPTION_KEY) {
+    logger.error(
+      `[server] ENCRYPTION_KEY is required in production — refusing to boot. ` +
+        `The legacy scryptSync(JWT_SECRET) fallback is disabled in production ` +
+        `(rotating JWT_SECRET would silently invalidate every encrypted blob). ` +
+        `Generate a key: openssl rand -base64 32, set ENCRYPTION_KEY in ` +
+        `the root .env, and restart. ` +
+        `See docs/ENCRYPTION_KEY_ROTATION.md (Phase 162 hard-default cutover).`,
+    );
+    process.exit(1);
+  }
 
-    // Phase 162 (ENC-01, D-01): ENCRYPTION_KEY is REQUIRED in production.
-    // Replaces the Phase 157 advisory logger.warn with a hard fail-loud
-    // (logger.error + process.exit(1)), matching the DB-connection convention
-    // (index.ts:537-538). Fires BEFORE prisma.$connect() so the failure surfaces
-    // even if the DB is unreachable. The legacy scryptSync(JWT_SECRET) fallback
-    // is disabled in production (rotating JWT_SECRET would silently invalidate
-    // every encrypted blob); dev/test (NODE_ENV !== "production") keeps it.
-    // The service-level gate in encryptionService.ts:getEncryptionKey() is
-    // defense-in-depth for CLI callers (rotate/verify run via tsx, bypass
-    // index.ts). Uses env.ENCRYPTION_KEY (getEnv() Zod-validated cached path),
-    // NOT process.env.ENCRYPTION_KEY (Pitfall 3: index.ts is the validated
-    // entry point). No grace-period flag (D-04 — a flag would silently
-    // fail-open, defeating the security contract).
-    if (env.NODE_ENV === "production" && !env.ENCRYPTION_KEY) {
-      logger.error(
-        `[server] ENCRYPTION_KEY is required in production — refusing to boot. ` +
-          `The legacy scryptSync(JWT_SECRET) fallback is disabled in production ` +
-          `(rotating JWT_SECRET would silently invalidate every encrypted blob). ` +
-          `Generate a key: openssl rand -base64 32, set ENCRYPTION_KEY in ` +
-          `the root .env, and restart. ` +
-          `See docs/ENCRYPTION_KEY_ROTATION.md (Phase 162 hard-default cutover).`,
-      );
-      process.exit(1);
-    }
+  // Phase 31 (FLOW-02, D-01): create the http.Server around the app WITHOUT
+  // binding. The port opens only after the awaited boot chain (connect, seeds,
+  // license, the four loaders, the upgrade dispatcher, the LDAP composite and
+  // mountCatchAlls) completes — see services/bootServer.ts. Express's
+  // app.listen() is createServer(app) + listen(); using createServer directly
+  // is the supported equivalent and lets every mount finish before the socket
+  // accepts a request. The handle is captured (not discarded) so the upgrade
+  // dispatcher attaches to the SAME server that will listen.
+  const server = createServer(app);
 
-    // Phase 161 (DR-04): single-instance advisory. Fires when the cached
-    // env config has no REDIS_URL and we are running in the prod tier. Uses
-    // getEnv().REDIS_URL (Zod-validated, cached) not process.env (matches
-    // redisService.ts consumption path). Advisory only — non-blocking. Logs
-    // the key NAME, never the value (V7 Logging).
-    if (env.NODE_ENV === "production" && !env.REDIS_URL) {
-      logger.warn(
-        `[server] REDIS_URL is unset in production — running in single-instance mode. ` +
-        `Distributed scheduler locking is disabled; running more than one server ` +
-        `instance will double-execute reapers, consistency checks, and vector cleanup. ` +
-        `Set REDIS_URL to enable cross-instance lock coordination.`,
-      );
-    }
-
-    try {
-      await prisma.$connect();
-      logger.info("[server] Database connected");
-
-      // Auto-seed roles, permissions, and menu sections (idempotent)
-      await seedDatabase();
-
-      // Initialize license system
-      initLicense();
-
-      // Phase 202 (PLGM-03, D-07/Pitfall 1): enterprise DB→env instance-license
-      // fallback — an ADDITIVE async boot step between initLicense() and
-      // the enterprise plugin load. Without a verified enterprise row the
-      // LICENSE_KEY env path is untouched (the cached license stays whatever
-      // initLicense() derived); a verified enterprise DB row overrides it via
-      // the additive setCachedLicense setter. initLicense() and every sync
-      // getLicenseInfo()/getFeatureLimit() call site stay byte-identical —
-      // making initLicense async would break the lazy sync call sites
-      // (Pitfall 1 warning sign). DB hiccups never kill boot (fail-open to the
-      // env fallback, T-202-08).
-      await resolveInstanceLicenseFromDB();
-
-      // Scaling step 6: peers re-derive their own cached license when an admin
-      // writes one on another replica. The read API stays synchronous; only the
-      // invalidation crosses the bus.
-      startLicenseConvergence();
-
-      // Seed built-in workspace templates
-      await seedTemplates();
-
-      // Seed system config defaults
-      await seedConfigDefaults();
-
-      // Phase 152 (WIZ-02, D-04): derive setup_wizard_mode — MUST run AFTER
-      // seedConfigDefaults() (the row must exist) and BEFORE
-      // seedBootstrapAdmin() (the skip guard reads the derived value).
-      // Reordering reopens the seed-vs-wizard race (RESEARCH Pitfall 1).
-      await ensureSetupWizardMode();
-
-      // Phase 252 plan 04 (S-251-08, D-03, T-252-11): surface a disabled
-      // workspace role-grading flag. Runs AFTER seedConfigDefaults() (the row
-      // must exist) and after the wizard-mode derivation. Advisory only: a
-      // hard fail would break the documented rollback
-      // (`scripts/set-workspace-role-enforcement.cjs --value false`), so this
-      // never exits. The pure helper names the key and its state; the log line
-      // carries no configuration value. Its own try/catch keeps a transient
-      // config-read failure from turning the advisor into a boot stopper.
-      try {
-        const enforcementWarning = workspaceRoleEnforcementWarning(
-          (await getSetting("WORKSPACE_ROLE_ENFORCEMENT")).value,
-        );
-        if (enforcementWarning) logger.warn(enforcementWarning);
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        logger.warn("[server] workspace role enforcement flag could not be read (non-fatal)", {
-          error: message,
-        });
-      }
-
-      // Ensure branding assets directory exists (idempotent)
-      try {
-        fs.mkdirSync(path.resolve("storage/branding"), { recursive: true });
-      } catch {
-        // ignore — the /branding download handler's fs arm will 404 if missing
-      }
-
-      // Phase 202 (PLGM-01/02, Edge E6): ensure the managed plugin storage
-      // dir exists (idempotent, mirrors the branding mkdir precedent) and
-      // sweep orphan `.tmp-*` install dirs — an install interrupted by a
-      // crash/restart leaves `.tmp-*` staging dirs behind; the boot sweep
-      // recovers them (rm dirs older than 10 minutes — a live install is
-      // shorter than the cap and the install mutex serializes concurrent
-      // installs, so a younger dir is in-flight work, not an orphan).
-      try {
-        fs.mkdirSync(PLUGINS_STORAGE_DIR, { recursive: true });
-        const ORPHAN_TMP_MAX_AGE_MS = 10 * 60 * 1000;
-        for (const entry of fs.readdirSync(PLUGINS_STORAGE_DIR)) {
-          if (!entry.startsWith(".tmp-")) continue;
-          try {
-            const stat = fs.statSync(path.join(PLUGINS_STORAGE_DIR, entry));
-            if (Date.now() - stat.mtimeMs > ORPHAN_TMP_MAX_AGE_MS) {
-              fs.rmSync(path.join(PLUGINS_STORAGE_DIR, entry), { recursive: true, force: true });
-              logger.info(`[boot] swept orphan plugin tmp dir: ${entry}`, {});
-            }
-          } catch {
-            // ignore per-entry stat/rm failures — the sweep is best-effort
-          }
-        }
-      } catch {
-        // ignore — same fs-arm idiom as the branding mkdir above
-      }
-
-      // MCP marketplace catalog entries are owned by `prisma db seed`
-      // (prisma/seed.ts, MCP_CATALOG_ENTRIES). The former boot-time clone here
-      // seeded only 12 hand-written placeholder URLs that never resolved
-      // (debug marketplace-dead-mcp-entries) — removed so the catalog has a
-      // single source of truth.
-
-      // Seed widget service account
-      await seedServiceAccount();
-
-      // 151-02 (G-151-1a/1b follow-up): mint the api_keys row matching the
-      // configured WIDGET_API_KEY so the widget service's outbound calls to
-      // /api/internal/widget authenticate (apiKeyMiddleware requires a DB row,
-      // the env var alone is not enough — docker 500s without this).
-      await seedWidgetApiKey();
-
-      // Seed bootstrap admin (only when no admin exists yet; default admin/admin123, must change at first login)
-      await seedBootstrapAdmin();
-
-      // D-11: idempotent backfill of UUID/placeholder ArchivePage titles (mirror seedBootstrapAdmin)
-      await backfillArchivePageTitles();
-
-      // D-15: idempotent backfill of ArchiveConfig.config.localLLMOnly from
-      // WorkspaceTemplate.constraints.localLLMOnly (strictest-wins across
-      // the creator's accessible workspaces). Populates the PHI gate flag for
-      // existing archives so the gate is not dead code in production.
-      await backfillLocalLLMOnlyPropagation();
-
-      // WIKI-02 D-02: idempotent raw/ -> raw_sources/ rename for existing archives.
-      await renameRawToRawSources();
-
-      // Phase 151 (RAG-01): idempotent backfill of the multi-locale
-      // searchVectorMulti column. Startup-synchronous (mirrors the existing
-      // backfills); a failure is logged and does NOT crash boot — the query
-      // cutover ships only after this backfill has completed on a given
-      // deployment (D-03 ordering).
-      try {
-        await backfillSearchVectorMulti();
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        logger.warn(`[server] searchVectorMulti backfill failed (non-fatal): ${message}`);
-      }
-
-      // D-02: Initialize PostgreSQL FTS extensions
-      await initPostgreSQLFTS();
-
-      // Phase 143 (EPA-03) Plan 02: initSamlStrategy() moved to the enterprise
-      // plugin's register(ctx) — called after ctx.prisma is available. The
-      // community boot no longer initializes SAML.
-
-      // Phase 100-01: discover and register filter plugins (DLP at priority -1).
-      // Runs BEFORE the HTTP listener so plugins are registered before any request.
-      await initFilters();
-
-      // D-08, D-09: Auto-detect Docker Ollama service (zero-config deployments)
-      await autoDetectOllama();
-    } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-      logger.error("[server] Database connection failed", { error: message });
-      process.exit(1);
-    }
-
-    // pgboss-queue-pkey-duplicate (2026-09-16): self-heal the queue table BEFORE
-    // pg-boss touches it (the service's own contract: "run once per boot BEFORE
-    // any pg-boss work"). On a healthy table this is a single aggregate query
-    // (no-op). When the queue_pkey index/heap divergence produced duplicate
-    // queue rows (its failure signature: constant `duplicate key value violates
-    // unique constraint "queue_pkey"` warns), it dedups, re-creates the affected
-    // queues and REINDEXes the unique index. Never throws (see service contract)
-    // — safe to call unguarded here.
-    //
-    // ORDER IS LOAD-BEARING: `boss.start()` bootstraps pg-boss's own queues
-    // against this table. Repairing AFTER the start would mean the start ran on
-    // the corrupted index — it can fail, and `startJobQueue` does not retry, so
-    // the repair would land on a queue that stays offline until a restart. The
-    // heal is a no-op when the schema does not exist yet (first boot).
-    await healPgbossQueueDuplicates();
-
-    // Phase 164 (SCALE-04, Q-01, D-03/D-05): start pg-boss AFTER
-    // prisma.$connect() (line 464) and BEFORE loadEnterprisePlugin + the
-    // NODE_ENV==="production" scheduler block. startJobQueue has its OWN
-    // internal try/catch (D-05: a queue-specific failure degrades to null, never
-    // throws, never process.exit) — it is deliberately placed OUTSIDE the prisma
-    // try/catch above (which calls process.exit(1) on failure). Boot-order
-    // invariant enforced by src/__tests__/bootOrder.test.ts.
-    await startJobQueue();
-
-    // Phase 140 (EPA-01, D-08): load the enterprise plugin AFTER
-    // prisma.$connect() + initLicense() and BEFORE the NODE_ENV==="production"
-    // scheduler block. Community builds (no @simmetric-chat/enterprise
-    // installed) log an info-level no-op and continue. Register-throws is
-    // fail-loud (process.exit(1), D-07) — never fail-open. Boot order is
-    // enforced by src/__tests__/bootOrder.test.ts.
-    await loadEnterprisePlugin(app);
-
-    // Phase 186 (SAAS-05, D-10): SaaS plugin loads AFTER enterprise — boot
-    // order pinned by bootOrder.test.ts. Register-throw is fail-loud
-    // (process.exit(1), D-09) and CANNOT continue on to the catch-all mount
-    // below (sequential awaited step — no half-mounted route surface,
-    // T-186-08). Community builds (no @simmetric-chat/saas installed) log an
-    // info-level no-op and continue (SC-4).
-    await loadSaaSPlugin(app);
-
-    // Phase 18 (HARDEN-01, D-03): the cost-enforcement posture is announced
-    // ONCE here — after the SaaS plugin registered its billing provider and
-    // before the catch-all mount. Under a commercial licence with degraded
-    // enforcement this is a logger.error; boot NEVER exits (the degradation
-    // stays observable at /ready and doctor). Order pinned by bootOrder.test.ts.
-    announceCostEnforcementPosture();
-
-    // Phase 2 (CORE-02, D-04): `loadWebStudioPlugin(app)` runs AFTER SaaS and
-    // BEFORE the managed plugins. That position is what makes the strict
-    // reverse teardown order — managed → webstudio → saas → enterprise —
-    // mirror the boot order (pinned by bootOrder.test.ts).
-    //
-    // `attachUpgradeDispatcher` below deliberately stays AFTER
-    // `loadManagedPlugins`: it must run after EVERY loader has had the chance
-    // to register a route, and `collectUpgradeRoutes()` aggregates
-    // `allLoaders` (which includes this facade because its loader is created
-    // at module load).
-    //
-    // An installation without the package logs an info-level no-op and boot
-    // continues; a broken install is fail-loud (process.exit(1)) inside the
-    // awaited step, so it can never fall through to the catch-all mount.
-    await loadWebStudioPlugin(app);
-
-    // Phase 202 (PLGM-02, D-09): managed plugins load AFTER SaaS — the
-    // pinned chain is loadEnterprisePlugin → loadSaaSPlugin →
-    // loadManagedPlugins → authLdapComposite → mountCatchAlls (research
-    // Open Q 2). Fail-soft (D-03): a managed register throw records
-    // status=failed + lastError and boot CONTINUES to the catch-alls —
-    // never process.exit on the managed path. License gate: ONLY
-    // licenseMode=platform rows are license-gated (P3 — none/self rows
-    // never consult the license service, D6); a platform row without a
-    // verified license stays status=installed (never loaded, D4).
-    await loadManagedPlugins(app);
-
-    // quick 261026-27y (TB-05): plugin asset routes are installed AFTER every
-    // loader has had the chance to register a mount and BEFORE the catch-alls,
-    // so a plugin chunk is reachable. With no mount registered this is a
-    // no-op — a community build gains no route, no middleware and no extra
-    // request.
-    installPluginAssetRoutes(app);
-
-    // Phase 1 (web-studio risk spike, CORE-01): attach the SINGLE core-owned
-    // `'upgrade'` listener, after every loader has had its chance to register
-    // a route and before the mounts that follow.
-    //
-    // Conditional attach is the whole point: with NO route registered, NO
-    // listener is installed, so a community build keeps its exact current
-    // behaviour. That matters because Node accepts EVERY upgrade request as
-    // soon as a listener exists, and there is no fallback to Express — an
-    // unconditional listener would silently change how every client sending
-    // `Upgrade` is treated.
-    //
-    // An upgrade never traverses Express, so `mountCatchAlls(app)` below can
-    // never intercept one; an upgrade no route claims is closed by the
-    // dispatcher with a deterministic 404. The detacher is already recorded in
-    // the dispatcher module — `detachUpgradeDispatcher()` invokes it during
-    // teardown, which is why the return value is ignored here.
-    // WR-04: pass the RESOLVER, never a snapshot — `collectUpgradeRoutes()`
-    // builds a new array, so a plugin disposer mutating the loader registry
-    // would otherwise be invisible to the already-attached dispatcher.
-    attachUpgradeDispatcher(server, () => collectUpgradeRoutes(), logger);
-
-    // Phase 193 (LDAP-01, D-13): the community composite login route — the
-    // SOLE local-auth fallback arm. Mounted AFTER both plugin loads and
-    // BEFORE mountCatchAlls so it receives (a) requests the enterprise LDAP
-    // login route deferred via next() on fallback-eligible arms (stage
-    // config/unreachable/bindFailure with ldapFallbackToLocal true) and
-    // (b) unmatched POST /api/auth/ldap/login requests in community builds
-    // (no enterprise plugin installed; serves local auth when the SsoConfig
-    // row reports provider "ldap", 404 otherwise). createApp() registers
-    // community authRoutes BEFORE the plugins, so exactly one handler owns
-    // the response per request — no double-handling is possible. Catch-alls
-    // stay last per bootOrder.test.ts.
-    app.use("/api/auth", createAuthLdapCompositeRouter());
-
-    // Mount the 404 + error catch-all handlers AFTER loadEnterprisePlugin so
-    // enterprise routes are registered before the catch-all and are reachable.
-    // (createApp() deliberately omits the catch-all — see its comment.)
-    // Phase 186 (D-10/T-186-06): BOTH plugin loads precede the catch-alls —
-    // they stay the LAST mount.
-    mountCatchAlls(app);
-
+  // Phase 31 (FLOW-02, D-02): the post-bind work stays async and is owned by
+  // this entrypoint (Open Q 2). onListening logs readiness FIRST, then starts
+  // this function fire-and-forget: a failure here cannot touch the already-open
+  // port, and each existing try/catch is preserved verbatim.
+  const startPostBindWork = async (): Promise<void> => {
     // Refresh all Ollama provider models so the model list matches the current runtime
     // environment (host Ollama for dev, Docker Ollama for container deployment).
     try {
@@ -1612,6 +1265,30 @@ if (isMainModule) {
     // POST /api/plugins/restart route (202-03) share the ONE shutdown path.
     process.on("SIGTERM", () => { void gracefulShutdown("SIGTERM"); });
     process.on("SIGINT", () => { void gracefulShutdown("SIGINT"); });
+  };
+
+  // Phase 31 (FLOW-02, D-02): the `'listening'` callback. `[server] Listening
+  // on …` is the FIRST statement — truthful readiness now, because the port is
+  // only open after the chain completed. Then hand off the async post-bind work.
+  const onListening = (): void => {
+    logger.info(`[server] Listening on ${HOST}:${PORT}`);
+    void startPostBindWork();
+  };
+
+  // Phase 31 (FLOW-02, D-01/D-03): run the awaited pre-bind chain, then bind.
+  // A pre-bind failure is fail-loud: bootServer rethrows, this catch logs a
+  // stable code (message only, never an env value — V7 Logging) and exits 1
+  // BEFORE the port is opened. No retry.
+  const deps = createBootDependencies({
+    port: PORT,
+    host: env.SERVER_HOST,
+    onListening,
+    mountCatchAlls,
+  });
+  void bootServer(app, server, deps).catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error("[server] boot_failed", { code: "boot_order_failed", error: message });
+    process.exit(1);
   });
 }
 
