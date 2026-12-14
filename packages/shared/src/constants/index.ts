@@ -91,6 +91,35 @@ export type { ImageModerationPolicy } from "./image";
 // boot in production; neither package re-declares the set.
 export { PLACEHOLDER_SECRETS, isPlaceholderSecret, allowsPlaceholderSecrets } from "./secrets";
 
+// Phase 268 (SPEND-VERIFY-02, D-05/D-18) — the five-surface spend metric
+// contract: surface names, equality groups, containment source, tolerance,
+// null rule, Decision C display policy and report buckets. The server diag
+// imports this vocabulary from the built barrel; docs/SPEND_METRICS.md is the
+// human mirror pinned by spendMetricsContract.test.ts.
+export {
+  SPEND_SOURCES,
+  SPEND_CONVERSATION_LINKED_GROUP,
+  SPEND_ALL_PRICED_GROUP,
+  SPEND_CONTAINMENT_SOURCE,
+  SPEND_COMPARISON_POPULATION,
+  SPEND_TOLERANCE_CENTS,
+  SPEND_NULL_RULE,
+  SPEND_DISPLAY_POLICY,
+  SPEND_REPORT_BUCKETS,
+  SPEND_ORPHAN_BUCKETS,
+  SPEND_NON_CONVERSATION_NOTE,
+} from "./spend";
+export type {
+  SpendSource,
+  SpendConversationLinkedSource,
+  SpendAllPricedSource,
+  SpendContainmentSource,
+  SpendComparisonPopulation,
+  SpendDisplayPolicy,
+  SpendReportBucket,
+  SpendOrphanBucket,
+} from "./spend";
+
 // DEFAULT_ORG_SLUG / ROLE_IN_ORG_VALUES are NOT re-exported here: knip
 // (quick-260921-o5z) proved neither has a consumer through this barrel —
 // the default-org slug contract is pinned by the M1 migration's SQL literal
