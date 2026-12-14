@@ -48,7 +48,7 @@ This rule is identical on every surface: the ledger keeps unpriced rows out of p
 
 ## Display policy (Decision C)
 
-The owner decision of 2026-12-13 (Decision C): **2 decimals by default, 4 below 1 cent, `N/D` for a null cost, no FX conversion.** It is implemented once in `packages/shared` and consumed by both the frontend and the widget, so the two cannot drift. `packages/shared` stays i18n-free: it returns a null result for the N/A case and the caller renders the localized key.
+The owner decision of 2026-12-13 (Decision C): **2 decimals by default, 4 below 1 cent, `N/D` for a null cost, no FX conversion.** It is implemented once in `packages/shared`: the frontend spend surfaces consume it today, and it is available to the widget through the package barrel / deep subpath, with the widget surfaces not yet migrated onto it. One implementation is what keeps the surfaces from drifting. `packages/shared` stays i18n-free: it returns a null result for the N/A case and the caller renders the localized key.
 
 | Rule | Behaviour |
 |---|---|
@@ -60,7 +60,7 @@ The owner decision of 2026-12-13 (Decision C): **2 decimals by default, 4 below 
 | Exact zero | Renders as an ordinary amount (`0,00`), never as N/A: zero is data, not absence |
 | Negative values | Rendered at the same precision rule as their absolute value; the display invents no refund or credit semantics |
 
-The honesty floor applies only to positive values. Zero and negative values never receive the `<` prefix, and no rule here reinterprets a negative amount as a refund.
+The honesty floor applies only to positive values. Zero and negative values never receive the `<` prefix, and no rule here reinterprets a negative amount as a refund. A negative amount below four decimals therefore renders `-0,0000` (the mirror of the positive floor), not `<0,0001`: the floor exists to stop a real positive charge from vanishing, and it has no negative counterpart.
 
 ## Report buckets
 
@@ -76,9 +76,9 @@ The `--default-org` branch keeps its own dedicated report of the explicit defaul
 
 ## Non-conversation spend
 
-image/OCR/ingest rows are non-conversation spend: they share the ledger table but stay outside the five-surface cross-check
+image/OCR/ingest rows are non-conversation spend, not a sixth surface: they share the ledger table, so their chat-less rows are counted by Group B on the three ledger-derived arms and reported in the orphanRows.chatless bucket (and unpricedRows when unpriced), never attributed to a chat
 
-Image generation, OCR and ingest settles write usage rows with no chat link by design. They are real spend and they remain in the ledger totals, but they are not part of the conversation-linked equality and receive no chip contract row and no regression pin in this phase. Removing them from the conversation-linked population is why Group A can be green while Group B still explains the residual.
+Image generation, OCR and ingest settles write usage rows with no chat link by design. They are real spend: they stay in the ledger totals and Group B counts their chat-less rows on all three ledger-derived arms (`ledger`, `panel`, `rollup`), so an image row is reconciled against itself there. They are excluded from the conversation-linked equality (Group A) — the only population where a chip can exist — and receive no chip contract row and no regression pin in this phase. The report names them explicitly under `orphanRows.chatless` (and `unpricedRows` when unpriced) rather than attributing them to a chat.
 
 ## See also
 

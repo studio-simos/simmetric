@@ -71,10 +71,12 @@ describe("spend metric contract — typed vocabulary", () => {
     ]);
   });
 
-  it("keeps image/OCR/ingest rows outside the cross-check (D-07)", () => {
+  it("scopes image/OCR/ingest rows to Group B, never a sixth surface (D-07/D-18)", () => {
     expect(SPEND_NON_CONVERSATION_NOTE).toContain("image/OCR/ingest rows");
     expect(SPEND_NON_CONVERSATION_NOTE).toContain("non-conversation spend");
-    expect(SPEND_NON_CONVERSATION_NOTE).toContain("outside the five-surface cross-check");
+    expect(SPEND_NON_CONVERSATION_NOTE).toContain("not a sixth surface");
+    expect(SPEND_NON_CONVERSATION_NOTE).toContain("Group B");
+    expect(SPEND_NON_CONVERSATION_NOTE).toContain("orphanRows.chatless");
   });
 });
 

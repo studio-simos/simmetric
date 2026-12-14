@@ -128,10 +128,12 @@ export const SPEND_ORPHAN_BUCKETS = [
 export type SpendOrphanBucket = (typeof SPEND_ORPHAN_BUCKETS)[number];
 
 /**
- * D-07 — image/OCR/ingest usage rows share the ledger table but are
- * non-conversation spend: they receive no contract row and no regression pin
- * in this phase and stay outside the five-surface cross-check. The sentence is
+ * D-07/D-18 — image/OCR/ingest usage rows share the ledger table but are
+ * non-conversation spend, not a sixth surface: they receive no contract row
+ * and no regression pin in this phase. Their chat-less rows are still counted
+ * by Group B on the three ledger-derived arms and reported in the
+ * `orphanRows.chatless` bucket, never attributed to a chat. The sentence is
  * exported so the human doc and this module cannot drift.
  */
 export const SPEND_NON_CONVERSATION_NOTE =
-  "image/OCR/ingest rows are non-conversation spend: they share the ledger table but stay outside the five-surface cross-check";
+  "image/OCR/ingest rows are non-conversation spend, not a sixth surface: they share the ledger table, so their chat-less rows are counted by Group B on the three ledger-derived arms and reported in the orphanRows.chatless bucket (and unpricedRows when unpriced), never attributed to a chat";
