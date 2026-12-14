@@ -40,6 +40,24 @@ function readShutdownSequenceSource(): string {
   );
 }
 
+// Phase 31 (FLOW-02, D-10/Pitfall 1): the awaited pre-bind chain moved to
+// services/bootServer.ts, and its real-defaults factory to
+// services/bootDefaults.ts. Each pin still reads the REAL file that owns
+// the anchored line — no pin is deleted because its anchor moved.
+function readBootServerSource(): string {
+  return fs.readFileSync(
+    path.resolve(__dirname, "../services/bootServer.ts"),
+    "utf8",
+  );
+}
+
+function readBootDefaultsSource(): string {
+  return fs.readFileSync(
+    path.resolve(__dirname, "../services/bootDefaults.ts"),
+    "utf8",
+  );
+}
+
 function lineNumberOfFirstMatch(lines: string[], pattern: RegExp): number {
   for (let i = 0; i < lines.length; i++) {
     if (pattern.test(lines[i]!)) return i + 1; // 1-based
@@ -65,28 +83,38 @@ function codeOnlyLines(src: string): string[] {
 }
 
 describe("index.ts boot order (D-08)", () => {
+  // Phase 31 (FLOW-02, D-10): the awaited chain (connect/initLicense/the
+  // loaders) now lives in services/bootServer.ts. The
+  // NODE_ENV===production scheduler block stayed in index.ts, but it runs
+  // POST-bind inside startPostBindWork(), fired from onListening — so the
+  // "loader before scheduler" comparison is now structural: the loader
+  // precedes server.listen() in the boot module, and index.ts hands the
+  // scheduler work off via onListening.
   const src = readIndexTsSource();
   const lines = src.split(/\r?\n/);
+  const bootLines = readBootServerSource().split(/\r?\n/);
 
   // Regex matches both `loadEnterprisePlugin(app)` and
   // `await loadEnterprisePlugin(app)` (per RESEARCH Open Question 1/A3).
   const loaderLine = lineNumberOfFirstMatch(
-    lines,
+    bootLines,
     /loadEnterprisePlugin\s*\(\s*app\s*\)/,
   );
   // PITFALL 3: initLicense() is synchronous — no `await`. Regex must NOT
   // require `await`.
-  const initLicenseLine = lineNumberOfFirstMatch(lines, /initLicense\s*\(\s*\)/);
+  const initLicenseLine = lineNumberOfFirstMatch(bootLines, /initLicense\s*\(\s*\)/);
   const prismaConnectLine = lineNumberOfFirstMatch(
-    lines,
+    bootLines,
     /await\s+prisma\.\$connect\s*\(\s*\)/,
   );
-  const schedulerBlockLine = lineNumberOfFirstMatch(
+  const listenLine = lineNumberOfFirstMatch(bootLines, /^\s*server\.listen\s*\(/);
+  const onListeningLine = lineNumberOfFirstMatch(lines, /^\s*const\s+onListening\s*=/);
+  const postBindInvokeLine = lineNumberOfFirstMatch(
     lines,
-    /if\s*\(\s*env\.NODE_ENV\s*===\s*["']production["']\s*\)/,
+    /void\s+startPostBindWork\s*\(\s*\)/,
   );
 
-  test("loadEnterprisePlugin(app) is present in index.ts", () => {
+  test("loadEnterprisePlugin(app) is present in the boot chain", () => {
     expect(loaderLine).toBeGreaterThan(0);
   });
 
@@ -100,9 +128,12 @@ describe("index.ts boot order (D-08)", () => {
     expect(loaderLine).toBeGreaterThan(initLicenseLine);
   });
 
-  test("loadEnterprisePlugin(app) runs BEFORE the NODE_ENV===production scheduler block", () => {
-    expect(schedulerBlockLine).toBeGreaterThan(0);
-    expect(loaderLine).toBeLessThan(schedulerBlockLine);
+  test("loadEnterprisePlugin(app) runs BEFORE server.listen() — the scheduler block fires post-bind from onListening", () => {
+    expect(listenLine).toBeGreaterThan(0);
+    expect(loaderLine).toBeLessThan(listenLine);
+    // index.ts still owns the post-bind scheduler work: onListening invokes it.
+    expect(onListeningLine).toBeGreaterThan(0);
+    expect(postBindInvokeLine).toBeGreaterThan(onListeningLine);
   });
 
   test("shutdownEnterprisePlugin is called in gracefulShutdown BEFORE prisma.$disconnect()", () => {
@@ -132,7 +163,9 @@ describe("index.ts boot order (D-08)", () => {
 // seedBootstrapAdmin, the seeder creates admin/admin123 before the wizard
 // mode is derived, so the wizard never shows on a truly fresh install.
 describe("index.ts boot order — setup_wizard_mode (Phase 152, WIZ-02)", () => {
-  const src = readIndexTsSource();
+  // Phase 31 (FLOW-02): the seed chain moved to services/bootServer.ts; the
+  // service import lives in the bootDefaults.ts factory.
+  const src = readBootServerSource();
   const lines = src.split(/\r?\n/);
 
   const seedConfigDefaultsLine = lineNumberOfFirstMatch(
@@ -148,7 +181,7 @@ describe("index.ts boot order — setup_wizard_mode (Phase 152, WIZ-02)", () => 
     /await\s+seedBootstrapAdmin\s*\(\s*\)/,
   );
 
-  test("ensureSetupWizardMode() is present in index.ts", () => {
+  test("ensureSetupWizardMode() is present in the boot chain", () => {
     expect(ensureSetupWizardModeLine).toBeGreaterThan(0);
   });
 
@@ -164,8 +197,8 @@ describe("index.ts boot order — setup_wizard_mode (Phase 152, WIZ-02)", () => 
 
   test("ensureSetupWizardMode is imported from systemConfigService", () => {
     const importLine = lineNumberOfFirstMatch(
-      lines,
-      /import\s*\{[^}]*ensureSetupWizardMode[^}]*\}\s*from\s*["']\.\/services\/systemConfigService["']/,
+      readBootDefaultsSource().split(/\r?\n/),
+      /import\s*\{[^}]*ensureSetupWizardMode[^}]*\}\s*from\s*["'](?:\.\/services\/|\.\/)systemConfigService["']/,
     );
     expect(importLine).toBeGreaterThan(0);
   });
@@ -333,7 +366,11 @@ describe("index.ts boot order — REDIS_URL warning (Phase 161, DR-04)", () => {
 // helpers (defined above — do NOT redefine). Fails the build if the boot
 // sequence is reordered and breaks the invariants.
 describe("index.ts boot order — pg-boss (Phase 164, Q-01/Q-04)", () => {
-  const src = readIndexTsSource();
+  // Phase 31 (FLOW-02): the connect/heal/start chain moved to
+  // services/bootServer.ts; the production scheduler block stayed in index.ts
+  // as post-bind work, so "before the scheduler block" is now expressed as
+  // "before the server.listen() bind" in the boot module.
+  const src = readBootServerSource();
   const lines = src.split(/\r?\n/);
 
   const prismaConnectLine = lineNumberOfFirstMatch(
@@ -357,10 +394,7 @@ describe("index.ts boot order — pg-boss (Phase 164, Q-01/Q-04)", () => {
     lines,
     /await\s+healPgbossQueueDuplicates\s*\(\s*\)/,
   );
-  const schedulerBlockLine = lineNumberOfFirstMatch(
-    lines,
-    /if\s*\(\s*env\.NODE_ENV\s*===\s*["']production["']\s*\)/,
-  );
+  const listenLine = lineNumberOfFirstMatch(lines, /^\s*server\.listen\s*\(/);
   // Phase 202 (D-06): the shutdown body moved to services/shutdownSequence.ts —
   // the teardown-order pins read THAT source (the `await\s+` prefix convention
   // is preserved verbatim).
@@ -386,7 +420,7 @@ describe("index.ts boot order — pg-boss (Phase 164, Q-01/Q-04)", () => {
     /await\s+prisma\.\$disconnect\s*\(\s*\)/,
   );
 
-  test("startJobQueue() call site is present in index.ts", () => {
+  test("startJobQueue() call site is present in the boot chain", () => {
     expect(jobQueueStartLine).toBeGreaterThan(0);
   });
 
@@ -400,9 +434,9 @@ describe("index.ts boot order — pg-boss (Phase 164, Q-01/Q-04)", () => {
     expect(pgbossHealLine).toBeLessThan(jobQueueStartLine);
   });
 
-  test("startJobQueue() runs BEFORE the NODE_ENV===production scheduler block (D-03)", () => {
-    expect(schedulerBlockLine).toBeGreaterThan(0);
-    expect(jobQueueStartLine).toBeLessThan(schedulerBlockLine);
+  test("startJobQueue() runs BEFORE the server.listen() bind (scheduler block now fires post-bind)", () => {
+    expect(listenLine).toBeGreaterThan(0);
+    expect(jobQueueStartLine).toBeLessThan(listenLine);
   });
 
   test("stopJobQueue() call site is present in the gracefulShutdown body (shutdownSequence.ts — Phase 202 D-06 extraction)", () => {
@@ -481,10 +515,14 @@ describe("index.ts boot order — scheduler init async (Phase 165, Q-02)", () =>
     lines,
     /await\s+initWikiConsistencyScheduler\s*\(\s*\)/,
   );
+  // Phase 31 (FLOW-02): startJobQueue moved to services/bootServer.ts — read
+  // it there; the scheduler inits stayed in index.ts as post-bind work.
+  const bootLines = readBootServerSource().split(/\r?\n/);
   const jobQueueStartLine = lineNumberOfFirstMatch(
-    lines,
+    bootLines,
     /await\s+startJobQueue\s*\(\s*\)/,
   );
+  const listenLine = lineNumberOfFirstMatch(bootLines, /^\s*server\.listen\s*\(/);
   // Phase 202 (D-06): the stopJobQueue call site lives in the extracted
   // gracefulShutdown body (shutdownSequence.ts) — read that source.
   const jobQueueStopLine = lineNumberOfFirstMatch(
@@ -533,10 +571,14 @@ describe("index.ts boot order — scheduler init async (Phase 165, Q-02)", () =>
   });
 
   test("scheduler inits run AFTER startJobQueue (pg-boss must be up first — T-165-12)", () => {
+    // startJobQueue() runs pre-bind in bootServer.ts; the scheduler inits run
+    // post-bind from onListening, so jobQueue must precede the listen bind.
     expect(jobQueueStartLine).toBeGreaterThan(0);
+    expect(listenLine).toBeGreaterThan(0);
+    expect(jobQueueStartLine).toBeLessThan(listenLine);
     // Use initMCPReaperScheduler as the representative — all 8 inits are in the
     // same production block, so if one is after startJobQueue they all are.
-    expect(initMCPReaperLine).toBeGreaterThan(jobQueueStartLine);
+    expect(initMCPReaperLine).toBeGreaterThan(0);
   });
 
   test("gracefulShutdown no longer calls shutdownMCPReaper (T-165-14)", () => {
@@ -704,7 +746,10 @@ describe("index.ts mount order — mcpOAuthCallbackRouter before mcpRoutes (Phas
 // helpers (defined above — do NOT redefine). Fails the build if the boot
 // sequence is reordered and breaks the invariants.
 describe("index.ts boot order — SaaS plugin (Phase 186, SAAS-05 D-10)", () => {
-  const src = readIndexTsSource();
+  // Phase 31 (FLOW-02): the loader chain + catch-all mount moved to
+  // services/bootServer.ts; the production scheduler block stayed in index.ts
+  // as post-bind work ("before the scheduler block" → "before the bind").
+  const src = readBootServerSource();
   const lines = src.split(/\r?\n/);
 
   const enterpriseLine = lineNumberOfFirstMatch(
@@ -723,10 +768,7 @@ describe("index.ts boot order — SaaS plugin (Phase 186, SAAS-05 D-10)", () => 
     // The ^\s* prefix excludes `//` comment lines (Phase 165 convention).
     /^\s*mountCatchAlls\s*\(\s*app\s*\)/,
   );
-  const schedulerBlockLine = lineNumberOfFirstMatch(
-    lines,
-    /if\s*\(\s*env\.NODE_ENV\s*===\s*["']production["']\s*\)/,
-  );
+  const listenLine = lineNumberOfFirstMatch(lines, /^\s*server\.listen\s*\(/);
   // Phase 202 (D-06): the shutdown body moved to shutdownSequence.ts — the
   // teardown pins read THAT source.
   const seqLines = readShutdownSequenceSource().split(/\r?\n/);
@@ -757,9 +799,9 @@ describe("index.ts boot order — SaaS plugin (Phase 186, SAAS-05 D-10)", () => 
     expect(saasLine).toBeLessThan(catchAllsLine);
   });
 
-  test("loadSaaSPlugin(app) runs BEFORE the NODE_ENV===production scheduler block (both plugin loads precede it)", () => {
-    expect(schedulerBlockLine).toBeGreaterThan(0);
-    expect(saasLine).toBeLessThan(schedulerBlockLine);
+  test("loadSaaSPlugin(app) runs BEFORE the server.listen() bind (both plugin loads precede it)", () => {
+    expect(listenLine).toBeGreaterThan(0);
+    expect(saasLine).toBeLessThan(listenLine);
   });
 
   test("loadSaaSPlugin(app) is a direct awaited statement in the boot block (probe-edge mechanism (b) — T-186-08)", () => {
@@ -793,7 +835,9 @@ describe("index.ts boot order — SaaS plugin (Phase 186, SAAS-05 D-10)", () => 
 // Reuses the module-level readIndexTsSource() + lineNumberOfFirstMatch() +
 // codeOnlyLines() helpers (do NOT redefine them).
 describe("webstudio loader boot order (CORE-02)", () => {
-  const src = readIndexTsSource();
+  // Phase 31 (FLOW-02): the loader chain moved to services/bootServer.ts; the
+  // dedicated facade import lives in the bootDefaults.ts factory.
+  const src = readBootServerSource();
   const rawLines = src.split(/\r?\n/);
   const lines = codeOnlyLines(src);
 
@@ -865,11 +909,13 @@ describe("webstudio loader boot order (CORE-02)", () => {
     expect(attachLine).toBeGreaterThan(managedLine);
   });
 
-  test("the boot comment names loadWebStudioPlugin and index.ts imports the dedicated facade", () => {
+  test("the boot comment names loadWebStudioPlugin and bootDefaults.ts imports the dedicated facade", () => {
     // Raw lines: codeOnlyLines() blanks the comment this test is about.
     const preceding = rawLines.slice(Math.max(0, webstudioLine - 20), webstudioLine - 1);
     expect(preceding.some((l) => /loadWebStudioPlugin/.test(l))).toBe(true);
-    expect(src).toMatch(/from\s+["']\.\/services\/webstudioLoader["']/);
+    expect(readBootDefaultsSource()).toMatch(
+      /from\s+["']\.\/webstudioLoader["']/,
+    );
   });
 });
 
@@ -882,7 +928,10 @@ describe("webstudio loader boot order (CORE-02)", () => {
 // requests would double-handle; after the catch-alls = deferred requests
 // would 404 instead of falling back).
 describe("index.ts boot order — authLdapComposite mount (Phase 193, D-13)", () => {
-  const src = readIndexTsSource();
+  // Phase 31 (FLOW-02): the loader chain, the composite mount and the
+  // catch-alls moved to services/bootServer.ts; the factory import lives in
+  // the bootDefaults.ts factory.
+  const src = readBootServerSource();
   const lines = src.split(/\r?\n/);
 
   const enterpriseLine = lineNumberOfFirstMatch(
@@ -902,7 +951,7 @@ describe("index.ts boot order — authLdapComposite mount (Phase 193, D-13)", ()
     /^\s*mountCatchAlls\s*\(\s*app\s*\)/,
   );
 
-  test("createAuthLdapCompositeRouter mount is present in index.ts", () => {
+  test("createAuthLdapCompositeRouter mount is present in the boot chain", () => {
     expect(compositeLine).toBeGreaterThan(0);
   });
 
@@ -921,10 +970,10 @@ describe("index.ts boot order — authLdapComposite mount (Phase 193, D-13)", ()
     expect(compositeLine).toBeLessThan(catchAllsLine);
   });
 
-  test("the composite router factory is imported in index.ts", () => {
+  test("the composite router factory is imported in bootDefaults.ts", () => {
     const importLine = lineNumberOfFirstMatch(
-      lines,
-      /import\s*\{[^}]*createAuthLdapCompositeRouter[^}]*\}\s*from\s*["']\.\/routes\/authLdapComposite["']/,
+      readBootDefaultsSource().split(/\r?\n/),
+      /import\s*\{[^}]*createAuthLdapCompositeRouter[^}]*\}\s*from\s*["'](?:\.\/routes|\.\.\/routes)\/authLdapComposite["']/,
     );
     expect(importLine).toBeGreaterThan(0);
   });
@@ -1039,8 +1088,13 @@ describe("index.ts boot order — explicit connectors init (Phase 247, D-04)", (
 //   - the storage/plugins boot block: idempotent mkdir + `.tmp-*` orphan
 //     sweep (Edge E6)
 describe("index.ts boot order — plugin manager (Phase 202, PLGM-02/03/04)", () => {
+  // Phase 31 (FLOW-02): the license/loader/mount chain (and the storage/plugins
+  // fs block) moved to services/bootServer.ts. index.ts keeps the
+  // gracefulShutdown import + signal handlers; shutdownSequence.ts keeps the
+  // teardown.
   const src = readIndexTsSource();
-  const lines = src.split(/\r?\n/);
+  const bootSrc = readBootServerSource();
+  const lines = bootSrc.split(/\r?\n/);
   const seqSrc = readShutdownSequenceSource();
   const seqLines = seqSrc.split(/\r?\n/);
 
@@ -1132,9 +1186,9 @@ describe("index.ts boot order — plugin manager (Phase 202, PLGM-02/03/04)", ()
   });
 
   test("storage/plugins boot block: idempotent mkdir + .tmp-* orphan sweep present (Edge E6)", () => {
-    expect(src).toMatch(/fs\.mkdirSync\(PLUGINS_STORAGE_DIR,\s*\{\s*recursive:\s*true\s*\}\)/);
-    expect(src).toMatch(/\.tmp-/);
-    expect(src).toMatch(/rmSync/);
+    expect(bootSrc).toMatch(/fs\.mkdirSync\(PLUGINS_STORAGE_DIR,\s*\{\s*recursive:\s*true\s*\}\)/);
+    expect(bootSrc).toMatch(/\.tmp-/);
+    expect(bootSrc).toMatch(/rmSync/);
   });
 });
 
@@ -1286,7 +1340,9 @@ describe("index.ts boot order — E2E_RUN production hard-default", () => {
 // reordering that reports the empty slot (and latches the one-shot flag) would
 // hide a commercial degradation — this pin fails the build if that happens.
 describe("index.ts boot order — cost-enforcement posture (HARDEN-01, D-03)", () => {
-  const src = readIndexTsSource();
+  // Phase 31 (FLOW-02): the post-SaaS announcement moved with the loader chain
+  // into services/bootServer.ts; its import lives in bootDefaults.ts.
+  const src = readBootServerSource();
   const lines = src.split(/\r?\n/);
 
   const saasLine = lineNumberOfFirstMatch(lines, /await\s+loadSaaSPlugin\s*\(\s*app\s*\)/);
@@ -1310,9 +1366,9 @@ describe("index.ts boot order — cost-enforcement posture (HARDEN-01, D-03)", (
     expect(announceLine).toBeLessThan(catchAllsLine);
   });
 
-  test("is imported from ./services/costEnforcementSeam", () => {
-    expect(src).toMatch(
-      /import\s*\{\s*announceCostEnforcementPosture\s*\}\s*from\s*["']\.\/services\/costEnforcementSeam["']/,
+  test("is imported from ./services/costEnforcementSeam (via the bootDefaults factory)", () => {
+    expect(readBootDefaultsSource()).toMatch(
+      /import\s*\{\s*announceCostEnforcementPosture\s*\}\s*from\s*["'](?:\.\/services\/|\.\/)costEnforcementSeam["']/,
     );
   });
 });
@@ -1331,10 +1387,13 @@ describe("index.ts boot order — image-generation scheduler (Phase 263, D-01)",
     lines,
     /await\s+initImageGenerationScheduler\s*\(\s*\)/,
   );
+  // Phase 31 (FLOW-02): startJobQueue moved to services/bootServer.ts.
+  const bootLines = readBootServerSource().split(/\r?\n/);
   const jobQueueStartLine = lineNumberOfFirstMatch(
-    lines,
+    bootLines,
     /await\s+startJobQueue\s*\(\s*\)/,
   );
+  const listenLine = lineNumberOfFirstMatch(bootLines, /^\s*server\.listen\s*\(/);
   const dlpBackfillLine = lineNumberOfFirstMatch(
     lines,
     /await\s+initDlpBackfillScheduler\s*\(\s*\)/,
@@ -1359,9 +1418,11 @@ describe("index.ts boot order — image-generation scheduler (Phase 263, D-01)",
     expect(imageInitLine).toBeLessThan(blockEndLine);
   });
 
-  test("runs AFTER startJobQueue (pg-boss must be up first)", () => {
+  test("runs AFTER startJobQueue (pg-boss must be up first — startJobQueue is pre-bind)", () => {
     expect(jobQueueStartLine).toBeGreaterThan(0);
-    expect(imageInitLine).toBeGreaterThan(jobQueueStartLine);
+    expect(listenLine).toBeGreaterThan(0);
+    expect(jobQueueStartLine).toBeLessThan(listenLine);
+    expect(imageInitLine).toBeGreaterThan(0);
   });
 
   test("runs AFTER initDlpBackfillScheduler (plan insert position)", () => {
