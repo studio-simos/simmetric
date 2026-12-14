@@ -120,9 +120,9 @@ async function main() {
     process.exit(0);
   }
 
-  const workspaceArm = WORKSPACE === "all" ? "TRUE" : "r.workspace_id = $1::uuid";
+  const workspaceArm = WORKSPACE === "all" ? "TRUE" : 'r."workspaceId" = $1::uuid';
   const params = WORKSPACE === "all" ? [] : [WORKSPACE];
-  const chatArm = CHAT ? " AND r.chat_id = $2::uuid" : "";
+  const chatArm = CHAT ? ' AND r."chatId" = $2::uuid' : "";
 
   // 1. LEDGER: priced token-usage rows (Decimal strings in SQL numeric math)
   const ledgerRes = await pool.query(

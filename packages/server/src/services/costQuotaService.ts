@@ -50,7 +50,7 @@ import { resolveBilledCostStamper } from "./billedCostStamperRegistry";
 // QUOTA_COST_TIERS setting validates through the shared schema (the provider
 // owns that parse post-port; the core only carries the raw string across the
 // seam).
-import { quotaBreach, DEFAULT_ORG_ID } from "@simmetric-chat/shared";
+import { quotaBreach } from "@simmetric-chat/shared";
 import type {
   CostBalanceInput,
   CostQuotaResolutionInput,
@@ -723,7 +723,7 @@ export async function settleEmbedRunHold(
         data: {
           userId: principalId,
           workspaceId: usage.workspaceId,
-          organizationId: usage.organizationId ?? DEFAULT_ORG_ID,
+          organizationId: usage.organizationId,
           model: usage.model,
           promptTokens: usage.embeddingTokens,
           completionTokens: 0,
@@ -749,7 +749,7 @@ export async function settleEmbedRunHold(
         data: {
           userId: principalId,
           workspaceId: usage.workspaceId,
-          organizationId: usage.organizationId ?? DEFAULT_ORG_ID,
+          organizationId: usage.organizationId,
           model: usage.model,
           promptTokens: usage.embeddingTokens,
           completionTokens: 0,

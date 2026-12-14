@@ -101,7 +101,7 @@ Because of the package-level turbo edges, `pnpm build`, `pnpm lint`, `pnpm typec
 | `pnpm knip` | Dead-code gate (exit 1 on new unused files/deps/exports) |
 | `pnpm check` | Every local pre-commit gate: hygiene, docs, script self-tests, `db:generate`, shared build, typecheck, lint, knip, changelog, version, i18n, deps:check, license-self, license:sync, secret audit |
 | `pnpm check:full` | `pnpm check` plus the workspace test run (`pnpm test`, including `cargo test`) |
-| `pnpm check:docs` | Doc gates: `repo-boundary-check`, `check-doc-facts`, `check-license-language`, `verify-protocol-table`, `verify-doc-commands --dry-run`, `tier-boundary-check`, `check-doc-links`, `security-pins-check`, `coolify-upstream-guard` |
+| `pnpm check:docs` | Doc gates: `repo-boundary-check`, `check-doc-facts`, `check-license-language`, `verify-protocol-table`, `verify-doc-commands --dry-run`, `tier-boundary-check`, `check-doc-links`, `security-pins-check`, `coolify-upstream-guard`, `compose-url-check` |
 | `pnpm check:hygiene` | Tracked-generated-artifact check plus broken-windows ledger consistency |
 | `pnpm hooks:install` | One-time per clone: copies BOTH `scripts/git-hooks/pre-commit` and `scripts/git-hooks/pre-push` into the untracked `.git/hooks/`. The pre-commit hook runs `check-windows-ledger.cjs` whenever `.planning/WINDOWS.md` is staged (CI runs the same gate via `check:hygiene`; the hook only saves a round-trip); the pre-push hook runs `pnpm check:push` (plus `actionlint` when a workflow changed). The tracked copies live at fixed paths on purpose — never point `core.hooksPath` at a tracked directory, or merged PRs could alter auto-executing hook code (pinned by `scripts/git-hooks-selftest.test.cjs`) |
 | `pnpm check:scripts` | Script self-tests: `run-script-selftests.cjs` over every `scripts/*.test.cjs`, plus `selftest:smoke-multi-instance` and `selftest:preflight-json` (both also runnable individually) |
@@ -302,7 +302,7 @@ Pre-PR checklist:
 
 ```bash
 pnpm hooks:install    # one-time: install the pinned pre-commit and pre-push hooks
-pnpm check:docs       # fast doc/boundary gate first (repo + tier boundaries, doc facts, license language, protocol table, doc commands, security pins, published links, Coolify upstream guard)
+pnpm check:docs       # fast doc/boundary gate first (repo + tier boundaries, doc facts, license language, protocol table, doc commands, security pins, published links, Coolify upstream guard, compose URL posture)
 pnpm check:push       # the pre-push chain: every gate except version:check
 pnpm check            # check:push + version:check
 pnpm check:full       # the above + the workspace test run (vitest + Jest + cargo test)
