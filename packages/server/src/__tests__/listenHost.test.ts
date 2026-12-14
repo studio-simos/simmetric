@@ -25,6 +25,10 @@ const INDEX_SOURCE = fs.readFileSync(
   path.resolve(__dirname, "../index.ts"),
   "utf8",
 );
+const BOOT_SERVER_SOURCE = fs.readFileSync(
+  path.resolve(__dirname, "../services/bootServer.ts"),
+  "utf8",
+);
 const HEALTH_SOURCE = fs.readFileSync(
   path.resolve(__dirname, "../routes/health.ts"),
   "utf8",
@@ -58,10 +62,13 @@ describe("SERVER_HOST — explicit listen host (TAURI-02)", () => {
   });
 
   it("forwards the host to Express' listen call", () => {
-    // The desktop shell relies on this exact call shape. Keep the callback
-    // body and the attachUpgradeDispatcher ordering untouched.
-    expect(INDEX_SOURCE).toContain("app.listen(PORT, env.SERVER_HOST");
-    expect(INDEX_SOURCE).toContain("attachUpgradeDispatcher(server");
+    // Phase 31 moved the bind into services/bootServer.ts: index.ts passes
+    // SERVER_HOST as the `host` dependency, and bootServer performs the only
+    // listen call. Both halves of the seam are pinned so a rewrite of either
+    // file cannot silently drop the host.
+    expect(INDEX_SOURCE).toContain("host: env.SERVER_HOST");
+    expect(BOOT_SERVER_SOURCE).toContain("server.listen(port, host, onListening)");
+    expect(BOOT_SERVER_SOURCE).toContain("attachUpgradeDispatcher(server");
   });
 });
 

@@ -51,16 +51,34 @@ describe("workspaceRoleEnforcementWarning", () => {
   });
 
   it("is advisory — the boot call sits after seedConfigDefaults and never exits", () => {
-    const source = fs.readFileSync(path.resolve(__dirname, "../index.ts"), "utf8");
-    const seededAt = source.indexOf("await seedConfigDefaults()");
-    const calledAt = source.indexOf(
-      "const enforcementWarning = workspaceRoleEnforcementWarning(",
+    // Phase 31 split the boot chain: the ordered call lives in
+    // services/bootServer.ts, the warning itself in the injected
+    // `workspaceRoleAdvisory` factory in services/bootDefaults.ts. Pin both.
+    const bootSource = fs.readFileSync(
+      path.resolve(__dirname, "../services/bootServer.ts"),
+      "utf8",
     );
+    const seededAt = bootSource.indexOf("await seedConfigDefaults()");
+    const calledAt = bootSource.indexOf("await workspaceRoleAdvisory()");
 
     expect(seededAt).toBeGreaterThan(-1);
     expect(calledAt).toBeGreaterThan(seededAt);
     // The call must not be paired with a process.exit on the same branch.
-    const callBlock = source.slice(calledAt, calledAt + 600);
+    const callBlock = bootSource.slice(calledAt, calledAt + 600);
     expect(callBlock).not.toContain("process.exit");
+
+    const defaultsSource = fs.readFileSync(
+      path.resolve(__dirname, "../services/bootDefaults.ts"),
+      "utf8",
+    );
+    const advisoryAt = defaultsSource.indexOf("workspaceRoleAdvisory:");
+    const warningAt = defaultsSource.indexOf(
+      "workspaceRoleEnforcementWarning(",
+    );
+
+    expect(advisoryAt).toBeGreaterThan(-1);
+    expect(warningAt).toBeGreaterThan(advisoryAt);
+    const advisoryBlock = defaultsSource.slice(advisoryAt, warningAt + 400);
+    expect(advisoryBlock).not.toContain("process.exit");
   });
 });
