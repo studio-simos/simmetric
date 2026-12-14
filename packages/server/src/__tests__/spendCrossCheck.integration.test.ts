@@ -344,6 +344,43 @@ async function seedWidgetSession(widgetId: string, base: string): Promise<string
   return session.id;
 }
 
+async function seedConnector(
+  workspaceId: string,
+  createdBy: string,
+  base: string,
+): Promise<string> {
+  const connector = await prisma.chatConnector.create({
+    data: {
+      platform: "telegram",
+      name: label(base),
+      workspaceId,
+      organizationId: TEST_DEFAULT_ORG_ID,
+      createdBy,
+    },
+    select: { id: true },
+  });
+  created.connectors.push(connector.id);
+  return connector.id;
+}
+
+async function seedConnectorSession(
+  connectorId: string,
+  base: string,
+  chatId: string | null,
+): Promise<string> {
+  const session = await prisma.connectorSession.create({
+    data: {
+      connectorId,
+      platformUserId: label(base),
+      chatId,
+      expiresAt: new Date(Date.now() + 86_400_000),
+    },
+    select: { id: true },
+  });
+  created.connectorSessions.push(session.id);
+  return session.id;
+}
+
 interface UsageInput {
   userId: string;
   workspaceId: string;
@@ -416,7 +453,20 @@ interface CleanWorld {
   chatA2: string;
 }
 
+interface SingleWorld {
+  workspaceId: string;
+  chatId: string;
+}
+
+interface OrphanWorld {
+  workspaceId: string;
+  liveChatId: string;
+  softDeletedChatId: string;
+}
+
 let worldA: CleanWorld;
+let worldB: SingleWorld;
+let worldC: OrphanWorld;
 
 beforeAll(async () => {
   try {
@@ -462,6 +512,55 @@ beforeAll(async () => {
       });
     }
     worldA = { workspaceId: workspaceA, chatA1, chatA2 };
+
+    // ── World B: planted chip delta — 2 cents above the ledger ────────────
+    const userB = await seedUser("b1");
+    const projectB = await seedProject(userB, "b-project");
+    const workspaceB = await seedWorkspace(projectB, "b-workspace");
+    const chatB1 = await seedChat(workspaceB, "b-chat-1");
+    await seedUsage({
+      userId: userB,
+      workspaceId: workspaceB,
+      chatId: chatB1,
+      currency: "USD",
+      totalCost: "5.000000",
+    });
+    await seedChip(chatB1, { totalCost: "5.020000", currency: "USD" });
+    worldB = { workspaceId: workspaceB, chatId: chatB1 };
+
+    // ── World C: connector chats — one live, one soft-deleted ────────────
+    const userC = await seedUser("c1");
+    const projectC = await seedProject(userC, "c-project");
+    const workspaceC = await seedWorkspace(projectC, "c-workspace");
+    const connectorC = await seedConnector(workspaceC, userC, "c-connector");
+    const chatCLive = await seedChat(workspaceC, "c-chat-live");
+    const chatCDeleted = await seedChat(workspaceC, "c-chat-deleted", {
+      deletedAt: new Date(),
+    });
+    await seedConnectorSession(connectorC, "c-session-live", chatCLive);
+    await seedConnectorSession(connectorC, "c-session-deleted", chatCDeleted);
+    // Live connector row: Group A and widget/connector both count it.
+    await seedUsage({
+      userId: userC,
+      workspaceId: workspaceC,
+      chatId: chatCLive,
+      currency: "USD",
+      totalCost: "3.000000",
+    });
+    await seedChip(chatCLive, { totalCost: "3.000000", currency: "USD" });
+    // Soft-deleted connector row: groupB only, never a chip (no Group A row).
+    await seedUsage({
+      userId: userC,
+      workspaceId: workspaceC,
+      chatId: chatCDeleted,
+      currency: "USD",
+      totalCost: "7.000000",
+    });
+    worldC = {
+      workspaceId: workspaceC,
+      liveChatId: chatCLive,
+      softDeletedChatId: chatCDeleted,
+    };
   } catch (err) {
     // The loud-fail contract: an outage or a schema drift must never surface
     // as a green suite that ran zero assertions.
@@ -555,5 +654,96 @@ describe("spend cross-check — clean workspace (D-06, D-13)", () => {
       }
     }
     expect(JSON.stringify(report)).not.toMatch(/(USD|EUR)\+|\+(USD|EUR)/);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Task 2 — planted delta and the soft-deleted-chat orphan
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe("spend cross-check — planted chip delta (D-13)", () => {
+  it("exits 1 and names the currency with both values and the 2-cent delta", () => {
+    const outcome = runDiag(["--workspace", worldB.workspaceId]);
+    expectStatus(outcome, 1);
+    const report = expectReport(outcome);
+
+    const usd = deltaFor(report, "groupA", "USD");
+    expect(usd.verdict).toBe("MISMATCH");
+    // The planted delta is 0.02 currency units = 2 cents (the comparator's
+    // `deltaCents` is in cents, not currency units).
+    expect(usd.deltaCents).toBeCloseTo(2, 6);
+    expect(usd.values).toMatchObject({
+      ledger: 5,
+      chip: 5.02,
+      panel: 5,
+      rollup: 5,
+    });
+
+    // The planted delta lives ONLY in Group A: the ledger-derived Group B arms
+    // and containment stay reconciled.
+    expect(report.deltas.groupB.every((row) => row.verdict === "OK")).toBe(true);
+    expect(report.containment.every((row) => row.verdict === "OK")).toBe(true);
+    // No widget/connector rows exist in this world.
+    expect(sourceRows(report, "widget-connector", "groupA")).toEqual([]);
+  });
+});
+
+describe("spend cross-check — connector-linked chats (D-01, D-18)", () => {
+  it("buckets a soft-deleted connector chat in groupB only and stays exit 0", () => {
+    const outcome = runDiag(["--workspace", worldC.workspaceId]);
+    expectStatus(outcome, 0);
+    const report = expectReport(outcome);
+
+    // Conversation-linked group: the soft-deleted chat is excluded.
+    const ledgerA = sourceRows(report, "ledger", "groupA");
+    expect(amount(ledgerA, "USD")).toBeCloseTo(3, 6);
+    expect(rowCount(ledgerA, "USD")).toBe(1);
+    expect(amount(sourceRows(report, "chip", "groupA"), "USD")).toBeCloseTo(3, 6);
+    expect(amount(sourceRows(report, "panel", "groupA"), "USD")).toBeCloseTo(3, 6);
+    expect(amount(sourceRows(report, "rollup", "groupA"), "USD")).toBeCloseTo(3, 6);
+
+    // Group B keeps it identically across all three arms (3 + 7 = 10).
+    for (const source of ["ledger", "panel", "rollup"]) {
+      const rows = sourceRows(report, source, "groupB");
+      expect({ source, value: amount(rows, "USD") }).toEqual({
+        source,
+        value: 10,
+      });
+      expect({ source, rows: rowCount(rows, "USD") }).toEqual({
+        source,
+        rows: 2,
+      });
+    }
+
+    // Widget/connector excludes the soft-deleted chat: containment holds.
+    const widget = sourceRows(report, "widget-connector", "groupA");
+    expect(amount(widget, "USD")).toBeCloseTo(3, 6);
+    expect(report.containment).toHaveLength(1);
+    expect(report.containment[0]?.verdict).toBe("OK");
+    expect(report.containment[0]?.deltaCents).toBeCloseTo(0, 6);
+
+    // The soft-deleted row is reported, never gating.
+    expect(report.orphanRows).toMatchObject({
+      chatless: 0,
+      danglingChat: 0,
+      softDeletedChat: 1,
+    });
+    expectAllOk(report);
+  });
+
+  it("counts a live connector-linked chat in both widget/connector and group A ledger", () => {
+    const outcome = runDiag(["--workspace", worldC.workspaceId]);
+    expectStatus(outcome, 0);
+    const report = expectReport(outcome);
+
+    const ledgerA = sourceRows(report, "ledger", "groupA");
+    const widget = sourceRows(report, "widget-connector", "groupA");
+    // The live chat's row is counted by BOTH arms, so containment is exact.
+    expect(amount(ledgerA, "USD")).toBeCloseTo(3, 6);
+    expect(amount(widget, "USD")).toBeCloseTo(3, 6);
+    expect(report.containment[0]?.verdict).toBe("OK");
+    // Nothing about the live control reaches the orphan buckets.
+    expect(report.orphanRows.softDeletedChat).toBe(1);
+    expectAllOk(report);
   });
 });
