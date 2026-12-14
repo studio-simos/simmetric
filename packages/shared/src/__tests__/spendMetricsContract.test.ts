@@ -5,7 +5,7 @@
 
 /**
  * Phase 268 (SPEND-VERIFY-02, D-05/D-18) — the spend metric contract pin and
- * the doc↔constants parity guard (Task 2 extends this file with the doc read).
+ * the doc↔constants parity guard.
  *
  * The typed vocabulary in `../constants/spend` is the machine truth; the
  * operator-facing `docs/SPEND_METRICS.md` is its human mirror. The parity
@@ -13,6 +13,8 @@
  * build, so a prose edit cannot silently redefine what the cross-check
  * compares (D-05, T-268-07).
  */
+import * as fs from "fs";
+import * as path from "path";
 import {
   SPEND_SOURCES,
   SPEND_CONVERSATION_LINKED_GROUP,
@@ -73,5 +75,60 @@ describe("spend metric contract — typed vocabulary", () => {
     expect(SPEND_NON_CONVERSATION_NOTE).toContain("image/OCR/ingest rows");
     expect(SPEND_NON_CONVERSATION_NOTE).toContain("non-conversation spend");
     expect(SPEND_NON_CONVERSATION_NOTE).toContain("outside the five-surface cross-check");
+  });
+});
+
+/**
+ * From `packages/shared/src/__tests__` the repository root is four parent
+ * segments up; the doc is read as text so the guard needs no import of the
+ * shared barrel and cannot pass by accident through a build artifact.
+ */
+const SPEND_DOC_PATH = path.resolve(__dirname, "../../../../docs/SPEND_METRICS.md");
+const spendDoc = fs.readFileSync(SPEND_DOC_PATH, "utf-8");
+
+describe("spend metric contract — docs/SPEND_METRICS.md parity (D-05)", () => {
+  it("names every one of the five spend surfaces verbatim", () => {
+    for (const source of SPEND_SOURCES) {
+      expect(spendDoc).toContain(source);
+    }
+  });
+
+  it("names every equality-group member and the containment source verbatim", () => {
+    for (const source of SPEND_CONVERSATION_LINKED_GROUP) {
+      expect(spendDoc).toContain(source);
+    }
+    for (const source of SPEND_ALL_PRICED_GROUP) {
+      expect(spendDoc).toContain(source);
+    }
+    expect(spendDoc).toContain(SPEND_CONTAINMENT_SOURCE);
+    expect(spendDoc).toContain(SPEND_COMPARISON_POPULATION);
+  });
+
+  it("states the one-cent tolerance verbatim", () => {
+    expect(spendDoc).toContain(`${SPEND_TOLERANCE_CENTS} cent`);
+  });
+
+  it("names every report bucket and every orphan bucket key verbatim", () => {
+    for (const bucket of SPEND_REPORT_BUCKETS) {
+      expect(spendDoc).toContain(bucket);
+    }
+    for (const bucket of SPEND_ORPHAN_BUCKETS) {
+      expect(spendDoc).toContain(bucket);
+    }
+  });
+
+  it("states the null rule and the N/A i18n key", () => {
+    expect(spendDoc).toContain(SPEND_NULL_RULE);
+    expect(spendDoc).toContain(SPEND_DISPLAY_POLICY.notAvailableKey);
+  });
+
+  it("restates the Decision C display policy values", () => {
+    expect(spendDoc).toContain("2 decimals by default, 4 below 1 cent");
+    expect(spendDoc).toContain(String(SPEND_DISPLAY_POLICY.subCentThreshold));
+    expect(spendDoc).toContain("<0,0001");
+  });
+
+  it("repeats the non-conversation note verbatim (D-07)", () => {
+    expect(spendDoc).toContain(SPEND_NON_CONVERSATION_NOTE);
   });
 });
