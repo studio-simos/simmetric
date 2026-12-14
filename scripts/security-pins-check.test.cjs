@@ -78,7 +78,7 @@ const CLEAN_FILES = {
     'const ok = (v: string) => !isPlaceholderSecret(v) || allowsPlaceholderSecrets(process.env.NODE_ENV, process.env.ALLOW_PLACEHOLDER_SECRETS);\n',
   'packages/server/src/routes/settings.ts':
     'logEvent("system_config", entry.key, "config.updated", req.userId ?? null, {});\n',
-  'packages/server/src/index.ts':
+  'packages/server/src/services/bootDefaults.ts':
     'const enforcementWarning = workspaceRoleEnforcementWarning(value);\n',
   'packages/server/src/routes/providers.ts':
     'const current = await prisma.provider.findFirst({ where: { id } });\nconst revokedUserKeys = await revokeUserProviderKeysForProvider(id);\nawait logEvent("provider", id, "provider.endpoint_changed", req.userId ?? null, event);\n',
@@ -202,7 +202,7 @@ try {
   console.log('PASS negative-rule-6');
 
   tree = brokenCopy();
-  overwrite(tree, 'packages/server/src/index.ts', 'const enforcementWarning = null;\n');
+  overwrite(tree, 'packages/server/src/services/bootDefaults.ts', 'const enforcementWarning = null;\n');
   expectRule(tree, 'rule-7');
   console.log('PASS negative-rule-7');
 
