@@ -135,8 +135,10 @@ const PRICED_CURRENCY = (expr) => `(${expr} IS NOT NULL AND ${expr} <> '')`;
 function filters({ createdAt, workspaceId, chatId }) {
   return [
     `${createdAt} >= $1::timestamp`,
-    `($2::uuid IS NULL OR ${workspaceId} = $2::uuid)`,
-    `($3::uuid IS NULL OR ${chatId} = $3::uuid)`,
+    // Phase 268-03: the id columns are Prisma `String` → TEXT (not UUID).
+    // Bind as text so `text = uuid` never reaches the planner.
+    `($2::text IS NULL OR ${workspaceId} = $2::text)`,
+    `($3::text IS NULL OR ${chatId} = $3::text)`,
   ].join("\n     AND ");
 }
 
@@ -150,9 +152,9 @@ function filters({ createdAt, workspaceId, chatId }) {
 function rollupFilters(withPopulation) {
   const parts = [
     `r."createdAt" >= $1::timestamp`,
-    `($2::uuid IS NULL OR r."workspaceId" = $2::uuid)`,
-    `($3::uuid IS NULL OR r."userId" IN (` +
-      `SELECT DISTINCT u."userId" FROM workspace_token_usage u WHERE u."chatId" = $3::uuid))`,
+    `($2::text IS NULL OR r."workspaceId" = $2::text)`,
+    `($3::text IS NULL OR r."userId" IN (` +
+      `SELECT DISTINCT u."userId" FROM workspace_token_usage u WHERE u."chatId" = $3::text))`,
   ];
   if (withPopulation) parts.push(IN_POPULATION("r"));
   return parts.join("\n     AND ");
@@ -216,7 +218,7 @@ async function main() {
               COALESCE(SUM(r."totalCost"::numeric), 0) AS total_eur,
               COUNT(*) AS rows
          FROM workspace_token_usage r
-        WHERE r."organizationId" = $1::uuid
+        WHERE r."organizationId" = $1::text
           AND r."createdAt" >= $2::timestamp
         GROUP BY r."userId", r."workspaceId", r."currency"
         ORDER BY r."userId", r."workspaceId", r."currency"`,
@@ -488,7 +490,7 @@ async function main() {
   const defaultOrgRes = await pool.query(
     `SELECT COUNT(*) AS rows
        FROM workspace_token_usage r
-      WHERE r."organizationId" = $1::uuid
+      WHERE r."organizationId" = $1::text
         AND r."createdAt" >= $2::timestamp`,
     [DEFAULT_ORG_ID, sinceUtc]
   );
