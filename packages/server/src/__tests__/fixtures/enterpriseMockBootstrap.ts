@@ -69,9 +69,31 @@ const mockPlugin = {
   },
 };
 
-// Same two-step contract as production (D-05): resolve → load.
-__pluginResolver.resolve = (_specifier: string): string =>
-  path.resolve(__dirname, "./enterpriseMockPlugin.cjs");
+// Same two-step contract as production (D-05): resolve → load. The resolver
+// is SHARED by the three plugin loaders, so it must answer per specifier:
+// enterprise gets the v1 mock; SaaS and web-studio (which accept apiVersion 2
+// and 3 respectively) take the community "not installed" no-op path even on a
+// machine where those packages are linked. Serving the v1 enterprise mock to
+// the SaaS loader would fail its per-loader apiVersion gate and abort boot.
+const MOCK_PLUGIN_PATH = path.resolve(__dirname, "./enterpriseMockPlugin.cjs");
+const originalResolve = __pluginResolver.resolve.bind(__pluginResolver);
+
+function moduleNotFound(specifier: string): never {
+  const err = new Error(`Cannot find module '${specifier}'`) as NodeJS.ErrnoException;
+  err.code = "MODULE_NOT_FOUND";
+  throw err;
+}
+
+__pluginResolver.resolve = (specifier: string): string => {
+  if (specifier === "@simmetric-chat/enterprise") return MOCK_PLUGIN_PATH;
+  if (
+    specifier === "@simmetric-chat/saas" ||
+    specifier === "@simmetric-chat/web-studio"
+  ) {
+    return moduleNotFound(specifier);
+  }
+  return originalResolve(specifier);
+};
 __pluginResolver.load = (modulePath: string): unknown => require(modulePath);
 
 // The loadable plugin artifact (plain CJS so `require` in the child works

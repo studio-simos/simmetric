@@ -52,7 +52,11 @@ describe("SC-3: graceful shutdown on SIGTERM (Phase 146 D-04/D-05, Phase 180 PUB
     });
 
     const stderrChunks: string[] = [];
+    const stdoutChunks: string[] = [];
     child.stderr.on("data", (chunk) => stderrChunks.push(chunk.toString()));
+    // The server's winston logger writes to stdout; capturing it makes a
+    // pre-boot exit diagnosable (an empty stderr alone hides the reason).
+    child.stdout.on("data", (chunk) => stdoutChunks.push(chunk.toString()));
 
     // Wait for the server to boot (Phase 265-02 logs
     // `[server] Listening on <host>:<port>`, not the old "Listening on port").
@@ -76,7 +80,7 @@ describe("SC-3: graceful shutdown on SIGTERM (Phase 146 D-04/D-05, Phase 180 PUB
           clearTimeout(bootTimeout);
           bootReject(
             new Error(
-              `server exited before boot with code ${code}\nstderr:\n${stderrChunks.join("")}`,
+              `server exited before boot with code ${code}\nstderr:\n${stderrChunks.join("")}\nstdout:\n${stdoutChunks.join("")}`,
             ),
           );
         }
