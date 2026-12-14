@@ -143,18 +143,19 @@ function filters({ createdAt, workspaceId, chatId }) {
 }
 
 /**
- * The rollup arm's filters. The rollup is a per-USER read seam, so the chat
- * projection (D-20) restricts it to the users stamped on that chat's ledger
- * rows — `Chat` has no owner column and the ledger principal is the run's
- * user. Group A adds the population predicate; Group B omits it so chat-less,
- * dangling-chat and soft-deleted-chat rows stay in all three groupB arms.
+ * The rollup arm's filters. The quota rollup is a per-USER read seam, but the
+ * chat projection (D-20) restricts it to the chat's OWN ledger rows
+ * (`r."chatId" = $3`) so it equals the chat-scoped ledger, panel and chip arms.
+ * Scoping by the chat's owner instead would sum the owner's OTHER chats and
+ * report a false Group A/B mismatch (WR-01). Group A adds the population
+ * predicate; Group B omits it so chat-less, dangling-chat and soft-deleted-chat
+ * rows stay in all three groupB arms.
  */
 function rollupFilters(withPopulation) {
   const parts = [
     `r."createdAt" >= $1::timestamp`,
     `($2::text IS NULL OR r."workspaceId" = $2::text)`,
-    `($3::text IS NULL OR r."userId" IN (` +
-      `SELECT DISTINCT u."userId" FROM workspace_token_usage u WHERE u."chatId" = $3::text))`,
+    `($3::text IS NULL OR r."chatId" = $3::text)`,
   ];
   if (withPopulation) parts.push(IN_POPULATION("r"));
   return parts.join("\n     AND ");

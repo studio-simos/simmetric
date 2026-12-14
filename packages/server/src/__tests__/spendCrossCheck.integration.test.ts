@@ -452,6 +452,8 @@ interface CleanWorld {
   workspaceId: string;
   chatA1: string;
   chatA2: string;
+  /** Owner of chat A2 — used by the WR-01 second-chat regression. */
+  ownerId: string;
 }
 
 interface SingleWorld {
@@ -524,7 +526,7 @@ beforeAll(async () => {
         currency: row.currency,
       });
     }
-    worldA = { workspaceId: workspaceA, chatA1, chatA2 };
+    worldA = { workspaceId: workspaceA, chatA1, chatA2, ownerId: userA2 };
 
     // ── World B: planted chip delta — 2 cents above the ledger ────────────
     const userB = await seedUser("b1");
@@ -881,7 +883,22 @@ describe("spend cross-check — filters scope every source (D-04, D-20)", () => 
     expect(amount(sourceRows(report, "ledger", "groupA"), "EUR")).toBeCloseTo(3.25, 6);
   });
 
-  it("--chat projects chip, panel, rollup and widget/connector to the chat", () => {
+  it("--chat projects chip, panel, rollup and widget/connector to the chat", async () => {
+    // WR-01 regression: give chat A2's owner a SECOND chat in workspace A with
+    // its own priced row + chip (USD 9.99). A chat-scoped rollup projection
+    // (D-20) must exclude it; scoping the rollup by the chat's owner would sum
+    // both chats and report a false Group A/B mismatch. Safe here: this is the
+    // LAST test, so every earlier world-A total was already computed.
+    const chatA3 = await seedChat(worldA.workspaceId, "a-chat-3");
+    await seedUsage({
+      userId: worldA.ownerId,
+      workspaceId: worldA.workspaceId,
+      chatId: chatA3,
+      currency: "USD",
+      totalCost: "9.990000",
+    });
+    await seedChip(chatA3, { totalCost: "9.990000", currency: "USD" });
+
     const outcome = runDiag([
       "--workspace",
       worldA.workspaceId,
@@ -910,11 +927,14 @@ describe("spend cross-check — filters scope every source (D-04, D-20)", () => 
     expect(amount(panelA, "USD")).toBeCloseTo(0.1, 6);
     expect(amount(panelA, "EUR")).toBeCloseTo(0.5, 6);
 
-    // Rollup is the chat owner's projection (the user stamped on the chat's
-    // ledger rows): A2's owner holds no other rows, so it equals the chat.
+    // Rollup is the chat-scoped projection (D-20): it reads only A2's ledger
+    // rows, so the owner's second chat (USD 9.99) must never reach it (WR-01).
     const rollupA = sourceRows(report, "rollup", "groupA");
     expect(amount(rollupA, "USD")).toBeCloseTo(0.1, 6);
     expect(amount(rollupA, "EUR")).toBeCloseTo(0.5, 6);
+    // Neither rollup arm may absorb the owner's other chat's USD 9.99.
+    expect(amount(sourceRows(report, "rollup", "groupB"), "USD")).toBeCloseTo(0.1, 6);
+    expect(JSON.stringify(report.sources.rollup)).not.toContain("9.99");
 
     // Widget/connector is the chat's linked rows.
     const widget = sourceRows(report, "widget-connector", "groupA");
