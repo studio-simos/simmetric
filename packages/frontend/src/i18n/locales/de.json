@@ -11,6 +11,7 @@
   "common.language": "Oberflächensprache",
   "common.themeCurrent": "Oberflächen-Thema: {{name}}",
   "common.sourceCode": "Quellcode (AGPL-3.0-or-later) · v{{version}}",
+  "common.notAvailable": "N/D",
   "auth.expired": "Sitzung abgelaufen. Bitte erneut anmelden.",
   "auth.error": "Ihre Sitzung konnte nicht überprüft werden.",
   "analytics.empty": "Keine Daten für den ausgewählten Zeitraum.",

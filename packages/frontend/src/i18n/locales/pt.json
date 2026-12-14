@@ -11,6 +11,7 @@
   "common.language": "Idioma da interface",
   "common.themeCurrent": "Tema da interface: {{name}}",
   "common.sourceCode": "Código-fonte (AGPL-3.0-or-later) · v{{version}}",
+  "common.notAvailable": "N/D",
   "auth.expired": "Sessão expirada. Entre novamente.",
   "auth.error": "Não foi possível verificar sua sessão.",
   "analytics.empty": "Nenhum dado para o período selecionado.",

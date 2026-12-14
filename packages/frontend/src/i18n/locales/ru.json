@@ -11,6 +11,7 @@
   "common.language": "Язык интерфейса",
   "common.themeCurrent": "Тема интерфейса: {{name}}",
   "common.sourceCode": "Исходный код (AGPL-3.0-or-later) · v{{version}}",
+  "common.notAvailable": "N/D",
   "auth.expired": "Сеанс истёк. Войдите снова.",
   "auth.error": "Не удалось проверить сеанс.",
   "analytics.empty": "Нет данных за выбранный период.",

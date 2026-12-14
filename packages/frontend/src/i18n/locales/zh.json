@@ -11,6 +11,7 @@
   "common.language": "界面语言",
   "common.themeCurrent": "界面主题：{{name}}",
   "common.sourceCode": "源代码（AGPL-3.0-or-later） · v{{version}}",
+  "common.notAvailable": "N/D",
   "auth.expired": "会话已过期，请重新登录。",
   "auth.error": "无法验证您的会话。",
   "analytics.empty": "所选时间段没有数据。",

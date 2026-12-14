@@ -11,6 +11,7 @@
   "common.language": "Interface language",
   "common.themeCurrent": "Interface theme: {{name}}",
   "common.sourceCode": "Source code (AGPL-3.0-or-later) · v{{version}}",
+  "common.notAvailable": "N/D",
   "auth.expired": "Session expired. Please sign in again.",
   "auth.error": "Could not verify your session.",
   "analytics.empty": "No data for the selected period.",
