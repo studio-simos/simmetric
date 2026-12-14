@@ -477,7 +477,7 @@ Commonly configured:
 | `WEBSTUDIO_PREVIEW_IDLE_TTL_MS` | Idle TTL before a preview is reaped (ms) | `1800000` |
 | `WEBSTUDIO_CHAT_LOCALE` | Web Studio IDE chat locale (`it` or `en`) | `it` |
 | `WEBSTUDIO_LICENSE_KEY` | Web Studio self-license JWT | — |
-| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push VAPID keys (auto-generated when unset in dev) | — |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push VAPID keys — **required in production** (fail-loud at boot); auto-generated with a warning only in development/test | — |
 | `SEED_BOOTSTRAP_ADMIN` | Seed the bootstrap admin when no admin exists yet (literal `false` disables) | `true` |
 | `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_EMAIL` | Bootstrap admin credentials (password min 8 chars; carries `mustChangePassword=true`) | `admin` / `admin123` / `admin@example.com` |
 | `DISABLE_TELEMETRY` | Telemetry opt-out | `true` |

@@ -252,8 +252,12 @@ template is considered deployable.
   reopen and the public repository reaches the 1,000-star threshold.
 - **Separate Ollama template**: a companion Service that adds a local model
   runtime is a future template, not part of this six-service stack.
-- **SMTP, S3 and VAPID configuration**: configured after the deploy from the
+- **SMTP and S3 configuration**: configured after the deploy from the
   application settings; they are deliberately absent from the template panel.
+- **VAPID keys must be set BEFORE the first start**: production fails loud at
+  boot when `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` are missing (D-03), so
+  generate a persistent pair (`npx web-push generate-vapid-keys`) and add it to
+  the environment before deploying, not afterwards.
 - **Postgres backup capability**: volumes are not backups; automated backup and
   restore are a separate capability.
 - **Anonymous GHCR pulls**: making the packages pullable without a registry
