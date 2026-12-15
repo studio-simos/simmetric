@@ -355,6 +355,8 @@
   "chat.skillsPalette.empty": "Keine passenden Skills",
   "chat.skillsPalette.manageLink": "Skills verwalten",
   "chat.skillsPalette.hint": "↑↓ zum Navigieren, Enter zum Einfügen, Esc zum Schließen",
+  "chat.skillsPalette.connectorHidden": "Einige Connector-Skills sind ausgeblendet, bis ihre Verbindung autorisiert ist.",
+  "chat.skillsPalette.connectorHiddenCta": "Verbindungen öffnen",
   "chat.knowledge.pageCount_one": "{{count}} Seite",
   "chat.knowledge.pageCount_other": "{{count}} Seiten",
   "knowledge.wiki.title": "Wiki",

@@ -81,8 +81,13 @@ async function renderPalette(overrides: Partial<SkillsPaletteProps> = {}) {
     path: "/skills",
     component: () => null,
   });
+  const mcpConnectionsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/mcp-connections",
+    component: () => null,
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, skillsRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, skillsRoute, mcpConnectionsRoute]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   await router.load();
@@ -226,5 +231,32 @@ describe("SkillsPalette", () => {
 
     fireEvent.mouseEnter(second);
     expect(onHighlightChange).toHaveBeenCalledWith(1);
+  });
+
+  it("mostra il segnale dei connettori nascosti con il link alle connessioni", async () => {
+    const { onClose } = await renderPalette({
+      items: [],
+      hiddenConnectorProviders: ["google"],
+    });
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent(i18n.t("chat.skillsPalette.connectorHidden"));
+
+    const link = within(status).getByRole("link", {
+      name: i18n.t("chat.skillsPalette.connectorHiddenCta"),
+    });
+    expect(link).toHaveAttribute("href", "/mcp-connections");
+
+    fireEvent.click(link);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("non mostra il segnale dei connettori nascosti quando la lista è vuota o assente", async () => {
+    await renderPalette({ items: [skill()] });
+
+    expect(screen.queryByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: i18n.t("chat.skillsPalette.connectorHiddenCta") }),
+    ).toBeNull();
   });
 });

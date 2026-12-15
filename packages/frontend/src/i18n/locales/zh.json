@@ -355,6 +355,8 @@
   "chat.skillsPalette.empty": "没有匹配的技能",
   "chat.skillsPalette.manageLink": "管理技能",
   "chat.skillsPalette.hint": "↑↓ 导航，Enter 插入，Esc 关闭",
+  "chat.skillsPalette.connectorHidden": "部分连接器技能在连接授权前处于隐藏状态。",
+  "chat.skillsPalette.connectorHiddenCta": "打开连接",
   "chat.knowledge.pageCount_one": "{{count}} 页",
   "chat.knowledge.pageCount_other": "{{count}} 页",
   "knowledge.wiki.title": "Wiki",

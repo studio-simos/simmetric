@@ -43,6 +43,7 @@ const PALETTE_OPTION_ID_PREFIX = "skills-palette-option-";
 
 /** Stable defaults: a fresh `[]` per render would invalidate every memo. */
 const EMPTY_SKILLS: readonly CustomSkillRow[] = [];
+const EMPTY_PROVIDER_LIST: readonly string[] = [];
 const EMPTY_ARCHIVE_IDS: string[] = [];
 const NOOP_TOGGLE_ARCHIVE = (): void => {};
 
@@ -56,6 +57,8 @@ export interface ComposerProps {
   onRemoveAttachment: (key: string) => void;
   /** The only `/slug` targets: enabled custom ∪ accessible skills (D-08). */
   invocableSkills?: readonly CustomSkillRow[];
+  /** Phase 270 (D-11/D-13): OAuth providers whose connector skills are hidden. */
+  hiddenConnectorProviders?: readonly string[];
   /** Sits in the action bar, next to the attachment button. */
   modelSlot?: ReactNode;
   /** True when no usable model is known: a request would go out without one. */
@@ -83,6 +86,7 @@ export function Composer({
   onAttachFiles,
   onRemoveAttachment,
   invocableSkills = EMPTY_SKILLS,
+  hiddenConnectorProviders = EMPTY_PROVIDER_LIST,
   modelSlot,
   sendBlocked = false,
   archiveIds = EMPTY_ARCHIVE_IDS,
@@ -498,6 +502,7 @@ export function Composer({
           onHighlightChange={setHighlightIndex}
           onSelect={insertSkill}
           onClose={closePalette}
+          hiddenConnectorProviders={hiddenConnectorProviders}
           listId={PALETTE_LIST_ID}
           optionIdPrefix={PALETTE_OPTION_ID_PREFIX}
         />

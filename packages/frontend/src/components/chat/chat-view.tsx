@@ -40,6 +40,8 @@ import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useAppName } from "@/hooks/use-app-name";
 import { useModelCompareShortcut } from "@/hooks/use-model-compare-shortcut";
 import { useAvailableModels } from "@/queries/use-available-models";
+import { useMe } from "@/queries/use-auth";
+import { useMcpConnectionList } from "@/queries/use-mcp-connections";
 import { useSkillCatalog } from "@/queries/use-skills";
 import { resolveEffectiveModel, type ModelSelection } from "@/lib/available-models";
 import { readActiveModel } from "@/lib/model-preference";
@@ -162,6 +164,31 @@ export function ChatView({ threadId }: { threadId?: string }) {
   // The MCP scope filter reads both keys: a connection is in scope by
   // workspace or by project, never by a global connection (both null).
   const projectId = workspaces?.find((workspace) => workspace.id === workspaceId)?.projectId ?? null;
+  // Phase 270 (D-11/D-13, T-270-18): connector skills are filtered out
+  // server-side when the workspace has no authorized OAuth connection. The
+  // palette hint is derived only from the non-secret normalized fields, and
+  // only admin callers with an active workspace read the statuses list.
+  const me = useMe();
+  const canManageMcp = (me.data?.permissions ?? []).includes("admin:settings");
+  const mcpConnectionsQuery = useMcpConnectionList(canManageMcp && workspaceId !== null, {
+    staleTime: 30_000,
+  });
+  const hiddenConnectorProviders = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          (mcpConnectionsQuery.data?.connections ?? [])
+            .filter(
+              (connection) =>
+                connection.authType === "oauth" &&
+                (!connection.enabled || connection.oauthStatus !== "authorized"),
+            )
+            .map((connection) => connection.oauthProvider)
+            .filter((provider): provider is string => provider !== null && provider.length > 0),
+        ),
+      ).sort(),
+    [mcpConnectionsQuery.data],
+  );
   // D-07: the Console starts closed on every load. A plain `useState(false)` is
   // the whole seed — nothing reads storage at import, so the server render and
   // the first client render agree and hydration cannot diverge.
@@ -702,6 +729,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
             onAttachFiles={chatAttachment.attachFiles}
             onRemoveAttachment={chatAttachment.remove}
             invocableSkills={invocableSkills}
+            hiddenConnectorProviders={hiddenConnectorProviders}
             archiveIds={archiveIds}
             onToggleArchive={toggleArchive}
             skillsLoading={skillsQuery.isLoading}

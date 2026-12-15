@@ -355,6 +355,8 @@
   "chat.skillsPalette.empty": "No hay habilidades coincidentes",
   "chat.skillsPalette.manageLink": "Gestionar habilidades",
   "chat.skillsPalette.hint": "↑↓ para navegar, Intro para insertar, Esc para cerrar",
+  "chat.skillsPalette.connectorHidden": "Algunas habilidades de conectores están ocultas hasta que se autorice su conexión.",
+  "chat.skillsPalette.connectorHiddenCta": "Abrir conexiones",
   "chat.knowledge.pageCount_one": "{{count}} página",
   "chat.knowledge.pageCount_many": "{{count}} páginas",
   "chat.knowledge.pageCount_other": "{{count}} páginas",

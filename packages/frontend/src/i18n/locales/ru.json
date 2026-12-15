@@ -355,6 +355,8 @@
   "chat.skillsPalette.empty": "Нет подходящих навыков",
   "chat.skillsPalette.manageLink": "Управлять навыками",
   "chat.skillsPalette.hint": "↑↓ — переход, Enter — вставить, Esc — закрыть",
+  "chat.skillsPalette.connectorHidden": "Некоторые навыки коннекторов скрыты, пока их подключение не авторизовано.",
+  "chat.skillsPalette.connectorHiddenCta": "Открыть подключения",
   "chat.knowledge.pageCount_one": "{{count}} страница",
   "chat.knowledge.pageCount_few": "{{count}} страницы",
   "chat.knowledge.pageCount_many": "{{count}} страниц",

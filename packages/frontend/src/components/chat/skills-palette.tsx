@@ -34,6 +34,9 @@ export interface SkillsPaletteItem {
 /** D-07: at most ten rendered rows; the list scrolls if that is ever exceeded. */
 export const SKILLS_PALETTE_MAX_ROWS = 10;
 
+/** Stable default so an omitted prop does not allocate a new array per render. */
+const EMPTY_PROVIDER_LIST: readonly string[] = [];
+
 export interface SkillsPaletteProps {
   /** Owned by the composer's derived open rule — this component never sets it. */
   open: boolean;
@@ -49,6 +52,8 @@ export interface SkillsPaletteProps {
   /** Insert `/<slug> ` into the composer — never sends. */
   onSelect: (slug: string) => void;
   onClose: () => void;
+  /** Phase 270 (D-11/D-13): OAuth providers whose connector skills are hidden. */
+  hiddenConnectorProviders?: readonly string[];
   listId: string;
   optionIdPrefix: string;
 }
@@ -64,6 +69,7 @@ export function SkillsPalette({
   onHighlightChange,
   onSelect,
   onClose,
+  hiddenConnectorProviders = EMPTY_PROVIDER_LIST,
   listId,
   optionIdPrefix,
 }: SkillsPaletteProps) {
@@ -195,6 +201,21 @@ export function SkillsPalette({
             )}
           </div>
         )}
+        {hiddenConnectorProviders.length > 0 ? (
+          <div
+            role="status"
+            className="border-t px-4 py-2 text-xs text-muted-foreground"
+          >
+            <span>{t("chat.skillsPalette.connectorHidden")}</span>{" "}
+            <Link
+              to="/mcp-connections"
+              className="font-medium text-primary underline underline-offset-2"
+              onClick={() => onClose()}
+            >
+              {t("chat.skillsPalette.connectorHiddenCta")}
+            </Link>
+          </div>
+        ) : null}
         <div className="flex items-center justify-between border-t px-4 py-2">
           <span className="text-xs text-muted-foreground">{t("chat.skillsPalette.hint")}</span>
           <Link

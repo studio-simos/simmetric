@@ -355,6 +355,8 @@
   "chat.skillsPalette.empty": "Aucune compétence correspondante",
   "chat.skillsPalette.manageLink": "Gérer les compétences",
   "chat.skillsPalette.hint": "↑↓ pour naviguer, Entrée pour insérer, Échap pour fermer",
+  "chat.skillsPalette.connectorHidden": "Certaines compétences de connecteurs sont masquées jusqu'à ce que leur connexion soit autorisée.",
+  "chat.skillsPalette.connectorHiddenCta": "Ouvrir les connexions",
   "chat.knowledge.pageCount_one": "{{count}} page",
   "chat.knowledge.pageCount_many": "{{count}} pages",
   "chat.knowledge.pageCount_other": "{{count}} pages",
