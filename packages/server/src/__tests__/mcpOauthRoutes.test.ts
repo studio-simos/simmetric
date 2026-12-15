@@ -415,6 +415,39 @@ describe("POST /api/mcp-connections/:connectionId/oauth/start (D-07/D-15)", () =
     expect(res.headers["retry-after"]).toBeUndefined();
     expect(res.body).toEqual({ error: "Internal server error" });
   });
+
+  // Phase 270 (CONN-05, D-09): Slack start uses SLACK_CLIENT_* credentials and
+  // builds a no-PKCE authorize URL with comma-joined reduced scopes.
+  it("Slack start builds a no-PKCE authorizeUrl with slack client_id and reduced scopes", async () => {
+    envMock.mockReturnValue({
+      ...DEFAULT_TEST_ENV,
+      SLACK_CLIENT_ID: "test-slack-client-id",
+      SLACK_CLIENT_SECRET: "test-slack-client-secret",
+    });
+    try {
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
+        pendingConnection({ oauthProvider: "slack", oauthScopes: "chat:write im:history" })
+      );
+
+      const res = await request(app)
+        .post(`/api/mcp-connections/${CONN_ID}/oauth/start`)
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(Object.keys(res.body).sort()).toEqual(["authorizeUrl"]);
+      const parsed = new URL(res.body.authorizeUrl);
+      expect(parsed.origin + parsed.pathname).toBe("https://slack.com/oauth/v2/authorize");
+      expect(parsed.searchParams.get("client_id")).toBe("test-slack-client-id");
+      expect(parsed.searchParams.get("scope")).toBe("chat:write,im:history");
+      expect(parsed.searchParams.get("state")).toBeTruthy();
+      expect(parsed.searchParams.get("code_challenge")).toBeNull();
+      expect(parsed.searchParams.get("code_challenge_method")).toBeNull();
+      expect(res.body.authorizeUrl).not.toContain("test-slack-client-secret");
+      expect(res.body.authorizeUrl).not.toContain("code_verifier");
+    } finally {
+      envMock.mockReturnValue(DEFAULT_TEST_ENV);
+    }
+  });
 });
 
 // ─── GET /oauth/callback (PUBLIC router — Pitfall 2 proof) ──────────────
@@ -590,6 +623,59 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
     // Only one concurrent callback may authorize — the loser never kicks a reconnect.
     expect(connectMCPServer).not.toHaveBeenCalled();
   });
+
+  // Phase 270 (CONN-05, D-09): Slack callback stores tokenExpiresAt null,
+  // exchanges with SLACK_CLIENT_* and no code_verifier, and re-enables the row.
+  it("Slack callback writes tokenExpiresAt null and oauthStatus authorized with enabled true", async () => {
+    envMock.mockReturnValue({
+      ...DEFAULT_TEST_ENV,
+      APP_BASE_PATH: undefined,
+      SLACK_CLIENT_ID: "test-slack-client-id",
+      SLACK_CLIENT_SECRET: "test-slack-client-secret",
+    });
+    try {
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
+        pendingConnection({ oauthProvider: "slack" })
+      );
+      (globalThis.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ ok: true, access_token: "slack-at-token", token_type: "Bearer", scope: "chat:write" }),
+      } as unknown as Response);
+
+      const res = await request(app)
+        .get("/api/mcp-connections/oauth/callback")
+        .query({ code: "slack-code-1", state: validState() });
+
+      expect(res.status).toBeGreaterThanOrEqual(300);
+      expect(res.status).toBeLessThan(400);
+      expect(res.headers.location).toBe("/mcp-connections?oauth=authorized");
+
+      const updateArg = (prisma.mCPConnection.updateMany as jest.Mock).mock.calls.find(
+        (call: unknown[]) => (call[0] as { data: Record<string, unknown> }).data.credentialsEncrypted !== undefined
+      );
+      expect(updateArg).toBeDefined();
+      const data = (updateArg![0] as { data: Record<string, unknown> }).data;
+      expect(data.tokenExpiresAt).toBeNull();
+      expect(data.oauthStatus).toBe("authorized");
+      expect(data.oauthError).toBeNull();
+      expect(data.enabled).toBe(true);
+
+      const fetchCall = (globalThis.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+      const body = String(fetchCall[1].body);
+      expect(body).toContain("client_id=test-slack-client-id");
+      expect(body).toContain("client_secret=test-slack-client-secret");
+      expect(body).not.toContain("code_verifier");
+
+      // No token/secret/code/state material in the redirect target.
+      expect(res.headers.location).not.toContain("slack-at-token");
+      expect(res.headers.location).not.toContain("test-slack-client-secret");
+      expect(res.headers.location).not.toContain("slack-code-1");
+      expect(res.headers.location).not.toContain("state=");
+    } finally {
+      envMock.mockReturnValue(DEFAULT_TEST_ENV);
+    }
+  });
 });
 
 describe("APP_BASE_PATH normalization (D-01)", () => {
@@ -753,6 +839,32 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
       { id: "microsoft", configured: false },
       { id: "slack", configured: false },
     ]);
+  });
+
+  // Phase 270 (CONN-05, D-09): readiness reports slack configured from its env pair.
+  it("reports slack configured when the SLACK_CLIENT_* pair is present", async () => {
+    envMock.mockReturnValue({
+      ...DEFAULT_TEST_ENV,
+      SLACK_CLIENT_ID: "test-slack-client-id",
+      SLACK_CLIENT_SECRET: "test-slack-client-secret",
+    });
+    try {
+      const res = await request(app)
+        .get("/api/mcp-connections/oauth/providers")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body.providers).toEqual([
+        { id: "google", configured: true },
+        { id: "microsoft", configured: false },
+        { id: "slack", configured: true },
+      ]);
+      const serialized = JSON.stringify(res.body);
+      expect(serialized).not.toContain("test-slack-client-id");
+      expect(serialized).not.toContain("test-slack-client-secret");
+    } finally {
+      envMock.mockReturnValue(DEFAULT_TEST_ENV);
+    }
   });
 
   // T-200-13 posture — the browser receives boolean capability, nothing more.

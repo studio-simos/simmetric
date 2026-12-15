@@ -83,6 +83,7 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
 jest.mock("../services/oauthProviderRegistry", () => ({
   resolveProvider: jest.fn(),
   hasClientConfigured: jest.fn(),
+  resolveClientCredentials: jest.fn(),
   resolveScopes: jest.fn((_def: unknown, requested?: string) => (requested ? requested.split(/\s+/) : ["default-scope"])),
 }));
 
@@ -99,7 +100,7 @@ import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "../services/jobQueue";
 import { connectMCPServer, withConnectionLock } from "../agent/mcpClient";
 import { refreshAccessToken, decryptTokenBlob, encryptTokenBlob } from "../services/oauthTokenLifecycle";
-import { resolveProvider, hasClientConfigured } from "../services/oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveClientCredentials } from "../services/oauthProviderRegistry";
 import { runOAuthRefreshCycle, initMCPOAuthRefreshScheduler } from "../services/mcpOAuthRefreshJob";
 
 const mockedFindMany = (prisma as unknown as { mCPConnection: { findMany: jest.Mock } }).mCPConnection.findMany;
@@ -114,6 +115,7 @@ const mockedDecrypt = decryptTokenBlob as jest.Mock;
 const mockedEncrypt = encryptTokenBlob as jest.Mock;
 const mockedResolveProvider = resolveProvider as jest.Mock;
 const mockedHasClient = hasClientConfigured as jest.Mock;
+const mockedResolveCredentials = resolveClientCredentials as jest.Mock;
 const mockedLogger = logger as unknown as { info: jest.Mock; warn: jest.Mock; error: jest.Mock };
 
 const originalFetch = globalThis.fetch;
@@ -147,6 +149,7 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     mockedEncrypt.mockReturnValue("iv:tag:reencrypted");
     mockedResolveProvider.mockReturnValue({ id: "google", tokenUrl: "https://fake/token" });
     mockedHasClient.mockReturnValue(true);
+    mockedResolveCredentials.mockReturnValue({ clientId: "cid", clientSecret: "csec" });
     mockedRefresh.mockResolvedValue({
       ok: true,
       blob: { accessToken: "at2", refreshToken: "rt", scope: "s", obtainedAt: new Date().toISOString() },
@@ -229,6 +232,24 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     expect((data.tokenExpiresAt as Date).getTime()).toBeGreaterThan(Date.now());
     // Reconnect kick fired.
     expect(mockedConnect).toHaveBeenCalledWith("conn-expiring");
+    // Credentials come from the shared resolver (Phase 270 D-09).
+    expect(mockedResolveCredentials).toHaveBeenCalledWith("google");
+    expect(mockedRefresh).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "google" }),
+      expect.objectContaining({ clientId: "cid", clientSecret: "csec" })
+    );
+  });
+
+  it("runOAuthRefreshCycle — non-refreshable provider row skipped without refresh or error update", async () => {
+    mockedResolveProvider.mockReturnValue({ id: "slack", tokenUrl: "https://slack.example/token", refreshable: false });
+    mockedFindMany.mockResolvedValue([expiringRow({ id: "conn-slack", oauthProvider: "slack" })]);
+
+    const summary = await runOAuthRefreshCycle();
+
+    expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 0 });
+    expect(mockedRefresh).not.toHaveBeenCalled();
+    // Skipped silently — never marked oauthStatus=error.
+    expect(mockedUpdateMany).not.toHaveBeenCalled();
   });
 
   it("runOAuthRefreshCycle — a peer replica's fresh blob is reused, not overwritten (scaling step 5)", async () => {

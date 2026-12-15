@@ -41,28 +41,12 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getEnv } from "../config/env";
 import { verifyOAuthState, consumeVerifier } from "../services/oauthStateService";
-import { resolveProvider, hasClientConfigured, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveClientCredentials, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
 import { exchangeAuthorizationCode, encryptTokenBlob } from "../services/oauthTokenLifecycle";
 import { connectMCPServer } from "../agent/mcpClient";
 import { logEvent } from "../services/eventLogService";
 
 const router = Router();
-
-/**
- * Resolve the env-carried client credentials for a provider (D-06 — client
- * secrets are env-only in v1; the per-org oauthClientId column stays dormant).
- * Values flow ONLY into the exchange body — never logged, never echoed.
- */
-function clientCredentials(providerId: string): { clientId: string; clientSecret: string } {
-  const env = getEnv();
-  if (providerId === "google") {
-    return { clientId: env.GOOGLE_CLIENT_ID ?? "", clientSecret: env.GOOGLE_CLIENT_SECRET ?? "" };
-  }
-  if (providerId === "microsoft") {
-    return { clientId: env.MICROSOFT_CLIENT_ID ?? "", clientSecret: env.MICROSOFT_CLIENT_SECRET ?? "" };
-  }
-  return { clientId: "", clientSecret: "" };
-}
 
 /**
  * Build the post-callback redirect target (D-01/D-02). Base-aware through the
@@ -158,7 +142,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
   try {
     const result = await exchangeAuthorizationCode(def, {
       code,
-      ...clientCredentials(providerId),
+      ...resolveClientCredentials(providerId),
       redirectUri: resolveRedirectUri(),
       verifier,
       // The state-authorized scopes ride the row (set at start time from the
@@ -194,7 +178,10 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       (typeof result.blob.expires_in === "number" && result.blob.expires_in > 0
         ? result.blob.expires_in
         : 3600) * 1000;
-    const tokenExpiresAt = new Date(obtainedAtMs + expiresInMs);
+    // Phase 270 (D-09): Slack tokens do not expire — store tokenExpiresAt null
+    // so the refresh job does not select the row; google/microsoft keep the
+    // obtainedAt + expires_in/1h logic.
+    const tokenExpiresAt = def.tokensExpire === false ? null : new Date(obtainedAtMs + expiresInMs);
 
     // WR-01: compare-and-set on oauthStatus=pending — a replayed callback that
     // lost the single-use race can never overwrite an authorized row (two

@@ -19,7 +19,7 @@ import { unregisterSkillsForConnection } from "../agent/skills";
 import { logEvent } from "../services/eventLogService";
 // Phase 195 (MCPO-01): OAuth flow seams — registry (D-04/D-06), state (D-07/D-08),
 // token lifecycle (exchange/decrypt/revoke through the AES-256-GCM blob).
-import { resolveProvider, hasClientConfigured, buildAuthorizeUrl, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveClientCredentials, buildAuthorizeUrl, resolveScopes, resolveRedirectUri } from "../services/oauthProviderRegistry";
 import { signOAuthState } from "../services/oauthStateService";
 import { respondOAuthStartCapacity } from "./oauthStartCapacity";
 import { revokeProviderToken, decryptTokenBlob } from "../services/oauthTokenLifecycle";
@@ -27,7 +27,6 @@ import { revokeProviderToken, decryptTokenBlob } from "../services/oauthTokenLif
 // hard-delete paths (generic DELETE here + marketplace uninstall).
 import { revokeAndWipeCredentials } from "../services/mcpUninstallService";
 import { createPinnedMcpProbeTarget, type PinnedMcpProbeTarget } from "../services/mcpProbe";
-import { getEnv } from "../config/env";
 // quick 261117-stu: the write-only static credential is stored as a
 // plain-string AES-256-GCM blob; responses expose only `hasCredential`.
 import { encrypt } from "../services/encryptionService";
@@ -683,22 +682,6 @@ router.post("/:connectionId/test", async (req: Request, res: Response) => {
 // pattern), deliberately separate from requireAdmin so "configure but not
 // authorize" delegations become possible.
 
-/**
- * Resolve the env-carried client credentials for a provider (D-06 — env-only
- * in v1; the per-org oauthClientId column stays dormant). Values flow ONLY
- * into the authorize URL / token calls — never logged, never echoed.
- */
-function clientCredentials(providerId: string): { clientId: string; clientSecret: string } {
-  const env = getEnv();
-  if (providerId === "google") {
-    return { clientId: env.GOOGLE_CLIENT_ID ?? "", clientSecret: env.GOOGLE_CLIENT_SECRET ?? "" };
-  }
-  if (providerId === "microsoft") {
-    return { clientId: env.MICROSOFT_CLIENT_ID ?? "", clientSecret: env.MICROSOFT_CLIENT_SECRET ?? "" };
-  }
-  return { clientId: "", clientSecret: "" };
-}
-
 // Route 8: POST /:connectionId/oauth/start — mint the signed state + PKCE
 // pair, flip the row to pending, return { authorizeUrl } (D-07).
 router.post("/:connectionId/oauth/start", requirePermission("mcp:oauth:manage"), async (req: Request, res: Response) => {
@@ -744,7 +727,7 @@ router.post("/:connectionId/oauth/start", requirePermission("mcp:oauth:manage"),
     const scopes = resolveScopes(def, connection.oauthScopes ?? undefined);
 
     const authorizeUrl = buildAuthorizeUrl(def, {
-      clientId: clientCredentials(connection.oauthProvider).clientId,
+      clientId: resolveClientCredentials(connection.oauthProvider).clientId,
       redirectUri: resolveRedirectUri(),
       scopes,
       state,

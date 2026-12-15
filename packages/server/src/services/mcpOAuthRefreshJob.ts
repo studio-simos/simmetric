@@ -35,7 +35,7 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
 import { connectMCPServer, withConnectionLock } from "../agent/mcpClient";
-import { resolveProvider, hasClientConfigured, resolveScopes } from "./oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveClientCredentials, resolveScopes } from "./oauthProviderRegistry";
 import { decryptTokenBlob, encryptTokenBlob, refreshAccessToken } from "./oauthTokenLifecycle";
 import {
   isAccessTokenFresh,
@@ -43,7 +43,6 @@ import {
   readStoredCredentials,
   withMcpRefreshLock,
 } from "./mcpRefreshCoordination";
-import { getEnv } from "../config/env";
 import { OAUTH_EXPIRING_WINDOW_MS } from "./mcpOauthStatus";
 
 // Phase 195 (D-12): queue name (hyphen legal per the jobQueue charset regex
@@ -135,6 +134,16 @@ async function refreshConnectionLocked(row: {
 
   // Provider def + client must exist (D-06 gate).
   const def = providerId ? resolveProvider(providerId) : null;
+  // Phase 270 (D-09): non-refreshable providers (Slack) have no refresh arm —
+  // skip silently instead of marking the row error (a legacy expiring row for
+  // such a provider is left untouched).
+  if (def && def.refreshable === false) {
+    logger.info("[mcp-oauth-refresh] non-refreshable provider skipped", {
+      connectionId: row.id,
+      provider: providerId,
+    });
+    return "handled-elsewhere";
+  }
   if (!def || !hasClientConfigured(providerId)) {
     await markError("provider client not configured");
     return "failed";
@@ -151,9 +160,7 @@ async function refreshConnectionLocked(row: {
     return "failed";
   }
 
-  const env = getEnv();
-  const clientId = providerId === "google" ? env.GOOGLE_CLIENT_ID ?? "" : env.MICROSOFT_CLIENT_ID ?? "";
-  const clientSecret = providerId === "google" ? env.GOOGLE_CLIENT_SECRET ?? "" : env.MICROSOFT_CLIENT_SECRET ?? "";
+  const { clientId, clientSecret } = resolveClientCredentials(providerId);
 
   const result = await refreshAccessToken(def, {
     refreshToken: decoded.blob.refreshToken,
