@@ -24,6 +24,10 @@ jest.mock("../utils/prisma", () => ({
   default: { $queryRaw: jest.fn() },
 }));
 
+import {
+  DEFAULT_ORG_BUCKET,
+  DEFAULT_ORG_ID,
+} from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
 import { getSpendAggregation } from "../services/spendAggregationService";
 
@@ -241,5 +245,215 @@ describe("getSpendAggregation — row mapping and attribution order", () => {
     });
     expect(result.buckets.orphans).not.toHaveProperty("softDeletedMessage");
     expect(result.defaultOrg).toBeNull();
+  });
+});
+
+describe("getSpendAggregation — visibility, buckets and attribution pins", () => {
+  it("restricted scope: the visibility array is bound, never interpolated, and the CASE uses the bucket-aware ownership arms", async () => {
+    p.$queryRaw.mockResolvedValue([]);
+
+    await getSpendAggregation({
+      organizationId: ORG_ID,
+      since: SINCE,
+      visibleUserIds: ["user-self", "user-sub"],
+    });
+
+    const { sql, values } = queryAt();
+    expect(sql).toContain('w."createdBy" = ANY(?::text[])');
+    expect(sql).toContain('co."createdBy" = ANY(?::text[])');
+    expect(sql).toContain('r."userId" = ANY(?::text[])');
+    expect(values[0]).toBe(ORG_ID);
+    expect(values[1]).toBe(SINCE.toISOString().replace(/Z$/, ""));
+    expect(values).toContainEqual(["user-self", "user-sub"]);
+    expectNotInterpolated(sql, "user-self", "user-sub");
+    expect(sql.match(/\bGROUP\s+BY\b/gi) ?? []).toHaveLength(1);
+    expect(sql).not.toMatch(/\bUNION\b/i);
+    expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE)\b/i);
+    expect(sql).not.toContain('COALESCE("currency"');
+  });
+
+  it("emits FILTER counters for N/D and the three ledger orphan kinds and keeps the precedence widget before connector before user before unattributed", async () => {
+    p.$queryRaw.mockResolvedValue([]);
+
+    await getSpendAggregation({
+      organizationId: ORG_ID,
+      since: SINCE,
+      visibleUserIds: null,
+    });
+
+    const { sql } = queryAt();
+    expect(sql).toContain(
+      'COUNT(*) FILTER (WHERE "totalCost" IS NULL)::double precision AS "unpriced"',
+    );
+    expect(sql).toContain(
+      'COUNT(*) FILTER (WHERE "totalCost" IS NOT NULL AND "currency" IS NULL)::double precision AS "null_currency"',
+    );
+    expect(sql).toContain(`"orphan_kind" = 'chatless'`);
+    expect(sql).toContain(`"orphan_kind" = 'danglingChat'`);
+    expect(sql).toContain(`"orphan_kind" = 'softDeletedChat'`);
+    expect(sql).not.toContain("softDeletedMessage");
+
+    const widget = sql.indexOf("'widget'");
+    const connector = sql.indexOf("'connector'");
+    const user = sql.indexOf("'user'");
+    const unattributed = sql.indexOf("'unattributed'");
+    expect(widget).toBeGreaterThanOrEqual(0);
+    expect(connector).toBeGreaterThan(widget);
+    expect(user).toBeGreaterThan(connector);
+    expect(unattributed).toBeGreaterThan(user);
+  });
+
+  it("maps string-encoded numeric raw values to JSON-safe numbers and never invents a default currency", async () => {
+    p.$queryRaw.mockResolvedValue([
+      rawRow({
+        currency: "EUR",
+        principal_type: "widget",
+        principal_id: "widget-1",
+        principal_name: "Support bot",
+        runs: "2",
+        tokens: "42",
+        original: "0.123456",
+        billed: "0.2",
+        unpriced: "0",
+        null_currency: "0",
+        chatless: "0",
+        dangling_chat: "0",
+        soft_deleted_chat: "0",
+      }),
+      rawRow({
+        currency: null,
+        principal_type: "user",
+        principal_id: "user-null",
+        principal_name: null,
+        runs: "0",
+        tokens: "0",
+        original: null,
+        billed: null,
+        unpriced: "0",
+        null_currency: "1",
+        chatless: "0",
+        dangling_chat: "0",
+        soft_deleted_chat: "0",
+      }),
+    ]);
+
+    const result = await getSpendAggregation({
+      organizationId: ORG_ID,
+      since: SINCE,
+      visibleUserIds: null,
+    });
+
+    expect(result.currencies).toHaveLength(1);
+    expect(result.currencies[0]).toMatchObject({
+      currency: "EUR",
+      original: 0.123456,
+      billed: 0.2,
+    });
+    const principal = result.currencies[0]!.principals[0]!;
+    expect(principal.runs).toBe(2);
+    expect(principal.tokens).toBe(42);
+    expect(principal.original).toBeCloseTo(0.123456, 10);
+    expect(principal.billed).toBe(0.2);
+    expect(typeof principal.runs).toBe("number");
+    expect(typeof principal.tokens).toBe("number");
+    expect(typeof principal.original).toBe("number");
+    expect(typeof principal.billed).toBe("number");
+    expect(result.buckets.nullCurrency).toBe(1);
+    expect(result.currencies.map((block) => block.currency)).not.toContain(
+      "USD",
+    );
+    expect(() => JSON.stringify(result)).not.toThrow();
+  });
+
+  it("defaultOrg rows sum runs + unpriced + null_currency across every group only for DEFAULT_ORG_ID", async () => {
+    p.$queryRaw.mockResolvedValue([
+      rawRow({
+        principal_type: "widget",
+        principal_id: "widget-1",
+        runs: 2,
+        unpriced: 1,
+        null_currency: 0,
+      }),
+      rawRow({
+        currency: "EUR",
+        principal_type: "user",
+        principal_id: "user-1",
+        runs: 1,
+        unpriced: 2,
+        null_currency: 3,
+      }),
+      rawRow({
+        currency: null,
+        principal_type: "user",
+        principal_id: "user-1",
+        runs: 0,
+        original: null,
+        billed: null,
+        unpriced: 0,
+        null_currency: 4,
+      }),
+    ]);
+
+    const result = await getSpendAggregation({
+      organizationId: DEFAULT_ORG_ID,
+      since: SINCE,
+      visibleUserIds: null,
+    });
+
+    expect(result.defaultOrg).toEqual({
+      bucket: DEFAULT_ORG_BUCKET,
+      rows: 2 + 1 + 0 + 1 + 2 + 3 + 0 + 0 + 4,
+    });
+  });
+
+  it("orders principals widget -> connector -> user -> unattributed stably within a rank for one currency block", async () => {
+    p.$queryRaw.mockResolvedValue([
+      rawRow({
+        principal_type: "unattributed",
+        principal_id: "",
+        principal_name: null,
+      }),
+      rawRow({
+        principal_type: "user",
+        principal_id: "user-1",
+        principal_name: "alice",
+      }),
+      rawRow({
+        principal_type: "connector",
+        principal_id: "connector-1",
+        principal_name: "Slack",
+      }),
+      rawRow({
+        principal_type: "widget",
+        principal_id: "widget-2",
+        principal_name: "Bot 2",
+      }),
+      rawRow({
+        principal_type: "widget",
+        principal_id: "widget-1",
+        principal_name: "Bot 1",
+      }),
+    ]);
+
+    const result = await getSpendAggregation({
+      organizationId: ORG_ID,
+      since: SINCE,
+      visibleUserIds: null,
+    });
+
+    expect(result.currencies).toHaveLength(1);
+    expect(result.currencies[0]!.principals.map((row) => row.type)).toEqual([
+      "widget",
+      "widget",
+      "connector",
+      "user",
+      "unattributed",
+    ]);
+    // Stable within the widget rank: the raw server row order is kept.
+    expect(
+      result.currencies[0]!.principals
+        .filter((row) => row.type === "widget")
+        .map((row) => row.id),
+    ).toEqual(["widget-2", "widget-1"]);
   });
 });
