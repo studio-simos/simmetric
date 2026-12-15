@@ -145,6 +145,7 @@ import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
 import { connectMCPServer } from "../agent/mcpClient";
+import { getEnv } from "../config/env";
 import {
   signOAuthState,
   __clearPkceVerifiersForTest,
@@ -160,6 +161,11 @@ const { __mockRbac } = require("../middleware/auth") as {
 };
 
 const app = createApp();
+
+// The env module is jest.mock'd above; capture its default payload once so a
+// test can temporarily override APP_BASE_PATH and restore the default.
+const envMock = getEnv as jest.Mock;
+const DEFAULT_TEST_ENV = envMock() as Record<string, unknown>;
 
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
@@ -419,6 +425,7 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     __mockRbac.deny = false;
+    envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: undefined });
     (prisma.mCPConnection.update as jest.Mock).mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
       pendingConnection(data)
     );
@@ -445,7 +452,7 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
 
     expect(res.status).toBeGreaterThanOrEqual(300);
     expect(res.status).toBeLessThan(400);
-    expect(res.headers.location).toContain("oauth=authorized");
+    expect(res.headers.location).toBe("/mcp-connections?oauth=authorized");
 
     // Row flipped authorized + blob written (WR-01: the flip rides the CAS
     // updateMany — the mock resolves count:1).
@@ -472,7 +479,7 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
       .get("/api/mcp-connections/oauth/callback")
       .query({ code: "auth-code-1", state: validState() });
 
-    expect(res.headers.location).toContain("oauth=error");
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
     // No exchange attempted — fetch never called.
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
@@ -484,7 +491,7 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
       .get("/api/mcp-connections/oauth/callback")
       .query({ code: "auth-code-1", state: tampered });
 
-    expect(res.headers.location).toContain("oauth=error");
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
     expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
   });
 
@@ -495,7 +502,7 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
       .get("/api/mcp-connections/oauth/callback")
       .query({ code: "auth-code-1", state: expired });
 
-    expect(res.headers.location).toContain("oauth=error");
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
     expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
   });
 
@@ -504,7 +511,7 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
       .get("/api/mcp-connections/oauth/callback")
       .query({ code: "auth-code-1" });
 
-    expect(res.headers.location).toContain("oauth=error");
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
   });
 
   it("provider exchange 400 → row oauthStatus=error + error redirect (D-10)", async () => {
@@ -519,7 +526,7 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
       .get("/api/mcp-connections/oauth/callback")
       .query({ code: "auth-code-1", state: validState() });
 
-    expect(res.headers.location).toContain("oauth=error");
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
     expect(prisma.mCPConnection.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ oauthStatus: "error" }),
@@ -534,9 +541,65 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
       .get("/api/mcp-connections/oauth/callback")
       .query({ code: "auth-code-1", state: validState() });
 
+    expect(res.headers.location).toBe("/mcp-connections?oauth=authorized");
     expect(res.headers.location).not.toContain("fake-access-token");
     expect(res.headers.location).not.toContain("fake-refresh-token");
     expect(res.headers.location).not.toContain("auth-code-1");
+    expect(res.headers.location).not.toContain("tab=mcpConnections");
+    expect(res.headers.location).not.toContain("state=");
+  });
+
+  it("prefixes the redirect target with APP_BASE_PATH for sub-path deployments (D-01)", async () => {
+    envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: "/next" });
+    try {
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
+
+      const success = await request(app)
+        .get("/api/mcp-connections/oauth/callback")
+        .query({ code: "auth-code-1", state: validState() });
+      expect(success.headers.location).toBe("/next/mcp-connections?oauth=authorized");
+
+      const failure = await request(app)
+        .get("/api/mcp-connections/oauth/callback")
+        .query({ code: "auth-code-1" });
+      expect(failure.headers.location).toBe("/next/mcp-connections?oauth=error");
+    } finally {
+      envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: undefined });
+    }
+  });
+
+  it("redirects oauth=error when the callback loses the pending CAS race (CONN-01 concurrency)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
+    (prisma.mCPConnection.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/callback")
+      .query({ code: "auth-code-1", state: validState() });
+
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
+    // Only one concurrent callback may authorize — the loser never kicks a reconnect.
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+});
+
+describe("APP_BASE_PATH normalization (D-01)", () => {
+  type BasePathSchema = { parse: (value: unknown) => string };
+  const { envSchema } = jest.requireActual("../config/env") as {
+    envSchema: { shape: { APP_BASE_PATH: BasePathSchema } };
+  };
+
+  it.each([
+    [undefined, ""],
+    ["", ""],
+    ["   ", ""],
+    ["/", ""],
+    ["///", ""],
+    ["/next", "/next"],
+    ["/next/", "/next"],
+    ["next", "/next"],
+    ["  /next/  ", "/next"],
+  ])("normalizes %p to %p", (input, expected) => {
+    expect(envSchema.shape.APP_BASE_PATH.parse(input)).toBe(expected);
   });
 });
 

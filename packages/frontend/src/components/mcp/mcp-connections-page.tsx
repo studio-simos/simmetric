@@ -5,7 +5,8 @@
 
 import type { TFunction } from "i18next";
 import { Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -30,6 +31,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
 import type { McpConnection } from "@/lib/mcp-types";
+import { queryKeys } from "@/lib/query-keys";
+import type { OauthReturn } from "@/lib/settings-panel-props";
 import { useMe } from "@/queries/use-auth";
 import {
   useDeleteMcpConnection,
@@ -51,11 +54,48 @@ function messageFor(error: unknown, fallback: string): string {
  *
  * Create and edit live on their own pages: the list only links to them.
  */
-export function McpConnectionsPage() {
+export function McpConnectionsPage({
+  oauth,
+  onOauthConsumed,
+}: {
+  oauth?: OauthReturn;
+  onOauthConsumed?: () => void;
+} = {}) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const me = useMe();
   const isAdmin = (me.data?.permissions ?? []).includes("admin:settings");
   const query = useMcpConnectionList(isAdmin);
+  const consumedOauth = useRef<OauthReturn | undefined>(undefined);
+
+  // D-01/D-02: `?oauth=` is presentation only — it drives a localized outcome
+  // toast plus a statuses refresh, then is stripped with replace so a reload
+  // does not repeat it. Authorization truth stays `oauthStatus` from
+  // /statuses; nothing here derives a credential or status from the param.
+  useEffect(() => {
+    if (oauth === undefined) {
+      consumedOauth.current = undefined;
+      return;
+    }
+    if (consumedOauth.current === oauth) return;
+    // Wait for the profile read before invalidating: the list hook is only
+    // enabled for admins, and a refetch before that would be a wasted request.
+    if (me.isLoading) return;
+    // Let the initial list read settle so the invalidation actually refreshes
+    // a settled result instead of coalescing into the in-flight request.
+    if (isAdmin && query.isFetching) return;
+    consumedOauth.current = oauth;
+    if (oauth === "authorized") {
+      toast.success(t("settings.mcp.oauthResult.authorized"));
+    } else {
+      toast.error(t("settings.mcp.oauthResult.error"));
+    }
+    if (isAdmin) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
+      void query.refetch();
+    }
+    onOauthConsumed?.();
+  }, [oauth, me.isLoading, isAdmin, query, queryClient, onOauthConsumed, t]);
   // The destination lists are admin data as well: a person without the
   // permission must not cause these reads either.
   const projectsQuery = useProjects(isAdmin);

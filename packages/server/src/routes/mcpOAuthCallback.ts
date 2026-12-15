@@ -27,7 +27,7 @@
  *   no tenantContextMiddleware here; a fail-closed 404 without a JWT would
  *   kill the browser redirect). A provider mismatch between the row and the
  *   state-authorized def is also fail-closed.
- * - Post-callback response: minimal HTML redirect to the settings MCP surface
+ * - Post-callback response: minimal redirect to the /mcp-connections page
  *   with `?oauth=<status>` — never raw JSON in the browser (D-09). The house
  *   redirect primitive `res.redirect(...)` is used (PATTERNS "No Analog
  *   Found" — prefer it over hand-built HTML).
@@ -65,20 +65,15 @@ function clientCredentials(providerId: string): { clientId: string; clientSecret
 }
 
 /**
- * The post-callback redirect target (D-09 — agent's discretion per
- * 195-CONTEXT "agent's Discretion" bullet 3, resolved at execution time):
- * the live frontend settings surface is a DIALOG opened via /settings deep
- * links; SettingsPage maps ?tab=mcpConnections → the "advanced" tab whose
- * MCP Connections sub-section renders (mapLegacyTab: "mcpconnections" →
- * "advanced"; SectionId "mcpConnections" is the scroll anchor). We keep the
- * `?oauth=<status>` param contract verbatim — Phase 196 reads it to surface
- * the badge/toast.
+ * Build the post-callback redirect target (D-01/D-02). Base-aware through the
+ * normalized APP_BASE_PATH env key; root deployments keep the historical
+ * `/mcp-connections?oauth=<status>` target. The target is a server constant
+ * plus the closed status enum — never derived from request, state or user
+ * input, and carries no token/code/state material (T-270-01).
  */
-const SETTINGS_REDIRECT_BASE = "/settings?tab=mcpConnections";
-
-/** Build the redirect target with the oauth status query param (D-09). */
 function redirectTarget(status: "authorized" | "error"): string {
-  return `${SETTINGS_REDIRECT_BASE}&oauth=${status}`;
+  const basePath = getEnv().APP_BASE_PATH ?? "";
+  return `${basePath}/mcp-connections?oauth=${status}`;
 }
 
 // T-195-14/D-10: every failure arm funnels through one redirect — signature/

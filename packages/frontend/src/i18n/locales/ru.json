@@ -1858,6 +1858,8 @@
   "settings.mcp.dialog.updateError": "Не удалось обновить подключение",
   "settings.mcp.sessionError": "Не удалось прочитать ваш профиль.",
   "settings.mcp.notFound": "Подключение не найдено.",
+  "settings.mcp.oauthResult.authorized": "Подключение OAuth авторизовано.",
+  "settings.mcp.oauthResult.error": "Не удалось авторизовать OAuth.",
   "settings.mcp.backToList": "Вернуться к подключениям",
   "settings.mcp.dialog.destinationLocked": "Назначение здесь не меняется: требуется новое подключение.",
   "settings.mcp.dialog.destinationsError": "Не удалось прочитать проекты и рабочие пространства.",

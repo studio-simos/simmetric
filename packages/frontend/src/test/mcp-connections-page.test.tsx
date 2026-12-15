@@ -13,13 +13,12 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
-import { McpConnectionsPage } from "@/components/mcp/mcp-connections-page";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
+import { Route as McpConnectionsFileRoute } from "@/routes/mcp-connections";
 import { routeTree } from "@/routeTree.gen";
 
 const toastSuccess = vi.fn();
@@ -126,11 +125,22 @@ function wrapperClient() {
  * Mounts the page on real routes so the row and header links resolve like they
  * do in the app and `navigate` has a history to move.
  */
-function renderPage() {
+function renderPage(initialEntries: string[] = ["/mcp-connections"]) {
   const client = wrapperClient();
-  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const rootRoute = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <Outlet />
+      </SidebarProvider>
+    ),
+  });
+  const mcpConnectionsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/mcp-connections",
+    validateSearch: McpConnectionsFileRoute.options.validateSearch!,
+    component: McpConnectionsFileRoute.options.component!,
+  });
   const routes = [
-    { path: "/mcp-connections", element: <McpConnectionsPage /> },
     { path: "/mcp-connections/new", element: <p>nuova connessione</p> },
     {
       path: "/mcp-connections/$connectionId/edit",
@@ -140,12 +150,12 @@ function renderPage() {
     createRoute({
       getParentRoute: () => rootRoute,
       path: route.path,
-      component: () => <SidebarProvider>{route.element}</SidebarProvider>,
+      component: () => route.element,
     }),
   );
   const router = createRouter({
-    routeTree: rootRoute.addChildren(routes),
-    history: createMemoryHistory({ initialEntries: ["/mcp-connections"] }),
+    routeTree: rootRoute.addChildren([mcpConnectionsRoute as never, ...routes]),
+    history: createMemoryHistory({ initialEntries }),
     context: { queryClient: client },
   });
   render(
@@ -156,7 +166,11 @@ function renderPage() {
   return router;
 }
 
-function setup(handler: Handler = () => undefined, permissions = ["admin:settings"]) {
+function setup(
+  handler: Handler = () => undefined,
+  permissions = ["admin:settings"],
+  initialEntries?: string[],
+) {
   fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
     const handled = handler(url, init);
     if (handled) return handled;
@@ -166,7 +180,7 @@ function setup(handler: Handler = () => undefined, permissions = ["admin:setting
     if (url === "/api/workspaces") return ok(workspaces);
     return ok({});
   });
-  return renderPage();
+  return renderPage(initialEntries);
 }
 
 async function card(name: string): Promise<HTMLElement> {
@@ -354,6 +368,39 @@ describe("McpConnectionsPage", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Elimina" }));
 
     await waitFor(() => expect(screen.queryByText("Wiki")).toBeNull());
+  });
+
+  it("consuma oauth=authorized: toast localizzato, refresh degli status e URL ripulito", async () => {
+    const router = setup(undefined, undefined, ["/mcp-connections?oauth=authorized"]);
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1));
+    expect(String(toastSuccess.mock.calls[0]?.[0])).toMatch(/autorizzata/i);
+    expect(toastError).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect((router.state.location.search as Record<string, unknown>)["oauth"]).toBeUndefined(),
+    );
+    expect(router.state.location.search).not.toHaveProperty("oauth");
+
+    await waitFor(() => {
+      const statusCalls = fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === "/api/mcp-connections/statuses",
+      );
+      expect(statusCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("mappa un valore oauth sconosciuto sull'errore e rimuove il parametro", async () => {
+    const router = setup(undefined, undefined, ["/mcp-connections?oauth=boh"]);
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+    expect(String(toastError.mock.calls[0]?.[0])).toMatch(/non riuscita/i);
+    expect(toastSuccess).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect((router.state.location.search as Record<string, unknown>)["oauth"]).toBeUndefined(),
+    );
+    expect(router.state.location.search).not.toHaveProperty("oauth");
   });
 });
 

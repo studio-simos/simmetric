@@ -1802,6 +1802,8 @@
   "settings.mcp.dialog.updateError": "无法更新连接",
   "settings.mcp.sessionError": "无法读取你的个人资料。",
   "settings.mcp.notFound": "未找到连接。",
+  "settings.mcp.oauthResult.authorized": "OAuth 连接已授权。",
+  "settings.mcp.oauthResult.error": "OAuth 授权失败。",
   "settings.mcp.backToList": "返回连接列表",
   "settings.mcp.dialog.destinationLocked": "目标不在此处更改：需要新建连接。",
   "settings.mcp.dialog.destinationsError": "无法读取项目和工作区。",

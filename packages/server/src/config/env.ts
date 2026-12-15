@@ -103,6 +103,19 @@ export const envSchema = z.object({
           "www.simmetric.chat is only the Resend email link-tracking host",
       },
     ),
+  // Phase 270 (CONN-01, D-01): optional deployment sub-path prefix for
+  // browser-facing redirects (e.g. a frontend served under /next). Normalized
+  // to "" (root) or a leading-slash, no-trailing-slash prefix: trimmed,
+  // trailing slashes dropped, "/" becomes "", and a non-empty value without a
+  // leading slash gets one. Read via getEnv() only (rawEnvReads gate).
+  APP_BASE_PATH: z
+    .string()
+    .optional()
+    .transform((value) => {
+      const trimmed = (value ?? "").trim().replace(/\/+$/, "");
+      if (trimmed === "") return "";
+      return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+    }),
   COLLECTOR_URL: z.string().default("http://localhost:3210"),
   // Server→collector POST /api/ingest wait cap (AbortController around the
   // multipart dispatch in forwardToCollector + the builtinSkills ingest tool).

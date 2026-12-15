@@ -1830,6 +1830,8 @@
   "settings.mcp.dialog.updateError": "No se pudo actualizar la conexión",
   "settings.mcp.sessionError": "No se pudo leer tu perfil.",
   "settings.mcp.notFound": "Conexión no encontrada.",
+  "settings.mcp.oauthResult.authorized": "Conexión OAuth autorizada.",
+  "settings.mcp.oauthResult.error": "No se pudo autorizar la conexión OAuth.",
   "settings.mcp.backToList": "Volver a las conexiones",
   "settings.mcp.dialog.destinationLocked": "El destino no se cambia aquí: hace falta una nueva conexión.",
   "settings.mcp.dialog.destinationsError": "No se pudieron leer los proyectos y los espacios de trabajo.",

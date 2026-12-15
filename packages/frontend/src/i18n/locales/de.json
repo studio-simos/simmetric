@@ -1802,6 +1802,8 @@
   "settings.mcp.dialog.updateError": "Die Verbindung konnte nicht aktualisiert werden",
   "settings.mcp.sessionError": "Ihr Profil konnte nicht gelesen werden.",
   "settings.mcp.notFound": "Verbindung nicht gefunden.",
+  "settings.mcp.oauthResult.authorized": "OAuth-Verbindung autorisiert.",
+  "settings.mcp.oauthResult.error": "OAuth-Autorisierung fehlgeschlagen.",
   "settings.mcp.backToList": "Zurück zu den Verbindungen",
   "settings.mcp.dialog.destinationLocked": "Das Ziel wird hier nicht geändert: Dafür ist eine neue Verbindung nötig.",
   "settings.mcp.dialog.destinationsError": "Projekte und Arbeitsbereiche konnten nicht gelesen werden.",
