@@ -530,7 +530,13 @@ export const envSchema = z.object({
   // to the server sidecar so the redirect URI is stable across launches (the
   // desktop SERVER_URL is an ephemeral Nitro origin). Unset = web behavior
   // (`${SERVER_URL}/api/mcp-connections/oauth/callback`).
-  MCP_OAUTH_REDIRECT_URI: z.string().url().optional(),
+  MCP_OAUTH_REDIRECT_URI: z
+    .string()
+    .url()
+    .refine((value) => /^https?:\/\//i.test(value), {
+      message: "MCP_OAUTH_REDIRECT_URI must be an http(s) URL",
+    })
+    .optional(),
   // Phase 196 (MCPO-04, T-196-05): connector API base-URL overrides — the
   // air-gap lever for the first-party connector tools (gdrive_* / graph_*).
   // Unset = the documented provider defaults resolve at the consumption site

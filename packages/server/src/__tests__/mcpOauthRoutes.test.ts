@@ -779,6 +779,34 @@ describe("APP_BASE_PATH normalization (D-01)", () => {
   });
 });
 
+describe("MCP_OAUTH_REDIRECT_URI schema (IN-04)", () => {
+  type RedirectUriSchema = { parse: (value: unknown) => string | undefined };
+  const { envSchema } = jest.requireActual("../config/env") as {
+    envSchema: { shape: { MCP_OAUTH_REDIRECT_URI: RedirectUriSchema } };
+  };
+
+  it("accepts absent and absolute http(s) redirect URIs", () => {
+    expect(envSchema.shape.MCP_OAUTH_REDIRECT_URI.parse(undefined)).toBeUndefined();
+    expect(
+      envSchema.shape.MCP_OAUTH_REDIRECT_URI.parse(
+        "http://127.0.0.1:17421/api/mcp-connections/oauth/callback",
+      ),
+    ).toBe("http://127.0.0.1:17421/api/mcp-connections/oauth/callback");
+    expect(
+      envSchema.shape.MCP_OAUTH_REDIRECT_URI.parse(
+        "https://app.example.com/api/mcp-connections/oauth/callback",
+      ),
+    ).toBe("https://app.example.com/api/mcp-connections/oauth/callback");
+  });
+
+  it.each(["ftp://example.com/callback", "javascript:alert(1)", "not-a-url"])(
+    "rejects non-http(s) or malformed redirect URI %p",
+    (input) => {
+      expect(() => envSchema.shape.MCP_OAUTH_REDIRECT_URI.parse(input)).toThrow();
+    },
+  );
+});
+
 // ─── DELETE /:connectionId/oauth (revoke, D-14) ──────────────────────────
 
 describe("DELETE /api/mcp-connections/:connectionId/oauth (D-14/D-15)", () => {
