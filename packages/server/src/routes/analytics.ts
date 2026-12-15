@@ -14,6 +14,7 @@ import {
   getDailyCostAggregation,
   getDailyTokenUsage,
 } from "../services/tokenUsageAggregationService";
+import { getSpendAggregation } from "../services/spendAggregationService";
 import { sendInternalServerError } from "../utils/httpError";
 
 // Phase 185 (T-185-10, Pitfall-2 grep-gate): the findUnique site(s) in this
@@ -181,6 +182,30 @@ router.get("/top-users", async (req: Request, res: Response) => {
     );
 
     res.json(enriched);
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+// GET /api/system/analytics/spend — unified spend view (Phase 269, D-03/D-09).
+// Delegates the read-only single-statement aggregation to spendAggregationService
+// (no delegate aggregate in this file — the grep-gate inventory stays at 3).
+router.get("/spend", async (req: Request, res: Response) => {
+  try {
+    // T-269-06: days is an integer clamped to 1..365 (default 30).
+    const days = Math.max(1, Math.min(parseInt(String(req.query.days ?? ""), 10) || 30, 365));
+    const since = new Date(Date.now() - days * 24 * 3600 * 1000);
+
+    // D-03/D-09: visibleUserIds resolved ONCE per request — no caching, so a
+    // revoked sponsorship takes effect on the next request.
+    const visibleUserIds = await resolveVisibleUserIds(req);
+    const payload = await getSpendAggregation({
+      organizationId: req.organizationId!,
+      since,
+      visibleUserIds,
+    });
+
+    res.json({ days, ...payload });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
