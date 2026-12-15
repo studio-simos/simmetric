@@ -592,6 +592,68 @@ describe("ChatView", () => {
     expect(await screen.findByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeTruthy();
   });
 
+  it("hides the connector-hidden hint for an expiring OAuth row", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [oauthConnection({ oauthStatus: "expiring", enabled: true })],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+    await waitFor(() => expect(statusesRequested()).toBe(true));
+    await flushQueries();
+
+    expect(screen.queryByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeNull();
+  });
+
+  it("hides the connector-hidden hint when a healthy in-scope row exists alongside an unauthorized row", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [
+        oauthConnection({ id: "ok", oauthStatus: "authorized", enabled: true }),
+        oauthConnection({
+          id: "other",
+          oauthStatus: "none",
+          enabled: true,
+          workspaceId: "w2",
+          projectId: null,
+        }),
+      ],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+    await waitFor(() => expect(statusesRequested()).toBe(true));
+    await flushQueries();
+
+    expect(screen.queryByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeNull();
+  });
+
+  it("shows the connector-hidden hint when the only authorized row belongs to another workspace", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [
+        oauthConnection({
+          oauthStatus: "authorized",
+          enabled: true,
+          workspaceId: "w2",
+          projectId: null,
+        }),
+      ],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+
+    expect(await screen.findByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeTruthy();
+  });
+
   it("hides the connector-hidden hint for an authorized OAuth row", async () => {
     mockConnectorPath({
       permissions: ["admin:settings"],

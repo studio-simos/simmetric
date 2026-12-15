@@ -173,22 +173,33 @@ export function ChatView({ threadId }: { threadId?: string }) {
   const mcpConnectionsQuery = useMcpConnectionList(canManageMcp && workspaceId !== null, {
     staleTime: 30_000,
   });
-  const hiddenConnectorProviders = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          (mcpConnectionsQuery.data?.connections ?? [])
-            .filter(
-              (connection) =>
-                connection.authType === "oauth" &&
-                (!connection.enabled || connection.oauthStatus !== "authorized"),
-            )
-            .map((connection) => connection.oauthProvider)
-            .filter((provider): provider is string => provider !== null && provider.length > 0),
-        ),
-      ).sort(),
-    [mcpConnectionsQuery.data],
-  );
+  const hiddenConnectorProviders = useMemo(() => {
+    if (workspaceId === null) return [];
+    const providersWithRows = new Set<string>();
+    const availableProviders = new Set<string>();
+    for (const connection of mcpConnectionsQuery.data?.connections ?? []) {
+      if (connection.authType !== "oauth") continue;
+      const provider = connection.oauthProvider;
+      if (provider === null || provider.length === 0) continue;
+      // Any OAuth row for a provider means the palette should explain that
+      // connector skills may be hidden for this workspace.
+      providersWithRows.add(provider);
+      // Same predicate as server `hasAuthorizedProviderConnection`: workspace
+      // scoped or global (both parents null); enabled; persisted `authorized`.
+      // `expiring` is the wire-derived state of a persisted `authorized` row.
+      const inWorkspaceScope =
+        connection.workspaceId === workspaceId ||
+        (connection.workspaceId === null && connection.projectId === null);
+      const authorized =
+        connection.oauthStatus === "authorized" || connection.oauthStatus === "expiring";
+      if (inWorkspaceScope && connection.enabled && authorized) {
+        availableProviders.add(provider);
+      }
+    }
+    return [...providersWithRows]
+      .filter((provider) => !availableProviders.has(provider))
+      .sort();
+  }, [mcpConnectionsQuery.data, workspaceId]);
   // D-07: the Console starts closed on every load. A plain `useState(false)` is
   // the whole seed — nothing reads storage at import, so the server render and
   // the first client render agree and hydration cannot diverge.
