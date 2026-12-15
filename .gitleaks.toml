@@ -64,6 +64,10 @@ regexes = [
   "eyJhbGciOiJIUzI1NiJ9\\.eyJ1c2VySWQiOiJhIn0\\.c2lnbmF0dXJl",
   "collector-SECRET-222",
   "encryption-SECRET-333",
+  # 2026-12-15: the VAPID keyring fixture added by 48598ca94 in the same
+  # `#[cfg(test)]` SecretBundle (src-tauri/src/sidecars.rs). Exact string — a
+  # real key elsewhere is still flagged.
+  "vapid-priv-SECRET-777",
 ]
 paths = [
   "packages/server/\\.env\\.test",
