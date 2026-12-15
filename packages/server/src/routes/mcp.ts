@@ -32,7 +32,8 @@ import { getEnv } from "../config/env";
 // plain-string AES-256-GCM blob; responses expose only `hasCredential`.
 import { encrypt } from "../services/encryptionService";
 // Phase 270 (CONN-02 D-03): derived `expiring` wire status, shared 5-min window.
-import { effectiveOauthStatus } from "../services/mcpOauthStatus";
+// Phase 270 (CONN-04 D-10/D-11): unauthorized-OAuth reconnect guard predicate.
+import { effectiveOauthStatus, isOAuthAuthorizedRow } from "../services/mcpOauthStatus";
 
 const router = Router();
 
@@ -277,8 +278,9 @@ router.post("/", async (req: Request, res: Response) => {
       });
     }
 
-    // Auto-connect if enabled
-    if (connection.enabled) {
+    // Auto-connect if enabled. Phase 270 (CONN-04 D-11): a freshly created
+    // OAuth row has no grant yet — never probe it until authorized.
+    if (connection.enabled && connection.authType !== "oauth") {
       connectMCPServer(connection.id).catch((err: unknown) => {
         logger.error("[mcp] Auto-connect failed", { connectionId: connection.id, error: (err instanceof Error ? err.message : String(err)) });
       });
@@ -362,7 +364,14 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       existing.authType === "oauth" &&
       parsed.data.oauthProvider !== undefined &&
       parsed.data.oauthProvider !== existing.oauthProvider;
-    if (authTypeChanged || providerChanged) {
+    // Phase 270 (CONN-04 D-10): retargeting the URL of an OAuth row would
+    // point the stored grant at a different target — clear it in the same
+    // update. Only OAuth rows: on static rows a url edit keeps the API key.
+    const urlChanged =
+      existing.authType === "oauth" &&
+      parsed.data.url !== undefined &&
+      parsed.data.url !== existing.url;
+    if (authTypeChanged || providerChanged || urlChanged) {
       updateData.credentialsEncrypted = null;
       updateData.tokenExpiresAt = null;
       updateData.oauthStatus = "none";
@@ -423,8 +432,13 @@ router.put("/:connectionId", async (req: Request, res: Response) => {
       unregisterSkillsForConnection(existing.id);
     }
 
-    // If the updated connection should be enabled, reconnect
-    if (updated.enabled) {
+    // If the updated connection should be enabled, reconnect. Phase 270
+    // (CONN-04 D-11): an OAuth row without an authorized grant + blob must
+    // not be probed (avoids repeated connection errors); static/none rows
+    // and authorized OAuth rows keep the existing reconnect + _warning path.
+    const updatedOAuthUnauthorized =
+      updated.authType === "oauth" && !isOAuthAuthorizedRow(updated);
+    if (updated.enabled && !updatedOAuthUnauthorized) {
       clearConnectionError(connectionId);
       try {
         await connectMCPServer(connectionId);
@@ -541,11 +555,15 @@ router.post("/:connectionId/toggle", async (req: Request, res: Response) => {
       serverName: connection.name,
     });
 
+    // Phase 270 (CONN-04 D-11): enabling an unauthorized OAuth row only flips
+    // the flag (no probing); authorized OAuth and static/none rows connect.
     if (newEnabled) {
-      clearConnectionError(connectionId);
-      connectMCPServer(connectionId).catch((err: unknown) => {
-        logger.error("[mcp] Reconnect failed after toggle", { connectionId, error: (err instanceof Error ? err.message : String(err)) });
-      });
+      if (isOAuthAuthorizedRow(connection)) {
+        clearConnectionError(connectionId);
+        connectMCPServer(connectionId).catch((err: unknown) => {
+          logger.error("[mcp] Reconnect failed after toggle", { connectionId, error: (err instanceof Error ? err.message : String(err)) });
+        });
+      }
     } else {
       await disconnectMCPServer(connectionId);
       unregisterSkillsForConnection(connection.id);

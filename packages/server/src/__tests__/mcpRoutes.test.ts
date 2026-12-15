@@ -275,7 +275,15 @@ describe("POST /api/mcp-connections", () => {
   });
 
   it("returns 201 with valid data and projectId", async () => {
-    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue(mockConnection);
+    // The request omits authType (row defaults to "none") — a non-OAuth create
+    // still auto-connects (Phase 270 D-11 only skips OAuth rows).
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      authType: "none",
+      oauthProvider: null,
+      oauthStatus: "none",
+      credentialsEncrypted: null,
+    });
 
     const res = await request(app)
       .post("/api/mcp-connections")
@@ -1425,5 +1433,231 @@ describe("effective OAuth status on responses (CONN-02, D-03)", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.oauthStatus).toBe("expiring");
+  });
+});
+
+// ─── Phase 270 (CONN-04, D-10): PUT anti-retargeting on URL/provider/authType ──
+
+describe("PUT anti-retargeting on URL/provider/authType (CONN-04, D-10)", () => {
+  const connId = "550e8400-e29b-41d4-a716-446655440001";
+  const clearedOAuthRow = {
+    ...mockConnection,
+    credentialsEncrypted: null,
+    tokenExpiresAt: null,
+    oauthStatus: "none",
+    oauthError: null,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (connectMCPServer as jest.Mock).mockResolvedValue(undefined);
+  });
+
+  it("PUT url change on an authorized OAuth row clears blob/expiry/status/error in one update, audits and does not reconnect", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...clearedOAuthRow,
+      url: "http://localhost:4000/mcp",
+    });
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ url: "http://localhost:4000/mcp" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.tokenExpiresAt).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+    expect(data.oauthError).toBeNull();
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_cleared",
+      "admin-001",
+      expect.objectContaining({ serverName: mockConnection.name }),
+    );
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("PUT provider change on an OAuth row still clears and audits", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...clearedOAuthRow,
+      oauthProvider: "microsoft",
+    });
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ oauthProvider: "microsoft" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.tokenExpiresAt).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+    expect(data.oauthError).toBeNull();
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_cleared",
+      "admin-001",
+      expect.any(Object),
+    );
+  });
+
+  it("PUT authType change on an OAuth row still clears, audits and keeps static/none reconnect behavior", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      authType: "none",
+      credentialsEncrypted: null,
+      tokenExpiresAt: null,
+      oauthStatus: "none",
+      oauthError: null,
+    });
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ authType: "none" });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.credentialsEncrypted).toBeNull();
+    expect(data.tokenExpiresAt).toBeNull();
+    expect(data.oauthStatus).toBe("none");
+    expect(data.oauthError).toBeNull();
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_cleared",
+      "admin-001",
+      expect.any(Object),
+    );
+    expect(connectMCPServer).toHaveBeenCalledWith(connId);
+  });
+
+  it("PUT with unchanged url/oauthProvider/authType is idempotent (no clear, no audit, still reconnects)", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({
+        url: mockConnection.url,
+        oauthProvider: mockConnection.oauthProvider,
+        authType: "oauth",
+      });
+
+    expect(res.status).toBe(200);
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect("credentialsEncrypted" in data).toBe(false);
+    expect(data.oauthStatus).toBeUndefined();
+    expect(data.tokenExpiresAt).toBeUndefined();
+    expect(data.oauthError).toBeUndefined();
+    expect(logEvent).not.toHaveBeenCalledWith(
+      "mcp_connection",
+      connId,
+      "mcp.credential_cleared",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(connectMCPServer).toHaveBeenCalledWith(connId);
+  });
+
+  it("PUT on an OAuth row that is unauthorized after update does not call connectMCPServer", async () => {
+    const unauthorized = {
+      ...mockConnection,
+      oauthStatus: "none",
+      credentialsEncrypted: null,
+      tokenExpiresAt: null,
+      oauthError: null,
+    };
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(unauthorized);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue(unauthorized);
+
+    const res = await request(app)
+      .put(`/api/mcp-connections/${connId}`)
+      .set(adminAuth())
+      .send({ name: "Renamed" });
+
+    expect(res.status).toBe(200);
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Phase 270 (CONN-04, D-11): create/toggle reconnect guards ──────────
+
+describe("create/toggle reconnect guards for unauthorized OAuth rows (CONN-04, D-11)", () => {
+  const connId = "550e8400-e29b-41d4-a716-446655440001";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (connectMCPServer as jest.Mock).mockResolvedValue(undefined);
+  });
+
+  it("POST create of an enabled OAuth row does not call connectMCPServer", async () => {
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue(mockConnection);
+
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({
+        name: "Test OAuth MCP",
+        url: "http://localhost:3001/mcp",
+        projectId: "550e8400-e29b-41d4-a716-446655440002",
+        authType: "oauth",
+        oauthProvider: "google",
+      });
+
+    expect(res.status).toBe(201);
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("toggle enabling an unauthorized OAuth row updates enabled but does not call connectMCPServer", async () => {
+    const pendingRow = {
+      ...mockConnection,
+      enabled: false,
+      oauthStatus: "pending",
+      credentialsEncrypted: "iv:tag:blob",
+    };
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingRow);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({ ...pendingRow, enabled: true });
+
+    const res = await request(app)
+      .post(`/api/mcp-connections/${connId}/toggle`)
+      .set(adminAuth())
+      .send({ enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body.enabled).toBe(true);
+    expect(prisma.mCPConnection.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ enabled: true }) }),
+    );
+    expect(connectMCPServer).not.toHaveBeenCalled();
+  });
+
+  it("toggle enabling an authorized OAuth row still calls connectMCPServer", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      enabled: false,
+    });
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      enabled: true,
+    });
+
+    const res = await request(app)
+      .post(`/api/mcp-connections/${connId}/toggle`)
+      .set(adminAuth())
+      .send({ enabled: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body.enabled).toBe(true);
+    expect(connectMCPServer).toHaveBeenCalledWith(connId);
   });
 });
