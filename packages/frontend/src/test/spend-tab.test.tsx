@@ -1,0 +1,296 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { formatSpendAmount } from "@simmetric-chat/shared/utils/formatSpend";
+
+import "@/i18n";
+import { SpendTab } from "@/components/analytics/spend-tab";
+import { formatTokens } from "@/lib/analytics-format";
+import { setToken } from "@/lib/auth-token";
+
+const fetchMock = vi.fn();
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockReset();
+  setToken("jwt");
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as Response;
+const serverError = () =>
+  ({
+    ok: false,
+    status: 500,
+    statusText: "Server Error",
+    json: async () => ({ error: "boom" }),
+  }) as Response;
+
+const zeroBuckets = {
+  unpriced: 0,
+  nullCurrency: 0,
+  orphans: { chatless: 0, danglingChat: 0, softDeletedChat: 0 },
+};
+
+const payload = (overrides: Record<string, unknown> = {}) => ({
+  days: 30,
+  currencies: [],
+  buckets: zeroBuckets,
+  defaultOrg: null,
+  ...overrides,
+});
+
+const emptyPayload = payload();
+
+const usdBlock = {
+  currency: "USD",
+  original: 12.34,
+  billed: 14.5,
+  principals: [
+    { type: "user", id: "u1", name: "Ada", runs: 4, tokens: 1200, original: 3.2, billed: null },
+    {
+      type: "unattributed",
+      id: "",
+      name: null,
+      runs: 1,
+      tokens: 50,
+      original: 0.5,
+      billed: 0.6,
+    },
+    { type: "widget", id: "w1", name: "Bot", runs: 2, tokens: 2000, original: 5, billed: 6 },
+    {
+      type: "connector",
+      id: "c1",
+      name: "Mail",
+      runs: 3,
+      tokens: 3000,
+      original: 3.64,
+      billed: 7.9,
+    },
+  ],
+};
+
+const eurBlock = {
+  currency: "EUR",
+  original: 8,
+  billed: null,
+  principals: [],
+};
+
+function stubFetch(body: unknown = emptyPayload, options: { error?: boolean } = {}) {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/system/analytics/spend")) {
+      return Promise.resolve(options.error ? serverError() : ok(body));
+    }
+    return Promise.resolve(ok({}));
+  });
+}
+
+const amountText = (value: number, currency: string) => {
+  const formatted = formatSpendAmount(value, currency, { locale: "it" });
+  if (formatted === null) throw new Error("unexpected null amount");
+  return formatted.replace(/\s+/g, " ");
+};
+
+const callsTo = (path: string) =>
+  fetchMock.mock.calls.filter(([input]) => String(input).includes(path));
+
+function renderTab() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => <SpendTab />,
+  });
+  const widgetEditRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/widgets/$widgetId/edit",
+    component: () => <p>widget edit</p>,
+  });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/$section",
+    component: () => <p>settings section</p>,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, widgetEditRoute, settingsRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    context: { queryClient: client },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+describe("SpendTab", () => {
+  it("renders one card per currency in response order with formatted totals and no cross-currency total", async () => {
+    stubFetch(payload({ currencies: [usdBlock, eurBlock] }));
+    renderTab();
+
+    const titles = await screen.findAllByText(/Spese in /);
+    expect(titles.map((node) => node.textContent)).toEqual(["Spese in USD", "Spese in EUR"]);
+
+    expect(
+      screen.getByText(amountText(12.34, "USD")),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(amountText(14.5, "USD")),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(amountText(8, "EUR")),
+    ).toBeInTheDocument();
+    // The EUR block's billed total is null: the translated unavailable label.
+    const eurCard = titles[1]!.closest("div.rounded-xl");
+    expect(eurCard).not.toBeNull();
+    expect(within(eurCard as HTMLElement).getByText("N/D")).toBeInTheDocument();
+
+    // Never a grand total across currencies.
+    expect(
+      screen.queryByText(amountText(20.34, "USD")),
+    ).toBeNull();
+    expect(screen.queryByText(/^Totale$/)).toBeNull();
+  });
+
+  it("renders principal rows in fixed order with six columns and formatted values", async () => {
+    stubFetch(payload({ currencies: [usdBlock] }));
+    renderTab();
+
+    const table = await screen.findByRole("table", { name: "Spese in USD" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent);
+    expect(headers).toEqual([
+      "Soggetto",
+      "Esecuzioni",
+      "Token",
+      "Importo originale",
+      "Importo fatturato",
+      "Valuta",
+    ]);
+
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(4);
+    expect(within(rows[0]!).getByText("Widget")).toBeInTheDocument();
+    expect(within(rows[1]!).getByText("Connettore")).toBeInTheDocument();
+    expect(within(rows[2]!).getByText("Utente")).toBeInTheDocument();
+    expect(within(rows[3]!).getByText("Non attribuito")).toBeInTheDocument();
+
+    // Widget row: runs/tokens via formatTokens, amounts via formatSpendAmount.
+    expect(within(rows[0]!).getByText(formatTokens(2, "it"))).toBeInTheDocument();
+    expect(within(rows[0]!).getByText(formatTokens(2000, "it"))).toBeInTheDocument();
+    expect(
+      within(rows[0]!).getByText(amountText(5, "USD")),
+    ).toBeInTheDocument();
+    expect(within(rows[0]!).getByText("USD")).toBeInTheDocument();
+
+    // User row: null billed resolves to common.notAvailable, never 0.
+    expect(
+      within(rows[2]!).getByText(amountText(3.2, "USD")),
+    ).toBeInTheDocument();
+    expect(within(rows[2]!).getByText("N/D")).toBeInTheDocument();
+    expect(within(rows[2]!).queryByText(amountText(0, "USD"))).toBeNull();
+  });
+
+  it("links widget, connector and user rows and leaves unattributed plain", async () => {
+    stubFetch(payload({ currencies: [usdBlock] }));
+    renderTab();
+
+    const widgetLink = await screen.findByRole("link", { name: "Apri widget Bot" });
+    expect(widgetLink).toHaveAttribute("href", "/widgets/w1/edit");
+    const connectorLink = screen.getByRole("link", {
+      name: "Apri le impostazioni dei connettori per Mail",
+    });
+    expect(connectorLink).toHaveAttribute("href", "/settings/connettori");
+    const userLink = screen.getByRole("link", {
+      name: "Apri le impostazioni utente per Ada",
+    });
+    expect(userLink).toHaveAttribute("href", "/settings/utenti");
+
+    for (const link of [widgetLink, connectorLink, userLink]) {
+      expect(link.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    }
+
+    const table = screen.getByRole("table", { name: "Spese in USD" });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(within(rows[3]!).queryByRole("link")).toBeNull();
+  });
+
+  it("shows the loading skeletons with aria-busy and keeps the period filter mounted", async () => {
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    renderTab();
+
+    const loading = await screen.findByLabelText("Caricamento…");
+    expect(loading).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("radiogroup", { name: "Periodo" })).toBeInTheDocument();
+
+    const skeletons = loading.querySelectorAll(".animate-pulse");
+    expect(skeletons.length).toBeGreaterThan(0);
+    for (const skeleton of skeletons) {
+      expect(skeleton).toHaveAttribute("aria-hidden", "true");
+    }
+  });
+
+  it("shows the HTTP error card with a retry button", async () => {
+    stubFetch(emptyPayload, { error: true });
+    renderTab();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Impossibile caricare le spese.");
+    expect(screen.getByRole("button", { name: "Ricarica dati spesa" })).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Periodo" })).toBeInTheDocument();
+  });
+
+  it("shows the unreadable payload error instead of the empty state", async () => {
+    stubFetch({ nope: true });
+    renderTab();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("I dati di spesa restituiti non sono leggibili.");
+    expect(screen.getByRole("button", { name: "Ricarica dati spesa" })).toBeInTheDocument();
+    expect(screen.queryByText("Nessuna spesa registrata")).toBeNull();
+  });
+
+  it("shows the empty state for a zero-block zero-bucket period", async () => {
+    stubFetch(emptyPayload);
+    renderTab();
+
+    expect(await screen.findByText("Nessuna spesa registrata")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Nessuna spesa di utilizzo è stata registrata per il periodo selezionato. Scegli un periodo più lungo per ampliare l'intervallo.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Periodo" })).toBeInTheDocument();
+  });
+
+  it("requests the new days value when the period changes", async () => {
+    stubFetch(emptyPayload);
+    renderTab();
+
+    expect(await screen.findByText("Nessuna spesa registrata")).toBeInTheDocument();
+    expect(callsTo("spend?days=30").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Ultimi 90 giorni" }));
+
+    expect(await screen.findByText("Nessuna spesa registrata")).toBeInTheDocument();
+    expect(callsTo("spend?days=90").length).toBeGreaterThan(0);
+  });
+});

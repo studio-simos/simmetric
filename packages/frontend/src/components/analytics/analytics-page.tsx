@@ -5,6 +5,7 @@
 
 import { useTranslation } from "react-i18next";
 
+import { SpendTab } from "@/components/analytics/spend-tab";
 import { SystemTab } from "@/components/analytics/system-tab";
 import { WidgetsTab } from "@/components/analytics/widgets-tab";
 import { PageActions } from "@/components/layout/page-actions";
@@ -13,9 +14,9 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 /**
- * The analytics area: a System tab (system-wide token usage) and a Widgets tab
- * (conversation metrics). The route gate decides whether this page mounts at
- * all; the tabs own their own reads.
+ * The analytics area: a System tab (system-wide token usage), a Widgets tab
+ * (conversation metrics) and a Spend tab (per-currency spend). The route gate
+ * decides whether this page mounts at all; the tabs own their own reads.
  */
 export function AnalyticsPage() {
   const { t } = useTranslation();
@@ -33,6 +34,7 @@ export function AnalyticsPage() {
           <TabsList className="w-full justify-start overflow-x-auto">
             <TabsTrigger value="system">{t("analytics.tabs.system")}</TabsTrigger>
             <TabsTrigger value="widgets">{t("analytics.tabs.widgets")}</TabsTrigger>
+            <TabsTrigger value="spend">{t("analytics.tabs.spend")}</TabsTrigger>
           </TabsList>
 
           <TabsContent value="system">
@@ -41,6 +43,10 @@ export function AnalyticsPage() {
 
           <TabsContent value="widgets">
             <WidgetsTab />
+          </TabsContent>
+
+          <TabsContent value="spend">
+            <SpendTab />
           </TabsContent>
         </Tabs>
       </div>
