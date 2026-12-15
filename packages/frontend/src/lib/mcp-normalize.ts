@@ -3,7 +3,16 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import type { McpConnection, McpLiveStatus, McpTestResult, McpTransport } from "./mcp-types";
+import { MCP_OAUTH_STATUSES } from "./mcp-types";
+import type {
+  McpConnection,
+  McpLiveStatus,
+  McpOauthProviderReadiness,
+  McpOauthProvidersResponse,
+  McpOauthStatus,
+  McpTestResult,
+  McpTransport,
+} from "./mcp-types";
 
 function asRecord(raw: unknown): Record<string, unknown> | null {
   return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : null;
@@ -26,6 +35,41 @@ function asStatus(value: unknown): McpLiveStatus {
 
 function asCount(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0;
+}
+
+/** Phase 270 (D-04): unknown/malformed OAuth status degrades to "none", never "authorized". */
+function asOauthStatus(value: unknown): McpOauthStatus {
+  return typeof value === "string" && (MCP_OAUTH_STATUSES as readonly string[]).includes(value)
+    ? (value as McpOauthStatus)
+    : "none";
+}
+
+/** Phase 270 (D-04): a parseable timestamp string survives; anything else is null. */
+function asTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
+/** Phase 270 (Pitfall 5): string[] or whitespace-separated string; invalid → []. */
+function asScopes(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+  if (typeof value === "string") {
+    return value
+      .split(/\s+/)
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+  return [];
+}
+
+function asErrorSummary(value: unknown): string | null {
+  return asString(value);
 }
 
 /**
@@ -68,6 +112,14 @@ export function normalizeMcpConnection(raw: unknown): McpConnection | null {
     // An empty prefix is meaningful; only a non-string falls back to "Bearer ".
     authValuePrefix:
       typeof record["authValuePrefix"] === "string" ? record["authValuePrefix"] : "Bearer ",
+    // Phase 270 (CONN-02 D-03): non-secret OAuth projection, fail-safe defaults.
+    // Secret keys (credentialsEncrypted, oauthError, tokens) are never copied.
+    oauthProvider: asString(record["oauthProvider"]),
+    oauthStatus: asOauthStatus(record["oauthStatus"]),
+    oauthErrorSummary: asErrorSummary(record["oauthErrorSummary"]),
+    tokenExpiresAt: asTimestamp(record["tokenExpiresAt"]),
+    oauthScopes: asScopes(record["oauthScopes"]),
+    updatedAt: asTimestamp(record["updatedAt"]),
   };
 }
 
@@ -118,4 +170,58 @@ export function normalizeMcpTestResult(raw: unknown): McpTestResult {
     toolCount: typeof count === "number" && Number.isFinite(count) && count >= 0 ? count : null,
     error: asString(record["error"]),
   };
+}
+
+/**
+ * Phase 270 (D-08): provider readiness + scope options. Constructs a fresh
+ * non-secret object (never spreads raw keys): only configured providers with
+ * a valid id survive, scopeOptions keeps string-array entries only, and the
+ * optional desktop readiness carries only the boolean literal.
+ */
+export function normalizeMcpOauthProviders(raw: unknown): McpOauthProvidersResponse {
+  const record = asRecord(raw);
+  if (!record) return { providers: [], scopeOptions: {} };
+
+  const providers: McpOauthProviderReadiness[] = [];
+  if (Array.isArray(record["providers"])) {
+    for (const item of record["providers"]) {
+      const provider = asRecord(item);
+      if (!provider) continue;
+      const id = asString(provider["id"]);
+      if (id && provider["configured"] === true) {
+        providers.push({ id, configured: true });
+      }
+    }
+  }
+
+  const scopeOptions: Record<string, string[]> = {};
+  const rawScopes = asRecord(record["scopeOptions"]);
+  if (rawScopes) {
+    for (const [id, value] of Object.entries(rawScopes)) {
+      if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+        scopeOptions[id] = value.map((item) => (item as string).trim()).filter((item) => item.length > 0);
+      }
+    }
+  }
+
+  const result: McpOauthProvidersResponse = { providers, scopeOptions };
+  const desktop = asRecord(record["desktop"]);
+  if (desktop) {
+    result.desktop = { redirectUriConfigured: desktop["redirectUriConfigured"] === true };
+  }
+  return result;
+}
+
+/** Phase 270 (D-06): accept only a trimmed http(s) authorize URL. */
+export function normalizeAuthorizeUrl(raw: unknown): string | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const value = asString(record["authorizeUrl"]);
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
 }

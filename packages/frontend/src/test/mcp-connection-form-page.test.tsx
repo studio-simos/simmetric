@@ -58,6 +58,12 @@ const documenti: McpConnection = {
   hasCredential: true,
   authHeaderName: "Authorization",
   authValuePrefix: "Bearer ",
+  oauthProvider: null,
+  oauthStatus: "none",
+  oauthErrorSummary: null,
+  tokenExpiresAt: null,
+  oauthScopes: [],
+  updatedAt: null,
 };
 
 const oauth: McpConnection = {

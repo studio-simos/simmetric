@@ -11,6 +11,14 @@ const MCP_LIVE_STATUSES = ["connected", "connecting", "disconnected", "error"] a
 export type McpLiveStatus = (typeof MCP_LIVE_STATUSES)[number];
 
 /**
+ * Phase 270 (CONN-02, D-03): closed OAuth status enum on the wire/client.
+ * `expiring` is derived server-side (authorized + token expires inside the
+ * 5-minute window); the persisted column and shared schema stay 4-value.
+ */
+export const MCP_OAUTH_STATUSES = ["none", "pending", "authorized", "expiring", "error"] as const;
+export type McpOauthStatus = (typeof MCP_OAUTH_STATUSES)[number];
+
+/**
  * One MCP server as `GET /mcp-connections/statuses` reports it. `headers` rides
  * along on purpose: the edit dialog seeds from it, and a dialog that seeded
  * from an empty object would wipe the stored static headers on the next save.
@@ -37,6 +45,13 @@ export interface McpConnection {
   /** Non-secret injection shape for a static credential. */
   authHeaderName: string;
   authValuePrefix: string;
+  /** Phase 270 (CONN-02, D-03): non-secret OAuth projection. */
+  oauthProvider: string | null;
+  oauthStatus: McpOauthStatus;
+  oauthErrorSummary: string | null;
+  tokenExpiresAt: string | null;
+  oauthScopes: string[];
+  updatedAt: string | null;
 }
 
 /**
@@ -59,6 +74,9 @@ export interface McpConnectionInput {
   credential?: string;
   authHeaderName?: string;
   authValuePrefix?: string;
+  /** Phase 270 (D-09): OAuth provider and space-separated scopes. */
+  oauthProvider?: string;
+  oauthScopes?: string;
 }
 
 export interface McpUpdateInput extends McpConnectionInput {
@@ -69,4 +87,16 @@ export interface McpTestResult {
   success: boolean;
   toolCount: number | null;
   error: string | null;
+}
+
+/** Phase 270 (D-08): non-secret provider readiness/scope payload. */
+export interface McpOauthProviderReadiness {
+  id: string;
+  configured: boolean;
+}
+
+export interface McpOauthProvidersResponse {
+  providers: McpOauthProviderReadiness[];
+  scopeOptions: Record<string, string[]>;
+  desktop?: { redirectUriConfigured: boolean };
 }

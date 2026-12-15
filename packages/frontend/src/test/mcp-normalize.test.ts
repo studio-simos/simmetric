@@ -6,9 +6,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  normalizeAuthorizeUrl,
   normalizeMcpConnection,
   normalizeMcpConnectionList,
   normalizeMcpConnectionListDetailed,
+  normalizeMcpOauthProviders,
   normalizeMcpTestResult,
 } from "@/lib/mcp-normalize";
 
@@ -48,7 +50,76 @@ describe("normalizeMcpConnection", () => {
       hasCredential: true,
       authHeaderName: "Authorization",
       authValuePrefix: "Bearer ",
+      oauthProvider: null,
+      oauthStatus: "none",
+      oauthErrorSummary: null,
+      tokenExpiresAt: null,
+      oauthScopes: [],
+      updatedAt: null,
     });
+  });
+
+  // Phase 270 (CONN-02, D-03): full OAuth projection without secret material.
+  it("legge la proiezione OAuth completa senza segreti", () => {
+    const normalized = normalizeMcpConnection({
+      ...row,
+      authType: "oauth",
+      oauthProvider: "google",
+      oauthStatus: "authorized",
+      oauthErrorSummary: "  provider said no  ",
+      tokenExpiresAt: "2026-12-15T12:00:00.000Z",
+      oauthScopes: "drive.readonly gmail.readonly",
+      updatedAt: "2026-12-15T11:00:00.000Z",
+      credentialsEncrypted: "iv:tag:secret-blob",
+      oauthError: "raw provider error",
+      accessToken: "access-token-secret",
+      refreshToken: "refresh-token-secret",
+    });
+
+    expect(normalized).toEqual({
+      ...normalizeMcpConnection({ ...row, authType: "oauth", oauthProvider: "google" }),
+      oauthStatus: "authorized",
+      oauthErrorSummary: "provider said no",
+      tokenExpiresAt: "2026-12-15T12:00:00.000Z",
+      oauthScopes: ["drive.readonly", "gmail.readonly"],
+      updatedAt: "2026-12-15T11:00:00.000Z",
+    });
+    const serialized = JSON.stringify(normalized);
+    expect(serialized).not.toContain("credentialsEncrypted");
+    expect(serialized).not.toContain("oauthError\"");
+    expect(serialized).not.toContain("accessToken");
+    expect(serialized).not.toContain("refreshToken");
+    expect(normalized && "credentialsEncrypted" in normalized).toBe(false);
+    expect(normalized && "oauthError" in normalized).toBe(false);
+    expect(normalized && "accessToken" in normalized).toBe(false);
+    expect(normalized && "refreshToken" in normalized).toBe(false);
+  });
+
+  it("normalizza oauthScopes da array, stringa separata da spazi e degrada i malformati a []", () => {
+    expect(normalizeMcpConnection({ ...row, oauthScopes: ["a", " b ", "", 3] })?.oauthScopes).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(normalizeMcpConnection({ ...row, oauthScopes: "a  b\tc" })?.oauthScopes).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+    expect(normalizeMcpConnection({ ...row, oauthScopes: null })?.oauthScopes).toEqual([]);
+    expect(normalizeMcpConnection({ ...row, oauthScopes: 42 })?.oauthScopes).toEqual([]);
+    expect(normalizeMcpConnection({ ...row, oauthScopes: { a: "b" } })?.oauthScopes).toEqual([]);
+  });
+
+  it("degrada fail-safe stato sconosciuto, timestamp invalidi e riepilogo errore", () => {
+    expect(normalizeMcpConnection({ ...row, oauthStatus: "boh" })?.oauthStatus).toBe("none");
+    expect(normalizeMcpConnection({ ...row, oauthStatus: "connecting" })?.oauthStatus).toBe("none");
+    expect(normalizeMcpConnection({ ...row, oauthStatus: "expiring" })?.oauthStatus).toBe("expiring");
+    expect(normalizeMcpConnection({ ...row, tokenExpiresAt: "not-a-date" })?.tokenExpiresAt).toBeNull();
+    expect(normalizeMcpConnection({ ...row, tokenExpiresAt: 42 })?.tokenExpiresAt).toBeNull();
+    expect(normalizeMcpConnection({ ...row, updatedAt: "nope" })?.updatedAt).toBeNull();
+    expect(normalizeMcpConnection({ ...row, oauthErrorSummary: "   " })?.oauthErrorSummary).toBeNull();
+    expect(normalizeMcpConnection({ ...row, oauthErrorSummary: 7 })?.oauthErrorSummary).toBeNull();
+    expect(normalizeMcpConnection({ ...row, oauthProvider: "  " })?.oauthProvider).toBeNull();
   });
 
   // quick 261117-stu: the credential shape is non-secret and defaults cleanly.
@@ -110,5 +181,72 @@ describe("normalizeMcpConnection", () => {
       toolCount: null,
       error: "boom",
     });
+  });
+});
+
+describe("normalizeMcpOauthProviders", () => {
+  it("normalizza providers, scopeOptions e desktop scartando chiavi ignote", () => {
+    const result = normalizeMcpOauthProviders({
+      providers: [
+        { id: "google", configured: true, clientId: "secret-client" },
+        { id: "microsoft", configured: false },
+        { id: "", configured: true },
+        "bad",
+      ],
+      scopeOptions: {
+        google: ["scope.one", "scope.two"],
+        microsoft: ["scope.three"],
+        broken: "not-an-array",
+        mixed: ["ok", 3],
+        emptyStrings: ["", "  "],
+      },
+      desktop: { redirectUriConfigured: true, redirectUri: "http://127.0.0.1:17421/callback" },
+      secrets: "top-level-secret",
+    });
+
+    expect(result).toEqual({
+      providers: [{ id: "google", configured: true }],
+      scopeOptions: {
+        google: ["scope.one", "scope.two"],
+        microsoft: ["scope.three"],
+        emptyStrings: [],
+      },
+      desktop: { redirectUriConfigured: true },
+    });
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain("secret-client");
+    expect(serialized).not.toContain("top-level-secret");
+    expect(serialized).not.toContain("redirectUri\"");
+  });
+
+  it("gestisce payload mancanti o malformati con default fail-safe", () => {
+    expect(normalizeMcpOauthProviders(null)).toEqual({ providers: [], scopeOptions: {} });
+    expect(normalizeMcpOauthProviders({})).toEqual({ providers: [], scopeOptions: {} });
+    expect(normalizeMcpOauthProviders({ desktop: {} })).toEqual({
+      providers: [],
+      scopeOptions: {},
+      desktop: { redirectUriConfigured: false },
+    });
+    expect(normalizeMcpOauthProviders({ desktop: "bad" })).toEqual({ providers: [], scopeOptions: {} });
+    expect(
+      normalizeMcpOauthProviders({ desktop: { redirectUriConfigured: "yes" } }).desktop,
+    ).toEqual({ redirectUriConfigured: false });
+  });
+});
+
+describe("normalizeAuthorizeUrl", () => {
+  it("accetta solo URL http/https non vuoti", () => {
+    expect(
+      normalizeAuthorizeUrl({ authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=x" }),
+    ).toBe("https://accounts.google.com/o/oauth2/v2/auth?state=x");
+    expect(normalizeAuthorizeUrl({ authorizeUrl: "  http://localhost/cb  " })).toBe(
+      "http://localhost/cb",
+    );
+    expect(normalizeAuthorizeUrl({ authorizeUrl: "javascript:alert(1)" })).toBeNull();
+    expect(normalizeAuthorizeUrl({ authorizeUrl: "ftp://example.com/x" })).toBeNull();
+    expect(normalizeAuthorizeUrl({ authorizeUrl: "not-a-url" })).toBeNull();
+    expect(normalizeAuthorizeUrl({ authorizeUrl: "" })).toBeNull();
+    expect(normalizeAuthorizeUrl({})).toBeNull();
+    expect(normalizeAuthorizeUrl(null)).toBeNull();
   });
 });
