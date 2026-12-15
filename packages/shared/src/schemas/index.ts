@@ -195,6 +195,28 @@ export type { ProviderType, EndpointType } from "./provider.schema";
  */
 export type { UpdateModelPricingInput, CostBreakdown, ChatCostResponse, TodayCostResponse } from "./provider.schema";
 
+// Phase 269 (SPEND-VIEW-03) — unified spend view wire contract.
+export {
+  spendPrincipalTypeSchema,
+  spendPrincipalRowSchema,
+  spendCurrencyBlockSchema,
+  spendOrphanBucketsSchema,
+  spendBucketsSchema,
+  spendDefaultOrgSchema,
+  spendAggregationSchema,
+  spendResponseSchema,
+} from "./spend.schema";
+export type {
+  SpendPrincipalType,
+  SpendPrincipalRow,
+  SpendCurrencyBlock,
+  SpendOrphanBuckets,
+  SpendBuckets,
+  SpendDefaultOrg,
+  SpendAggregation,
+  SpendResponse,
+} from "./spend.schema";
+
 
 
 
