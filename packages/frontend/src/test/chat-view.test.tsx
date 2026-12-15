@@ -47,8 +47,18 @@ const messages = [
 
 const fetchMock = vi.fn();
 
+// Radix popovers (the `/` skills palette) measure their surface; jsdom has no
+// ResizeObserver or scrollIntoView.
+class NoopResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("ResizeObserver", NoopResizeObserver);
+  Element.prototype.scrollIntoView = () => {};
   fetchMock.mockReset();
   setToken("jwt");
   localStorage.setItem("lastWorkspaceId", "w1");
@@ -94,6 +104,11 @@ function renderView(threadId = "c1") {
     path: "/settings/$section",
     component: () => null,
   });
+  const mcpConnectionsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/mcp-connections",
+    component: () => null,
+  });
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       indexRoute,
@@ -101,6 +116,7 @@ function renderView(threadId = "c1") {
       compareRoute,
       workspacesNewRoute,
       settingsRoute,
+      mcpConnectionsRoute,
     ]),
     history: createMemoryHistory({ initialEntries: [threadId ? `/chat/${threadId}` : "/"] }),
     context: { queryClient: client },
@@ -162,6 +178,89 @@ function mockHappyPathWithModels() {
     }
 
     return Promise.resolve(response({}));
+  });
+}
+
+const baseUser = {
+  id: "u1",
+  username: "admin",
+  email: "admin@example.test",
+  firstName: null,
+  lastName: null,
+  avatar: null,
+  customInstructions: null,
+  textSize: null,
+  mustChangePassword: false,
+  hasOnboarded: true,
+  roles: [],
+  permissions: ["admin:settings"],
+};
+
+function oauthConnection(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "mc1",
+    name: "Google Drive",
+    url: "https://mcp.example.test/google",
+    transportType: "streamable-http",
+    enabled: true,
+    projectId: null,
+    workspaceId: "w1",
+    liveStatus: "disconnected",
+    toolCount: 0,
+    lastError: null,
+    headers: {},
+    authType: "oauth",
+    hasCredential: false,
+    authHeaderName: "Authorization",
+    authValuePrefix: "Bearer ",
+    oauthProvider: "google",
+    oauthStatus: "none",
+    oauthErrorSummary: null,
+    tokenExpiresAt: null,
+    oauthScopes: [],
+    updatedAt: "2026-12-15T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function mockConnectorPath(options: { permissions: string[]; statuses: unknown[] }) {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+    const path = url.split("?")[0] ?? url;
+
+    if (url.endsWith("/providers/models/available")) {
+      return Promise.resolve(response(availableModels));
+    }
+    if (path.endsWith("/auth/me")) {
+      return Promise.resolve(response({ ...baseUser, permissions: options.permissions }));
+    }
+    if (path.endsWith("/mcp-connections/statuses")) {
+      return Promise.resolve(response(options.statuses));
+    }
+    if (path.endsWith("/workspaces")) {
+      return Promise.resolve(response([{ id: "w1", name: "A" }]));
+    }
+    if (path.endsWith("/workspaces/w1/chats")) {
+      return Promise.resolve(response([chat]));
+    }
+    if (path.endsWith("/workspaces/w1/chats/c1/messages")) {
+      return Promise.resolve(response(messages));
+    }
+
+    return Promise.resolve(response({}));
+  });
+}
+
+function statusesRequested(): boolean {
+  return fetchMock.mock.calls.some(
+    ([input]) => (String(input).split("?")[0] ?? "").endsWith("/mcp-connections/statuses"),
+  );
+}
+
+/** Let pending fetch/query state updates settle inside React's act(). */
+async function flushQueries() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 }
 
@@ -459,6 +558,117 @@ describe("ChatView", () => {
     renderView();
 
     expect(await screen.findByText("Impossibile caricare la conversazione")).toBeTruthy();
+  });
+
+  it("shows the connector-hidden hint and /mcp-connections link for an unauthorized OAuth row", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [oauthConnection({ oauthStatus: "none" })],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+
+    expect(await screen.findByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeTruthy();
+    const link = screen.getByRole("link", {
+      name: i18n.t("chat.skillsPalette.connectorHiddenCta"),
+    });
+    expect(link.getAttribute("href")).toMatch(/\/mcp-connections$/);
+  });
+
+  it("shows the connector-hidden hint when the only OAuth row is disabled", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [oauthConnection({ oauthStatus: "authorized", enabled: false })],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+
+    expect(await screen.findByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeTruthy();
+  });
+
+  it("hides the connector-hidden hint for an authorized OAuth row", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [oauthConnection({ oauthStatus: "authorized", enabled: true })],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+    await waitFor(() => expect(statusesRequested()).toBe(true));
+    await flushQueries();
+
+    expect(screen.queryByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeNull();
+  });
+
+  it("hides the connector-hidden hint when no OAuth row exists", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [oauthConnection({ authType: "none", oauthProvider: null, oauthStatus: "none" })],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+    await waitFor(() => expect(statusesRequested()).toBe(true));
+    await flushQueries();
+
+    expect(screen.queryByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeNull();
+  });
+
+  it("never requests statuses and shows no hint for a non-admin user", async () => {
+    mockConnectorPath({
+      permissions: [],
+      statuses: [oauthConnection({ oauthStatus: "none" })],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([input]) => String(input).endsWith("/auth/me")),
+      ).toBe(true),
+    );
+    await flushQueries();
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+    await flushQueries();
+
+    expect(statusesRequested()).toBe(false);
+    expect(screen.queryByText(i18n.t("chat.skillsPalette.connectorHidden"))).toBeNull();
+  });
+
+  it("never renders secret-like fields from the statuses payload", async () => {
+    mockConnectorPath({
+      permissions: ["admin:settings"],
+      statuses: [
+        oauthConnection({
+          oauthStatus: "none",
+          accessToken: "SECRET_ACCESS_TOKEN_VALUE",
+          refreshToken: "SECRET_REFRESH_TOKEN_VALUE",
+          credentialsEncrypted: "SECRET_ENCRYPTED_BLOB_VALUE",
+        }),
+      ],
+    });
+
+    renderView();
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+    await screen.findByText(i18n.t("chat.skillsPalette.connectorHidden"));
+
+    const text = document.body.textContent ?? "";
+    expect(text).not.toContain("SECRET_ACCESS_TOKEN_VALUE");
+    expect(text).not.toContain("SECRET_REFRESH_TOKEN_VALUE");
+    expect(text).not.toContain("SECRET_ENCRYPTED_BLOB_VALUE");
   });
 
   it("shows the offline notice and disables send until the connection returns", async () => {
