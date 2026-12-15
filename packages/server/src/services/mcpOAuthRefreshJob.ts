@@ -100,6 +100,17 @@ async function refreshConnectionLocked(row: {
   // lease was taken.
   const stored = await readStoredCredentials(row.id);
 
+  // A re-authorization flow owns the row while oauthStatus is "pending"
+  // (oauth/start leaves the old blob/expiry in place). Refreshing or marking
+  // error here would flip the row out of pending and make the callback fail
+  // closed as a replay.
+  if (stored?.oauthStatus === "pending") {
+    logger.info("[mcp-oauth-refresh] re-authorization pending — skipping refresh", {
+      connectionId: row.id,
+    });
+    return "handled-elsewhere";
+  }
+
   // A provider change since the cycle read the row means it was re-authorized
   // elsewhere: refreshing the stored blob with THIS provider's client would
   // post one provider's refresh token to another provider's token endpoint.
@@ -128,7 +139,7 @@ async function refreshConnectionLocked(row: {
   // errored, or overwritten, by a stale racer.
   const markError = (oauthError: string) =>
     prisma.mCPConnection.updateMany({
-      where: { id: row.id, credentialsEncrypted },
+      where: { id: row.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
       data: { oauthStatus: "error", oauthError },
     });
 
@@ -183,7 +194,7 @@ async function refreshConnectionLocked(row: {
   // §9-5); tokenExpiresAt advanced from expires_in (~1h for both providers).
   const tokenExpiresAt = new Date(Date.parse(result.blob.obtainedAt) + 3600 * 1000);
   const written = await prisma.mCPConnection.updateMany({
-    where: { id: row.id, credentialsEncrypted },
+    where: { id: row.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
     data: {
       credentialsEncrypted: encryptTokenBlob(result.blob),
       tokenExpiresAt,
@@ -231,6 +242,10 @@ export async function runOAuthRefreshCycle(): Promise<{ candidates: number; refr
   const expiring = await prisma.mCPConnection.findMany({
     where: {
       authType: "oauth",
+      enabled: true,
+      // A pending row is mid-re-authorization; the callback owns it until the
+      // user completes or the flow expires.
+      oauthStatus: { not: "pending" },
       tokenExpiresAt: { lt: new Date(Date.now() + OAUTH_EXPIRING_WINDOW_MS) },
     },
   });

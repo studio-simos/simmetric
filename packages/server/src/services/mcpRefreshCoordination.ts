@@ -51,6 +51,8 @@ export interface StoredMcpCredentials {
   tokenExpiresAt: Date | null;
   oauthProvider: string | null;
   oauthScopes: string | null;
+  /** Persisted OAuth status (e.g. "pending" during a re-authorization flow). */
+  oauthStatus: string | null;
 }
 
 /**
@@ -92,6 +94,7 @@ export async function readStoredCredentials(
       tokenExpiresAt: true,
       oauthProvider: true,
       oauthScopes: true,
+      oauthStatus: true,
     },
   });
   if (!row) return null;
@@ -100,6 +103,7 @@ export async function readStoredCredentials(
     tokenExpiresAt: row.tokenExpiresAt ?? null,
     oauthProvider: row.oauthProvider ?? null,
     oauthScopes: row.oauthScopes ?? null,
+    oauthStatus: row.oauthStatus ?? null,
   };
 }
 

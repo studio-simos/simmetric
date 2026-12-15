@@ -64,12 +64,14 @@ describe("mcpRefreshCoordination", () => {
       tokenExpiresAt: expiry,
       oauthProvider: "google",
       oauthScopes: "a b",
+      oauthStatus: "authorized",
     });
     await expect(readStoredCredentials("conn-1")).resolves.toEqual({
       credentialsEncrypted: "iv:tag:ct",
       tokenExpiresAt: expiry,
       oauthProvider: "google",
       oauthScopes: "a b",
+      oauthStatus: "authorized",
     });
 
     findUnique.mockResolvedValue(null);

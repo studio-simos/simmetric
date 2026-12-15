@@ -308,9 +308,34 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     expect(mockedFindMany).toHaveBeenCalledWith({
       where: {
         authType: "oauth",
+        enabled: true,
+        oauthStatus: { not: "pending" },
         tokenExpiresAt: { lt: expect.any(Date) },
       },
     });
+  });
+
+  it("runOAuthRefreshCycle — skips a pending re-authorization row under the lease without writing", async () => {
+    mockedFindMany.mockResolvedValue([expiringRow({ oauthStatus: "pending" })]);
+    const findUnique = (prisma as unknown as { mCPConnection: { findUnique: jest.Mock } })
+      .mCPConnection.findUnique;
+    findUnique.mockResolvedValue({
+      credentialsEncrypted: "iv:tag:ct",
+      tokenExpiresAt: new Date(Date.now() + 60_000),
+      oauthProvider: "google",
+      oauthScopes: null,
+      oauthStatus: "pending",
+    });
+
+    const summary = await runOAuthRefreshCycle();
+
+    expect(summary).toEqual({ candidates: 1, refreshed: 0, failed: 0 });
+    expect(mockedRefresh).not.toHaveBeenCalled();
+    expect(mockedUpdateMany).not.toHaveBeenCalled();
+    expect(mockedLogger.info).toHaveBeenCalledWith(
+      expect.stringContaining("re-authorization pending"),
+      expect.objectContaining({ connectionId: "conn-expiring" })
+    );
   });
 
   it("runOAuthRefreshCycle — failing refresh flips oauthStatus=error + cycle CONTINUES (per-connection isolation)", async () => {
