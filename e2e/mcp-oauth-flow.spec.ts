@@ -224,6 +224,10 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     expect([302, 303]).toContain(cbRes.status());
     const location = cbRes.headers()["location"] ?? "";
     expect(location).toContain("oauth=authorized");
+    expect(location).not.toContain("tab=mcpConnections");
+    const redirectUrl = new URL(location, SERVER_ORIGIN);
+    expect(redirectUrl.pathname).toBe("/mcp-connections");
+    expect(redirectUrl.searchParams.get("oauth")).toBe("authorized");
 
     // The fake token endpoint observed the exchange (code + PKCE verifier).
     const exchange = tokenRequests.find((r) => r.grant_type === "authorization_code");

@@ -592,6 +592,29 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
     expect(res.headers.location).not.toContain("state=");
   });
 
+  it('treats APP_BASE_PATH "/" as root in the redirect target (D-01)', async () => {
+    type BasePathSchema = { parse: (value: unknown) => string };
+    const { envSchema } = jest.requireActual("../config/env") as {
+      envSchema: { shape: { APP_BASE_PATH: BasePathSchema } };
+    };
+    // The env module is mocked (bypassing Zod); parse "/" through the real
+    // schema transform the way getEnv() does (normalizes to "" = root).
+    const normalizedRoot = envSchema.shape.APP_BASE_PATH.parse("/");
+    expect(normalizedRoot).toBe("");
+    envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: normalizedRoot });
+    try {
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
+
+      const res = await request(app)
+        .get("/api/mcp-connections/oauth/callback")
+        .query({ code: "auth-code-1", state: validState() });
+
+      expect(res.headers.location).toBe("/mcp-connections?oauth=authorized");
+    } finally {
+      envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: undefined });
+    }
+  });
+
   it("prefixes the redirect target with APP_BASE_PATH for sub-path deployments (D-01)", async () => {
     envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: "/next" });
     try {

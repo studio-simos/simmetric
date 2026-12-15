@@ -88,7 +88,7 @@ CI job `license-policy-check` runs `node scripts/cargo-license-check.cjs`, which
 
 ## Environment variables reference
 
-Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 134 keys, `packages/collector/src/config/env.ts` — 18 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
+Everything below mirrors the root `.env.example` and the Zod schemas (`packages/server/src/config/env.ts` — 136 keys, `packages/collector/src/config/env.ts` — 18 keys, `packages/widget/src/config/env.ts` — 6 keys; all three counts are pinned by the parity-test sentinels). "Default" is the code default applied when the key is absent from both `process.env` and the root `.env`.
 
 ### Shared / bootstrap (cross-service)
 
@@ -118,6 +118,7 @@ Everything below mirrors the root `.env.example` and the Zod schemas (`packages/
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
+| `APP_BASE_PATH` | No | empty (root) | Deployment sub-path prefix for browser-facing redirects (for example `/next`). Normalized to empty string (root) or a leading-slash, no-trailing-slash prefix; the MCP OAuth callback builds its target as `<APP_BASE_PATH>/mcp-connections?oauth=<authorized\|error>`. Read via `getEnv()` only. |
 | `SESSION_EXPIRY` | No | `86400000` | JWT/session expiry in ms (24h). |
 | `LLM_PROVIDER` | No | `ollama` | `openai` / `anthropic` / `ollama` / `openrouter`. |
 | `LLM_MODEL` | No | `gemma4:latest` | Default chat model. |
@@ -254,6 +255,7 @@ These keys configure the OAuth 2.0 authorization-code flow toward external provi
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | No | — | Google OAuth client credentials for the MCP outbound flow. |
 | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | No | — | Microsoft OAuth client credentials. |
 | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | No | — | Slack OAuth client credentials (Phase 200). Unset = the Connect button hides and the static-token path is the only install surface. |
+| `MCP_OAUTH_REDIRECT_URI` | No | unset (`${SERVER_URL}/api/mcp-connections/oauth/callback`) | Desktop fixed-loopback callback override passed by the Tauri shell (for example `http://127.0.0.1:17421/api/mcp-connections/oauth/callback`), so the redirect URI is stable across launches; unset keeps the `SERVER_URL`-derived web callback. Read via `getEnv()` only. |
 | `OAUTH_GOOGLE_AUTH_URL`, `OAUTH_GOOGLE_TOKEN_URL` | No | registry defaults | Google authorization/token endpoint overrides (valid URL). |
 | `OAUTH_MICROSOFT_AUTH_URL`, `OAUTH_MICROSOFT_TOKEN_URL` | No | registry defaults | Microsoft endpoint overrides (valid URL). |
 | `OAUTH_MICROSOFT_TENANT` | No | `common` (consumption site) | Tenant path segment for the Microsoft v2.0 endpoints — `organizations` or a tenant-id for enterprise deployments. |
@@ -354,7 +356,7 @@ Summary of hard requirements per package:
 
 ## Tripwires: schema ↔ `.env.example` parity
 
-Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (134-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (18 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
+Three test suites — `packages/server/src/__tests__/envExampleParity.test.ts` (136-key sentinel), `packages/collector/src/__tests__/envExampleParity.test.ts` (18 keys), and `packages/widget/src/__tests__/envExampleParity.test.ts` (6 keys) — fail the moment a Zod schema key loses documentation in the root `.env.example` (active `KEY=` and commented `# KEY=` lines both count). When you add or rename a schema key, update `.env.example` in the same change.
 
 ## Related docs
 
