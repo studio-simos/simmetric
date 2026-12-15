@@ -53,6 +53,15 @@ export type OAuthProviderDef = {
    * buildAuthorizeUrl falls back to " " so their output stays byte-identical
    * (pinned by the existing google/microsoft authorize-URL tests). */
   scopeSeparator?: string;
+  /** Whether the provider issues refreshable tokens (Phase 270 D-09). OPTIONAL
+   * with NO default on the type — google/microsoft omit it (default true
+   * behavior, byte-identical) and Slack sets false; the refresh job skips
+   * providers whose flag is explicitly false. */
+  refreshable?: boolean;
+  /** Whether the provider issues expiring access tokens (Phase 270 D-09).
+   * OPTIONAL with NO default — google/microsoft omit it (default true) and
+   * Slack sets false so the callback stores tokenExpiresAt null. */
+  tokensExpire?: boolean;
 };
 
 /**
@@ -117,6 +126,10 @@ const PROVIDER_DEFAULTS: Record<string, OAuthProviderDef> = {
     usesPkce: false,
     extraAuthParams: {},
     scopeSeparator: ",",
+    // Phase 270 (D-09): Slack tokens carry no refresh_token and do not expire —
+    // no refresh arm, and the callback stores tokenExpiresAt null.
+    refreshable: false,
+    tokensExpire: false,
   },
 };
 
@@ -229,6 +242,28 @@ export function resolveScopes(def: OAuthProviderDef, requested?: string): string
   const allowed = new Set(def.defaultScopes);
   const reduced = requestedList.filter((s) => allowed.has(s));
   return reduced.length > 0 ? reduced : [...def.defaultScopes];
+}
+
+/**
+ * Resolve the env-carried client credentials for a provider (D-06 — env-only;
+ * the per-org oauthClientId column stays dormant; Phase 270 D-09 adds the
+ * Slack pair). Values flow ONLY into authorize URLs / token calls — never
+ * logged, never echoed. Unknown providers return empty strings.
+ */
+export function resolveClientCredentials(
+  providerId: string,
+  env = getEnv(),
+): { clientId: string; clientSecret: string } {
+  if (providerId === "google") {
+    return { clientId: env.GOOGLE_CLIENT_ID ?? "", clientSecret: env.GOOGLE_CLIENT_SECRET ?? "" };
+  }
+  if (providerId === "microsoft") {
+    return { clientId: env.MICROSOFT_CLIENT_ID ?? "", clientSecret: env.MICROSOFT_CLIENT_SECRET ?? "" };
+  }
+  if (providerId === "slack") {
+    return { clientId: env.SLACK_CLIENT_ID ?? "", clientSecret: env.SLACK_CLIENT_SECRET ?? "" };
+  }
+  return { clientId: "", clientSecret: "" };
 }
 
 /**

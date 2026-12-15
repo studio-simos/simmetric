@@ -54,10 +54,12 @@ export type OAuthExchangeSuccess = {
 /**
  * Exchange an authorization code for a token blob (D-04/RESEARCH exchange
  * shape): grant_type=authorization_code, code, client_id, client_secret,
- * redirect_uri, code_verifier — plus scope for microsoft (REQUIRED by the MS
+ * redirect_uri, code_verifier (ONLY when the def uses PKCE — Phase 270 D-09:
+ * Slack takes no code_verifier) — plus scope for microsoft (REQUIRED by the MS
  * v2 platform; harmless for Google). On a provider error the structured
  * failure carries only the provider's error_description text — never a token
- * field.
+ * field. Slack answers HTTP 200 with { ok: false, error } — mapped before the
+ * access_token check.
  */
 export async function exchangeAuthorizationCode(
   def: OAuthProviderDef,
@@ -76,14 +78,22 @@ export async function exchangeAuthorizationCode(
     client_id: params.clientId,
     client_secret: params.clientSecret,
     redirect_uri: params.redirectUri,
-    code_verifier: params.verifier,
   };
+  if (def.usesPkce) {
+    body.code_verifier = params.verifier;
+  }
   if (def.id === "microsoft") {
     body.scope = params.scopes.join(" ");
   }
   const res = await fetchToken(def, body);
   if ("error" in res) {
     return { ok: false, errorDescription: String(res.error) };
+  }
+  // Slack answers HTTP 200 on failure with { ok: false, error: "..." }.
+  // Map only the provider's error prose (never a token field) into the
+  // structured failure.
+  if (res.ok === false && typeof res.error === "string" && res.error.length > 0) {
+    return { ok: false, errorDescription: res.error };
   }
   const accessToken = res.access_token;
   if (typeof accessToken !== "string" || accessToken.length === 0) {

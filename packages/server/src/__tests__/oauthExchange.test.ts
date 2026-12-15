@@ -26,6 +26,7 @@ import { encrypt, decrypt, resetEncryptionKeyCache } from "../services/encryptio
 
 const googleDef = resolveProvider("google")!;
 const microsoftDef = resolveProvider("microsoft")!;
+const slackDef = resolveProvider("slack")!;
 
 // fetch capture (stub pattern: dlpDocumentMasking.test.ts:38-44,95-99).
 let fetchCalls: Array<{ url: string; init: RequestInit }> = [];
@@ -175,6 +176,62 @@ describe("oauthTokenLifecycle — exchangeAuthorizationCode", () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.errorDescription).toContain("missing access_token");
+  });
+
+  // ─── Phase 270 (CONN-05, D-09): Slack non-PKCE exchange ─────────────────
+
+  it("omits code_verifier when the def does not use PKCE (Slack)", async () => {
+    stubFetch(() =>
+      new Response(
+        JSON.stringify({ ok: true, access_token: "slack-at", token_type: "Bearer", scope: "chat:write" }),
+        { status: 200 },
+      ),
+    );
+    const result = await exchangeAuthorizationCode(slackDef, {
+      code: "slack-code",
+      clientId: "slack-cid",
+      clientSecret: "slack-csec",
+      redirectUri: "https://app.example.com/callback",
+      verifier: "should-not-be-sent",
+      scopes: ["chat:write"],
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.blob.accessToken).toBe("slack-at");
+      // Slack tokens do not expire and carry no refresh token.
+      expect(result.blob.expires_in).toBeUndefined();
+      expect(result.blob.refreshToken).toBeUndefined();
+    }
+    expect(callAt(0).url).toBe("https://slack.com/api/oauth.v2.access");
+    const body = String(callAt(0).init.body);
+    expect(body).toContain("grant_type=authorization_code");
+    expect(body).toContain("code=slack-code");
+    expect(body).toContain("client_id=slack-cid");
+    // usesPkce false → NO code_verifier in the token body:
+    expect(body).not.toContain("code_verifier");
+    expect(body).not.toContain("should-not-be-sent");
+  });
+
+  it("maps a Slack ok:false 200 response error text into errorDescription without leaking tokens", async () => {
+    stubFetch(() =>
+      new Response(
+        JSON.stringify({ ok: false, error: "invalid_auth", access_token: "leaky-slack-at" }),
+        { status: 200 },
+      ),
+    );
+    const result = await exchangeAuthorizationCode(slackDef, {
+      code: "slack-code",
+      clientId: "slack-cid",
+      clientSecret: "slack-csec",
+      redirectUri: "https://app.example.com/callback",
+      verifier: "v",
+      scopes: ["chat:write"],
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errorDescription).toBe("invalid_auth");
+    }
+    expect(JSON.stringify(result)).not.toContain("leaky-slack-at");
   });
 });
 

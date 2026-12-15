@@ -18,6 +18,7 @@ import {
   buildAuthorizeUrl,
   resolveScopes,
   hasClientConfigured,
+  resolveClientCredentials,
   fetchToken,
 } from "../services/oauthProviderRegistry";
 import { getEnv } from "../config/env";
@@ -118,6 +119,21 @@ describe("oauthProviderRegistry — provider defaults (D-04)", () => {
   it("google/microsoft defs carry NO scopeSeparator field (byte-identical defaults)", () => {
     expect(resolveProvider("google")!.scopeSeparator).toBeUndefined();
     expect(resolveProvider("microsoft")!.scopeSeparator).toBeUndefined();
+  });
+
+  // ─── Phase 270 (CONN-05, D-09): no-expiry / no-refresh flags ───────────
+
+  it("slack declares tokensExpire false and refreshable false; google/microsoft leave the defaults untouched", () => {
+    const slack = resolveProvider("slack")!;
+    expect(slack.tokensExpire).toBe(false);
+    expect(slack.refreshable).toBe(false);
+    // google/microsoft omit the optional flags (undefined → default true
+    // behavior, byte-identical to their pre-270 defs):
+    for (const id of ["google", "microsoft"] as const) {
+      const def = resolveProvider(id)!;
+      expect(def.tokensExpire).toBeUndefined();
+      expect(def.refreshable).toBeUndefined();
+    }
   });
 
   it("OAUTH_SLACK_* overrides replace the hardcoded Slack URLs (D-05 air-gap lever)", () => {
@@ -258,6 +274,24 @@ describe("oauthProviderRegistry — redirect URI + client gates (D-06/D-09)", ()
     expect(hasClientConfigured("slack", { ...env, SLACK_CLIENT_ID: "id", SLACK_CLIENT_SECRET: "sec" })).toBe(true);
     // Partial config (id without secret) is NOT configured.
     expect(hasClientConfigured("slack", { ...env, SLACK_CLIENT_ID: "id" })).toBe(false);
+  });
+
+  // ─── Phase 270 (CONN-05, D-09): shared credentials resolver ────────────
+
+  it("resolveClientCredentials returns the env pair per provider id and empty strings for unknown ids", () => {
+    const env = {
+      ...getEnv(),
+      GOOGLE_CLIENT_ID: "g-id",
+      GOOGLE_CLIENT_SECRET: "g-secret",
+      MICROSOFT_CLIENT_ID: "m-id",
+      MICROSOFT_CLIENT_SECRET: "m-secret",
+      SLACK_CLIENT_ID: "s-id",
+      SLACK_CLIENT_SECRET: "s-secret",
+    };
+    expect(resolveClientCredentials("google", env)).toEqual({ clientId: "g-id", clientSecret: "g-secret" });
+    expect(resolveClientCredentials("microsoft", env)).toEqual({ clientId: "m-id", clientSecret: "m-secret" });
+    expect(resolveClientCredentials("slack", env)).toEqual({ clientId: "s-id", clientSecret: "s-secret" });
+    expect(resolveClientCredentials("github", env)).toEqual({ clientId: "", clientSecret: "" });
   });
 
   // ─── Phase 200 (BLOCKER-2): the two redirect-URI helpers ──────────────
