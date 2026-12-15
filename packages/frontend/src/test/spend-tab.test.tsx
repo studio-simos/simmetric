@@ -293,4 +293,87 @@ describe("SpendTab", () => {
     expect(await screen.findByText("Nessuna spesa registrata")).toBeInTheDocument();
     expect(callsTo("spend?days=90").length).toBeGreaterThan(0);
   });
+
+  it("omits the bucket card in the empty state", async () => {
+    stubFetch(emptyPayload);
+    renderTab();
+
+    expect(await screen.findByText("Nessuna spesa registrata")).toBeInTheDocument();
+    expect(screen.queryByText("Righe fuori dai totali per valuta")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("renders the bucket card for a populated payload even with all-zero counters", async () => {
+    stubFetch(payload({ currencies: [usdBlock], buckets: zeroBuckets }));
+    renderTab();
+
+    expect(await screen.findByText("Righe fuori dai totali per valuta")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Le righe senza prezzo, senza valuta e orfane sono conteggiate qui e non vengono mai riattribuite a un soggetto.",
+      ),
+    ).toBeInTheDocument();
+    const bucketTable = screen.getByRole("table", { name: "Righe fuori dai totali per valuta" });
+    expect(
+      within(bucketTable)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent),
+    ).toEqual(["Bucket", "Righe"]);
+    const rows = within(bucketTable).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(5);
+    expect(rows.map((row) => within(row).getAllByRole("cell")[0]!.textContent)).toEqual([
+      "Righe senza prezzo",
+      "Righe con prezzo senza valuta",
+      "Righe senza chat",
+      "Righe collegate a una chat inesistente",
+      "Righe collegate a una chat eliminata",
+    ]);
+    for (const row of rows) {
+      expect(within(row).getAllByRole("cell")[1]).toHaveTextContent("0");
+    }
+    expect(within(bucketTable).queryByRole("link")).toBeNull();
+  });
+
+  it("renders bucket rows in fixed order and only the supplied soft-deleted message and default-org rows", async () => {
+    stubFetch(
+      payload({
+        currencies: [],
+        buckets: {
+          unpriced: 1,
+          nullCurrency: 2,
+          orphans: { chatless: 3, danglingChat: 4, softDeletedChat: 5, softDeletedMessage: 6 },
+        },
+        defaultOrg: { bucket: "default-org", rows: 7 },
+      }),
+    );
+    renderTab();
+
+    expect(
+      await screen.findByText(
+        "Nessuna spesa con prezzo in una valuta per il periodo selezionato. Le righe fuori dai totali per valuta sono conteggiate qui sotto.",
+      ),
+    ).toBeInTheDocument();
+    const bucketTable = screen.getByRole("table", { name: "Righe fuori dai totali per valuta" });
+    const rows = within(bucketTable).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(7);
+    expect(rows.map((row) => within(row).getAllByRole("cell")[0]!.textContent)).toEqual([
+      "Righe senza prezzo",
+      "Righe con prezzo senza valuta",
+      "Righe senza chat",
+      "Righe collegate a una chat inesistente",
+      "Righe collegate a una chat eliminata",
+      "Righe collegate a un messaggio eliminato",
+      "Righe dell'organizzazione predefinita (non riattribuite)",
+    ]);
+    expect(rows.map((row) => within(row).getAllByRole("cell")[1]!.textContent)).toEqual([
+      formatTokens(1, "it"),
+      formatTokens(2, "it"),
+      formatTokens(3, "it"),
+      formatTokens(4, "it"),
+      formatTokens(5, "it"),
+      formatTokens(6, "it"),
+      formatTokens(7, "it"),
+    ]);
+    expect(within(bucketTable).queryByRole("link")).toBeNull();
+  });
 });

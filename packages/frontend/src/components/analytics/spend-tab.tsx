@@ -12,7 +12,7 @@ import { formatSpendAmount } from "@simmetric-chat/shared/utils/formatSpend";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -246,6 +246,82 @@ function CurrencyBlockCard({ block, language }: { block: SpendCurrencyBlock; lan
   );
 }
 
+function BucketCard({ report, language }: { report: SpendReport; language: string }) {
+  const { t } = useTranslation();
+  const { unpriced, nullCurrency, orphans } = report.buckets;
+  const rows: { key: string; label: string; count: number }[] = [
+    { key: "unpriced", label: t("analytics.spend.buckets.unpriced"), count: unpriced },
+    { key: "nullCurrency", label: t("analytics.spend.buckets.nullCurrency"), count: nullCurrency },
+    { key: "chatless", label: t("analytics.spend.buckets.chatless"), count: orphans.chatless },
+    {
+      key: "danglingChat",
+      label: t("analytics.spend.buckets.danglingChat"),
+      count: orphans.danglingChat,
+    },
+    {
+      key: "softDeletedChat",
+      label: t("analytics.spend.buckets.softDeletedChat"),
+      count: orphans.softDeletedChat,
+    },
+  ];
+
+  if (orphans.softDeletedMessage !== undefined) {
+    rows.push({
+      key: "softDeletedMessage",
+      label: t("analytics.spend.buckets.softDeletedMessage"),
+      count: orphans.softDeletedMessage,
+    });
+  }
+
+  const defaultOrgRows =
+    report.defaultOrg !== null && typeof report.defaultOrg.rows === "number"
+      ? report.defaultOrg.rows
+      : null;
+  if (defaultOrgRows !== null) {
+    rows.push({
+      key: "defaultOrg",
+      label: t("analytics.spend.buckets.defaultOrg"),
+      count: defaultOrgRows,
+    });
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle id="spend-buckets-title" className="text-sm font-semibold">
+          {t("analytics.spend.buckets.title")}
+        </CardTitle>
+        <CardDescription className="text-xs">
+          {t("analytics.spend.buckets.description")}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Table aria-labelledby="spend-buckets-title">
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("analytics.spend.buckets.bucket")}</TableHead>
+              <TableHead className="text-right">{t("analytics.spend.buckets.rows")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.key}>
+                <TableCell>{row.label}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatTokens(row.count, language)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        {report.defaultOrg !== null && defaultOrgRows === null ? (
+          <p className="text-xs text-muted-foreground">{t("analytics.spend.defaultOrgNote")}</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
 function LoadingSkeletons() {
   const { t } = useTranslation();
 
@@ -367,6 +443,7 @@ export function SpendTab() {
           ))}
         </div>
       )}
+      <BucketCard report={report} language={language} />
     </div>
   );
 }
