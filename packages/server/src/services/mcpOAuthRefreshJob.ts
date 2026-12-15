@@ -50,6 +50,23 @@ import { OAUTH_EXPIRING_WINDOW_MS } from "./mcpOauthStatus";
 // 5-minute cadence from D-12.
 const QUEUE_NAME = "mcp-oauth-refresh";
 const CRON_EXPRESSION = "*/5 * * * *";
+const DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
+const MAX_TOKEN_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
+
+/**
+ * WR-05: derive tokenExpiresAt from the provider-issued `expires_in` (with a
+ * 1h fallback and sane bounds for missing/malformed/absurd values).
+ */
+function tokenExpiresAtFromBlob(blob: { obtainedAt: string; expires_in?: number }): Date {
+  const obtainedAtMs = Date.parse(blob.obtainedAt);
+  const baseMs = Number.isFinite(obtainedAtMs) ? obtainedAtMs : Date.now();
+  const raw = blob.expires_in;
+  const expiresInSeconds =
+    typeof raw === "number" && Number.isFinite(raw) && raw > 0
+      ? Math.max(1, Math.min(Math.floor(raw), MAX_TOKEN_LIFETIME_SECONDS))
+      : DEFAULT_TOKEN_LIFETIME_SECONDS;
+  return new Date(baseMs + expiresInSeconds * 1000);
+}
 
 /**
  * What one refresh attempt achieved. `already-fresh` is the cross-replica race
@@ -191,8 +208,8 @@ async function refreshConnectionLocked(row: {
   }
 
   // Re-encrypt the CURRENT-key blob (rotation chain rides decrypt — spec
-  // §9-5); tokenExpiresAt advanced from expires_in (~1h for both providers).
-  const tokenExpiresAt = new Date(Date.parse(result.blob.obtainedAt) + 3600 * 1000);
+  // §9-5); tokenExpiresAt advanced from the provider expires_in (1h fallback).
+  const tokenExpiresAt = tokenExpiresAtFromBlob(result.blob);
   const written = await prisma.mCPConnection.updateMany({
     where: { id: row.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
     data: {

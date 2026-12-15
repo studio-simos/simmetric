@@ -504,6 +504,24 @@ export function resolveConnectionHeaders(connection: {
   return { ok: true, headers: merged.headers };
 }
 
+const DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
+const MAX_TOKEN_LIFETIME_SECONDS = 365 * 24 * 60 * 60;
+
+/**
+ * WR-05: derive tokenExpiresAt from the provider-issued `expires_in` (with a
+ * 1h fallback and sane bounds for missing/malformed/absurd values).
+ */
+function tokenExpiresAtFromBlob(blob: { obtainedAt: string; expires_in?: number }): Date {
+  const obtainedAtMs = Date.parse(blob.obtainedAt);
+  const baseMs = Number.isFinite(obtainedAtMs) ? obtainedAtMs : Date.now();
+  const raw = blob.expires_in;
+  const expiresInSeconds =
+    typeof raw === "number" && Number.isFinite(raw) && raw > 0
+      ? Math.max(1, Math.min(Math.floor(raw), MAX_TOKEN_LIFETIME_SECONDS))
+      : DEFAULT_TOKEN_LIFETIME_SECONDS;
+  return new Date(baseMs + expiresInSeconds * 1000);
+}
+
 /**
  * Phase 195 (MCPO-01 D-13): refresh an oauth connection's token blob
  * synchronously (reactive 401 arm). Resolves the provider def + env client
@@ -614,8 +632,8 @@ async function refreshConnectionTokenLocked(
     return null;
   }
   // Re-encrypt CURRENT-key blob (rotation chain rides decrypt — spec §9-5);
-  // tokenExpiresAt advanced ~1h (providers report ~3600 expires_in).
-  const tokenExpiresAt = new Date(Date.parse(result.blob.obtainedAt) + 3600 * 1000);
+  // tokenExpiresAt advanced from the provider expires_in (1h fallback).
+  const tokenExpiresAt = tokenExpiresAtFromBlob(result.blob);
   const written = await prisma.mCPConnection.updateMany({
     where: { id: connection.id, credentialsEncrypted },
     data: {

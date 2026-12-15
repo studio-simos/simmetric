@@ -240,6 +240,36 @@ describe("mcpOAuthRefreshJob (D-12/D-13)", () => {
     );
   });
 
+  it("runOAuthRefreshCycle — honors provider expires_in with 1h fallback (WR-05)", async () => {
+    const obtainedAt = "2026-12-15T12:00:00.000Z";
+    mockedFindMany.mockResolvedValue([expiringRow({ id: "conn-short" })]);
+    mockedRefresh.mockResolvedValue({
+      ok: true,
+      blob: { accessToken: "at2", refreshToken: "rt", scope: "s", obtainedAt, expires_in: 120 },
+    });
+
+    await runOAuthRefreshCycle();
+
+    const shortData = mockedUpdateMany.mock.calls[0][0].data;
+    expect((shortData.tokenExpiresAt as Date).toISOString()).toBe(
+      new Date(Date.parse(obtainedAt) + 120_000).toISOString()
+    );
+
+    mockedUpdateMany.mockClear();
+    mockedFindMany.mockResolvedValue([expiringRow({ id: "conn-long" })]);
+    mockedRefresh.mockResolvedValue({
+      ok: true,
+      blob: { accessToken: "at3", refreshToken: "rt", scope: "s", obtainedAt },
+    });
+
+    await runOAuthRefreshCycle();
+
+    const fallbackData = mockedUpdateMany.mock.calls[0][0].data;
+    expect((fallbackData.tokenExpiresAt as Date).toISOString()).toBe(
+      new Date(Date.parse(obtainedAt) + 3_600_000).toISOString()
+    );
+  });
+
   it("runOAuthRefreshCycle — non-refreshable provider row skipped without refresh or error update", async () => {
     mockedResolveProvider.mockReturnValue({ id: "slack", tokenUrl: "https://slack.example/token", refreshable: false });
     mockedFindMany.mockResolvedValue([expiringRow({ id: "conn-slack", oauthProvider: "slack" })]);

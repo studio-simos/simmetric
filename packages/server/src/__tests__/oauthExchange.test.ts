@@ -321,6 +321,13 @@ describe("oauthTokenLifecycle — blob encrypt/decrypt round-trip (T-195-01)", (
     if (decoded.ok) expect(decoded.blob.refreshToken).toBeUndefined();
   });
 
+  it("round-trips expires_in when present (WR-05)", () => {
+    const blob = makeBlob({ expires_in: 240 });
+    const decoded = decryptTokenBlob(encryptTokenBlob(blob));
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) expect(decoded.blob.expires_in).toBe(240);
+  });
+
   it("decrypt failure discloses only that decryption failed (never the blob)", () => {
     // Encrypt under explicit key A, then rotate to key B with a DIFFERENT key
     // in the legacy chain — the chain [B, C, scrypt-tail] contains neither A,

@@ -206,6 +206,13 @@ export function decryptTokenBlob(
           ...(typeof obj.refreshToken === "string" ? { refreshToken: obj.refreshToken } : {}),
           scope: typeof obj.scope === "string" ? obj.scope : "",
           obtainedAt: typeof obj.obtainedAt === "string" ? obj.obtainedAt : new Date().toISOString(),
+          // WR-05: keep the provider-issued lifetime across decrypt so the
+          // refresh write sites can compute tokenExpiresAt from it.
+          ...(typeof obj.expires_in === "number" &&
+          Number.isFinite(obj.expires_in) &&
+          obj.expires_in > 0
+            ? { expires_in: obj.expires_in }
+            : {}),
         },
       };
     }

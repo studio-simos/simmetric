@@ -1221,6 +1221,62 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     expect(result.success).toBe(false);
     expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
   });
+
+  async function refreshOnceForExpiry(): Promise<{ tokenExpiresAt: Date }> {
+    let calls = 0;
+    const callTool = jest.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new Error("HTTP 401 Unauthorized") as Error & { code?: number };
+        err.code = 401;
+        return Promise.reject(err);
+      }
+      return Promise.resolve({ content: [{ type: "text", text: "recovered" }] });
+    });
+    await stage401Connection(callTool);
+    await capturedExecute!({ query: "q" });
+    const updateMany = prisma.mCPConnection.updateMany as jest.Mock;
+    const refreshWrite = updateMany.mock.calls.find((call: unknown[]) => {
+      const data = (call[0] as { data?: { credentialsEncrypted?: unknown } }).data;
+      return data?.credentialsEncrypted !== undefined;
+    });
+    if (!refreshWrite) throw new Error("expected a refresh write");
+    return (refreshWrite[0] as { data: { tokenExpiresAt: Date } }).data;
+  }
+
+  it("refresh writes tokenExpiresAt from provider expires_in (WR-05)", async () => {
+    const obtainedAt = "2026-12-15T12:00:00.000Z";
+    mockedRefreshAccessToken.mockResolvedValue({
+      ok: true,
+      blob: {
+        accessToken: "fresh-token",
+        refreshToken: "rt-1",
+        scope: "s",
+        obtainedAt,
+        expires_in: 120,
+      },
+    });
+
+    const data = await refreshOnceForExpiry();
+
+    expect(data.tokenExpiresAt.toISOString()).toBe(
+      new Date(Date.parse(obtainedAt) + 120_000).toISOString()
+    );
+  });
+
+  it("refresh falls back to 1h when the provider omits expires_in (WR-05)", async () => {
+    const obtainedAt = "2026-12-15T12:00:00.000Z";
+    mockedRefreshAccessToken.mockResolvedValue({
+      ok: true,
+      blob: { accessToken: "fresh-token", refreshToken: "rt-1", scope: "s", obtainedAt },
+    });
+
+    const data = await refreshOnceForExpiry();
+
+    expect(data.tokenExpiresAt.toISOString()).toBe(
+      new Date(Date.parse(obtainedAt) + 3_600_000).toISOString()
+    );
+  });
 });
 
 // ─── withConnectionLock — re-arm-before-await chain-tail (WINDOWS #36/#37 idiom) ───
