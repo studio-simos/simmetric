@@ -10,7 +10,12 @@
 // operator-trusted by design (air-gapped LAN model servers), but the scheme
 // must be http(s) — `ftp:`, `file:` and `javascript:` are never a provider.
 
-import { createProviderSchema, updateProviderSchema, probeProviderSchema } from "../schemas/provider.schema";
+import {
+  createProviderSchema,
+  updateProviderSchema,
+  probeProviderSchema,
+  chatCostResponseSchema,
+} from "../schemas/provider.schema";
 
 const genericBase = {
   name: "Custom endpoint",
@@ -143,6 +148,44 @@ describe("probeProviderSchema (Phase 258 — PROV-07, D-06)", () => {
     expect(probeProviderSchema.safeParse({ ...valid, apiKey: "" }).success).toBe(false);
     const missing = probeProviderSchema.safeParse({ endpointType: "openai", baseUrl: valid.baseUrl });
     expect(missing.success).toBe(false);
+  });
+});
+
+describe("chatCostResponseSchema.billedByCurrency (Phase 269 — D-04)", () => {
+  const valid = {
+    costs: [
+      { promptCost: 0.1, completionCost: 0.2, totalCost: 0.3, currency: "USD" },
+    ],
+    totalByCurrency: { USD: 0.3 },
+    billedByCurrency: { USD: 0.4 },
+    breakdown: [
+      {
+        messageId: "msg-1",
+        promptCost: 0.1,
+        completionCost: 0.2,
+        totalCost: 0.3,
+        currency: "USD",
+      },
+    ],
+  };
+
+  it("accepts a payload carrying totalByCurrency and billedByCurrency", () => {
+    const result = chatCostResponseSchema.safeParse(valid);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.billedByCurrency).toEqual({ USD: 0.4 });
+    }
+  });
+
+  it("rejects a payload missing billedByCurrency", () => {
+    const { billedByCurrency: _billedByCurrency, ...withoutBilled } = valid;
+    const result = chatCostResponseSchema.safeParse(withoutBilled);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(
+        result.error.issues.some((issue) => issue.path.join(".") === "billedByCurrency"),
+      ).toBe(true);
+    }
   });
 });
 

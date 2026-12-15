@@ -231,6 +231,7 @@ export type CostBreakdown = z.infer<typeof costSchema>;
 export const chatCostResponseSchema = z.object({
   costs: z.array(costSchema.partial({ currency: true }).extend({ currency: z.string().nullable() })),
   totalByCurrency: z.record(z.string(), z.number()),
+  billedByCurrency: z.record(z.string(), z.number()),
   breakdown: z.array(z.object({
     messageId: z.string(),
     promptCost: z.number().nullable(),
