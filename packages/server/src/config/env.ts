@@ -107,14 +107,21 @@ export const envSchema = z.object({
   // browser-facing redirects (e.g. a frontend served under /next). Normalized
   // to "" (root) or a leading-slash, no-trailing-slash prefix: trimmed,
   // trailing slashes dropped, "/" becomes "", and a non-empty value without a
-  // leading slash gets one. Read via getEnv() only (rawEnvReads gate).
+  // leading slash gets one. Rejects protocol-relative ("//host"), backslashes,
+  // whitespace, query/fragment and control characters: the value is prefixed
+  // into a browser Location header and must stay a plain path prefix. Read via
+  // getEnv() only (rawEnvReads gate).
   APP_BASE_PATH: z
     .string()
     .optional()
     .transform((value) => {
-      const trimmed = (value ?? "").trim().replace(/\/+$/, "");
-      if (trimmed === "") return "";
-      return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+      const stripped = (value ?? "").trim().replace(/\/+$/, "");
+      if (stripped === "") return "";
+      const normalized = stripped.startsWith("/") ? stripped : `/${stripped}`;
+      if (normalized.startsWith("//") || !/^\/[A-Za-z0-9._~\-/]+$/.test(normalized)) {
+        throw new Error("APP_BASE_PATH must be a plain absolute path prefix");
+      }
+      return normalized;
     }),
   COLLECTOR_URL: z.string().default("http://localhost:3210"),
   // Server→collector POST /api/ingest wait cap (AbortController around the

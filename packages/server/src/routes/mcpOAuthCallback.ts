@@ -56,7 +56,14 @@ const router = Router();
  * input, and carries no token/code/state material (T-270-01).
  */
 function redirectTarget(status: "authorized" | "error"): string {
-  const basePath = getEnv().APP_BASE_PATH ?? "";
+  const raw = (getEnv().APP_BASE_PATH ?? "").trim().replace(/\/+$/, "");
+  // Defense in depth: env parsing already rejects unsafe prefixes, but an
+  // unvalidated value must never turn the Location header into a
+  // protocol-relative URL. Fall back to the root path.
+  const basePath =
+    raw === "" || (!raw.startsWith("//") && /^\/[A-Za-z0-9._~\-/]+$/.test(raw))
+      ? raw
+      : "";
   return `${basePath}/mcp-connections?oauth=${status}`;
 }
 

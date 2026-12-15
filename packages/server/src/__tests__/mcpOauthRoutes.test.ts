@@ -634,6 +634,23 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
     }
   });
 
+  it("never emits a protocol-relative Location for an unsafe APP_BASE_PATH", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
+    try {
+      for (const unsafe of ["//evil.example", "/\\evil.example", "/next?x=1", "/"]) {
+        envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: unsafe });
+        const res = await request(app)
+          .get("/api/mcp-connections/oauth/callback")
+          .query({ code: "auth-code-1", state: validState() });
+
+        expect(res.headers.location).toBe("/mcp-connections?oauth=authorized");
+        expect(String(res.headers.location)).not.toMatch(/^\/\//);
+      }
+    } finally {
+      envMock.mockReturnValue({ ...DEFAULT_TEST_ENV, APP_BASE_PATH: undefined });
+    }
+  });
+
   it("redirects oauth=error when the callback loses the pending CAS race (CONN-01 concurrency)", async () => {
     (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
     (prisma.mCPConnection.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
@@ -719,6 +736,19 @@ describe("APP_BASE_PATH normalization (D-01)", () => {
     ["  /next/  ", "/next"],
   ])("normalizes %p to %p", (input, expected) => {
     expect(envSchema.shape.APP_BASE_PATH.parse(input)).toBe(expected);
+  });
+
+  it.each([
+    "//evil.example",
+    "/\\evil.example",
+    "/next?x=1",
+    "/next#frag",
+    "/next path",
+    "/next\npath",
+  ])("rejects unsafe prefix %p", (input) => {
+    expect(() => envSchema.shape.APP_BASE_PATH.parse(input)).toThrow(
+      /plain absolute path prefix/,
+    );
   });
 });
 
