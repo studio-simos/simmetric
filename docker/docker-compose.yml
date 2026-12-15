@@ -279,7 +279,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-simmetricchat}
       POSTGRES_DB: ${POSTGRES_DB:-simmetricchat}
     volumes:
-      - pgdata:/var/lib/postgresql
+      # Fresh PG19 volume: an existing PG16 `pgdata` directory is refused by
+      # the preflight above and must be migrated with the dump/restore runbook
+      # in docs/MIGRATION_SAFETY.md, keeping the old volume untouched.
+      - pgdata-pg19:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -d ${POSTGRES_DB:-simmetricchat} -U ${POSTGRES_USER:-simmetricchat}"]
       interval: 5s
@@ -601,7 +604,7 @@ volumes:
   collector-storage:
   xenova-cache:
   widget-storage:
-  pgdata:
+  pgdata-pg19:
   ollama-data:
   # Phase 218: headless LM Studio (llmster) models/home — /root/.lmstudio
   # (LM_HOME default resolution, verified against the image).
