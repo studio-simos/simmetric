@@ -249,6 +249,98 @@ describe("ChatView", () => {
     ).toBe(false);
   });
 
+  it("does not show the no-workspace banner while the workspace list is loading", async () => {
+    let resolveWorkspaces!: (value: Response) => void;
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      if (url.endsWith("/workspaces")) {
+        return new Promise<Response>((resolve) => {
+          resolveWorkspaces = resolve;
+        });
+      }
+      return Promise.resolve(response({}));
+    });
+
+    renderView("c1");
+
+    await waitFor(() => expect(typeof resolveWorkspaces).toBe("function"));
+    expect(screen.queryByText(i18n.t("chat.noWorkspaceBanner.title"))).toBeNull();
+    await act(async () => {
+      resolveWorkspaces(response([]));
+    });
+    expect(await screen.findByText(i18n.t("chat.noWorkspaceBanner.title"))).toBeTruthy();
+  });
+
+  it("does not show the no-workspace banner when the workspace list fails", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      if (url.endsWith("/workspaces")) {
+        return Promise.resolve(
+          response({ error: { code: "BOOM", message: "boom" } }, { ok: false, status: 500 }),
+        );
+      }
+      return Promise.resolve(response({}));
+    });
+
+    renderView("c1");
+
+    expect(await screen.findByText("Impossibile caricare la conversazione")).toBeTruthy();
+    expect(screen.queryByText(i18n.t("chat.noWorkspaceBanner.title"))).toBeNull();
+  });
+
+  it("hides the no-workspace banner when a workspace exists", async () => {
+    mockHappyPathWithModels();
+
+    renderView();
+
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+    expect(screen.queryByText(i18n.t("chat.noWorkspaceBanner.title"))).toBeNull();
+  });
+
+  it("shows no-workspace and provider banners with distinct role=status copy", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response([]));
+      }
+      if (url.endsWith("/workspaces")) {
+        return Promise.resolve(response([]));
+      }
+      return Promise.resolve(response({}));
+    });
+
+    renderView("c1");
+
+    expect(await screen.findByText(i18n.t("chat.noWorkspaceBanner.title"))).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(i18n.t("chat.providerBanner.title"))).toBeTruthy());
+
+    const providerTitle = i18n.t("chat.providerBanner.title");
+    const noWorkspaceTitle = i18n.t("chat.noWorkspaceBanner.title");
+    const statuses = screen
+      .getAllByRole("status")
+      .map((element) => element.textContent ?? "")
+      .filter((text) => text.includes(providerTitle) || text.includes(noWorkspaceTitle));
+    expect(statuses).toHaveLength(2);
+    expect(
+      statuses.some((text) => text.includes(providerTitle) && !text.includes(noWorkspaceTitle)),
+    ).toBe(true);
+    expect(
+      statuses.some((text) => text.includes(noWorkspaceTitle) && !text.includes(providerTitle)),
+    ).toBe(true);
+    expect(
+      screen.getByRole("link", { name: i18n.t("chat.providerBanner.cta") }).getAttribute("href"),
+    ).toMatch(/\/settings\/provider$/);
+    expect(
+      screen.getByRole("link", { name: i18n.t("chat.noWorkspaceBanner.cta") }).getAttribute("href"),
+    ).toMatch(/\/workspaces\/new$/);
+  });
+
   it("renders the newest page and prepends older messages when asked", async () => {
     mockPaginatedPath();
 
