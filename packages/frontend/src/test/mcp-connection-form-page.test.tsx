@@ -72,6 +72,28 @@ const oauth: McpConnection = {
   name: "Wiki",
   authType: "oauth",
   headers: { Authorization: "Bearer vecchio" },
+  oauthProvider: "google",
+  oauthStatus: "none",
+  oauthErrorSummary: null,
+  tokenExpiresAt: null,
+  oauthScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
+  updatedAt: null,
+};
+
+const providerPayload = {
+  providers: [
+    { id: "google", configured: true },
+    { id: "microsoft", configured: true },
+    { id: "slack", configured: true },
+  ],
+  scopeOptions: {
+    google: [
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/gmail.send",
+    ],
+    microsoft: ["openid", "offline_access", "Mail.Read"],
+    slack: ["channels:read", "chat:write"],
+  },
 };
 
 const me = (permissions: string[]) => ({
@@ -124,6 +146,7 @@ function renderCreatePage(handler: Handler = () => undefined, permissions = ["ad
     if (handled) return handled;
     if (url === "/api/auth/me") return ok(me(permissions));
     if (url === "/api/mcp-connections/statuses") return ok([documenti, oauth]);
+    if (url === "/api/mcp-connections/oauth/providers") return ok(providerPayload);
     if (url === "/api/projects") return ok(projects);
     if (url === "/api/workspaces") return ok(workspaces);
     return ok({ id: "c9" }, 201);
@@ -144,6 +167,7 @@ function renderEditPage(
     if (handled) return handled;
     if (url === "/api/auth/me") return ok(me(permissions));
     if (url === "/api/mcp-connections/statuses") return ok([documenti, oauth]);
+    if (url === "/api/mcp-connections/oauth/providers") return ok(providerPayload);
     if (url === "/api/projects") return ok(projects);
     if (url === "/api/workspaces") return ok(workspaces);
     return ok({});
@@ -333,7 +357,8 @@ it("in modifica non invia gli header di una connessione OAuth", async () => {
   await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
   const body = JSON.parse(String(writeTo("/mcp-connections/c2")[0]?.[1].body));
   expect(body).not.toHaveProperty("headers");
-  expect(body).not.toHaveProperty("authType");
+  expect(body.authType).toBe("oauth");
+  expect(body.oauthProvider).toBe("google");
 });
 
 it("mostra il messaggio del server", async () => {
@@ -387,10 +412,131 @@ it("in modifica mostra la credenziale configurata senza precompilarla", async ()
   expect(document.body.textContent).not.toContain("Bearer x");
 });
 
-it("in modifica una connessione OAuth non mostra il campo credenziale", async () => {
+it("in modifica una connessione OAuth mostra provider e scope e non il campo credenziale", async () => {
   renderEditPage("c2");
 
   expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
   expect(screen.queryByLabelText("Chiave API o token")).toBeNull();
-  expect(screen.getByText(/usa OAuth/i)).toBeInTheDocument();
+  expect(await screen.findByLabelText("Provider OAuth")).toHaveProperty("value", "google");
+  expect(
+    await screen.findByRole("checkbox", { name: "https://www.googleapis.com/auth/gmail.readonly" }),
+  ).toBeChecked();
+  expect(screen.getByText("Scope OAuth")).toBeInTheDocument();
+});
+
+// ─── Phase 270 (CONN-04, D-09/D-10): OAuth create/edit form ──────────
+
+it("crea una connessione OAuth con provider e scope ridotti e nasconde i campi statici", async () => {
+  const router = renderCreatePage();
+  await fillForm();
+  await pickDestination("project:p1", /Progetto A/);
+  fireEvent.click(screen.getByLabelText("OAuth"));
+
+  const providerSelect = await screen.findByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  await waitFor(() => expect(providerSelect).toHaveProperty("value", "google"));
+  expect(screen.getByRole("option", { name: "Google" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Microsoft" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Slack" })).toBeInTheDocument();
+
+  // Static credential and headers are hidden while OAuth is selected.
+  expect(screen.queryByLabelText("Chiave API o token")).toBeNull();
+  expect(screen.queryByLabelText("Prefisso del valore")).toBeNull();
+  expect(screen.queryByLabelText("Nome header")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Aggiungi header" })).toBeNull();
+
+  const send = await screen.findByRole("checkbox", {
+    name: "https://www.googleapis.com/auth/gmail.send",
+  });
+  expect(send).toBeChecked();
+  fireEvent.click(send);
+  fireEvent.click(screen.getByRole("button", { name: "Aggiungi connessione" }));
+
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections")[0]?.[1].body));
+  expect(body.authType).toBe("oauth");
+  expect(body.oauthProvider).toBe("google");
+  expect(body.oauthScopes).toBe("https://www.googleapis.com/auth/gmail.readonly");
+  expect(body).not.toHaveProperty("headers");
+  expect(body).not.toHaveProperty("credential");
+  expect(body).not.toHaveProperty("authHeaderName");
+  expect(body).not.toHaveProperty("authValuePrefix");
+});
+
+it("in modifica una connessione statica non mostra i campi OAuth", async () => {
+  renderEditPage("c1");
+
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Documenti");
+  expect(screen.queryByLabelText("Provider OAuth")).toBeNull();
+  expect(screen.queryByText("Scope OAuth")).toBeNull();
+  expect(screen.getByLabelText("Chiave API o token")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Aggiungi header" })).toBeInTheDocument();
+});
+
+it("in modifica di una connessione OAuth avvisa prima di salvare se cambia URL o provider", async () => {
+  renderEditPage("c2");
+
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
+  expect(screen.queryByText(/azzera l'autorizzazione/i)).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("URL"), {
+    target: { value: "https://altro.example/sse" },
+  });
+  expect(await screen.findByRole("status")).toHaveTextContent(/azzera l'autorizzazione/i);
+
+  fireEvent.change(screen.getByLabelText("URL"), { target: { value: oauth.url } });
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+
+  const providerSelect = await screen.findByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  fireEvent.change(providerSelect, { target: { value: "microsoft" } });
+  expect(await screen.findByRole("status")).toHaveTextContent(/azzera l'autorizzazione/i);
+});
+
+it("cambiare provider azzera gli scope sui default del nuovo provider", async () => {
+  const router = renderCreatePage();
+  await fillForm();
+  await pickDestination("project:p1", /Progetto A/);
+  fireEvent.click(screen.getByLabelText("OAuth"));
+
+  const providerSelect = await screen.findByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  await waitFor(() => expect(providerSelect).toHaveProperty("value", "google"));
+
+  const googleSend = await screen.findByRole("checkbox", {
+    name: "https://www.googleapis.com/auth/gmail.send",
+  });
+  expect(googleSend).toBeChecked();
+  fireEvent.click(googleSend);
+  fireEvent.change(providerSelect, { target: { value: "microsoft" } });
+
+  const mailRead = await screen.findByRole("checkbox", { name: "Mail.Read" });
+  expect(mailRead).toBeChecked();
+  expect(
+    screen.queryByRole("checkbox", { name: "https://www.googleapis.com/auth/gmail.send" }),
+  ).toBeNull();
+  fireEvent.click(mailRead);
+  fireEvent.click(screen.getByRole("button", { name: "Aggiungi connessione" }));
+
+  await waitFor(() => expect(router.state.location.pathname).toBe("/mcp-connections"));
+  const body = JSON.parse(String(writeTo("/mcp-connections")[0]?.[1].body));
+  expect(body.oauthProvider).toBe("microsoft");
+  expect(body.oauthScopes).toBe("openid offline_access");
+});
+
+it("non salva una connessione OAuth senza provider", async () => {
+  const router = renderCreatePage((url) =>
+    url === "/api/mcp-connections/oauth/providers"
+      ? ok({ providers: [], scopeOptions: {} })
+      : undefined,
+  );
+  await fillForm();
+  await pickDestination("project:p1", /Progetto A/);
+  fireEvent.click(screen.getByLabelText("OAuth"));
+  await screen.findByLabelText("Provider OAuth");
+  fireEvent.click(screen.getByRole("button", { name: "Aggiungi connessione" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("Scegli un provider OAuth.");
+  expect(writeTo("/mcp-connections")).toHaveLength(0);
+  expect(router.state.location.pathname).toBe("/mcp-connections/new");
 });

@@ -4,13 +4,14 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { FormPage } from "@/components/layout/form-page";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -23,6 +24,7 @@ import { useMe } from "@/queries/use-auth";
 import {
   useCreateMcpConnection,
   useMcpConnectionList,
+  useMcpOauthProviders,
   useUpdateMcpConnection,
 } from "@/queries/use-mcp-connections";
 import { useProjects } from "@/queries/use-projects";
@@ -45,6 +47,8 @@ interface HeaderRow {
   name: string;
   value: string;
 }
+
+const EMPTY_SCOPE_OPTIONS: Record<string, string[]> = {};
 
 function destinationOf(connection: McpConnection | null): string {
   if (connection?.projectId) return `project:${connection.projectId}`;
@@ -91,12 +95,15 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
   // quick 261117-stu: static auth. The credential is ALWAYS an empty input —
   // it is never seeded from the row (the server never returns it); an empty
   // value on save means "keep the stored one".
-  const [authMode, setAuthMode] = useState<"none" | "static">("none");
+  const [authMode, setAuthMode] = useState<"none" | "static" | "oauth">("none");
+  const [oauthProvider, setOauthProvider] = useState("");
+  const [oauthScopes, setOauthScopes] = useState<string[]>([]);
   const [credential, setCredential] = useState("");
   const [authHeaderName, setAuthHeaderName] = useState("Authorization");
   const [authValuePrefix, setAuthValuePrefix] = useState("Bearer ");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const seededProviderRef = useRef<string | null>(null);
 
   // The entity key reseeds the form on the render that first has the row,
   // never a frame later from an effect.
@@ -113,7 +120,15 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
           value,
         })),
       );
-      setAuthMode(connection?.authType === "static" ? "static" : "none");
+      setAuthMode(
+        connection?.authType === "oauth"
+          ? "oauth"
+          : connection?.authType === "static"
+            ? "static"
+            : "none",
+      );
+      setOauthProvider(connection?.oauthProvider ?? "");
+      setOauthScopes(connection ? [...connection.oauthScopes] : []);
       setCredential("");
       setAuthHeaderName(connection?.authHeaderName ?? "Authorization");
       setAuthValuePrefix(connection?.authValuePrefix ?? "Bearer ");
@@ -123,9 +138,61 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
     { runOnMount: true },
   );
 
+  // Phase 270 (CONN-04 D-08/D-09): provider readiness + non-secret scope
+  // defaults. The hook is enabled only while OAuth mode is selected.
+  const providersQuery = useMcpOauthProviders(isAdmin && authMode === "oauth");
+  const scopeOptions = providersQuery.data?.scopeOptions ?? EMPTY_SCOPE_OPTIONS;
+  const providerIds = (() => {
+    const fromProviders = (providersQuery.data?.providers ?? []).map((provider) => provider.id);
+    return fromProviders.length > 0 ? fromProviders : Object.keys(scopeOptions);
+  })();
+  const providerIdsKey = providerIds.join("|");
+  const selectedScopeOptions = scopeOptions[oauthProvider] ?? [];
+
+  // Seed the first provider + its default scopes once readiness arrives (or
+  // preserve the stored row's reduced scopes on an existing OAuth edit), and
+  // reset to defaults whenever the selected provider changes.
+  useEffect(() => {
+    if (authMode !== "oauth") return;
+    const ids = providerIdsKey.length > 0 ? providerIdsKey.split("|") : [];
+    if (ids.length === 0) return;
+    let target = oauthProvider;
+    if (target === "") {
+      target = ids[0] ?? "";
+      if (target === "") return;
+      setOauthProvider(target);
+    }
+    const marker = `${connection?.id ?? "new"}:${target}`;
+    if (seededProviderRef.current === marker) return;
+    const preserveExisting =
+      seededProviderRef.current === null &&
+      connection?.authType === "oauth" &&
+      connection.oauthProvider === target &&
+      connection.oauthScopes.length > 0;
+    setOauthScopes(
+      preserveExisting ? [...connection.oauthScopes] : [...(scopeOptions[target] ?? [])],
+    );
+    seededProviderRef.current = marker;
+  }, [authMode, oauthProvider, providerIdsKey, scopeOptions, connection]);
+
+  const handleProviderChange = (next: string) => {
+    setOauthProvider(next);
+    setOauthScopes([...(scopeOptions[next] ?? [])]);
+    seededProviderRef.current = `${connection?.id ?? "new"}:${next}`;
+  };
+
   // OAuth credentials are not ours to rewrite from a rename: the field stays
   // off the wire entirely, so the stored row keeps what it had.
-  const isOauth = connection?.authType === "oauth";
+  const isOauthRow = connection?.authType === "oauth";
+  // Phase 270 (CONN-04 D-10): advisory warning only — the server PUT remains
+  // authoritative and clears the grant in the same update.
+  const oauthRetargetWarning =
+    isOauthRow &&
+    (url.trim() !== connection.url ||
+      oauthProvider !== (connection.oauthProvider ?? "") ||
+      authMode !== "oauth");
+  const providersUnavailable =
+    !providersQuery.isLoading && providerIds.length === 0;
   // The update schema cannot move a connection between scopes — and cannot
   // clear one — so an editable destination would promise a change that never
   // travels. It stays read-only on an existing row.
@@ -157,6 +224,11 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
       setError(t("settings.mcp.dialog.credentialRequired"));
       return;
     }
+    // Phase 270 (CONN-04 D-09): OAuth needs a provider before saving.
+    if (authMode === "oauth" && oauthProvider.trim().length === 0) {
+      setError(t("settings.mcp.dialog.oauthProviderRequired"));
+      return;
+    }
 
     const headerMap: Record<string, string> = {};
     for (const row of headers) {
@@ -165,21 +237,27 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
       headerMap[headerName] = row.value;
     }
 
-    // quick 261117-stu: auth fields travel only on non-oauth rows. The
-    // credential is included only when typed (empty = keep the stored blob);
-    // choosing "none" on a static row reaches the server and clears it.
-    const staticFields = isOauth
-      ? {}
-      : {
-          authType: authMode,
-          ...(authMode === "static"
-            ? {
-                authHeaderName: authHeaderName.trim() || "Authorization",
-                authValuePrefix,
-              }
-            : {}),
-          ...(authMode === "static" && credential.length > 0 ? { credential } : {}),
-        };
+    // quick 261117-stu: the credential is included only when typed (empty =
+    // keep the stored blob); choosing "none" on a static row reaches the
+    // server and clears it. Phase 270 (D-09): OAuth rows send authType +
+    // provider + reduced scopes and omit headers/static fields entirely.
+    const authFields =
+      authMode === "oauth"
+        ? {
+            authType: "oauth" as const,
+            oauthProvider,
+            ...(oauthScopes.length > 0 ? { oauthScopes: oauthScopes.join(" ") } : {}),
+          }
+        : {
+            authType: authMode,
+            ...(authMode === "static"
+              ? {
+                  authHeaderName: authHeaderName.trim() || "Authorization",
+                  authValuePrefix,
+                }
+              : {}),
+            ...(authMode === "static" && credential.length > 0 ? { credential } : {}),
+          };
 
     setError(null);
     setSaving(true);
@@ -190,8 +268,8 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
           name: trimmedName,
           url: trimmedUrl,
           transportType: transport,
-          ...(isOauth ? {} : { headers: headerMap }),
-          ...staticFields,
+          ...(authMode === "oauth" ? {} : { headers: headerMap }),
+          ...authFields,
         });
         toast.success(t("settings.mcp.dialog.updated"));
       } else {
@@ -201,8 +279,10 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
           url: trimmedUrl,
           transportType: transport,
           ...(kind === "project" ? { projectId: id ?? "" } : { workspaceId: id ?? "" }),
-          ...(Object.keys(headerMap).length > 0 ? { headers: headerMap } : {}),
-          ...staticFields,
+          ...(authMode !== "oauth" && Object.keys(headerMap).length > 0
+            ? { headers: headerMap }
+            : {}),
+          ...authFields,
         });
         toast.success(t("settings.mcp.dialog.created"));
       }
@@ -400,77 +480,149 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
           ) : null}
         </div>
 
-        {isOauth ? (
-          <p className="text-sm text-muted-foreground">{t("settings.mcp.dialog.oauthNote")}</p>
-        ) : (
-          <>
-            <div className="space-y-2">
-              <p className="text-sm font-medium">{t("settings.mcp.dialog.authentication")}</p>
-              <RadioGroup
-                value={authMode}
-                onValueChange={(value) => setAuthMode(value === "static" ? "static" : "none")}
-                aria-label={t("settings.mcp.dialog.authentication")}
-                className="flex gap-4"
-              >
-                <div className="flex items-center gap-2">
-                  <RadioGroupItem value="none" id="mcp-auth-none" />
-                  <Label htmlFor="mcp-auth-none">{t("settings.mcp.dialog.authNone")}</Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <RadioGroupItem value="static" id="mcp-auth-static" />
-                  <Label htmlFor="mcp-auth-static">{t("settings.mcp.dialog.authStatic")}</Label>
-                </div>
-              </RadioGroup>
+        <div className="space-y-2">
+          <p className="text-sm font-medium">{t("settings.mcp.dialog.authentication")}</p>
+          <RadioGroup
+            value={authMode}
+            onValueChange={(value) =>
+              setAuthMode(value === "static" ? "static" : value === "oauth" ? "oauth" : "none")
+            }
+            aria-label={t("settings.mcp.dialog.authentication")}
+            className="flex gap-4"
+          >
+            <div className="flex items-center gap-2">
+              <RadioGroupItem value="none" id="mcp-auth-none" />
+              <Label htmlFor="mcp-auth-none">{t("settings.mcp.dialog.authNone")}</Label>
+            </div>
+            <div className="flex items-center gap-2">
+              <RadioGroupItem value="static" id="mcp-auth-static" />
+              <Label htmlFor="mcp-auth-static">{t("settings.mcp.dialog.authStatic")}</Label>
+            </div>
+            <div className="flex items-center gap-2">
+              <RadioGroupItem value="oauth" id="mcp-auth-oauth" />
+              <Label htmlFor="mcp-auth-oauth">{t("settings.mcp.dialog.authOauth")}</Label>
+            </div>
+          </RadioGroup>
 
-              {authMode === "static" ? (
+          {authMode === "oauth" ? (
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <Label htmlFor="mcp-oauth-provider">
+                  {t("settings.mcp.dialog.oauthProvider")}
+                </Label>
+                <NativeSelect
+                  id="mcp-oauth-provider"
+                  value={oauthProvider}
+                  onChange={(event) => handleProviderChange(event.target.value)}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">—</option>
+                  {oauthProvider !== "" && !providerIds.includes(oauthProvider) ? (
+                    <option value={oauthProvider}>
+                      {t(`settings.mcp.oauth.provider.${oauthProvider}`)}
+                    </option>
+                  ) : null}
+                  {providerIds.map((id) => (
+                    <option key={id} value={id}>
+                      {t(`settings.mcp.oauth.provider.${id}`)}
+                    </option>
+                  ))}
+                </NativeSelect>
+                {providersUnavailable ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("settings.mcp.dialog.oauthProvidersUnavailable")}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-sm font-medium">{t("settings.mcp.dialog.oauthScopes")}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t("settings.mcp.dialog.oauthScopesHint")}
+                </p>
+                {selectedScopeOptions.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("settings.mcp.oauth.noScopes")}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {selectedScopeOptions.map((scope, index) => {
+                      const scopeId = `mcp-oauth-scope-${index}`;
+                      return (
+                        <div key={scope} className="flex items-center gap-2">
+                          <Checkbox
+                            id={scopeId}
+                            checked={oauthScopes.includes(scope)}
+                            onCheckedChange={(checked) =>
+                              setOauthScopes((current) =>
+                                checked === true
+                                  ? current.includes(scope)
+                                    ? current
+                                    : [...current, scope]
+                                  : current.filter((item) => item !== scope),
+                              )
+                            }
+                          />
+                          <Label htmlFor={scopeId} className="font-normal break-all">
+                            {scope}
+                          </Label>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : authMode === "static" ? (
+            <div className="space-y-2">
+              <Label htmlFor="mcp-credential">
+                {t("settings.mcp.dialog.credential")}
+              </Label>
+              <Input
+                id="mcp-credential"
+                type="password"
+                autoComplete="new-password"
+                value={credential}
+                onChange={(event) => setCredential(event.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                {connection?.hasCredential
+                  ? t("settings.mcp.dialog.credentialConfigured")
+                  : t("settings.mcp.dialog.credentialHint")}
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="mcp-credential">
-                    {t("settings.mcp.dialog.credential")}
+                  <Label htmlFor="mcp-auth-header-name">
+                    {t("settings.mcp.dialog.authHeaderName")}
                   </Label>
                   <Input
-                    id="mcp-credential"
-                    type="password"
-                    autoComplete="new-password"
-                    value={credential}
-                    onChange={(event) => setCredential(event.target.value)}
+                    id="mcp-auth-header-name"
+                    value={authHeaderName}
+                    onChange={(event) => setAuthHeaderName(event.target.value)}
+                    autoComplete="off"
                   />
-                  <p className="text-xs text-muted-foreground">
-                    {connection?.hasCredential
-                      ? t("settings.mcp.dialog.credentialConfigured")
-                      : t("settings.mcp.dialog.credentialHint")}
-                  </p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="mcp-auth-header-name">
-                        {t("settings.mcp.dialog.authHeaderName")}
-                      </Label>
-                      <Input
-                        id="mcp-auth-header-name"
-                        value={authHeaderName}
-                        onChange={(event) => setAuthHeaderName(event.target.value)}
-                        autoComplete="off"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="mcp-auth-value-prefix">
-                        {t("settings.mcp.dialog.authValuePrefix")}
-                      </Label>
-                      <Input
-                        id="mcp-auth-value-prefix"
-                        value={authValuePrefix}
-                        onChange={(event) => setAuthValuePrefix(event.target.value)}
-                        autoComplete="off"
-                      />
-                    </div>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {t("settings.mcp.dialog.authShapeHint")}
-                  </p>
                 </div>
-              ) : null}
+                <div className="space-y-2">
+                  <Label htmlFor="mcp-auth-value-prefix">
+                    {t("settings.mcp.dialog.authValuePrefix")}
+                  </Label>
+                  <Input
+                    id="mcp-auth-value-prefix"
+                    value={authValuePrefix}
+                    onChange={(event) => setAuthValuePrefix(event.target.value)}
+                    autoComplete="off"
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("settings.mcp.dialog.authShapeHint")}
+              </p>
             </div>
+          ) : null}
+        </div>
 
-            <div className="space-y-2">
+        {authMode !== "oauth" ? (
+          <div className="space-y-2">
             <p className="text-sm font-medium">{t("settings.mcp.dialog.headers")}</p>
             {headers.map((row, index) => (
               <div key={index} className="flex items-center gap-2">
@@ -517,9 +669,17 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
             >
               {t("settings.mcp.dialog.addHeader")}
             </Button>
-            </div>
-          </>
-        )}
+          </div>
+        ) : null}
+
+        {oauthRetargetWarning ? (
+          <p
+            role="status"
+            className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300"
+          >
+            {t("settings.mcp.dialog.oauthRetargetWarning")}
+          </p>
+        ) : null}
 
         {error ? (
           <p role="alert" className="text-sm text-destructive">
