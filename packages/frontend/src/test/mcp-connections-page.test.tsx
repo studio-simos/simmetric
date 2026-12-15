@@ -30,12 +30,28 @@ vi.mock("sonner", () => ({
   },
 }));
 
+const { listOptionsSpy } = vi.hoisted(() => ({ listOptionsSpy: vi.fn() }));
+vi.mock("@/queries/use-mcp-connections", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/queries/use-mcp-connections")>();
+  return {
+    ...actual,
+    useMcpConnectionList: (
+      enabled: boolean,
+      options?: Parameters<typeof actual.useMcpConnectionList>[1],
+    ) => {
+      listOptionsSpy(enabled, options);
+      return actual.useMcpConnectionList(enabled, options);
+    },
+  };
+});
+
 const fetchMock = vi.fn();
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
   toastSuccess.mockReset();
   toastError.mockReset();
+  listOptionsSpy.mockReset();
   setToken("jwt");
 });
 afterEach(() => {
@@ -74,6 +90,14 @@ interface ConnectionFixture {
   lastError: string | null;
   headers: Record<string, string>;
   authType: string;
+  oauthProvider: string | null;
+  oauthStatus: string;
+  oauthErrorSummary: string | null;
+  tokenExpiresAt: string | null;
+  oauthScopes: string[];
+  updatedAt: string | null;
+  credentialsEncrypted?: string;
+  oauthError?: string;
 }
 
 function defaultConnections(): ConnectionFixture[] {
@@ -91,6 +115,12 @@ function defaultConnections(): ConnectionFixture[] {
       lastError: null,
       headers: {},
       authType: "static",
+      oauthProvider: null,
+      oauthStatus: "none",
+      oauthErrorSummary: null,
+      tokenExpiresAt: null,
+      oauthScopes: [],
+      updatedAt: "2026-12-15T12:00:00.000Z",
     },
     {
       id: "c2",
@@ -105,9 +135,45 @@ function defaultConnections(): ConnectionFixture[] {
       lastError: "Connection refused",
       headers: {},
       authType: "none",
+      oauthProvider: null,
+      oauthStatus: "none",
+      oauthErrorSummary: null,
+      tokenExpiresAt: null,
+      oauthScopes: [],
+      updatedAt: "2026-12-15T12:00:00.000Z",
     },
   ];
 }
+
+function oauthRow(
+  overrides: Partial<ConnectionFixture> & { id: string; name: string },
+): ConnectionFixture {
+  return {
+    ...defaultConnections()[1]!,
+    url: "https://oauth.example/mcp",
+    enabled: true,
+    projectId: "p1",
+    workspaceId: null,
+    liveStatus: "disconnected",
+    toolCount: 0,
+    lastError: null,
+    headers: {},
+    authType: "oauth",
+    oauthProvider: "google",
+    oauthStatus: "none",
+    oauthErrorSummary: null,
+    tokenExpiresAt: null,
+    oauthScopes: [],
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+const defaultProviders = [
+  { id: "google", configured: true },
+  { id: "microsoft", configured: true },
+  { id: "slack", configured: true },
+];
 
 let connections: ConnectionFixture[] = defaultConnections();
 const projects = [{ id: "p1", name: "Progetto A" }];
@@ -168,7 +234,7 @@ function renderPage(initialEntries: string[] = ["/mcp-connections"]) {
 
 function setup(
   handler: Handler = () => undefined,
-  permissions = ["admin:settings"],
+  permissions = ["admin:settings", "mcp:oauth:manage"],
   initialEntries?: string[],
 ) {
   fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
@@ -176,6 +242,9 @@ function setup(
     if (handled) return handled;
     if (url === "/api/auth/me") return ok(me(permissions));
     if (url === "/api/mcp-connections/statuses") return ok(connections);
+    if (url === "/api/mcp-connections/oauth/providers") {
+      return ok({ providers: defaultProviders, scopeOptions: {} });
+    }
     if (url === "/api/projects") return ok(projects);
     if (url === "/api/workspaces") return ok(workspaces);
     return ok({});
@@ -401,6 +470,96 @@ describe("McpConnectionsPage", () => {
       expect((router.state.location.search as Record<string, unknown>)["oauth"]).toBeUndefined(),
     );
     expect(router.state.location.search).not.toHaveProperty("oauth");
+  });
+
+  it("mostra il badge OAuth per ogni stato e lascia il liveStatus alle righe non OAuth", async () => {
+    connections = [
+      ...defaultConnections(),
+      oauthRow({ id: "c-none", name: "OAuth None", oauthStatus: "none" }),
+      oauthRow({ id: "c-pending", name: "OAuth Pending", oauthStatus: "pending" }),
+      oauthRow({ id: "c-authorized", name: "OAuth Authorized", oauthStatus: "authorized" }),
+      oauthRow({ id: "c-expiring", name: "OAuth Expiring", oauthStatus: "expiring" }),
+      oauthRow({
+        id: "c-error",
+        name: "OAuth Error",
+        oauthStatus: "error",
+        oauthErrorSummary: "Access denied",
+      }),
+    ];
+    setup();
+
+    expect(within(await card("OAuth None")).getByText("Da connettere")).toBeInTheDocument();
+    expect(within(await card("OAuth Pending")).getByText("In attesa")).toBeInTheDocument();
+    expect(within(await card("OAuth Authorized")).getByText("Connesso")).toBeInTheDocument();
+    expect(within(await card("OAuth Expiring")).getByText("Da rinnovare")).toBeInTheDocument();
+    const errorRow = await card("OAuth Error");
+    expect(within(errorRow).getByText("Errore")).toBeInTheDocument();
+    expect(within(errorRow).getByText("Access denied")).toBeInTheDocument();
+    expect(within(await card("Documenti")).getByText("Collegata")).toBeInTheDocument();
+  });
+
+  it("Connect avvia oauth/start, naviga verso authorizeUrl e rilegge gli status", async () => {
+    connections = [oauthRow({ id: "c-connect", name: "OAuth Connect", oauthStatus: "none" })];
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c-connect/oauth/start" && init.method === "POST") {
+        return Promise.resolve(
+          ok({ authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=abc" }),
+        );
+      }
+      return undefined;
+    });
+
+    const row = await card("OAuth Connect");
+    fireEvent.click(within(row).getByRole("button", { name: "Connetti" }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          (call) => String(call[0]) === "/api/mcp-connections/c-connect/oauth/start",
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?state=abc"),
+    );
+    await waitFor(() => {
+      const statusCalls = fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === "/api/mcp-connections/statuses",
+      );
+      expect(statusCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("disabilita Connect con una spiegazione quando il provider non è configurato", async () => {
+    connections = [oauthRow({ id: "c-unconfigured", name: "OAuth Unconfigured" })];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(ok({ providers: [{ id: "google", configured: false }], scopeOptions: {} }))
+        : undefined,
+    );
+
+    const row = await card("OAuth Unconfigured");
+    expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(within(row).getByText(/non è configurato/)).toBeInTheDocument();
+  });
+
+  it("senza mcp:oauth:manage non chiede i provider e spiega che serve il permesso", async () => {
+    connections = [oauthRow({ id: "c-perm", name: "OAuth Permit" })];
+    setup(undefined, ["admin:settings"]);
+
+    const row = await card("OAuth Permit");
+    expect(within(row).getByText(/mcp:oauth:manage/)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Connetti" })).toBeNull();
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls).not.toContain("/api/mcp-connections/oauth/providers");
+  });
+
+  it("chiama la lista con polling: true", async () => {
+    setup();
+    await card("Documenti");
+    expect(listOptionsSpy).toHaveBeenCalledWith(true, { polling: true });
   });
 });
 

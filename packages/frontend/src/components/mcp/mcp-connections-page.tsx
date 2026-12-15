@@ -30,13 +30,15 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
-import type { McpConnection } from "@/lib/mcp-types";
+import type { McpConnection, McpOauthProviderReadiness } from "@/lib/mcp-types";
 import { queryKeys } from "@/lib/query-keys";
 import type { OauthReturn } from "@/lib/settings-panel-props";
 import { useMe } from "@/queries/use-auth";
 import {
   useDeleteMcpConnection,
   useMcpConnectionList,
+  useMcpOauthProviders,
+  useStartMcpOauth,
   useTestMcpConnection,
   useToggleMcpConnection,
 } from "@/queries/use-mcp-connections";
@@ -65,7 +67,11 @@ export function McpConnectionsPage({
   const queryClient = useQueryClient();
   const me = useMe();
   const isAdmin = (me.data?.permissions ?? []).includes("admin:settings");
-  const query = useMcpConnectionList(isAdmin);
+  // Phase 270 (D-06, Pitfall 6): OAuth lifecycle routes require their own
+  // permission, separate from the admin:settings monolith.
+  const canManageOauth = (me.data?.permissions ?? []).includes("mcp:oauth:manage");
+  const query = useMcpConnectionList(isAdmin, { polling: isAdmin });
+  const providersQuery = useMcpOauthProviders(isAdmin && canManageOauth);
   const consumedOauth = useRef<OauthReturn | undefined>(undefined);
 
   // D-01/D-02: `?oauth=` is presentation only — it drives a localized outcome
@@ -209,6 +215,10 @@ export function McpConnectionsPage({
               destinationsLoading,
               t,
             )}
+            canManageOauth={canManageOauth}
+            providers={providersQuery.data?.providers}
+            providersLoading={providersQuery.isLoading}
+            providersError={providersQuery.isError}
           />
         ))}
       </ul>
@@ -281,18 +291,65 @@ function destinationLabel(
   return loading ? t("common.loading") : t("settings.mcp.targetUnknown");
 }
 
+/**
+ * Phase 270 (D-06): readiness is true only when the provider entry exists and
+ * is configured; a loading or failed readiness read is not readiness either.
+ */
+function isProviderConfigured(
+  provider: string | null,
+  providers: McpOauthProviderReadiness[] | undefined,
+  loading: boolean,
+  error: boolean,
+): boolean {
+  if (loading || error || !provider) return false;
+  return (providers ?? []).some((entry) => entry.id === provider && entry.configured);
+}
+
+function providerLabel(provider: string | null, t: TFunction): string {
+  if (provider === "google") return t("settings.mcp.oauth.provider.google");
+  if (provider === "microsoft") return t("settings.mcp.oauth.provider.microsoft");
+  if (provider === "slack") return t("settings.mcp.oauth.provider.slack");
+  return provider ?? "";
+}
+
 function McpRow({
   connection,
   destinationLabel,
+  canManageOauth,
+  providers,
+  providersLoading,
+  providersError,
 }: {
   connection: McpConnection;
   destinationLabel: string;
+  canManageOauth: boolean;
+  providers: McpOauthProviderReadiness[] | undefined;
+  providersLoading: boolean;
+  providersError: boolean;
 }) {
   const { t } = useTranslation();
   const toggle = useToggleMcpConnection();
   const probe = useTestMcpConnection();
   const remove = useDeleteMcpConnection();
+  const oauthStart = useStartMcpOauth();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const isOauth = connection.authType === "oauth";
+  const providerReady = isProviderConfigured(
+    connection.oauthProvider,
+    providers,
+    providersLoading,
+    providersError,
+  );
+
+  const startOauth = () => {
+    if (!providerReady) return;
+    oauthStart.mutate(connection.id, {
+      onSuccess: ({ authorizeUrl }) => {
+        window.location.assign(authorizeUrl);
+      },
+      onError: (error) => toast.error(messageFor(error, t("settings.mcp.oauth.startError"))),
+    });
+  };
 
   const runTest = () => {
     probe.mutate(connection.id, {
@@ -329,9 +386,15 @@ function McpRow({
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <p className="font-medium">{connection.name}</p>
-          <Badge variant={connection.liveStatus === "connected" ? "default" : "outline"}>
-            {t(`settings.mcp.status.${connection.liveStatus}`)}
-          </Badge>
+          {isOauth ? (
+            <Badge variant={connection.oauthStatus === "authorized" ? "default" : "outline"}>
+              {t(`settings.mcp.oauth.status.${connection.oauthStatus}`)}
+            </Badge>
+          ) : (
+            <Badge variant={connection.liveStatus === "connected" ? "default" : "outline"}>
+              {t(`settings.mcp.status.${connection.liveStatus}`)}
+            </Badge>
+          )}
         </div>
         <p className="mt-1 break-all text-sm text-muted-foreground">{connection.url}</p>
         <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
@@ -341,6 +404,21 @@ function McpRow({
           <span aria-hidden>·</span>
           <span>{t("settings.mcp.toolCount", { count: connection.toolCount })}</span>
         </p>
+        {isOauth && connection.oauthErrorSummary ? (
+          <p className="mt-1 text-xs text-destructive">{connection.oauthErrorSummary}</p>
+        ) : null}
+        {isOauth && !canManageOauth ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("settings.mcp.oauth.permissionRequired")}
+          </p>
+        ) : null}
+        {isOauth && canManageOauth && !providerReady ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("settings.mcp.oauth.providerNotConfigured", {
+              provider: providerLabel(connection.oauthProvider, t) || "OAuth",
+            })}
+          </p>
+        ) : null}
         {connection.lastError ? (
           <p className="mt-1 text-xs text-destructive">
             {t("settings.mcp.lastError", { message: connection.lastError })}
@@ -360,6 +438,16 @@ function McpRow({
             )
           }
         />
+        {isOauth && canManageOauth && connection.oauthStatus === "none" ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={oauthStart.isPending || !providerReady}
+            onClick={startOauth}
+          >
+            {t("settings.mcp.oauth.connect")}
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="sm"
