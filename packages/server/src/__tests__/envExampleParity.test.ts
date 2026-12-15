@@ -108,6 +108,9 @@ describe("server envSchema ↔ root .env.example parity", () => {
     // Phase 265 (TAURI-02, Pitfall 2): 133 → 134 with SERVER_HOST (optional
     // explicit listen host — unset keeps Docker's all-interfaces bind; the
     // desktop shell passes 127.0.0.1; documented in the service-ports block).
-    expect(schemaKeys.length).toBe(134);
+    // Phase 270 (270-01, CONN-01): 134 → 135 with APP_BASE_PATH (optional
+    // base-path prefix for the OAuth callback redirect; documented in the
+    // service-ports block of .env.example).
+    expect(schemaKeys.length).toBe(135);
   });
 });
