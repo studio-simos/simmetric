@@ -38,9 +38,11 @@ import {
   useDeleteMcpConnection,
   useMcpConnectionList,
   useMcpOauthProviders,
+  useRevokeMcpOauth,
   useStartMcpOauth,
   useTestMcpConnection,
   useToggleMcpConnection,
+  isStalePendingMcpConnection,
 } from "@/queries/use-mcp-connections";
 import { useProjects } from "@/queries/use-projects";
 import { useDeletedWorkspaces, useWorkspaces } from "@/queries/use-workspaces";
@@ -332,14 +334,27 @@ function McpRow({
   const probe = useTestMcpConnection();
   const remove = useDeleteMcpConnection();
   const oauthStart = useStartMcpOauth();
+  const oauthRevoke = useRevokeMcpOauth();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [revokeOpen, setRevokeOpen] = useState(false);
   const isOauth = connection.authType === "oauth";
+  const stalePending = isStalePendingMcpConnection(connection);
   const providerReady = isProviderConfigured(
     connection.oauthProvider,
     providers,
     providersLoading,
     providersError,
   );
+  const oauthStatus = connection.oauthStatus;
+  const showConnect = oauthStatus === "none";
+  const showReauthorize =
+    oauthStatus === "authorized" || oauthStatus === "expiring" || oauthStatus === "error";
+  const showRetry = oauthStatus === "error" || oauthStatus === "pending";
+  const showRevoke =
+    oauthStatus === "authorized" ||
+    oauthStatus === "expiring" ||
+    oauthStatus === "pending" ||
+    oauthStatus === "error";
 
   const startOauth = () => {
     if (!providerReady) return;
@@ -348,6 +363,19 @@ function McpRow({
         window.location.assign(authorizeUrl);
       },
       onError: (error) => toast.error(messageFor(error, t("settings.mcp.oauth.startError"))),
+    });
+  };
+
+  const confirmRevoke = () => {
+    oauthRevoke.mutate(connection.id, {
+      onSuccess: () => {
+        setRevokeOpen(false);
+        toast.success(t("settings.mcp.oauth.revoked"));
+      },
+      onError: (error) => {
+        setRevokeOpen(false);
+        toast.error(messageFor(error, t("settings.mcp.oauth.revokeError")));
+      },
     });
   };
 
@@ -407,6 +435,29 @@ function McpRow({
         {isOauth && connection.oauthErrorSummary ? (
           <p className="mt-1 text-xs text-destructive">{connection.oauthErrorSummary}</p>
         ) : null}
+        {isOauth && stalePending ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("settings.mcp.oauth.stalePendingHint")}
+          </p>
+        ) : null}
+        {isOauth ? (
+          <details className="mt-2 text-xs text-muted-foreground">
+            <summary className="cursor-pointer select-none">
+              {t("settings.mcp.oauth.scopes")}
+            </summary>
+            {connection.oauthScopes.length > 0 ? (
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {connection.oauthScopes.map((scope) => (
+                  <li key={scope} className="break-all">
+                    {scope}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1">{t("settings.mcp.oauth.noScopes")}</p>
+            )}
+          </details>
+        ) : null}
         {isOauth && !canManageOauth ? (
           <p className="mt-1 text-xs text-muted-foreground">
             {t("settings.mcp.oauth.permissionRequired")}
@@ -438,7 +489,7 @@ function McpRow({
             )
           }
         />
-        {isOauth && canManageOauth && connection.oauthStatus === "none" ? (
+        {isOauth && canManageOauth && showConnect ? (
           <Button
             type="button"
             size="sm"
@@ -446,6 +497,39 @@ function McpRow({
             onClick={startOauth}
           >
             {t("settings.mcp.oauth.connect")}
+          </Button>
+        ) : null}
+        {isOauth && canManageOauth && showReauthorize ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={oauthStart.isPending || !providerReady}
+            onClick={startOauth}
+          >
+            {t("settings.mcp.oauth.reauthorize")}
+          </Button>
+        ) : null}
+        {isOauth && canManageOauth && showRetry ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={oauthStart.isPending || !providerReady}
+            onClick={startOauth}
+          >
+            {t("settings.mcp.oauth.retry")}
+          </Button>
+        ) : null}
+        {isOauth && canManageOauth && showRevoke ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={oauthRevoke.isPending}
+            onClick={() => setRevokeOpen(true)}
+          >
+            {t("settings.mcp.oauth.revoke")}
           </Button>
         ) : null}
         <Button
@@ -486,6 +570,25 @@ function McpRow({
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={confirmDelete}>
               {t("settings.mcp.deleteConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={revokeOpen} onOpenChange={setRevokeOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("settings.mcp.oauth.revokeTitle", { name: connection.name })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("settings.mcp.oauth.revokeDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction disabled={oauthRevoke.isPending} onClick={confirmRevoke}>
+              {t("settings.mcp.oauth.revokeConfirm")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

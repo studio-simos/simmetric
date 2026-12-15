@@ -561,6 +561,240 @@ describe("McpConnectionsPage", () => {
     await card("Documenti");
     expect(listOptionsSpy).toHaveBeenCalledWith(true, { polling: true });
   });
+
+  it("mostra le azioni OAuth secondo la matrice di stato", async () => {
+    connections = [
+      oauthRow({ id: "c-m-none", name: "Matrice None", oauthStatus: "none" }),
+      oauthRow({ id: "c-m-auth", name: "Matrice Authorized", oauthStatus: "authorized" }),
+      oauthRow({ id: "c-m-exp", name: "Matrice Expiring", oauthStatus: "expiring" }),
+      oauthRow({ id: "c-m-err", name: "Matrice Error", oauthStatus: "error" }),
+      oauthRow({
+        id: "c-m-pend",
+        name: "Matrice Pending",
+        oauthStatus: "pending",
+        updatedAt: new Date().toISOString(),
+      }),
+    ];
+    setup();
+
+    const none = await card("Matrice None");
+    expect(within(none).getByRole("button", { name: "Connetti" })).toBeInTheDocument();
+    expect(within(none).queryByRole("button", { name: "Reautorizza" })).toBeNull();
+    expect(within(none).queryByRole("button", { name: "Riprova" })).toBeNull();
+    expect(within(none).queryByRole("button", { name: "Revoca" })).toBeNull();
+    expect(within(none).getByRole("button", { name: "Prova Matrice None" })).toBeInTheDocument();
+
+    const authorized = await card("Matrice Authorized");
+    expect(within(authorized).getByRole("button", { name: "Reautorizza" })).toBeInTheDocument();
+    expect(within(authorized).getByRole("button", { name: "Revoca" })).toBeInTheDocument();
+    expect(within(authorized).queryByRole("button", { name: "Connetti" })).toBeNull();
+    expect(within(authorized).queryByRole("button", { name: "Riprova" })).toBeNull();
+    expect(
+      within(authorized).getByRole("button", { name: "Prova Matrice Authorized" }),
+    ).toBeInTheDocument();
+
+    const expiring = await card("Matrice Expiring");
+    expect(within(expiring).getByRole("button", { name: "Reautorizza" })).toBeInTheDocument();
+    expect(within(expiring).getByRole("button", { name: "Revoca" })).toBeInTheDocument();
+    expect(within(expiring).queryByRole("button", { name: "Riprova" })).toBeNull();
+    expect(within(expiring).queryByRole("button", { name: "Connetti" })).toBeNull();
+
+    const error = await card("Matrice Error");
+    expect(within(error).getByRole("button", { name: "Reautorizza" })).toBeInTheDocument();
+    expect(within(error).getByRole("button", { name: "Riprova" })).toBeInTheDocument();
+    expect(within(error).getByRole("button", { name: "Revoca" })).toBeInTheDocument();
+    expect(within(error).queryByRole("button", { name: "Connetti" })).toBeNull();
+    expect(within(error).getByRole("button", { name: "Prova Matrice Error" })).toBeInTheDocument();
+
+    const pending = await card("Matrice Pending");
+    expect(within(pending).getByRole("button", { name: "Riprova" })).toBeInTheDocument();
+    expect(within(pending).getByRole("button", { name: "Revoca" })).toBeInTheDocument();
+    expect(within(pending).queryByRole("button", { name: "Connetti" })).toBeNull();
+    expect(within(pending).queryByRole("button", { name: "Reautorizza" })).toBeNull();
+    expect(within(pending).getByRole("button", { name: "Prova Matrice Pending" })).toBeInTheDocument();
+  });
+
+  it("Reauthorize e Retry avviano oauth/start e navigano verso authorizeUrl", async () => {
+    connections = [
+      oauthRow({ id: "c-reauth", name: "OAuth Reauth", oauthStatus: "authorized" }),
+      oauthRow({ id: "c-retry", name: "OAuth Retry", oauthStatus: "error" }),
+    ];
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c-reauth/oauth/start" && init.method === "POST") {
+        return Promise.resolve(ok({ authorizeUrl: "https://accounts.google.com/auth?reauth=1" }));
+      }
+      if (url === "/api/mcp-connections/c-retry/oauth/start" && init.method === "POST") {
+        return Promise.resolve(ok({ authorizeUrl: "https://accounts.google.com/auth?retry=1" }));
+      }
+      return undefined;
+    });
+
+    fireEvent.click(
+      within(await card("OAuth Reauth")).getByRole("button", { name: "Reautorizza" }),
+    );
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://accounts.google.com/auth?reauth=1"),
+    );
+
+    fireEvent.click(within(await card("OAuth Retry")).getByRole("button", { name: "Riprova" }));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://accounts.google.com/auth?retry=1"),
+    );
+  });
+
+  it("Revoca chiede conferma, chiama DELETE oauth e aggiorna gli status", async () => {
+    connections = [
+      oauthRow({ id: "c-revoke", name: "OAuth Revoke", oauthStatus: "authorized" }),
+    ];
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c-revoke/oauth" && init.method === "DELETE") {
+        connections = connections.map((row) =>
+          row.id === "c-revoke" ? { ...row, oauthStatus: "none", enabled: false } : row,
+        );
+        return Promise.resolve(ok({ revoked: true }));
+      }
+      return undefined;
+    });
+
+    const row = await card("OAuth Revoke");
+    fireEvent.click(within(row).getByRole("button", { name: "Revoca" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/Revocare l'accesso a OAuth Revoke\?/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoca" }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]) === "/api/mcp-connections/c-revoke/oauth" &&
+            (call[1] as RequestInit).method === "DELETE",
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Accesso revocato"));
+    await waitFor(() => {
+      const statusCalls = fetchMock.mock.calls.filter(
+        (call) => String(call[0]) === "/api/mcp-connections/statuses",
+      );
+      expect(statusCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("mostra l'errore se la revoca fallisce", async () => {
+    connections = [
+      oauthRow({ id: "c-revoke-err", name: "OAuth Revoke Fail", oauthStatus: "authorized" }),
+    ];
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c-revoke-err/oauth" && init.method === "DELETE") {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          statusText: "Error",
+          json: async () => ({ error: { code: "internal", message: "revoca negata" } }),
+        } as Response);
+      }
+      return undefined;
+    });
+
+    const row = await card("OAuth Revoke Fail");
+    fireEvent.click(within(row).getByRole("button", { name: "Revoca" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoca" }));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("revoca negata"));
+  });
+
+  it("mostra gli scope in un pannello collassabile senza materiale segreto", async () => {
+    connections = [
+      oauthRow({
+        id: "c-scopes",
+        name: "OAuth Scopes",
+        oauthStatus: "authorized",
+        oauthScopes: ["drive.readonly", "gmail.readonly"],
+        credentialsEncrypted: "SECRET-BLOB",
+        oauthError: "RAW-TOKEN-LEAK",
+      }),
+      oauthRow({ id: "c-no-scopes", name: "OAuth NoScopes", oauthStatus: "authorized" }),
+    ];
+    setup();
+
+    const withScopes = await card("OAuth Scopes");
+    const details = withScopes.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details?.querySelector("summary")?.textContent).toBe("Scope concessi");
+    expect(within(withScopes).getByText("drive.readonly")).toBeInTheDocument();
+    expect(within(withScopes).getByText("gmail.readonly")).toBeInTheDocument();
+    expect(within(withScopes).queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText(/SECRET-BLOB/)).toBeNull();
+    expect(screen.queryByText(/RAW-TOKEN-LEAK/)).toBeNull();
+
+    const noScopes = await card("OAuth NoScopes");
+    expect(within(noScopes).getByText("Nessuno scope concesso")).toBeInTheDocument();
+  });
+
+  it("mostra il suggerimento di recupero per un pending più vecchio di 10 minuti", async () => {
+    const stale = new Date(Date.now() - 11 * 60_000).toISOString();
+    connections = [
+      oauthRow({
+        id: "c-stale",
+        name: "OAuth Stale",
+        oauthStatus: "pending",
+        updatedAt: stale,
+      }),
+    ];
+    setup();
+
+    const row = await card("OAuth Stale");
+    expect(within(row).getByText(/più di 10 minuti/)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Riprova" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Revoca" })).toBeInTheDocument();
+  });
+
+  it("non mostra il suggerimento stale per un pending recente", async () => {
+    connections = [
+      oauthRow({
+        id: "c-fresh",
+        name: "OAuth Fresh",
+        oauthStatus: "pending",
+        updatedAt: new Date().toISOString(),
+      }),
+    ];
+    setup();
+
+    const row = await card("OAuth Fresh");
+    expect(within(row).queryByText(/più di 10 minuti/)).toBeNull();
+    expect(within(row).getByRole("button", { name: "Riprova" })).toBeInTheDocument();
+  });
+
+  it("senza mcp:oauth:manage nasconde tutte le azioni OAuth", async () => {
+    connections = [
+      oauthRow({ id: "c-perm-auth", name: "Perm Authorized", oauthStatus: "authorized" }),
+      oauthRow({ id: "c-perm-err", name: "Perm Error", oauthStatus: "error" }),
+      oauthRow({
+        id: "c-perm-pend",
+        name: "Perm Pending",
+        oauthStatus: "pending",
+        updatedAt: new Date().toISOString(),
+      }),
+    ];
+    setup(undefined, ["admin:settings"]);
+
+    const authorized = await card("Perm Authorized");
+    expect(within(authorized).queryByRole("button", { name: "Reautorizza" })).toBeNull();
+    expect(within(authorized).queryByRole("button", { name: "Revoca" })).toBeNull();
+    expect(within(authorized).getByText(/mcp:oauth:manage/)).toBeInTheDocument();
+
+    const error = await card("Perm Error");
+    expect(within(error).queryByRole("button", { name: "Riprova" })).toBeNull();
+    expect(within(error).queryByRole("button", { name: "Reautorizza" })).toBeNull();
+
+    const pending = await card("Perm Pending");
+    expect(within(pending).queryByRole("button", { name: "Riprova" })).toBeNull();
+    expect(within(pending).queryByRole("button", { name: "Revoca" })).toBeNull();
+  });
 });
 
 it("filtra sul workspace attivo e nomina le destinazioni eliminate quando mostra tutti", async () => {
