@@ -1802,6 +1802,7 @@
   "settings.mcp.dialog.oauthScopes": "OAuth-Berechtigungen",
   "settings.mcp.dialog.oauthScopesHint": "Sie können die Standardberechtigungen des Anbieters nur einschränken. Wählen Sie die Berechtigungen, die diese Verbindung anfordern darf.",
   "settings.mcp.dialog.oauthProviderRequired": "Wählen Sie einen OAuth-Anbieter.",
+  "settings.mcp.dialog.oauthScopesRequired": "Wählen Sie mindestens einen OAuth-Scope aus.",
   "settings.mcp.dialog.oauthRetargetWarning": "Das Ändern von URL, Anbieter oder Authentifizierungstyp löscht die gespeicherte Autorisierung. Sie müssen die Verbindung nach dem Speichern erneut verbinden.",
   "settings.mcp.dialog.oauthProvidersUnavailable": "Auf diesem Server ist kein OAuth-Anbieter konfiguriert.",
   "settings.mcp.dialog.submitCreate": "Verbindung hinzufügen",

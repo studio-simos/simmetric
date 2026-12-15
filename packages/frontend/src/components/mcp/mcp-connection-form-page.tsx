@@ -229,6 +229,12 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
       setError(t("settings.mcp.dialog.oauthProviderRequired"));
       return;
     }
+    // Phase 270 (WR-03): an empty selection must not fall back to all provider
+    // defaults on create or silently keep the stored scopes on edit.
+    if (authMode === "oauth" && oauthScopes.length === 0) {
+      setError(t("settings.mcp.dialog.oauthScopesRequired"));
+      return;
+    }
 
     const headerMap: Record<string, string> = {};
     for (const row of headers) {
@@ -240,13 +246,15 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
     // quick 261117-stu: the credential is included only when typed (empty =
     // keep the stored blob); choosing "none" on a static row reaches the
     // server and clears it. Phase 270 (D-09): OAuth rows send authType +
-    // provider + reduced scopes and omit headers/static fields entirely.
+    // provider + the explicit scope selection and omit headers/static fields
+    // entirely. WR-03: always send the selection (validation above guarantees
+    // it is non-empty), never omit it and let the server expand to defaults.
     const authFields =
       authMode === "oauth"
         ? {
             authType: "oauth" as const,
             oauthProvider,
-            ...(oauthScopes.length > 0 ? { oauthScopes: oauthScopes.join(" ") } : {}),
+            oauthScopes: oauthScopes.join(" "),
           }
         : {
             authType: authMode,

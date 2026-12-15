@@ -359,6 +359,7 @@ it("in modifica non invia gli header di una connessione OAuth", async () => {
   expect(body).not.toHaveProperty("headers");
   expect(body.authType).toBe("oauth");
   expect(body.oauthProvider).toBe("google");
+  expect(body.oauthScopes).toBe("https://www.googleapis.com/auth/gmail.readonly");
 });
 
 it("mostra il messaggio del server", async () => {
@@ -539,4 +540,49 @@ it("non salva una connessione OAuth senza provider", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Scegli un provider OAuth.");
   expect(writeTo("/mcp-connections")).toHaveLength(0);
   expect(router.state.location.pathname).toBe("/mcp-connections/new");
+});
+
+it("non crea una connessione OAuth se tutti gli scope sono deselezionati", async () => {
+  const router = renderCreatePage();
+  await fillForm();
+  await pickDestination("project:p1", /Progetto A/);
+  fireEvent.click(screen.getByLabelText("OAuth"));
+  const providerSelect = await screen.findByLabelText("Provider OAuth");
+  await screen.findByRole("option", { name: "Microsoft" });
+  await waitFor(() => expect(providerSelect).toHaveProperty("value", "google"));
+
+  const readScope = await screen.findByRole("checkbox", {
+    name: "https://www.googleapis.com/auth/gmail.readonly",
+  });
+  const sendScope = await screen.findByRole("checkbox", {
+    name: "https://www.googleapis.com/auth/gmail.send",
+  });
+  expect(readScope).toBeChecked();
+  expect(sendScope).toBeChecked();
+  fireEvent.click(readScope);
+  fireEvent.click(sendScope);
+  fireEvent.click(screen.getByRole("button", { name: "Aggiungi connessione" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Seleziona almeno uno scope OAuth.",
+  );
+  expect(writeTo("/mcp-connections")).toHaveLength(0);
+  expect(router.state.location.pathname).toBe("/mcp-connections/new");
+});
+
+it("in modifica non salva una connessione OAuth se tutti gli scope sono deselezionati", async () => {
+  const router = renderEditPage("c2");
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
+  const readScope = await screen.findByRole("checkbox", {
+    name: "https://www.googleapis.com/auth/gmail.readonly",
+  });
+  expect(readScope).toBeChecked();
+  fireEvent.click(readScope);
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Seleziona almeno uno scope OAuth.",
+  );
+  expect(writeTo("/mcp-connections/c2")).toHaveLength(0);
+  expect(router.state.location.pathname).toBe("/mcp-connections/c2/edit");
 });

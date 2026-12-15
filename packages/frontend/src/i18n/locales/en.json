@@ -1802,6 +1802,7 @@
   "settings.mcp.dialog.oauthScopes": "OAuth scopes",
   "settings.mcp.dialog.oauthScopesHint": "You can only reduce the provider's default scopes. Select the scopes this connection may request.",
   "settings.mcp.dialog.oauthProviderRequired": "Choose an OAuth provider.",
+  "settings.mcp.dialog.oauthScopesRequired": "Select at least one OAuth scope.",
   "settings.mcp.dialog.oauthRetargetWarning": "Changing the URL, provider or authentication type will clear the saved authorization. You will need to reconnect this connection after saving.",
   "settings.mcp.dialog.oauthProvidersUnavailable": "No OAuth provider is configured on this server.",
   "settings.mcp.dialog.submitCreate": "Add connection",

@@ -1830,6 +1830,7 @@
   "settings.mcp.dialog.oauthScopes": "Portées OAuth",
   "settings.mcp.dialog.oauthScopesHint": "Vous pouvez uniquement réduire les portées par défaut du fournisseur. Sélectionnez les portées que cette connexion peut demander.",
   "settings.mcp.dialog.oauthProviderRequired": "Choisissez un fournisseur OAuth.",
+  "settings.mcp.dialog.oauthScopesRequired": "Sélectionnez au moins une étendue OAuth.",
   "settings.mcp.dialog.oauthRetargetWarning": "Modifier l'URL, le fournisseur ou le type d'authentification efface l'autorisation enregistrée. Vous devrez reconnecter cette connexion après l'enregistrement.",
   "settings.mcp.dialog.oauthProvidersUnavailable": "Aucun fournisseur OAuth n'est configuré sur ce serveur.",
   "settings.mcp.dialog.submitCreate": "Ajouter la connexion",

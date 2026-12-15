@@ -1830,6 +1830,7 @@
   "settings.mcp.dialog.oauthScopes": "Permisos OAuth",
   "settings.mcp.dialog.oauthScopesHint": "Solo puedes reducir los permisos predeterminados del proveedor. Selecciona los permisos que esta conexión puede solicitar.",
   "settings.mcp.dialog.oauthProviderRequired": "Elige un proveedor OAuth.",
+  "settings.mcp.dialog.oauthScopesRequired": "Selecciona al menos un alcance OAuth.",
   "settings.mcp.dialog.oauthRetargetWarning": "Cambiar la URL, el proveedor o el tipo de autenticación borrará la autorización guardada. Tendrás que reconectar la conexión después de guardar.",
   "settings.mcp.dialog.oauthProvidersUnavailable": "No hay ningún proveedor OAuth configurado en este servidor.",
   "settings.mcp.dialog.submitCreate": "Añadir conexión",

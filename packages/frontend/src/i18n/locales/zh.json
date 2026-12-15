@@ -1802,6 +1802,7 @@
   "settings.mcp.dialog.oauthScopes": "OAuth 范围",
   "settings.mcp.dialog.oauthScopesHint": "只能缩减提供商的默认范围。请选择此连接可以请求的范围。",
   "settings.mcp.dialog.oauthProviderRequired": "请选择 OAuth 提供商。",
+  "settings.mcp.dialog.oauthScopesRequired": "请至少选择一个 OAuth 权限范围。",
   "settings.mcp.dialog.oauthRetargetWarning": "更改 URL、提供商或身份验证类型将清除已保存的授权。保存后需要重新连接此连接。",
   "settings.mcp.dialog.oauthProvidersUnavailable": "此服务器上未配置任何 OAuth 提供商。",
   "settings.mcp.dialog.submitCreate": "添加连接",

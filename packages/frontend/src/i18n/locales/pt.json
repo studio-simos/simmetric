@@ -1830,6 +1830,7 @@
   "settings.mcp.dialog.oauthScopes": "Escopos OAuth",
   "settings.mcp.dialog.oauthScopesHint": "Você só pode reduzir os escopos padrão do provedor. Selecione os escopos que esta conexão pode solicitar.",
   "settings.mcp.dialog.oauthProviderRequired": "Escolha um provedor OAuth.",
+  "settings.mcp.dialog.oauthScopesRequired": "Selecione pelo menos um escopo OAuth.",
   "settings.mcp.dialog.oauthRetargetWarning": "Alterar a URL, o provedor ou o tipo de autenticação limpa a autorização salva. Você precisará reconectar a conexão após salvar.",
   "settings.mcp.dialog.oauthProvidersUnavailable": "Nenhum provedor OAuth está configurado neste servidor.",
   "settings.mcp.dialog.submitCreate": "Adicionar conexão",

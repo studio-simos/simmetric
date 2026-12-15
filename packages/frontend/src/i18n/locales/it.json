@@ -1802,6 +1802,7 @@
   "settings.mcp.dialog.oauthScopes": "Scope OAuth",
   "settings.mcp.dialog.oauthScopesHint": "Puoi solo ridurre gli scope predefiniti del provider. Seleziona gli scope che questa connessione può richiedere.",
   "settings.mcp.dialog.oauthProviderRequired": "Scegli un provider OAuth.",
+  "settings.mcp.dialog.oauthScopesRequired": "Seleziona almeno uno scope OAuth.",
   "settings.mcp.dialog.oauthRetargetWarning": "Cambiare URL, provider o tipo di autenticazione azzera l'autorizzazione salvata. Dopo il salvataggio dovrai riconnettere la connessione.",
   "settings.mcp.dialog.oauthProvidersUnavailable": "Nessun provider OAuth è configurato su questo server.",
   "settings.mcp.dialog.submitCreate": "Aggiungi connessione",
