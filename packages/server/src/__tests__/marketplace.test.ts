@@ -326,14 +326,14 @@ describe("POST /:entryId/install — oauth entry branch (Phase 197 D-05)", () =>
     jest.clearAllMocks();
   });
 
-  it("creates the connection as oauth + pending + provider-copied with NO auto-connect", async () => {
+  it("creates the connection as oauth + none (needs Connect) + provider-copied with NO auto-connect", async () => {
     (prisma.mcpCatalogEntry.findUnique as jest.Mock).mockResolvedValue(oauthCatalogEntry);
     (prisma.mCPConnection.findFirst as jest.Mock).mockResolvedValue(null); // no duplicate
     (prisma.mCPConnection.create as jest.Mock).mockResolvedValue({
       ...mockConnection,
       authType: "oauth",
       oauthProvider: "google",
-      oauthStatus: "pending",
+      oauthStatus: "none",
     });
 
     const res = await request(app)
@@ -344,13 +344,14 @@ describe("POST /:entryId/install — oauth entry branch (Phase 197 D-05)", () =>
     expect(res.status).toBe(201);
     expect(res.body.authType).toBe("oauth");
     expect(res.body.oauthProvider).toBe("google");
-    expect(res.body.oauthStatus).toBe("pending");
+    expect(res.body.oauthStatus).toBe("none");
 
-    // The created row carries the entry's OAuth identity + pending status.
+    // The created row carries the entry's OAuth identity + none status
+    // (D-17: needs Connect; pending only during a real oauth/start flow).
     const createData = (prisma.mCPConnection.create as jest.Mock).mock.calls[0][0].data;
     expect(createData.authType).toBe("oauth");
     expect(createData.oauthProvider).toBe("google");
-    expect(createData.oauthStatus).toBe("pending");
+    expect(createData.oauthStatus).toBe("none");
 
     // D-05: NO auto-connect until the token exists.
     expect(connectMCPServer).not.toHaveBeenCalled();
@@ -366,7 +367,7 @@ describe("POST /:entryId/install — oauth entry branch (Phase 197 D-05)", () =>
       ...mockConnection,
       authType: "oauth",
       oauthProvider: "google",
-      oauthStatus: "pending",
+      oauthStatus: "none",
       credentialsEncrypted: "should-never-leak",
       oauthError: "provider prose should never leak",
     });
@@ -381,7 +382,7 @@ describe("POST /:entryId/install — oauth entry branch (Phase 197 D-05)", () =>
     expect("oauthError" in res.body).toBe(false);
     // The non-secret oauth badge fields stay (the UI renders from them).
     expect(res.body.authType).toBe("oauth");
-    expect(res.body.oauthStatus).toBe("pending");
+    expect(res.body.oauthStatus).toBe("none");
   });
 
   it("keeps the non-oauth install byte-identical (auto-connect called exactly once)", async () => {

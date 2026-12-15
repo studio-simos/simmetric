@@ -382,8 +382,10 @@ router.post("/:entryId/install", async (req: Request, res: Response) => {
       // Phase 197 (MCPO-03 D-05): copy the entry's OAuth identity so the
       // admin completes authorization through the 195 Connect flow. Non-oauth
       // entries keep the column defaults (spread arm empty — byte-identical).
+      // Phase 270 (D-17): an install starts in "none" (needs Connect) — never a
+      // fake "pending"; only a real oauth/start flow may show pending.
       ...(catalogEntry.authType === "oauth"
-        ? { authType: "oauth", oauthProvider: catalogEntry.oauthProvider, oauthStatus: "pending" }
+        ? { authType: "oauth", oauthProvider: catalogEntry.oauthProvider, oauthStatus: "none" }
         : {}),
     };
 
