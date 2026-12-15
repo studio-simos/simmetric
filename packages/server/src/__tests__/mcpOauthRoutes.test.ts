@@ -146,6 +146,7 @@ import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
 import { connectMCPServer } from "../agent/mcpClient";
 import { getEnv } from "../config/env";
+import { resolveProvider } from "../services/oauthProviderRegistry";
 import {
   signOAuthState,
   __clearPkceVerifiersForTest,
@@ -714,5 +715,30 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
       .set(adminAuth());
 
     expect(res.status).toBe(403);
+  });
+
+  it("adds non-secret scopeOptions from the registry defaultScopes (D-08)", async () => {
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/providers")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual(["providers", "scopeOptions"]);
+    expect(Object.keys(res.body.scopeOptions).sort()).toEqual(["google", "microsoft", "slack"]);
+    expect(res.body.scopeOptions.google).toEqual(resolveProvider("google")?.defaultScopes);
+    expect(res.body.scopeOptions.microsoft).toEqual(resolveProvider("microsoft")?.defaultScopes);
+    expect(res.body.scopeOptions.slack).toEqual(resolveProvider("slack")?.defaultScopes);
+    for (const value of Object.values(res.body.scopeOptions) as unknown[]) {
+      expect(Array.isArray(value)).toBe(true);
+      for (const scope of value as unknown[]) {
+        expect(typeof scope).toBe("string");
+      }
+    }
+    // No client IDs, redirect URIs or secrets cross the wire.
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain("test-google-client-id");
+    expect(serialized).not.toContain("test-google-client-secret");
+    expect(serialized).not.toContain("clientId");
+    expect(serialized).not.toContain("redirectUri");
   });
 });

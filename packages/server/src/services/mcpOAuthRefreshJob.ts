@@ -44,15 +44,13 @@ import {
   withMcpRefreshLock,
 } from "./mcpRefreshCoordination";
 import { getEnv } from "../config/env";
+import { OAUTH_EXPIRING_WINDOW_MS } from "./mcpOauthStatus";
 
 // Phase 195 (D-12): queue name (hyphen legal per the jobQueue charset regex
 // /^[a-zA-Z0-9_.\-/]+$/ — NEVER colons, Pitfall 7); cron expression is the
 // 5-minute cadence from D-12.
 const QUEUE_NAME = "mcp-oauth-refresh";
 const CRON_EXPRESSION = "*/5 * * * *";
-
-/** Refresh window: connections whose token expires within 5 minutes. */
-const REFRESH_WINDOW_MS = 5 * 60_000;
 
 /**
  * What one refresh attempt achieved. `already-fresh` is the cross-replica race
@@ -226,7 +224,7 @@ export async function runOAuthRefreshCycle(): Promise<{ candidates: number; refr
   const expiring = await prisma.mCPConnection.findMany({
     where: {
       authType: "oauth",
-      tokenExpiresAt: { lt: new Date(Date.now() + REFRESH_WINDOW_MS) },
+      tokenExpiresAt: { lt: new Date(Date.now() + OAUTH_EXPIRING_WINDOW_MS) },
     },
   });
 

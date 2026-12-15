@@ -31,6 +31,8 @@ import { getEnv } from "../config/env";
 // quick 261117-stu: the write-only static credential is stored as a
 // plain-string AES-256-GCM blob; responses expose only `hasCredential`.
 import { encrypt } from "../services/encryptionService";
+// Phase 270 (CONN-02 D-03): derived `expiring` wire status, shared 5-min window.
+import { effectiveOauthStatus } from "../services/mcpOauthStatus";
 
 const router = Router();
 
@@ -90,8 +92,14 @@ function sanitizeMcpConnection(row: Record<string, unknown>): Record<string, unk
     // Deserialized shape (should not occur on read paths, but never throw).
     parsedHeaders = headers as Record<string, unknown>;
   }
+  // Phase 270 (CONN-02 D-03): derive the effective wire status (authorized →
+  // expiring inside the refresh window); the persisted column is never written
+  // with the derived value.
+  const persistedStatus = typeof rest["oauthStatus"] === "string" ? rest["oauthStatus"] : "none";
+  const tokenExpiresAt = rest["tokenExpiresAt"] instanceof Date ? rest["tokenExpiresAt"] : null;
   return {
     ...rest,
+    oauthStatus: effectiveOauthStatus({ oauthStatus: persistedStatus, tokenExpiresAt }),
     oauthErrorSummary: deriveOauthErrorSummary(_oe),
     headers: parsedHeaders,
     // quick 261117-stu: the ONLY credential-derived response field. The
@@ -123,8 +131,15 @@ router.get("/", async (_req: Request, res: Response) => {
 // (T-200-13 posture). Registered BEFORE the /:connectionId POST routes so
 // the "oauth" segment is never swallowed.
 router.get("/oauth/providers", requirePermission("mcp:oauth:manage"), async (_req: Request, res: Response) => {
+  const ids = ["google", "microsoft", "slack"];
   res.json({
-    providers: ["google", "microsoft", "slack"].map((id) => ({ id, configured: hasClientConfigured(id) })),
+    providers: ids.map((id) => ({ id, configured: hasClientConfigured(id) })),
+    // Phase 270 (D-08 / Open Q2): additive top-level non-secret scope options
+    // sourced from the registry's existing defaultScopes. Per-provider objects
+    // stay exactly { id, configured } — no client IDs, redirect URIs or secrets.
+    scopeOptions: Object.fromEntries(
+      ids.map((id) => [id, [...(resolveProvider(id)?.defaultScopes ?? [])]]),
+    ),
   });
 });
 
@@ -158,7 +173,7 @@ router.get("/statuses", async (_req: Request, res: Response) => {
         // the same shared helper as sanitizeMcpConnection).
         authType: c.authType,
         oauthProvider: c.oauthProvider,
-        oauthStatus: c.oauthStatus,
+        oauthStatus: effectiveOauthStatus(c),
         tokenExpiresAt: c.tokenExpiresAt,
         oauthScopes: c.oauthScopes,
         oauthErrorSummary: deriveOauthErrorSummary(c.oauthError),

@@ -133,6 +133,11 @@ jest.mock("../services/mcpProbe", () => ({
 import { decryptTokenBlob, revokeProviderToken } from "../services/oauthTokenLifecycle";
 import { resolveProvider } from "../services/oauthProviderRegistry";
 import { createPinnedMcpProbeTarget } from "../services/mcpProbe";
+import {
+  OAUTH_EXPIRING_WINDOW_MS,
+  effectiveOauthStatus,
+  isOAuthAuthorizedRow,
+} from "../services/mcpOauthStatus";
 
 const app = createApp();
 
@@ -162,7 +167,9 @@ const mockConnection = {
   oauthProvider: "google",
   oauthScopes: null,
   credentialsEncrypted: "iv:tag:ciphertext-SECRET",
-  tokenExpiresAt: new Date("2026-01-01T01:00:00.000Z"),
+  // Phase 270 (Pitfall 3): future expiry keeps the default fixture
+  // `authorized` under the derived-expiring rule.
+  tokenExpiresAt: new Date(Date.now() + 60 * 60_000),
   oauthStatus: "authorized",
   oauthError: "stale provider error",
   oauthClientId: null,
@@ -993,7 +1000,7 @@ describe("response shape — oauthErrorSummary sanitized field (D-03a)", () => {
     expect(row.authType).toBe("oauth");
     expect(row.oauthProvider).toBe("google");
     expect(row.oauthStatus).toBe("authorized");
-    expect(row.tokenExpiresAt).toBe("2026-01-01T01:00:00.000Z");
+    expect(row.tokenExpiresAt).toBe(mockConnection.tokenExpiresAt.toISOString());
     expect(row.oauthScopes).toBeNull();
     expect(row.oauthErrorSummary).toBe("stale provider error");
     // Secrets never ride the statuses payload either:
@@ -1273,5 +1280,150 @@ describe("quick 261117-stu — static credential on connection CRUD", () => {
     expect(res.body[0].authHeaderName).toBe("Authorization");
     expect(res.body[0].authValuePrefix).toBe("Bearer ");
     expect("credentialsEncrypted" in res.body[0]).toBe(false);
+  });
+});
+
+// ─── Phase 270 (CONN-02, D-03/D-04): effective OAuth status + scope options ──
+
+describe("effectiveOauthStatus (shared 5-minute window)", () => {
+  const now = Date.now();
+
+  it("returns expiring for authorized rows at or inside the window", () => {
+    expect(
+      effectiveOauthStatus({ oauthStatus: "authorized", tokenExpiresAt: new Date(now + 60_000) }, now),
+    ).toBe("expiring");
+    expect(
+      effectiveOauthStatus(
+        { oauthStatus: "authorized", tokenExpiresAt: new Date(now + OAUTH_EXPIRING_WINDOW_MS) },
+        now,
+      ),
+    ).toBe("expiring");
+  });
+
+  it("returns authorized for null expiry or farther future", () => {
+    expect(effectiveOauthStatus({ oauthStatus: "authorized", tokenExpiresAt: null }, now)).toBe(
+      "authorized",
+    );
+    expect(
+      effectiveOauthStatus(
+        { oauthStatus: "authorized", tokenExpiresAt: new Date(now + OAUTH_EXPIRING_WINDOW_MS + 1) },
+        now,
+      ),
+    ).toBe("authorized");
+  });
+
+  it("passes through none/pending/error unchanged", () => {
+    for (const status of ["none", "pending", "error"]) {
+      expect(
+        effectiveOauthStatus({ oauthStatus: status, tokenExpiresAt: new Date(now + 1_000) }, now),
+      ).toBe(status);
+    }
+  });
+});
+
+describe("isOAuthAuthorizedRow", () => {
+  it("accepts non-oauth rows", () => {
+    expect(isOAuthAuthorizedRow({ authType: "static" })).toBe(true);
+    expect(isOAuthAuthorizedRow({ authType: "none", oauthStatus: "none" })).toBe(true);
+  });
+
+  it("requires authorized status and a non-empty blob for oauth rows", () => {
+    expect(
+      isOAuthAuthorizedRow({ authType: "oauth", oauthStatus: "authorized", credentialsEncrypted: "blob" }),
+    ).toBe(true);
+    expect(
+      isOAuthAuthorizedRow({ authType: "oauth", oauthStatus: "pending", credentialsEncrypted: "blob" }),
+    ).toBe(false);
+    expect(
+      isOAuthAuthorizedRow({ authType: "oauth", oauthStatus: "authorized", credentialsEncrypted: "" }),
+    ).toBe(false);
+    expect(
+      isOAuthAuthorizedRow({ authType: "oauth", oauthStatus: "authorized", credentialsEncrypted: null }),
+    ).toBe(false);
+  });
+});
+
+describe("effective OAuth status on responses (CONN-02, D-03)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("GET /statuses emits expiring for a row expiring in one minute, authorized otherwise, secrets stripped", async () => {
+    const soon = new Date(Date.now() + 60_000);
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      { ...mockConnection, tokenExpiresAt: soon },
+      {
+        ...mockConnection,
+        id: "550e8400-e29b-41d4-a716-446655440002",
+        tokenExpiresAt: new Date(Date.now() + 24 * 60 * 60_000),
+      },
+      {
+        ...mockConnection,
+        id: "550e8400-e29b-41d4-a716-446655440003",
+        tokenExpiresAt: null,
+      },
+    ]);
+    (getConnectionStatuses as jest.Mock).mockReturnValue(new Map());
+
+    const res = await request(app)
+      .get("/api/mcp-connections/statuses")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].oauthStatus).toBe("expiring");
+    expect(res.body[1].oauthStatus).toBe("authorized");
+    expect(res.body[2].oauthStatus).toBe("authorized");
+    expect("credentialsEncrypted" in res.body[0]).toBe(false);
+    expect("oauthError" in res.body[0]).toBe(false);
+  });
+
+  it("GET / list sanitized response derives expiring", async () => {
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue([
+      { ...mockConnection, tokenExpiresAt: new Date(Date.now() + 60_000) },
+    ]);
+
+    const res = await request(app)
+      .get("/api/mcp-connections")
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].oauthStatus).toBe("expiring");
+    expect("credentialsEncrypted" in res.body[0]).toBe(false);
+    expect("oauthError" in res.body[0]).toBe(false);
+  });
+
+  it("POST create sanitized response derives expiring", async () => {
+    (prisma.mCPConnection.create as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      tokenExpiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const res = await request(app)
+      .post("/api/mcp-connections")
+      .set(adminAuth())
+      .send({
+        name: "Test MCP Server",
+        url: "http://localhost:3001/mcp",
+        projectId: "550e8400-e29b-41d4-a716-446655440001",
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.oauthStatus).toBe("expiring");
+  });
+
+  it("PUT update sanitized response derives expiring", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(mockConnection);
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({
+      ...mockConnection,
+      tokenExpiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const res = await request(app)
+      .put("/api/mcp-connections/550e8400-e29b-41d4-a716-446655440001")
+      .set(adminAuth())
+      .send({ name: "Updated Name" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.oauthStatus).toBe("expiring");
   });
 });
