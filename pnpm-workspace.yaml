@@ -180,6 +180,16 @@ overrides:
   cross-spawn@>=7.0.0 <7.1.1: 7.1.1
   "minimatch@>=11.0.0 <=11.0.9": 11.0.10
   ws@>=5.0.0 <5.2.8: 5.2.8
+  # 2026-12-15 (SECURITY, Dependabot alerts 49/50/51): css-what < 8.1.0 —
+  # stack overflow on deeply nested selectors/ASTs (parse/stringify) and
+  # scope-escape injection in stringify. Dev-only chain of the widget build:
+  # @preact/preset-vite -> vite-prerender-plugin -> node-html-parser@6 ->
+  # css-select@5 (CJS) -> css-what. 8.1.0 is ESM-only, but the project runs
+  # Node >= 26 (native require(esm)) and the export surface used by
+  # css-select@5 (parse, stringify, isTraversal, SelectorType,
+  # AttributeAction) is unchanged. No upstream fix: vite-prerender-plugin
+  # 0.5.15 still pins node-html-parser ^6.1.12, which pins css-select ^5.
+  "css-what@>=2.0.0 <8.1.0": 8.1.0
   onnxruntime-node>tar: 8.0.4
   pacote>tar: 8.0.4
   node-gyp>tar: 8.0.4
