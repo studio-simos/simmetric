@@ -522,26 +522,41 @@ describe("SpendTab", () => {
     expect(document.getElementById("spend-buckets-title")).not.toBeNull();
   });
 
-  it("truncates a long principal name inside its cell and keeps overflow on the table wrapper", async () => {
+  it("truncates long widget, connector and user principal names inside their cells and keeps overflow on the table wrapper", async () => {
     const longName = "n".repeat(120);
+    const expected = [
+      {
+        type: "widget",
+        id: "w-long",
+        ariaLabel: `Apri widget ${longName}`,
+      },
+      {
+        type: "connector",
+        id: "c-long",
+        ariaLabel: `Apri le impostazioni dei connettori per ${longName}`,
+      },
+      {
+        type: "user",
+        id: "u-long",
+        ariaLabel: `Apri le impostazioni utente per ${longName}`,
+      },
+    ] as const;
     stubFetch(
       payload({
         currencies: [
           {
             currency: "USD",
-            original: 1,
-            billed: 1,
-            principals: [
-              {
-                type: "widget",
-                id: "w-long",
-                name: longName,
-                runs: 1,
-                tokens: 1,
-                original: 1,
-                billed: 1,
-              },
-            ],
+            original: 3,
+            billed: 3,
+            principals: expected.map((principal) => ({
+              type: principal.type,
+              id: principal.id,
+              name: longName,
+              runs: 1,
+              tokens: 1,
+              original: 1,
+              billed: 1,
+            })),
           },
         ],
         buckets: zeroBuckets,
@@ -549,19 +564,22 @@ describe("SpendTab", () => {
     );
     renderTab();
 
-    const link = await screen.findByRole("link", { name: `Apri widget ${longName}` });
-    const label = within(link).getByText(longName);
-    expect(label).toHaveAttribute("title", longName);
-    expect(label.className).toContain("truncate");
-
-    const mutedId = screen.getByText("w-long");
-    expect(mutedId).toHaveAttribute("title", "w-long");
-    expect(mutedId.className).toContain("text-xs");
-    expect(mutedId.className).toContain("text-muted-foreground");
-
-    const table = screen.getByRole("table", { name: "Spese in USD" });
+    const table = await screen.findByRole("table", { name: "Spese in USD" });
     expect(table.parentElement?.className ?? "").toContain("overflow-auto");
-    expect(link.closest("td")).not.toBeNull();
+
+    for (const principal of expected) {
+      const link = screen.getByRole("link", { name: principal.ariaLabel });
+      const label = within(link).getByText(longName);
+      expect(label).toHaveAttribute("title", longName);
+      expect(label.className).toContain("truncate");
+
+      const mutedId = screen.getByText(principal.id);
+      expect(mutedId).toHaveAttribute("title", principal.id);
+      expect(mutedId.className).toContain("text-xs");
+      expect(mutedId.className).toContain("text-muted-foreground");
+
+      expect(link.closest("td")).not.toBeNull();
+    }
   });
 
   it("falls back to the id for a blank name and never links a row with an empty id", async () => {
