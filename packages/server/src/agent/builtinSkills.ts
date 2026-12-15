@@ -738,6 +738,13 @@ registerSkill({
     // D-08: prefer params.archiveId (deterministic from Chat.archiveId) over
     // metadata.archiveId (LLM-passed) to prevent cross-archive IDOR.
     const archiveId = params.archiveId ?? (metadata?.archiveId as string | undefined);
+    // Phase 191 attached archives: a chat that attached archives through the
+    // composer chip has no legacy Chat.archiveId — the org-validated
+    // attachedArchiveIds are the deterministic scope for this turn. Union
+    // with a bound archiveId when both are present (deduped).
+    const scopedArchiveIds = Array.from(
+      new Set([...(archiveId ? [archiveId] : []), ...(params.attachedArchiveIds ?? [])]),
+    );
 
     try {
       // List mode (G-131-loop): enumerate all pages of the bound archive
@@ -748,10 +755,12 @@ registerSkill({
       // we fail with the same distinguishable error instead of leaking
       // cross-archive titles.
       if (list) {
-        if (!archiveId) {
+        if (scopedArchiveIds.length === 0) {
           return { success: false, error: "archiveId is required to list wiki pages" };
         }
-        const pages = await getPages(archiveId, undefined, 100);
+        const pages = (
+          await Promise.all(scopedArchiveIds.map((scopedId) => getPages(scopedId, undefined, 100)))
+        ).flat();
         if (pages.length === 0) {
           return {
             success: true,
@@ -790,34 +799,64 @@ registerSkill({
 
       // Seed the queue
       if (slug) {
-        toRead.push({ slug, depth: 0, archiveId });
+        if (scopedArchiveIds.length === 0) {
+          toRead.push({ slug, depth: 0, archiveId });
+        } else {
+          for (const scopedId of scopedArchiveIds) {
+            toRead.push({ slug, depth: 0, archiveId: scopedId });
+          }
+        }
       } else if (query) {
-        // CR-03 fix: FTS search requires archiveId to prevent cross-archive data leaks.
-        // Without archive scope, results from other archives could be exposed to the caller.
-        if (!archiveId) {
+        // CR-03 fix: FTS search requires archive scope to prevent cross-archive data leaks.
+        // Without a bound/attached archive scope, results from other archives
+        // could be exposed to the caller.
+        if (scopedArchiveIds.length === 0) {
           return { success: false, error: "archiveId is required for full-text wiki search" };
         }
-        const searchResults = await ftsArchivePages(query, archiveId, 5);
+        const seenFts = new Set<string>();
+        const searchResults: Awaited<ReturnType<typeof ftsArchivePages>> = [];
+        for (const scopedId of scopedArchiveIds) {
+          const perArchive = await ftsArchivePages(query, scopedId, 5);
+          for (const r of perArchive) {
+            const key = `${r.archiveId}:${r.slug}`;
+            if (seenFts.has(key)) continue;
+            seenFts.add(key);
+            searchResults.push(r);
+          }
+        }
 
         if (searchResults.length === 0) {
           // Fallback to RAG vector search if FTS yields no results
-          try {
-            const vectorResults = await hybridSearchWithRerank(query, `archive:${archiveId}`, 5);
-            const seenSlugs = new Set<string>();
-            for (const r of vectorResults) {
-              const pageSlug = typeof r.metadata?.pageSlug === "string" ? r.metadata.pageSlug : undefined;
-              if (pageSlug && !seenSlugs.has(pageSlug)) {
-                seenSlugs.add(pageSlug);
-                toRead.push({ slug: pageSlug, depth: 0, archiveId });
+          const seenSlugs = new Set<string>();
+          for (const scopedId of scopedArchiveIds) {
+            try {
+              const vectorResults = await hybridSearchWithRerank(query, `archive:${scopedId}`, 5);
+              for (const r of vectorResults) {
+                let pageSlug = typeof r.metadata?.pageSlug === "string" ? r.metadata.pageSlug : undefined;
+                // LanceDB wiki_pages records predate the pageSlug metadata
+                // field and the provider drops unknown keys; resolve the slug
+                // from the page row by documentId (scoped to this archive).
+                if (!pageSlug && r.documentId) {
+                  const pageRow = await prisma.archivePage.findFirst({
+                    where: { id: r.documentId, archiveId: scopedId, deletedAt: null },
+                    select: { slug: true },
+                  });
+                  pageSlug = pageRow?.slug;
+                }
+                const key = `${scopedId}:${pageSlug}`;
+                if (pageSlug && !seenSlugs.has(key)) {
+                  seenSlugs.add(key);
+                  toRead.push({ slug: pageSlug, depth: 0, archiveId: scopedId });
+                }
               }
+            } catch (err: unknown) {
+              const message = err instanceof Error ? err.message : String(err);
+              logger.warn("[wiki_query] RAG fallback failed", { error: message, archiveId: scopedId });
             }
-            if (toRead.length > 0) {
-              usedRagFallback = true;
-              logger.info("[wiki_query] RAG fallback used", { query, archiveId, pagesFound: toRead.length });
-            }
-          } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-            logger.warn("[wiki_query] RAG fallback failed", { error: message });
+          }
+          if (toRead.length > 0) {
+            usedRagFallback = true;
+            logger.info("[wiki_query] RAG fallback used", { query, archiveIds: scopedArchiveIds, pagesFound: toRead.length });
           }
         }
 

@@ -88,9 +88,10 @@ export interface SkillParams {
   dlpMaskingEnabled?: boolean;
   // Phase 191 (KNOW-01 D-04): chat-attached wiki-archive IDs — org-validated
   // upstream by archiveAttachmentService.resolveAttachedArchives (silent
-  // org-scoped filter); skills NEVER re-validate. Only rag_search consumes
-  // them (retrieval union over archive:<id> pseudo-workspaces); other skills
-  // ignore the field (additive-optional — byte-identical).
+  // org-scoped filter); skills NEVER re-validate. rag_search consumes them
+  // as a retrieval union over archive:<id> pseudo-workspaces; wiki_query
+  // uses them as its archive scope when the legacy Chat.archiveId is unset
+  // (or as the union with it). Other skills ignore the field.
   attachedArchiveIds?: string[];
   // Phase 10 (D-135.a): per-run identity for the MCP actor claim. The core
   // signs `{ userId, workspaceId, chatId, runId }` into X-WS-Actor on every

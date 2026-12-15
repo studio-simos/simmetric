@@ -28,9 +28,10 @@ jest.mock("../services/hybridSearchService", () => ({
   hybridSearchWithRerank: jest.fn(),
 }));
 
-// Mock archivePageService — wiki_query getPage call
+// Mock archivePageService — wiki_query getPage/getPages calls
 jest.mock("../services/archivePageService", () => ({
   getPage: jest.fn(),
+  getPages: jest.fn(),
 }));
 
 // Mock wikiWriteService — wiki_write generatePreview call
@@ -49,7 +50,7 @@ jest.mock("../config/env", () => ({
 
 import prisma from "../utils/prisma";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
-import { getPage } from "../services/archivePageService";
+import { getPage, getPages } from "../services/archivePageService";
 import { generatePreview } from "../services/wikiWriteService";
 import { getSkill } from "../agent/skills";
 // Importing builtinSkills triggers registerSkill() side effects for all 5 skills
@@ -57,6 +58,7 @@ import "../agent/builtinSkills";
 
 const mockedHybridSearch = hybridSearchWithRerank as unknown as jest.Mock;
 const mockedGetPage = getPage as unknown as jest.Mock;
+const mockedGetPages = getPages as unknown as jest.Mock;
 const mockedGeneratePreview = generatePreview as unknown as jest.Mock;
 const mockedQueryRaw = prisma.$queryRaw as jest.Mock;
 
@@ -73,8 +75,10 @@ const USER_ID = "user-1";
 async function runWikiQuery(params: {
   query?: string;
   slug?: string;
+  list?: boolean;
   archiveId?: string;
   metadataArchiveId?: string;
+  attachedArchiveIds?: string[];
 }): Promise<{ success: boolean; data?: unknown; error?: string }> {
   const skill = getSkill("wiki_query");
   if (!skill) throw new Error("wiki_query skill not registered");
@@ -84,9 +88,11 @@ async function runWikiQuery(params: {
     query: params.query,
     metadata: {
       slug: params.slug,
+      list: params.list,
       archiveId: params.metadataArchiveId,
     },
     archiveId: params.archiveId,
+    ...(params.attachedArchiveIds ? { attachedArchiveIds: params.attachedArchiveIds } : {}),
   } as any);
 }
 
@@ -136,6 +142,7 @@ beforeEach(() => {
   mockedHybridSearch.mockResolvedValue([]);
   // Default: getPage returns null (page not found)
   mockedGetPage.mockResolvedValue(null);
+  mockedGetPages.mockResolvedValue([]);
 });
 
 describe("KB-01 / D-08: wiki_query deterministic archiveId scoping", () => {
@@ -188,6 +195,41 @@ describe("KB-01 / D-08: wiki_query deterministic archiveId scoping", () => {
     expect(mockedGetPage).toHaveBeenCalled();
     expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-X");
     expect(mockedGetPage.mock.calls[0]![0]).not.toBe("archive-Y");
+  });
+});
+
+describe("Phase 191 follow-up: attachedArchiveIds scope wiki_query", () => {
+  it("query searches the chat-attached archive when Chat.archiveId is unset", async () => {
+    queryRawEchoesArchiveId();
+
+    const result = await runWikiQuery({
+      query: "search term",
+      attachedArchiveIds: ["archive-attached"],
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.error).not.toBe("archiveId is required for full-text wiki search");
+    expect(mockedGetPage).toHaveBeenCalled();
+    expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-attached");
+  });
+
+  it("list mode enumerates pages of attached archives", async () => {
+    mockedGetPages.mockResolvedValue([
+      {
+        slug: "equity-vesting",
+        title: "Equity e vesting",
+        category: "entities",
+      },
+    ]);
+
+    const result = await runWikiQuery({
+      list: true,
+      attachedArchiveIds: ["archive-attached"],
+    });
+
+    expect(result.success).toBe(true);
+    expect(mockedGetPages).toHaveBeenCalledWith("archive-attached", undefined, 100);
+    expect(String(result.data)).toContain("equity-vesting");
   });
 });
 
