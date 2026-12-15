@@ -34,7 +34,7 @@ const REAL_DOC = path.join(REPO_ROOT, 'docs', 'DEPENDENCIES.md');
 
 // (a) real-repo run
 const stdout = execFileSync('node', [gate], { encoding: 'utf8' });
-assert.match(stdout, /dependency accept: dated css-what accept/);
+assert.match(stdout, /dependency accept: dated css-what disposition/);
 console.log('PASS (a) gate exits 0 on the real doc: ' + stdout.trim());
 
 // (b) the real doc passes the pure validator

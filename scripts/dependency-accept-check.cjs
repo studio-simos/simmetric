@@ -9,28 +9,32 @@
 /**
  * scripts/dependency-accept-check.cjs
  *
- * Gate for the "Accepted advisories" register in `docs/DEPENDENCIES.md`.
+ * Gate for the advisory disposition register in `docs/DEPENDENCIES.md`.
  *
  * 2026-12-13 (Phase 267, DEBT-06, D-05): the three moderate Dependabot
- * advisories are one dev-only `css-what@6.2.2` chain rooted in the widget build
- * tooling. The patched `8.1.0` is ESM-only and cannot replace the CJS
- * `css-select@5` consumer, so the honest outcome is a dated accept with an
- * explicit unlock condition — not a forced override.
+ * advisories were one dev-only `css-what@6.2.2` chain rooted in the widget
+ * build tooling; the register recorded a dated accept because the patched
+ * 8.1.0 is ESM-only.
+ * 2026-12-15: the accept was superseded — `pnpm-workspace.yaml` overrides
+ * `css-what` to 8.1.0 (Node >= 26 native `require(esm)`, unchanged export
+ * surface), CI is green and the alerts are closed. There are currently no
+ * accepted advisories; the resolved entry stays in the register as the audit
+ * trail.
  *
- * That accept is only durable if something fails when it disappears. This gate
+ * That record is only durable if something fails when it disappears. This gate
  * asserts, inside the `## Accepted advisories` section:
  *
  *   1. a dated entry (YYYY-MM-DD) exists;
  *   2. the register names `css-what`;
  *   3. all three GHSA advisories are listed;
- *   4. the register carries an unlock condition.
+ *   4. the register carries the upstream unlock condition.
  *
  * Zero dependencies. The companion self-test reads the real doc, so
  * `scripts/run-script-selftests.cjs` — and therefore `pnpm check:scripts` in CI
  * and in `check:push` — fails on drift.
  *
  * Usage: node scripts/dependency-accept-check.cjs [path]
- * Exit 0 = the accept register is intact · Exit 1 = a required element is missing.
+ * Exit 0 = the advisory register is intact · Exit 1 = a required element is missing.
  */
 
 const fs = require('node:fs');
@@ -84,18 +88,18 @@ function checkAccept(docText) {
     return { errors };
   }
   if (!DATE_RE.test(section)) {
-    errors.push('the accept register has no dated entry (expected YYYY-MM-DD)');
+    errors.push('the advisory register has no dated entry (expected YYYY-MM-DD)');
   }
   if (!section.includes(REQUIRED_PACKAGE)) {
-    errors.push(`the accept register does not name ${REQUIRED_PACKAGE}`);
+    errors.push(`the advisory register does not name ${REQUIRED_PACKAGE}`);
   }
   for (const ghsa of REQUIRED_GHSA) {
     if (!section.includes(ghsa)) {
-      errors.push(`the accept register does not list ${ghsa}`);
+      errors.push(`the advisory register does not list ${ghsa}`);
     }
   }
   if (!UNLOCK_RE.test(section)) {
-    errors.push('the accept register has no unlock condition');
+    errors.push('the advisory register has no unlock condition');
   }
   return { errors };
 }
@@ -115,7 +119,7 @@ function main() {
     return 1;
   }
   console.log(
-    '✓ dependency accept: dated css-what accept, 3 GHSA ids and unlock condition present'
+    '✓ dependency accept: dated css-what disposition, 3 GHSA ids and unlock condition present'
   );
   return 0;
 }
