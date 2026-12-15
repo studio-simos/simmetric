@@ -229,9 +229,9 @@ export function MarketplacePage() {
             {t("marketplace.noMatch")}
           </p>
         ) : (
-          <ul className="grid gap-3 sm:grid-cols-2">
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {visible.map((entry) => (
-              <li key={entry.id} className="flex flex-col gap-3 rounded-2xl border p-4">
+              <li key={entry.id} className="flex min-w-0 flex-col gap-3 rounded-2xl border p-4">
                 <div className="flex items-start gap-3">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-secondary">
                     <Store className="h-4 w-4" />
