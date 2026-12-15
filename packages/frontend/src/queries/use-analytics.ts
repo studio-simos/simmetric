@@ -6,12 +6,19 @@
 import { useQuery } from "@tanstack/react-query";
 
 import {
+  AnalyticsResponseError,
   normalizeDailyTokenUsage,
   normalizeModelUsage,
+  normalizeSpendResponse,
   normalizeTopUsers,
   requireRows,
 } from "@/lib/analytics-normalize";
-import type { DailyTokenUsage, ModelUsage, TopUser } from "@/lib/analytics-types";
+import type {
+  DailyTokenUsage,
+  ModelUsage,
+  SpendReport,
+  TopUser,
+} from "@/lib/analytics-types";
 import { apiGet, type ApiError } from "@/lib/api";
 import { hasToken } from "@/lib/auth-token";
 import { queryKeys } from "@/lib/query-keys";
@@ -62,6 +69,27 @@ export function useAnalyticsTopUsers(days: PeriodDays = 30, limit = 10) {
       return requireRows(
         normalizeTopUsers(await apiGet<unknown>(`/system/analytics/top-users?${search}`)),
       );
+    },
+    enabled: hasToken(),
+    staleTime: 30_000,
+  });
+}
+
+/**
+ * `GET /system/analytics/spend?days=` — unified per-currency spend report.
+ * An unreadable 200 payload throws `AnalyticsResponseError` so the tab can
+ * distinguish it from an HTTP failure; an empty period is a valid report.
+ */
+export function useAnalyticsSpend(days: PeriodDays = 30) {
+  return useQuery<SpendReport, ApiError>({
+    queryKey: queryKeys.analytics.spend(days),
+    queryFn: async () => {
+      const search = new URLSearchParams({ days: String(days) });
+      const parsed = normalizeSpendResponse(
+        await apiGet<unknown>(`/system/analytics/spend?${search}`),
+      );
+      if (parsed === null) throw new AnalyticsResponseError();
+      return parsed;
     },
     enabled: hasToken(),
     staleTime: 30_000,

@@ -8,6 +8,13 @@ import type {
   DailyTokenUsage,
   DailyWidgetAnalytics,
   ModelUsage,
+  SpendBuckets,
+  SpendCurrencyBlock,
+  SpendDefaultOrg,
+  SpendOrphanBuckets,
+  SpendPrincipalRow,
+  SpendPrincipalType,
+  SpendReport,
   TopicDistribution,
   TopUser,
   WidgetAnalyticsSummary,
@@ -170,6 +177,125 @@ export function normalizeWidgetSummary(raw: unknown): WidgetAnalyticsSummary | n
   if (totalConversations === null || unansweredRate === null || qualityRate === null) return null;
 
   return { totalConversations, unansweredRate, qualityRate };
+}
+
+const SPEND_PRINCIPAL_TYPES = new Set<SpendPrincipalType>([
+  "widget",
+  "connector",
+  "user",
+  "unattributed",
+]);
+
+function isSpendPrincipalType(value: unknown): value is SpendPrincipalType {
+  return typeof value === "string" && SPEND_PRINCIPAL_TYPES.has(value as SpendPrincipalType);
+}
+
+/**
+ * Rows without a known type or a string id are structurally invalid and dropped
+ * without fabricating values. An empty-string id is valid and preserved so an
+ * unattributed row still reaches the Spend tab. `billed` stays `null` when the
+ * payload omits it (or it is not a finite number) — never coerced to 0.
+ */
+function normalizeSpendPrincipalRow(row: Record<string, unknown>): SpendPrincipalRow | null {
+  const type = row["type"];
+  if (!isSpendPrincipalType(type)) return null;
+  const id = row["id"];
+  if (typeof id !== "string") return null;
+  return {
+    type,
+    id,
+    name: readNullableString(row["name"]),
+    runs: asNumber(row["runs"]),
+    tokens: asNumber(row["tokens"]),
+    original: asNumber(row["original"]),
+    billed: readFiniteNumber(row["billed"]),
+  };
+}
+
+function normalizeSpendCurrencyBlock(raw: unknown): SpendCurrencyBlock | null {
+  const block = asRecord(raw);
+  if (!block) return null;
+  const currency = readRequired(block["currency"]);
+  if (currency === null) return null;
+  const original = readFiniteNumber(block["original"]);
+  if (original === null) return null;
+  const billedRaw = block["billed"];
+  const billed =
+    billedRaw === null || billedRaw === undefined ? null : readFiniteNumber(billedRaw);
+  if (billedRaw !== null && billedRaw !== undefined && billed === null) return null;
+  const principalsRaw = block["principals"];
+  if (!Array.isArray(principalsRaw)) return null;
+  const principals: SpendPrincipalRow[] = [];
+  for (const item of principalsRaw) {
+    const record = asRecord(item);
+    if (record === null) continue;
+    const row = normalizeSpendPrincipalRow(record);
+    if (row !== null) principals.push(row);
+  }
+  return { currency, original, billed, principals };
+}
+
+function normalizeSpendOrphans(raw: unknown): SpendOrphanBuckets | null {
+  const orphans = asRecord(raw);
+  if (!orphans) return null;
+  const chatless = readFiniteNumber(orphans["chatless"]);
+  const danglingChat = readFiniteNumber(orphans["danglingChat"]);
+  const softDeletedChat = readFiniteNumber(orphans["softDeletedChat"]);
+  if (chatless === null || danglingChat === null || softDeletedChat === null) return null;
+  const result: SpendOrphanBuckets = { chatless, danglingChat, softDeletedChat };
+  const softDeletedMessageRaw = orphans["softDeletedMessage"];
+  if (softDeletedMessageRaw !== undefined && softDeletedMessageRaw !== null) {
+    const softDeletedMessage = readFiniteNumber(softDeletedMessageRaw);
+    if (softDeletedMessage === null) return null;
+    result.softDeletedMessage = softDeletedMessage;
+  }
+  return result;
+}
+
+function normalizeSpendBuckets(raw: unknown): SpendBuckets | null {
+  const buckets = asRecord(raw);
+  if (!buckets) return null;
+  const unpriced = readFiniteNumber(buckets["unpriced"]);
+  const nullCurrency = readFiniteNumber(buckets["nullCurrency"]);
+  const orphans = normalizeSpendOrphans(buckets["orphans"]);
+  if (unpriced === null || nullCurrency === null || orphans === null) return null;
+  return { unpriced, nullCurrency, orphans };
+}
+
+function normalizeSpendDefaultOrg(raw: unknown): SpendDefaultOrg | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  const defaultOrg = asRecord(raw);
+  if (!defaultOrg) return undefined;
+  if (defaultOrg["bucket"] !== "default-org") return undefined;
+  const rows = readFiniteNumber(defaultOrg["rows"]);
+  if (rows === null) return undefined;
+  return { bucket: "default-org", rows };
+}
+
+/**
+ * Unified spend payload (`GET /system/analytics/spend`). Any malformed container
+ * makes the whole body unreadable (`null`) so the UI shows a retryable error
+ * instead of an empty period. Missing/null amounts are preserved as `null`;
+ * structurally invalid principal rows are dropped rather than failing the body.
+ */
+export function normalizeSpendResponse(raw: unknown): SpendReport | null {
+  const report = asRecord(raw);
+  if (!report) return null;
+  const days = readFiniteNumber(report["days"]);
+  if (days === null) return null;
+  const currenciesRaw = report["currencies"];
+  if (!Array.isArray(currenciesRaw)) return null;
+  const currencies: SpendCurrencyBlock[] = [];
+  for (const item of currenciesRaw) {
+    const block = normalizeSpendCurrencyBlock(item);
+    if (block === null) return null;
+    currencies.push(block);
+  }
+  const buckets = normalizeSpendBuckets(report["buckets"]);
+  if (buckets === null) return null;
+  const defaultOrg = normalizeSpendDefaultOrg(report["defaultOrg"]);
+  if (defaultOrg === undefined) return null;
+  return { days, currencies, buckets, defaultOrg };
 }
 
 /**

@@ -76,3 +76,62 @@ export interface AnalyticsWidget {
   id: string;
   name: string;
 }
+
+/** Attribution precedence of a spend row: widget → connector → user → unattributed. */
+export type SpendPrincipalType = "widget" | "connector" | "user" | "unattributed";
+
+/**
+ * One attributed spend row inside a currency block. `billed` is `null` when the
+ * payload has no billed amount — the UI renders `common.notAvailable`, never 0.
+ * `id` may be an empty string for unattributed rows (rendered as plain text).
+ */
+export interface SpendPrincipalRow {
+  type: SpendPrincipalType;
+  id: string;
+  name: string | null;
+  runs: number;
+  tokens: number;
+  original: number;
+  billed: number | null;
+}
+
+/** Per-currency totals and principal rows (`GET /system/analytics/spend`). */
+export interface SpendCurrencyBlock {
+  currency: string;
+  original: number;
+  billed: number | null;
+  principals: SpendPrincipalRow[];
+}
+
+/** Orphan bucket counts; `softDeletedMessage` is present only when supplied. */
+export interface SpendOrphanBuckets {
+  chatless: number;
+  danglingChat: number;
+  softDeletedChat: number;
+  softDeletedMessage?: number;
+}
+
+/** Unpriced, currency-less and orphan row counters outside currency totals. */
+export interface SpendBuckets {
+  unpriced: number;
+  nullCurrency: number;
+  orphans: SpendOrphanBuckets;
+}
+
+/** Explicit disclosure of default-organization rows, never re-attributed. */
+export interface SpendDefaultOrg {
+  bucket: "default-org";
+  rows: number;
+}
+
+/**
+ * Normalized unified spend view (`GET /system/analytics/spend`). Payloads are
+ * validated by `normalizeSpendResponse`: unreadable returns `null`, an empty
+ * period returns a valid report with no currency blocks.
+ */
+export interface SpendReport {
+  days: number;
+  currencies: SpendCurrencyBlock[];
+  buckets: SpendBuckets;
+  defaultOrg: SpendDefaultOrg | null;
+}

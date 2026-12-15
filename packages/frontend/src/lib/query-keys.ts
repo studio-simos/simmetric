@@ -115,6 +115,7 @@ export const queryKeys = {
     tokens: (days: number) => ["analytics", "tokens", days] as const,
     models: (days: number) => ["analytics", "models", days] as const,
     topUsers: (days: number, limit: number) => ["analytics", "topUsers", days, limit] as const,
+    spend: (days: number) => ["analytics", "spend", days] as const,
   },
   /** The widgets `GET /widgets` returns to the caller (every non-GET is licensed). */
   widgets: {

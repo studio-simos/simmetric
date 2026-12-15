@@ -13,6 +13,7 @@ import { setToken } from "@/lib/auth-token";
 import { createQueryClient } from "@/lib/query-client";
 import {
   useAnalyticsModels,
+  useAnalyticsSpend,
   useAnalyticsTokens,
   useAnalyticsTopUsers,
 } from "@/queries/use-analytics";
@@ -75,6 +76,43 @@ describe("hook analytics di sistema", () => {
     });
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.data).toBeUndefined();
+  });
+
+  it("la spesa legge /spend?days=N con chiave per periodo e staleTime 30s", async () => {
+    const payload = {
+      days: 30,
+      currencies: [],
+      buckets: {
+        unpriced: 0,
+        nullCurrency: 0,
+        orphans: { chatless: 0, danglingChat: 0, softDeletedChat: 0 },
+      },
+      defaultOrg: null,
+    };
+    fetchMock.mockResolvedValue(ok(payload));
+    const client = createQueryClient();
+    const { result } = renderHook(() => useAnalyticsSpend(30), {
+      wrapper: wrapper(client),
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/system/analytics/spend?days=30",
+      expect.anything(),
+    );
+    const entry = client.getQueryCache().find({ queryKey: ["analytics", "spend", 30] });
+    expect(entry).toBeDefined();
+    expect((entry?.options as { staleTime?: number }).staleTime).toBe(30_000);
+    expect(result.current.data).toEqual(payload);
+  });
+
+  it("una risposta spesa illeggibile è un errore esplicito", async () => {
+    fetchMock.mockResolvedValue(ok({ nope: true }));
+    const { result } = renderHook(() => useAnalyticsSpend(7), {
+      wrapper: wrapper(noRetryClient()),
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.error).toBeInstanceOf(Error);
   });
 });
 
