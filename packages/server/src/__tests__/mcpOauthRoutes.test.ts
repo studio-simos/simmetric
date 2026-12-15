@@ -570,11 +570,38 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
       .query({ code: "auth-code-1", state: validState() });
 
     expect(res.headers.location).toBe("/mcp-connections?oauth=error");
-    expect(prisma.mCPConnection.update).toHaveBeenCalledWith(
+    // WR-04: failure write is a pending compare-and-set, never an overwrite.
+    expect(prisma.mCPConnection.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ oauthStatus: "error" }),
+        where: { id: CONN_ID, oauthStatus: "pending" },
+        data: expect.objectContaining({
+          oauthStatus: "error",
+          oauthError: "Code was already redeemed.",
+        }),
       })
     );
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+  });
+
+  it("failure arms compare-and-set on pending so a concurrent winner is never overwritten", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(pendingConnection());
+    const stateWithoutVerifier = signState({
+      connectionId: CONN_ID,
+      nonce: "missing-verifier-nonce",
+      aud: "mcp-oauth-state",
+    });
+
+    const res = await request(app)
+      .get("/api/mcp-connections/oauth/callback")
+      .query({ code: "auth-code-1", state: stateWithoutVerifier });
+
+    expect(res.headers.location).toBe("/mcp-connections?oauth=error");
+    expect(prisma.mCPConnection.update).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.updateMany).toHaveBeenCalledWith({
+      where: { id: CONN_ID, oauthStatus: "pending" },
+      data: { oauthStatus: "error", oauthError: "PKCE verifier expired or missing" },
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("redirect target never carries token material (T-195-10)", async () => {

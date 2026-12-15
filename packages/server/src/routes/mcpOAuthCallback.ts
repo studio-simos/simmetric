@@ -74,6 +74,18 @@ function failClosed(res: Response, context: string, provider?: string): void {
   res.redirect(redirectTarget("error"));
 }
 
+/**
+ * WR-04: error arms compare-and-set on the pending marker, matching the
+ * success path. A concurrent callback that already authorized the row (or
+ * another failure arm that already flipped it) must never be overwritten.
+ */
+async function markCallbackError(connectionId: string, oauthError: string): Promise<void> {
+  await prisma.mCPConnection.updateMany({
+    where: { id: connectionId, oauthStatus: "pending" },
+    data: { oauthStatus: "error", oauthError },
+  });
+}
+
 router.get("/oauth/callback", async (req: Request, res: Response) => {
   // (a) Read state + code from the query — non-string/missing → error
   // redirect (T-195-06). Never log the values themselves.
@@ -116,18 +128,12 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
   // complete the exchange.
   const def = resolveProvider(providerId);
   if (!def) {
-    await prisma.mCPConnection.update({
-      where: { id: connectionId },
-      data: { oauthStatus: "error", oauthError: "unknown OAuth provider" },
-    });
+    await markCallbackError(connectionId, "unknown OAuth provider");
     failClosed(res, "unknown provider", providerId);
     return;
   }
   if (!hasClientConfigured(providerId)) {
-    await prisma.mCPConnection.update({
-      where: { id: connectionId },
-      data: { oauthStatus: "error", oauthError: "OAuth provider client not configured" },
-    });
+    await markCallbackError(connectionId, "OAuth provider client not configured");
     failClosed(res, "provider client not configured", providerId);
     return;
   }
@@ -137,10 +143,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
   // callback also lands here even before the pending check would catch it.
   const verifier = consumeVerifier(stateNonce);
   if (!verifier) {
-    await prisma.mCPConnection.update({
-      where: { id: connectionId },
-      data: { oauthStatus: "error", oauthError: "PKCE verifier expired or missing" },
-    });
+    await markCallbackError(connectionId, "PKCE verifier expired or missing");
     failClosed(res, "PKCE verifier missing or expired", providerId);
     return;
   }
@@ -162,10 +165,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
       // Exchange/validation error arm (g): flip the row to error + clear the
       // pending marker, log provider only (T-195-10 — message text only,
       // never token material), redirect with ?oauth=error.
-      await prisma.mCPConnection.update({
-        where: { id: connectionId },
-        data: { oauthStatus: "error", oauthError: result.errorDescription },
-      });
+      await markCallbackError(connectionId, result.errorDescription);
       // WR-05: best-effort audit write — an audit failure must never replace
       // the fail-closed redirect with a 500 (D-09: never raw JSON in browser).
       try {
@@ -230,10 +230,7 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
     // error redirect. Message text only, never token material (T-195-10).
     const message = err instanceof Error ? err.message : String(err);
     try {
-      await prisma.mCPConnection.update({
-        where: { id: connectionId },
-        data: { oauthStatus: "error", oauthError: `callback failed: ${message}` },
-      });
+      await markCallbackError(connectionId, `callback failed: ${message}`);
     } catch {
       // Best-effort error flip — never mask the redirect with a secondary error.
     }
