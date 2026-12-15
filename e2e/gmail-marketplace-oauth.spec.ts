@@ -12,8 +12,8 @@
  *   OAUTH catalog entry via POST /api/mcp-marketplace (authType=oauth +
  *   oauthProvider=google — the plan-02 schema-validated route) → install →
  *   the created MCPConnection row carries authType=oauth + oauthStatus=
- *   pending + oauthProvider=google (the D-05 install branch at the E2E
- *   layer) → connection list NEVER carries credentialsEncrypted/oauthError
+ *   none (needs Connect, D-17) + oauthProvider=google (the D-17 install
+ *   branch at the E2E layer) → connection list NEVER carries credentialsEncrypted/oauthError
  *   (E2E leak pin, 195/196 posture re-pinned) → POST /:id/oauth/start →
  *   fake IdP authorizeUrl → simulate the browser: GET the PUBLIC callback
  *   with code+state → redirect oauth=authorized → statuses oauthStatus=
@@ -619,7 +619,7 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     if (fakeIdp && fakeIdpOwnsPort) await new Promise<void>((resolve) => fakeIdp!.close(() => resolve()));
   });
 
-  test("Step 1 — D-05 install branch: oauth catalog entry → install → pending connection (no auto-connect) + leak pin", async ({ request }) => {
+  test("Step 1 — D-17 install branch: oauth catalog entry → install → none/needs-Connect connection (no auto-connect) + leak pin", async ({ request }) => {
     test.skip(!!skipReason || !chatId, skipReason ?? "setup failed");
     if (!chatId) return;
 
@@ -654,11 +654,12 @@ test.describe("E2E — Gmail marketplace OAuth full-mock (MCPO-03 + MCPO-05)", (
     );
     expect(installRes.ok(), `install failed: ${installRes.status()} ${(await installRes.text()).slice(0, 200)}`).toBeTruthy();
     const installed = (await installRes.json()) as Record<string, unknown>;
-    // D-05 at the E2E layer: the created connection copies the entry's
-    // OAuth identity and sits PENDING (no auto-connect ran).
+    // D-17 at the E2E layer: the created connection copies the entry's
+    // OAuth identity and sits NONE (needs Connect; pending only during a
+    // real oauth/start flow — no auto-connect ran).
     expect(installed["authType"]).toBe("oauth");
     expect(installed["oauthProvider"]).toBe("google");
-    expect(installed["oauthStatus"]).toBe("pending");
+    expect(installed["oauthStatus"]).toBe("none");
     oauthConnectionId = installed["id"] as string;
     expect(oauthConnectionId).toBeTruthy();
 
