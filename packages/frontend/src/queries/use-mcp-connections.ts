@@ -103,8 +103,10 @@ export function useMcpConnectionList(enabled: boolean, options: McpReadOptions =
     ...(options.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
     ...(options.polling === true
       ? {
+          // TanStack Query stores the RAW queryFn result in `state.data` (the
+          // array of statuses), not the `select`-ed McpConnectionListRead.
           refetchInterval: (query: Query<unknown, ApiError, unknown>) =>
-            mcpRefetchInterval(query.state.data as McpConnectionListRead | null | undefined),
+            mcpRefetchInterval(normalizeMcpConnectionListDetailed(query.state.data)),
           refetchOnWindowFocus: true,
         }
       : {}),

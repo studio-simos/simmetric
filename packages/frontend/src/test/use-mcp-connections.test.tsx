@@ -183,14 +183,41 @@ describe("useMcpConnectionList", () => {
     expect(typeof observer.options.refetchInterval).toBe("function");
     expect(observer.options.refetchOnWindowFocus).toBe(true);
     const intervalFn = observer.options.refetchInterval as (q: unknown) => number;
+    // query.state.data is the RAW statuses array (queryFn result), not the
+    // parsed `{ connections }` shape from `select`.
     expect(
       intervalFn({
         state: {
-          data: read([conn({ oauthStatus: "pending", updatedAt: new Date().toISOString() })]),
+          data: [conn({ oauthStatus: "pending", updatedAt: new Date().toISOString() })],
         },
       }),
     ).toBe(4000);
-    expect(intervalFn({ state: { data: read([conn({ oauthStatus: "authorized" })]) } })).toBe(30000);
+    expect(intervalFn({ state: { data: [conn({ oauthStatus: "authorized" })] } })).toBe(30000);
+  });
+
+  it("calcola l'intervallo dal payload grezzo array ritornato da /statuses", async () => {
+    const { client, wrapper } = setup(false);
+    const rawPending = {
+      ...row,
+      authType: "oauth",
+      oauthProvider: "google",
+      oauthStatus: "pending",
+      updatedAt: new Date().toISOString(),
+    };
+    fetchMock.mockResolvedValueOnce(ok([rawPending]));
+    renderHook(() => useMcpConnectionList(true, { polling: true }), { wrapper });
+
+    await vi.waitFor(() =>
+      expect(
+        client.getQueryCache().find({ queryKey: queryKeys.mcp.all })?.state.data,
+      ).toEqual([expect.objectContaining({ id: "c1" })]),
+    );
+    const query = client.getQueryCache().find({ queryKey: queryKeys.mcp.all })!;
+    const observer = query.observers[0]!;
+    const intervalFn = observer.options.refetchInterval as (q: unknown) => number;
+    // The raw cache value is an array; feeding it straight through must still
+    // activate the 4s fast-poll cadence for a pending row.
+    expect(intervalFn({ state: { data: query.state.data } })).toBe(4000);
   });
 });
 
