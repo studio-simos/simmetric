@@ -202,7 +202,9 @@ with the full runtime retained.
 - **Secret Service**: the desktop stores its generated secrets in the session
   Secret Service (GNOME Keyring / KWallet). In a minimal session with no Secret
   Service it fails closed with an actionable error and never writes a secret in
-  clear text.
+  clear text. This includes the Web Push VAPID keypair, generated on first
+  launch through the bundled Node runtime and passed only to the server sidecar
+  (the server runs with `NODE_ENV=production`, where a missing pair fails loud).
 - **Wayland/GNOME focus-stealing prevention**: the compositor may keep the
   window behind another application when a second launch asks to raise it. The
   app requests critical user attention instead, and the second launch always

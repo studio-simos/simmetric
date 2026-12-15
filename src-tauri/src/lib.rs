@@ -327,7 +327,8 @@ fn boot(
     let frontend_dir = paths::resource_rel(app, "frontend").map_err(|err| err.to_string())?;
     let models_dir = paths::resource_rel(app, "models").map_err(|err| err.to_string())?;
 
-    let bundle = secrets::load_bundle().map_err(|err| err.to_string())?;
+    let node = node_executable()?;
+    let bundle = secrets::load_bundle(&node, &server_dir).map_err(|err| err.to_string())?;
 
     let ports = sidecars::Ports {
         pg: ports::pick_loopback_port()
@@ -350,7 +351,6 @@ fn boot(
     let setup_token = generate_nonce()?;
     let socket_dir = dirs.pgdata.join("sock");
     let database_url = pg::database_url(ports.pg, &bundle.pg_password);
-    let node = node_executable()?;
 
     // ── PostgreSQL: guard, initdb, start, readiness, database ───────────
     pg::check_major(&dirs.pgdata).map_err(|err| err.to_string())?;

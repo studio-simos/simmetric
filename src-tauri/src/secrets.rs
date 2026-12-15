@@ -15,6 +15,8 @@
 use rand::rngs::OsRng;
 use rand::TryRngCore;
 
+use std::path::Path;
+
 /// Keyring service name.
 pub const KEYRING_SERVICE: &str = "simmetric-chat";
 
@@ -35,8 +37,16 @@ pub enum SecretError {
         /// The underlying DBus/keyring failure, for the boot log.
         detail: String,
     },
-    /// The OS random source failed while generating a new secret.
+    /// OS random source failed while generating a new secret.
     Random(String),
+    /// The persistent Web Push VAPID keypair could not be provisioned (the
+    /// bundled Node runtime or web-push failed, or the keyring write failed).
+    /// Fail closed: the desktop never falls back to ephemeral keys that would
+    /// invalidate every push subscription on restart.
+    VapidProvisioning {
+        /// Actionable detail for the boot log (never a key value).
+        detail: String,
+    },
 }
 
 /// Where the boot error is recorded, named in the fail-closed message so the
@@ -64,6 +74,13 @@ impl std::fmt::Display for SecretError {
             SecretError::Random(message) => {
                 write!(f, "Could not generate a secret: {message}")
             }
+            SecretError::VapidProvisioning { detail } => write!(
+                f,
+                "Could not provision the Web Push VAPID keypair: {detail}. \
+                 The desktop needs a persistent VAPID pair in the OS keyring; \
+                 it never generates ephemeral keys. Boot log: {}",
+                boot_log_hint()
+            ),
         }
     }
 }
@@ -76,6 +93,9 @@ pub struct SecretBundle {
     pub collector_secret: String,
     pub encryption_key: String,
     pub api_key_hmac_secret: String,
+    /// Persistent Web Push VAPID pair (generated once, stored in the keyring).
+    pub vapid_public_key: String,
+    pub vapid_private_key: String,
     /// Used only to build `DATABASE_URL`; the admin tools use the trust socket.
     pub pg_password: String,
 }
@@ -95,6 +115,8 @@ impl std::fmt::Debug for SecretBundle {
             .field("collector_secret", &presence(&self.collector_secret))
             .field("encryption_key", &presence(&self.encryption_key))
             .field("api_key_hmac_secret", &presence(&self.api_key_hmac_secret))
+            .field("vapid_public_key", &presence(&self.vapid_public_key))
+            .field("vapid_private_key", &presence(&self.vapid_private_key))
             .field("pg_password", &presence(&self.pg_password))
             .finish()
     }
@@ -215,26 +237,190 @@ pub fn clear_session_token() -> Result<(), SecretError> {
     }
 }
 
-/// Load (or create on first run) every secret the desktop needs.
-pub fn load_bundle() -> Result<SecretBundle, SecretError> {
+/// Keyring accounts for the persistent Web Push VAPID keypair.
+const VAPID_PUBLIC_KEY_ACCOUNT: &str = "vapid_public_key";
+const VAPID_PRIVATE_KEY_ACCOUNT: &str = "vapid_private_key";
+
+/// Decoded byte length of an unpadded base64url string, or `None` when the
+/// input is not valid base64url (lengths that include a stray 1-char tail).
+fn base64url_decoded_len(value: &str) -> Option<usize> {
+    let trimmed = value.trim_end_matches('=');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    let rem = trimmed.len() % 4;
+    if rem == 1 {
+        return None;
+    }
+    Some((trimmed.len() / 4) * 3 + match rem {
+        0 => 0,
+        2 => 1,
+        3 => 2,
+        _ => return None,
+    })
+}
+
+/// Validate a VAPID pair in the shape web-push expects: the public key is the
+/// uncompressed P-256 point (65 bytes) and the private key the 32-byte scalar,
+/// both base64url-encoded (no padding in web-push's own output).
+fn validate_vapid_pair(public_key: &str, private_key: &str) -> Result<(), String> {
+    if base64url_decoded_len(public_key) != Some(65) {
+        return Err(
+            "VAPID_PUBLIC_KEY must be a base64url-encoded 65-byte uncompressed P-256 point"
+                .to_string(),
+        );
+    }
+    if base64url_decoded_len(private_key) != Some(32) {
+        return Err(
+            "VAPID_PRIVATE_KEY must be a base64url-encoded 32-byte P-256 scalar".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn parse_vapid_pair(json: &str) -> Result<(String, String), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json.trim()).map_err(|err| format!("unparseable output: {err}"))?;
+    let public_key = value
+        .get("publicKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let private_key = value
+        .get("privateKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    validate_vapid_pair(public_key, private_key)?;
+    Ok((public_key.to_string(), private_key.to_string()))
+}
+
+/// Generate a fresh VAPID pair with the bundled Node runtime and the server's
+/// existing `web-push` dependency (no new dependency, no network). Runs only
+/// when the keyring has no complete pair.
+fn generate_vapid_keys_with_node(
+    node: &Path,
+    server_dir: &Path,
+) -> Result<(String, String), SecretError> {
+    const SCRIPT: &str = r#"const { generateVAPIDKeys } = require(require.resolve("web-push", { paths: [process.cwd()] })); process.stdout.write(JSON.stringify(generateVAPIDKeys()));"#;
+    let output = std::process::Command::new(node)
+        .arg("-e")
+        .arg(SCRIPT)
+        .current_dir(server_dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", std::env::var_os("HOME").unwrap_or_default())
+        .env("TMPDIR", std::env::var_os("TMPDIR").unwrap_or_default())
+        .output()
+        .map_err(|err| SecretError::VapidProvisioning {
+            detail: format!(
+                "could not run the bundled Node runtime at {}: {err}",
+                node.display()
+            ),
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(SecretError::VapidProvisioning {
+            detail: format!(
+                "the VAPID generator exited with {}: {}",
+                output.status,
+                stderr.trim()
+            ),
+        });
+    }
+    let stdout = String::from_utf8(output.stdout).map_err(|err| {
+        SecretError::VapidProvisioning {
+            detail: format!("VAPID generator output is not UTF-8: {err}"),
+        }
+    })?;
+    parse_vapid_pair(&stdout).map_err(|detail| SecretError::VapidProvisioning { detail })
+}
+
+/// Return the persisted VAPID pair, or generate and store it in the keyring on
+/// first use. A partial/empty keyring state is regenerated as a complete pair
+/// (a lone half cannot sign or verify).
+fn load_or_create_vapid_pair(
+    node: &Path,
+    server_dir: &Path,
+) -> Result<(String, String), SecretError> {
+    let public_entry = entry(VAPID_PUBLIC_KEY_ACCOUNT)?;
+    let private_entry = entry(VAPID_PRIVATE_KEY_ACCOUNT)?;
+    let public_existing = public_entry.get_password();
+    let private_existing = private_entry.get_password();
+    match (&public_existing, &private_existing) {
+        (Ok(public), Ok(private)) if !public.is_empty() && !private.is_empty() => {
+            return Ok((public.clone(), private.clone()));
+        }
+        (Err(err), _) if !matches!(err, keyring::Error::NoEntry) => {
+            return Err(SecretError::KeyringUnavailable {
+                service: KEYRING_SERVICE,
+                detail: format!(
+                    "could not read '{KEYRING_SERVICE}'/'{VAPID_PUBLIC_KEY_ACCOUNT}': {err}"
+                ),
+            });
+        }
+        (_, Err(err)) if !matches!(err, keyring::Error::NoEntry) => {
+            return Err(SecretError::KeyringUnavailable {
+                service: KEYRING_SERVICE,
+                detail: format!(
+                    "could not read '{KEYRING_SERVICE}'/'{VAPID_PRIVATE_KEY_ACCOUNT}': {err}"
+                ),
+            });
+        }
+        _ => {}
+    }
+    let (public_key, private_key) = generate_vapid_keys_with_node(node, server_dir)?;
+    public_entry
+        .set_password(&public_key)
+        .map_err(|err| SecretError::KeyringUnavailable {
+            service: KEYRING_SERVICE,
+            detail: format!(
+                "could not persist '{KEYRING_SERVICE}'/'{VAPID_PUBLIC_KEY_ACCOUNT}': {err}"
+            ),
+        })?;
+    private_entry
+        .set_password(&private_key)
+        .map_err(|err| SecretError::KeyringUnavailable {
+            service: KEYRING_SERVICE,
+            detail: format!(
+                "could not persist '{KEYRING_SERVICE}'/'{VAPID_PRIVATE_KEY_ACCOUNT}': {err}"
+            ),
+        })?;
+    Ok((public_key, private_key))
+}
+
+/// Load (or create on first run) every secret the desktop needs. The VAPID
+/// pair is generated through the bundled Node runtime on the first launch
+/// (the server's production build fails loud without it, D-03 Phase 267).
+pub fn load_bundle(node: &Path, server_dir: &Path) -> Result<SecretBundle, SecretError> {
+    let (vapid_public_key, vapid_private_key) = load_or_create_vapid_pair(node, server_dir)?;
     Ok(SecretBundle {
         jwt_secret: load_or_create("jwt_secret")?,
         collector_secret: load_or_create("collector_secret")?,
         encryption_key: load_or_create("encryption_key")?,
         api_key_hmac_secret: load_or_create("api_key_hmac_secret")?,
+        vapid_public_key,
+        vapid_private_key,
         pg_password: load_or_create("pg_password")?,
     })
 }
 
 /// Secrets passed to child processes ONLY through the environment (T-265-06).
 /// `pg_password` is deliberately absent: it is used only to build
-/// `DATABASE_URL`.
+/// `DATABASE_URL`. The VAPID pair is consumed by the server sidecar alone
+/// (lib.rs scopes `secrets::child_env` to `server_env`).
 pub fn child_env(bundle: &SecretBundle) -> Vec<(&'static str, String)> {
     vec![
         ("JWT_SECRET", bundle.jwt_secret.clone()),
         ("COLLECTOR_SECRET", bundle.collector_secret.clone()),
         ("ENCRYPTION_KEY", bundle.encryption_key.clone()),
         ("API_KEY_HMAC_SECRET", bundle.api_key_hmac_secret.clone()),
+        ("VAPID_PUBLIC_KEY", bundle.vapid_public_key.clone()),
+        ("VAPID_PRIVATE_KEY", bundle.vapid_private_key.clone()),
     ]
 }
 
@@ -248,12 +434,14 @@ mod tests {
             collector_secret: "collector-value-222".to_string(),
             encryption_key: "encryption-value-333".to_string(),
             api_key_hmac_secret: "hmac-value-444".to_string(),
+            vapid_public_key: "vapid-public-666".to_string(),
+            vapid_private_key: "vapid-private-777".to_string(),
             pg_password: "pg-value-555".to_string(),
         }
     }
 
     #[test]
-    fn child_env_maps_the_four_child_secrets() {
+    fn child_env_maps_the_six_child_secrets() {
         let env = child_env(&bundle());
         let names: Vec<&str> = env.iter().map(|(name, _)| *name).collect();
         assert_eq!(
@@ -263,9 +451,13 @@ mod tests {
                 "COLLECTOR_SECRET",
                 "ENCRYPTION_KEY",
                 "API_KEY_HMAC_SECRET",
+                "VAPID_PUBLIC_KEY",
+                "VAPID_PRIVATE_KEY",
             ]
         );
         assert_eq!(env[0].1, "jwt-value-111");
+        assert_eq!(env[4].1, "vapid-public-666");
+        assert_eq!(env[5].1, "vapid-private-777");
         assert!(
             !names.contains(&"PGPASSWORD"),
             "pg_password must never be exported to children"
@@ -281,10 +473,38 @@ mod tests {
             "collector-value-222",
             "encryption-value-333",
             "hmac-value-444",
+            "vapid-public-666",
+            "vapid-private-777",
             "pg-value-555",
         ] {
             assert!(!rendered.contains(value), "Debug leaked {value}: {rendered}");
         }
+    }
+
+    #[test]
+    fn parse_vapid_pair_accepts_web_push_output() {
+        // 87 base64url chars decode to 65 bytes; 43 decode to 32 bytes.
+        let public = "A".repeat(87);
+        let private = "A".repeat(43);
+        let json = format!(r#"{{"publicKey":"{public}","privateKey":"{private}"}}"#);
+        let (parsed_public, parsed_private) = parse_vapid_pair(&json).expect("valid pair");
+        assert_eq!(parsed_public, public);
+        assert_eq!(parsed_private, private);
+    }
+
+    #[test]
+    fn parse_vapid_pair_rejects_malformed_shapes() {
+        let public = "A".repeat(87);
+        let private = "A".repeat(43);
+        assert!(validate_vapid_pair(&public, &private).is_ok());
+        assert!(validate_vapid_pair(&"A".repeat(86), &private).is_err());
+        assert!(validate_vapid_pair(&public, &"A".repeat(42)).is_err());
+        assert!(validate_vapid_pair(&"A".repeat(85), &private).is_err());
+        assert!(validate_vapid_pair(&public, "").is_err());
+        assert!(validate_vapid_pair(&public, &format!("{}=", "A".repeat(43))).is_ok());
+        assert!(validate_vapid_pair(&public, &"A".repeat(43).replace('A', "+")).is_err());
+        assert!(parse_vapid_pair("not-json").is_err());
+        assert!(parse_vapid_pair(r#"{"publicKey":"x"}"#).is_err());
     }
 
     #[test]

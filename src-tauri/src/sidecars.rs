@@ -199,6 +199,8 @@ mod tests {
             collector_secret: "collector-SECRET-222".to_string(),
             encryption_key: "encryption-SECRET-333".to_string(),
             api_key_hmac_secret: "hmac-SECRET-444".to_string(),
+            vapid_public_key: "vapid-pub-SECRET-666".to_string(),
+            vapid_private_key: "vapid-priv-SECRET-777".to_string(),
             pg_password: "pg-SECRET-555".to_string(),
         }
     }
