@@ -455,6 +455,8 @@ const WORLD_B_CREATED_AT = new Date("2030-02-01T12:00:00.000Z");
 const WORLD_B_SINCE = new Date("2030-02-01T00:00:00.000Z");
 const WORLD_C_CREATED_AT = new Date("2030-03-01T12:00:00.000Z");
 const WORLD_C_SINCE = new Date("2030-03-01T00:00:00.000Z");
+const WORLD_D_CREATED_AT = new Date("2030-04-01T12:00:00.000Z");
+const WORLD_D_SINCE = new Date("2030-04-01T00:00:00.000Z");
 
 interface ReconciliationWorld {
   organizationId: string;
@@ -476,9 +478,22 @@ interface DefaultOrgWorld {
   since: Date;
 }
 
+interface VisibilityWorld {
+  organizationId: string;
+  since: Date;
+  sponsor: { id: string; username: string };
+  subUser: { id: string; username: string };
+  foreignUser: { id: string; username: string };
+  sponsorWidget: { id: string; name: string };
+  foreignWidget: { id: string; name: string };
+  sponsorConnector: { id: string; name: string };
+  foreignConnector: { id: string; name: string };
+}
+
 let worldA: ReconciliationWorld;
 let worldB: BucketWorld;
 let worldC: DefaultOrgWorld;
+let worldD: VisibilityWorld;
 
 beforeAll(async () => {
   try {
@@ -726,6 +741,170 @@ beforeAll(async () => {
       createdAt: WORLD_C_CREATED_AT,
     });
     worldC = { since: WORLD_C_SINCE };
+
+    // ── World D: two-axis visibility matrix (admin vs restricted) ────────
+    const orgD = await seedOrganization("d");
+    const sponsor = await seedUser("d-sponsor");
+    const subUser = await seedUser("d-sub");
+    const foreignUser = await seedUser("d-foreign");
+    const projectD = await seedProject(orgD, sponsor.id, "d-project");
+    const workspaceD = await seedWorkspace(orgD, projectD, "d-workspace");
+    const sponsorWidget = await seedWidget(orgD, sponsor.id, "d-sponsor-widget");
+    const sponsorWidgetSession = await seedWidgetSession(
+      sponsorWidget.id,
+      "d-sponsor-widget-session",
+    );
+    const foreignWidget = await seedWidget(orgD, foreignUser.id, "d-foreign-widget");
+    const foreignWidgetSession = await seedWidgetSession(
+      foreignWidget.id,
+      "d-foreign-widget-session",
+    );
+    const sponsorConnector = await seedConnector(
+      orgD,
+      workspaceD,
+      sponsor.id,
+      "d-sponsor-connector",
+    );
+    const foreignConnector = await seedConnector(
+      orgD,
+      workspaceD,
+      foreignUser.id,
+      "d-foreign-connector",
+    );
+
+    const chatSponsorWidget = await seedChat(
+      orgD,
+      workspaceD,
+      "d-chat-sponsor-widget",
+      { widgetSessionId: sponsorWidgetSession },
+    );
+    const chatSponsorConnector = await seedChat(
+      orgD,
+      workspaceD,
+      "d-chat-sponsor-connector",
+    );
+    await seedConnectorSession(
+      sponsorConnector.id,
+      "d-sponsor-connector-session",
+      chatSponsorConnector,
+    );
+    const chatForeignWidget = await seedChat(
+      orgD,
+      workspaceD,
+      "d-chat-foreign-widget",
+      { widgetSessionId: foreignWidgetSession },
+    );
+    const chatForeignConnector = await seedChat(
+      orgD,
+      workspaceD,
+      "d-chat-foreign-connector",
+    );
+    await seedConnectorSession(
+      foreignConnector.id,
+      "d-foreign-connector-session",
+      chatForeignConnector,
+    );
+    const chatSponsorUser = await seedChat(orgD, workspaceD, "d-chat-sponsor-user");
+    const chatSubUser = await seedChat(orgD, workspaceD, "d-chat-sub-user");
+    const chatForeignUser = await seedChat(orgD, workspaceD, "d-chat-foreign-user");
+
+    // Axis 1 (ledger principal) applies to user rows; axis 2 (ownership =
+    // createdBy) applies to widget/connector rows. Sponsor rows deliberately
+    // carry a different ledger userId to prove the bucket-aware predicate.
+    const visibilityUsage = [
+      // Sponsor-owned widget, cost attributed to the sub-user → visible.
+      {
+        userId: subUser.id,
+        chatId: chatSponsorWidget,
+        currency: "USD",
+        totalCost: "1.000000",
+        totalTokens: 10,
+      },
+      // Sponsor-owned connector, ledger principal is the foreign user → visible
+      // because ChatConnector.createdBy is in scope.
+      {
+        userId: foreignUser.id,
+        chatId: chatSponsorConnector,
+        currency: "USD",
+        totalCost: "2.000000",
+        totalTokens: 20,
+      },
+      // Foreign-owned widget, ledger principal is the sponsor → excluded.
+      {
+        userId: sponsor.id,
+        chatId: chatForeignWidget,
+        currency: "USD",
+        totalCost: "100.000000",
+        totalTokens: 1000,
+      },
+      // Foreign-owned connector, ledger principal is the sponsor → excluded.
+      {
+        userId: sponsor.id,
+        chatId: chatForeignConnector,
+        currency: "USD",
+        totalCost: "200.000000",
+        totalTokens: 2000,
+      },
+      // User rows filtered by ledger userId.
+      {
+        userId: sponsor.id,
+        chatId: chatSponsorUser,
+        currency: "USD",
+        totalCost: "3.000000",
+        totalTokens: 30,
+      },
+      {
+        userId: subUser.id,
+        chatId: chatSubUser,
+        currency: "USD",
+        totalCost: "4.000000",
+        totalTokens: 40,
+      },
+      {
+        userId: foreignUser.id,
+        chatId: chatForeignUser,
+        currency: "USD",
+        totalCost: "300.000000",
+        totalTokens: 3000,
+      },
+    ];
+    for (const row of visibilityUsage) {
+      await seedUsage({
+        organizationId: orgD,
+        workspaceId: workspaceD,
+        createdAt: WORLD_D_CREATED_AT,
+        ...row,
+      });
+    }
+
+    // Foreign tenant row in another org; its userId is in the restricted
+    // visible set, so only the explicit org filter can exclude it.
+    const orgE = await seedOrganization("e");
+    const tenantEUser = await seedUser("e-user");
+    const projectE = await seedProject(orgE, tenantEUser.id, "e-project");
+    const workspaceE = await seedWorkspace(orgE, projectE, "e-workspace");
+    await seedUsage({
+      organizationId: orgE,
+      userId: sponsor.id,
+      workspaceId: workspaceE,
+      chatId: null,
+      currency: "USD",
+      totalCost: "500.000000",
+      totalTokens: 5000,
+      createdAt: WORLD_D_CREATED_AT,
+    });
+
+    worldD = {
+      organizationId: orgD,
+      since: WORLD_D_SINCE,
+      sponsor: { id: sponsor.id, username: sponsor.username },
+      subUser: { id: subUser.id, username: subUser.username },
+      foreignUser: { id: foreignUser.id, username: foreignUser.username },
+      sponsorWidget: { id: sponsorWidget.id, name: sponsorWidget.name },
+      foreignWidget: { id: foreignWidget.id, name: foreignWidget.name },
+      sponsorConnector: { id: sponsorConnector.id, name: sponsorConnector.name },
+      foreignConnector: { id: foreignConnector.id, name: foreignConnector.name },
+    };
   } catch (err) {
     console.error(
       "[spend-view-reconciliation] fixture harness failed:",
@@ -970,5 +1149,199 @@ describe("spend view reconciliation — N/D, orphan and default-org buckets (D-0
     });
     expect(isolated.defaultOrg).toBeNull();
     expect(isolated.currencies.map((block) => block.currency)).toEqual(["USD"]);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Task 3 — planted falsifying delta and two-axis visibility matrix
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe("spend view reconciliation — planted delta and two-axis visibility (D-08/D-09/D-10)", () => {
+  it("rejects a planted 2-cent delta on one currency while accepting the one-cent tolerance boundary", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: worldA.organizationId,
+      since: worldA.since,
+      visibleUserIds: null,
+    });
+    const viewMicros = toMicrosMap(viewOriginalByCurrency(payload));
+    const ledgerMicros = toMicrosMap(
+      await ledgerTotalsByCurrency(worldA.organizationId, worldA.since),
+    );
+    expect(reconcilePerCurrency(viewMicros, ledgerMicros)).toEqual({
+      verdict: "OK",
+      mismatches: [],
+    });
+
+    const usdView = viewMicros.USD ?? 0;
+    const usdLedger = ledgerMicros.USD ?? 0;
+    expect(usdView).toBe(3_750_000);
+
+    // Plant a 2-cent delta (20,000 micros) into the ledger arm: the helper
+    // MUST reject it (negative-direction falsifier).
+    const planted = reconcilePerCurrency(viewMicros, {
+      ...ledgerMicros,
+      USD: usdLedger + 20_000,
+    });
+    expect(planted.verdict).toBe("MISMATCH");
+    expect(planted.mismatches).toEqual([
+      {
+        currency: "USD",
+        left: usdView,
+        right: usdLedger + 20_000,
+        deltaMicros: 20_000,
+      },
+    ]);
+
+    // Exactly one cent is still within tolerance.
+    expect(
+      reconcilePerCurrency(viewMicros, {
+        ...ledgerMicros,
+        USD: usdLedger + TOLERANCE_MICROS,
+      }),
+    ).toEqual({ verdict: "OK", mismatches: [] });
+  });
+
+  it("restricts [sponsor, sub-user] by bucket-aware ownership and ledger principal", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: worldD.organizationId,
+      since: worldD.since,
+      visibleUserIds: [worldD.sponsor.id, worldD.subUser.id],
+    });
+
+    expect(payload.defaultOrg).toBeNull();
+    expect(payload.buckets).toEqual({
+      unpriced: 0,
+      nullCurrency: 0,
+      orphans: { chatless: 0, danglingChat: 0, softDeletedChat: 0 },
+    });
+    expect(payload.currencies.map((block) => block.currency)).toEqual(["USD"]);
+    const usd = requireCurrencyBlock(payload, "USD");
+    expect(usd.original).toBe(10);
+
+    const principalKeys = usd.principals.map(
+      (principal) => `${principal.type}:${principal.id}`,
+    );
+    expect(usd.principals).toHaveLength(4);
+    expect(principalKeys).toEqual(
+      expect.arrayContaining([
+        `widget:${worldD.sponsorWidget.id}`,
+        `connector:${worldD.sponsorConnector.id}`,
+        `user:${worldD.sponsor.id}`,
+        `user:${worldD.subUser.id}`,
+      ]),
+    );
+    // Out-of-scope principals are excluded even when their ledger userId is
+    // inside the visible set.
+    expect(principalKeys).not.toContain(`widget:${worldD.foreignWidget.id}`);
+    expect(principalKeys).not.toContain(`connector:${worldD.foreignConnector.id}`);
+    expect(principalKeys).not.toContain(`user:${worldD.foreignUser.id}`);
+
+    // Sponsor-owned widget whose ledger userId is the sub-user (different
+    // cost-attribution principal) stays visible.
+    expect(
+      usd.principals.find((principal) => principal.id === worldD.sponsorWidget.id),
+    ).toMatchObject({
+      type: "widget",
+      name: worldD.sponsorWidget.name,
+      runs: 1,
+      original: 1,
+    });
+    // Sponsor-owned connector requires connector ownership, not row.userId.
+    expect(
+      usd.principals.find(
+        (principal) => principal.id === worldD.sponsorConnector.id,
+      ),
+    ).toMatchObject({
+      type: "connector",
+      name: worldD.sponsorConnector.name,
+      runs: 1,
+      original: 2,
+    });
+    expect(
+      usd.principals.find((principal) => principal.id === worldD.sponsor.id),
+    ).toMatchObject({ type: "user", runs: 1, original: 3 });
+    expect(
+      usd.principals.find((principal) => principal.id === worldD.subUser.id),
+    ).toMatchObject({ type: "user", runs: 1, original: 4 });
+  });
+
+  it("returns the isolated org's full widget/connector/user matrix only to an admin scope and excludes foreign tenants", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: worldD.organizationId,
+      since: worldD.since,
+      visibleUserIds: null,
+    });
+
+    expect(payload.defaultOrg).toBeNull();
+    expect(payload.buckets).toEqual({
+      unpriced: 0,
+      nullCurrency: 0,
+      orphans: { chatless: 0, danglingChat: 0, softDeletedChat: 0 },
+    });
+    expect(payload.currencies).toHaveLength(1);
+    const usd = requireCurrencyBlock(payload, "USD");
+    // All org-D rows: 1 + 2 + 100 + 200 + 3 + 4 + 300 = 610. The foreign
+    // tenant row (USD 500) is excluded by the explicit org filter.
+    expect(usd.original).toBe(610);
+    expect(usd.principals.map((principal) => principal.type)).toEqual([
+      "widget",
+      "widget",
+      "connector",
+      "connector",
+      "user",
+      "user",
+      "user",
+    ]);
+    const principalIds = usd.principals.map((principal) => principal.id);
+    expect(principalIds).toEqual(
+      expect.arrayContaining([
+        worldD.sponsorWidget.id,
+        worldD.foreignWidget.id,
+        worldD.sponsorConnector.id,
+        worldD.foreignConnector.id,
+        worldD.sponsor.id,
+        worldD.subUser.id,
+        worldD.foreignUser.id,
+      ]),
+    );
+    expect(
+      usd.principals.find((principal) => principal.id === worldD.foreignWidget.id),
+    ).toMatchObject({
+      type: "widget",
+      name: worldD.foreignWidget.name,
+      runs: 1,
+      original: 100,
+    });
+    expect(
+      usd.principals.find(
+        (principal) => principal.id === worldD.foreignConnector.id,
+      ),
+    ).toMatchObject({
+      type: "connector",
+      name: worldD.foreignConnector.name,
+      runs: 1,
+      original: 200,
+    });
+    expect(
+      usd.principals.find((principal) => principal.id === worldD.foreignUser.id),
+    ).toMatchObject({ type: "user", runs: 1, original: 300 });
+  });
+
+  it("returns an empty payload for an empty visible set (never an unfiltered fallback)", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: worldD.organizationId,
+      since: worldD.since,
+      visibleUserIds: [],
+    });
+
+    expect(payload).toEqual({
+      currencies: [],
+      buckets: {
+        unpriced: 0,
+        nullCurrency: 0,
+        orphans: { chatless: 0, danglingChat: 0, softDeletedChat: 0 },
+      },
+      defaultOrg: null,
+    });
   });
 });
