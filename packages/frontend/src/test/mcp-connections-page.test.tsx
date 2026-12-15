@@ -55,9 +55,18 @@ beforeEach(() => {
   setToken("jwt");
 });
 afterEach(() => {
+  delete (window as unknown as { __TAURI__?: unknown }).__TAURI__;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+type TauriInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+function installTauri(invoke: TauriInvoke) {
+  const mock = vi.fn<TauriInvoke>(invoke);
+  (window as unknown as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke: mock } };
+  return mock;
+}
 
 const ok = (body: unknown, status = 200) =>
   ({ ok: true, status, json: async () => body }) as Response;
@@ -543,6 +552,161 @@ describe("McpConnectionsPage", () => {
     const row = await card("OAuth Unconfigured");
     expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
     expect(within(row).getByText(/non è configurato/)).toBeInTheDocument();
+  });
+
+  it("su desktop Connect apre il browser di sistema e non naviga nella webview", async () => {
+    connections = [oauthRow({ id: "c-desktop", name: "OAuth Desktop", oauthStatus: "none" })];
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const invoke = installTauri(async (command) =>
+      command === "oauth_loopback_ready" ? true : undefined,
+    );
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/oauth/providers") {
+        return Promise.resolve(
+          ok({
+            providers: defaultProviders,
+            scopeOptions: {},
+            desktop: { redirectUriConfigured: true },
+          }),
+        );
+      }
+      if (url === "/api/mcp-connections/c-desktop/oauth/start" && init.method === "POST") {
+        return Promise.resolve(ok({ authorizeUrl: "https://accounts.google.com/auth?desktop=1" }));
+      }
+      return undefined;
+    });
+
+    const row = await card("OAuth Desktop");
+    const connect = within(row).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(connect).toBeEnabled());
+    fireEvent.click(connect);
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("open_system_browser", {
+        url: "https://accounts.google.com/auth?desktop=1",
+      }),
+    );
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("su desktop segnala l'errore se il browser di sistema non si apre", async () => {
+    connections = [oauthRow({ id: "c-browser-fail", name: "OAuth Browser Fail" })];
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const invoke = installTauri(async (command) => {
+      if (command === "oauth_loopback_ready") return true;
+      throw new Error("xdg-open failed");
+    });
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/oauth/providers") {
+        return Promise.resolve(
+          ok({
+            providers: defaultProviders,
+            scopeOptions: {},
+            desktop: { redirectUriConfigured: true },
+          }),
+        );
+      }
+      if (url === "/api/mcp-connections/c-browser-fail/oauth/start" && init.method === "POST") {
+        return Promise.resolve(ok({ authorizeUrl: "https://accounts.google.com/auth?fail=1" }));
+      }
+      return undefined;
+    });
+
+    const row = await card("OAuth Browser Fail");
+    const connect = within(row).getByRole("button", { name: "Connetti" });
+    await waitFor(() => expect(connect).toBeEnabled());
+    fireEvent.click(connect);
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("open_system_browser", {
+        url: "https://accounts.google.com/auth?fail=1",
+      }),
+    );
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Non è stato possibile aprire il browser di sistema per l'autorizzazione OAuth.",
+      ),
+    );
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("su desktop senza loopback pronto disabilita le azioni OAuth e spiega il fallback web", async () => {
+    connections = [
+      oauthRow({ id: "c-d-none", name: "Desktop None", oauthStatus: "none" }),
+      oauthRow({ id: "c-d-auth", name: "Desktop Authorized", oauthStatus: "authorized" }),
+      oauthRow({ id: "c-d-err", name: "Desktop Error", oauthStatus: "error" }),
+      oauthRow({ id: "c-d-slack", name: "Desktop Slack", oauthProvider: "slack" }),
+    ];
+    installTauri(async () => false);
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: defaultProviders,
+              scopeOptions: {},
+              desktop: { redirectUriConfigured: true },
+            }),
+          )
+        : undefined,
+    );
+
+    const none = await card("Desktop None");
+    expect(within(none).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(within(none).getByText(/non è disponibile nell'app desktop/i)).toBeInTheDocument();
+    expect(within(none).getByText(/istanza web di Simmetric Chat/i)).toBeInTheDocument();
+
+    const authorized = await card("Desktop Authorized");
+    expect(within(authorized).getByRole("button", { name: "Reautorizza" })).toBeDisabled();
+    expect(within(authorized).getByText(/non è disponibile nell'app desktop/i)).toBeInTheDocument();
+
+    const error = await card("Desktop Error");
+    expect(within(error).getByRole("button", { name: "Riprova" })).toBeDisabled();
+    expect(within(error).getByText(/istanza web di Simmetric Chat/i)).toBeInTheDocument();
+
+    const slack = await card("Desktop Slack");
+    expect(within(slack).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(within(slack).getByText(/Slack OAuth non è supportato/i)).toBeInTheDocument();
+  });
+
+  it("su desktop con desktop.redirectUriConfigured falso disabilita Connect", async () => {
+    connections = [oauthRow({ id: "c-d-redirect", name: "Desktop Redirect" })];
+    const invoke = installTauri(async () => true);
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: defaultProviders,
+              scopeOptions: {},
+              desktop: { redirectUriConfigured: false },
+            }),
+          )
+        : undefined,
+    );
+
+    const row = await card("Desktop Redirect");
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("oauth_loopback_ready"));
+    expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(within(row).getByText(/non è disponibile nell'app desktop/i)).toBeInTheDocument();
+    expect(within(row).getByText(/istanza web di Simmetric Chat/i)).toBeInTheDocument();
+  });
+
+  it("su web Connect usa ancora window.location.assign", async () => {
+    connections = [oauthRow({ id: "c-web", name: "OAuth Web", oauthStatus: "none" })];
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    setup((url, init) => {
+      if (url === "/api/mcp-connections/c-web/oauth/start" && init.method === "POST") {
+        return Promise.resolve(ok({ authorizeUrl: "https://accounts.google.com/auth?web=1" }));
+      }
+      return undefined;
+    });
+
+    fireEvent.click(within(await card("OAuth Web")).getByRole("button", { name: "Connetti" }));
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://accounts.google.com/auth?web=1"),
+    );
   });
 
   it("senza mcp:oauth:manage non chiede i provider e spiega che serve il permesso", async () => {

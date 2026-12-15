@@ -30,6 +30,11 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ApiError } from "@/lib/api";
+import {
+  isDesktopShell,
+  isOauthLoopbackReady,
+  openSystemBrowser,
+} from "@/lib/desktop-bridge";
 import type { McpConnection, McpOauthProviderReadiness } from "@/lib/mcp-types";
 import { queryKeys } from "@/lib/query-keys";
 import type { OauthReturn } from "@/lib/settings-panel-props";
@@ -74,7 +79,31 @@ export function McpConnectionsPage({
   const canManageOauth = (me.data?.permissions ?? []).includes("mcp:oauth:manage");
   const query = useMcpConnectionList(isAdmin, { polling: isAdmin });
   const providersQuery = useMcpOauthProviders(isAdmin && canManageOauth);
+  const [desktop] = useState(() => isDesktopShell());
+  const [desktopLoopbackReady, setDesktopLoopbackReady] = useState<boolean | null>(() =>
+    desktop ? null : false,
+  );
   const consumedOauth = useRef<OauthReturn | undefined>(undefined);
+
+  // Phase 270 (D-14): on desktop the shell owns the fixed loopback listener,
+  // so readiness must be read from the Tauri command before any Connect is
+  // offered. Until it settles (null) readiness is false, never optimistically
+  // true — no dead Connect button.
+  useEffect(() => {
+    if (!desktop) return;
+    let cancelled = false;
+    void isOauthLoopbackReady().then((ready) => {
+      if (!cancelled) setDesktopLoopbackReady(ready);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [desktop]);
+
+  const desktopReady =
+    !desktop ||
+    (desktopLoopbackReady === true &&
+      providersQuery.data?.desktop?.redirectUriConfigured === true);
 
   // D-01/D-02: `?oauth=` is presentation only — it drives a localized outcome
   // toast plus a statuses refresh, then is stripped with replace so a reload
@@ -221,6 +250,8 @@ export function McpConnectionsPage({
             providers={providersQuery.data?.providers}
             providersLoading={providersQuery.isLoading}
             providersError={providersQuery.isError}
+            desktop={desktop}
+            desktopReady={desktopReady}
           />
         ))}
       </ul>
@@ -321,6 +352,8 @@ function McpRow({
   providers,
   providersLoading,
   providersError,
+  desktop,
+  desktopReady,
 }: {
   connection: McpConnection;
   destinationLabel: string;
@@ -328,6 +361,8 @@ function McpRow({
   providers: McpOauthProviderReadiness[] | undefined;
   providersLoading: boolean;
   providersError: boolean;
+  desktop: boolean;
+  desktopReady: boolean;
 }) {
   const { t } = useTranslation();
   const toggle = useToggleMcpConnection();
@@ -339,12 +374,21 @@ function McpRow({
   const [revokeOpen, setRevokeOpen] = useState(false);
   const isOauth = connection.authType === "oauth";
   const stalePending = isStalePendingMcpConnection(connection);
-  const providerReady = isProviderConfigured(
+  const providerConfigured = isProviderConfigured(
     connection.oauthProvider,
     providers,
     providersLoading,
     providersError,
   );
+  // Phase 270 (Pitfall 13, D-14): desktop has no native/loopback path for
+  // Slack, and readiness requires both the bound loopback listener and a
+  // configured desktop redirect URI. Either fail disables the action with an
+  // explanation instead of a dead Connect button.
+  const slackUnsupportedOnDesktop = desktop && connection.oauthProvider === "slack";
+  const desktopBlocked = desktop && !desktopReady;
+  const providerReady = desktop
+    ? !slackUnsupportedOnDesktop && desktopReady && providerConfigured
+    : providerConfigured;
   const oauthStatus = connection.oauthStatus;
   const showConnect = oauthStatus === "none";
   const showReauthorize =
@@ -359,7 +403,14 @@ function McpRow({
   const startOauth = () => {
     if (!providerReady) return;
     oauthStart.mutate(connection.id, {
-      onSuccess: ({ authorizeUrl }) => {
+      onSuccess: async ({ authorizeUrl }) => {
+        // Phase 270 (D-06, D-14): desktop opens consent in the system browser
+        // (never the webview); the web keeps the full-page navigation.
+        if (desktop) {
+          const opened = await openSystemBrowser(authorizeUrl);
+          if (!opened) toast.error(t("settings.mcp.oauth.browserOpenFailed"));
+          return;
+        }
         window.location.assign(authorizeUrl);
       },
       onError: (error) => toast.error(messageFor(error, t("settings.mcp.oauth.startError"))),
@@ -463,7 +514,26 @@ function McpRow({
             {t("settings.mcp.oauth.permissionRequired")}
           </p>
         ) : null}
-        {isOauth && canManageOauth && !providerReady ? (
+        {isOauth && canManageOauth && slackUnsupportedOnDesktop ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("settings.mcp.oauth.desktopProviderUnsupported")}
+          </p>
+        ) : null}
+        {isOauth && canManageOauth && !slackUnsupportedOnDesktop && desktopBlocked ? (
+          <>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t("settings.mcp.oauth.desktopUnavailable")}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t("settings.mcp.oauth.desktopWebFallback")}
+            </p>
+          </>
+        ) : null}
+        {isOauth &&
+        canManageOauth &&
+        !slackUnsupportedOnDesktop &&
+        !desktopBlocked &&
+        !providerConfigured ? (
           <p className="mt-1 text-xs text-muted-foreground">
             {t("settings.mcp.oauth.providerNotConfigured", {
               provider: providerLabel(connection.oauthProvider, t) || "OAuth",
