@@ -896,7 +896,8 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
       .set(adminAuth());
 
     expect(res.status).toBe(200);
-    expect(Object.keys(res.body).sort()).toEqual(["providers", "scopeOptions"]);
+    expect(Object.keys(res.body).sort()).toEqual(["desktop", "providers", "scopeOptions"]);
+    expect(res.body.desktop).toEqual({ redirectUriConfigured: false });
     expect(Object.keys(res.body.scopeOptions).sort()).toEqual(["google", "microsoft", "slack"]);
     expect(res.body.scopeOptions.google).toEqual(resolveProvider("google")?.defaultScopes);
     expect(res.body.scopeOptions.microsoft).toEqual(resolveProvider("microsoft")?.defaultScopes);
@@ -912,6 +913,35 @@ describe("GET /api/mcp-connections/oauth/providers — configured-visibility sig
     expect(serialized).not.toContain("test-google-client-id");
     expect(serialized).not.toContain("test-google-client-secret");
     expect(serialized).not.toContain("clientId");
-    expect(serialized).not.toContain("redirectUri");
+    expect(serialized).not.toContain('"redirectUri"');
+    expect(serialized).not.toContain("/api/mcp-connections/oauth/callback");
+  });
+
+  // Phase 270 (CONN-06, D-14): top-level desktop readiness boolean only.
+  it("reports desktop.redirectUriConfigured from MCP_OAUTH_REDIRECT_URI", async () => {
+    const base = await request(app)
+      .get("/api/mcp-connections/oauth/providers")
+      .set(adminAuth());
+    expect(base.status).toBe(200);
+    expect(base.body.desktop).toEqual({ redirectUriConfigured: false });
+
+    envMock.mockReturnValue({
+      ...DEFAULT_TEST_ENV,
+      MCP_OAUTH_REDIRECT_URI: "http://127.0.0.1:17421/api/mcp-connections/oauth/callback",
+    });
+    try {
+      const res = await request(app)
+        .get("/api/mcp-connections/oauth/providers")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body.desktop).toEqual({ redirectUriConfigured: true });
+      const serialized = JSON.stringify(res.body);
+      expect(serialized).not.toContain("127.0.0.1:17421");
+      expect(serialized).not.toContain("/api/mcp-connections/oauth/callback");
+      expect(serialized).not.toContain('"redirectUri"');
+    } finally {
+      envMock.mockReturnValue(DEFAULT_TEST_ENV);
+    }
   });
 });

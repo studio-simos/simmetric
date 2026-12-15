@@ -13,6 +13,7 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin, requirePermission } from "../middleware/rbac";
 import { createMcpConnectionSchema, updateMcpConnectionSchema, toggleMcpConnectionSchema, mcpConnectionIdParamSchema, mcpHeadersSchema } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
+import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { connectMCPServer, disconnectMCPServer, getConnectionStatuses, testMCPServerConnection, clearConnectionError, resolveConnectionHeaders } from "../agent/mcpClient";
 import { unregisterSkillsForConnection } from "../agent/skills";
@@ -140,6 +141,10 @@ router.get("/oauth/providers", requirePermission("mcp:oauth:manage"), async (_re
     scopeOptions: Object.fromEntries(
       ids.map((id) => [id, [...(resolveProvider(id)?.defaultScopes ?? [])]]),
     ),
+    // Phase 270 (CONN-06, D-14): desktop readiness signal — a single boolean
+    // saying whether the desktop fixed-loopback redirect override is configured.
+    // Never exposes the redirect URI string, client IDs or any secret material.
+    desktop: { redirectUriConfigured: Boolean(getEnv().MCP_OAUTH_REDIRECT_URI) },
   });
 });
 

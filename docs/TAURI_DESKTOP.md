@@ -88,6 +88,51 @@ loopback. The public-apex rule for `SERVER_URL` (never a `www.` host, `https` in
 production) applies **only to web deployments** — the packaged desktop has no
 public origin to register.
 
+## MCP OAuth on desktop
+
+The desktop build cannot register its ephemeral Nitro origin at an OAuth
+provider, so MCP OAuth uses a fixed loopback redirect owned by the Tauri shell
+and provider consent opens in the system browser.
+
+- **Fixed redirect URI**:
+  `http://127.0.0.1:17421/api/mcp-connections/oauth/callback`. The shell binds
+  `127.0.0.1:17421`, passes the URI to the server sidecar as
+  `MCP_OAUTH_REDIRECT_URI` (while `SERVER_URL` stays the ephemeral Nitro
+  origin), and both `oauth/start` and the callback token exchange use it.
+- **Loopback relay**: the listener accepts only
+  `GET /api/mcp-connections/oauth/callback` (with its query unchanged), relays
+  it to the ephemeral API sidecar, and rewrites the sidecar's relative
+  `Location` onto the current Nitro origin so the system browser lands on the
+  app page. Any other path returns 404; malformed requests return 400; an
+  unreachable sidecar or non-relative redirect fails closed to
+  `<nitro-origin>/mcp-connections?oauth=error`. Query strings and codes are
+  never logged.
+- **System browser**: consent opens with `xdg-open` through the
+  capability-scoped `open_system_browser` command (http/https URLs only, app
+  origin checked, argument array rather than a shell string). The Tauri webview
+  is never used for consent.
+- **Native OAuth client registration**:
+  - **Google**: register a **Desktop app** client (public client). Loopback IP
+    redirect URIs on `127.0.0.1` are supported for this client type and exact
+    redirect URI matching plus PKCE (S256) applies.
+  - **Microsoft Entra**: register on the **Mobile and desktop applications**
+    platform. `http://localhost` redirect URIs match regardless of port; to use
+    `http://127.0.0.1:17421/api/mcp-connections/oauth/callback`, add it via
+    `replyUrlsWithType` in the application manifest. IPv6 `[::1]` redirect URIs
+    are not supported.
+  - **Slack** is not supported on desktop: its OAuth install path has no
+    native/loopback registration, so the desktop UI leaves it out instead of
+    offering a Connect button that cannot return.
+- **Readiness and fallback**: the shell reports loopback readiness
+  (`oauth_loopback_ready`) and `/oauth/providers` exposes the boolean
+  `desktop.redirectUriConfigured` (never the URI itself or client secrets). If
+  the fixed port cannot be bound or the desktop redirect is not configured,
+  readiness is false and the UI explains the posture and points to a web
+  instance instead of showing a dead Connect button.
+- **No telemetry or phone-home**: the loopback listener and browser opener add
+  no network egress beyond the provider consent and token exchange the operator
+  initiated.
+
 ## Backup
 
 Stop the application (close the window, or send `SIGTERM`) and copy the data

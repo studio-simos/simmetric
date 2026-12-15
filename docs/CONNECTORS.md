@@ -197,6 +197,7 @@ missing.
 | `GMAIL_API_BASE_URL` | server | Gmail API base-URL override (default `https://gmail.googleapis.com`). The air-gap lever for the `gmail_*` connector tools (Phase 197). |
 | `COLLECTOR_INGEST_TIMEOUT_MS` | server | Optional operator cap (ms) on the ingest-dispatch wait — the ingest tool waits unbounded when unset (local-CPU embeds can exceed fixed windows). Raise it above ~300s for large PDFs. |
 | `SERVER_URL` | infra | The public server base URL — composes the OAuth redirect URI. ENV-only (never DB-resolved). |
+| `MCP_OAUTH_REDIRECT_URI` | server | Optional desktop fixed-loopback OAuth callback override (`http://127.0.0.1:17421/api/mcp-connections/oauth/callback`) passed by the Tauri shell. Unset = `${SERVER_URL}/api/mcp-connections/oauth/callback`. See [TAURI_DESKTOP.md](TAURI_DESKTOP.md). |
 | `COLLECTOR_URL` / `COLLECTOR_SECRET` | infra | The collector's ingest endpoint and shared secret — the ingest bridge reuses the established multipart contract verbatim (`X-Collector-Secret` header). `COLLECTOR_URL` is optional (defaults to `http://localhost:3210`); **`COLLECTOR_SECRET` is required** — the server does not boot without it. |
 
 Values are documented by NAME only here — never paste real credentials into
@@ -209,45 +210,74 @@ version control. The single exhaustive env documentation lives in the root
 ## Connecting in the UI
 
 1. Open **Tools → Platform → MCP connections** (admin role), or navigate
-   directly to `/mcp-connections`. (The old Settings entry now redirects
-   `connessioni-mcp` to this page.)
-2. **Create connection**: set a name, the MCP server URL, transport type, and
-   the destination (a project or a workspace). The form's **Authentication**
-   radio group (rendered only on non-OAuth rows) offers **none** and
-   **static**: choosing static reveals the credential, header-name and
-   value-prefix fields, and the selection travels as `authType` in the
-   `POST`/`PUT` payload. The form does not expose an OAuth provider or a
-   reduced `oauthScopes` list: creating an **OAuth** connection (and
-   optionally a reduced `oauthScopes` list) is done through
-   `POST /api/mcp-connections`, whose schema accepts `authType`,
-   `oauthProvider` and `oauthScopes` — the registry may only REDUCE the
-   provider defaults (scope-reduce-only invariant).
-3. There is no **Connect** action in this UI version. Start the flow with
-   `POST /api/mcp-connections/:connectionId/oauth/start` (permission
-   `mcp:oauth:manage`); it returns `{ authorizeUrl }` — open that URL in the
-   browser for the provider consent screen. The public callback redirects to
-   `/settings?tab=mcpConnections&oauth=<status>`.
-4. The list page renders only the connection's runtime `liveStatus` badge
-   (connected/disconnected). OAuth state is available from the API — the
-   `/statuses` and list routes return `oauthStatus`, `tokenExpiresAt`,
-   `oauthScopes` and `oauthErrorSummary` (raw provider errors and secrets
-   stay server-side) — but no OAuth, pending, expiring or error badge is
-   rendered in this UI version.
-5. **Reauthorize** and **Revoke** are not exposed in this UI version; both are
-   API operations. Re-running `POST
-   /api/mcp-connections/:connectionId/oauth/start` re-runs the consent without
-   reconfiguring the connection. `DELETE
-   /api/mcp-connections/:connectionId/oauth` wipes the local credential
-   columns and — for Google — revokes the token provider-side (Microsoft
-   revocation is skipped).
-6. There is no **granted scopes** panel and no expandable status cell in this
-   UI version. The stored granted `oauthScopes` list is returned by the
-   connection status/detail API but is not rendered here.
+   directly to `/mcp-connections`. The page is gated on the `admin:settings`
+   permission (non-admins see an admin-only notice and no data is fetched);
+   the OAuth lifecycle controls additionally require `mcp:oauth:manage`.
+2. **Create or edit a connection**: set a name, the MCP server URL, transport
+   type, the destination (a project or a workspace), and the **Authentication**
+   radio group:
+   - **none** — no authentication;
+   - **static** — reveals the credential, header-name and value-prefix fields;
+   - **oauth** — reveals the provider selector (`google` / `microsoft` /
+     `slack`, sourced from the server registry) and a reduced **Scopes**
+     checklist. Scopes are reduce-only: the UI offers the provider's default
+     scopes and the server drops anything outside them.
 
-The OAuth lifecycle API routes require the `mcp:oauth:manage` permission; this
-UI version renders no OAuth lifecycle controls and no scope panel. Access to
-the page itself is gated on the `admin:settings` permission (non-admins see an
-admin-only notice).
+   Static fields are hidden on OAuth rows and OAuth fields do not appear on
+   none/static rows. Changing the URL, provider or auth type on an existing
+   OAuth row clears its stored grant on the server, and the form warns that a
+   new authorization will be required. The form submits through
+   `POST /api/mcp-connections` (create) or
+   `PUT /api/mcp-connections/:connectionId` (edit).
+3. **Connect / Reauthorize / Retry** call
+   `POST /api/mcp-connections/:connectionId/oauth/start` (permission
+   `mcp:oauth:manage`), which returns `{ authorizeUrl }` and opens the provider
+   consent screen in the browser (`window.location.assign` on the web; the
+   system browser on desktop — see "Desktop posture" below and
+   [TAURI_DESKTOP.md](TAURI_DESKTOP.md)). The public callback redirects to
+   `/mcp-connections?oauth=<authorized|error>` (base-aware through
+   `APP_BASE_PATH`). The page shows the localized outcome, invalidates and
+   refetches `/api/mcp-connections/statuses`, then removes the query parameter
+   with a replace; `?oauth=` is presentation only — the authoritative state is
+   always `oauthStatus` from `/statuses`.
+4. **State badge**: each OAuth row renders a five-state badge driven by
+   `oauthStatus` from `/statuses`: `none` (needs Connect), `pending`
+   (authorization in progress), `authorized` (connected), `expiring` (token
+   near expiry) and `error` (with the sanitized `oauthErrorSummary`). Rows
+   poll faster while an authorization or expiry is active (4 s when any row is
+   `pending`/`connecting`/`expiring`, otherwise 30 s), with refetch on focus
+   and after actions.
+5. **Actions**: **Connect** (`none`), **Reauthorize**
+   (`authorized`/`expiring`/`error`), **Retry** (`error`, or a stale
+   `pending`), and **Revoke** (`authorized`/`expiring`/`pending`/`error`,
+   with a confirmation dialog) require `mcp:oauth:manage`. **Test** probes the
+   connection through `POST /api/mcp-connections/:connectionId/test`. Readiness
+   comes from `GET /api/mcp-connections/oauth/providers`; when a provider is
+   not configured, Connect/Reauthorize/Retry is disabled with a visible
+   explanation instead of a dead button.
+6. **Scopes panel**: an OAuth row exposes a collapsible panel listing the
+   granted scopes (`oauthScopes`) stored with the grant.
+7. **Revoke** calls `DELETE /api/mcp-connections/:connectionId/oauth`: it
+   wipes the local credential blob, clears `tokenExpiresAt`, sets
+   `oauthStatus="none"` and `oauthError=null`, sets `enabled=false` (so the
+   reconnect sweep does not retry it), disconnects the live connection and
+   attempts provider-side revocation best-effort (Google; Microsoft has no
+   revocation endpoint). The row remains configured with `authType="oauth"`
+   and its `oauthProvider`, so re-authorizing does not require reconfiguring
+   it.
+8. **Marketplace OAuth installs** create a row with `oauthStatus="none"`
+   ("needs Connect"); `pending` is only set while a real authorization flow is
+   in progress via `oauth/start`.
+
+### Desktop posture
+
+On the Tauri desktop build the OAuth redirect is a fixed loopback URI owned by
+the shell (`http://127.0.0.1:17421/api/mcp-connections/oauth/callback`) passed
+to the server sidecar via `MCP_OAUTH_REDIRECT_URI`, and provider consent opens
+in the system browser — never in the webview. Native-client registration, the
+loopback relay and `Location` rewrite, Slack's lack of desktop support,
+failure fallback and the no-telemetry posture are documented in
+[TAURI_DESKTOP.md](TAURI_DESKTOP.md).
 
 ---
 
