@@ -1888,6 +1888,8 @@
   "settings.mcp.oauth.revokeError": "Не удалось отозвать доступ",
   "settings.mcp.oauth.startError": "Не удалось запустить авторизацию OAuth",
   "settings.mcp.oauth.providerNotConfigured": "Провайдер {{provider}} не настроен в этом экземпляре.",
+  "settings.mcp.oauth.providerReadinessLoading": "Проверка конфигурации провайдеров OAuth…",
+  "settings.mcp.oauth.providerReadinessError": "Не удалось проверить конфигурацию провайдеров OAuth.",
   "settings.mcp.oauth.permissionRequired": "Для управления OAuth-соединениями требуется разрешение mcp:oauth:manage.",
   "settings.mcp.oauth.provider.google": "Google",
   "settings.mcp.oauth.provider.microsoft": "Microsoft",

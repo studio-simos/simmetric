@@ -1832,6 +1832,8 @@
   "settings.mcp.oauth.revokeError": "无法撤销访问权限",
   "settings.mcp.oauth.startError": "无法启动 OAuth 授权",
   "settings.mcp.oauth.providerNotConfigured": "此实例未配置 {{provider}} 提供方。",
+  "settings.mcp.oauth.providerReadinessLoading": "正在检查 OAuth 提供方配置…",
+  "settings.mcp.oauth.providerReadinessError": "无法验证 OAuth 提供方配置。",
   "settings.mcp.oauth.permissionRequired": "管理 OAuth 连接需要 mcp:oauth:manage 权限。",
   "settings.mcp.oauth.provider.google": "Google",
   "settings.mcp.oauth.provider.microsoft": "Microsoft",

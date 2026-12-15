@@ -12,7 +12,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -690,6 +690,116 @@ describe("McpConnectionsPage", () => {
     expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
     expect(within(row).getByText(/non è disponibile nell'app desktop/i)).toBeInTheDocument();
     expect(within(row).getByText(/istanza web di Simmetric Chat/i)).toBeInTheDocument();
+  });
+
+  it("mentre la readiness dei provider è in caricamento non dichiara il provider non configurato", async () => {
+    connections = [oauthRow({ id: "c-loading", name: "OAuth Loading" })];
+    let resolveProviders!: (value: Response) => void;
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? new Promise<Response>((resolve) => {
+            resolveProviders = resolve;
+          })
+        : undefined,
+    );
+
+    const row = await card("OAuth Loading");
+    expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(
+      within(row).getByText("Verifica della configurazione dei provider OAuth…"),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText(/non è configurato/)).toBeNull();
+
+    resolveProviders(ok({ providers: [{ id: "google", configured: false }], scopeOptions: {} }));
+    expect(await screen.findByText(/non è configurato/)).toBeInTheDocument();
+  });
+
+  it("se la readiness dei provider fallisce mostra un errore distinto", async () => {
+    connections = [oauthRow({ id: "c-prov-err", name: "OAuth Provider Error" })];
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve({
+            ok: false,
+            status: 500,
+            statusText: "Error",
+            json: async () => ({ error: "boom" }),
+          } as Response)
+        : undefined,
+    );
+
+    const row = await card("OAuth Provider Error");
+    expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(
+      await within(row).findByText(
+        "Non è stato possibile verificare la configurazione dei provider OAuth.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText(/non è configurato/)).toBeNull();
+  });
+
+  it("su desktop mentre il loopback è in verifica non dichiara l'app desktop non disponibile", async () => {
+    connections = [oauthRow({ id: "c-d-loading", name: "Desktop Loading" })];
+    let resolveLoopback!: (value: unknown) => void;
+    const invoke = installTauri((command) => {
+      if (command === "oauth_loopback_ready") {
+        return new Promise((resolve) => {
+          resolveLoopback = resolve;
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve(
+            ok({
+              providers: defaultProviders,
+              scopeOptions: {},
+              desktop: { redirectUriConfigured: true },
+            }),
+          )
+        : undefined,
+    );
+
+    const row = await card("Desktop Loading");
+    expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(
+      await within(row).findByText("Verifica della configurazione dei provider OAuth…"),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText(/non è disponibile nell'app desktop/i)).toBeNull();
+    expect(within(row).queryByText(/non è configurato/)).toBeNull();
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("oauth_loopback_ready"));
+    await act(async () => {
+      resolveLoopback(false);
+    });
+    expect(
+      await within(row).findByText(/non è disponibile nell'app desktop/i),
+    ).toBeInTheDocument();
+  });
+
+  it("su desktop con readiness dei provider fallita mostra l'errore invece di indisponibilità", async () => {
+    connections = [oauthRow({ id: "c-d-error", name: "Desktop Provider Error" })];
+    installTauri(async (command) => (command === "oauth_loopback_ready" ? true : undefined));
+    setup((url) =>
+      url === "/api/mcp-connections/oauth/providers"
+        ? Promise.resolve({
+            ok: false,
+            status: 500,
+            statusText: "Error",
+            json: async () => ({ error: "boom" }),
+          } as Response)
+        : undefined,
+    );
+
+    const row = await card("Desktop Provider Error");
+    expect(within(row).getByRole("button", { name: "Connetti" })).toBeDisabled();
+    expect(
+      await within(row).findByText(
+        "Non è stato possibile verificare la configurazione dei provider OAuth.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText(/non è disponibile nell'app desktop/i)).toBeNull();
+    expect(within(row).queryByText(/non è configurato/)).toBeNull();
   });
 
   it("su web Connect usa ancora window.location.assign", async () => {

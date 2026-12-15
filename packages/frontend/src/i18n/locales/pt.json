@@ -1860,6 +1860,8 @@
   "settings.mcp.oauth.revokeError": "Não foi possível revogar o acesso",
   "settings.mcp.oauth.startError": "Não foi possível iniciar a autorização OAuth",
   "settings.mcp.oauth.providerNotConfigured": "O provedor {{provider}} não está configurado nesta instância.",
+  "settings.mcp.oauth.providerReadinessLoading": "Verificando a configuração dos provedores OAuth…",
+  "settings.mcp.oauth.providerReadinessError": "Não foi possível verificar a configuração dos provedores OAuth.",
   "settings.mcp.oauth.permissionRequired": "Para gerenciar conexões OAuth é necessária a permissão mcp:oauth:manage.",
   "settings.mcp.oauth.provider.google": "Google",
   "settings.mcp.oauth.provider.microsoft": "Microsoft",

@@ -1832,6 +1832,8 @@
   "settings.mcp.oauth.revokeError": "Zugriff konnte nicht widerrufen werden",
   "settings.mcp.oauth.startError": "OAuth-Autorisierung konnte nicht gestartet werden",
   "settings.mcp.oauth.providerNotConfigured": "Der Anbieter {{provider}} ist auf dieser Instanz nicht konfiguriert.",
+  "settings.mcp.oauth.providerReadinessLoading": "OAuth-Anbieterkonfiguration wird geprüft…",
+  "settings.mcp.oauth.providerReadinessError": "Die OAuth-Anbieterkonfiguration konnte nicht überprüft werden.",
   "settings.mcp.oauth.permissionRequired": "Für die Verwaltung von OAuth-Verbindungen ist die Berechtigung mcp:oauth:manage erforderlich.",
   "settings.mcp.oauth.provider.google": "Google",
   "settings.mcp.oauth.provider.microsoft": "Microsoft",

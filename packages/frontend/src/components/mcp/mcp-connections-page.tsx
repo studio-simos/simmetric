@@ -100,10 +100,18 @@ export function McpConnectionsPage({
     };
   }, [desktop]);
 
-  const desktopReady =
-    !desktop ||
-    (desktopLoopbackReady === true &&
-      providersQuery.data?.desktop?.redirectUriConfigured === true);
+  type DesktopReadiness = "loading" | "error" | "unavailable" | "ready";
+  const desktopReadiness: DesktopReadiness = !desktop
+    ? "ready"
+    : providersQuery.isError
+      ? "error"
+      : desktopLoopbackReady === false
+        ? "unavailable"
+        : desktopLoopbackReady === null || providersQuery.isLoading
+          ? "loading"
+          : providersQuery.data?.desktop?.redirectUriConfigured === true
+            ? "ready"
+            : "unavailable";
 
   // D-01/D-02: `?oauth=` is presentation only — it drives a localized outcome
   // toast plus a statuses refresh, then is stripped with replace so a reload
@@ -251,7 +259,7 @@ export function McpConnectionsPage({
             providersLoading={providersQuery.isLoading}
             providersError={providersQuery.isError}
             desktop={desktop}
-            desktopReady={desktopReady}
+            desktopReadiness={desktopReadiness}
           />
         ))}
       </ul>
@@ -324,18 +332,25 @@ function destinationLabel(
   return loading ? t("common.loading") : t("settings.mcp.targetUnknown");
 }
 
+type ProviderReadiness = "loading" | "error" | "unconfigured" | "ready";
+
 /**
  * Phase 270 (D-06): readiness is true only when the provider entry exists and
- * is configured; a loading or failed readiness read is not readiness either.
+ * is configured. Loading and failed reads are distinct states so the row never
+ * reports a read failure as missing server configuration.
  */
-function isProviderConfigured(
+function providerReadiness(
   provider: string | null,
   providers: McpOauthProviderReadiness[] | undefined,
   loading: boolean,
   error: boolean,
-): boolean {
-  if (loading || error || !provider) return false;
-  return (providers ?? []).some((entry) => entry.id === provider && entry.configured);
+): ProviderReadiness {
+  if (loading) return "loading";
+  if (error) return "error";
+  if (provider && (providers ?? []).some((entry) => entry.id === provider && entry.configured)) {
+    return "ready";
+  }
+  return "unconfigured";
 }
 
 function providerLabel(provider: string | null, t: TFunction): string {
@@ -353,7 +368,7 @@ function McpRow({
   providersLoading,
   providersError,
   desktop,
-  desktopReady,
+  desktopReadiness,
 }: {
   connection: McpConnection;
   destinationLabel: string;
@@ -362,7 +377,7 @@ function McpRow({
   providersLoading: boolean;
   providersError: boolean;
   desktop: boolean;
-  desktopReady: boolean;
+  desktopReadiness: "loading" | "error" | "unavailable" | "ready";
 }) {
   const { t } = useTranslation();
   const toggle = useToggleMcpConnection();
@@ -374,20 +389,25 @@ function McpRow({
   const [revokeOpen, setRevokeOpen] = useState(false);
   const isOauth = connection.authType === "oauth";
   const stalePending = isStalePendingMcpConnection(connection);
-  const providerConfigured = isProviderConfigured(
+  const providerState = providerReadiness(
     connection.oauthProvider,
     providers,
     providersLoading,
     providersError,
   );
+  const providerConfigured = providerState === "ready";
   // Phase 270 (Pitfall 13, D-14): desktop has no native/loopback path for
   // Slack, and readiness requires both the bound loopback listener and a
   // configured desktop redirect URI. Either fail disables the action with an
-  // explanation instead of a dead Connect button.
+  // explanation instead of a dead Connect button. Loading/error are kept
+  // distinct from "unavailable" so a pending read never claims the desktop is
+  // unready.
   const slackUnsupportedOnDesktop = desktop && connection.oauthProvider === "slack";
-  const desktopBlocked = desktop && !desktopReady;
+  const desktopLoading = desktop && desktopReadiness === "loading";
+  const desktopError = desktop && desktopReadiness === "error";
+  const desktopBlocked = desktop && desktopReadiness === "unavailable";
   const providerReady = desktop
-    ? !slackUnsupportedOnDesktop && desktopReady && providerConfigured
+    ? !slackUnsupportedOnDesktop && desktopReadiness === "ready" && providerConfigured
     : providerConfigured;
   const oauthStatus = connection.oauthStatus;
   const showConnect = oauthStatus === "none";
@@ -519,6 +539,16 @@ function McpRow({
             {t("settings.mcp.oauth.desktopProviderUnsupported")}
           </p>
         ) : null}
+        {isOauth && canManageOauth && !slackUnsupportedOnDesktop && desktopLoading ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("settings.mcp.oauth.providerReadinessLoading")}
+          </p>
+        ) : null}
+        {isOauth && canManageOauth && !slackUnsupportedOnDesktop && desktopError ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("settings.mcp.oauth.providerReadinessError")}
+          </p>
+        ) : null}
         {isOauth && canManageOauth && !slackUnsupportedOnDesktop && desktopBlocked ? (
           <>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -532,13 +562,24 @@ function McpRow({
         {isOauth &&
         canManageOauth &&
         !slackUnsupportedOnDesktop &&
-        !desktopBlocked &&
-        !providerConfigured ? (
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t("settings.mcp.oauth.providerNotConfigured", {
-              provider: providerLabel(connection.oauthProvider, t) || "OAuth",
-            })}
-          </p>
+        !desktopLoading &&
+        !desktopError &&
+        !desktopBlocked ? (
+          providerState === "loading" ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t("settings.mcp.oauth.providerReadinessLoading")}
+            </p>
+          ) : providerState === "error" ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t("settings.mcp.oauth.providerReadinessError")}
+            </p>
+          ) : providerState === "unconfigured" ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t("settings.mcp.oauth.providerNotConfigured", {
+                provider: providerLabel(connection.oauthProvider, t) || "OAuth",
+              })}
+            </p>
+          ) : null
         ) : null}
         {connection.lastError ? (
           <p className="mt-1 text-xs text-destructive">
