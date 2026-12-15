@@ -206,6 +206,9 @@ router.get("/oauth/callback", async (req: Request, res: Response) => {
         tokenExpiresAt,
         oauthStatus: "authorized",
         oauthError: null,
+        // D-13: a successful reauthorization re-enables the row (revoke set
+        // enabled=false) so the reconnect kick below restores connectivity.
+        enabled: true,
       },
     });
     if (casResult.count === 0) {

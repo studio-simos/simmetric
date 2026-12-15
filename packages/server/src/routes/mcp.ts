@@ -775,7 +775,8 @@ router.post("/:connectionId/oauth/start", requirePermission("mcp:oauth:manage"),
 });
 
 // Route 9: DELETE /:connectionId/oauth — provider-revoke (Google; MS skipped,
-// RESEARCH A1) + wipe ALL credential columns + reconnect as static path (D-14).
+// RESEARCH A1) + wipe ALL credential columns + enabled=false (Phase 270 D-12:
+// revoke disables the row and never reconnects; authType/oauthProvider stay).
 router.delete("/:connectionId/oauth", requirePermission("mcp:oauth:manage"), async (req: Request, res: Response) => {
   try {
     const paramResult = mcpConnectionIdParamSchema.safeParse(req.params);
@@ -822,24 +823,18 @@ router.delete("/:connectionId/oauth", requirePermission("mcp:oauth:manage"), asy
         tokenExpiresAt: null,
         oauthStatus: "none",
         oauthError: null,
+        // D-12: revoke turns the connection OFF — it must stay disabled until
+        // a fresh authorization succeeds (callback re-enables the row).
+        enabled: false,
         // KEEP authType "oauth" + oauthProvider so re-authorizing needs no
         // reconfiguration (D-14: revoke ≠ unconfigure — the admin only drops
         // the grant, the connection keeps its OAuth identity).
       },
     });
 
-    // Reconnect as the static path (D-14): drop the live connection first,
-    // then re-connect if the row is enabled. connectMCPServer now resolves
-    // headers through resolveConnectionHeaders (Task 2) — an authType=oauth
-    // row with a wiped blob refuses to start with a clear error, which is
-    // the correct post-revoke posture.
+    // D-12: drop the live connection and DO NOT reconnect — a revoked row has
+    // no grant to authenticate with; reauthorization re-enables + kicks.
     await disconnectMCPServer(connectionId);
-    if (connection.enabled) {
-      clearConnectionError(connectionId);
-      connectMCPServer(connectionId).catch((err: unknown) => {
-        logger.error("[mcp] Reconnect after OAuth revoke failed", { connectionId, error: (err instanceof Error ? err.message : String(err)) });
-      });
-    }
 
     // Security review: the shared blob was wiped — audit the credential clear
     // itself, not only the OAuth revoke, so the trail cannot miss it.

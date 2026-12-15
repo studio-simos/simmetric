@@ -300,7 +300,9 @@ test.describe("E2E — MCP OAuth flow full-mock (D-16)", () => {
     expect(row!["oauthStatus"]).toBe("none");
     expect(row!["tokenExpiresAt"]).toBeNull();
     expect("credentialsEncrypted" in row!).toBe(false);
-    // authType/oauthProvider RETAINED (re-authorize needs no reconfig, D-14).
+    // D-12: revoke disables the row (stops reconnect sweep) …
+    expect(row!["enabled"]).toBe(false);
+    // … while authType/oauthProvider are RETAINED (re-authorize needs no config, D-14).
     expect(row!["authType"]).toBe("oauth");
     expect(row!["oauthProvider"]).toBe("google");
   });

@@ -80,6 +80,12 @@ jest.mock("../agent/skills", () => ({
   unregisterSkillsForConnection: jest.fn(),
 }));
 
+// Audit seam: the community logEvent is a no-op; mock it so revoke tests can
+// assert credential_cleared is emitted only when a blob was actually wiped.
+jest.mock("../services/eventLogService", () => ({
+  logEvent: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock("../middleware/auth", () => {
   const __mockRbac = { deny: false };
   return {
@@ -144,7 +150,8 @@ import jwt from "jsonwebtoken";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { generateTestToken } from "./helpers/mockAuth";
-import { connectMCPServer } from "../agent/mcpClient";
+import { connectMCPServer, disconnectMCPServer } from "../agent/mcpClient";
+import { logEvent } from "../services/eventLogService";
 import { getEnv } from "../config/env";
 import { resolveProvider } from "../services/oauthProviderRegistry";
 import {
@@ -466,6 +473,8 @@ describe("GET /api/mcp-connections/oauth/callback (public, D-09/D-10)", () => {
     expect(data.oauthError).toBeNull();
     expect(typeof data.credentialsEncrypted).toBe("string");
     expect(data.tokenExpiresAt).toBeInstanceOf(Date);
+    // D-13: reauthorization re-enables the row before the reconnect kick.
+    expect(data.enabled).toBe(true);
 
     // Reconnect kick fired (D-09).
     expect(connectMCPServer).toHaveBeenCalledWith(CONN_ID);
@@ -632,6 +641,7 @@ describe("DELETE /api/mcp-connections/:connectionId/oauth (D-14/D-15)", () => {
           tokenExpiresAt: null,
           oauthStatus: "none",
           oauthError: null,
+          enabled: false,
         }),
       })
     );
@@ -640,8 +650,59 @@ describe("DELETE /api/mcp-connections/:connectionId/oauth (D-14/D-15)", () => {
     const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
     expect(data.authType).toBeUndefined();
     expect(data.oauthProvider).toBeUndefined();
-    // Reconnect kick fired (enabled row).
-    expect(connectMCPServer).toHaveBeenCalledWith(CONN_ID);
+    // D-12: revoke disconnects the live connection and NEVER reconnects it,
+    // even though the row was enabled before revoke.
+    expect(disconnectMCPServer).toHaveBeenCalledWith(CONN_ID);
+    expect(connectMCPServer).not.toHaveBeenCalled();
+    // Existing audit trail: blob was non-empty → credential_cleared + oauth_revoked.
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      CONN_ID,
+      "mcp.credential_cleared",
+      "admin-001",
+      { serverName: "OAuth MCP" }
+    );
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      CONN_ID,
+      "mcp.oauth_revoked",
+      "admin-001",
+      { provider: "google" }
+    );
+  });
+
+  it("is idempotent on an already-revoked row (empty blob): no credential_cleared, still enabled=false", async () => {
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(
+      pendingConnection({ credentialsEncrypted: null, oauthStatus: "none", enabled: false })
+    );
+
+    const res = await request(app)
+      .delete(`/api/mcp-connections/${CONN_ID}/oauth`)
+      .set(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ revoked: true });
+    const data = (prisma.mCPConnection.update as jest.Mock).mock.calls[0][0].data;
+    expect(data.enabled).toBe(false);
+    expect(data.authType).toBeUndefined();
+    expect(data.oauthProvider).toBeUndefined();
+    expect(disconnectMCPServer).toHaveBeenCalledWith(CONN_ID);
+    expect(connectMCPServer).not.toHaveBeenCalled();
+    // Empty blob → no duplicate credential_cleared audit; oauth_revoked still fires.
+    expect(logEvent).not.toHaveBeenCalledWith(
+      "mcp_connection",
+      CONN_ID,
+      "mcp.credential_cleared",
+      expect.anything(),
+      expect.anything()
+    );
+    expect(logEvent).toHaveBeenCalledWith(
+      "mcp_connection",
+      CONN_ID,
+      "mcp.oauth_revoked",
+      "admin-001",
+      { provider: "google" }
+    );
   });
 
   it("returns 404 for cross-org connection (T-185-10 404-hide)", async () => {
