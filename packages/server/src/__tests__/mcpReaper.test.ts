@@ -222,8 +222,8 @@ describe("MCP reaper job (D-05/D-07, T-63-leak)", () => {
 
     it("reconnects enabled-but-disconnected connections (fire-and-forget)", async () => {
       mockedFindMany.mockResolvedValue([
-        { id: "conn-a", name: "A" },
-        { id: "conn-b", name: "B" },
+        { id: "conn-a", name: "A", authType: "none", oauthStatus: "none", credentialsEncrypted: null },
+        { id: "conn-b", name: "B", authType: "none", oauthStatus: "none", credentialsEncrypted: null },
       ]);
       // No active connection state for either → both candidates.
       mockedSnapshot.mockReturnValue([]);
@@ -241,8 +241,8 @@ describe("MCP reaper job (D-05/D-07, T-63-leak)", () => {
 
     it("skips already-connected (healthy) connections", async () => {
       mockedFindMany.mockResolvedValue([
-        { id: "conn-healthy", name: "Healthy" },
-        { id: "conn-disc", name: "Disc" },
+        { id: "conn-healthy", name: "Healthy", authType: "none", oauthStatus: "none", credentialsEncrypted: null },
+        { id: "conn-disc", name: "Disc", authType: "none", oauthStatus: "none", credentialsEncrypted: null },
       ]);
       // conn-healthy is in the snapshot and connected → skipped; conn-disc absent → candidate.
       mockedSnapshot.mockReturnValue([
@@ -269,12 +269,48 @@ describe("MCP reaper job (D-05/D-07, T-63-leak)", () => {
     });
 
     it("a failing connectMCPServer does not reject the sweep (defensive catch)", async () => {
-      mockedFindMany.mockResolvedValue([{ id: "conn-x", name: "X" }]);
+      mockedFindMany.mockResolvedValue([
+        { id: "conn-x", name: "X", authType: "none", oauthStatus: "none", credentialsEncrypted: null },
+      ]);
       mockedSnapshot.mockReturnValue([]);
       mockedConnect.mockRejectedValue(new Error("boom"));
 
       // Should not throw — the sweep's .catch handles background rejections.
       await expect(runReconnectCycle()).resolves.toEqual({ candidates: 1 });
+    });
+
+    it("selects OAuth fields and skips unauthorized OAuth rows (pending/revoked/error/no-blob)", async () => {
+      mockedFindMany.mockResolvedValue([
+        // Skipped: pending / revoked(none) / error OAuth rows.
+        { id: "oauth-pending", name: "Pending", authType: "oauth", oauthStatus: "pending", credentialsEncrypted: "iv:tag:ct" },
+        { id: "oauth-revoked", name: "Revoked", authType: "oauth", oauthStatus: "none", credentialsEncrypted: null },
+        { id: "oauth-error", name: "Error", authType: "oauth", oauthStatus: "error", credentialsEncrypted: "iv:tag:ct" },
+        // Skipped: authorized but no stored blob.
+        { id: "oauth-noblob", name: "NoBlob", authType: "oauth", oauthStatus: "authorized", credentialsEncrypted: null },
+        // Reconnected: authorized OAuth + blob, and a static enabled row.
+        { id: "oauth-ok", name: "Authorized", authType: "oauth", oauthStatus: "authorized", credentialsEncrypted: "iv:tag:ct" },
+        { id: "static-ok", name: "Static", authType: "static", oauthStatus: "none", credentialsEncrypted: null },
+      ]);
+      mockedSnapshot.mockReturnValue([]);
+
+      const summary = await runReconnectCycle();
+      await Promise.resolve();
+
+      expect(mockedFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { enabled: true },
+          select: { id: true, name: true, authType: true, oauthStatus: true, credentialsEncrypted: true },
+        })
+      );
+      // Only non-skipped rows count as candidates.
+      expect(summary.candidates).toBe(2);
+      expect(mockedConnect).toHaveBeenCalledTimes(2);
+      expect(mockedConnect).toHaveBeenCalledWith("oauth-ok");
+      expect(mockedConnect).toHaveBeenCalledWith("static-ok");
+      expect(mockedConnect).not.toHaveBeenCalledWith("oauth-pending");
+      expect(mockedConnect).not.toHaveBeenCalledWith("oauth-revoked");
+      expect(mockedConnect).not.toHaveBeenCalledWith("oauth-error");
+      expect(mockedConnect).not.toHaveBeenCalledWith("oauth-noblob");
     });
   });
 

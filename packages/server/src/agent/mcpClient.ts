@@ -46,6 +46,7 @@ import { decryptTokenBlob } from "../services/oauthTokenLifecycle";
 // (encryptionService), not the OAuth JSON blob handled by decryptTokenBlob.
 import { decrypt } from "../services/encryptionService";
 import { resolveProvider, hasClientConfigured, resolveScopes } from "../services/oauthProviderRegistry";
+import { isOAuthAuthorizedRow } from "../services/mcpOauthStatus";
 import { encryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
 // Type-only: the probe path's pinned fetch (quick 261117-smc). The live
 // connection path never receives one — no runtime dependency is created.
@@ -911,10 +912,21 @@ export async function initializeMCPConnections(): Promise<void> {
     where: { enabled: true },
   });
 
+  let skipped = 0;
   logger.info(`[mcp-client] Initializing ${connections.length} MCP connections...`);
 
   for (const conn of connections) {
+    // Phase 270 (D-11/D-13): skip unauthorized OAuth rows (pending/none/error
+    // or missing blob) — no outbound probe until a fresh authorization.
+    if (!isOAuthAuthorizedRow(conn)) {
+      skipped += 1;
+      continue;
+    }
     await connectMCPServer(conn.id);
+  }
+
+  if (skipped > 0) {
+    logger.info(`[mcp-client] Skipped ${skipped} unauthorized OAuth connection(s) at startup`);
   }
 }
 

@@ -35,6 +35,7 @@ import { disconnectMCPServer, connectMCPServer, getActiveConnectionsSnapshot, wi
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
+import { isOAuthAuthorizedRow } from "./mcpOauthStatus";
 
 // Phase 185 D-09: jobs run OUTSIDE the request ALS — org is resolved FROM THE
 // ROW (never the ambient tenant-context read); ambient reads in jobs are bugs (Pitfall 8).
@@ -150,11 +151,14 @@ export async function runReaperCycle(): Promise<{ probed: number; stale: number 
 export async function runReconnectCycle(): Promise<{ candidates: number }> {
   const enabled = await prisma.mCPConnection.findMany({
     where: { enabled: true },
-    select: { id: true, name: true },
+    select: { id: true, name: true, authType: true, oauthStatus: true, credentialsEncrypted: true },
   });
 
   let candidates = 0;
   for (const conn of enabled) {
+    // Phase 270 (D-11/D-13): never probe an OAuth row that is not authorized
+    // or has no stored blob — no reconnect attempt, no repeated error noise.
+    if (!isOAuthAuthorizedRow(conn)) continue;
     const state = getActiveConnectionState(conn.id);
     if (state && state.connected) continue; // already healthy — skip
     candidates += 1;

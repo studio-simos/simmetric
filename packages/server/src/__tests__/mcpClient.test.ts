@@ -85,6 +85,7 @@ import {
   resolveConnectionHeaders,
   getActiveConnectionState,
   withConnectionLock,
+  initializeMCPConnections,
 } from "../agent/mcpClient";
 import { registerSkill, unregisterSkillsForConnection, getAllBuiltinSkills } from "../agent/skills";
 import { decryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
@@ -1266,5 +1267,88 @@ describe("withConnectionLock (WINDOWS #36/#37 chain-tail re-arm)", () => {
       withConnectionLock("conn-3637-leak", async () => "ok"),
       new Promise((_, reject) => setTimeout(() => reject(new Error("gate leaked")), 250)),
     ]);
+  });
+});
+
+// ─── Phase 270 (D-11/D-13): initializeMCPConnections skips unauthorized OAuth ───
+
+describe("initializeMCPConnections — unauthorized OAuth skip (D-11/D-13)", () => {
+  const IDS = [
+    "init-270-pending",
+    "init-270-none",
+    "init-270-error",
+    "init-270-noblob",
+    "init-270-oauth-ok",
+    "init-270-static-ok",
+  ];
+
+  function row(id: string, overrides: Record<string, unknown>) {
+    return {
+      id,
+      name: id,
+      url: "http://mcp-server.example.com/sse",
+      transportType: "sse",
+      enabled: true,
+      headers: "{}",
+      projectId: null,
+      workspaceId: null,
+      authType: "none",
+      oauthStatus: "none",
+      credentialsEncrypted: null,
+      ...overrides,
+    };
+  }
+
+  const rows = [
+    row("init-270-pending", { authType: "oauth", oauthStatus: "pending", credentialsEncrypted: "iv:tag:ct" }),
+    row("init-270-none", { authType: "oauth", oauthStatus: "none", credentialsEncrypted: null }),
+    row("init-270-error", { authType: "oauth", oauthStatus: "error", credentialsEncrypted: "iv:tag:ct" }),
+    row("init-270-noblob", { authType: "oauth", oauthStatus: "authorized", credentialsEncrypted: null }),
+    row("init-270-oauth-ok", { authType: "oauth", oauthStatus: "authorized", credentialsEncrypted: "iv:tag:ct" }),
+    row("init-270-static-ok", { authType: "static", oauthStatus: "none", credentialsEncrypted: null }),
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    for (const id of IDS) __clearActiveConnectionForTest(id);
+    mockedDecryptTokenBlob.mockReturnValue({
+      ok: true,
+      blob: { accessToken: "tok-270", refreshToken: "rt", scope: "s", obtainedAt: new Date().toISOString() },
+    });
+    (Client as jest.Mock).mockImplementation(() => ({
+      connect: jest.fn(() => Promise.resolve()),
+      listTools: jest.fn(() => Promise.resolve({ tools: [] })),
+      close: jest.fn(() => Promise.resolve()),
+      callTool: jest.fn(),
+    }));
+    (prisma.mCPConnection.findMany as jest.Mock).mockResolvedValue(rows);
+    (prisma.mCPConnection.findUnique as jest.Mock).mockImplementation(
+      ({ where }: { where: { id: string } }) => Promise.resolve(rows.find((r) => r.id === where.id) ?? null)
+    );
+    (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    for (const id of IDS) __clearActiveConnectionForTest(id);
+  });
+
+  it("connects only authorized OAuth rows with a blob and non-OAuth rows", async () => {
+    await initializeMCPConnections();
+
+    expect(getActiveConnectionState("init-270-oauth-ok")?.connected).toBe(true);
+    expect(getActiveConnectionState("init-270-static-ok")?.connected).toBe(true);
+
+    expect(getActiveConnectionState("init-270-pending")).toBeUndefined();
+    expect(getActiveConnectionState("init-270-none")).toBeUndefined();
+    expect(getActiveConnectionState("init-270-error")).toBeUndefined();
+    expect(getActiveConnectionState("init-270-noblob")).toBeUndefined();
+
+    // No network transport was constructed for the skipped rows: exactly the
+    // two allowed rows opened SSE transports.
+    expect((SSEClientTransport as jest.Mock).mock.calls).toHaveLength(2);
+    const findUniqueIds = (prisma.mCPConnection.findUnique as jest.Mock).mock.calls.map(
+      (call: unknown[]) => (call[0] as { where: { id: string } }).where.id
+    );
+    expect(findUniqueIds.sort()).toEqual(["init-270-oauth-ok", "init-270-static-ok"]);
   });
 });
