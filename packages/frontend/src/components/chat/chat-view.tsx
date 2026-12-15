@@ -19,6 +19,7 @@ import { useTranslation } from "react-i18next";
 
 import { ChatConsole, type ChatConsoleTab } from "@/components/chat/chat-console";
 import { ChatStatusBanner } from "@/components/chat/chat-status-banner";
+import { NoWorkspaceBanner } from "@/components/chat/no-workspace-banner";
 import { ProviderStatusBanner } from "@/components/chat/provider-status-banner";
 import { OfflineNotice } from "@/components/pwa/offline-notice";
 import { PageActions } from "@/components/layout/page-actions";
@@ -684,6 +685,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
       {!loading && !notFound && !loadError ? (
         <div className="shrink-0">
           <ProviderStatusBanner show={noProvider} />
+          <NoWorkspaceBanner show={workspacesQuery.isSuccess && workspaceId === null} />
           <OfflineNotice />
           <ChatStatusBanner statusMessage={stream.statusMessage} />
           <Composer

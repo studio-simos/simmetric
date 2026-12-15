@@ -84,8 +84,24 @@ function renderView(threadId = "c1") {
     path: "/model-compare",
     component: () => null,
   });
+  const workspacesNewRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/workspaces/new",
+    component: () => null,
+  });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/$section",
+    component: () => null,
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, chatRoute, compareRoute]),
+    routeTree: rootRoute.addChildren([
+      indexRoute,
+      chatRoute,
+      compareRoute,
+      workspacesNewRoute,
+      settingsRoute,
+    ]),
     history: createMemoryHistory({ initialEntries: [threadId ? `/chat/${threadId}` : "/"] }),
     context: { queryClient: client },
   });
@@ -201,6 +217,36 @@ describe("ChatView", () => {
     await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
     expect(screen.getByText("Risposta")).toBeTruthy();
     expect(screen.getByText("Prova")).toBeTruthy();
+  });
+
+  it("shows the no-workspace banner and sends nothing without a workspace", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      if (url.endsWith("/workspaces")) {
+        return Promise.resolve(response([]));
+      }
+      return Promise.resolve(response({}));
+    });
+
+    renderView("c1");
+
+    expect(await screen.findByText(i18n.t("chat.noWorkspaceBanner.title"))).toBeTruthy();
+    const cta = screen.getByRole("link", { name: i18n.t("chat.noWorkspaceBanner.cta") });
+    expect(cta.getAttribute("href")).toMatch(/\/workspaces\/new$/);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Bozza" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).includes("/chat/stream")),
+    ).toBe(false);
   });
 
   it("renders the newest page and prepends older messages when asked", async () => {
