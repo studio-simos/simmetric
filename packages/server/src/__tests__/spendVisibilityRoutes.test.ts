@@ -303,3 +303,120 @@ describe("GET /api/system/analytics/spend (Phase 269 D-03/D-09 — SQL aggregate
     expect(Math.abs(Date.parse(`${since}Z`) - (Date.now() - 365 * DAY_MS))).toBeLessThan(5000);
   });
 });
+
+describe("GET /api/system/analytics/spend — visibility matrix (Phase 269 D-09/D-10)", () => {
+  it("agency → 200 with visibleUserIds = [self, ...subUserIds] bound to the = ANY arms", async () => {
+    mockActorUser(agencyPayload);
+    (p.$queryRaw as jest.Mock).mockResolvedValue([
+      spendRawRow({ principal_type: "user", principal_id: SUB_ID, principal_name: "sub" }),
+    ]);
+
+    const res = await request(makeApp("/api/system/analytics", analyticsRoutes))
+      .get("/api/system/analytics/spend")
+      .set(AUTH(agencyToken()));
+
+    expect(res.status).toBe(200);
+    const { sql, values } = sqlArgAt(p.$queryRaw);
+    expect(sql).toContain('"organizationId" = ?'); // tenant filter still explicit
+    expect(sql.match(/= ANY\(\?::text\[\]\)/g) ?? []).toHaveLength(3); // widget + connector + user arms
+    expect(sql).toContain('w."createdBy" = ANY(?::text[])');
+    expect(sql).toContain('co."createdBy" = ANY(?::text[])');
+    expect(sql).toContain('r."userId" = ANY(?::text[])');
+    expect(values[0]).toBe(ORG_ID);
+    expect(values).toContainEqual([SPONSOR_ID, SUB_ID]);
+    // The foreign id is not a bound parameter, so the SQL can never return
+    // that user's rows — there is no post-fetch filter to rescue a leak.
+    expect(values).not.toContainEqual(expect.arrayContaining([FOREIGN_ID]));
+  });
+
+  it("delegated analytics:read user → 200 self-only visible set", async () => {
+    mockActorUser(userWithPermissionPayload);
+    mockSponsorship([]); // no sponsorships — self-only floor
+    (p.$queryRaw as jest.Mock).mockResolvedValue([
+      spendRawRow({ principal_type: "user", principal_id: SELF_ID, principal_name: "plain" }),
+    ]);
+
+    const res = await request(makeApp("/api/system/analytics", analyticsRoutes))
+      .get("/api/system/analytics/spend")
+      .set(AUTH(userToken()));
+
+    expect(res.status).toBe(200);
+    const { sql, values } = sqlArgAt(p.$queryRaw);
+    expect(sql.match(/= ANY\(\?::text\[\]\)/g) ?? []).toHaveLength(3);
+    expect(values).toContainEqual([SELF_ID]);
+  });
+
+  it("caller without analytics:read → 403 and $queryRaw is NOT called", async () => {
+    mockActorUser(userWithoutPermissionPayload);
+
+    const res = await request(makeApp("/api/system/analytics", analyticsRoutes))
+      .get("/api/system/analytics/spend")
+      .set(AUTH(userToken()));
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "Insufficient permissions" });
+    expect(p.$queryRaw).not.toHaveBeenCalled();
+    expect(p.userSponsorship.findMany).not.toHaveBeenCalled(); // gate BEFORE scope
+  });
+
+  it("sponsorship lookup runs exactly once per request and a revocation applies on the next request", async () => {
+    mockActorUser(agencyPayload);
+    (p.$queryRaw as jest.Mock).mockResolvedValue([]);
+    mockSponsorship([SUB_ID]);
+
+    const app = makeApp("/api/system/analytics", analyticsRoutes);
+
+    const first = await request(app)
+      .get("/api/system/analytics/spend")
+      .set(AUTH(agencyToken()));
+
+    expect(first.status).toBe(200);
+    expect(p.userSponsorship.findMany).toHaveBeenCalledTimes(1);
+    expect(p.userSponsorship.findMany).toHaveBeenCalledWith({
+      where: { sponsorId: SPONSOR_ID, deletedAt: null },
+      select: { subUserId: true },
+    });
+    expect(sqlArgAt(p.$queryRaw, 0).values).toContainEqual([SPONSOR_ID, SUB_ID]);
+
+    // Revoke the sponsorship: the second request must see [self] only (no caching).
+    mockSponsorship([]);
+    const second = await request(app)
+      .get("/api/system/analytics/spend")
+      .set(AUTH(agencyToken()));
+
+    expect(second.status).toBe(200);
+    expect(p.userSponsorship.findMany).toHaveBeenCalledTimes(2); // once per request
+    expect(sqlArgAt(p.$queryRaw, 1).values).toContainEqual([SPONSOR_ID]);
+    expect(sqlArgAt(p.$queryRaw, 1).values).not.toContainEqual([SPONSOR_ID, SUB_ID]);
+  });
+});
+
+describe("GET /api/system/analytics/spend — days clamp (Phase 269 D-03, T-269-06)", () => {
+  it("no days defaults to 30 on both the response and the bound since", async () => {
+    mockActorUser(adminPayload);
+    (p.$queryRaw as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(makeApp("/api/system/analytics", analyticsRoutes))
+      .get("/api/system/analytics/spend")
+      .set(AUTH(adminToken()));
+
+    expect(res.status).toBe(200);
+    expect(res.body.days).toBe(30);
+    const since = sqlArgAt(p.$queryRaw).values[1] as string;
+    expect(Math.abs(Date.parse(`${since}Z`) - (Date.now() - 30 * DAY_MS))).toBeLessThan(5000);
+  });
+
+  it("days=-5 clamps to 1 on both the response and the bound since", async () => {
+    mockActorUser(adminPayload);
+    (p.$queryRaw as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(makeApp("/api/system/analytics", analyticsRoutes))
+      .get("/api/system/analytics/spend?days=-5")
+      .set(AUTH(adminToken()));
+
+    expect(res.status).toBe(200);
+    expect(res.body.days).toBe(1);
+    const since = sqlArgAt(p.$queryRaw).values[1] as string;
+    expect(Math.abs(Date.parse(`${since}Z`) - (Date.now() - 1 * DAY_MS))).toBeLessThan(5000);
+  });
+});
