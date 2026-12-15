@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearSessionToken,
   isDesktopShell,
+  isOauthLoopbackReady,
   loadSessionToken,
+  openSystemBrowser,
   saveSessionToken,
 } from "@/lib/desktop-bridge";
 
@@ -91,6 +93,60 @@ describe("desktop-bridge", () => {
     await expect(loadSessionToken()).resolves.toBeNull();
     await expect(saveSessionToken("jwt-value")).resolves.toBeUndefined();
     await expect(clearSessionToken()).resolves.toBeUndefined();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("reports loopback readiness from oauth_loopback_ready on desktop", async () => {
+    installTauri();
+    invoke.mockResolvedValue(true);
+
+    await expect(isOauthLoopbackReady()).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith("oauth_loopback_ready");
+
+    invoke.mockResolvedValue(false);
+    await expect(isOauthLoopbackReady()).resolves.toBe(false);
+  });
+
+  it("resolves loopback readiness to false on rejected or non-boolean answers", async () => {
+    installTauri();
+    invoke.mockRejectedValue(new Error("loopback unavailable"));
+    await expect(isOauthLoopbackReady()).resolves.toBe(false);
+
+    invoke.mockResolvedValue("true");
+    await expect(isOauthLoopbackReady()).resolves.toBe(false);
+  });
+
+  it("opens the system browser with the validated URL on desktop", async () => {
+    installTauri();
+    invoke.mockResolvedValue(undefined);
+
+    await expect(openSystemBrowser("https://accounts.google.com/o/oauth2/v2/auth")).resolves.toBe(
+      true,
+    );
+    expect(invoke).toHaveBeenCalledWith("open_system_browser", {
+      url: "https://accounts.google.com/o/oauth2/v2/auth",
+    });
+  });
+
+  it("rejects non-http(s) and empty URLs without invoking the shell", async () => {
+    installTauri();
+
+    for (const url of ["", "javascript:alert(1)", "file:///etc/passwd", "not a url"]) {
+      await expect(openSystemBrowser(url)).resolves.toBe(false);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("resolves system-browser failure to false", async () => {
+    installTauri();
+    invoke.mockRejectedValue(new Error("xdg-open failed"));
+
+    await expect(openSystemBrowser("https://accounts.google.com/auth")).resolves.toBe(false);
+  });
+
+  it("resolves both OAuth seams to false without the Tauri global", async () => {
+    await expect(isOauthLoopbackReady()).resolves.toBe(false);
+    await expect(openSystemBrowser("https://accounts.google.com/auth")).resolves.toBe(false);
     expect(invoke).not.toHaveBeenCalled();
   });
 });

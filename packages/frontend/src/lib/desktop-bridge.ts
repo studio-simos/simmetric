@@ -80,3 +80,47 @@ export async function clearSessionToken(): Promise<void> {
     // Swallow: the localStorage copy is already gone at this point.
   }
 }
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Phase 270 (D-14): true only when the desktop shell's fixed loopback listener
+ * is bound for this launch. A missing shell, a rejected invoke and any answer
+ * other than a boolean `true` all resolve to `false`, so the page never offers
+ * a Connect that cannot return.
+ */
+export async function isOauthLoopbackReady(): Promise<boolean> {
+  const core = tauriCore();
+  if (!core) return false;
+  try {
+    const value = await core.invoke("oauth_loopback_ready");
+    return value === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Phase 270 (D-14): open a provider consent URL in the OS default browser,
+ * never in the Tauri webview. Non-http(s) URLs are refused before reaching the
+ * command; a missing shell, a rejected invoke or a refused command all resolve
+ * to `false` so the caller can explain the failure instead of no-op silently.
+ */
+export async function openSystemBrowser(url: string): Promise<boolean> {
+  const core = tauriCore();
+  if (!core) return false;
+  if (!isHttpUrl(url)) return false;
+  try {
+    await core.invoke("open_system_browser", { url });
+    return true;
+  } catch {
+    return false;
+  }
+}
