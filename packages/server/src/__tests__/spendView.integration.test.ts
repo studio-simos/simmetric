@@ -30,6 +30,7 @@
  */
 
 import "./helpers/setupEnv";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import {
   SPEND_TOLERANCE_CENTS,
@@ -401,6 +402,29 @@ async function seedUsage(input: UsageInput): Promise<string> {
   return row.id;
 }
 
+async function seedChatMessage(
+  organizationId: string,
+  chatId: string,
+  base: string,
+  options: { deletedAt?: Date; metadata?: string } = {},
+): Promise<string> {
+  const message = await prisma.chatMessage.create({
+    data: {
+      organizationId,
+      chatId,
+      role: "assistant",
+      content: label(base),
+      metadata:
+        options.metadata ??
+        JSON.stringify({ cost: { totalCost: "7.000000", currency: "USD" } }),
+      deletedAt: options.deletedAt ?? null,
+    },
+    select: { id: true },
+  });
+  created.messages.push(message.id);
+  return message.id;
+}
+
 async function cleanup(): Promise<void> {
   await prisma.workspaceTokenUsage.deleteMany({ where: { id: { in: created.usage } } });
   await prisma.chatMessage.deleteMany({ where: { id: { in: created.messages } } });
@@ -427,6 +451,10 @@ async function cleanup(): Promise<void> {
 // template rows (e.g. default-org seeds created "now").
 const WORLD_A_CREATED_AT = new Date("2030-01-01T12:00:00.000Z");
 const WORLD_A_SINCE = new Date("2030-01-01T00:00:00.000Z");
+const WORLD_B_CREATED_AT = new Date("2030-02-01T12:00:00.000Z");
+const WORLD_B_SINCE = new Date("2030-02-01T00:00:00.000Z");
+const WORLD_C_CREATED_AT = new Date("2030-03-01T12:00:00.000Z");
+const WORLD_C_SINCE = new Date("2030-03-01T00:00:00.000Z");
 
 interface ReconciliationWorld {
   organizationId: string;
@@ -436,7 +464,21 @@ interface ReconciliationWorld {
   user: { id: string; username: string };
 }
 
+interface BucketWorld {
+  organizationId: string;
+  since: Date;
+  connector: { id: string; name: string };
+  user: { id: string; username: string };
+  softDeletedChatId: string;
+}
+
+interface DefaultOrgWorld {
+  since: Date;
+}
+
 let worldA: ReconciliationWorld;
+let worldB: BucketWorld;
+let worldC: DefaultOrgWorld;
 
 beforeAll(async () => {
   try {
@@ -550,6 +592,140 @@ beforeAll(async () => {
       connector: { id: connectorA.id, name: connectorA.name },
       user: { id: member.id, username: member.username },
     };
+
+    // ── World B: buckets, orphans and a multi-session connector chat ─────
+    const orgB = await seedOrganization("b");
+    const bucketUser = await seedUser("b-user");
+    const projectB = await seedProject(orgB, bucketUser.id, "b-project");
+    const workspaceB = await seedWorkspace(orgB, projectB, "b-workspace");
+    const connectorB = await seedConnector(
+      orgB,
+      workspaceB,
+      bucketUser.id,
+      "b-connector",
+    );
+
+    // A live user chat keeps the unpriced/null/blank rows non-orphan.
+    const chatB = await seedChat(orgB, workspaceB, "b-chat");
+    const softDeletedChatB = await seedChat(orgB, workspaceB, "b-soft-deleted-chat", {
+      deletedAt: new Date("2030-02-01T10:00:00.000Z"),
+    });
+    // A soft-deleted message in the soft-deleted chat: the ledger carries no
+    // message link, so no softDeletedMessage bucket may be fabricated.
+    await seedChatMessage(orgB, softDeletedChatB, "b-soft-deleted-message", {
+      deletedAt: new Date("2030-02-01T10:30:00.000Z"),
+    });
+
+    // One chat referenced by TWO ConnectorSession rows (unique on
+    // (connectorId, platformUserId), not on chatId): the LATERAL must de-fan it.
+    const chatMultiConnector = await seedChat(orgB, workspaceB, "b-multi-connector");
+    await seedConnectorSession(connectorB.id, "b-session-one", chatMultiConnector);
+    await seedConnectorSession(connectorB.id, "b-session-two", chatMultiConnector);
+
+    const bucketUsage = [
+      // Unpriced row (totalCost null) — N/D bucket only.
+      {
+        chatId: chatB,
+        currency: "USD",
+        totalCost: null,
+        totalTokens: 5,
+      },
+      // Priced row with a NULL currency — N/D bucket only, never a block.
+      {
+        chatId: chatB,
+        currency: null,
+        totalCost: "1.000000",
+        totalTokens: 1,
+      },
+      // Priced row with a blank-string currency — N/D bucket only.
+      {
+        chatId: chatB,
+        currency: "",
+        totalCost: "2.000000",
+        totalTokens: 2,
+      },
+      // Chat-less priced row — orphan + stays in the user principal total.
+      {
+        chatId: null,
+        currency: "USD",
+        totalCost: "2.000000",
+        totalTokens: 20,
+      },
+      // Dangling-chat priced row — orphan + stays in the user principal total.
+      {
+        chatId: randomUUID(),
+        currency: "USD",
+        totalCost: "1.000000",
+        totalTokens: 10,
+      },
+      // Soft-deleted-chat priced row — orphan + stays in the totals.
+      {
+        chatId: softDeletedChatB,
+        currency: "USD",
+        totalCost: "7.000000",
+        totalTokens: 70,
+      },
+      // Multi-session connector chat — counted exactly once.
+      {
+        chatId: chatMultiConnector,
+        currency: "USD",
+        totalCost: "4.000000",
+        totalTokens: 40,
+      },
+    ];
+    for (const row of bucketUsage) {
+      await seedUsage({
+        organizationId: orgB,
+        userId: bucketUser.id,
+        workspaceId: workspaceB,
+        createdAt: WORLD_B_CREATED_AT,
+        ...row,
+      });
+    }
+
+    worldB = {
+      organizationId: orgB,
+      since: WORLD_B_SINCE,
+      connector: { id: connectorB.id, name: connectorB.name },
+      user: { id: bucketUser.id, username: bucketUser.username },
+      softDeletedChatId: softDeletedChatB,
+    };
+
+    // ── World C: default-org disclosure under TEST_DEFAULT_ORG_ID ────────
+    const defaultUser = await seedUser("c-user");
+    const projectC = await seedProject(TEST_DEFAULT_ORG_ID, defaultUser.id, "c-project");
+    const workspaceC = await seedWorkspace(TEST_DEFAULT_ORG_ID, projectC, "c-workspace");
+    await seedUsage({
+      organizationId: TEST_DEFAULT_ORG_ID,
+      userId: defaultUser.id,
+      workspaceId: workspaceC,
+      chatId: null,
+      currency: "USD",
+      totalCost: "5.000000",
+      totalTokens: 50,
+      createdAt: WORLD_C_CREATED_AT,
+    });
+    await seedUsage({
+      organizationId: TEST_DEFAULT_ORG_ID,
+      userId: defaultUser.id,
+      workspaceId: workspaceC,
+      chatId: null,
+      currency: "USD",
+      totalCost: null,
+      totalTokens: 5,
+      createdAt: WORLD_C_CREATED_AT,
+    });
+    await seedUsage({
+      organizationId: TEST_DEFAULT_ORG_ID,
+      userId: defaultUser.id,
+      workspaceId: workspaceC,
+      chatId: null,
+      currency: null,
+      totalCost: "3.000000",
+      totalTokens: 3,
+      createdAt: WORLD_C_CREATED_AT,
+    });
+    worldC = { since: WORLD_C_SINCE };
   } catch (err) {
     console.error(
       "[spend-view-reconciliation] fixture harness failed:",
@@ -666,5 +842,133 @@ describe("spend view reconciliation — seeded isolated organization (D-08, SPEN
       { type: "connector", id: worldA.connector.id, original: 1.25 },
       { type: "user", id: worldA.user.id, original: 0.75 },
     ]);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Task 2 — N/D and orphan buckets, connector de-fan and default-org disclosure
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe("spend view reconciliation — N/D, orphan and default-org buckets (D-07)", () => {
+  it("counts unpriced, null-currency and blank-currency rows without moving priced totals", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: worldB.organizationId,
+      since: worldB.since,
+      visibleUserIds: null,
+    });
+
+    expect(payload.buckets.unpriced).toBe(1);
+    expect(payload.buckets.nullCurrency).toBe(2);
+    expect(payload.currencies.map((block) => block.currency)).toEqual(["USD"]);
+
+    const usd = requireCurrencyBlock(payload, "USD");
+    expect(usd.original).toBe(14);
+    expect(usd.principals).toHaveLength(2);
+    expect(
+      usd.principals.find((principal) => principal.type === "user"),
+    ).toMatchObject({
+      id: worldB.user.id,
+      name: worldB.user.username,
+      runs: 3,
+      original: 10,
+    });
+    expect(
+      usd.principals.find((principal) => principal.type === "connector"),
+    ).toMatchObject({
+      id: worldB.connector.id,
+      name: worldB.connector.name,
+      runs: 1,
+      original: 4,
+    });
+
+    // Priced valid-currency rows still reconcile with the ledger and rollup.
+    const viewMicros = toMicrosMap(viewOriginalByCurrency(payload));
+    const ledgerMicros = toMicrosMap(
+      await ledgerTotalsByCurrency(worldB.organizationId, worldB.since),
+    );
+    const rollupMicros = toMicrosMap(
+      await rollupProjectionByCurrency(worldB.organizationId, worldB.since),
+    );
+    expect(viewMicros).toEqual({ USD: 14_000_000 });
+    expect(ledgerMicros).toEqual(viewMicros);
+    expect(rollupMicros).toEqual(viewMicros);
+    expect(reconcilePerCurrency(viewMicros, ledgerMicros).verdict).toBe("OK");
+    expect(payload.defaultOrg).toBeNull();
+  });
+
+  it("counts orphans orthogonally, keeps soft-deleted spend in totals and never fabricates softDeletedMessage", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: worldB.organizationId,
+      since: worldB.since,
+      visibleUserIds: null,
+    });
+
+    expect(payload.buckets.orphans).toEqual({
+      chatless: 1,
+      danglingChat: 1,
+      softDeletedChat: 1,
+    });
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        payload.buckets.orphans,
+        "softDeletedMessage",
+      ),
+    ).toBe(false);
+    // Soft-deleted chat spend (USD 7) remains in the user principal total.
+    const usd = requireCurrencyBlock(payload, "USD");
+    const userRow = usd.principals.find((principal) => principal.type === "user");
+    expect(userRow).toMatchObject({ runs: 3, original: 10 });
+  });
+
+  it("de-fans a chat referenced by two ConnectorSession rows into one principal row", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: worldB.organizationId,
+      since: worldB.since,
+      visibleUserIds: null,
+    });
+
+    const usd = requireCurrencyBlock(payload, "USD");
+    const connectorRows = usd.principals.filter(
+      (principal) => principal.type === "connector",
+    );
+    expect(connectorRows).toHaveLength(1);
+    expect(connectorRows[0]).toMatchObject({
+      id: worldB.connector.id,
+      runs: 1,
+      original: 4,
+    });
+    // The multi-session row is counted once (4), not fanned out to 8.
+    expect(usd.original).toBe(14);
+  });
+
+  it("exposes defaultOrg only for the default-org tenant and never retro-attributes its rows", async () => {
+    const payload = await getSpendAggregation({
+      organizationId: TEST_DEFAULT_ORG_ID,
+      since: worldC.since,
+      visibleUserIds: null,
+    });
+
+    const runsTotal = payload.currencies.reduce(
+      (sum, block) =>
+        sum + block.principals.reduce((inner, principal) => inner + principal.runs, 0),
+      0,
+    );
+    const computedRows =
+      runsTotal + payload.buckets.unpriced + payload.buckets.nullCurrency;
+    expect(computedRows).toBe(3);
+    expect(payload.defaultOrg).toEqual({
+      bucket: "default-org",
+      rows: computedRows,
+    });
+
+    // A non-default org never reports the default-org bucket (and its own
+    // totals, pinned above, never absorb the default-org rows).
+    const isolated = await getSpendAggregation({
+      organizationId: worldB.organizationId,
+      since: worldB.since,
+      visibleUserIds: null,
+    });
+    expect(isolated.defaultOrg).toBeNull();
+    expect(isolated.currencies.map((block) => block.currency)).toEqual(["USD"]);
   });
 });
