@@ -3,19 +3,22 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 
 import { apiDelete, apiGet, apiPost, apiPut, type ApiError } from "@/lib/api";
 import { hasToken } from "@/lib/auth-token";
 import {
+  normalizeAuthorizeUrl,
   normalizeMcpConnectionList,
   normalizeMcpConnectionListDetailed,
+  normalizeMcpOauthProviders,
   normalizeMcpTestResult,
 } from "@/lib/mcp-normalize";
 import type { McpConnectionListRead } from "@/lib/mcp-normalize";
 import type {
   McpConnection,
   McpConnectionInput,
+  McpOauthProvidersResponse,
   McpTestResult,
   McpUpdateInput,
 } from "@/lib/mcp-types";
@@ -60,6 +63,33 @@ export interface McpReadOptions {
    * `enabled` toggle does not run the mount path).
    */
   staleTime?: number;
+  /** Phase 270 (D-07): fast-poll while a row is pending/expiring/connecting, else 30 s. */
+  polling?: boolean;
+}
+
+/** Phase 270 (A5): an abandoned pending row older than 10 minutes stops fast-polling. */
+export const MCP_OAUTH_PENDING_STALE_MS = 10 * 60_000;
+
+export function isStalePendingMcpConnection(row: McpConnection): boolean {
+  if (row.oauthStatus !== "pending" || row.updatedAt === null) return false;
+  const updatedMs = Date.parse(row.updatedAt);
+  return Number.isFinite(updatedMs) && Date.now() - updatedMs > MCP_OAUTH_PENDING_STALE_MS;
+}
+
+/**
+ * Phase 270 (D-07): 4 s while any row is pending (not stale), expiring or
+ * live-connecting; 30 s otherwise. `connecting` is a liveStatus, not an
+ * oauthStatus (Pitfall 7).
+ */
+export function mcpRefetchInterval(data: McpConnectionListRead | null | undefined): number {
+  const rows = data?.connections ?? [];
+  const fastPoll = rows.some(
+    (row) =>
+      (row.oauthStatus === "pending" && !isStalePendingMcpConnection(row)) ||
+      row.oauthStatus === "expiring" ||
+      row.liveStatus === "connecting",
+  );
+  return fastPoll ? 4000 : 30_000;
 }
 
 /** The list/form read: `null` keeps "unreadable reply" distinct from "empty". */
@@ -71,6 +101,13 @@ export function useMcpConnectionList(enabled: boolean, options: McpReadOptions =
       ? { refetchOnMount: options.refetchOnMount }
       : {}),
     ...(options.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
+    ...(options.polling === true
+      ? {
+          refetchInterval: (query: Query<unknown, ApiError, unknown>) =>
+            mcpRefetchInterval(query.state.data as McpConnectionListRead | null | undefined),
+          refetchOnWindowFocus: true,
+        }
+      : {}),
     select: normalizeMcpConnectionListDetailed,
   });
 }
@@ -101,6 +138,10 @@ function staticAuthFields(input: McpConnectionInput): Record<string, unknown> {
   if (typeof input.credential === "string" && input.credential.length > 0) {
     fields["credential"] = input.credential;
   }
+  // Phase 270 (D-09): OAuth fields travel only when defined; callers set them
+  // only on OAuth rows.
+  if (input.oauthProvider !== undefined) fields["oauthProvider"] = input.oauthProvider;
+  if (input.oauthScopes !== undefined) fields["oauthScopes"] = input.oauthScopes;
   return fields;
 }
 
@@ -166,6 +207,43 @@ export function useDeleteMcpConnection() {
 
   return useMutation<unknown, ApiError, string>({
     mutationFn: async (id) => apiDelete<unknown>(`/mcp-connections/${id}`),
+    onSuccess: refresh,
+  });
+}
+
+/** Phase 270 (D-08): provider readiness + non-secret scope options. */
+export function useMcpOauthProviders(enabled: boolean) {
+  return useQuery<unknown, ApiError, McpOauthProvidersResponse>({
+    queryKey: queryKeys.mcp.oauthProviders,
+    queryFn: async () => apiGet<unknown>("/mcp-connections/oauth/providers"),
+    staleTime: 15_000,
+    enabled: enabled && hasToken(),
+    select: normalizeMcpOauthProviders,
+  });
+}
+
+/** Phase 270 (D-06): start the authorization flow and return the authorize URL. */
+export function useStartMcpOauth() {
+  const refresh = useRefreshMcp();
+
+  return useMutation<{ authorizeUrl: string }, ApiError, string>({
+    mutationFn: async (id) => {
+      const authorizeUrl = normalizeAuthorizeUrl(
+        await apiPost<unknown>(`/mcp-connections/${id}/oauth/start`, {}),
+      );
+      if (!authorizeUrl) throw new Error("OAuth start response did not include a valid authorizeUrl");
+      return { authorizeUrl };
+    },
+    onSettled: refresh,
+  });
+}
+
+/** Phase 270 (D-12): revoke the OAuth grant (server wipes blob and disables). */
+export function useRevokeMcpOauth() {
+  const refresh = useRefreshMcp();
+
+  return useMutation<unknown, ApiError, string>({
+    mutationFn: async (id) => apiDelete<unknown>(`/mcp-connections/${id}/oauth`),
     onSuccess: refresh,
   });
 }

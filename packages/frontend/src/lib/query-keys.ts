@@ -73,6 +73,8 @@ export const queryKeys = {
   mcp: {
     /** Every MCP server connection with its live status (`/mcp-connections/statuses`). */
     all: ["mcp", "all"] as const,
+    /** Phase 270 (D-08): provider readiness + non-secret scope options (`/mcp-connections/oauth/providers`). */
+    oauthProviders: ["mcp", "oauthProviders"] as const,
   },
   filters: {
     /** The registered filter plugins (`/filters`), gated by `filters:manage`. */
