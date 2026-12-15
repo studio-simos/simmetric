@@ -111,6 +111,9 @@ describe("server envSchema ↔ root .env.example parity", () => {
     // Phase 270 (270-01, CONN-01): 134 → 135 with APP_BASE_PATH (optional
     // base-path prefix for the OAuth callback redirect; documented in the
     // service-ports block of .env.example).
-    expect(schemaKeys.length).toBe(135);
+    // Phase 270 (270-06, CONN-06): 135 → 136 with MCP_OAUTH_REDIRECT_URI
+    // (desktop fixed-loopback callback override; documented in the OAuth block
+    // of .env.example).
+    expect(schemaKeys.length).toBe(136);
   });
 });

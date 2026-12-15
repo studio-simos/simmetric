@@ -10,6 +10,8 @@
   "permissions": [
     "allow-load-session-token",
     "allow-save-session-token",
-    "allow-clear-session-token"
+    "allow-clear-session-token",
+    "allow-oauth-loopback-ready",
+    "allow-open-system-browser"
   ]
 }

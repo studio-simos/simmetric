@@ -17,6 +17,7 @@
 //! stops PostgreSQL last.
 
 mod migrate;
+mod oauth_loopback;
 mod paths;
 mod pg;
 mod ports;
@@ -455,6 +456,9 @@ fn boot(
     splash::set_step(splash, "services").ok();
     let nitro_origin = format!("http://127.0.0.1:{}", ports.nitro);
     let api_origin = format!("http://127.0.0.1:{}", ports.api);
+    // Phase 270 (CONN-06, D-14): fixed loopback listener owned by the shell;
+    // readiness stays false when 127.0.0.1:17421 cannot be bound.
+    oauth_loopback::start(app.clone(), api_origin.clone(), nitro_origin.clone());
     let mut child_env = sidecars::build_child_env(
         &ports,
         dirs,
@@ -605,7 +609,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             session::load_session_token,
             session::save_session_token,
-            session::clear_session_token
+            session::clear_session_token,
+            oauth_loopback::oauth_loopback_ready,
+            oauth_loopback::open_system_browser
         ])
         .setup(|app| {
             let splash = splash::open_splash(app.handle())?;
@@ -632,6 +638,7 @@ pub fn run() {
 
             app.manage(BootState::new(dirs.root.clone()));
             app.manage(session::SessionOrigin::default());
+            app.manage(oauth_loopback::OAuthLoopbackState::default());
             let handle = app.handle().clone();
             {
                 let state = app.state::<BootState>();

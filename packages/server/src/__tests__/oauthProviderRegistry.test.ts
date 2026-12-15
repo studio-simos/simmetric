@@ -244,6 +244,29 @@ describe("oauthProviderRegistry — redirect URI + client gates (D-06/D-09)", ()
     expect(resolveRedirectUri(env)).toBe("http://chat.example.com:3000/api/mcp-connections/oauth/callback");
   });
 
+  // Phase 270 (CONN-06, D-14): desktop fixed-loopback override wins when set;
+  // unset keeps the SERVER_URL-derived value byte-identical.
+  it("resolveRedirectUri honours MCP_OAUTH_REDIRECT_URI when set and stays SERVER_URL-based when unset", () => {
+    const base = {
+      ...getEnv(),
+      SERVER_URL: "http://chat.example.com:3000",
+      MCP_OAUTH_REDIRECT_URI: undefined as unknown as string,
+    };
+    expect(resolveRedirectUri(base)).toBe(
+      "http://chat.example.com:3000/api/mcp-connections/oauth/callback",
+    );
+    const desktop = {
+      ...base,
+      MCP_OAUTH_REDIRECT_URI: "http://127.0.0.1:17421/api/mcp-connections/oauth/callback",
+    };
+    expect(resolveRedirectUri(desktop)).toBe(
+      "http://127.0.0.1:17421/api/mcp-connections/oauth/callback",
+    );
+    expect(resolveRedirectUri({ ...desktop, MCP_OAUTH_REDIRECT_URI: "" })).toBe(
+      "http://chat.example.com:3000/api/mcp-connections/oauth/callback",
+    );
+  });
+
   it("hasClientConfigured gates google + microsoft on id+secret pairs", () => {
     const env = {
       ...getEnv(),

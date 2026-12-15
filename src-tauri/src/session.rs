@@ -80,7 +80,7 @@ pub fn valid_session_token(token: &str) -> bool {
 }
 
 /// Reject the call unless the invoking window is this launch's app window.
-fn ensure_app_origin(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Result<(), String> {
+pub(crate) fn ensure_app_origin(app: &tauri::AppHandle, window: &tauri::WebviewWindow) -> Result<(), String> {
     let Some(port) = app.state::<SessionOrigin>().expected_port() else {
         return Err(ORIGIN_REJECTED.to_string());
     };

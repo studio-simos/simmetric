@@ -138,6 +138,12 @@ pub fn build_child_env(
         ("SERVER_PORT", ports.api.to_string()),
         ("COLLECTOR_PORT", ports.collector.to_string()),
         ("SERVER_URL", nitro_origin.to_string()),
+        // Phase 270 (CONN-06, D-14): fixed desktop loopback callback owned by
+        // the Tauri shell; SERVER_URL stays the ephemeral Nitro origin.
+        (
+            "MCP_OAUTH_REDIRECT_URI",
+            crate::oauth_loopback::callback_redirect_uri(),
+        ),
         // D-04: Ollama stays external and is reached on the host loopback; the
         // Docker default (`http://ollama:11434`) is not resolvable off-compose.
         ("OLLAMA_BASE_URL", "http://127.0.0.1:11434".to_string()),
@@ -241,6 +247,10 @@ mod tests {
         assert_eq!(env["SERVER_PORT"], "31001");
         assert_eq!(env["COLLECTOR_PORT"], "31002");
         assert_eq!(env["SERVER_URL"], "http://127.0.0.1:31003");
+        assert_eq!(
+            env["MCP_OAUTH_REDIRECT_URI"],
+            "http://127.0.0.1:17421/api/mcp-connections/oauth/callback"
+        );
         assert_eq!(env["API_PROXY_ORIGIN"], "http://127.0.0.1:31001");
         assert_eq!(env["COLLECTOR_URL"], "http://127.0.0.1:31002");
         assert_eq!(env["SIM_INSTANCE_NONCE"], "nonce-abc");
@@ -267,7 +277,12 @@ mod tests {
         );
 
         // URLs are loopback-only.
-        for key in ["SERVER_URL", "API_PROXY_ORIGIN", "COLLECTOR_URL"] {
+        for key in [
+            "SERVER_URL",
+            "API_PROXY_ORIGIN",
+            "COLLECTOR_URL",
+            "MCP_OAUTH_REDIRECT_URI",
+        ] {
             assert!(env[key].starts_with("http://127.0.0.1:"), "{key}={}", env[key]);
         }
 

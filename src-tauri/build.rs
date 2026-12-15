@@ -15,6 +15,8 @@ fn main() {
                 "load_session_token",
                 "save_session_token",
                 "clear_session_token",
+                "oauth_loopback_ready",
+                "open_system_browser",
             ]),
         ),
     )

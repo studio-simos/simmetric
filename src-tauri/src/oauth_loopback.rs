@@ -1,0 +1,447 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+//! Desktop OAuth fixed-loopback relay and system-browser opener (Phase 270,
+//! CONN-06, D-14/D-15).
+//!
+//! On the desktop build `SERVER_URL` is the ephemeral Nitro origin, so it can
+//! never be registered at an IdP. The shell owns a FIXED loopback listener on
+//! `127.0.0.1:17421` at `/api/mcp-connections/oauth/callback`, relays the
+//! callback query unchanged to the ephemeral API sidecar, and rewrites the
+//! sidecar's relative `Location` onto the current Nitro origin. Provider
+//! consent opens in the system browser (`xdg-open` via an argument array, never
+//! a shell string, never the Tauri webview).
+//!
+//! Fail-closed posture (T-270-11/T-270-12): only GET on the exact callback
+//! path is forwarded, `Location` is rewritten only for single-leading-slash
+//! relative targets, any upstream failure redirects to the Nitro error landing
+//! page, and query strings/codes are never logged.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use tauri::Manager;
+
+/// Fixed loopback port owned by the Tauri shell (D-14).
+pub const OAUTH_LOOPBACK_PORT: u16 = 17421;
+
+/// Exact callback path forwarded to the API sidecar.
+pub const OAUTH_CALLBACK_PATH: &str = "/api/mcp-connections/oauth/callback";
+
+/// Fixed desktop redirect URI passed to the server sidecar via
+/// `MCP_OAUTH_REDIRECT_URI`.
+pub fn callback_redirect_uri() -> String {
+    format!("http://127.0.0.1:{OAUTH_LOOPBACK_PORT}{OAUTH_CALLBACK_PATH}")
+}
+
+/// Readiness flag exposed through `oauth_loopback_ready` (default false so an
+/// unbindable port surfaces as "loopback unavailable", never a dead button).
+#[derive(Default)]
+pub struct OAuthLoopbackState {
+    ready: AtomicBool,
+}
+
+impl OAuthLoopbackState {
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    pub fn set_ready(&self, ready: bool) {
+        self.ready.store(ready, Ordering::SeqCst);
+    }
+}
+
+/// True only for an absolute http/https URL carrying a host. Rejects file:,
+/// javascript:, relative paths, whitespace/control characters and malformed
+/// strings.
+pub fn validate_browser_url(url: &str) -> bool {
+    if url.is_empty() {
+        return false;
+    }
+    if url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return false;
+    }
+    match tauri::Url::parse(url) {
+        Ok(parsed) => {
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().map(|host| !host.is_empty()).unwrap_or(false)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Rewrite the sidecar's relative redirect onto the current Nitro origin.
+/// Only a single-leading-slash relative path is accepted; absolute URLs,
+/// scheme-relative targets (`//...`), non-leading-slash values and control or
+/// backslash characters fail closed to the Nitro error landing page.
+pub fn rewrite_location(location: &str, nitro_origin: &str) -> String {
+    let fail_closed = format!("{nitro_origin}/mcp-connections?oauth=error");
+    if !location.starts_with('/') || location.starts_with("//") {
+        return fail_closed;
+    }
+    if location
+        .bytes()
+        .any(|b| b.is_ascii_control() || b == b'\\')
+    {
+        return fail_closed;
+    }
+    format!("{nitro_origin}{location}")
+}
+
+/// Parse the request line of a raw HTTP head. Only GET with a single-leading-
+/// slash origin-form target is accepted; non-GET methods, absolute-form and
+/// scheme-relative targets, and malformed request lines return `None`.
+pub fn parse_request_target(head: &str) -> Option<String> {
+    let first_line = head.lines().next()?;
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next()?;
+    let target = parts.next()?;
+    match parts.next() {
+        Some(version) if version.starts_with("HTTP/") => {}
+        Some(_) => return None,
+        None => {}
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    if method != "GET" {
+        return None;
+    }
+    if !target.starts_with('/') || target.starts_with("//") {
+        return None;
+    }
+    if target
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    Some(target.to_string())
+}
+
+/// Accept exactly `OAUTH_CALLBACK_PATH` optionally followed by `?query` and
+/// return the absolute URL on the ephemeral API origin; anything else fails
+/// closed (`None`).
+pub fn callback_request_target(api_origin: &str, raw_target: &str) -> Option<String> {
+    if raw_target
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'#')
+    {
+        return None;
+    }
+    let is_callback = raw_target == OAUTH_CALLBACK_PATH
+        || (raw_target.starts_with(OAUTH_CALLBACK_PATH)
+            && raw_target.as_bytes().get(OAUTH_CALLBACK_PATH.len()) == Some(&b'?'));
+    if !is_callback {
+        return None;
+    }
+    Some(format!("{api_origin}{raw_target}"))
+}
+
+fn origin_authority(origin: &str) -> Option<String> {
+    let rest = origin.strip_prefix("http://")?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if authority.is_empty()
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'@')
+    {
+        return None;
+    }
+    Some(authority.to_string())
+}
+
+fn read_head(stream: &mut TcpStream, limit: usize) -> Option<String> {
+    let mut buffer = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                let remaining = limit.saturating_sub(buffer.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = count.min(remaining);
+                buffer.extend_from_slice(&chunk[..take]);
+                if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    if buffer.is_empty() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+fn extract_location(response_head: &str) -> Option<String> {
+    let mut lines = response_head.lines();
+    let _status_line = lines.next()?;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("location") {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn send_response(stream: &mut TcpStream, status: &str, location: Option<&str>) {
+    let mut response = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n"
+    );
+    if let Some(location) = location {
+        response.push_str(&format!("Location: {location}\r\n"));
+    }
+    response.push_str("\r\n");
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+fn relay(stream: &mut TcpStream, api_origin: &str, nitro_origin: &str) {
+    let Some(head) = read_head(stream, 8192) else {
+        send_response(stream, "400 Bad Request", None);
+        return;
+    };
+    let Some(raw_target) = parse_request_target(&head) else {
+        send_response(stream, "400 Bad Request", None);
+        return;
+    };
+    if callback_request_target(api_origin, &raw_target).is_none() {
+        send_response(stream, "404 Not Found", None);
+        return;
+    }
+
+    let error_location = format!("{nitro_origin}/mcp-connections?oauth=error");
+    let Some(authority) = origin_authority(api_origin) else {
+        send_response(stream, "302 Found", Some(&error_location));
+        return;
+    };
+    let Ok(mut upstream) = TcpStream::connect(authority) else {
+        send_response(stream, "302 Found", Some(&error_location));
+        return;
+    };
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = upstream.set_write_timeout(Some(Duration::from_secs(5)));
+    let request = format!(
+        "GET {raw_target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    );
+    if upstream.write_all(request.as_bytes()).is_err() || upstream.flush().is_err() {
+        send_response(stream, "302 Found", Some(&error_location));
+        return;
+    }
+    let Some(upstream_head) = read_head(&mut upstream, 16384) else {
+        send_response(stream, "302 Found", Some(&error_location));
+        return;
+    };
+    let Some(location) = extract_location(&upstream_head) else {
+        send_response(stream, "302 Found", Some(&error_location));
+        return;
+    };
+    let rewritten = rewrite_location(&location, nitro_origin);
+    send_response(stream, "302 Found", Some(&rewritten));
+}
+
+fn log_warning(message: &str) {
+    if let Ok(root) = crate::paths::data_root() {
+        crate::log_line(&root, message);
+    } else {
+        eprintln!("[simmetric-chat] {message}");
+    }
+}
+
+/// Bind the fixed loopback listener and relay callbacks to the API sidecar.
+/// A bind failure logs a warning and leaves the readiness flag false.
+pub fn start(app: tauri::AppHandle, api_origin: String, nitro_origin: String) {
+    let listener = match TcpListener::bind(("127.0.0.1", OAUTH_LOOPBACK_PORT)) {
+        Ok(listener) => listener,
+        Err(err) => {
+            log_warning(&format!(
+                "[oauth] fixed loopback 127.0.0.1:{OAUTH_LOOPBACK_PORT} unavailable: {err}"
+            ));
+            return;
+        }
+    };
+    app.state::<OAuthLoopbackState>().set_ready(true);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            relay(&mut stream, &api_origin, &nitro_origin);
+        }
+    });
+}
+
+/// Report whether the fixed loopback listener is bound for this launch.
+#[tauri::command]
+pub fn oauth_loopback_ready(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, OAuthLoopbackState>,
+) -> Result<bool, String> {
+    crate::session::ensure_app_origin(&app, &window)?;
+    Ok(state.is_ready())
+}
+
+/// Open a validated provider consent URL in the system browser. Only the app
+/// window may call it, only http/https URLs with a host are accepted, and
+/// `xdg-open` receives the URL as an argument array (never a shell string).
+#[tauri::command]
+pub fn open_system_browser(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    url: String,
+) -> Result<(), String> {
+    crate::session::ensure_app_origin(&app, &window)?;
+    if !validate_browser_url(&url) {
+        return Err("browser command rejected: URL is not an allowed http(s) address".to_string());
+    }
+    Command::new("xdg-open")
+        .arg(&url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "could not open the system browser".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_redirect_uri_is_the_fixed_loopback() {
+        assert_eq!(OAUTH_LOOPBACK_PORT, 17421);
+        assert_eq!(OAUTH_CALLBACK_PATH, "/api/mcp-connections/oauth/callback");
+        assert_eq!(
+            callback_redirect_uri(),
+            "http://127.0.0.1:17421/api/mcp-connections/oauth/callback"
+        );
+    }
+
+    #[test]
+    fn loopback_state_defaults_to_not_ready() {
+        let state = OAuthLoopbackState::default();
+        assert!(!state.is_ready());
+        state.set_ready(true);
+        assert!(state.is_ready());
+        state.set_ready(false);
+        assert!(!state.is_ready());
+    }
+
+    #[test]
+    fn validate_browser_url_accepts_http_and_https_with_host() {
+        assert!(validate_browser_url(
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y"
+        ));
+        assert!(validate_browser_url(
+            "http://127.0.0.1:17421/api/mcp-connections/oauth/callback"
+        ));
+    }
+
+    #[test]
+    fn validate_browser_url_rejects_unsafe_or_malformed_urls() {
+        assert!(!validate_browser_url("file:///etc/passwd"));
+        assert!(!validate_browser_url("javascript:alert(1)"));
+        assert!(!validate_browser_url("/mcp-connections?oauth=authorized"));
+        assert!(!validate_browser_url("not a url"));
+        assert!(!validate_browser_url(""));
+        assert!(!validate_browser_url("https://"));
+        assert!(!validate_browser_url("https://evil example.com/path"));
+    }
+
+    #[test]
+    fn rewrite_location_rewrites_only_single_leading_slash_paths() {
+        let nitro = "http://127.0.0.1:41000";
+        assert_eq!(
+            rewrite_location("/mcp-connections?oauth=authorized", nitro),
+            "http://127.0.0.1:41000/mcp-connections?oauth=authorized"
+        );
+        let error = "http://127.0.0.1:41000/mcp-connections?oauth=error";
+        assert_eq!(rewrite_location("https://evil.example/steal", nitro), error);
+        assert_eq!(rewrite_location("//evil.example/steal", nitro), error);
+        assert_eq!(
+            rewrite_location("mcp-connections?oauth=authorized", nitro),
+            error
+        );
+        assert_eq!(rewrite_location("", nitro), error);
+        assert_eq!(rewrite_location("/\\evil.example", nitro), error);
+    }
+
+    #[test]
+    fn parse_request_target_accepts_only_get_origin_form() {
+        assert_eq!(
+            parse_request_target(
+                "GET /api/mcp-connections/oauth/callback?code=abc&state=xyz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            .as_deref(),
+            Some("/api/mcp-connections/oauth/callback?code=abc&state=xyz")
+        );
+        assert_eq!(
+            parse_request_target("POST /api/mcp-connections/oauth/callback HTTP/1.1\r\n\r\n"),
+            None
+        );
+        assert_eq!(
+            parse_request_target(
+                "GET http://evil.example/api/mcp-connections/oauth/callback HTTP/1.1\r\n\r\n"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_request_target("GET //evil.example/x HTTP/1.1\r\n\r\n"),
+            None
+        );
+        assert_eq!(parse_request_target("garbage"), None);
+    }
+
+    #[test]
+    fn callback_request_target_matches_exact_callback_path_only() {
+        let api = "http://127.0.0.1:31001";
+        assert_eq!(
+            callback_request_target(api, "/api/mcp-connections/oauth/callback?code=a&state=b")
+                .as_deref(),
+            Some("http://127.0.0.1:31001/api/mcp-connections/oauth/callback?code=a&state=b")
+        );
+        assert_eq!(
+            callback_request_target(api, "/api/mcp-connections/oauth/callback").as_deref(),
+            Some("http://127.0.0.1:31001/api/mcp-connections/oauth/callback")
+        );
+        assert_eq!(
+            callback_request_target(api, "/api/mcp-connections/oauth/callback/extra"),
+            None
+        );
+        assert_eq!(
+            callback_request_target(api, "/api/mcp-connections/oauth/callbackevil"),
+            None
+        );
+        assert_eq!(
+            callback_request_target(api, "/api/mcp-connections/oauth/other?code=a"),
+            None
+        );
+        assert_eq!(
+            callback_request_target(
+                api,
+                "http://127.0.0.1:31001/api/mcp-connections/oauth/callback"
+            ),
+            None
+        );
+    }
+}

@@ -172,6 +172,11 @@ export function resolveProvider(
  * DB settings (Pitfall 13).
  */
 export function resolveRedirectUri(env = getEnv()): string {
+  // Phase 270 (CONN-06, D-14): desktop launches override the redirect URI with
+  // the fixed Tauri loopback (MCP_OAUTH_REDIRECT_URI); unset keeps the
+  // historical SERVER_URL-derived value byte-identical for web deployments.
+  const override = env.MCP_OAUTH_REDIRECT_URI;
+  if (typeof override === "string" && override.length > 0) return override;
   return `${env.SERVER_URL}/api/mcp-connections/oauth/callback`;
 }
 

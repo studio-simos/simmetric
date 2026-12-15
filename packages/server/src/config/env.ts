@@ -518,6 +518,12 @@ export const envSchema = z.object({
   // Tenant path segment for the Microsoft v2.0 endpoints ("common" default;
   // "organizations" or a tenant-id for enterprise deployments).
   OAUTH_MICROSOFT_TENANT: z.string().optional(),
+  // Phase 270 (CONN-06, D-14): desktop fixed-loopback callback override. The
+  // Tauri shell passes http://127.0.0.1:17421/api/mcp-connections/oauth/callback
+  // to the server sidecar so the redirect URI is stable across launches (the
+  // desktop SERVER_URL is an ephemeral Nitro origin). Unset = web behavior
+  // (`${SERVER_URL}/api/mcp-connections/oauth/callback`).
+  MCP_OAUTH_REDIRECT_URI: z.string().url().optional(),
   // Phase 196 (MCPO-04, T-196-05): connector API base-URL overrides — the
   // air-gap lever for the first-party connector tools (gdrive_* / graph_*).
   // Unset = the documented provider defaults resolve at the consumption site
