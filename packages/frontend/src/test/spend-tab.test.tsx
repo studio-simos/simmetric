@@ -3,6 +3,9 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -12,7 +15,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { formatSpendAmount } from "@simmetric-chat/shared/utils/formatSpend";
@@ -375,5 +378,243 @@ describe("SpendTab", () => {
       formatTokens(7, "it"),
     ]);
     expect(within(bucketTable).queryByRole("link")).toBeNull();
+  });
+
+  it("switching period shows skeletons without stale data until the new answer arrives", async () => {
+    let resolveNext!: (value: Response) => void;
+    const next = new Promise<Response>((resolve) => {
+      resolveNext = resolve;
+    });
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("days=90")) return next;
+      if (url.includes("/system/analytics/spend")) {
+        return Promise.resolve(
+          ok(payload({ days: 30, currencies: [usdBlock], buckets: zeroBuckets })),
+        );
+      }
+      return Promise.resolve(ok({}));
+    });
+    renderTab();
+
+    expect(await screen.findByText("Spese in USD")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Ultimi 90 giorni" }));
+    await waitFor(() => expect(callsTo("spend?days=90").length).toBeGreaterThan(0));
+
+    // The previous period's block is gone; the loading state takes its place.
+    expect(screen.queryByText("Spese in USD")).toBeNull();
+    expect(screen.getByLabelText("Caricamento…")).toHaveAttribute("aria-busy", "true");
+
+    resolveNext(ok(payload({ days: 90, currencies: [eurBlock], buckets: zeroBuckets })));
+    expect(await screen.findByText("Spese in EUR")).toBeInTheDocument();
+  });
+
+  it("clicking the active period keeps the selection and requests no other range", async () => {
+    stubFetch(payload({ currencies: [usdBlock], buckets: zeroBuckets }));
+    renderTab();
+
+    expect(await screen.findByText("Spese in USD")).toBeInTheDocument();
+    const callsBefore = callsTo("/system/analytics/spend").length;
+    fireEvent.click(screen.getByRole("radio", { name: "Ultimi 30 giorni" }));
+
+    expect(callsTo("/system/analytics/spend").length).toBe(callsBefore);
+    expect(screen.getByRole("radio", { name: "Ultimi 30 giorni" })).toHaveAttribute(
+      "data-state",
+      "on",
+    );
+  });
+
+  it("keeps the period filter usable after an error and requests the new range", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("days=7")) {
+        return Promise.resolve(
+          ok(payload({ days: 7, currencies: [usdBlock], buckets: zeroBuckets })),
+        );
+      }
+      if (url.includes("/system/analytics/spend")) return Promise.resolve(serverError());
+      return Promise.resolve(ok({}));
+    });
+    renderTab();
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Periodo" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Ultimi 7 giorni" }));
+
+    expect(await screen.findByText("Spese in USD")).toBeInTheDocument();
+    expect(callsTo("spend?days=7").length).toBeGreaterThan(0);
+  });
+
+  it("retry refetches only the spend query for the current period", async () => {
+    let calls = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/system/analytics/spend")) {
+        calls += 1;
+        return Promise.resolve(
+          calls === 1
+            ? serverError()
+            : ok(payload({ currencies: [usdBlock], buckets: zeroBuckets })),
+        );
+      }
+      return Promise.resolve(ok({}));
+    });
+    renderTab();
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ricarica dati spesa" }));
+
+    expect(await screen.findByText("Spese in USD")).toBeInTheDocument();
+    expect(
+      new Set(fetchMock.mock.calls.map(([input]) => String(input))),
+    ).toEqual(new Set(["/api/system/analytics/spend?days=30"]));
+    expect(callsTo("spend?days=30").length).toBe(2);
+  });
+
+  it("renders a currency block with totals and no principal rows", async () => {
+    stubFetch(payload({ currencies: [eurBlock], buckets: zeroBuckets }));
+    renderTab();
+
+    expect(await screen.findByText("Spese in EUR")).toBeInTheDocument();
+    expect(screen.getByText(amountText(8, "EUR"))).toBeInTheDocument();
+    const table = screen.getByRole("table", { name: "Spese in EUR" });
+    expect(within(table).getAllByRole("row")).toHaveLength(1);
+  });
+
+  it("pins accessible attributes and introduces no sortable headers or row click handlers", async () => {
+    stubFetch(payload({ currencies: [usdBlock], buckets: zeroBuckets }));
+    const router = renderTab();
+
+    const table = await screen.findByRole("table", { name: "Spese in USD" });
+    expect(table).toHaveAttribute("aria-labelledby", "spend-currency-USD");
+    expect(document.getElementById("spend-currency-USD")).not.toBeNull();
+
+    for (const header of within(table).getAllByRole("columnheader")) {
+      expect(header).not.toHaveAttribute("aria-sort");
+      expect(header.querySelector("button, a")).toBeNull();
+    }
+
+    const link = screen.getByRole("link", { name: "Apri widget Bot" });
+    for (const cls of [
+      "text-primary",
+      "hover:underline",
+      "focus-visible:outline-none",
+      "focus-visible:ring-2",
+      "focus-visible:ring-ring",
+      "focus-visible:ring-offset-2",
+      "rounded-sm",
+    ]) {
+      expect(link.className).toContain(cls);
+    }
+    const arrow = link.querySelector("svg");
+    expect(arrow).toHaveAttribute("aria-hidden", "true");
+    expect(arrow?.getAttribute("class") ?? "").toContain("size-3");
+
+    // Clicking a non-link cell does not navigate anywhere.
+    const rows = within(table).getAllByRole("row").slice(1);
+    const unattributedRow = rows[3]!;
+    expect(unattributedRow).not.toHaveAttribute("role", "button");
+    fireEvent.click(within(unattributedRow).getAllByRole("cell")[0]!);
+    expect(router.state.location.pathname).toBe("/");
+
+    const bucketTable = screen.getByRole("table", { name: "Righe fuori dai totali per valuta" });
+    expect(bucketTable).toHaveAttribute("aria-labelledby", "spend-buckets-title");
+    expect(document.getElementById("spend-buckets-title")).not.toBeNull();
+  });
+
+  it("truncates a long principal name inside its cell and keeps overflow on the table wrapper", async () => {
+    const longName = "n".repeat(120);
+    stubFetch(
+      payload({
+        currencies: [
+          {
+            currency: "USD",
+            original: 1,
+            billed: 1,
+            principals: [
+              {
+                type: "widget",
+                id: "w-long",
+                name: longName,
+                runs: 1,
+                tokens: 1,
+                original: 1,
+                billed: 1,
+              },
+            ],
+          },
+        ],
+        buckets: zeroBuckets,
+      }),
+    );
+    renderTab();
+
+    const link = await screen.findByRole("link", { name: `Apri widget ${longName}` });
+    const label = within(link).getByText(longName);
+    expect(label).toHaveAttribute("title", longName);
+    expect(label.className).toContain("truncate");
+
+    const mutedId = screen.getByText("w-long");
+    expect(mutedId).toHaveAttribute("title", "w-long");
+    expect(mutedId.className).toContain("text-xs");
+    expect(mutedId.className).toContain("text-muted-foreground");
+
+    const table = screen.getByRole("table", { name: "Spese in USD" });
+    expect(table.parentElement?.className ?? "").toContain("overflow-auto");
+    expect(link.closest("td")).not.toBeNull();
+  });
+
+  it("falls back to the id for a blank name and never links a row with an empty id", async () => {
+    stubFetch(
+      payload({
+        currencies: [
+          {
+            currency: "USD",
+            original: 2,
+            billed: 2,
+            principals: [
+              { type: "widget", id: "w2", name: null, runs: 1, tokens: 1, original: 1, billed: 1 },
+              { type: "user", id: "", name: "Ghost", runs: 1, tokens: 1, original: 1, billed: 1 },
+            ],
+          },
+        ],
+        buckets: zeroBuckets,
+      }),
+    );
+    renderTab();
+
+    const widgetLink = await screen.findByRole("link", { name: "Apri widget w2" });
+    expect(within(widgetLink).getByText("w2")).toBeInTheDocument();
+    expect(within(widgetLink).getByText("w2")).toHaveAttribute("title", "w2");
+    expect(screen.getByText("Ghost")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Ghost/ })).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+  });
+});
+
+const SPEND_TAB_SOURCE = readFileSync(
+  resolve(process.cwd(), "src/components/analytics/spend-tab.tsx"),
+  "utf8",
+);
+
+function stripFullLineComments(source: string): string {
+  return source
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("//"))
+    .join("\n");
+}
+
+describe("spend-tab source guards", () => {
+  const code = stripFullLineComments(SPEND_TAB_SOURCE);
+
+  it("has no quoted hardcoded unavailable label and resolves null through common.notAvailable", () => {
+    expect(code).not.toMatch(/["'`](?:N\/D|N\/A)["'`]/);
+    expect(code).toContain('t("common.notAvailable")');
+  });
+
+  it("introduces no new animation classes and no color-only meaning", () => {
+    expect(code).not.toMatch(/\banimate-/);
+    expect(code).not.toMatch(/\b(?:text|bg)-(?:red|green|emerald|rose)-\d/);
+    expect(code).not.toContain("dangerouslySetInnerHTML");
   });
 });
