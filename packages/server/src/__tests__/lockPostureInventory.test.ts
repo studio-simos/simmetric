@@ -137,7 +137,7 @@ function scanTree() {
 
 const EXPECTED = [
   { file: "services/connectors/messageRouter.ts", line: 135, posture: "run-local", onUnavailable: "run" },
-  { file: "services/mcpRefreshCoordination.ts", line: 65, posture: "fail-closed", onUnavailable: "fail" },
+  { file: "services/mcpRefreshCoordination.ts", line: 67, posture: "fail-closed", onUnavailable: "fail" },
   { file: "services/wikiLockService.ts", line: 119, posture: "fail-closed", onUnavailable: "fail" },
 ];
 
