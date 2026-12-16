@@ -839,6 +839,12 @@ export interface UsageReserveInput extends CostResolutionInput {
   estimateTokens: number;
   /** Core-resolved token limit; `null` = unlimited. */
   tokenLimit: number | null;
+  /**
+   * Phase 37 (MONEY-07): optional opaque dispatch identity minted by the core
+   * at the dispatch gate. Persisted on every hold of this reserve. Absent →
+   * legacy/non-document caller, the column stays null.
+   */
+  dispatchId?: string;
 }
 
 /** Settle inputs the core owns: the kind discriminator and SC-4 fallback. */
@@ -915,18 +921,22 @@ export interface BillingProvider {
    * the provider honours it instead of its fixed default. Still an optional
    * third-argument field, so a two-argument implementation remains
    * compatible and `API_VERSION` does not move.
+   *
+   * `dispatchId` (Phase 37, MONEY-07) is likewise an additive optional field:
+   * the core-minted opaque dispatch identity persisted on the created hold.
+   * Absent → the column stays null (legacy path).
    */
   reserveCostQuota?(
     userId: string,
     estimateCents: number,
-    input?: CostResolutionInput & { ttlMs?: number },
+    input?: CostResolutionInput & { ttlMs?: number; dispatchId?: string },
   ): Promise<CostReserveVerdict>;
   settleCostHold?(holdId: string, actualCents: number | null, opts?: SettleHoldOptions): Promise<void>;
   resetCostQuota?(input: CostResetInput): Promise<CostResetResult>;
   voidExpiredHolds?(cutoffIso?: string): Promise<number>;
   buildCostBalance?(input: CostBalanceInput): Promise<CostBalanceResult>;
-  attachHoldToDocument?(holdId: string, documentId: string): Promise<void>;
-  findPendingHoldByDocumentId?(documentId: string): Promise<PendingDocumentHold | null>;
+  attachHoldToDocument?(holdId: string, documentId: string, dispatchId?: string): Promise<void>;
+  findPendingHoldByDocumentId?(documentId: string, dispatchId?: string): Promise<PendingDocumentHold | null>;
 }
 
 /**

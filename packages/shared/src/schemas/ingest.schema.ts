@@ -90,6 +90,10 @@ export const IngestStatusCallbackSchema = z.object({
       bytes: z.number().int().min(0).max(1_000_000_000).optional(),
     })
     .optional(),
+  // Phase 37 (MONEY-07): additive optional opaque dispatch identity echoed by
+  // the collector on the terminal callback so the server can resolve the
+  // dispatch's hold deterministically.
+  dispatchId: z.string().uuid().optional(),
 });
 export type IngestStatusCallback = z.infer<typeof IngestStatusCallbackSchema>;
 
@@ -291,6 +295,9 @@ export const IngestUploadBodySchema = z.object({
   // legacy sanitizeFileName(originalname) fallback (byte-identical for old
   // callers). Cap mirrors the seam's 255 display cap.
   documentName: z.string().min(1).max(255).optional(),
+  // Phase 37 (MONEY-07): additive optional opaque dispatch identity forwarded
+  // to the collector and echoed on the terminal status callback.
+  dispatchId: z.string().uuid().optional(),
 });
 type IngestUploadBody = z.infer<typeof IngestUploadBodySchema>;
 
