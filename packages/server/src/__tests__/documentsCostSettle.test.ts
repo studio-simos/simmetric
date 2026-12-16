@@ -213,6 +213,29 @@ describe("PUT /api/documents/:id/status — terminal ledger settle", () => {
     );
   });
 
+  it("Test 2b (MONEY-07): a terminal callback with a valid UUID dispatchId passes it to findPendingHoldByDocumentId", async () => {
+    const dispatchId = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
+    mockedPrisma.uploadDraft.findFirst.mockResolvedValue({ uploadedBy: "u1" });
+
+    const res = await callback({ status: "completed", usage: USAGE, dispatchId });
+
+    expect(res.status).toBe(200);
+    expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledTimes(1);
+    expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1", dispatchId);
+    expect(enforcement.findPendingHoldByDocumentId.mock.calls[0]).toHaveLength(2);
+  });
+
+  it("Test 2c (MONEY-07): a terminal callback without dispatchId calls findPendingHoldByDocumentId with one argument", async () => {
+    mockedPrisma.uploadDraft.findFirst.mockResolvedValue({ uploadedBy: "u1" });
+
+    const res = await callback({ status: "completed", usage: USAGE });
+
+    expect(res.status).toBe(200);
+    expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledTimes(1);
+    expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1");
+    expect(enforcement.findPendingHoldByDocumentId.mock.calls[0]).toHaveLength(1);
+  });
+
   it("Test 3: a RETRIED terminal callback writes ONE row and one settle; the retry answers 200 with the re-read document", async () => {
     mockedPrisma.uploadDraft.findFirst.mockResolvedValue({ uploadedBy: "u1" });
     mockedPrisma.document.updateMany

@@ -306,6 +306,63 @@ describe("Phase 211 forwardToCollector — documentName default arm (legacy byte
   });
 });
 // =========================================================================
+// Phase 37 (MONEY-07) — forwardToCollector dispatchId multipart option
+// =========================================================================
+describe("Phase 37 (MONEY-07) — forwardToCollector dispatchId multipart option", () => {
+  it("appends the dispatchId multipart field when options.dispatchId is provided", async () => {
+    const fetchSpy = stubCollectorFetch();
+    const tmp = path.join(os.tmpdir(), `gsd37-${Date.now()}-dispatch.txt`);
+    fs.writeFileSync(tmp, "hello world");
+    try {
+      const dispatchId = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
+      await forwardToCollector(
+        "doc-37",
+        tmp,
+        "notes.txt",
+        WS_ID,
+        "Test Workspace",
+        "Xenova/all-MiniLM-L6-v2",
+        "txt",
+        "glm-ocr:latest",
+        { dispatchId },
+      );
+
+      const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+      const formData = dispatchInit.body as FormData;
+      expect(formData.get("dispatchId")).toBe(dispatchId);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("omits the dispatchId multipart field when the option is absent", async () => {
+    const fetchSpy = stubCollectorFetch();
+    const tmp = path.join(os.tmpdir(), `gsd37-${Date.now()}-nodispatch.txt`);
+    fs.writeFileSync(tmp, "hello world");
+    try {
+      await forwardToCollector(
+        "doc-37b",
+        tmp,
+        "notes.txt",
+        WS_ID,
+        "Test Workspace",
+        "Xenova/all-MiniLM-L6-v2",
+        "txt",
+        "glm-ocr:latest",
+      );
+
+      const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+      const formData = dispatchInit.body as FormData;
+      expect(formData.get("dispatchId")).toBeNull();
+    } finally {
+      fs.rmSync(tmp, { force: true });
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+// =========================================================================
 // Phase 211 (DOCS-01, D-02) — draft-commit arm: the RAW staged name is the
 // display source via the seam; legacy rows (null raw) fall back to the
 // staged sanitized name byte-identically; cacheKey/storageKey stay
