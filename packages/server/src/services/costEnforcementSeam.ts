@@ -247,14 +247,14 @@ function containRead<K extends ProviderMember>(
 ): ResolvedCostEnforcement[K] {
   const bound = delegate(provider, member);
   const noOp = communityNoOp[member];
-  return (async (input?: unknown) => {
+  return (async (...args: unknown[]) => {
     try {
-      return await (bound as (arg?: unknown) => unknown)(input);
+      return await (bound as (...a: unknown[]) => unknown)(...args);
     } catch (err: unknown) {
       logger.warn(
         `[cost-enforcement] ${member} failed — Community no-op answer: ${describeBoundaryError("cost_read_failed", err)}`,
       );
-      return (noOp as (arg?: unknown) => unknown)(input);
+      return (noOp as (...a: unknown[]) => unknown)(...args);
     }
   }) as unknown as ResolvedCostEnforcement[K];
 }

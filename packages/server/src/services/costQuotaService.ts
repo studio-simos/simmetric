@@ -30,6 +30,7 @@
 // doctrine, P1). QuotaBalance/QuotaHold are DERIVED STATE, not a second
 // meter — reconciled from the ledger on reset/config writes/on demand.
 
+import crypto from "node:crypto";
 import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
@@ -403,7 +404,7 @@ export function estimateIngestTokens(fileSizeBytes: number): number {
  */
 export async function reserveUsageHold(
   principalId: string,
-  usage: { estimateCents: number; estimateTokens: number },
+  usage: { estimateCents: number; estimateTokens: number; dispatchId?: string },
 ): Promise<{ costHoldId: string; tokenHoldId: string; estimateCents: number }> {
   if (!hasCostEnforcementProvider()) {
     return { costHoldId: "", tokenHoldId: "", estimateCents: 0 };
@@ -414,6 +415,7 @@ export async function reserveUsageHold(
     estimateCents: usage.estimateCents,
     estimateTokens: usage.estimateTokens,
     tokenLimit: tokenResolution.limit,
+    ...(usage.dispatchId !== undefined ? { dispatchId: usage.dispatchId } : {}),
   };
   const verdict = await resolveCostEnforcement().reserveUsageHold(principalId, input);
   if (!verdict.allowed) {
@@ -441,7 +443,7 @@ export async function reserveUsageHold(
 export async function reserveCostQuota(
   principalId: string,
   estimateCents: number,
-  opts?: { ttlMs?: number },
+  opts?: { ttlMs?: number; dispatchId?: string },
 ): Promise<{ holdId: string; estimateCents: number }> {
   if (!hasCostEnforcementProvider()) {
     return { holdId: "", estimateCents: 0 };
@@ -449,6 +451,7 @@ export async function reserveCostQuota(
   const verdict = await resolveCostEnforcement().reserveCostQuota(principalId, estimateCents, {
     ...(await readCostResolutionInput()),
     ttlMs: opts?.ttlMs ?? QUOTA_HOLD_TTL_MS,
+    ...(opts?.dispatchId !== undefined ? { dispatchId: opts.dispatchId } : {}),
   });
   if (!verdict.allowed) {
     throw new QuotaError(409, breachPayload(verdict.breach));
@@ -1009,6 +1012,10 @@ export interface QuotaHoldAttach {
   costHoldId: string;
   tokenHoldId: string;
   estimateCents?: number;
+  /** Phase 37 (MONEY-07): opaque UUID minted at the ingest dispatch gate and
+   * carried to attach/forward/callback. Optional additive — test doubles that
+   * omit it stay valid. */
+  dispatchId?: string;
 }
 
 export async function reserveIngestHold(
@@ -1021,17 +1028,38 @@ export async function reserveIngestHold(
   // conversion (0 for local embeddings: local ingest never counts toward the
   // token wall, mirroring its $0 cents doctrine — 216 D-02).
   const estTokens = metering.inputRateCentsPerToken.lte(0) ? 0 : estimateIngestTokens(fileSizeBytes);
-  const hold = await reserveUsageHold(principalId, { estimateCents: estCents, estimateTokens: estTokens });
-  return { costHoldId: hold.costHoldId, tokenHoldId: hold.tokenHoldId, estimateCents: hold.estimateCents };
+  // Phase 37 (MONEY-07): the core mints one opaque dispatch identity per
+  // ingest dispatch; both walls' holds share it.
+  const dispatchId = crypto.randomUUID();
+  const hold = await reserveUsageHold(principalId, {
+    estimateCents: estCents,
+    estimateTokens: estTokens,
+    dispatchId,
+  });
+  return {
+    costHoldId: hold.costHoldId,
+    tokenHoldId: hold.tokenHoldId,
+    estimateCents: hold.estimateCents,
+    dispatchId,
+  };
 }
 
 /** Associate the dispatch hold with its document row (the server creates the
  * row AFTER the gate — the collector's terminal callback keys on documentId).
  * Provider-owned post-port; no-op for unlimited principals and fail-open. */
-export async function attachHoldToDocument(holdId: string, documentId: string): Promise<void> {
+export async function attachHoldToDocument(
+  holdId: string,
+  documentId: string,
+  dispatchId?: string,
+): Promise<void> {
   if (!holdId) return;
   try {
-    await resolveCostEnforcement().attachHoldToDocument(holdId, documentId);
+    const provider = resolveCostEnforcement();
+    if (dispatchId === undefined) {
+      await provider.attachHoldToDocument(holdId, documentId);
+    } else {
+      await provider.attachHoldToDocument(holdId, documentId, dispatchId);
+    }
   } catch (err: unknown) {
     // Fail-open: the collector callback then finds no attached hold and the
     // reaper is the backstop. Message only.
@@ -1047,7 +1075,11 @@ export async function attachHoldToDocument(holdId: string, documentId: string): 
  * `null` (no capability → never a pending hold, no DB hit). */
 export async function findPendingHoldByDocumentId(
   documentId: string,
+  dispatchId?: string,
 ): Promise<{ id: string; tokenHoldId: string; userId: string } | null> {
   if (!hasCostEnforcementProvider()) return null;
-  return resolveCostEnforcement().findPendingHoldByDocumentId(documentId);
+  const provider = resolveCostEnforcement();
+  return dispatchId === undefined
+    ? provider.findPendingHoldByDocumentId(documentId)
+    : provider.findPendingHoldByDocumentId(documentId, dispatchId);
 }
