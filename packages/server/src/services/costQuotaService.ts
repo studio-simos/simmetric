@@ -1036,12 +1036,18 @@ export async function reserveIngestHold(
     estimateTokens: estTokens,
     dispatchId,
   });
-  return {
+  const attach: QuotaHoldAttach = {
     costHoldId: hold.costHoldId,
     tokenHoldId: hold.tokenHoldId,
     estimateCents: hold.estimateCents,
-    dispatchId,
   };
+  // Phase 37 CR-01: the unlimited/no-hold NOOP answer keeps its legacy exact
+  // shape ({ costHoldId: "", tokenHoldId: "", estimateCents: 0 }); the
+  // dispatchId is only carried when at least one hold was actually created.
+  if (hold.costHoldId || hold.tokenHoldId) {
+    attach.dispatchId = dispatchId;
+  }
+  return attach;
 }
 
 /** Associate the dispatch hold with its document row (the server creates the
