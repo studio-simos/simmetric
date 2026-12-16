@@ -361,6 +361,10 @@ model QuotaHold {
   // Ingest holds carry the documentId so the collector completion callback
   // (PUT /api/documents/:documentId/status) can resolve its hold.
   documentId   String?
+  // Phase 37 (MONEY-07) — opaque dispatch identity minted by the core at the
+  // dispatch gate to disambiguate multiple dispatches on one document.
+  // Nullable: pre-existing holds keep NULL and resolve via the legacy lookup.
+  dispatchId   String?
   openedAt     DateTime @default(now())
   settledAt    DateTime?
   expiresAt    DateTime
