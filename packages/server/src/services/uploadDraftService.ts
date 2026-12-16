@@ -289,8 +289,16 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
   // settles cost + tokens the same way it settles direct uploads (D-02
   // metering loop); the holds were reserved at the commit DOOR (the route's
   // 409 gate) — attach here, after the row exists.
-  if (hold?.costHoldId) await attachHoldToDocument(hold.costHoldId, document.id);
-  if (hold?.tokenHoldId) await attachHoldToDocument(hold.tokenHoldId, document.id);
+  // Phase 37 (MONEY-07): pass the hold's dispatch identity only when present
+  // so legacy holds keep the exact two-argument attach call shape.
+  if (hold?.costHoldId) {
+    if (hold.dispatchId === undefined) await attachHoldToDocument(hold.costHoldId, document.id);
+    else await attachHoldToDocument(hold.costHoldId, document.id, hold.dispatchId);
+  }
+  if (hold?.tokenHoldId) {
+    if (hold.dispatchId === undefined) await attachHoldToDocument(hold.tokenHoldId, document.id);
+    else await attachHoldToDocument(hold.tokenHoldId, document.id, hold.dispatchId);
+  }
 
   await forwardToCollector(
     document.id,
@@ -309,6 +317,9 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
       // an image draft is OCR'd to text inside forwardToCollector instead of
       // relying on the "txt" docType fallback above.
       sourceMimeType: draft.mimeType,
+      // Phase 37 (MONEY-07): ride the dispatch identity to the collector only
+      // when the reserve handed one over (legacy holds keep the shape).
+      ...(hold?.dispatchId !== undefined ? { dispatchId: hold.dispatchId } : {}),
     },
   );
 

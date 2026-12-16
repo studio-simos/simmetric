@@ -43,6 +43,9 @@ async function notifyServerStatus(
   /** Phase 221 (D-05): the collector's own remote-call receipt — emitted
    * only for REMOTE arms; the server persists one origin="collector" row. */
   privacy?: { online: boolean; provider?: string; model?: string; bytes?: number },
+  /** Phase 37 (MONEY-07): opaque dispatch identity echoed from the ingest
+   * form; included on the terminal notify body only when present. */
+  dispatchId?: string,
 ) {
   const env = getEnv();
   try {
@@ -53,6 +56,7 @@ async function notifyServerStatus(
       ...(progress !== undefined && { progress }),
       ...(usage && { usage }),
       ...(privacy && { privacy }),
+      ...(dispatchId ? { dispatchId } : {}),
     }, {
       timeout: 5000,
       headers: {
@@ -329,6 +333,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
   // Hoisted so the catch block can notify the server of the failed documentId
   // even when the failure occurs after the body was parsed.
   let failedDocumentId: string | undefined;
+  let failedDispatchId: string | undefined;
   try {
     // WR-06: validate the multipart form fields (multer populates req.body
     // from text fields). `ocrMode` is a strict enum — an invalid value is
@@ -340,8 +345,9 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
         details: parsedBody.error.flatten().fieldErrors,
       });
     }
-    const { documentId, workspaceId, workspaceName, embeddingModel, docType, ocrModel, ocrMode } = parsedBody.data;
+    const { documentId, workspaceId, workspaceName, embeddingModel, docType, ocrModel, ocrMode, dispatchId } = parsedBody.data;
     failedDocumentId = documentId;
+    failedDispatchId = dispatchId;
 
     if (!req.file) {
       res.status(400).json({ error: "No file uploaded" });
@@ -536,7 +542,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
             model: embeddingProvider.getModelName(),
           }
         : undefined;
-    await notifyServerStatus(documentId, "completed", chunks.length, ocrSkipped, undefined, completionUsage, embeddingReceipt);
+    await notifyServerStatus(documentId, "completed", chunks.length, ocrSkipped, undefined, completionUsage, embeddingReceipt, dispatchId);
 
     // Include chunk text so the server can populate PostgreSQL FTS (document_chunks.searchVector)
     const responseChunks = chunks.map((chunk, i) => ({
@@ -568,7 +574,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
       logger.error("[ingest] contract violation (producer)", {
         issues: contractCheck.error.flatten().fieldErrors,
       });
-      await notifyServerStatus(documentId, "failed", undefined, "ingest contract violation (producer)");
+      await notifyServerStatus(documentId, "failed", undefined, "ingest contract violation (producer)", undefined, undefined, undefined, dispatchId);
       return res.status(500).json({ error: "Ingest contract violation (producer)" });
     }
 
@@ -596,7 +602,7 @@ router.post("/ingest", requireCollectorSecret, upload.single("file"), async (req
     // undefined if the body itself failed to parse, in which case we have
     // nothing to notify about).
     if (failedDocumentId) {
-      try { await notifyServerStatus(failedDocumentId, "failed", undefined, err.message); } catch { /* ignore */ }
+      try { await notifyServerStatus(failedDocumentId, "failed", undefined, err.message, undefined, undefined, undefined, failedDispatchId); } catch { /* ignore */ }
     }
 
     // Clean up uploaded file on failure
