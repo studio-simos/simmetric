@@ -382,7 +382,10 @@ router.put("/:documentId/status", async (req: Request, res: Response) => {
       // the uploader still owns the spend — `uploadDraft.findFirst` by the
       // document's ragJobId is the tag's attribution horizon. A lookup throw
       // is message-only and degrades to no owner (never a 500 callback).
-      const hold = await findPendingHoldByDocumentId(document.id);
+      const hold =
+        parsed.data.dispatchId === undefined
+          ? await findPendingHoldByDocumentId(document.id)
+          : await findPendingHoldByDocumentId(document.id, parsed.data.dispatchId);
       let ownerUserId = hold?.userId ?? "";
       if (!hold) {
         try {
@@ -850,10 +853,12 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // settles both holds — the attach below keys them both by documentId).
     let costHoldId = "";
     let tokenHoldId = "";
+    let dispatchId: string | undefined;
     try {
       const hold = await reserveIngestHold(req.userId!, req.file.size);
       costHoldId = hold.costHoldId;
       tokenHoldId = hold.tokenHoldId;
+      dispatchId = hold.dispatchId;
     } catch (err: unknown) {
       if (err instanceof QuotaError) {
         unlinkUploadIfPresent(req);
@@ -961,9 +966,17 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // Phase 216 (D-03): attach the dispatch hold to its row — the collector's
     // terminal callback (PUT /:documentId/status) resolves the hold by
     // documentId and settles it (D-02 metering loop). No-op unlimited.
-    await attachHoldToDocument(costHoldId, document.id);
-    // quick QT-4: the token-wall hold keys the SAME callback settle
-    await attachHoldToDocument(tokenHoldId, document.id);
+    // Phase 37 (MONEY-07): attach with the dispatch identity when minted so
+    // the hold claim verifies the persisted dispatchId; legacy absent keeps
+    // the exact two-argument call shape.
+    if (dispatchId === undefined) {
+      await attachHoldToDocument(costHoldId, document.id);
+      // quick QT-4: the token-wall hold keys the SAME callback settle
+      await attachHoldToDocument(tokenHoldId, document.id);
+    } else {
+      await attachHoldToDocument(costHoldId, document.id, dispatchId);
+      await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
+    }
 
     // Phase 184 (SAAS-03, T-184-06): put AFTER the row lands — an interrupted
     // put leaves a recoverable pending/failed row (never corrupt), and a
@@ -999,6 +1012,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
       // 261205-jg3 (D-06): the MIME is authoritative for image detection
       // (the extension-derived docType is never trusted for this decision).
       sourceMimeType: req.file.mimetype,
+      // Phase 37 (MONEY-07): the dispatch identity rides the multipart field
+      // so the collector echoes it on the terminal status callback.
+      ...(dispatchId !== undefined ? { dispatchId } : {}),
     })
       .catch((e: unknown) => {
         const msg = e instanceof Error ? e.message : String(e);
@@ -1312,10 +1328,12 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     // quick QT-4: the token wall rides the same reserve (attach + callback).
     let costHoldId = "";
     let tokenHoldId = "";
+    let dispatchId: string | undefined;
     try {
       const hold = await reserveIngestHold(req.userId!, Buffer.byteLength(editedBody, "utf8"));
       costHoldId = hold.costHoldId;
       tokenHoldId = hold.tokenHoldId;
+      dispatchId = hold.dispatchId;
     } catch (err: unknown) {
       if (err instanceof QuotaError) {
         res.status(err.status).json(err.payload);
@@ -1340,9 +1358,15 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     }
     // Phase 216 (D-02): attach the hold to the row for the collector
     // re-dispatch's terminal callback (same settle arm as the first dispatch).
-    await attachHoldToDocument(costHoldId, document.id);
-    // quick QT-4: the token-wall hold keys the same callback settle
-    await attachHoldToDocument(tokenHoldId, document.id);
+    // Phase 37 (MONEY-07): attach with the dispatch identity when minted.
+    if (dispatchId === undefined) {
+      await attachHoldToDocument(costHoldId, document.id);
+      // quick QT-4: the token-wall hold keys the same callback settle
+      await attachHoldToDocument(tokenHoldId, document.id);
+    } else {
+      await attachHoldToDocument(costHoldId, document.id, dispatchId);
+      await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
+    }
     // api-design sweep (2026-09-24): optional optimistic concurrency — the
     // caller MAY pass `If-Match: "<updatedAt>"` (the value every serialized
     // row carries) to refuse silent last-write-wins over a concurrent edit.
@@ -1561,6 +1585,9 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
           deleteSourceOnFailure: false,
           storageKey: targetKey,
           organizationId: document.organizationId,
+          // Phase 37 (MONEY-07): the dispatch identity rides the multipart
+          // field so the collector echoes it on the terminal callback.
+          ...(dispatchId !== undefined ? { dispatchId } : {}),
         },
       )
         .catch((e: unknown) => {
@@ -2090,6 +2117,10 @@ export async function forwardToCollector(
      * an image (or the name carries an image extension), the bytes are OCR'd to
      * a temp .txt and dispatched as docType "txt" with ocrMode "skip". */
     sourceMimeType?: string;
+    /** Phase 37 (MONEY-07): opaque dispatch identity minted at the ingest gate
+     * — appended as the multipart `dispatchId` field so the collector echoes
+     * it on the terminal status callback. Absent → legacy byte-identical. */
+    dispatchId?: string;
   },
 ) {
   // delete flag defaults to TRUE — the direct-upload caller (documents.ts
@@ -2297,6 +2328,9 @@ export async function forwardToCollector(
     }
     if (ocrSkipped) {
       formData.append("ocrSkipped", ocrSkipped);
+    }
+    if (options?.dispatchId) {
+      formData.append("dispatchId", options.dispatchId);
     }
 
     // quick 260918-gxs + 260918-p3h (D-1): the ingest wait cap is an
