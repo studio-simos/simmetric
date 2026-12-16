@@ -436,6 +436,35 @@ describe("Phase 211 (DOCS-01, D-02) — draft-commit seam (dispatchRagLeg)", () 
     fetchSpy.mockRestore();
   });
 
+  it("MONEY-07: dispatchRagLeg forwards hold.dispatchId into the collector multipart field", async () => {
+    const fetchSpy = stubCollectorFetch();
+    const draft = draftFixture() as never;
+    const dispatchId = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
+
+    await dispatchRagLeg(draft, {
+      costHoldId: "cost-hold",
+      tokenHoldId: "token-hold",
+      dispatchId,
+    });
+
+    const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+    const formData = dispatchInit.body as FormData;
+    expect(formData.get("dispatchId")).toBe(dispatchId);
+    fetchSpy.mockRestore();
+  });
+
+  it("MONEY-07: dispatchRagLeg without a hold dispatchId leaves the multipart dispatchId absent", async () => {
+    const fetchSpy = stubCollectorFetch();
+    const draft = draftFixture() as never;
+
+    await dispatchRagLeg(draft);
+
+    const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+    const formData = dispatchInit.body as FormData;
+    expect(formData.get("dispatchId")).toBeNull();
+    fetchSpy.mockRestore();
+  });
+
   it("cacheKey still derives from the staged filePath basename (sanitize/path surface — NOT the display name)", async () => {
     const fetchSpy = stubCollectorFetch();
     const draft = draftFixture({

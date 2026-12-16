@@ -561,13 +561,14 @@ describe("quick 260918-p3h — ingest progress + cooperative cancellation", () =
     mockDeleteByDocumentId.mockResolvedValue(undefined);
   }
 
-  function makeForm() {
+  function makeForm(dispatchId?: string) {
     const form = new FormData();
     form.append("file", new Blob(["hello world"], { type: "text/markdown" }), "notes.md");
     form.append("documentId", DOC_ID);
     form.append("workspaceId", "ws-1");
     form.append("embeddingModel", "Xenova/all-MiniLM-L6-v2");
     form.append("docType", "md");
+    if (dispatchId !== undefined) form.append("dispatchId", dispatchId);
     return form;
   }
 
@@ -680,6 +681,56 @@ describe("quick 260918-p3h — ingest progress + cooperative cancellation", () =
     const body: any = await res.json();
     expect(body.status).toBe("processed");
     expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+  });
+
+  it("(f) MONEY-07: a valid UUID dispatchId on the ingest form is echoed on the terminal completed notify only", async () => {
+    setupHappyMocks();
+    mockedAxiosGet.mockResolvedValue({ data: { status: "processing", progress: 0 } });
+    const dispatchId = "3f2504e0-4f89-11d3-9a0c-0305e82c3301";
+
+    const res = await fetch(`${base}/api/ingest`, {
+      method: "POST",
+      headers: { "X-Collector-Secret": TEST_SECRET },
+      body: makeForm(dispatchId),
+    });
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body.status).toBe("processed");
+
+    const completion = mockedAxiosPut.mock.calls.find(
+      (c: any[]) => c[1]?.status === "completed",
+    );
+    expect(completion).toBeDefined();
+    expect(completion![1].dispatchId).toBe(dispatchId);
+
+    // Processing notifies keep their current shape (no dispatchId).
+    const processing = mockedAxiosPut.mock.calls.filter(
+      (c: any[]) => c[1]?.status === "processing",
+    );
+    expect(processing.length).toBeGreaterThan(0);
+    for (const call of processing) {
+      expect(call[1]).not.toHaveProperty("dispatchId");
+    }
+  });
+
+  it("(g) MONEY-07: without a dispatchId the terminal completed notify body has no dispatchId key", async () => {
+    setupHappyMocks();
+    mockedAxiosGet.mockResolvedValue({ data: { status: "processing", progress: 0 } });
+
+    const res = await fetch(`${base}/api/ingest`, {
+      method: "POST",
+      headers: { "X-Collector-Secret": TEST_SECRET },
+      body: makeForm(),
+    });
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body.status).toBe("processed");
+
+    const completion = mockedAxiosPut.mock.calls.find(
+      (c: any[]) => c[1]?.status === "completed",
+    );
+    expect(completion).toBeDefined();
+    expect(completion![1]).not.toHaveProperty("dispatchId");
   });
 
   it("(e) after-add cancellation triggers the purge call (deleteByDocumentId)", async () => {
