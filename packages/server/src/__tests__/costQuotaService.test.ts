@@ -115,6 +115,7 @@ import {
   getFallbackRatesCents,
   reserveCostQuota,
   reserveUsageHold,
+  reserveIngestHold,
   settleCostHold,
   settleIngestHold,
   settleEmbedRunHold,
@@ -447,6 +448,23 @@ describe("reserveUsageHold (delegation)", () => {
     });
   });
 
+  it("forwards an explicit dispatchId in the reserve input alongside the core fields", async () => {
+    userTable.findUnique.mockResolvedValue({
+      tokenQuotaLimit: 50_000,
+      tokenQuotaUnlimited: false,
+    } as never);
+    await reserveUsageHold("u1", { estimateCents: 500, estimateTokens: 100, dispatchId: "d-1" });
+    expect(enforcement.reserveUsageHold).toHaveBeenCalledTimes(1);
+    expect(enforcement.reserveUsageHold).toHaveBeenCalledWith("u1", {
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      estimateCents: 500,
+      estimateTokens: 100,
+      tokenLimit: 50_000,
+      dispatchId: "d-1",
+    });
+  });
+
   it("a denied verdict becomes QuotaError 409 with the cost family payload", async () => {
     enforcement.reserveUsageHold.mockResolvedValue({
       allowed: false,
@@ -509,6 +527,16 @@ describe("reserveCostQuota (delegation)", () => {
       tiersRaw: RAW.tiersRaw,
       presetRaw: RAW.presetRaw,
       ttlMs: 5_400_000,
+    });
+  });
+
+  it("forwards an explicit dispatchId in the reserve input alongside ttlMs", async () => {
+    await reserveCostQuota("u1", 4, { ttlMs: 5_400_000, dispatchId: "d-2" });
+    expect(enforcement.reserveCostQuota).toHaveBeenCalledWith("u1", 4, {
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      ttlMs: 5_400_000,
+      dispatchId: "d-2",
     });
   });
 
@@ -739,6 +767,13 @@ describe("attachHoldToDocument (delegation)", () => {
     expect(enforcement.attachHoldToDocument).toHaveBeenCalledWith("h1", "doc-1");
   });
 
+  it("forwards an optional dispatchId as the third provider argument only when defined", async () => {
+    await attachHoldToDocument("h1", "doc-1", "d-1");
+    expect(enforcement.attachHoldToDocument).toHaveBeenCalledWith("h1", "doc-1", "d-1");
+    expect(enforcement.attachHoldToDocument).toHaveBeenCalledTimes(1);
+    expect(enforcement.attachHoldToDocument.mock.calls[0]).toHaveLength(3);
+  });
+
   it("a seam throw is fail-open: one warn, no rethrow", async () => {
     enforcement.attachHoldToDocument.mockRejectedValue(new Error("provider down"));
     await expect(attachHoldToDocument("h1", "doc-1")).resolves.toBeUndefined();
@@ -760,6 +795,62 @@ describe("findPendingHoldByDocumentId (delegation)", () => {
       userId: "u1",
     });
     expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1");
+  });
+
+  it("forwards an optional dispatchId as the second provider argument only when defined", async () => {
+    await expect(findPendingHoldByDocumentId("doc-1", "d-1")).resolves.toEqual({
+      id: "hold-doc",
+      tokenHoldId: "",
+      userId: "u1",
+    });
+    expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1", "d-1");
+    expect(enforcement.findPendingHoldByDocumentId).toHaveBeenCalledTimes(1);
+    expect(enforcement.findPendingHoldByDocumentId.mock.calls[0]).toHaveLength(2);
+  });
+});
+
+// ── reserveIngestHold (dispatchId mint, Phase 37 MONEY-07) ──────────────────
+
+describe("reserveIngestHold (dispatchId mint)", () => {
+  const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  it("mints a UUID dispatchId, passes it in the reserve input and returns it", async () => {
+    userTable.findUnique.mockResolvedValue({
+      tokenQuotaLimit: 50_000,
+      tokenQuotaUnlimited: false,
+    } as never);
+
+    const res = await reserveIngestHold("u1", 1024);
+
+    expect(res.dispatchId).toBeDefined();
+    expect(res.dispatchId).toMatch(UUID_SHAPE);
+    expect(enforcement.reserveUsageHold).toHaveBeenCalledTimes(1);
+    const [principal, input] = enforcement.reserveUsageHold.mock.calls[0]!;
+    expect(principal).toBe("u1");
+    expect(input).toEqual({
+      tiersRaw: RAW.tiersRaw,
+      presetRaw: RAW.presetRaw,
+      estimateCents: expect.any(Number),
+      estimateTokens: expect.any(Number),
+      tokenLimit: 50_000,
+      dispatchId: res.dispatchId,
+    });
+    expect(res.costHoldId).toBe("cost-hold");
+    expect(res.tokenHoldId).toBe("token-hold");
+  });
+
+  it("mints distinct dispatchIds on two calls", async () => {
+    userTable.findUnique.mockResolvedValue({
+      tokenQuotaLimit: 50_000,
+      tokenQuotaUnlimited: false,
+    } as never);
+
+    const first = await reserveIngestHold("u1", 1024);
+    const second = await reserveIngestHold("u1", 1024);
+
+    expect(first.dispatchId).toMatch(UUID_SHAPE);
+    expect(second.dispatchId).toMatch(UUID_SHAPE);
+    expect(first.dispatchId).not.toBe(second.dispatchId);
   });
 });
 

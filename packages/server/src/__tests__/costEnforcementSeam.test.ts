@@ -260,6 +260,46 @@ describe("costEnforcementSeam — partial degradation (CQ-02, D-06)", () => {
   });
 });
 
+describe("costEnforcementSeam — read argument forwarding (Phase 37 MONEY-07)", () => {
+  it("findPendingHoldByDocumentId forwards both documentId and dispatchId to the provider", async () => {
+    const provider = makeFullProvider();
+    setBillingProvider(provider);
+
+    const seam = resolveCostEnforcement();
+    await expect(seam.findPendingHoldByDocumentId("doc-1", "d-1")).resolves.toBeNull();
+
+    expect(provider.findPendingHoldByDocumentId).toHaveBeenCalledTimes(1);
+    expect(provider.findPendingHoldByDocumentId).toHaveBeenCalledWith("doc-1", "d-1");
+  });
+
+  it("a throwing findPendingHoldByDocumentId fails open to null with code=cost_read_failed and no id value in the log", async () => {
+    const provider = makeFullProvider();
+    provider.findPendingHoldByDocumentId = jest
+      .fn()
+      .mockRejectedValue(new Error("boom dispatch-d-1 doc-1"));
+    setBillingProvider(provider);
+
+    const seam = resolveCostEnforcement();
+    await expect(seam.findPendingHoldByDocumentId("doc-1", "d-1")).resolves.toBeNull();
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const line = String(logger.warn.mock.calls[0][0]);
+    expect(line).toContain("code=cost_read_failed");
+    expect(line).not.toContain("doc-1");
+    expect(line).not.toContain("d-1");
+    expect(line).not.toContain("boom");
+  });
+
+  it("a partial provider missing findPendingHoldByDocumentId still resolves null through the no-op", async () => {
+    const provider = makeFullProvider();
+    delete (provider as Record<string, unknown>).findPendingHoldByDocumentId;
+    setBillingProvider(provider);
+
+    const seam = resolveCostEnforcement();
+    await expect(seam.findPendingHoldByDocumentId("doc-1", "d-1")).resolves.toBeNull();
+  });
+});
+
 describe("costEnforcementSeam — boot posture declaration (D-10)", () => {
   it("announces once per process and names the Community no-op", () => {
     announceCostEnforcementPosture();
