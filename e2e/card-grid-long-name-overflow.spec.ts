@@ -16,6 +16,7 @@
 
 import type { Locator } from "@playwright/test";
 import { test, expect } from "./fixtures";
+import { FRONTEND_ORIGIN } from "./lib/endpoints";
 
 const LONG_NAME = ("SIto prova ".repeat(11)).trim();
 const WIDGETS = [
@@ -82,7 +83,7 @@ for (const width of [320, 412]) {
           body: JSON.stringify(WIDGETS),
         }),
       );
-      await page.goto("/widgets");
+      await page.goto(`${FRONTEND_ORIGIN}/widgets`);
       const title = page.getByText(LONG_NAME, { exact: true });
       await expect(title).toBeVisible({ timeout: 15000 });
       await expectNoOverflowAndEllipsis(title);
@@ -99,7 +100,7 @@ for (const width of [320, 412]) {
           body: JSON.stringify(CATALOG),
         }),
       );
-      await page.goto("/mcp-marketplace");
+      await page.goto(`${FRONTEND_ORIGIN}/mcp-marketplace`);
       const title = page.getByText(LONG_NAME, { exact: true });
       await expect(title).toBeVisible({ timeout: 15000 });
       await expectNoOverflowAndEllipsis(title);

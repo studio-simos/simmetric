@@ -51,7 +51,7 @@ function bodyAfter(source, signature, stopPattern) {
   return next === -1 ? rest : rest.slice(0, signature.length + next);
 }
 
-/* ── (a) capability: main window, remote loopback, exactly three grants ── */
+/* ── (a) capability: main window, remote loopback, the five declared grants ── */
 
 const capability = JSON.parse(read('src-tauri', 'capabilities', 'desktop-session.json'));
 assert.strictEqual(capability.identifier, 'desktop-session');
@@ -66,13 +66,15 @@ assert.deepStrictEqual(
   [
     'allow-clear-session-token',
     'allow-load-session-token',
+    'allow-oauth-loopback-ready',
+    'allow-open-system-browser',
     'allow-save-session-token',
   ],
-  'the capability must grant exactly the three generated session permissions',
+  'the capability must grant exactly the three session permissions plus the two Phase 270 OAuth loopback/browser permissions',
 );
-console.log('PASS (a) capability grants exactly the three session permissions to the remote main window');
+console.log('PASS (a) capability grants exactly the three session and two OAuth permissions to the remote main window');
 
-/* ── (b) build.rs declares the three commands in the app manifest ─────── */
+/* ── (b) build.rs declares the five commands in the app manifest ─────── */
 
 const buildRs = read('src-tauri', 'build.rs');
 assert.match(
@@ -80,10 +82,16 @@ assert.match(
   /AppManifest::new\s*\(\s*\)\s*\.commands\s*\(/,
   'build.rs must declare AppManifest::new().commands(...)',
 );
-for (const command of ['load_session_token', 'save_session_token', 'clear_session_token']) {
+for (const command of [
+  'load_session_token',
+  'save_session_token',
+  'clear_session_token',
+  'oauth_loopback_ready',
+  'open_system_browser',
+]) {
   assert.ok(buildRs.includes(`"${command}"`), `build.rs must declare the ${command} command`);
 }
-console.log('PASS (b) build.rs declares the three session commands in the app manifest');
+console.log('PASS (b) build.rs declares the three session and two OAuth commands in the app manifest');
 
 /* ── (c) the Tauri global is exposed to the page ──────────────────────── */
 
@@ -103,7 +111,13 @@ function tauriConfigValue(config) {
 
 const libRs = read('src-tauri', 'src', 'lib.rs');
 assert.match(libRs, /\.invoke_handler\s*\(\s*tauri::generate_handler\s*!\[/, 'lib.rs must register the commands');
-for (const handler of ['session::load_session_token', 'session::save_session_token', 'session::clear_session_token']) {
+for (const handler of [
+  'session::load_session_token',
+  'session::save_session_token',
+  'session::clear_session_token',
+  'oauth_loopback::oauth_loopback_ready',
+  'oauth_loopback::open_system_browser',
+]) {
   assert.ok(libRs.includes(handler), `lib.rs must register ${handler}`);
 }
 assert.match(

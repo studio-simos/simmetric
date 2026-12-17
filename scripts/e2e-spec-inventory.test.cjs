@@ -17,9 +17,10 @@
  * Additive specs are declared ONE BY ONE in ADDITIVE_SPECS: the tracer
  * (`e2e/tracer.spec.ts`, CONTEXT D-12), the two Phase 252 verification specs
  * that replace manual-only UAT checkpoints (`csp-app`,
- * `widget-origin-allowlist`), and Phase 256's two header-preference specs
- * (`header-language-pref`, `theme-header-pref`). An undeclared extra still
- * fails by name.
+ * `widget-origin-allowlist`), Phase 256's two header-preference specs
+ * (`header-language-pref`, `theme-header-pref`), the Phase 263 images UAT
+ * spec, and Phase 269's G-269-1 card-grid overflow guard. An undeclared extra
+ * still fails by name.
  *
  * Three assertions:
  *   (1) the real repository holds exactly the 34 legacy basenames plus every
@@ -56,6 +57,7 @@ const ADDITIVE_SPECS = Object.freeze([
   'header-language-pref.spec.ts',
   'theme-header-pref.spec.ts',
   'images-uat.spec.ts',
+  'card-grid-long-name-overflow.spec.ts',
 ]);
 
 /**
