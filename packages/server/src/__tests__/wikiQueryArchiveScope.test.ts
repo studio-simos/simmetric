@@ -213,6 +213,27 @@ describe("Phase 191 follow-up: attachedArchiveIds scope wiki_query", () => {
     expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-attached");
   });
 
+  it("WR-02: same-slug pages in different attached archives are both read", async () => {
+    mockedGetPage.mockImplementation(async (archiveId: string, pageSlug: string) => ({
+      slug: pageSlug,
+      title: `Title ${archiveId}`,
+      frontmatter: {},
+      bodyText: `Body from ${archiveId}`,
+      wikilinks: [],
+    }));
+
+    const result = await runWikiQuery({
+      slug: "overview",
+      attachedArchiveIds: ["archive-a", "archive-b"],
+    });
+
+    expect(result.success).toBe(true);
+    expect(mockedGetPage).toHaveBeenCalledWith("archive-a", "overview");
+    expect(mockedGetPage).toHaveBeenCalledWith("archive-b", "overview");
+    expect(String(result.data)).toContain("Body from archive-a");
+    expect(String(result.data)).toContain("Body from archive-b");
+  });
+
   it("list mode enumerates pages of attached archives", async () => {
     mockedGetPages.mockResolvedValue([
       {

@@ -788,11 +788,20 @@ registerSkill({
         };
       }
 
+      // WR-02: ArchivePage slug uniqueness is per archive (@@unique([archiveId,
+      // slug])), and wiki_query fans out over every scoped archive — key the
+      // traversal and citation state by (archiveId, slug) so a same-slug page
+      // in a sibling archive is not dropped as already visited.
+      const pageKey = (pageArchive: string | undefined, pageSlug: string) =>
+        `${pageArchive ?? ""}:${pageSlug}`;
       const visited = new Set<string>();
       // Phase 151 (RAG-02): per-page frontmatter captured during traversal so
       // the normal-path citations can derive sourceDocumentIds from
       // `Fonti: [[doc:<id>]]` entries (archiveImportService.ts:323-325).
-      const visitedPages = new Map<string, { frontmatter: unknown; bodyText: string }>();
+      const visitedPages = new Map<
+        string,
+        { slug: string; frontmatter: unknown; bodyText: string }
+      >();
       const toRead: Array<{ slug: string; depth: number; archiveId?: string }> = [];
       const formattedPages: string[] = [];
       let usedRagFallback = false;
@@ -870,7 +879,9 @@ registerSkill({
       // BFS traversal
       while (toRead.length > 0 && visited.size < 10) {
         const { slug: currentSlug, depth: currentDepth, archiveId: pageArchiveId } = toRead.shift()!;
-        if (visited.has(currentSlug)) continue;
+        const traversalArchiveId = pageArchiveId || archiveId;
+        const currentKey = pageKey(traversalArchiveId, currentSlug);
+        if (visited.has(currentKey)) continue;
 
         let page: {
           slug: string;
@@ -881,8 +892,8 @@ registerSkill({
         } | null = null;
 
         try {
-          if (pageArchiveId || archiveId) {
-            page = await getPage((pageArchiveId || archiveId)!, currentSlug);
+          if (traversalArchiveId) {
+            page = await getPage(traversalArchiveId, currentSlug);
           } else {
             // No archive scope available — search all archives by slug (best-effort)
             page = await prisma.archivePage.findFirst({
@@ -895,14 +906,26 @@ registerSkill({
 
         if (!page) continue;
 
-        visited.add(currentSlug);
-        visitedPages.set(currentSlug, { frontmatter: page.frontmatter, bodyText: page.bodyText });
+        visited.add(currentKey);
+        visitedPages.set(currentKey, {
+          slug: currentSlug,
+          frontmatter: page.frontmatter,
+          bodyText: page.bodyText,
+        });
         formattedPages.push(formatPageForAgent(page));
 
         if (currentDepth < depth && page.wikilinks && Array.isArray(page.wikilinks)) {
           for (const link of page.wikilinks) {
-            if (!visited.has(link) && !toRead.some((item) => item.slug === link)) {
-              toRead.push({ slug: link, depth: currentDepth + 1, archiveId: pageArchiveId || archiveId });
+            const linkKey = pageKey(traversalArchiveId, link);
+            if (
+              !visited.has(linkKey) &&
+              !toRead.some(
+                (item) =>
+                  item.slug === link &&
+                  (item.archiveId ?? "") === (traversalArchiveId ?? ""),
+              )
+            ) {
+              toRead.push({ slug: link, depth: currentDepth + 1, archiveId: traversalArchiveId });
             }
           }
         }
@@ -943,16 +966,16 @@ registerSkill({
       // citation carries `pageSlug` + `sourceDocumentIds` parsed from the
       // page's `Fonti: [[doc:<id>]]` frontmatter (archiveImportService.ts
       // pattern) so dedupeCitations can claim `page:`/`doc:` keys.
-      const sources: SourceCitation[] = Array.from(visited).map((s) => {
-        const pageInfo = visitedPages.get(s);
-        const frontmatter = pageInfo?.frontmatter as Record<string, unknown> | null | undefined;
+      const sources: SourceCitation[] = Array.from(visitedPages.values()).map((pageInfo) => {
+        const s = pageInfo.slug;
+        const frontmatter = pageInfo.frontmatter as Record<string, unknown> | null | undefined;
         const fonti = Array.isArray(frontmatter?.Fonti) ? (frontmatter!.Fonti as unknown[]) : [];
         const sourceDocumentIds: string[] = [];
         for (const entry of fonti) {
           const match = typeof entry === "string" ? entry.match(/\[\[doc:([^\]]+)\]\]/) : null;
           if (match?.[1]) sourceDocumentIds.push(match[1]);
         }
-        const rawBody = pageInfo?.bodyText || "";
+        const rawBody = pageInfo.bodyText || "";
         const chunkText = rawBody.slice(0, 500).trim();
         return {
           documentId: "",
