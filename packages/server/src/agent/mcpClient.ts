@@ -45,7 +45,12 @@ import { decryptTokenBlob } from "../services/oauthTokenLifecycle";
 // quick 261117-stu: the static credential is a plain-string AES-256-GCM blob
 // (encryptionService), not the OAuth JSON blob handled by decryptTokenBlob.
 import { decrypt } from "../services/encryptionService";
-import { resolveProvider, hasClientConfigured, resolveScopes } from "../services/oauthProviderRegistry";
+import {
+  resolveProvider,
+  hasClientConfigured,
+  resolveClientCredentials,
+  resolveScopes,
+} from "../services/oauthProviderRegistry";
 import { isOAuthAuthorizedRow } from "../services/mcpOauthStatus";
 import { encryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
 // Type-only: the probe path's pinned fetch (quick 261117-smc). The live
@@ -604,6 +609,15 @@ async function refreshConnectionTokenLocked(
       data: { oauthStatus: "error", oauthError },
     });
 
+  // Phase 270 (D-09): non-refreshable providers (Slack) have no refresh arm —
+  // skip instead of marking the row error, matching the proactive job.
+  if (def && def.refreshable === false) {
+    logger.info("[mcp-client] non-refreshable provider skipped", {
+      connectionId: connection.id,
+      provider: providerId,
+    });
+    return null;
+  }
   if (!def || !hasClientConfigured(providerId)) {
     await markError("provider client not configured");
     return null;
@@ -613,9 +627,7 @@ async function refreshConnectionTokenLocked(
     await markError("no refresh token available — re-authorize the connection");
     return null;
   }
-  const env = getEnv();
-  const clientId = providerId === "google" ? env.GOOGLE_CLIENT_ID ?? "" : env.MICROSOFT_CLIENT_ID ?? "";
-  const clientSecret = providerId === "google" ? env.GOOGLE_CLIENT_SECRET ?? "" : env.MICROSOFT_CLIENT_SECRET ?? "";
+  const { clientId, clientSecret } = resolveClientCredentials(providerId);
   const result = await refreshAccessToken(def, {
     refreshToken: decoded.blob.refreshToken,
     clientId,

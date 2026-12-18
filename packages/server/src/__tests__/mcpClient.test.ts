@@ -63,6 +63,7 @@ jest.mock("../services/oauthTokenLifecycle", () => ({
 jest.mock("../services/oauthProviderRegistry", () => ({
   resolveProvider: jest.fn(),
   hasClientConfigured: jest.fn(),
+  resolveClientCredentials: jest.fn(() => ({ clientId: "default-client-id", clientSecret: "default-client-secret" })),
   resolveScopes: jest.fn((_def: unknown, requested?: string) => (requested ? requested.split(/\s+/) : ["default-scope"])),
 }));
 
@@ -89,13 +90,14 @@ import {
 } from "../agent/mcpClient";
 import { registerSkill, unregisterSkillsForConnection, getAllBuiltinSkills } from "../agent/skills";
 import { decryptTokenBlob, refreshAccessToken } from "../services/oauthTokenLifecycle";
-import { resolveProvider, hasClientConfigured } from "../services/oauthProviderRegistry";
+import { resolveProvider, hasClientConfigured, resolveClientCredentials } from "../services/oauthProviderRegistry";
 import { encrypt } from "../services/encryptionService";
 
 const mockedDecryptTokenBlob = decryptTokenBlob as jest.Mock;
 const mockedRefreshAccessToken = refreshAccessToken as jest.Mock;
 const mockedResolveProvider = resolveProvider as jest.Mock;
 const mockedHasClientConfigured = hasClientConfigured as jest.Mock;
+const mockedResolveClientCredentials = resolveClientCredentials as jest.Mock;
 
 // Test unregisterSkillsForConnection with real implementation
 const realSkills = jest.requireActual("../agent/skills") as typeof import("../agent/skills");
@@ -1020,6 +1022,7 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     });
     mockedResolveProvider.mockReturnValue({ id: "google", tokenUrl: "https://fake/token" });
     mockedHasClientConfigured.mockReturnValue(true);
+    mockedResolveClientCredentials.mockReturnValue({ clientId: "g-id", clientSecret: "g-secret" });
     mockedRefreshAccessToken.mockResolvedValue({
       ok: true,
       blob: { accessToken: "fresh-token", refreshToken: "rt-1", scope: "s", obtainedAt: new Date().toISOString() },
@@ -1027,7 +1030,7 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({});
   });
 
-  function stage401Connection(callToolImpl: jest.Mock) {
+  function stage401Connection(callToolImpl: jest.Mock, provider = "google") {
     (Client as jest.Mock).mockImplementation(() => ({
       connect: jest.fn(() => Promise.resolve()),
       listTools: jest.fn(() => Promise.resolve({ tools: [{ name: "tool1", description: "d" }] })),
@@ -1042,7 +1045,7 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
       enabled: true,
       authType: "oauth",
       oauthStatus: "authorized",
-      oauthProvider: "google",
+      oauthProvider: provider,
       oauthScopes: null,
       credentialsEncrypted: "iv:tag:ct",
       headers: "{}",
@@ -1189,6 +1192,44 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("socket hang up");
     expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
+  });
+
+  it("CR-01: reactive refresh resolves client credentials from the provider registry", async () => {
+    mockedResolveProvider.mockReturnValue({ id: "slack", tokenUrl: "https://slack.example/token" });
+    mockedResolveClientCredentials.mockReturnValue({ clientId: "slack-id", clientSecret: "slack-secret" });
+    let calls = 0;
+    const callTool = jest.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new Error("HTTP 401 Unauthorized") as Error & { code?: number };
+        err.code = 401;
+        return Promise.reject(err);
+      }
+      return Promise.resolve({ content: [{ type: "text", text: "recovered" }] });
+    });
+    await stage401Connection(callTool, "slack");
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(true);
+    expect(mockedResolveClientCredentials).toHaveBeenCalledWith("slack");
+    expect(mockedRefreshAccessToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "slack" }),
+      expect.objectContaining({ clientId: "slack-id", clientSecret: "slack-secret" })
+    );
+  });
+
+  it("CR-01: non-refreshable provider skips the reactive refresh and leaves the row untouched", async () => {
+    mockedResolveProvider.mockReturnValue({ id: "slack", tokenUrl: "https://slack.example/token", refreshable: false });
+    const callTool = jest.fn(() => Promise.reject(new Error("HTTP 401 Unauthorized")));
+    await stage401Connection(callTool, "slack");
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(false);
+    expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
+    expect(mockedResolveClientCredentials).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.updateMany).not.toHaveBeenCalled();
   });
 
   it("401 on a NON-oauth connection → no refresh (arm is oauth-only)", async () => {
