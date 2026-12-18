@@ -86,6 +86,17 @@ jest.mock("fs", () => {
   };
 });
 
+// ADV-07 (D-04): controllable attach surface — raw `(...args)` forwarding
+// preserves real call arity (a fixed-arity wrapper would pad two-argument
+// calls and hide the pre-fix branch).
+const mockAttachHoldToDocument = jest.fn();
+
+jest.mock("../services/costQuotaService", () => ({
+  __esModule: true,
+  ...jest.requireActual("../services/costQuotaService"),
+  attachHoldToDocument: (...args: unknown[]) => mockAttachHoldToDocument(...args),
+}));
+
 import fs from "fs";
 import { dispatchKbLeg, dispatchRagLeg, tryRestoreDraftFromOcrCopy } from "../services/uploadDraftService";
 import { mockProviderGet } from "./helpers/mockStorageProvider";
@@ -262,5 +273,52 @@ describe("dispatchRagLeg image handoff (261205-jg3)", () => {
     expect((mockPrisma.document.create as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
       mockedForward.mock.invocationCallOrder[0],
     );
+  });
+});
+
+// =========================================================================
+// ADV-07 (D-04) — dispatchRagLeg attach calls are unconditional three-argument
+// calls; the outer empty-id guards and multipart spread stay intact.
+// =========================================================================
+describe("dispatchRagLeg attach call arity (ADV-07)", () => {
+  beforeEach(() => {
+    mockAttachHoldToDocument.mockReset().mockResolvedValue(undefined);
+    (mockPrisma.workspace.findUnique as jest.Mock).mockResolvedValue({ id: "ws-1", name: "WS" });
+    (mockPrisma.document.create as jest.Mock).mockResolvedValue({ id: "doc-1" });
+    (mockPrisma.uploadDraft.update as jest.Mock).mockResolvedValue({});
+  });
+
+  it("hold without dispatchId: both walls attach with three arguments and undefined third", async () => {
+    const draft = draftFixture({ mimeType: "image/png", originalName: "scan.png" });
+    await dispatchRagLeg(draft, { costHoldId: "cost-1", tokenHoldId: "token-1", estimateCents: 1 });
+
+    expect(mockAttachHoldToDocument).toHaveBeenCalledTimes(2);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toEqual(["cost-1", "doc-1", undefined]);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toEqual(["token-1", "doc-1", undefined]);
+  });
+
+  it("hold with dispatchId: both walls attach with the minted identity as third argument", async () => {
+    const draft = draftFixture({ mimeType: "image/png", originalName: "scan.png" });
+    await dispatchRagLeg(draft, {
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 1,
+      dispatchId: "d-1",
+    });
+
+    expect(mockAttachHoldToDocument).toHaveBeenCalledTimes(2);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toEqual(["cost-1", "doc-1", "d-1"]);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toEqual(["token-1", "doc-1", "d-1"]);
+  });
+
+  it("empty hold ids trigger no attach call (outer guards preserved)", async () => {
+    const draft = draftFixture({ mimeType: "image/png", originalName: "scan.png" });
+    await dispatchRagLeg(draft, { costHoldId: "", tokenHoldId: "", estimateCents: 0 });
+
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 });

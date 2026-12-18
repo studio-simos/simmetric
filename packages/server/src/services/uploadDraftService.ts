@@ -289,15 +289,15 @@ export async function dispatchRagLeg(draft: UploadDraft, hold?: QuotaHoldAttach)
   // settles cost + tokens the same way it settles direct uploads (D-02
   // metering loop); the holds were reserved at the commit DOOR (the route's
   // 409 gate) — attach here, after the row exists.
-  // Phase 37 (MONEY-07): pass the hold's dispatch identity only when present
-  // so legacy holds keep the exact two-argument attach call shape.
+  // Phase 37 (MONEY-07) / ADV-07 (D-04): attach always forwards the hold's
+  // dispatch identity (possibly undefined); the facade owns the legacy
+  // two-argument provider call when none was minted. The outer guards keep
+  // empty hold ids out of the facade.
   if (hold?.costHoldId) {
-    if (hold.dispatchId === undefined) await attachHoldToDocument(hold.costHoldId, document.id);
-    else await attachHoldToDocument(hold.costHoldId, document.id, hold.dispatchId);
+    await attachHoldToDocument(hold.costHoldId, document.id, hold.dispatchId);
   }
   if (hold?.tokenHoldId) {
-    if (hold.dispatchId === undefined) await attachHoldToDocument(hold.tokenHoldId, document.id);
-    else await attachHoldToDocument(hold.tokenHoldId, document.id, hold.dispatchId);
+    await attachHoldToDocument(hold.tokenHoldId, document.id, hold.dispatchId);
   }
 
   await forwardToCollector(

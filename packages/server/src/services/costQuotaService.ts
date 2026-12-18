@@ -18,11 +18,13 @@
 // a conditional `updateMany` (`spentCents + estimate <= limitCents`) whose
 // predicate Postgres evaluates row-locked so N concurrent gates SERIALIZE
 // instead of all passing a stale check, plus the hold insert in the same tx.
-// `settleCostHold` finalizes the hold and refunds `estimate − actual`; the
-// in-flight overshoot (actual > estimate) is the accepted window (207 D-06
-// carried — no mid-stream kill); at rest the invariant spent(settled) +
-// Σ(open holds) ≤ limit always holds. NOT middleware (207 D-03 carried —
-// the check needs domain data, not request shape).
+// `settleCostHold` finalizes the hold and refunds `estimate − actual`; a
+// pending hold whose resolved actual exceeds its estimate is rejected
+// fail-closed before the transaction, so the estimate minus actual refund is
+// never negative (the hold stays pending and the TTL reaper is the backstop);
+// at rest the invariant spent(settled) + Σ(open holds) ≤ limit always holds.
+// NOT middleware (207 D-03 carried — the check needs domain data, not request
+// shape).
 //
 // Reset = ledger anchor (207 D-02 carried): `resetCostQuota` writes the
 // QuotaReset(kind "cost") anchor and rebuilds the balance from ledger-sum +
@@ -475,11 +477,12 @@ async function getCurrentSpend(principalId: string): Promise<number> {
  * Settle (D-03): flip pending→settled FIRST (updateMany conditioned on
  * status — the settle-vs-void race serializes here; a count===0 means the
  * hold was already voided/settled and the balance is NOT touched twice),
- * then refund `estimate − actual`. actual > estimate is ACCEPTED (the
- * in-flight overage window — the run completes, the NEXT gate sees the
- * higher spent). Null actual → the fallback arm over the run's tokens
- * (D-06 + warn-once); null-without-fallback counts THE ESTIMATE
- * (fail-closed conservative).
+ * then refund `estimate − actual`. A pending hold whose resolved actual
+ * exceeds its estimate is rejected fail-closed before the transaction (no
+ * money movement — the hold stays pending and the balance is untouched);
+ * non-pending holds remain idempotent no-ops. Null actual → the fallback arm
+ * over the run's tokens (D-06 + warn-once); null-without-fallback counts THE
+ * ESTIMATE (fail-closed conservative).
  */
 export interface SettleTokensFallback {
   promptTokens: number;
