@@ -15,8 +15,10 @@
  *
  * Contract under test (CONTEXT D-03/D-05):
  *   AT-REST INVARIANT — spent(settled) + Σ(open holds) ≤ limit at every
- *   gate-time instant; convergence at settle; in-flight overshoot (actual >
- *   estimate) is the ACCEPTED window (207 D-06 — no mid-stream kill).
+ *   gate-time instant; convergence at settle. A settle on a pending hold
+ *   whose resolved actual exceeds its estimate is rejected fail-closed with
+ *   `CostEstimateOvershootError` before any write (no accepted window); a
+ *   non-pending hold keeps the idempotent no-op.
  *
  * POST-PORT OWNERSHIP: the atomic gate is now
  * PROVIDER-owned — `reserveCostQuota` delegates to
