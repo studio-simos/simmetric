@@ -438,7 +438,10 @@ describe("MCP OAuth providers query and lifecycle mutations (CONN-03)", () => {
     await vi.waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(calls()[0]?.[0]).toBe("/api/mcp-connections/oauth/providers");
     expect(result.current.data).toEqual({
-      providers: [{ id: "google", configured: true }],
+      providers: [
+        { id: "google", configured: true },
+        { id: "microsoft", configured: false },
+      ],
       scopeOptions: { google: ["a", "b"], microsoft: ["c"] },
     });
   });
