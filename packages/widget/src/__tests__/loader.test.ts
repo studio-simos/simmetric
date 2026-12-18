@@ -86,11 +86,15 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     expect(res.status).toBe(200);
     expect(() => new Function(res.text as string)).not.toThrow();
     const desktopRule =
-      ".simmetric-widget-embed { position: fixed !important; bottom: 0 !important; left: auto !important; right: 0 !important; width: min(400px, calc(100% - 40px)) !important; height: min(600px, calc(100% - 96px)) !important; z-index: 9999 !important; border: none !important; pointer-events: none; }";
+      ".simmetric-widget-embed { position: fixed; bottom: 0; left: auto; right: 0; width: min(400px, calc(100% - 40px)); height: min(600px, calc(100% - 96px)); z-index: 9999; border: none; pointer-events: none; }";
     expect(res.text).toContain(desktopRule);
     const leftOverride =
-      ".simmetric-widget-embed.simmetric-widget-left { left: 0 !important; right: auto !important; }";
+      ".simmetric-widget-embed.simmetric-widget-left { left: 0; right: auto; }";
     expect(res.text).toContain(leftOverride);
+    // WR-02: the desktop rule has no !important so a host-customized inline
+    // container style still wins; only the mobile full-bleed block is forced.
+    expect(desktopRule).not.toContain("!important");
+    expect(leftOverride).not.toContain("!important");
     // The desktop rule precedes the unchanged mobile media block.
     const desktopIndex = res.text.indexOf(desktopRule);
     const mediaIndex = res.text.indexOf("@media (max-width: 480px)");
@@ -126,7 +130,7 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     expect(res.text).toContain('fab.style.right = isLeft ? "auto" : "20px";');
     // Structural placement: the position branch sits after the WR-01 source
     // check — host scripts/sibling iframes cannot forge the side.
-    const guardIndex = res.text.indexOf("event.source !== iframeEl.contentWindow");
+    const guardIndex = res.text.lastIndexOf("event.source !== iframeEl.contentWindow");
     const positionBranchIndex = res.text.indexOf('msg.position === "left"');
     expect(guardIndex).toBeGreaterThanOrEqual(0);
     expect(positionBranchIndex).toBeGreaterThan(guardIndex);
@@ -548,7 +552,7 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     // cannot forge simmetric:widgetOpen to repaint the FAB (T-01 mitigate). The
     // relay branch is the LAST occurrence of the FAB-open literals (the click
     // handler's open branch comes earlier in the text).
-    const guardIndex = res.text.indexOf("event.source !== iframeEl.contentWindow");
+    const guardIndex = res.text.lastIndexOf("event.source !== iframeEl.contentWindow");
     const fabUpdateIndex = res.text.lastIndexOf("setFabContent(fab, true)");
     expect(guardIndex).toBeGreaterThanOrEqual(0);
     expect(fabUpdateIndex).toBeGreaterThan(guardIndex);
@@ -619,6 +623,29 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     expect(res.text).toMatch(/\^#\[0-9a-f\]\{6\}\$\/i/);
   });
 
+  // IN-04 (271 review): the container attribute is validated with the anchored
+  // hex form before it is interpolated into the FAB cssText.
+  it("validates data-primary-color as hex before interpolating it into the FAB cssText (IN-04)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('var safePrimaryColor = /^#[0-9a-f]{6}$/i.test(primaryColor || "") ? primaryColor : "#4c6ef5";');
+    expect(res.text).toContain('"background-color:" + safePrimaryColor + ";";');
+    expect(res.text).not.toContain('"background-color:" + (primaryColor || "#4c6ef5") + ";";');
+  });
+
+  // UI review (271): bare containers hide the FAB until the effective position
+  // arrives (widgetConfig) or the fallback timeout reveals it, so it never
+  // flashes on the wrong corner for a bottom-left widget.
+  it("hides the FAB for bare containers until config/fallback reveals it (UI review)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("fab.style.visibility = \"hidden\"");
+    expect(res.text).toContain("fab.style.visibility = \"visible\"");
+    expect(res.text).toContain("1500");
+  });
+
   it("the simmetric:widgetConfig branch lives inside the WR-01-guarded relay listener (260809-i6b)", async () => {
     const res = await request(app).get("/widget/widget-1.js");
 
@@ -626,8 +653,8 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     // Structural placement: the WR-01 source check must precede the config
     // branch in the served text — host-page scripts or sibling iframes cannot
     // forge a config message to repaint the FAB (T-01 mitigate).
-    const guardIndex = res.text.indexOf("event.source !== iframeEl.contentWindow");
-    const branchIndex = res.text.indexOf("simmetric:widgetConfig");
+    const guardIndex = res.text.lastIndexOf("event.source !== iframeEl.contentWindow");
+    const branchIndex = res.text.indexOf("simmetric:widgetConfig", guardIndex);
     expect(guardIndex).toBeGreaterThanOrEqual(0);
     expect(branchIndex).toBeGreaterThan(guardIndex);
   });
@@ -703,8 +730,8 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     // Structural placement: the WR-01 source check must precede the credits
     // branch — host-page scripts or sibling iframes cannot forge a creditsOpen
     // message to make the host open an arbitrary URL.
-    const guardIndex = res.text.indexOf("event.source !== iframeEl.contentWindow");
-    const branchIndex = res.text.indexOf("simmetric:creditsOpen");
+    const guardIndex = res.text.lastIndexOf("event.source !== iframeEl.contentWindow");
+    const branchIndex = res.text.indexOf("simmetric:creditsOpen", guardIndex);
     expect(guardIndex).toBeGreaterThanOrEqual(0);
     expect(branchIndex).toBeGreaterThan(guardIndex);
   });

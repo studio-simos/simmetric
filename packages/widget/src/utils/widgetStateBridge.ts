@@ -53,22 +53,26 @@ export function notifyWidgetConfig(
   position?: string | null,
 ): void {
   if (typeof window === "undefined" || !window.parent) return;
-  if (!/^#[0-9a-f]{6}$/i.test(primaryColor)) return;
+  // WR-01: an invalid/absent primaryColor only omits that field — it must not
+  // suppress the independent botName/position report.
   const payload: {
     type: string;
-    primaryColor: string;
+    primaryColor?: string;
     botName?: string;
     position?: "left" | "right";
   } = {
     type: "simmetric:widgetConfig",
-    primaryColor,
   };
+  if (/^#[0-9a-f]{6}$/i.test(primaryColor)) {
+    payload.primaryColor = primaryColor;
+  }
   if (typeof botName === "string" && botName.trim() && botName.length <= 200) {
     payload.botName = botName;
   }
   if (position === "left" || position === "right") {
     payload.position = position;
   }
+  if (!payload.primaryColor && !payload.botName && !payload.position) return;
   window.parent.postMessage(payload, "*");
 }
 

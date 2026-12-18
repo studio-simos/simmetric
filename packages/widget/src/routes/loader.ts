@@ -52,6 +52,7 @@ const WIDGET_TITLES: Record<string, string> = {
   de: "Chat-Widget",
   es: "Widget de chat",
   fr: "Widget de chat",
+  pt: "Widget de chat",
   it: "Widget di chat",
   ru: "Виджет чата",
   zh: "聊天组件",
@@ -112,9 +113,11 @@ const LOADER_JS = `
   // box inside any positioned block and the chat panel (position:fixed INSIDE
   // the iframe document) resolves against the iframe viewport instead of the
   // page. Left-corner override is a fixed class, never interpolated CSS.
-  // pointer-events: none stays non-important so the open/close relay's inline
-  // container.style.pointerEvents toggle keeps overriding it.
-  responsiveStyle.textContent = "/* SimmetricChatWidget: responsive embed container (widget-mobile-viewport) */ .simmetric-widget-embed { position: fixed !important; bottom: 0 !important; left: auto !important; right: 0 !important; width: min(400px, calc(100% - 40px)) !important; height: min(600px, calc(100% - 96px)) !important; z-index: 9999 !important; border: none !important; pointer-events: none; } .simmetric-widget-embed.simmetric-widget-left { left: 0 !important; right: auto !important; } @media (max-width: 480px) { .simmetric-widget-embed { position: fixed !important; right: 0 !important; left: 0 !important; top: 0 !important; bottom: 0 !important; width: 100% !important; height: 100% !important; } }";
+  // The desktop rule carries NO !important: a bare container has no inline
+  // style so this rule applies, while a host-customized inline style (legacy
+  // snippet offsets/size) still wins. Only the mobile full-bleed media block
+  // uses !important (it must beat legacy inline geometry on small screens).
+  responsiveStyle.textContent = "/* SimmetricChatWidget: responsive embed container (widget-mobile-viewport) */ .simmetric-widget-embed { position: fixed; bottom: 0; left: auto; right: 0; width: min(400px, calc(100% - 40px)); height: min(600px, calc(100% - 96px)); z-index: 9999; border: none; pointer-events: none; } .simmetric-widget-embed.simmetric-widget-left { left: 0; right: auto; } @media (max-width: 480px) { .simmetric-widget-embed { position: fixed !important; right: 0 !important; left: 0 !important; top: 0 !important; bottom: 0 !important; width: 100% !important; height: 100% !important; } }";
   document.head.appendChild(responsiveStyle);
 
   // G-128-1 (Pitfall 3): NO hardcoded defaults — an absent data-primary-color /
@@ -124,6 +127,10 @@ const LOADER_JS = `
   // landmine: an always-sent default query param shadows the server config.
   // The override still works when the attribute is present.
   var primaryColor = container.getAttribute("data-primary-color");
+  // IN-04 (271 review): the attribute interpolates into fab.style.cssText —
+  // validate the anchored hex form before using it (SEC-04); invalid or absent
+  // falls back to the default brand color.
+  var safePrimaryColor = /^#[0-9a-f]{6}$/i.test(primaryColor || "") ? primaryColor : "#4c6ef5";
   var position = container.getAttribute("data-position");
   // G-271-8: honor an explicit bottom-left attribute at mount; without
   // data-position the default right corner stands until the iframe's
@@ -344,8 +351,17 @@ const LOADER_JS = `
       "width:56px;height:56px;border-radius:50%;border:none;outline:none;" +
       "cursor:pointer;z-index:999999;display:flex;align-items:center;justify-content:center;" +
       "box-shadow:0 4px 12px rgba(0,0,0,0.15);pointer-events:auto;" +
-      "background-color:" + (primaryColor || "#4c6ef5") + ";";
+      "background-color:" + safePrimaryColor + ";";
     setFabContent(fab, false);
+    if (!position) {
+      // Bare container (WordPress plugin emits no data-position): keep the FAB
+      // hidden until the effective position arrives via simmetric:widgetConfig
+      // (or a short fallback timeout) so it never flashes on the wrong corner.
+      fab.style.visibility = "hidden";
+      setTimeout(function() {
+        fab.style.visibility = "visible";
+      }, 1500);
+    }
     container.appendChild(fab);
 
     fab.addEventListener("click", function() {
@@ -688,6 +704,7 @@ const LOADER_JS = `
         // host FAB so it reflects the OPEN state (close icon + aria-expanded)
         // instead of staying visually stuck closed.
         if (fab) {
+          fab.style.visibility = "visible";
           fab.setAttribute("aria-expanded", "true");
           setFabContent(fab, true);
         }
@@ -709,6 +726,7 @@ const LOADER_JS = `
         // as a style value. Overrides just this property (same inline-style
         // layer, later assignment wins). SEC-04 compliant: style property
         // assignment, no innerHTML.
+        if (fab) fab.style.visibility = "visible";
         if (fab && /^#[0-9a-f]{6}$/i.test(msg.primaryColor)) {
           fab.style.backgroundColor = msg.primaryColor;
         }

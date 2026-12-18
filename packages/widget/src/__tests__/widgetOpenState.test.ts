@@ -196,6 +196,22 @@ describe("notifyWidgetConfig — primaryColor postMessage bridge (260809-i6b)", 
     expect(firstCall[0]).toEqual({ type: "simmetric:widgetConfig", primaryColor: "#123abc" });
     expect(firstCall[0]).not.toHaveProperty("position");
   });
+
+  // WR-01 (271 review): an invalid primaryColor omits only that field — the
+  // independent botName/position report must still be posted.
+  it('notifyWidgetConfig("rebeccapurple", "Assistant", "left") posts botName + position without primaryColor (WR-01)', () => {
+    notifyWidgetConfig("rebeccapurple", "Assistant", "left");
+
+    expect(postMessageMock).toHaveBeenCalledTimes(1);
+    const firstCall = postMessageMock.mock.calls[0] as unknown as [Record<string, unknown>, string];
+    expect(firstCall[0]).toEqual({
+      type: "simmetric:widgetConfig",
+      botName: "Assistant",
+      position: "left",
+    });
+    expect(firstCall[0]).not.toHaveProperty("primaryColor");
+    expect(firstCall[1]).toBe("*");
+  });
 });
 
 // 130-01 (D-02): the credits link opens in a new tab via a postMessage bridge
