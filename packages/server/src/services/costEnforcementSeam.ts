@@ -45,6 +45,16 @@ import { describeBoundaryError } from "../utils/boundaryError";
  * members answer their Community no-op default, the settle and attach
  * members log the message only and return (the hold is left to the TTL
  * reaper). No in-flight stream is ever aborted by this module.
+ *
+ * Malformed `usedCents` is an explicit Community no-op contract (MONEY-12,
+ * D-05): the provider validates `usedCents` with `assertEstimate` before any
+ * read or write and throws `InvalidCostEstimateError`. `containRead`
+ * intentionally absorbs that throw and answers the member's `communityNoOp`
+ * default with zero provider writes (fail-open reads, D-07) — `buildCostBalance`
+ * returns `{ limitCents: null, spentCents: input.usedCents + input.holdsCents,
+ * holdsCents: input.holdsCents }` and `resetCostQuota` returns
+ * `{ inserted: false, at: the current ISO time }`. This is intentional and
+ * pinned by tests in `costEnforcementSeam.test.ts`.
  */
 
 type ProviderMember = keyof Required<BillingProvider>;

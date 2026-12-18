@@ -516,3 +516,84 @@ describe("costEnforcementSeam — boot posture declaration under a licence", () 
     expect(String(logger.error.mock.calls[0][0])).toContain("mode=partial");
   });
 });
+
+// ─── Phase 46 MONEY-12 (D-05): malformed usedCents Community no-op contract ──
+//
+// The provider validates `usedCents` with `assertEstimate` before any read or
+// write and rejects a malformed value with an error whose `name` is
+// `InvalidCostEstimateError` (the provider class is never imported here — IP
+// boundary). `containRead` intentionally absorbs that throw and answers the
+// member's declared `communityNoOp` default with zero provider writes.
+describe("costEnforcementSeam — malformed usedCents Community no-op contract (MONEY-12, D-05)", () => {
+  const malformedUsedCentsError = () =>
+    Object.assign(new Error("usedCents must be a non-negative safe integer"), {
+      name: "InvalidCostEstimateError",
+    });
+
+  const OTHER_MEMBERS = [
+    "reserveCostQuota",
+    "reserveUsageHold",
+    "settleCostHold",
+    "attachHoldToDocument",
+    "findPendingHoldByDocumentId",
+    "voidExpiredHolds",
+    "resolveCostQuota",
+    "getCostTierCatalog",
+  ] as const;
+
+  it("buildCostBalance on a malformed usedCents answers { limitCents: null, spentCents, holdsCents } with one cost_read_failed warn and zero provider writes", async () => {
+    const provider = makeFullProvider();
+    provider.buildCostBalance = jest.fn().mockRejectedValue(malformedUsedCentsError());
+    setBillingProvider(provider);
+
+    const seam = resolveCostEnforcement();
+    await expect(
+      seam.buildCostBalance({
+        tiersRaw: "",
+        presetRaw: "",
+        userId: "user-1",
+        usedCents: 700,
+        holdsCents: 30,
+      }),
+    ).resolves.toEqual({ limitCents: null, spentCents: 730, holdsCents: 30 });
+
+    expect(provider.buildCostBalance).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const line = String(logger.warn.mock.calls[0]?.[0]);
+    expect(line).toContain("code=cost_read_failed");
+    expect(line).toContain("buildCostBalance");
+    for (const member of OTHER_MEMBERS) {
+      expect(provider[member]).not.toHaveBeenCalled();
+    }
+    expect(provider.resetCostQuota).not.toHaveBeenCalled();
+  });
+
+  it("resetCostQuota on a malformed usedCents answers { inserted: false, at: ISO } with one cost_read_failed warn and zero provider writes", async () => {
+    const provider = makeFullProvider();
+    provider.resetCostQuota = jest.fn().mockRejectedValue(malformedUsedCentsError());
+    setBillingProvider(provider);
+
+    const seam = resolveCostEnforcement();
+    await expect(
+      seam.resetCostQuota({
+        tiersRaw: "",
+        presetRaw: "",
+        userId: "user-1",
+        usedCents: 700,
+        holdsCents: 30,
+        atIso: "2026-11-02T00:00:00.000Z",
+        inserted: true,
+      }),
+    ).resolves.toEqual({ inserted: false, at: expect.any(String) });
+
+    expect(provider.resetCostQuota).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const line = String(logger.warn.mock.calls[0]?.[0]);
+    expect(line).toContain("code=cost_read_failed");
+    expect(line).toContain("resetCostQuota");
+    for (const member of OTHER_MEMBERS) {
+      expect(provider[member]).not.toHaveBeenCalled();
+    }
+    expect(provider.buildCostBalance).not.toHaveBeenCalled();
+  });
+});
