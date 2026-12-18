@@ -142,6 +142,60 @@ describe("notifyWidgetConfig — primaryColor postMessage bridge (260809-i6b)", 
 
     expect(() => notifyWidgetConfig("#123abc")).not.toThrow();
   });
+
+  // G-271-8: the additive optional position field lets the host loader place
+  // bare containers (WordPress plugin omits data-position) and the FAB corner.
+  it('notifyWidgetConfig("#123abc", undefined, "left") posts position: "left"', () => {
+    notifyWidgetConfig("#123abc", undefined, "left");
+
+    expect(postMessageMock).toHaveBeenCalledTimes(1);
+    const firstCall = postMessageMock.mock.calls[0] as unknown as [Record<string, unknown>, string];
+    expect(firstCall[0]).toEqual({
+      type: "simmetric:widgetConfig",
+      primaryColor: "#123abc",
+      position: "left",
+    });
+    expect(firstCall[1]).toBe("*");
+  });
+
+  it('notifyWidgetConfig("#123abc", undefined, "right") posts position: "right"', () => {
+    notifyWidgetConfig("#123abc", undefined, "right");
+
+    expect(postMessageMock).toHaveBeenCalledTimes(1);
+    const firstCall = postMessageMock.mock.calls[0] as unknown as [Record<string, unknown>, string];
+    expect(firstCall[0]).toEqual({
+      type: "simmetric:widgetConfig",
+      primaryColor: "#123abc",
+      position: "right",
+    });
+  });
+
+  it('notifyWidgetConfig("#123abc", "Assistant", "left") posts botName + position together', () => {
+    notifyWidgetConfig("#123abc", "Assistant", "left");
+
+    expect(postMessageMock).toHaveBeenCalledTimes(1);
+    const firstCall = postMessageMock.mock.calls[0] as unknown as [Record<string, unknown>, string];
+    expect(firstCall[0]).toEqual({
+      type: "simmetric:widgetConfig",
+      primaryColor: "#123abc",
+      botName: "Assistant",
+      position: "left",
+    });
+  });
+
+  it.each([
+    ["top", "non-allowlisted value"],
+    ["", "empty string"],
+    [null, "null"],
+    ["left;color:red", "CSS injection attempt"],
+  ])("notifyWidgetConfig(%p) omits an invalid position (%s) while the color still posts", (position) => {
+    notifyWidgetConfig("#123abc", undefined, position as unknown as string | null);
+
+    expect(postMessageMock).toHaveBeenCalledTimes(1);
+    const firstCall = postMessageMock.mock.calls[0] as unknown as [Record<string, unknown>, string];
+    expect(firstCall[0]).toEqual({ type: "simmetric:widgetConfig", primaryColor: "#123abc" });
+    expect(firstCall[0]).not.toHaveProperty("position");
+  });
 });
 
 // 130-01 (D-02): the credits link opens in a new tab via a postMessage bridge

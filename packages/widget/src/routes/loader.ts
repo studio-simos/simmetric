@@ -106,7 +106,15 @@ const LOADER_JS = `
   // an ACTUAL newline in the served JS — breaking the JS string across lines
   // (SyntaxError in the browser, widget never boots). Guarded by the
   // new Function() parse assertion in loader.test.ts.
-  responsiveStyle.textContent = "/* SimmetricChatWidget: responsive embed container (widget-mobile-viewport) */ @media (max-width: 480px) { .simmetric-widget-embed { position: fixed !important; right: 0 !important; left: 0 !important; top: 0 !important; bottom: 0 !important; width: 100% !important; height: 100% !important; } }";
+  // G-271-8: the desktop rule restores the legacy fixed-overlay container
+  // geometry for BARE containers (the WordPress plugin's renderer emits the
+  // div with no inline style). Without it the iframe is a 300x157 normal-flow
+  // box inside any positioned block and the chat panel (position:fixed INSIDE
+  // the iframe document) resolves against the iframe viewport instead of the
+  // page. Left-corner override is a fixed class, never interpolated CSS.
+  // pointer-events: none stays non-important so the open/close relay's inline
+  // container.style.pointerEvents toggle keeps overriding it.
+  responsiveStyle.textContent = "/* SimmetricChatWidget: responsive embed container (widget-mobile-viewport) */ .simmetric-widget-embed { position: fixed !important; bottom: 0 !important; left: auto !important; right: 0 !important; width: min(400px, calc(100% - 40px)) !important; height: min(600px, calc(100% - 96px)) !important; z-index: 9999 !important; border: none !important; pointer-events: none; } .simmetric-widget-embed.simmetric-widget-left { left: 0 !important; right: auto !important; } @media (max-width: 480px) { .simmetric-widget-embed { position: fixed !important; right: 0 !important; left: 0 !important; top: 0 !important; bottom: 0 !important; width: 100% !important; height: 100% !important; } }";
   document.head.appendChild(responsiveStyle);
 
   // G-128-1 (Pitfall 3): NO hardcoded defaults — an absent data-primary-color /
@@ -117,6 +125,16 @@ const LOADER_JS = `
   // The override still works when the attribute is present.
   var primaryColor = container.getAttribute("data-primary-color");
   var position = container.getAttribute("data-position");
+  // G-271-8: honor an explicit bottom-left attribute at mount; without
+  // data-position the default right corner stands until the iframe's
+  // widgetConfig position post arrives (bare WP containers).
+  if (position === "bottom-left") {
+    try {
+      container.classList.add("simmetric-widget-left");
+    } catch (e) {
+      /* exotic container (SVG etc.) — leave side as-is */
+    }
+  }
   // Phase 127 (Pitfall 3): NO "en" default — an absent data-locale must leave
   // the variable null so the route treats the missing ?locale= as absent and
   // Accept-Language detection actually fires. The override still works when the
@@ -319,9 +337,10 @@ const LOADER_JS = `
     fab.type = "button";
     fab.setAttribute("aria-label", botName || "Chat Widget");
     fab.setAttribute("aria-expanded", "false");
+    var isLeftSide = position === "bottom-left";
     fab.style.cssText =
       "position:fixed;bottom:20px;" +
-      (position === "bottom-left" ? "left:20px;" : "right:20px;") +
+      (isLeftSide ? "left:20px;right:auto;" : "right:20px;left:auto;") +
       "width:56px;height:56px;border-radius:50%;border:none;outline:none;" +
       "cursor:pointer;z-index:999999;display:flex;align-items:center;justify-content:center;" +
       "box-shadow:0 4px 12px rgba(0,0,0,0.15);pointer-events:auto;" +
@@ -703,6 +722,26 @@ const LOADER_JS = `
         if (msg.botName && typeof msg.botName === 'string' && msg.botName.length <= 200) {
           botName = msg.botName;
           if (fab) fab.setAttribute('aria-label', botName);
+        }
+        // G-271-8: the effective widget position rides the same config post —
+        // bare containers (WordPress plugin) omit data-position, so the
+        // container side and the host FAB corner follow the widget config.
+        // Allowlisted literals only: never interpolate msg.position into CSS.
+        if (msg.position === "left" || msg.position === "right") {
+          var isLeft = msg.position === "left";
+          try {
+            if (isLeft) {
+              container.classList.add("simmetric-widget-left");
+            } else {
+              container.classList.remove("simmetric-widget-left");
+            }
+          } catch (e) {
+            /* exotic container (SVG etc.) — leave side as-is */
+          }
+          if (fab) {
+            fab.style.left = isLeft ? "20px" : "auto";
+            fab.style.right = isLeft ? "auto" : "20px";
+          }
         }
       } else if (msg.type === 'simmetric:creditsOpen') {
     // 130-01 (D-02, CRD-03): the credits link opens in a new tab via the

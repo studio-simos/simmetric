@@ -43,18 +43,31 @@ export function notifyOpenState(isOpen: boolean): void {
 // never posted empty). Omitted/invalid fields are just ABSENT in the payload —
 // the loader keeps the data-attribute/defaults tiers for anything not posted
 // (backward compat with older loaders that read .primaryColor only).
+// G-271-8: the additive optional `position` field ("left" | "right") lets the
+// host loader place bare embed containers (WordPress plugin markup omits
+// data-position) and the FAB at the configured corner. Still backward
+// compatible: old loaders ignore it; absent/invalid is omitted.
 export function notifyWidgetConfig(
   primaryColor: string,
   botName?: string | null,
+  position?: string | null,
 ): void {
   if (typeof window === "undefined" || !window.parent) return;
   if (!/^#[0-9a-f]{6}$/i.test(primaryColor)) return;
-  const payload: { type: string; primaryColor: string; botName?: string } = {
+  const payload: {
+    type: string;
+    primaryColor: string;
+    botName?: string;
+    position?: "left" | "right";
+  } = {
     type: "simmetric:widgetConfig",
     primaryColor,
   };
   if (typeof botName === "string" && botName.trim() && botName.length <= 200) {
     payload.botName = botName;
+  }
+  if (position === "left" || position === "right") {
+    payload.position = position;
   }
   window.parent.postMessage(payload, "*");
 }

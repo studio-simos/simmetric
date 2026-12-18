@@ -76,6 +76,62 @@ describe("GET /widget/:widgetId.js (loader JS)", () => {
     expect((ruleMatch![0].match(/!important/g) ?? []).length).toBe(7);
   });
 
+  // G-271-8: the desktop rule restores the legacy fixed-overlay container
+  // geometry for BARE containers (WordPress plugin emits no inline style), so
+  // the chat panel is viewport-anchored inside any positioned block instead of
+  // flowing 300x157 inside it. The mobile full-bleed media rule stays intact.
+  it("loader injects the desktop fixed-overlay container rule before the mobile media block (G-271-8)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(() => new Function(res.text as string)).not.toThrow();
+    const desktopRule =
+      ".simmetric-widget-embed { position: fixed !important; bottom: 0 !important; left: auto !important; right: 0 !important; width: min(400px, calc(100% - 40px)) !important; height: min(600px, calc(100% - 96px)) !important; z-index: 9999 !important; border: none !important; pointer-events: none; }";
+    expect(res.text).toContain(desktopRule);
+    const leftOverride =
+      ".simmetric-widget-embed.simmetric-widget-left { left: 0 !important; right: auto !important; }";
+    expect(res.text).toContain(leftOverride);
+    // The desktop rule precedes the unchanged mobile media block.
+    const desktopIndex = res.text.indexOf(desktopRule);
+    const mediaIndex = res.text.indexOf("@media (max-width: 480px)");
+    expect(desktopIndex).toBeGreaterThanOrEqual(0);
+    expect(mediaIndex).toBeGreaterThan(desktopIndex);
+    // pointer-events stays non-important so the open/close relay's inline
+    // container.style.pointerEvents toggle still overrides it; the left
+    // override carries no pointer-events declaration at all.
+    const desktopBody = res.text.slice(desktopIndex);
+    expect(desktopBody).not.toContain("pointer-events: none !important");
+    expect(leftOverride).not.toContain("pointer-events");
+  });
+
+  it("applies the left class at mount from data-position=bottom-left and builds an explicit FAB left/right pair (G-271-8)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    // Initial left class from the bare data-position read (Pitfall-3 form kept).
+    expect(res.text).toContain('if (position === "bottom-left")');
+    expect(res.text).toContain('container.classList.add("simmetric-widget-left")');
+    // FAB creation sets BOTH sides explicitly so a later side flip never leaves
+    // a stale left/right declaration winning.
+    expect(res.text).toContain('isLeftSide ? "left:20px;right:auto;" : "right:20px;left:auto;"');
+  });
+
+  it("applies the allowlisted simmetric:widgetConfig position to the container class and FAB side inside the WR-01 guard (G-271-8)", async () => {
+    const res = await request(app).get("/widget/widget-1.js");
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('if (msg.position === "left" || msg.position === "right")');
+    expect(res.text).toContain('container.classList.remove("simmetric-widget-left")');
+    expect(res.text).toContain('fab.style.left = isLeft ? "20px" : "auto";');
+    expect(res.text).toContain('fab.style.right = isLeft ? "auto" : "20px";');
+    // Structural placement: the position branch sits after the WR-01 source
+    // check — host scripts/sibling iframes cannot forge the side.
+    const guardIndex = res.text.indexOf("event.source !== iframeEl.contentWindow");
+    const positionBranchIndex = res.text.indexOf('msg.position === "left"');
+    expect(guardIndex).toBeGreaterThanOrEqual(0);
+    expect(positionBranchIndex).toBeGreaterThan(guardIndex);
+  });
+
   it("iframe sandbox does NOT include allow-same-origin (WID-03 D-06 / T-65-03 guardrail)", async () => {
     const res = await request(app).get("/widget/widget-1.js");
 

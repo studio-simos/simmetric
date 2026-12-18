@@ -49,9 +49,11 @@ export default function App() {
     // Quick 261020-x8b: the post carries the effective colour and bot name so
     // the host FAB repaints from the EFFECTIVE config (no embed change needed
     // when the admin re-brands the widget). Quick 261116-mdw: the FAB no longer
-    // renders a logo, so logoUrl is not posted.
-    if (config.hostFab) notifyWidgetConfig(config.primaryColor, config.botName);
-  }, [config.hostFab, config.primaryColor, config.botName]);
+    // renders a logo, so logoUrl is not posted. G-271-8: the effective position
+    // rides the same post so bare host containers (WordPress plugin) follow the
+    // configured corner.
+    if (config.hostFab) notifyWidgetConfig(config.primaryColor, config.botName, config.position);
+  }, [config.hostFab, config.primaryColor, config.botName, config.position]);
 
   // G-128-2 + 260809-ipv: the host FAB (created by LOADER_JS on the host page)
   // posts simmetric:widgetOpen / simmetric:widgetClose to this iframe when clicked —
