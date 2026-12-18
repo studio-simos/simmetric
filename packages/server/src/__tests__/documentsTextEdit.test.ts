@@ -120,6 +120,7 @@ import {
   adminWithoutWorkspaceAccess,
 } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
+import { logEvent } from "../services/eventLogService";
 import {
   mockProviderPut,
   mockProviderGet,
@@ -1189,5 +1190,46 @@ describe("PUT /api/documents/:documentId/text — attach call arity (ADV-07)", (
     const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
     const formData = dispatchInit.body as FormData;
     expect(formData.get("dispatchId")).toBeNull();
+  });
+});
+
+// =========================================================================
+// MONEY-09 (D-01) — both holds attach only after every gate, the durable row
+// update and logEvent, immediately before the ownership handoff.
+// =========================================================================
+describe("PUT /api/documents/:documentId/text — attach ordering (MONEY-09)", () => {
+  beforeEach(() => {
+    mockReserveIngestHold.mockReset().mockResolvedValue({
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 12,
+      dispatchId: "d-1",
+    });
+    mockAttachHoldToDocument.mockReset().mockResolvedValue(undefined);
+    mockSettleCostHold.mockReset().mockResolvedValue(undefined);
+    mockFindPendingHoldByDocumentId.mockReset().mockResolvedValue(null);
+    mockSettleIngestHold.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("202 happy path attaches both holds after document.update and logEvent and before the collector fetch", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "the edited text" });
+
+    expect(res.status).toBe(202);
+    await waitFor(() => fetchSpy.mock.calls.length > 0);
+    expect(mockAttachHoldToDocument).toHaveBeenCalledTimes(2);
+    const updateOrder = (prisma.document.update as jest.Mock).mock.invocationCallOrder[0];
+    const logOrder = (logEvent as jest.Mock).mock.invocationCallOrder.at(-1);
+    const fetchOrder = fetchSpy.mock.invocationCallOrder[0];
+    for (let i = 0; i < 2; i += 1) {
+      const attachOrder = mockAttachHoldToDocument.mock.invocationCallOrder[i];
+      expect(attachOrder).toBeGreaterThan(updateOrder);
+      expect(attachOrder).toBeGreaterThan(logOrder);
+      expect(attachOrder).toBeLessThan(fetchOrder);
+    }
   });
 });
