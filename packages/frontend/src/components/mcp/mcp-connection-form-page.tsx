@@ -104,6 +104,7 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const seededProviderRef = useRef<string | null>(null);
+  const seededConnectionRef = useRef<string | null>(null);
 
   // The entity key reseeds the form on the render that first has the row,
   // never a frame later from an effect.
@@ -156,6 +157,15 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
     if (authMode !== "oauth") return;
     const ids = providerIdsKey.length > 0 ? providerIdsKey.split("|") : [];
     if (ids.length === 0) return;
+    // WR-04: the route can switch from one edit row to another without a
+    // remount (same route component, different $connectionId). Reset the
+    // seed marker for the new row so its stored reduced scopes are preserved
+    // instead of being overwritten with provider defaults.
+    const connectionKey = connection?.id ?? "new";
+    if (seededConnectionRef.current !== connectionKey) {
+      seededConnectionRef.current = connectionKey;
+      seededProviderRef.current = null;
+    }
     let target = oauthProvider;
     if (target === "") {
       target = ids[0] ?? "";

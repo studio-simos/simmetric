@@ -11,8 +11,9 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useParams,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -78,6 +79,13 @@ const oauth: McpConnection = {
   tokenExpiresAt: null,
   oauthScopes: ["https://www.googleapis.com/auth/gmail.readonly"],
   updatedAt: null,
+};
+
+const oauthB: McpConnection = {
+  ...oauth,
+  id: "c3",
+  name: "Wiki B",
+  oauthScopes: ["https://www.googleapis.com/auth/gmail.send"],
 };
 
 const providerPayload = {
@@ -537,6 +545,76 @@ it("cambiare provider azzera gli scope sui default del nuovo provider", async ()
   const body = JSON.parse(String(writeTo("/mcp-connections")[0]?.[1].body));
   expect(body.oauthProvider).toBe("microsoft");
   expect(body.oauthScopes).toBe("openid offline_access");
+});
+
+function EditRouteFromParams() {
+  const params = useParams({ strict: false }) as { connectionId: string };
+  return <McpConnectionFormPage connectionId={params.connectionId} />;
+}
+
+it("WR-04: switching to another edit row preserves that row's reduced scopes", async () => {
+  const client = wrapperClient();
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const listRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/mcp-connections",
+    component: () => (
+      <SidebarProvider>
+        <p>lista connessioni</p>
+      </SidebarProvider>
+    ),
+  });
+  const editRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/mcp-connections/$connectionId/edit",
+    component: () => (
+      <SidebarProvider>
+        <EditRouteFromParams />
+      </SidebarProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([listRoute, editRoute]),
+    history: createMemoryHistory({ initialEntries: ["/mcp-connections/c2/edit"] }),
+    context: { queryClient: client },
+  });
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url === "/api/auth/me") return ok(me(["admin:settings"]));
+    if (url === "/api/mcp-connections/statuses") return ok([documenti, oauth, oauthB]);
+    if (url === "/api/mcp-connections/oauth/providers") return ok(providerPayload);
+    if (url === "/api/projects") return ok(projects);
+    if (url === "/api/workspaces") return ok(workspaces);
+    return ok({});
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
+  expect(
+    await screen.findByRole("checkbox", { name: "https://www.googleapis.com/auth/gmail.readonly" }),
+  ).toBeChecked();
+
+  await act(async () => {
+    await router.navigate({
+      to: "/mcp-connections/$connectionId/edit",
+      params: { connectionId: "c3" },
+    });
+  });
+
+  expect(await screen.findByDisplayValue("Wiki B")).toBeInTheDocument();
+  // c3's stored reduced scope (gmail.send only) is preserved, not replaced by
+  // the provider defaults (which include gmail.readonly too).
+  await waitFor(() =>
+    expect(
+      screen.getByRole("checkbox", { name: "https://www.googleapis.com/auth/gmail.send" }),
+    ).toBeChecked(),
+  );
+  expect(
+    screen.getByRole("checkbox", { name: "https://www.googleapis.com/auth/gmail.readonly" }),
+  ).not.toBeChecked();
 });
 
 it("non salva una connessione OAuth senza provider", async () => {
