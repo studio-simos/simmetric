@@ -1377,14 +1377,6 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
-    // Phase 216 (D-02): attach the hold to the row for the collector
-    // re-dispatch's terminal callback (same settle arm as the first dispatch).
-    // Phase 37 (MONEY-07) / ADV-07 (D-04): attach always forwards the dispatch
-    // identity (possibly undefined); the facade owns the legacy two-argument
-    // provider call when none was minted.
-    await attachHoldToDocument(costHoldId, document.id, dispatchId);
-    // quick QT-4: the token-wall hold keys the same callback settle
-    await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
     // api-design sweep (2026-09-24): optional optimistic concurrency — the
     // caller MAY pass `If-Match: "<updatedAt>"` (the value every serialized
     // row carries) to refuse silent last-write-wins over a concurrent edit.
@@ -1584,6 +1576,21 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
       }
 
       await logEvent("document", document.id, "document.edited", req.userId!);
+
+      // MONEY-09 (D-01): attach the holds to the row only AFTER every gate
+      // (If-Match, workspace/project access, completion status, scanning, DLP
+      // placeholder), the durable row update and logEvent — immediately before
+      // the ownership handoff. A rejected or unauthorized request never binds a
+      // hold to the document; every pre-dispatch rejection already released the
+      // reservation at 0.
+      // Phase 216 (D-02): the collector re-dispatch's terminal callback settles
+      // through the same arm as the first dispatch.
+      // Phase 37 (MONEY-07) / ADV-07 (D-04): attach always forwards the dispatch
+      // identity (possibly undefined); the facade owns the legacy two-argument
+      // provider call when none was minted.
+      await attachHoldToDocument(costHoldId, document.id, dispatchId);
+      // quick QT-4: the token-wall hold keys the same callback settle
+      await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
 
       // 7. FULL re-dispatch (fire-and-forget) — the response is 202 BEFORE
       // the collector answers; async completion rides the status callback.

@@ -974,6 +974,7 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 
   it("202 happy path issues zero settleCostHold calls after dispatch", async () => {
@@ -1016,6 +1017,7 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 
   it("404 access denial releases both reserved holds at 0", async () => {
@@ -1033,6 +1035,7 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 
   it("409 document_not_completed releases both reserved holds at 0", async () => {
@@ -1048,6 +1051,7 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 
   it("409 document_scanning releases both reserved holds at 0", async () => {
@@ -1065,6 +1069,7 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 
   it("400 dlp_placeholder_edit releases both reserved holds at 0", async () => {
@@ -1085,6 +1090,7 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 
   it("pre-dispatch provider.put failure returns 500 and releases both holds exactly once", async () => {
@@ -1100,6 +1106,7 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
     expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+    expect(mockAttachHoldToDocument).not.toHaveBeenCalled();
   });
 
   it("202 response with a later dispatch rejection issues zero settleCostHold calls", async () => {
