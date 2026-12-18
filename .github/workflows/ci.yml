@@ -390,7 +390,7 @@ jobs:
             exit 1
           fi
           echo "OK: no raw internal error text in 500 response bodies."
-      - name: Test-count guard (community suite ≤ 11301, recalibrated 2026-12-12)
+      - name: Test-count guard (community suite ≤ 11649, recalibrated 2026-12-18)
         # Phase 148 SC-3 / D-07: cap community suite growth. Both globs are
         # passed through `--glob` and `.` is the positional path: ripgrep treats
         # path arguments literally, so a shell-style glob there counts nothing
@@ -486,6 +486,15 @@ jobs:
         #    suites (costQuotaService, costResolutionInput, documentsCostSettle,
         #    quotaGates). None padding. New cap 11301 = ceil(10971 × 1.03) ≈ 3%
         #    headroom.
+        #  - 2026-12-18 audit (v0.40 close-out + cost-enforcement quick tasks):
+        #    cap 11301 red — measured 11309 with this exact command on HEAD
+        #    (server 7878 + frontend 3431), +338 over the 10971 baseline.
+        #    Feature-bearing: Phase 267 review-fix arms, Phase 268/269 spend
+        #    comparator/aggregation/tab suites, Phase 270 MCP OAuth suites
+        #    (start/callback/refresh/revoke/Slack/desktop loopback/bridge), the
+        #    cost-enforcement quick tasks 31/37/42/46 and gap closure 271-07
+        #    (+1 embed-snippet bottom-right arm). None padding. New cap 11649 =
+        #    ceil(11309 × 1.03) ≈ 3% headroom.
         run: |
           COUNT=$(rg -c '^\s*(it|test|describe)\(' \
             --glob 'packages/server/src/__tests__/*.test.ts' \
@@ -495,12 +504,12 @@ jobs:
             echo "::error::Community suite test count is empty — the tripwire glob is broken (ripgrep does not expand globs in path arguments; use --glob)."
             exit 1
           fi
-          echo "Community suite test count: $COUNT (cap: 11301, recalibrated baseline: 10971)"
-          if [ "$COUNT" -gt 11301 ]; then
-            echo "::error::Test count $COUNT exceeds cap 11301 (recalibrated 2026-12-12 over the measured 10971). Suite bloat — add tests only when the behavior demands it."
+          echo "Community suite test count: $COUNT (cap: 11649, recalibrated baseline: 11309)"
+          if [ "$COUNT" -gt 11649 ]; then
+            echo "::error::Test count $COUNT exceeds cap 11649 (recalibrated 2026-12-18 over the measured 11309). Suite bloat — add tests only when the behavior demands it."
             exit 1
           fi
-          echo "OK: $COUNT tests under cap 11301"
+          echo "OK: $COUNT tests under cap 11649"
     env:
       JWT_SECRET: ci-test-secret-key-32chars-long!!
       DATABASE_URL: postgresql://simmetricchat:simmetricchat@127.0.0.1:5432/simmetricchat_test
