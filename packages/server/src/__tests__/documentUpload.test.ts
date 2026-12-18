@@ -102,6 +102,7 @@ import {
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { extractTextFromImage } from "../services/ragOcrService";
+import { logEvent } from "../services/eventLogService";
 // Mock-surface handles (jest.mock factories hoist above the imports — the
 // live handles live here and are mutated per-test).
 import { mockProviderPut, mockGetStorageProvider, mockProviderDelete } from "./helpers/mockStorageProvider";
@@ -905,5 +906,23 @@ describe("POST /api/documents/upload — attach call arity (ADV-07)", () => {
     const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
     const formData = dispatchInit.body as FormData;
     expect(formData.get("dispatchId")).toBeNull();
+  });
+
+  it("post-dispatch logEvent rejection returns 500 with the collector fetch invoked and zero settleCostHold calls", async () => {
+    (logEvent as jest.Mock).mockRejectedValueOnce(new Error("log write failed"));
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .post("/api/documents/upload")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("hello"), { filename: "ok.txt", contentType: "text/plain" })
+      .field("workspaceId", WS_ID);
+
+    expect(res.status).toBe(500);
+    await waitForFetch();
+    expect(fetchSpy).toHaveBeenCalled();
+    expect(mockSettleCostHold).not.toHaveBeenCalled();
+    const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+    const formData = dispatchInit.body as FormData;
+    expect(formData.get("dispatchId")).toBe("d-1");
   });
 });
