@@ -76,6 +76,33 @@ jest.mock("../services/ragOcrService", () => ({
   cleanupOcrTextFile: jest.fn(),
 }));
 
+// ADV-06 (D-01/D-02): controllable costQuotaService surface — hoisted handles
+// prefixed `mock` for the module factory; raw `(...args)` forwarding preserves
+// real call arity (a fixed-arity wrapper would pad two-argument calls).
+const mockReserveIngestHold = jest.fn();
+const mockAttachHoldToDocument = jest.fn();
+const mockSettleCostHold = jest.fn();
+const mockFindPendingHoldByDocumentId = jest.fn();
+const mockSettleIngestHold = jest.fn();
+
+jest.mock("../services/costQuotaService", () => ({
+  __esModule: true,
+  ...jest.requireActual("../services/costQuotaService"),
+  reserveIngestHold: (...args: unknown[]) => mockReserveIngestHold(...args),
+  attachHoldToDocument: (...args: unknown[]) => mockAttachHoldToDocument(...args),
+  settleCostHold: (...args: unknown[]) => mockSettleCostHold(...args),
+  findPendingHoldByDocumentId: (...args: unknown[]) => mockFindPendingHoldByDocumentId(...args),
+  settleIngestHold: (...args: unknown[]) => mockSettleIngestHold(...args),
+}));
+
+// Defaults: unlimited/no-hold reserve answer + no-op settles so the existing
+// arms keep their behavior.
+mockReserveIngestHold.mockResolvedValue({ costHoldId: "", tokenHoldId: "", estimateCents: 0 });
+mockAttachHoldToDocument.mockResolvedValue(undefined);
+mockSettleCostHold.mockResolvedValue(undefined);
+mockFindPendingHoldByDocumentId.mockResolvedValue(null);
+mockSettleIngestHold.mockResolvedValue(undefined);
+
 // Phase 184 (SAAS-03): provider mock surface — shared helper, same handles the
 // upload suite uses. The edit route's stored-file rewrite rides provider.put.
 jest.mock("../services/storageProvider", () =>
@@ -917,5 +944,61 @@ describe("PUT /api/documents/:documentId/text — If-Match optimistic concurrenc
 
     expect(res.status).toBe(202);
     await waitFor(() => fetchSpy.mock.calls.length > 0);
+  });
+});
+
+describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch arms (ADV-06)", () => {
+  beforeEach(() => {
+    mockReserveIngestHold.mockReset().mockResolvedValue({
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 12,
+      dispatchId: "d-1",
+    });
+    mockAttachHoldToDocument.mockReset().mockResolvedValue(undefined);
+    mockSettleCostHold.mockReset().mockResolvedValue(undefined);
+    mockFindPendingHoldByDocumentId.mockReset().mockResolvedValue(null);
+    mockSettleIngestHold.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("404 missing document releases both reserved holds at 0", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(null);
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "new text" });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("document_not_found");
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("202 happy path issues zero settleCostHold calls after dispatch", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "the edited text" });
+
+    expect(res.status).toBe(202);
+    await waitFor(() => fetchSpy.mock.calls.length > 0);
+    expect(mockSettleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("empty hold ids issue zero settleCostHold calls", async () => {
+    mockReserveIngestHold.mockResolvedValue({ costHoldId: "", tokenHoldId: "", estimateCents: 0 });
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(null);
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "new text" });
+
+    expect(res.status).toBe(404);
+    expect(mockSettleCostHold).not.toHaveBeenCalled();
   });
 });

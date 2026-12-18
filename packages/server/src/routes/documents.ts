@@ -140,6 +140,19 @@ function unlinkUploadIfPresent(req: Request): void {
   }
 }
 
+/**
+ * ADV-06 (D-01/D-02): release the holds opened by `reserveIngestHold` on a
+ * pre-dispatch rejection/failure — refund both walls at 0 through the existing
+ * fail-open `settleCostHold` facade (no new seam, no migration). Empty ids (the
+ * unlimited/no-hold reserve answer) are a no-op; the TTL reaper stays the
+ * backstop. Never called after dispatch starts: the collector callback (or the
+ * reaper) owns settlement once `dispatched` flips.
+ */
+async function releaseReservedHolds(costHoldId: string, tokenHoldId: string): Promise<void> {
+  if (costHoldId) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
+  if (tokenHoldId) await settleCostHold(tokenHoldId, 0, { holdKind: "tokens" });
+}
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
   filename: (_req, file, cb) => {
@@ -1312,6 +1325,12 @@ router.get("/:documentId/text", async (req: Request, res: Response) => {
 // paired with the re-dispatch, never a bare clear). Toggle-off workspaces
 // are inert: the hook reads the toggle, no branch needed here.
 router.put("/:documentId/text", requirePermission("document:write"), async (req: Request, res: Response) => {
+  // ADV-06 (D-02): hoisted to handler scope so the outer catch can release the
+  // holds on a pre-dispatch failure; `dispatched` marks the collector handoff.
+  let costHoldId = "";
+  let tokenHoldId = "";
+  let dispatchId: string | undefined;
+  let dispatched = false;
   try {
     // 1. Body validation (archivePages.ts:205 shape — shared schema, safeParse)
     const parsed = updateDocumentTextSchema.safeParse(req.body);
@@ -1326,9 +1345,6 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     // before the row mutation/202 (a breached re-dispatch must not stage work
     // it will never run) and the attach keys the collector callback's settle.
     // quick QT-4: the token wall rides the same reserve (attach + callback).
-    let costHoldId = "";
-    let tokenHoldId = "";
-    let dispatchId: string | undefined;
     try {
       const hold = await reserveIngestHold(req.userId!, Buffer.byteLength(editedBody, "utf8"));
       costHoldId = hold.costHoldId;
@@ -1351,8 +1367,9 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     });
     if (!document) {
       // Phase 216: the hold opened before this lookup — a 404 must NOT leak
-      // its reservation (settle 0, refund the estimate; D-03).
-      if (costHoldId) await settleCostHold(costHoldId, 0, { holdKind: "cost" });
+      // its reservation (settle 0, refund the estimate; D-03). ADV-06: both
+      // walls release through the route-local helper.
+      await releaseReservedHolds(costHoldId, tokenHoldId);
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
