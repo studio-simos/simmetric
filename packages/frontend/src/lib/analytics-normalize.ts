@@ -191,23 +191,28 @@ function isSpendPrincipalType(value: unknown): value is SpendPrincipalType {
 }
 
 /**
- * Rows without a known type or a string id are structurally invalid and dropped
- * without fabricating values. An empty-string id is valid and preserved so an
- * unattributed row still reaches the Spend tab. `billed` stays `null` when the
- * payload omits it (or it is not a finite number) — never coerced to 0.
+ * Rows without a known type, a string id, or finite required amounts are
+ * structurally invalid and dropped without fabricating values. An empty-string
+ * id is valid and preserved so an unattributed row still reaches the Spend tab.
+ * `billed` stays `null` when the payload omits it (or it is not a finite
+ * number) — never coerced to 0.
  */
 function normalizeSpendPrincipalRow(row: Record<string, unknown>): SpendPrincipalRow | null {
   const type = row["type"];
   if (!isSpendPrincipalType(type)) return null;
   const id = row["id"];
   if (typeof id !== "string") return null;
+  const runs = readFiniteNumber(row["runs"]);
+  const tokens = readFiniteNumber(row["tokens"]);
+  const original = readFiniteNumber(row["original"]);
+  if (runs === null || tokens === null || original === null) return null;
   return {
     type,
     id,
     name: readNullableString(row["name"]),
-    runs: asNumber(row["runs"]),
-    tokens: asNumber(row["tokens"]),
-    original: asNumber(row["original"]),
+    runs,
+    tokens,
+    original,
     billed: readFiniteNumber(row["billed"]),
   };
 }
