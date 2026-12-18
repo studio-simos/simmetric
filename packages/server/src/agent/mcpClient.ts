@@ -569,6 +569,17 @@ async function refreshConnectionTokenLocked(
   // The row as it stands NOW, not what this replica captured at connect time.
   const stored = await readStoredCredentials(connection.id);
 
+  // A re-authorization flow owns the row while oauthStatus is "pending"
+  // (oauth/start leaves the old blob/expiry in place). Refreshing or marking
+  // error here would flip the row out of pending and make the callback fail
+  // closed as a replay — matching the proactive refresh job.
+  if (stored?.oauthStatus === "pending") {
+    logger.info("[mcp-client] re-authorization pending — skipping refresh", {
+      connectionId: connection.id,
+    });
+    return null;
+  }
+
   // A provider change since connect means the connection was re-authorized
   // elsewhere. Refreshing the stored blob with THIS provider's client would
   // post the new provider's refresh token to the old provider's token endpoint
@@ -605,7 +616,7 @@ async function refreshConnectionTokenLocked(
   // errored, or overwritten, by a stale racer.
   const markError = (oauthError: string) =>
     prisma.mCPConnection.updateMany({
-      where: { id: connection.id, credentialsEncrypted },
+      where: { id: connection.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
       data: { oauthStatus: "error", oauthError },
     });
 
@@ -647,7 +658,7 @@ async function refreshConnectionTokenLocked(
   // tokenExpiresAt advanced from the provider expires_in (1h fallback).
   const tokenExpiresAt = tokenExpiresAtFromBlob(result.blob);
   const written = await prisma.mCPConnection.updateMany({
-    where: { id: connection.id, credentialsEncrypted },
+    where: { id: connection.id, credentialsEncrypted, oauthStatus: { not: "pending" } },
     data: {
       credentialsEncrypted: encryptTokenBlob(result.blob),
       tokenExpiresAt,

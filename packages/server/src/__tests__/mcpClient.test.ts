@@ -1232,6 +1232,73 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     expect(prisma.mCPConnection.updateMany).not.toHaveBeenCalled();
   });
 
+  it("WR-01: pending re-authorization row is skipped — no refresh, no status write", async () => {
+    const callTool = jest.fn(() => Promise.reject(new Error("HTTP 401 Unauthorized")));
+    await stage401Connection(callTool);
+    // The connection is live from before the user started re-authorization;
+    // oauth/start flips the row to "pending" and leaves the old blob in place.
+    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+      id: CONN_401,
+      name: "OAuth 401 MCP",
+      url: "http://mcp-server.example.com/sse",
+      transportType: "sse",
+      enabled: true,
+      authType: "oauth",
+      oauthStatus: "pending",
+      oauthProvider: "google",
+      oauthScopes: null,
+      credentialsEncrypted: "iv:tag:ct",
+      headers: "{}",
+      projectId: null,
+      workspaceId: "ws-401",
+    });
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(false);
+    expect(mockedRefreshAccessToken).not.toHaveBeenCalled();
+    expect(prisma.mCPConnection.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("WR-01: refresh status writes are CAS-guarded against a pending row", async () => {
+    let calls = 0;
+    const callTool = jest.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new Error("HTTP 401 Unauthorized") as Error & { code?: number };
+        err.code = 401;
+        return Promise.reject(err);
+      }
+      return Promise.resolve({ content: [{ type: "text", text: "recovered" }] });
+    });
+    await stage401Connection(callTool);
+    await capturedExecute!({ query: "q" });
+
+    const updateMany = prisma.mCPConnection.updateMany as jest.Mock;
+    const refreshWrite = updateMany.mock.calls.find((call: unknown[]) => {
+      const data = (call[0] as { data?: { credentialsEncrypted?: unknown } }).data;
+      return data?.credentialsEncrypted !== undefined;
+    });
+    expect(refreshWrite).toBeTruthy();
+    expect((refreshWrite![0] as { where: { oauthStatus?: unknown } }).where.oauthStatus).toEqual({ not: "pending" });
+  });
+
+  it("WR-01: refresh error writes are CAS-guarded against a pending row", async () => {
+    mockedRefreshAccessToken.mockResolvedValue({ ok: false, errorDescription: "invalid_grant" });
+    const callTool = jest.fn(() => Promise.reject(new Error("HTTP 401 Unauthorized")));
+    await stage401Connection(callTool);
+
+    await capturedExecute!({ query: "q" });
+
+    const updateMany = prisma.mCPConnection.updateMany as jest.Mock;
+    const errorWrite = updateMany.mock.calls.find((call: unknown[]) => {
+      const data = (call[0] as { data?: { oauthStatus?: unknown } }).data;
+      return data?.oauthStatus === "error";
+    });
+    expect(errorWrite).toBeTruthy();
+    expect((errorWrite![0] as { where: { oauthStatus?: unknown } }).where.oauthStatus).toEqual({ not: "pending" });
+  });
+
   it("401 on a NON-oauth connection → no refresh (arm is oauth-only)", async () => {
     const callTool = jest.fn(() => Promise.reject(new Error("HTTP 401 Unauthorized")));
     (Client as jest.Mock).mockImplementation(() => ({
