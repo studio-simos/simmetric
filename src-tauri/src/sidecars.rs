@@ -39,6 +39,45 @@ const INHERITED_ENV: &[&str] = &[
     "XDG_CACHE_HOME",
 ];
 
+/// OAuth provider client credentials the operator supplies to the desktop
+/// server sidecar (Phase 270 follow-up). Read from the launching environment
+/// through this allowlist only — never through `std::env::vars()` — and handed
+/// to the server sidecar alone (`lib.rs`); the collector and Nitro never see
+/// them. Unset or blank values are omitted, so the provider stays
+/// `configured: false` and the UI shows the unconfigured posture with its web
+/// fallback instead of a dead Connect button.
+const OAUTH_CLIENT_ENV_KEYS: &[&str] = &[
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "MICROSOFT_CLIENT_ID",
+    "MICROSOFT_CLIENT_SECRET",
+    "SLACK_CLIENT_ID",
+    "SLACK_CLIENT_SECRET",
+];
+
+/// Collect the OAuth client credentials present in `lookup`, preserving the
+/// allowlist order and dropping blank values. Split out from the ambient read
+/// so the allowlist and blank handling are unit-testable without mutating the
+/// process environment.
+pub fn oauth_client_env_from<F>(lookup: F) -> Vec<(&'static str, String)>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    OAUTH_CLIENT_ENV_KEYS
+        .iter()
+        .filter_map(|&key| {
+            lookup(key)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| (key, value))
+        })
+        .collect()
+}
+
+/// OAuth client credentials from the launching environment (allowlist above).
+pub fn oauth_client_env() -> Vec<(&'static str, String)> {
+    oauth_client_env_from(|key| std::env::var(key).ok())
+}
+
 /// Ephemeral loopback ports chosen for this launch (D-08).
 #[derive(Debug, Clone, Copy)]
 pub struct Ports {
@@ -333,6 +372,66 @@ mod tests {
             assert!(
                 !argv.iter().any(|arg| arg.contains(secret.as_str())),
                 "secret would appear in argv"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oauth_client_env_reads_only_the_allowlist_and_skips_blanks() {
+        let ambient = |key: &str| match key {
+            "GOOGLE_CLIENT_ID" => Some("google-client-id".to_string()),
+            "GOOGLE_CLIENT_SECRET" => Some("google-client-secret".to_string()),
+            "MICROSOFT_CLIENT_ID" => Some("   ".to_string()),
+            "SLACK_CLIENT_SECRET" => Some(String::new()),
+            "JWT_SECRET" => Some("ambient-secret".to_string()),
+            "PATH" => Some("/usr/bin".to_string()),
+            _ => None,
+        };
+
+        let env = oauth_client_env_from(ambient);
+        assert_eq!(
+            env,
+            vec![
+                ("GOOGLE_CLIENT_ID", "google-client-id".to_string()),
+                ("GOOGLE_CLIENT_SECRET", "google-client-secret".to_string()),
+            ],
+            "only allowlisted, non-blank OAuth client keys may pass through"
+        );
+    }
+
+    #[test]
+    fn oauth_client_env_never_enters_the_shared_or_secret_child_env() {
+        let root = temp_root("oauth-scope");
+        let dirs = ensure_data_dirs_at(&root).unwrap();
+        let ports = Ports {
+            pg: 55432,
+            api: 31001,
+            collector: 31002,
+            nitro: 31003,
+        };
+        let shared = build_child_env(
+            &ports,
+            &dirs,
+            Path::new("/runtime"),
+            "http://127.0.0.1:31003",
+            "http://127.0.0.1:31001",
+            "nonce",
+        );
+        let shared_names: Vec<&str> = shared.iter().map(|(key, _)| *key).collect();
+        let bundle = secrets();
+        let secret_env = crate::secrets::child_env(&bundle);
+        let secret_names: Vec<&str> = secret_env.iter().map(|(key, _)| *key).collect();
+
+        for key in OAUTH_CLIENT_ENV_KEYS {
+            assert!(
+                !shared_names.contains(key),
+                "{key} must not be in the shared child env (collector/Nitro must never see it)"
+            );
+            assert!(
+                !secret_names.contains(key),
+                "{key} must only be added to the server sidecar env in lib.rs"
             );
         }
 

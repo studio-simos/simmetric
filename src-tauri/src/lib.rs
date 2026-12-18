@@ -469,6 +469,7 @@ fn boot(
     );
     // Secrets are scoped to the sidecar that reads them (security review):
     //   server    — JWT/ENCRYPTION/API_KEY_HMAC/COLLECTOR + DSN + setup token
+    //               + the operator's OAuth provider client credentials
     //   collector — COLLECTOR_SECRET only (validates X-Collector-Secret)
     //   nitro     — SIM_DESKTOP only (marks the desktop document so its CSP can
     //               grant the IPC transport; consumed by the frontend CSP arm)
@@ -479,6 +480,13 @@ fn boot(
     server_env.extend(secrets::child_env(&bundle));
     server_env.push(("DATABASE_URL", database_url.clone()));
     server_env.push(("SIM_SETUP_TOKEN", setup_token.clone()));
+    // Phase 270 follow-up (CONN-06): the desktop packaged layout has no root
+    // `.env` (loadRootEnv is a no-op without the workspace marker), so the
+    // server sidecar receives the allowlisted OAuth provider client keys from
+    // the launching environment (sidecars.rs). Unset keys are simply absent:
+    // the provider stays `configured: false` and the UI shows the
+    // unconfigured posture with the web fallback.
+    server_env.extend(sidecars::oauth_client_env());
 
     let mut nitro_env = child_env.clone();
     nitro_env.push(("SIM_DESKTOP", "1".to_string()));

@@ -123,6 +123,14 @@ and provider consent opens in the system browser.
   - **Slack** is not supported on desktop: its OAuth install path has no
     native/loopback registration, so the desktop UI leaves it out instead of
     offering a Connect button that cannot return.
+- **Provider client credentials**: the server sidecar reads the OAuth client
+  credentials from the launching environment — `GOOGLE_CLIENT_ID` /
+  `GOOGLE_CLIENT_SECRET` (and the Microsoft and Slack twins when set). The
+  Tauri shell forwards only this allowlisted set to the server sidecar (never
+  to the collector or Nitro) and drops blank values; the packaged layout has
+  no root `.env`, so export the variables before launching the app. Without
+  them the provider reports `configured: false` and the UI shows the
+  unconfigured posture with the web fallback described below.
 - **Readiness and fallback**: the shell reports loopback readiness
   (`oauth_loopback_ready`) and `/oauth/providers` exposes the boolean
   `desktop.redirectUriConfigured` (never the URI itself or client secrets). If
