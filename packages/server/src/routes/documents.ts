@@ -712,6 +712,12 @@ router.get("/", async (req: Request, res: Response) => {
  */
 // POST /api/documents/upload — upload a document and forward to collector
 router.post("/upload", uploadSingle("file"), requirePermission("document:write"), requireStorageQuota, requireWorkspaceWriteAccess({ bypassAdmin: false }), async (req: Request, res: Response) => {
+  // ADV-06 (D-02): hoisted to handler scope so the outer catch can release the
+  // holds on a pre-dispatch failure; `dispatched` marks the collector handoff.
+  let costHoldId = "";
+  let tokenHoldId = "";
+  let dispatchId: string | undefined;
+  let dispatched = false;
   try {
     if (!req.file) {
       sendError(res, 400, "no_file", "No file uploaded");
@@ -864,9 +870,6 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // and the collector's terminal callback settles it (D-02 metering loop).
     // quick QT-4: the TOKEN wall's hold rides the same reserve (the callback
     // settles both holds — the attach below keys them both by documentId).
-    let costHoldId = "";
-    let tokenHoldId = "";
-    let dispatchId: string | undefined;
     try {
       const hold = await reserveIngestHold(req.userId!, req.file.size);
       costHoldId = hold.costHoldId;
@@ -1016,6 +1019,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // fs.existsSync throws synchronously inside the catch, the rejection
     // becomes an unhandled promise rejection that under Node ≥24's default
     // `--unhandled-rejections=throw` can crash the server process.
+    // ADV-06 (D-02): flip the ownership handoff immediately before dispatch
+    // — the collector callback (or the TTL reaper) owns settlement from here.
+    dispatched = true;
     void forwardToCollector(document.id, req.file.path, safeName, workspaceId, workspace.name, embeddingModel, docType, ocrModel, {
       storageKey,
       organizationId: workspace.organizationId,
@@ -1042,6 +1048,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // the DB row) must not leave a dangling multer tmp — the ingress buffer
     // is cleaned here so the only durable residue is the recoverable
     // pending row. WR-01 semantics: best-effort, never masks the 500.
+    // ADV-06 (D-02): a pre-dispatch failure releases both reserved holds;
+    // after dispatch the collector callback owns settlement (never release).
+    if (!dispatched) await releaseReservedHolds(costHoldId, tokenHoldId);
     unlinkUploadIfPresent(req);
     sendInternalServerError(res, err);
   }

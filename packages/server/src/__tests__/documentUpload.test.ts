@@ -61,6 +61,33 @@ jest.mock("../services/storageProvider", () =>
   require("./helpers/mockStorageProvider").mockStorageProviderModule,
 );
 
+// ADV-06 (D-01/D-02): controllable costQuotaService surface — hoisted handles
+// prefixed `mock` for the module factory; raw `(...args)` forwarding preserves
+// real call arity (a fixed-arity wrapper would pad two-argument calls).
+const mockReserveIngestHold = jest.fn();
+const mockAttachHoldToDocument = jest.fn();
+const mockSettleCostHold = jest.fn();
+const mockFindPendingHoldByDocumentId = jest.fn();
+const mockSettleIngestHold = jest.fn();
+
+jest.mock("../services/costQuotaService", () => ({
+  __esModule: true,
+  ...jest.requireActual("../services/costQuotaService"),
+  reserveIngestHold: (...args: unknown[]) => mockReserveIngestHold(...args),
+  attachHoldToDocument: (...args: unknown[]) => mockAttachHoldToDocument(...args),
+  settleCostHold: (...args: unknown[]) => mockSettleCostHold(...args),
+  findPendingHoldByDocumentId: (...args: unknown[]) => mockFindPendingHoldByDocumentId(...args),
+  settleIngestHold: (...args: unknown[]) => mockSettleIngestHold(...args),
+}));
+
+// Defaults: unlimited/no-hold reserve answer + no-op settles so the existing
+// arms keep their behavior.
+mockReserveIngestHold.mockResolvedValue({ costHoldId: "", tokenHoldId: "", estimateCents: 0 });
+mockAttachHoldToDocument.mockResolvedValue(undefined);
+mockSettleCostHold.mockResolvedValue(undefined);
+mockFindPendingHoldByDocumentId.mockResolvedValue(null);
+mockSettleIngestHold.mockResolvedValue(undefined);
+
 import request from "supertest";
 import { createApp } from "../index";
 import {
@@ -658,5 +685,109 @@ describe("POST /api/documents/upload — image OCR-to-text (261205-jg3)", () => 
       if (previousGetSetting) (getSetting as jest.Mock).mockImplementation(previousGetSetting);
       else (getSetting as jest.Mock).mockReset();
     }
+  });
+});
+
+// =========================================================================
+// ADV-06 (D-01/D-02) — hold release on the upload route's pre-dispatch
+// failures (row transaction / provider.put) with the dispatched handoff.
+// =========================================================================
+describe("POST /api/documents/upload — hold release on pre-dispatch failures (ADV-06)", () => {
+  beforeEach(() => {
+    mockReserveIngestHold.mockReset().mockResolvedValue({
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 12,
+      dispatchId: "d-1",
+    });
+    mockAttachHoldToDocument.mockReset().mockResolvedValue(undefined);
+    mockSettleCostHold.mockReset().mockResolvedValue(undefined);
+    mockFindPendingHoldByDocumentId.mockReset().mockResolvedValue(null);
+    mockSettleIngestHold.mockReset().mockResolvedValue(undefined);
+    mockProviderPut.mockReset().mockResolvedValue({ key: "k", size: 5 });
+    mockProviderDelete.mockReset().mockResolvedValue(undefined);
+    mockGetStorageProvider.mockReset().mockResolvedValue({
+      put: mockProviderPut,
+      get: jest.fn(),
+      getReadStream: jest.fn(),
+      delete: mockProviderDelete,
+      exists: jest.fn(),
+    });
+    (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
+      if (args?.where?.id === adminWithWorkspaceAccess.id) return Promise.resolve(adminWithWorkspaceAccess);
+      return Promise.resolve(null);
+    });
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      ...workspaceFixture(true),
+      organizationId: "22222222-2222-4222-8222-222222222222",
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      if (args?.where?.userId === adminWithWorkspaceAccess.id && args?.where?.workspaceId === WS_ID) {
+        return Promise.resolve({ userId: adminWithWorkspaceAccess.id, workspaceId: WS_ID });
+      }
+      return Promise.resolve(null);
+    });
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.document.create as jest.Mock).mockImplementation((args: any) =>
+      Promise.resolve({ id: "doc-new", workspaceId: WS_ID, ...args.data }),
+    );
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+  });
+
+  it("row-transaction failure after reserve returns 500 and releases both holds at 0", async () => {
+    (prisma.document.create as jest.Mock).mockRejectedValueOnce(new Error("row tx failed"));
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .post("/api/documents/upload")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("hello"), { filename: "fail.txt", contentType: "text/plain" })
+      .field("workspaceId", WS_ID);
+
+    expect(res.status).toBe(500);
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("provider.put failure after reserve returns 500 and releases both holds at 0", async () => {
+    mockProviderPut.mockRejectedValueOnce(new Error("provider put interrupted"));
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .post("/api/documents/upload")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("hello"), { filename: "fail.txt", contentType: "text/plain" })
+      .field("workspaceId", WS_ID);
+
+    expect(res.status).toBe(500);
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("201 happy path issues zero settleCostHold calls", async () => {
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .post("/api/documents/upload")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("hello"), { filename: "ok.txt", contentType: "text/plain" })
+      .field("workspaceId", WS_ID);
+
+    expect(res.status).toBe(201);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    expect(mockSettleCostHold).not.toHaveBeenCalled();
+  });
+
+  it("empty hold ids issue zero settleCostHold calls", async () => {
+    mockReserveIngestHold.mockResolvedValue({ costHoldId: "", tokenHoldId: "", estimateCents: 0 });
+    (prisma.document.create as jest.Mock).mockRejectedValueOnce(new Error("row tx failed"));
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .post("/api/documents/upload")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("hello"), { filename: "fail.txt", contentType: "text/plain" })
+      .field("workspaceId", WS_ID);
+
+    expect(res.status).toBe(500);
+    expect(mockSettleCostHold).not.toHaveBeenCalled();
   });
 });
