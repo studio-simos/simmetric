@@ -205,7 +205,10 @@ describe("normalizeMcpOauthProviders", () => {
     });
 
     expect(result).toEqual({
-      providers: [{ id: "google", configured: true }],
+      providers: [
+        { id: "google", configured: true },
+        { id: "microsoft", configured: false },
+      ],
       scopeOptions: {
         google: ["scope.one", "scope.two"],
         microsoft: ["scope.three"],

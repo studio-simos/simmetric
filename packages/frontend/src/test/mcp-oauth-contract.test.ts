@@ -165,6 +165,7 @@ describe("normalizeMcpOauthProviders contract", () => {
       providers: [
         { id: "google", configured: true },
         { id: "microsoft", configured: true },
+        { id: "slack", configured: false },
       ],
       scopeOptions: {
         google: ["openid", "email"],

@@ -486,6 +486,29 @@ it("crea una connessione OAuth con provider e scope ridotti e nasconde i campi s
   expect(body).not.toHaveProperty("authValuePrefix");
 });
 
+it("WR-05: mostra nel selettore anche i provider non configurati", async () => {
+  renderCreatePage((url) =>
+    url === "/api/mcp-connections/oauth/providers"
+      ? ok({
+          providers: [
+            { id: "google", configured: true },
+            { id: "microsoft", configured: false },
+            { id: "slack", configured: false },
+          ],
+          scopeOptions: providerPayload.scopeOptions,
+        })
+      : undefined,
+  );
+  await fillForm();
+  await pickDestination("project:p1", /Progetto A/);
+  fireEvent.click(screen.getByLabelText("OAuth"));
+
+  await screen.findByLabelText("Provider OAuth");
+  expect(await screen.findByRole("option", { name: "Google" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Microsoft" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Slack" })).toBeInTheDocument();
+});
+
 it("in modifica una connessione statica non mostra i campi OAuth", async () => {
   renderEditPage("c1");
 

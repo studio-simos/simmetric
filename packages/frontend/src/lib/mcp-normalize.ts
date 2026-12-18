@@ -174,9 +174,11 @@ export function normalizeMcpTestResult(raw: unknown): McpTestResult {
 
 /**
  * Phase 270 (D-08): provider readiness + scope options. Constructs a fresh
- * non-secret object (never spreads raw keys): only configured providers with
- * a valid id survive, scopeOptions keeps string-array entries only, and the
- * optional desktop readiness carries only the boolean literal.
+ * non-secret object (never spreads raw keys): providers with a valid id and a
+ * boolean readiness flag survive (unconfigured ones are kept so the selector
+ * can show every provider and readiness stays a per-entry check), scopeOptions
+ * keeps string-array entries only, and the optional desktop readiness carries
+ * only the boolean literal.
  */
 export function normalizeMcpOauthProviders(raw: unknown): McpOauthProvidersResponse {
   const record = asRecord(raw);
@@ -188,8 +190,8 @@ export function normalizeMcpOauthProviders(raw: unknown): McpOauthProvidersRespo
       const provider = asRecord(item);
       if (!provider) continue;
       const id = asString(provider["id"]);
-      if (id && provider["configured"] === true) {
-        providers.push({ id, configured: true });
+      if (id && typeof provider["configured"] === "boolean") {
+        providers.push({ id, configured: provider["configured"] });
       }
     }
   }
