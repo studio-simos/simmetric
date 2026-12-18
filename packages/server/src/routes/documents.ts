@@ -1391,6 +1391,7 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     // current state so the caller can re-read and retry.
     const precondition = checkIfMatch(req.header("if-match"), document.updatedAt);
     if (precondition === "stale") {
+      await releaseReservedHolds(costHoldId, tokenHoldId);
       sendError(res, 409, "stale_version", "Document was modified by another editor", {
         currentUpdatedAt: document.updatedAt.toISOString(),
       });
@@ -1428,6 +1429,7 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
       // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
       // missing-document arm.
+      await releaseReservedHolds(costHoldId, tokenHoldId);
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
@@ -1436,6 +1438,7 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     // processing row is mid-ingest (the re-dispatch would race it), a failed
     // row needs a re-upload/reindex first.
     if (document.status !== "completed") {
+      await releaseReservedHolds(costHoldId, tokenHoldId);
       sendError(res, 409, "document_not_completed", "Document is not completed");
       return;
     }
@@ -1450,6 +1453,7 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     // scan makes the row non-editable (fail-closed 409, mirroring the
     // eval-gate 409 shape).
     if (document.dlpScanState === "scanning") {
+      await releaseReservedHolds(costHoldId, tokenHoldId);
       sendError(res, 409, "document_scanning", "Document is being DLP-scanned");
       return;
     }
@@ -1471,6 +1475,7 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     const isDlpScanned = Boolean(document.dlpScannedAt);
     if (isDlpScanned) {
       if (DLP_PLACEHOLDER_TOKEN_RE.test(editedBody)) {
+        await releaseReservedHolds(costHoldId, tokenHoldId);
         sendError(res, 400, "dlp_placeholder_edit", "Edited body still contains DLP placeholders");
         return;
       }
@@ -1589,6 +1594,9 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
       // opt-out the draft leg chose for draft-owned sources (260829-fty).
       // WR-03: defensive .catch at the call site (Node ≥24 unhandled
       // rejections) — a rejection never 500s the already-written 202.
+      // ADV-06 (D-02): flip the ownership handoff immediately before dispatch
+      // — the collector callback (or the TTL reaper) owns settlement from here.
+      dispatched = true;
       void forwardToCollector(
         document.id,
         tmpPath,
@@ -1629,6 +1637,9 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
       throw putErr;
     }
   } catch (err: unknown) {
+    // ADV-06 (D-02): a pre-dispatch failure releases both reserved holds;
+    // after dispatch the collector callback owns settlement (never release).
+    if (!dispatched) await releaseReservedHolds(costHoldId, tokenHoldId);
     const message = err instanceof Error ? err.message : String(err);
     logger.error("[documents] Document text edit failed:", { documentId: req.params.documentId, error: message });
     sendInternalServerError(res, err);

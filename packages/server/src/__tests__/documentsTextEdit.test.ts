@@ -1001,4 +1001,124 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(res.status).toBe(404);
     expect(mockSettleCostHold).not.toHaveBeenCalled();
   });
+
+  it("409 stale_version releases both reserved holds at 0", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .set("If-Match", '"2026-09-24T09:00:00.000Z"')
+      .send({ body: "edited" });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("stale_version");
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("404 access denial releases both reserved holds at 0", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "new text" });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("document_not_found");
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("409 document_not_completed releases both reserved holds at 0", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture({ status: "processing" }));
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "new text" });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("document_not_completed");
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("409 document_scanning releases both reserved holds at 0", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(
+      textDocFixture({ dlpScanState: "scanning" }),
+    );
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "new text" });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("document_scanning");
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("400 dlp_placeholder_edit releases both reserved holds at 0", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(
+      textDocFixture({
+        dlpScannedAt: new Date("2026-09-01T00:00:00Z"),
+        dlpScanState: "scanned",
+      }),
+    );
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "Il cliente [PERSON_1] abita qui." });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("dlp_placeholder_edit");
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("pre-dispatch provider.put failure returns 500 and releases both holds exactly once", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    mockProviderPut.mockRejectedValueOnce(new Error("S3 503"));
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "the edited text" });
+
+    expect(res.status).toBe(500);
+    expect(mockSettleCostHold).toHaveBeenCalledTimes(2);
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(1, "cost-1", 0, { holdKind: "cost" });
+    expect(mockSettleCostHold).toHaveBeenNthCalledWith(2, "token-1", 0, { holdKind: "tokens" });
+  });
+
+  it("202 response with a later dispatch rejection issues zero settleCostHold calls", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    fetchSpy.mockRejectedValueOnce(new Error("ECONNREFUSED-mock"));
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "the edited text" });
+
+    expect(res.status).toBe(202);
+    await waitFor(
+      () =>
+        (prisma.document.update as jest.Mock).mock.calls.some(
+          (c: any[]) => c[0]?.data?.status === "failed",
+        ),
+      2000,
+    );
+    expect(mockSettleCostHold).not.toHaveBeenCalled();
+  });
 });
