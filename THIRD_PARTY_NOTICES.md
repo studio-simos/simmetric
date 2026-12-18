@@ -147,7 +147,7 @@ into both artifacts (`stageRuntimeLibs`), not only on hosts that lack a soname.
 | `liburing2` | 2.1-2build1 | LGPL-2.1-only | https://archive.ubuntu.com/ubuntu/ (jammy) |
 | `libreadline8` | 8.1.2-1 | GPL-3.0-or-later | https://archive.ubuntu.com/ubuntu/ (jammy) |
 | `libsasl2-2` | 2.1.27+dfsg2-3ubuntu1.4 | CMU Cyrus SASL License | https://archive.ubuntu.com/ubuntu/ (jammy) |
-| `libatomic1` | 12.3.0-1ubuntu1~22.04.3 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://archive.ubuntu.com/ubuntu/ (jammy) |
+| `libatomic1` | 12.3.0-1ubuntu1~22.04.5 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://archive.ubuntu.com/ubuntu/ (jammy) |
 | `libssl3` | 3.0.2-0ubuntu1.31 | Apache-2.0 | https://archive.ubuntu.com/ubuntu/ (jammy) |
 
 PostgreSQL, pgvector and the client tools are redistributed under the

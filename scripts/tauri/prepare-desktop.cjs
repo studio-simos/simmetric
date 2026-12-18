@@ -156,9 +156,9 @@ const RUNTIME_LIB_ARTIFACTS = [
   },
   {
     id: 'libatomic1',
-    version: '12.3.0-1ubuntu1~22.04.3',
-    sha256: '56573c81b5dd84817882400cfea49fe671f5e6cfdd0f88b5d3a894c08b150462',
-    url: 'https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-12/libatomic1_12.3.0-1ubuntu1%7e22.04.3_amd64.deb',
+    version: '12.3.0-1ubuntu1~22.04.5',
+    sha256: 'fc9bf713bea6a2bf6c7a5e9a1b7bdd3c40e2089eb88ad45cd3178a8ce8560272',
+    url: 'https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-12/libatomic1_12.3.0-1ubuntu1%7e22.04.5_amd64.deb',
     prefixes: ['libatomic.so'],
   },
   {
