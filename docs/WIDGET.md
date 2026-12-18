@@ -69,7 +69,7 @@ Add the container element and the loader script to your website HTML:
 <script src="https://your-simmetric-chat.com/widget/WIDGET_ID.js" data-target="sc-widget"></script>
 ```
 
-The loader reads the id from the container's `data-widget-id` and mounts the iframe into the element named by the script's `data-target` attribute — both are required; a `?widgetId=` query string on `/widget/loader.js` is not a supported form and will not boot the widget. The same snippet is produced by the in-app embed settings panel. The script is first-party (same deployment as the API), so the generated snippet carries no `integrity` hash — SRI is only meaningful if you re-host `WIDGET_ID.js` behind a CDN or proxy, in which case pin your own hash and keep `crossorigin="anonymous"`.
+The loader reads the id from the container's `data-widget-id` and mounts the iframe into the element named by the script's `data-target` attribute — both are required; a `?widgetId=` query string on `/widget/loader.js` is not a supported form and will not boot the widget. The same snippet is produced by the in-app embed settings panel. The script is first-party (same deployment as the API), so the generated snippet carries no `integrity` hash — SRI is only meaningful if you re-host `WIDGET_ID.js` behind a CDN or proxy, in which case pin your own hash and keep `crossorigin="anonymous"`. For WordPress sites, the standalone plugin repository `../simmetric-wordpress` (GPL-2.0-or-later) packages the same embed as a Gutenberg block and a `[simmetric_chat]` shortcode.
 
 ### Two-step embedding flow
 
@@ -365,3 +365,4 @@ This protocol was introduced as `simmetric:*` during the v1.0 rename. There is *
 - [Documentation index](./INDEX.md)
 - [API Reference](./API.md)
 - [Architecture](./ARCHITECTURE.md)
+- WordPress plugin: `../simmetric-wordpress` (GPL-2.0-or-later, separate repository)

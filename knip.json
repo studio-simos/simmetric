@@ -166,14 +166,6 @@
       // security-pins-check.test.cjs, which builds the require path at runtime —
       // same untraceable seam class. Per-file, never a glob.
       "scripts/security-pins-check.cjs",
-      // Phase 261: the GPL WordPress plugin lives outside the pnpm workspace and
-      // is loaded by WordPress/PHP, never by a JS import — the admin helper is
-      // enqueued by class-settings.php, the block editor script is named by
-      // block.json (`editorScript: file:./index.js`), and the zip builder is a
-      // CLI tool. Knip cannot trace any of the three. Per-file, one reason each.
-      "wordpress-plugin/assets/admin.js",
-      "wordpress-plugin/block/index.js",
-      "wordpress-plugin/tools/build-zip.mjs",
       // Phase 265: the desktop harnesses are CLI entry points under
       // `scripts/tauri/`, which the `scripts/*` entry glob does not reach.
       // spike-matrix.cjs and smoke-desktop.cjs are invoked by hand/CI and import
