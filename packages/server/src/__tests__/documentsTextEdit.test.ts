@@ -1122,3 +1122,65 @@ describe("PUT /api/documents/:documentId/text — hold release on pre-dispatch a
     expect(mockSettleCostHold).not.toHaveBeenCalled();
   });
 });
+
+// =========================================================================
+// ADV-07 (D-04) — attach call sites forward the dispatch identity as the
+// third argument unconditionally; the facade owns the legacy two-argument
+// provider call when no dispatch was minted.
+// =========================================================================
+describe("PUT /api/documents/:documentId/text — attach call arity (ADV-07)", () => {
+  beforeEach(() => {
+    mockReserveIngestHold.mockReset().mockResolvedValue({
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 12,
+      dispatchId: "d-1",
+    });
+    mockAttachHoldToDocument.mockReset().mockResolvedValue(undefined);
+    mockSettleCostHold.mockReset().mockResolvedValue(undefined);
+    mockFindPendingHoldByDocumentId.mockReset().mockResolvedValue(null);
+    mockSettleIngestHold.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("minted dispatchId: both walls attach with three arguments and the dispatch identity", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "the edited text" });
+
+    expect(res.status).toBe(202);
+    expect(mockAttachHoldToDocument).toHaveBeenCalledTimes(2);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toEqual(["cost-1", DOC_ID, "d-1"]);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toEqual(["token-1", DOC_ID, "d-1"]);
+    await waitFor(() => fetchSpy.mock.calls.length > 0);
+  });
+
+  it("no dispatchId minted: both walls attach with three arguments and undefined third; multipart dispatchId absent", async () => {
+    mockReserveIngestHold.mockResolvedValue({
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 1,
+    });
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(textDocFixture());
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "the edited text" });
+
+    expect(res.status).toBe(202);
+    expect(mockAttachHoldToDocument).toHaveBeenCalledTimes(2);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toEqual(["cost-1", DOC_ID, undefined]);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toEqual(["token-1", DOC_ID, undefined]);
+    await waitFor(() => fetchSpy.mock.calls.length > 0);
+    const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+    const formData = dispatchInit.body as FormData;
+    expect(formData.get("dispatchId")).toBeNull();
+  });
+});

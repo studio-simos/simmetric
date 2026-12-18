@@ -791,3 +791,119 @@ describe("POST /api/documents/upload — hold release on pre-dispatch failures (
     expect(mockSettleCostHold).not.toHaveBeenCalled();
   });
 });
+
+// =========================================================================
+// ADV-07 (D-04) — attach call sites forward the dispatch identity as the
+// third argument unconditionally; the facade owns the legacy two-argument
+// provider call when no dispatch was minted.
+// =========================================================================
+describe("POST /api/documents/upload — attach call arity (ADV-07)", () => {
+  let fetchSpy: jest.SpyInstance;
+
+  const waitForFetch = async (timeoutMs = 2000, stepMs = 10): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (fetchSpy.mock.calls.length === 0) {
+      if (Date.now() > deadline) {
+        throw new Error("waitForFetch: collector fetch was not invoked before timeout");
+      }
+      await new Promise((r) => setTimeout(r, stepMs));
+    }
+  };
+
+  beforeEach(() => {
+    mockReserveIngestHold.mockReset().mockResolvedValue({
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 12,
+      dispatchId: "d-1",
+    });
+    mockAttachHoldToDocument.mockReset().mockResolvedValue(undefined);
+    mockSettleCostHold.mockReset().mockResolvedValue(undefined);
+    mockFindPendingHoldByDocumentId.mockReset().mockResolvedValue(null);
+    mockSettleIngestHold.mockReset().mockResolvedValue(undefined);
+    mockProviderPut.mockReset().mockResolvedValue({ key: "k", size: 5 });
+    mockProviderDelete.mockReset().mockResolvedValue(undefined);
+    mockGetStorageProvider.mockReset().mockResolvedValue({
+      put: mockProviderPut,
+      get: jest.fn().mockResolvedValue(Buffer.from("hello")),
+      getReadStream: jest.fn(),
+      delete: mockProviderDelete,
+      exists: jest.fn(),
+    });
+    fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ chunkCount: 0 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }) as unknown as Response,
+    );
+    (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
+      if (args?.where?.id === adminWithWorkspaceAccess.id) return Promise.resolve(adminWithWorkspaceAccess);
+      return Promise.resolve(null);
+    });
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      ...workspaceFixture(true),
+      organizationId: "22222222-2222-4222-8222-222222222222",
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      if (args?.where?.userId === adminWithWorkspaceAccess.id && args?.where?.workspaceId === WS_ID) {
+        return Promise.resolve({ userId: adminWithWorkspaceAccess.id, workspaceId: WS_ID });
+      }
+      return Promise.resolve(null);
+    });
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.document.create as jest.Mock).mockImplementation((args: any) =>
+      Promise.resolve({ id: "doc-new", workspaceId: WS_ID, ...args.data }),
+    );
+    (prisma.document.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    (prisma.document.update as jest.Mock).mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  it("minted dispatchId: both walls attach with three arguments and the dispatch identity", async () => {
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .post("/api/documents/upload")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("hello"), { filename: "ok.txt", contentType: "text/plain" })
+      .field("workspaceId", WS_ID);
+
+    expect(res.status).toBe(201);
+    expect(mockAttachHoldToDocument).toHaveBeenCalledTimes(2);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toEqual(["cost-1", "doc-new", "d-1"]);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toEqual(["token-1", "doc-new", "d-1"]);
+    await waitForFetch();
+    const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+    const formData = dispatchInit.body as FormData;
+    expect(formData.get("dispatchId")).toBe("d-1");
+  });
+
+  it("no dispatchId minted: both walls attach with three arguments and undefined third; multipart dispatchId absent", async () => {
+    mockReserveIngestHold.mockResolvedValue({
+      costHoldId: "cost-1",
+      tokenHoldId: "token-1",
+      estimateCents: 1,
+    });
+    const token = generateTestToken(adminWithWorkspaceAccess.id);
+    const res = await request(app)
+      .post("/api/documents/upload")
+      .set("Authorization", `Bearer ${token}`)
+      .attach("file", Buffer.from("hello"), { filename: "ok.txt", contentType: "text/plain" })
+      .field("workspaceId", WS_ID);
+
+    expect(res.status).toBe(201);
+    expect(mockAttachHoldToDocument).toHaveBeenCalledTimes(2);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[0]).toEqual(["cost-1", "doc-new", undefined]);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toHaveLength(3);
+    expect(mockAttachHoldToDocument.mock.calls[1]).toEqual(["token-1", "doc-new", undefined]);
+    await waitForFetch();
+    const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
+    const formData = dispatchInit.body as FormData;
+    expect(formData.get("dispatchId")).toBeNull();
+  });
+});

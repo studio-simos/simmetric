@@ -982,17 +982,12 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     // Phase 216 (D-03): attach the dispatch hold to its row — the collector's
     // terminal callback (PUT /:documentId/status) resolves the hold by
     // documentId and settles it (D-02 metering loop). No-op unlimited.
-    // Phase 37 (MONEY-07): attach with the dispatch identity when minted so
-    // the hold claim verifies the persisted dispatchId; legacy absent keeps
-    // the exact two-argument call shape.
-    if (dispatchId === undefined) {
-      await attachHoldToDocument(costHoldId, document.id);
-      // quick QT-4: the token-wall hold keys the SAME callback settle
-      await attachHoldToDocument(tokenHoldId, document.id);
-    } else {
-      await attachHoldToDocument(costHoldId, document.id, dispatchId);
-      await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
-    }
+    // Phase 37 (MONEY-07) / ADV-07 (D-04): attach always forwards the
+    // dispatch identity (possibly undefined) as the third argument; the
+    // facade owns the legacy two-argument provider call when none was minted.
+    await attachHoldToDocument(costHoldId, document.id, dispatchId);
+    // quick QT-4: the token-wall hold keys the SAME callback settle
+    await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
 
     // Phase 184 (SAAS-03, T-184-06): put AFTER the row lands — an interrupted
     // put leaves a recoverable pending/failed row (never corrupt), and a
@@ -1384,15 +1379,12 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
     }
     // Phase 216 (D-02): attach the hold to the row for the collector
     // re-dispatch's terminal callback (same settle arm as the first dispatch).
-    // Phase 37 (MONEY-07): attach with the dispatch identity when minted.
-    if (dispatchId === undefined) {
-      await attachHoldToDocument(costHoldId, document.id);
-      // quick QT-4: the token-wall hold keys the same callback settle
-      await attachHoldToDocument(tokenHoldId, document.id);
-    } else {
-      await attachHoldToDocument(costHoldId, document.id, dispatchId);
-      await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
-    }
+    // Phase 37 (MONEY-07) / ADV-07 (D-04): attach always forwards the dispatch
+    // identity (possibly undefined); the facade owns the legacy two-argument
+    // provider call when none was minted.
+    await attachHoldToDocument(costHoldId, document.id, dispatchId);
+    // quick QT-4: the token-wall hold keys the same callback settle
+    await attachHoldToDocument(tokenHoldId, document.id, dispatchId);
     // api-design sweep (2026-09-24): optional optimistic concurrency — the
     // caller MAY pass `If-Match: "<updatedAt>"` (the value every serialized
     // row carries) to refuse silent last-write-wins over a concurrent edit.
