@@ -413,6 +413,20 @@ it("in modifica mostra la credenziale configurata senza precompilarla", async ()
   expect(document.body.textContent).not.toContain("Bearer x");
 });
 
+it("WR-03: in modifica OAuth→static richiede una credenziale (non riusa il blob OAuth)", async () => {
+  const router = renderEditPage("c2");
+
+  expect(await screen.findByLabelText("Nome")).toHaveProperty("value", "Wiki");
+  fireEvent.click(screen.getByLabelText("Chiave API statica"));
+  // The OAuth token blob must not read as a configured static credential.
+  expect(screen.queryByText(/già configurata/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("Inserisci la credenziale");
+  expect(writeTo("/mcp-connections/c2")).toHaveLength(0);
+  expect(router.state.location.pathname).toBe("/mcp-connections/c2/edit");
+});
+
 it("in modifica una connessione OAuth mostra provider e scope e non il campo credenziale", async () => {
   renderEditPage("c2");
 

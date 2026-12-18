@@ -184,6 +184,10 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
   // OAuth credentials are not ours to rewrite from a rename: the field stays
   // off the wire entirely, so the stored row keeps what it had.
   const isOauthRow = connection?.authType === "oauth";
+  // WR-03: only a static row's stored blob is a reusable static credential —
+  // an OAuth token blob is not, so an OAuth→static switch must type one.
+  const hasReusableStaticCredential =
+    connection?.authType === "static" && Boolean(connection.hasCredential);
   // Phase 270 (CONN-04 D-10): advisory warning only — the server PUT remains
   // authoritative and clears the grant in the same update.
   const oauthRetargetWarning =
@@ -219,8 +223,9 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
       return;
     }
     // quick 261117-stu: a static connection needs a credential the first time.
-    // On edit, an existing blob means an empty input keeps it.
-    if (authMode === "static" && credential.length === 0 && !connection?.hasCredential) {
+    // On edit, an existing STATIC blob means an empty input keeps it (WR-03:
+    // an OAuth blob is not a static credential and cannot satisfy this).
+    if (authMode === "static" && credential.length === 0 && !hasReusableStaticCredential) {
       setError(t("settings.mcp.dialog.credentialRequired"));
       return;
     }
@@ -594,7 +599,7 @@ export function McpConnectionFormPage({ connectionId }: { connectionId?: string 
                 onChange={(event) => setCredential(event.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                {connection?.hasCredential
+                {hasReusableStaticCredential
                   ? t("settings.mcp.dialog.credentialConfigured")
                   : t("settings.mcp.dialog.credentialHint")}
               </p>
