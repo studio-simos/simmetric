@@ -100,6 +100,32 @@ describe("buildEmbedSnippet", () => {
     expect(snippet).toContain('data-bot-name="Simmetric"');
     expect(snippet).toContain('data-position="bottom-left"');
     expect(snippet).toContain('src="https://chat.example/widget/w1.js"');
+    // G-271-8: the container carries the canonical fixed overlay geometry with
+    // the widget's left corner (and never the opposite side).
+    expect(snippet).toContain(
+      'style="position: fixed; bottom: 0; left: 0; width: min(400px, calc(100% - 40px)); height: min(600px, calc(100% - 96px)); z-index: 9999; border: none; pointer-events: none;"',
+    );
+    expect(snippet).not.toContain("right: 0");
+  });
+
+  it("lo script bottom-right ancora il container a destra con la stessa geometria fissa", () => {
+    const snippet = buildEmbedSnippet({
+      style: "script",
+      widget: { ...WIDGET, position: "bottom-right" },
+      serviceUrl: "https://chat.example",
+      appName: null,
+      fallbackColor: null,
+    });
+    expect(snippet).toContain(
+      'style="position: fixed; bottom: 0; right: 0; width: min(400px, calc(100% - 40px)); height: min(600px, calc(100% - 96px)); z-index: 9999; border: none; pointer-events: none;"',
+    );
+    expect(snippet).not.toContain("left: 0");
+    expect(snippet).toContain("width: min(400px, calc(100% - 40px))");
+    expect(snippet).toContain("height: min(600px, calc(100% - 96px))");
+    expect(snippet).toContain("z-index: 9999");
+    expect(snippet).toContain("border: none");
+    expect(snippet).toContain("pointer-events: none");
+    expect(snippet).toContain('data-position="bottom-right"');
   });
 
   it("lo script non stampa il colore globale come se fosse del widget", () => {

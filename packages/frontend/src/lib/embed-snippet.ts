@@ -72,6 +72,12 @@ function iframeSnippet(input: EmbedSnippetInput): string {
 
 function scriptSnippet(input: EmbedSnippetInput): string {
   const { widget } = input;
+  // G-271-8: restore the canonical legacy fixed-overlay container geometry
+  // (lost in 153b61f43 / phase 238-02) so the iframe is a viewport-anchored box
+  // instead of a normal-flow 300x157 element inside any positioned block. The
+  // side is derived from the normalized position union with fixed literals —
+  // never the raw widget.position value interpolated into the style.
+  const side = widget.position === "bottom-left" ? "left: 0" : "right: 0";
   // The global colour is deliberately absent here: it is a page default, not
   // the widget's own branding, and stamping it as the widget's would lie.
   const attributes = [
@@ -85,7 +91,7 @@ function scriptSnippet(input: EmbedSnippetInput): string {
     .join(" ");
   const src = `${input.serviceUrl}/widget/${encodeURIComponent(widget.id)}.js`;
   return `${comment(widget, input.appName)}
-<div id="sc-widget" ${attributes}></div>
+<div id="sc-widget" ${attributes} style="position: fixed; bottom: 0; ${side}; width: min(400px, calc(100% - 40px)); height: min(600px, calc(100% - 96px)); z-index: 9999; border: none; pointer-events: none;"></div>
 <script src="${escapeHtml(src)}" data-target="sc-widget"></script>`;
 }
 

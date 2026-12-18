@@ -155,6 +155,9 @@ it("lo stile script usa la posizione e il branding del widget", async () => {
   expect(snippet.textContent).toContain('data-position="bottom-left"');
   expect(snippet.textContent).toContain('data-logo-url="https://cdn.example/logo.png"');
   expect(snippet.textContent).not.toContain("<iframe");
+  // G-271-8: the script container carries the canonical fixed overlay style.
+  expect(snippet.textContent).toContain("position: fixed; bottom: 0; left: 0;");
+  expect(snippet.textContent).toContain("pointer-events: none");
 });
 
 it("il colore globale è solo un ripiego per l'iframe", async () => {
