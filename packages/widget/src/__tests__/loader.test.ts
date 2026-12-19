@@ -25,11 +25,12 @@ import { getWidgetConfig } from "../services/widgetApi";
 const mockedGetWidgetConfig = getWidgetConfig as jest.Mock;
 
 const app = createApp();
+const TEST_WIDGET_ID = "11111111-1111-4111-8111-111111111111";
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockedGetWidgetConfig.mockResolvedValue({
-    id: "widget-1",
+    id: TEST_WIDGET_ID,
     name: "x",
     isActive: true,
     workspaceId: "ws-1",
@@ -773,7 +774,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
   };
 
   const baseFixture = {
-    id: "widget-1",
+    id: TEST_WIDGET_ID,
     name: "x",
     isActive: true,
     workspaceId: "ws-1",
@@ -797,7 +798,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test A (SC2 round-trip): spaces, &, accents round-trip byte-exact through the JSON block", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1?locale=en");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=en`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -809,7 +810,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       ...baseFixture,
       localizedTexts: { en: { welcomeMessage: "Hi </script><script>alert(1)</script> world" } },
     });
-    const res = await request(app).get("/widget/widget-1?locale=en");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=en`);
 
     expect(res.status).toBe(200);
     // The served HTML must contain the escaped form, never a literal </script> from the payload
@@ -820,7 +821,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test C (D-01 retirement): no data-* attributes remain in the served HTML", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1?locale=en");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=en`);
 
     expect(res.status).toBe(200);
     expect(res.text).not.toContain("data-welcome-message");
@@ -833,7 +834,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
   it("Test D (SC5 explicit override wins): ?locale=de beats Accept-Language fr-FR", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
     const res = await request(app)
-      .get("/widget/widget-1?locale=de")
+      .get(`/widget/${TEST_WIDGET_ID}?locale=de`)
       .set("Accept-Language", "fr-FR");
 
     expect(res.status).toBe(200);
@@ -844,7 +845,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
   it("Test E (Accept-Language detection): absent ?locale= is treated as absent — de-DE browser gets de", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
     const res = await request(app)
-      .get("/widget/widget-1")
+      .get(`/widget/${TEST_WIDGET_ID}`)
       .set("Accept-Language", "de-DE,de;q=0.9,en;q=0.8");
 
     expect(res.status).toBe(200);
@@ -854,7 +855,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test F (fallbackLocale tier): no query, no Accept-Language → fallbackLocale it + its texts", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -864,20 +865,20 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test G (SC3 <html lang>): derives from resolved locale for zh, de, es", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const zh = await request(app).get("/widget/widget-1?locale=zh");
+    const zh = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=zh`);
     expect(zh.text).toMatch(/<html lang="zh">/);
 
-    const de = await request(app).get("/widget/widget-1?locale=de");
+    const de = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=de`);
     expect(de.text).toMatch(/<html lang="de">/);
 
-    const es = await request(app).get("/widget/widget-1?locale=es");
+    const es = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=es`);
     expect(es.text).toMatch(/<html lang="es">/);
   });
 
   it("Test H (invalid ?locale= falls through): ?locale=xx + Accept-Language fr → fr", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
     const res = await request(app)
-      .get("/widget/widget-1?locale=xx")
+      .get(`/widget/${TEST_WIDGET_ID}?locale=xx`)
       .set("Accept-Language", "fr");
 
     expect(res.status).toBe(200);
@@ -888,18 +889,18 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
   it("Test I (suggestedQuestions resolved + tri-state): block carries resolver output, not the raw map", async () => {
     // ?locale=de → de list
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const de = await request(app).get("/widget/widget-1?locale=de");
+    const de = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=de`);
     expect(JSON.parse(extractBlock(de.text)).suggestedQuestions).toEqual(["Was ist das?"]);
 
     // ?locale=fr (no fr tier) → per-index fallback to en list
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const fr = await request(app).get("/widget/widget-1?locale=fr");
+    const fr = await request(app).get(`/widget/${TEST_WIDGET_ID}?locale=fr`);
     expect(JSON.parse(extractBlock(fr.text)).suggestedQuestions).toEqual(["What's this?"]);
   });
 
   it("Test J (G-128-2): blockConfig.hostFab is true when ?hostFab=1 is passed (real embed)", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1?hostFab=1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}?hostFab=1`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -908,7 +909,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test K (G-128-2): blockConfig.hostFab is false when the param is absent (preview pane)", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -921,7 +922,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       credits: { enabled: false, label: "X", url: "https://x.example" },
       whiteLabel: true,
     });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -931,7 +932,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test M (130-01, D-02/D-03): blockConfig.credits null + whiteLabel false when absent from the API response", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -947,7 +948,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       leadCaptureTiming: "timeout",
       leadCaptureTimeoutSeconds: 45,
     });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -958,7 +959,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test MZ6-B (260917-mz6): defensive fallbacks when the API response lacks the fields (null / 'end' / null)", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -980,7 +981,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
     });
     // URL-encoded '["/pricing/*"]'
     const res = await request(app).get(
-      "/widget/widget-1?autoOpenUrlPatterns=%5B%22%2Fpricing%2F*%22%5D",
+      `/widget/${TEST_WIDGET_ID}?autoOpenUrlPatterns=%5B%22%2Fpricing%2F*%22%5D`,
     );
 
     expect(res.status).toBe(200);
@@ -993,7 +994,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       ...baseFixture,
       autoOpenUrlPatterns: '["/db-pattern/*"]',
     });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1005,7 +1006,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       ...baseFixture,
       exitIntentEnabled: false,
     });
-    const res = await request(app).get("/widget/widget-1?exitIntentEnabled=1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}?exitIntentEnabled=1`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1017,7 +1018,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       ...baseFixture,
       exitIntentEnabled: true,
     });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1031,7 +1032,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       ...baseFixture,
       exitIntentEnabled: true,
     });
-    const res = await request(app).get("/widget/widget-1?exitIntentEnabled=0");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}?exitIntentEnabled=0`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1043,7 +1044,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       ...baseFixture,
       exitIntentEnabled: false,
     });
-    const res = await request(app).get("/widget/widget-1?exitIntentEnabled=true");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}?exitIntentEnabled=true`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1053,12 +1054,12 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
   it("Test T (260826-p0d): existing ?autoOpenDelay behavior is unchanged (query > DB + DB fallback)", async () => {
     // Query wins
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture, autoOpenDelay: 10 });
-    const withQuery = await request(app).get("/widget/widget-1?autoOpenDelay=5");
+    const withQuery = await request(app).get(`/widget/${TEST_WIDGET_ID}?autoOpenDelay=5`);
     expect(JSON.parse(extractBlock(withQuery.text)).autoOpenDelay).toBe(5);
 
     // Absent query → DB fallback
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture, autoOpenDelay: 10 });
-    const noQuery = await request(app).get("/widget/widget-1");
+    const noQuery = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
     expect(JSON.parse(extractBlock(noQuery.text)).autoOpenDelay).toBe(10);
   });
 
@@ -1109,7 +1110,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
   // served by the static middleware mounted before the loader routes.
 
   it("Test Y (188-03, D-11): iframe HTML <head> carries the favicon <link> to /widget/favicon.svg", async () => {
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     // The favicon link lives inside <head>, before </head>
@@ -1136,7 +1137,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       ...baseFixture,
       privacyUrl: "https://example.com/privacy",
     });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1145,7 +1146,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
 
   it("Test QOH-B (260917-qoh): defensive fallback — blockConfig.privacyUrl is null when the API response lacks the field", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1156,7 +1157,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
   // bake a coherent days/1 pair (the D-04 24h default).
   it("Test PRZ-A (261116-prz): blockConfig resolves a fixture without the pair to days/1", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...baseFixture });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     expect(res.text).toContain('"chatMemoryMode":"days"');
@@ -1172,7 +1173,7 @@ describe("GET /widget/:widgetId (iframe HTML)", () => {
       chatMemoryMode: "hours",
       chatMemoryValue: 12,
     });
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1210,10 +1211,10 @@ describe("261020-v7b — bookingShowMode in the baked block", () => {
     const res = await request(app).get("/widget/probe.js");
     // LOADER_JS reads the blockConfig baked by the iframe route — this pin
     // checks the ROUTE emits the field (the loader route handler's block
-    // building runs per-request; a 404-config fixture still bakes the
-    // field with the defensive "inline" fallback).
+    // building runs per-request with the mocked config fixture; config
+    // failures now answer a status instead of baking the block).
     void res;
-    const iframe = await request(app).get("/widget/missing-key");
+    const iframe = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
     expect(iframe.text).toContain('bookingShowMode');
   });
 });
@@ -1227,7 +1228,7 @@ describe("261117-fqz — embedOrigin injection and the 403 boot gate", () => {
   };
 
   const fixture = {
-    id: "widget-1",
+    id: TEST_WIDGET_ID,
     name: "x",
     isActive: true,
     workspaceId: "ws-1",
@@ -1243,7 +1244,7 @@ describe("261117-fqz — embedOrigin injection and the 403 boot gate", () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...fixture });
 
     const res = await request(app)
-      .get("/widget/widget-1")
+      .get(`/widget/${TEST_WIDGET_ID}`)
       .set("Referer", "https://customer.example/page?q=1");
 
     expect(res.status).toBe(200);
@@ -1254,7 +1255,7 @@ describe("261117-fqz — embedOrigin injection and the 403 boot gate", () => {
   it("injects null when the request carries no referrer (cannot decide)", async () => {
     mockedGetWidgetConfig.mockResolvedValue({ ...fixture });
 
-    const res = await request(app).get("/widget/widget-1");
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
 
     expect(res.status).toBe(200);
     const block = JSON.parse(extractBlock(res.text));
@@ -1265,7 +1266,7 @@ describe("261117-fqz — embedOrigin injection and the 403 boot gate", () => {
     mockedGetWidgetConfig.mockRejectedValue({ response: { status: 403 } });
 
     const res = await request(app)
-      .get("/widget/widget-1")
+      .get(`/widget/${TEST_WIDGET_ID}`)
       .set("Referer", "https://evil.example/page");
 
     expect(res.status).toBe(403);

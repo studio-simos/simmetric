@@ -6,6 +6,7 @@
 import { Router, type Request, type Response } from "express";
 import { getWidgetConfig } from "../services/widgetApi";
 import { deriveVisitorOrigin } from "../utils/visitorOrigin";
+import { isWidgetId } from "../utils/widgetId";
 import { logger } from "../utils/logger";
 import { buildWidgetCsp, widgetRequestOrigin } from "../csp";
 import { isOriginAllowed, resolveWidgetAllowedOrigins } from "../cors";
@@ -829,6 +830,15 @@ router.get("/:widgetId.js", async (req: Request<{ widgetId: string }>, res: Resp
 router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Response) => {
   const widgetId = req.params.widgetId;
 
+  // WR-03 (CLEAN-06): reject malformed ids before any config fetch. The id is
+  // interpolated into the internal config URL and used as a cache key, so an
+  // invalid shape must never reach the API client. 404 avoids enumerating
+  // whether a widget with another id exists.
+  if (!isWidgetId(widgetId)) {
+    res.status(404).json({ error: "Widget not found" });
+    return;
+  }
+
   // Quick 261117-fqz: the visitor origin comes from the browser-set `Referer`
   // on THIS iframe document GET — the only trustworthy embedder signal (the
   // sandboxed iframe's own API calls are opaque). It rides the config fetch
@@ -844,6 +854,9 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
         ? await getWidgetConfig(widgetId)
         : await getWidgetConfig(widgetId, visitorOrigin);
   } catch (err: any) {
+    // WR-03 (CLEAN-06): every failure arm returns before block building and
+    // CSP header setting, so a config failure can never serve a 200 HTML shell
+    // (default branding + unrestricted `frame-ancestors *`).
     // Quick 261117-fqz: a 403 means the server denied this embedder origin —
     // answer with an empty body so the iframe never boots. No user-facing
     // string is invented; the denial is a loader-level gate.
@@ -851,7 +864,18 @@ router.get("/:widgetId", async (req: Request<{ widgetId: string }>, res: Respons
       res.status(403).end();
       return;
     }
+    // Same mapping shapes as routes/config.ts and routes/session.ts.
+    if (err?.response?.status === 402) {
+      res.status(503).json({ error: "Widget disabled" });
+      return;
+    }
+    if (err?.response?.status === 404) {
+      res.status(404).json({ error: "Widget not found" });
+      return;
+    }
     logger.error("[widget/loader] Failed to fetch widget config for iframe", { error: err.message });
+    res.status(502).json({ error: "Widget unavailable" });
+    return;
   }
 
   // Read query params passed by loader JS (overrides from parent page, lower priority than API config)

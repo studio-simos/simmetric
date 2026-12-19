@@ -18,10 +18,11 @@ import { getWidgetConfig } from "../services/widgetApi";
 import { buildWidgetCsp, isPlainOrigin } from "../csp";
 
 const mockedGetWidgetConfig = getWidgetConfig as jest.Mock;
+const TEST_WIDGET_ID = "11111111-1111-4111-8111-111111111111";
 const app = createApp();
 
 const baseConfig = {
-  id: "widget-1",
+  id: TEST_WIDGET_ID,
   name: "x",
   isActive: true,
   workspaceId: "ws-1",
@@ -192,7 +193,7 @@ describe("Phase 260 — script-src pin (WIDGET-02)", () => {
 describe("GET /widget/:widgetId — CSP header", () => {
   it("emits the scoped policy with the request origin", async () => {
     const res = await request(app)
-      .get("/widget/widget-1")
+      .get(`/widget/${TEST_WIDGET_ID}`)
       .set("Host", "widget.example.com")
       .set("X-Forwarded-Proto", "https");
 
