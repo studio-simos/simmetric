@@ -1,6 +1,6 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-19T11:32:36+01:00
+**Generated:** 2026-12-19T11:34:52+01:00
 **Command:** `pnpm licenses list --json --prod`
 **Total packages:** 963
 
@@ -424,13 +424,13 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @types/lodash | 4.17.28 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/lodash | — |
 | MIT | @types/mdast | 4.0.4 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/mdast | — |
 | MIT | @types/ms | 2.1.0 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/ms | — |
-| MIT | @types/node | 18.19.130, 24.19.4, 25.9.12, 26.6.11 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node | — |
+| MIT | @types/node | 18.19.130, 24.19.4, 25.9.12, 26.6.12 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node | — |
 | MIT | @types/node-fetch | 2.6.13 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node-fetch | — |
 | MIT | @types/node-int64 | 0.4.32 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node-int64 | — |
 | MIT | @types/pg | 8.23.1 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/pg | — |
 | MIT | @types/prismjs | 1.26.6 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/prismjs | — |
 | MIT | @types/q | 1.5.8 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/q | — |
-| MIT | @types/react | 19.3.3 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/react | — |
+| MIT | @types/react | 19.3.4 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/react | — |
 | MIT | @types/react-dom | 19.3.0 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/react-dom | — |
 | MIT | @types/thrift | 0.10.17 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/thrift | — |
 | MIT | @types/triple-beam | 1.3.5 | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/triple-beam | — |
@@ -914,7 +914,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | trim-lines | 3.0.1 | https://github.com/wooorm/trim-lines#readme | Titus Wormer |
 | MIT | triple-beam | 1.4.1 | https://github.com/winstonjs/triple-beam#readme | Charlie Robbins |
 | MIT | trough | 2.2.0 | https://github.com/wooorm/trough#readme | Titus Wormer |
-| MIT | tsx | 4.23.15 | https://tsx.hirok.io | Hiroki Osame |
+| MIT | tsx | 4.23.16 | https://tsx.hirok.io | Hiroki Osame |
 | MIT | turndown | 7.2.5 | https://github.com/mixmark-io/turndown#readme | Dom Christie |
 | MIT | tw-animate-css | 1.5.0 | https://github.com/Wombosvideo/tw-animate-css#readme | Luca Bosin |
 | MIT | type-is | 1.6.18, 2.1.0 | https://github.com/jshttp/type-is#readme | — |
