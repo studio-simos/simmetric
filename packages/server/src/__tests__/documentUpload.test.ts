@@ -88,6 +88,8 @@ mockSettleCostHold.mockResolvedValue(undefined);
 mockFindPendingHoldByDocumentId.mockResolvedValue(null);
 mockSettleIngestHold.mockResolvedValue(undefined);
 
+import fs from "fs";
+import path from "path";
 import request from "supertest";
 import { createApp } from "../index";
 import {
@@ -101,6 +103,7 @@ import {
 } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
+import { setQuotaEnforcer } from "../middleware/license";
 import { extractTextFromImage } from "../services/ragOcrService";
 import { logEvent } from "../services/eventLogService";
 // Mock-surface handles (jest.mock factories hoist above the imports — the
@@ -115,6 +118,40 @@ const app = createApp();
 // rather than being rejected with 400 "Invalid workspaceId".
 const WS_ID = "11111111-1111-4111-8111-111111111111";
 const PROJECT_ID = "proj-1";
+
+// Phase 271.1 (CLEAN-03/04): attached-file cleanup assertions — multer's disk
+// storage writes into the cwd-relative UPLOADS_DIR, so tests inspect that
+// directory for the unique per-test filename token.
+const UPLOADS_DIR = path.resolve("storage/uploads");
+
+function filesMatching(token: string): string[] {
+  if (!fs.existsSync(UPLOADS_DIR)) return [];
+  return fs.readdirSync(UPLOADS_DIR).filter((name) => name.includes(token));
+}
+
+function cleanupMatching(token: string): void {
+  for (const name of filesMatching(token)) {
+    try {
+      fs.unlinkSync(path.join(UPLOADS_DIR, name));
+    } catch {
+      /* best-effort test cleanup */
+    }
+  }
+}
+
+async function flushResponseLifecycle(): Promise<void> {
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+function uniqueToken(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function unlinkCallsFor(spy: jest.SpyInstance, fragment: string): unknown[][] {
+  return spy.mock.calls.filter(
+    (call) => typeof call[0] === "string" && call[0].includes(fragment),
+  );
+}
 
 /** Standard workspace fixture: project createdBy "other-user". */
 const workspaceFixture = (allowMemberUploads: boolean) => ({
@@ -924,5 +961,115 @@ describe("POST /api/documents/upload — attach call arity (ADV-07)", () => {
     const dispatchInit = fetchSpy.mock.calls[0][1] as RequestInit;
     const formData = dispatchInit.body as FormData;
     expect(formData.get("dispatchId")).toBe("d-1");
+  });
+});
+
+// =========================================================================
+// Phase 271.1 (CLEAN-03) — response-lifecycle temp cleanup for post-multer
+// rejections. Multer writes the file to UPLOADS_DIR before the permission /
+// quota / workspace gates run; the finish/close cleanup must unlink it on
+// 403/402/404, and a pre-multer 401 must never create a file in the first
+// place.
+// =========================================================================
+describe("POST /api/documents/upload — multer temp cleanup (CLEAN-03)", () => {
+  afterEach(() => {
+    setQuotaEnforcer(null);
+    delete (prisma as unknown as { usageSnapshot?: unknown }).usageSnapshot;
+  });
+
+  it("403 permission rejection unlinks the attached multer temp file", async () => {
+    const token = uniqueToken("leak-403");
+    const unlinkSpy = jest.spyOn(fs, "unlinkSync");
+    try {
+      const jwt = generateTestToken(noDocWriteUser.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${jwt}`)
+        .attach("file", Buffer.from("hello"), { filename: `${token}.txt`, contentType: "text/plain" })
+        .field("workspaceId", WS_ID);
+      await flushResponseLifecycle();
+
+      expect(res.status).toBe(403);
+      expect(unlinkCallsFor(unlinkSpy, token).length).toBeGreaterThan(0);
+      expect(filesMatching(token)).toEqual([]);
+    } finally {
+      unlinkSpy.mockRestore();
+      cleanupMatching(token);
+    }
+  });
+
+  it("402 storage-quota rejection unlinks the attached multer temp file", async () => {
+    const token = uniqueToken("leak-402");
+    (prisma as unknown as { usageSnapshot: unknown }).usageSnapshot = {
+      findUnique: jest.fn().mockResolvedValue(null),
+    };
+    setQuotaEnforcer(() => ({ allowed: false, limit: 1, current: 2 }));
+    const unlinkSpy = jest.spyOn(fs, "unlinkSync");
+    try {
+      const jwt = generateTestToken(regularUser.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${jwt}`)
+        .attach("file", Buffer.from("hello"), { filename: `${token}.txt`, contentType: "text/plain" })
+        .field("workspaceId", WS_ID);
+      await flushResponseLifecycle();
+
+      expect(res.status).toBe(402);
+      expect(res.body.feature).toBe("storageGb");
+      expect(unlinkCallsFor(unlinkSpy, token).length).toBeGreaterThan(0);
+      expect(filesMatching(token)).toEqual([]);
+    } finally {
+      unlinkSpy.mockRestore();
+      cleanupMatching(token);
+    }
+  });
+
+  it("404 enforced workspace-role gate rejection unlinks the attached multer temp file", async () => {
+    const token = uniqueToken("leak-404");
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue(null);
+    const previousGetSetting = (getSetting as jest.Mock).getMockImplementation();
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "WORKSPACE_ROLE_ENFORCEMENT") return { value: "true" };
+      if (key === "ALLOW_NON_ADMIN_UPLOAD") return { value: "true" };
+      if (key === "EMBEDDING_MODEL") return { value: "Xenova/all-MiniLM-L6-v2" };
+      if (key === "OCR_DEFAULT_MODEL") return { value: "glm-ocr:latest" };
+      return { value: "" };
+    });
+    const unlinkSpy = jest.spyOn(fs, "unlinkSync");
+    try {
+      const jwt = generateTestToken(regularUser.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${jwt}`)
+        .attach("file", Buffer.from("hello"), { filename: `${token}.txt`, contentType: "text/plain" })
+        .field("workspaceId", WS_ID);
+      await flushResponseLifecycle();
+
+      expect(res.status).toBe(404);
+      expect(res.body.error).toBe("Workspace not found");
+      expect(unlinkCallsFor(unlinkSpy, token).length).toBeGreaterThan(0);
+      expect(filesMatching(token)).toEqual([]);
+    } finally {
+      unlinkSpy.mockRestore();
+      cleanupMatching(token);
+      if (previousGetSetting) (getSetting as jest.Mock).mockImplementation(previousGetSetting);
+      else (getSetting as jest.Mock).mockReset();
+    }
+  });
+
+  it("401 authentication rejection runs before multer and creates no temp file", async () => {
+    const token = uniqueToken("leak-401");
+    try {
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .attach("file", Buffer.from("hello"), { filename: `${token}.txt`, contentType: "text/plain" })
+        .field("workspaceId", WS_ID);
+      await flushResponseLifecycle();
+
+      expect(res.status).toBe(401);
+      expect(filesMatching(token)).toEqual([]);
+    } finally {
+      cleanupMatching(token);
+    }
   });
 });

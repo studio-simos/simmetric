@@ -214,6 +214,21 @@ const router = Router();
  */
 function uploadSingle(field: string) {
   return (req: Request, res: Response, next: NextFunction) => {
+    // CR-03 (267-REVIEW): multer writes the file to UPLOADS_DIR before the
+    // authorization / quota / workspace gates run, so every non-success
+    // response (403 permission, 402 quota, enforced 400/403/404 workspace
+    // gate, MulterError, handler early returns) must not orphan the temp
+    // file. Attach an idempotent, best-effort cleanup to the response
+    // lifecycle before multer starts. The handler's explicit unlinks and the
+    // success-path provider.put → tmp unlink → 201 stay unchanged.
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      unlinkUploadIfPresent(req);
+    };
+    res.once("finish", cleanup);
+    res.once("close", cleanup);
     upload.single(field)(req, res, (err: unknown) => {
       if (err instanceof MulterError && err.code === "LIMIT_FILE_SIZE") {
         return sendError(res, 413, "file_too_large", "File too large", { limit: `${getEnv().MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB}MB` });
