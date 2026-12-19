@@ -608,8 +608,10 @@ async function refreshConnectionTokenLocked(
 
   const credentialsEncrypted = storedBlob ?? connection.credentialsEncrypted ?? null;
   if (!credentialsEncrypted) return null;
-  // Scopes, like the provider, are re-read: the stored value is authoritative.
-  const scopes = stored?.oauthScopes ?? connection.oauthScopes ?? null;
+  // Scopes, like the provider, are re-read: whenever the stored row exists it
+  // is authoritative (even when oauthScopes is null — provider defaults). The
+  // captured connection scopes are the fallback only when no row could be read.
+  const scopes = stored !== null ? stored.oauthScopes : (connection.oauthScopes ?? null);
   const def = resolveProvider(providerId);
   // Every status write below is a compare-and-set on the blob this attempt
   // read: a peer that stored a fresher blob meanwhile must not be marked

@@ -1030,14 +1030,18 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     (prisma.mCPConnection.update as jest.Mock).mockResolvedValue({});
   });
 
-  function stage401Connection(callToolImpl: jest.Mock, provider = "google") {
+  function stage401Connection(
+    callToolImpl: jest.Mock,
+    provider = "google",
+    scopes?: { captured: string | null; stored: string | null },
+  ) {
     (Client as jest.Mock).mockImplementation(() => ({
       connect: jest.fn(() => Promise.resolve()),
       listTools: jest.fn(() => Promise.resolve({ tools: [{ name: "tool1", description: "d" }] })),
       close: jest.fn(() => Promise.resolve()),
       callTool: callToolImpl,
     }));
-    (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue({
+    const connectRow = {
       id: CONN_401,
       name: "OAuth 401 MCP",
       url: "http://mcp-server.example.com/sse",
@@ -1046,12 +1050,21 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
       authType: "oauth",
       oauthStatus: "authorized",
       oauthProvider: provider,
-      oauthScopes: null,
+      oauthScopes: scopes ? scopes.captured : null,
       credentialsEncrypted: "iv:tag:ct",
       headers: "{}",
       projectId: null,
       workspaceId: "ws-401",
-    });
+    };
+    if (scopes) {
+      // Connect-time read captures `captured`; the refresh-time stored-row read
+      // (and the post-refresh reconnect) observes `stored`.
+      (prisma.mCPConnection.findUnique as jest.Mock)
+        .mockResolvedValueOnce(connectRow)
+        .mockResolvedValue({ ...connectRow, oauthScopes: scopes.stored });
+    } else {
+      (prisma.mCPConnection.findUnique as jest.Mock).mockResolvedValue(connectRow);
+    }
     return connectMCPServer(CONN_401).then(() => {
       // ../agent/skills is module-mocked — connectMCPServer registers through
       // the mock, so the execute closure comes from registerSkill.mock.calls.
@@ -1081,6 +1094,54 @@ describe("reactive-401 arm (D-13 / Pitfall 12 loop guard)", () => {
     expect(result.success).toBe(true);
     expect(result.data).toBe("recovered");
     expect(mockedRefreshAccessToken).toHaveBeenCalledTimes(1);
+  });
+
+  it("WR-01: stored row with oauthScopes null uses provider defaults, not the captured scopes", async () => {
+    let calls = 0;
+    const callTool = jest.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new Error("HTTP 401 Unauthorized") as Error & { code?: number };
+        err.code = 401;
+        return Promise.reject(err);
+      }
+      return Promise.resolve({ content: [{ type: "text", text: "recovered" }] });
+    });
+    await stage401Connection(callTool, "google", { captured: "scope.a", stored: null });
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(true);
+    expect(mockedRefreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(mockedRefreshAccessToken).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ scopes: ["default-scope"] }),
+    );
+    const scopesArg = (mockedRefreshAccessToken.mock.calls[0][1] as { scopes: string[] }).scopes;
+    expect(scopesArg).not.toContain("scope.a");
+  });
+
+  it("WR-01: stored row oauthScopes is used when non-null (stored row authoritative)", async () => {
+    let calls = 0;
+    const callTool = jest.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        const err = new Error("HTTP 401 Unauthorized") as Error & { code?: number };
+        err.code = 401;
+        return Promise.reject(err);
+      }
+      return Promise.resolve({ content: [{ type: "text", text: "recovered" }] });
+    });
+    await stage401Connection(callTool, "google", { captured: "scope.a", stored: "scope.b" });
+
+    const result = await capturedExecute!({ query: "q" });
+
+    expect(result.success).toBe(true);
+    expect(mockedRefreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(mockedRefreshAccessToken).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ scopes: ["scope.b"] }),
+    );
   });
 
   it("CR-01: retry rides the FRESH client (the closed old client is never called after reconnect)", async () => {
