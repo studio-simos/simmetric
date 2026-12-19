@@ -507,6 +507,31 @@ async function resolveWorkspaceOrganizationId(
   return workspace?.organizationId ?? null;
 }
 
+/**
+ * CR-02 (CLEAN-02): org-scoped archive validation shared by the wiki skills.
+ * Filters to non-empty string ids, dedupes preserving order, and validates
+ * them against Archive rows owned by the workspace organization and not
+ * soft-deleted. Empty input or a missing organization returns [] WITHOUT a DB
+ * query, so callers fail closed on an empty allowed set.
+ */
+async function resolveScopedArchiveIds(
+  rawIds: Array<string | undefined | null>,
+  organizationId: string | null | undefined,
+): Promise<string[]> {
+  const uniqueIds: string[] = [];
+  for (const raw of rawIds) {
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    if (!uniqueIds.includes(raw)) uniqueIds.push(raw);
+  }
+  if (uniqueIds.length === 0 || !organizationId) return [];
+  const found = await prisma.archive.findMany({
+    where: { id: { in: uniqueIds }, organizationId, deletedAt: null },
+    select: { id: true },
+  });
+  const foundIds = new Set((found ?? []).map((a: { id: string }) => a.id));
+  return uniqueIds.filter((id) => foundIds.has(id));
+}
+
 async function resolveDocumentBytes(
   doc: ResolvedDocumentRow,
   maxBytes: number,
@@ -834,22 +859,61 @@ registerSkill({
   },
   type: "builtin",
   async execute(params: SkillParams): Promise<SkillResult> {
-    const { query, metadata } = params;
+    const { workspaceId, query, metadata } = params;
     const slug = metadata?.slug as string | undefined;
     const depth = Math.min((metadata?.depth as number) || 1, 3);
     const list = metadata?.list === true;
-    // D-08: prefer params.archiveId (deterministic from Chat.archiveId) over
-    // metadata.archiveId (LLM-passed) to prevent cross-archive IDOR.
-    const archiveId = params.archiveId ?? (metadata?.archiveId as string | undefined);
-    // Phase 191 attached archives: a chat that attached archives through the
-    // composer chip has no legacy Chat.archiveId — the org-validated
-    // attachedArchiveIds are the deterministic scope for this turn. Union
-    // with a bound archiveId when both are present (deduped).
-    const scopedArchiveIds = Array.from(
-      new Set([...(archiveId ? [archiveId] : []), ...(params.attachedArchiveIds ?? [])]),
-    );
 
     try {
+      // CR-02 (CLEAN-02): every candidate archive id is validated against
+      // Archive rows owned by the workspace organization and not soft-deleted.
+      // D-08: params.archiveId (deterministic from Chat.archiveId) is
+      // authoritative when present; metadata.archiveId (LLM-passed) is only a
+      // candidate when params.archiveId is absent, and an unresolved metadata
+      // id is ignored rather than widening scope.
+      const paramArchiveId =
+        typeof params.archiveId === "string" && params.archiveId.trim() !== ""
+          ? params.archiveId
+          : undefined;
+      const metaArchiveId =
+        typeof metadata?.archiveId === "string" &&
+        (metadata.archiveId as string).trim() !== ""
+          ? (metadata.archiveId as string)
+          : undefined;
+      const attachedArchiveIds = Array.isArray(params.attachedArchiveIds)
+        ? params.attachedArchiveIds
+        : [];
+      const organizationId = workspaceId
+        ? await resolveWorkspaceOrganizationId(workspaceId)
+        : null;
+      const allowedArchiveIds = await resolveScopedArchiveIds(
+        [
+          ...(paramArchiveId ? [paramArchiveId] : metaArchiveId ? [metaArchiveId] : []),
+          ...attachedArchiveIds,
+        ],
+        organizationId,
+      );
+      const allowedArchiveIdSet = new Set(allowedArchiveIds);
+      const boundArchiveId = paramArchiveId
+        ? allowedArchiveIdSet.has(paramArchiveId)
+          ? paramArchiveId
+          : undefined
+        : metaArchiveId && allowedArchiveIdSet.has(metaArchiveId)
+          ? metaArchiveId
+          : undefined;
+      // Phase 191 attached archives: a chat that attached archives through the
+      // composer chip has no legacy Chat.archiveId — the org-validated
+      // attachedArchiveIds are the deterministic scope for this turn. Union
+      // with a validated bound archiveId when both are present (deduped).
+      const scopedArchiveIds = Array.from(
+        new Set([
+          ...(boundArchiveId ? [boundArchiveId] : []),
+          ...attachedArchiveIds.filter(
+            (id): id is string =>
+              typeof id === "string" && allowedArchiveIdSet.has(id),
+          ),
+        ]),
+      );
       // List mode (G-131-loop): enumerate all pages of the bound archive
       // without a query. Answers "what documents/pages do you have" — the
       // question class that previously caused wiki_query retry loops (FTS
@@ -912,11 +976,10 @@ registerSkill({
       // Seed the queue
       if (slug) {
         if (scopedArchiveIds.length === 0) {
-          toRead.push({ slug, depth: 0, archiveId });
-        } else {
-          for (const scopedId of scopedArchiveIds) {
-            toRead.push({ slug, depth: 0, archiveId: scopedId });
-          }
+          return { success: false, error: "archiveId is required for wiki page lookup" };
+        }
+        for (const scopedId of scopedArchiveIds) {
+          toRead.push({ slug, depth: 0, archiveId: scopedId });
         }
       } else if (query) {
         // CR-03 fix: FTS search requires archive scope to prevent cross-archive data leaks.
@@ -982,7 +1045,8 @@ registerSkill({
       // BFS traversal
       while (toRead.length > 0 && visited.size < 10) {
         const { slug: currentSlug, depth: currentDepth, archiveId: pageArchiveId } = toRead.shift()!;
-        const traversalArchiveId = pageArchiveId || archiveId;
+        const traversalArchiveId = pageArchiveId || boundArchiveId;
+        if (!traversalArchiveId) continue;
         const currentKey = pageKey(traversalArchiveId, currentSlug);
         if (visited.has(currentKey)) continue;
 
@@ -995,14 +1059,7 @@ registerSkill({
         } | null = null;
 
         try {
-          if (traversalArchiveId) {
-            page = await getPage(traversalArchiveId, currentSlug);
-          } else {
-            // No archive scope available — search all archives by slug (best-effort)
-            page = await prisma.archivePage.findFirst({
-              where: { slug: currentSlug, deletedAt: null },
-            });
-          }
+          page = await getPage(traversalArchiveId, currentSlug);
         } catch {
           // Page not found — skip
         }

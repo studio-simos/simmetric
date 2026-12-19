@@ -61,6 +61,9 @@ const mockedGetPage = getPage as unknown as jest.Mock;
 const mockedGetPages = getPages as unknown as jest.Mock;
 const mockedGeneratePreview = generatePreview as unknown as jest.Mock;
 const mockedQueryRaw = prisma.$queryRaw as jest.Mock;
+const mockedWorkspaceFindFirst = prisma.workspace.findFirst as jest.Mock;
+const mockedArchiveFindMany = prisma.archive.findMany as jest.Mock;
+const mockedArchivePageFindFirst = prisma.archivePage.findFirst as jest.Mock;
 
 const WORKSPACE_ID = "ws-1";
 const USER_ID = "user-1";
@@ -134,8 +137,25 @@ function queryRawEchoesArchiveId() {
   });
 }
 
+/**
+ * Narrow the org-scoped archive allowlist to the given ids. The Archive query
+ * is mocked to echo only ids present in `allowed` — simulating rows owned by
+ * the workspace organization and not soft-deleted.
+ */
+function archiveAllowlist(allowed: string[]) {
+  mockedArchiveFindMany.mockImplementation(async ({ where }: any) => {
+    const requested: string[] = where?.id?.in ?? [];
+    return requested.filter((id) => allowed.includes(id)).map((id) => ({ id }));
+  });
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
+  // Default: the workspace resolves to an organization.
+  mockedWorkspaceFindFirst.mockResolvedValue({ organizationId: "org-1" });
+  // Default: every requested archive id resolves (tests narrow per case).
+  archiveAllowlist(["archive-X", "archive-Y", "archive-attached", "archive-a", "archive-b"]);
+  mockedArchivePageFindFirst.mockResolvedValue(null);
   // Default: $queryRaw returns empty array (no FTS matches)
   mockedQueryRaw.mockResolvedValue([]);
   // Default: hybridSearchWithRerank returns empty
@@ -176,6 +196,11 @@ describe("KB-01 / D-08: wiki_query deterministic archiveId scoping", () => {
     // Must succeed — metadata.archiveId fallback resolves the archiveId
     expect(result.success).toBe(true);
     expect(result.error).not.toBe("archiveId is required for full-text wiki search");
+    // CR-02: the metadata candidate is validated against the workspace org.
+    expect(mockedArchiveFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ["archive-Y"] }, organizationId: "org-1", deletedAt: null },
+      select: { id: true },
+    });
     // getPage was called with "archive-Y" (from metadata fallback)
     expect(mockedGetPage).toHaveBeenCalled();
     expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-Y");
@@ -196,6 +221,54 @@ describe("KB-01 / D-08: wiki_query deterministic archiveId scoping", () => {
     expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-X");
     expect(mockedGetPage.mock.calls[0]![0]).not.toBe("archive-Y");
   });
+
+  it("ignores an unresolved metadata.archiveId (no scope fallback)", async () => {
+    archiveAllowlist([]);
+
+    const result = await runWikiQuery({
+      query: "search term",
+      metadataArchiveId: "archive-unresolved",
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("archiveId is required for full-text wiki search");
+    expect(mockedQueryRaw).not.toHaveBeenCalled();
+    expect(mockedGetPage).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when a present params.archiveId is foreign and never falls back to metadata.archiveId", async () => {
+    archiveAllowlist(["archive-Y"]);
+
+    const result = await runWikiQuery({
+      query: "search term",
+      archiveId: "archive-foreign",
+      metadataArchiveId: "archive-Y",
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("archiveId is required for full-text wiki search");
+    // Only the authoritative params.archiveId was validated; metadata never wins.
+    expect(mockedArchiveFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ["archive-foreign"] }, organizationId: "org-1", deletedAt: null },
+      select: { id: true },
+    });
+    expect(mockedGetPage).not.toHaveBeenCalled();
+    expect(mockedQueryRaw).not.toHaveBeenCalled();
+  });
+
+  it("slug branch fails closed on an empty (or all-blank) archive scope without a global lookup", async () => {
+    const result = await runWikiQuery({
+      slug: "any-slug",
+      attachedArchiveIds: ["", "   "],
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("archiveId is required for wiki page lookup");
+    // No query with an empty/blank `in` list.
+    expect(mockedArchiveFindMany).not.toHaveBeenCalled();
+    expect(mockedArchivePageFindFirst).not.toHaveBeenCalled();
+    expect(mockedGetPage).not.toHaveBeenCalled();
+  });
 });
 
 describe("Phase 191 follow-up: attachedArchiveIds scope wiki_query", () => {
@@ -211,6 +284,31 @@ describe("Phase 191 follow-up: attachedArchiveIds scope wiki_query", () => {
     expect(result.error).not.toBe("archiveId is required for full-text wiki search");
     expect(mockedGetPage).toHaveBeenCalled();
     expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-attached");
+  });
+
+  it("filters foreign attachedArchiveIds while keeping the allowed ones", async () => {
+    archiveAllowlist(["archive-allowed"]);
+    queryRawEchoesArchiveId();
+
+    const result = await runWikiQuery({
+      query: "search term",
+      attachedArchiveIds: ["archive-allowed", "archive-foreign"],
+    });
+
+    expect(result.success).toBe(true);
+    expect(mockedArchiveFindMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["archive-allowed", "archive-foreign"] },
+        organizationId: "org-1",
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    expect(mockedGetPage).toHaveBeenCalled();
+    expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-allowed");
+    expect(
+      mockedGetPage.mock.calls.every((call: unknown[]) => call[0] !== "archive-foreign"),
+    ).toBe(true);
   });
 
   it("WR-02: same-slug pages in different attached archives are both read", async () => {

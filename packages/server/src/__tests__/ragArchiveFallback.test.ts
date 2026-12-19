@@ -125,6 +125,15 @@ function baseParams(overrides: Partial<SkillParams> = {}): SkillParams {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // CR-02: wiki_query resolves the workspace organization and validates
+  // archive ids against org-scoped Archive rows.
+  (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+    organizationId: "org-1",
+  });
+  (prisma.archive.findMany as jest.Mock).mockImplementation(({ where }: any) => {
+    const ids: string[] = where?.id?.in ?? [];
+    return Promise.resolve(ids.map((id) => ({ id })));
+  });
   // Default: $queryRaw returns empty array (no FTS matches).
   mockedQueryRaw.mockResolvedValue([]);
   // Default: hybridSearchWithRerank returns empty.
