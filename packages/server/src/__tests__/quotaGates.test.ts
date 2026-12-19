@@ -15,6 +15,9 @@ jest.mock("../utils/prisma", () => {
     tx: null as unknown as never,
     $transaction: jest.fn((cb: (c: unknown) => unknown) => cb((makePrisma as unknown as { tx: unknown }).tx)),
     user: { findUnique: jest.fn(), findFirst: jest.fn() },
+    // Visibility scope: connector chat resolves the owner principal's scope
+    // (loadVisibilityScope → getVisibilityScope), which queries sponsorships.
+    userSponsorship: { findMany: jest.fn(async () => []) },
     workspace: { findUnique: jest.fn() },
     organizationMember: { findFirst: jest.fn() },
     chatConnector: { findUnique: jest.fn() },
