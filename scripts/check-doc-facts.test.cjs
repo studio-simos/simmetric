@@ -137,17 +137,37 @@ assert.deepStrictEqual(
 );
 console.log('PASS (i) pnpm fact reads prose forms and skips badge/corepack');
 
-// (j) MCP fact: current trio passes; one altered pin fails
+// (j) MCP fact: current trio passes; one altered pin fails.
+// The matching fixtures derive the pins from the same manifest the gate reads,
+// so an MCP bump cannot leave this self-test stale (same contract as (i)).
+const mcpPins = JSON.parse(SERVER_PKG).dependencies;
+const mcpClient = mcpPins['@modelcontextprotocol/client'];
+const mcpNode = mcpPins['@modelcontextprotocol/node'];
+const mcpServer = mcpPins['@modelcontextprotocol/server'];
+for (const [name, pin] of [
+  ['client', mcpClient],
+  ['node', mcpNode],
+  ['server', mcpServer],
+]) {
+  assert.ok(
+    /^\d+\.\d+\.\d+$/.test(pin),
+    `packages/server/package.json must pin @modelcontextprotocol/${name} exactly for this fixture`
+  );
+}
 assert.deepStrictEqual(
   checkMcpPins(SERVER_PKG, {
-    'docs/X.md': '- `@modelcontextprotocol/client` (2.4.0) / `node` (2.1.2) / `server` (2.4.0)',
+    'docs/X.md': `- \`@modelcontextprotocol/client\` (${mcpClient}) / \`node\` (${mcpNode}) / \`server\` (${mcpServer})`,
   }),
   []
 );
+const mcpServerDrift = mcpServer.split('.').slice(0, 2).concat('999').join('.');
 const mcpDrift = checkMcpPins(SERVER_PKG, {
-  'docs/X.md': '- `@modelcontextprotocol/client` 2.4.0, `/node` 2.1.2 and `/server` 2.3.1',
+  'docs/X.md': `- \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` ${mcpNode} and \`/server\` ${mcpServerDrift}`,
 });
-assert(mcpDrift.some((f) => /claims server pin 2\.3\.1/.test(f)), mcpDrift.join('\n'));
+assert(
+  mcpDrift.some((f) => f.includes(`claims server pin ${mcpServerDrift}`)),
+  mcpDrift.join('\n')
+);
 console.log('PASS (j) MCP trio passes and a divergent pin fails');
 
 // (k) an absent doc in a closed list is skipped, never a read error
@@ -179,13 +199,14 @@ assert(
 console.log('PASS (m) an unextractable source fails instead of passing');
 
 // (n) CONCERNS.md:299 shape — the /node//server shorthand is a pin, not "missing"
-const concernsLine = '- Risk: `@modelcontextprotocol/client` 2.4.0, `/node` 2.1.2 and `/server` 2.4.0 are exact pins';
+const concernsLine = `- Risk: \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` ${mcpNode} and \`/server\` ${mcpServer} are exact pins`;
 assert.deepStrictEqual(checkMcpPins(SERVER_PKG, { 'docs/X.md': concernsLine }), []);
-const shorthandDrift = checkMcpPins(SERVER_PKG, { 'docs/X.md': concernsLine.replace('2.1.2', '2.0.0') });
-assert(shorthandDrift.some((f) => /claims node pin 2\.0\.0/.test(f)), shorthandDrift.join('\n'));
-assert.deepStrictEqual(checkMcpPins(SERVER_PKG, { 'docs/X.md': '- `/node` 2.1.2 and `/server` 2.4.0' }), []);
+const mcpNodeDrift = mcpNode.split('.').slice(0, 2).concat('999').join('.');
+const shorthandDrift = checkMcpPins(SERVER_PKG, { 'docs/X.md': concernsLine.replace(mcpNode, mcpNodeDrift) });
+assert(shorthandDrift.some((f) => f.includes(`claims node pin ${mcpNodeDrift}`)), shorthandDrift.join('\n'));
+assert.deepStrictEqual(checkMcpPins(SERVER_PKG, { 'docs/X.md': `- \`/node\` ${mcpNode} and \`/server\` ${mcpServer}` }), []);
 const namedNoVersion = checkMcpPins(SERVER_PKG, {
-  'docs/X.md': '- `@modelcontextprotocol/client` 2.4.0, `/node` and `/server`',
+  'docs/X.md': `- \`@modelcontextprotocol/client\` ${mcpClient}, \`/node\` and \`/server\``,
 });
 assert(
   namedNoVersion.some((f) => /names the node MCP pin but no version parses/.test(f)),
