@@ -184,6 +184,24 @@ function record(type: string, description: string): void {
 }
 
 test.describe("Phase 260 — opaque-origin iframe arm (WIDGET-01)", () => {
+  // CLEAN-06 (271.1-05): GET /widget/:widgetId is fail-closed. In the Community
+  // tier the server answers 402 for the widget config, so the loader answers
+  // 503 "Widget disabled" and the iframe never boots — the opaque-origin
+  // handshake can only be exercised with a licensed build, like the rest of
+  // the widget suite.
+  test.beforeAll(async ({ request }) => {
+    const res = await request.get(`${SERVER_ORIGIN}/api/license/info`, { timeout: 10000 });
+    if (res.ok()) {
+      const info = (await res.json()) as { tier?: string };
+      if (info.tier !== "enterprise") {
+        test.skip(
+          true,
+          "Enterprise license required — CLEAN-06 fail-closed widget loader (Community answers 503)",
+        );
+      }
+    }
+  });
+
   test("arm 1 — POST /api/sessions from the sandboxed frame", async ({
     page,
     request,

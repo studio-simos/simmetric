@@ -249,9 +249,22 @@ async function waitForPreviewReady(port: number, label: string, timeoutMs = 90_0
 }
 
 function spawnPreview(port: number, backendPort: number, label: string): Promise<void> {
+  // Vite 8.4's `vite:command-lock` refuses a second preview process for the
+  // same project — the suite's own preview on FRONTEND_PORT already holds it.
+  // These previews are deliberately separate listeners, so bypass the lock.
   spawnTracked(
     PNPM,
-    ["--filter", "frontend", "exec", "vite", "preview", "--port", String(port), "--strictPort"],
+    [
+      "--filter",
+      "frontend",
+      "exec",
+      "vite",
+      "preview",
+      "--port",
+      String(port),
+      "--strictPort",
+      "--bypass-lock",
+    ],
     { ...process.env, VITE_BACKEND_TARGET: `http://localhost:${backendPort}` },
   );
   return waitForPreviewReady(port, label);
