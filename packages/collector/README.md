@@ -20,7 +20,7 @@ It is designed to run as a standalone service — it does not import the server 
 
 ## Installation
 
-**Prerequisites:** Node.js `>=26.0.0` and pnpm `12.25.1` (pinned by the root `packageManager` field).
+**Prerequisites:** Node.js `>=26.0.0` and pnpm `12.30.1` (pinned by the root `packageManager` field).
 
 This package is **private** (`"private": true` in `package.json`) and not published to npm. It is installed as part of the monorepo:
 

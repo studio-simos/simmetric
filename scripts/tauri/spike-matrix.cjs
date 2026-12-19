@@ -262,7 +262,7 @@ printf '%s\\n' 'module.exports = {};' > /simmetric-enterprise/index.js
 curl -fsSL https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz -o /tmp/node.tar.xz
 tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
 node --version
-npm install -g pnpm@12.25.1
+npm install -g pnpm@12.30.1
 pnpm --version
 
 export CARGO_HOME=/cache/cargo

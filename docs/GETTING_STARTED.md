@@ -10,7 +10,7 @@ This guide walks you through installing Simmetric Chat from source, configuring 
 | Tool | Version | Required | Notes |
 |------|---------|----------|-------|
 | Node.js | `>= 26.0.0` | Yes | Enforced via the `engines` field in the root `package.json` |
-| pnpm | `12.25.1` | Yes | Pinned via the `packageManager` field in the root `package.json` |
+| pnpm | `12.30.1` | Yes | Pinned via the `packageManager` field in the root `package.json` |
 | PostgreSQL | `19` | Yes | Primary database for host-native dev, Compose and the all-in-one image; the `pgvector/pgvector:0.8.7-pg19` image bundles pgvector 0.8.7 |
 | Git | any | Yes | To clone the repository |
 | Rust toolchain | stable via `rustup` | Yes | The server imports the native RRF addon `packages/wasm-core-node/native/rrf.node` at module load (no TypeScript fallback), so server `build`/`test`/`dev` compile it. CI installs the toolchain with `dtolnay/rust-toolchain` (pinned commit, stable channel) and no root `rust-toolchain.toml`; `docker/Dockerfile` (single-container image), `docker/Dockerfile.frontend` and `docker/Dockerfile.server` all pin `rust:1.99-alpine` |
@@ -23,7 +23,7 @@ Verify your environment:
 
 ```bash
 node --version        # must print v26.x.x or higher
-pnpm --version        # must print 12.25.1 (the pinned version)
+pnpm --version        # must print 12.30.1 (the pinned version)
 rustc --version       # Rust must be on PATH (stable via rustup)
 cargo --version
 wasm-pack --version   # must print 0.15.1
@@ -33,7 +33,7 @@ If `pnpm` is missing, activate it with Corepack (bundled with Node.js):
 
 ```bash
 corepack enable
-corepack prepare pnpm@12.25.1 --activate
+corepack prepare pnpm@12.30.1 --activate
 ```
 
 If Rust or the WASM prerequisites are missing, install them with `rustup`:

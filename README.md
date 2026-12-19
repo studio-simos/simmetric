@@ -6,7 +6,7 @@ A real Enterprise-grade, Local-First, Privacy-First AI chat Workspace with RAG, 
 [![Version](https://img.shields.io/badge/version-0.39.2-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D26-green)](https://nodejs.org)
-[![pnpm](https://img.shields.io/badge/pnpm-12.25.1-orange)](https://pnpm.io)
+[![pnpm](https://img.shields.io/badge/pnpm-12.30.1-orange)](https://pnpm.io)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
 Simmetric Chat pairs a ReAct agent with hybrid RAG search, role-based access control, image generation, and an embeddable chat widget — deployable fully air-gapped with zero cloud dependencies. External website visitors can chat with an AI assistant powered by the platform's RAG knowledge, while internal teams get a full chat workspace with fine-grained permissions.
@@ -50,7 +50,7 @@ Full feature guide: [docs/USAGE.md](docs/USAGE.md).
 
 ## Installation
 
-**Prerequisites:** Node.js >= 26, pnpm 12.25.1 (pinned via `packageManager`; `corepack enable && corepack prepare pnpm@12.25.1 --activate`), PostgreSQL 19, [Ollama](https://ollama.com) for local LLMs, and a Rust toolchain via rustup (server `dev`/`build`/`test` compile the native RRF addon; `pnpm wasm:build` also needs the `wasm32-unknown-unknown` target and wasm-pack 0.15.1).
+**Prerequisites:** Node.js >= 26, pnpm 12.30.1 (pinned via `packageManager`; `corepack enable && corepack prepare pnpm@12.30.1 --activate`), PostgreSQL 19, [Ollama](https://ollama.com) for local LLMs, and a Rust toolchain via rustup (server `dev`/`build`/`test` compile the native RRF addon; `pnpm wasm:build` also needs the `wasm32-unknown-unknown` target and wasm-pack 0.15.1).
 
 ```bash
 # 1. Pull the default local model
@@ -168,7 +168,7 @@ Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Image generation | OpenAI-compatible images · Gemini · local A1111 — raw HTTP adapters, no image SDK |
 | Auth | JWT + bcrypt, HMAC-SHA256 API keys (`sk-` prefix), RBAC middleware |
 | Streaming | SSE via `@microsoft/fetch-event-source` |
-| Monorepo | pnpm workspaces (pnpm 12.25.1 pinned via `packageManager`) + Turborepo |
+| Monorepo | pnpm workspaces (pnpm 12.30.1 pinned via `packageManager`) + Turborepo |
 | Desktop | Tauri v2 — standalone Linux app (`.deb` + AppImage) with the full runtime bundled; see [docs/TAURI_DESKTOP.md](docs/TAURI_DESKTOP.md) |
 
 > **Desktop (Tauri) — supported.** The Linux desktop app bundles PostgreSQL 19 + pgvector, the Prisma migrations, the model cache and the Node sidecars, and ships as a `.deb` and an AppImage for Ubuntu 22.04/Debian 12 and Fedora 45. Both Tauri hooks now run the real commands (`beforeBuildCommand = pnpm build`, the unguarded dev command), so `pnpm tauri`, `pnpm tauri:dev` and `pnpm tauri:build` build the app. Install, data directory, backup, the manual AppImage update and the known limits are in [docs/TAURI_DESKTOP.md](docs/TAURI_DESKTOP.md); the TAURI-01 go/no-go evidence is in [docs/TAURI_SPIKE.md](docs/TAURI_SPIKE.md).

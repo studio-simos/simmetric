@@ -1,6 +1,6 @@
 # AGENTS.md — Simmetric Chat
 
-Local-first, air-gap-capable AI chat workspace with RAG + RBAC + embeddable widget. pnpm + Turborepo monorepo, Node >= 26, pnpm 12.25.1 (pinned via `packageManager` in root `package.json`).
+Local-first, air-gap-capable AI chat workspace with RAG + RBAC + embeddable widget. pnpm + Turborepo monorepo, Node >= 26, pnpm 12.30.1 (pinned via `packageManager` in root `package.json`).
 
 ## Repo layout
 
@@ -73,7 +73,7 @@ The plugins load AFTER the license is validated so `ctx.licenseInfo` reflects th
 
 ## Commands
 
-Package manager: **pnpm 12.25.1** (pinned via `packageManager` in root `package.json`). Node **>= 26** (CI uses Node 26). PostgreSQL 19 for dev/E2E.
+Package manager: **pnpm 12.30.1** (pinned via `packageManager` in root `package.json`). Node **>= 26** (CI uses Node 26). PostgreSQL 19 for dev/E2E.
 
 | Command | What it does |
 |---|---|

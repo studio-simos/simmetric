@@ -21,7 +21,7 @@ See [GETTING_STARTED.md](docs/GETTING_STARTED.md) for prerequisites and first-ru
 
 Quick reference:
 
-- **Prerequisites**: Node.js `>=26.0.0`, pnpm `12.25.1` (pinned via `packageManager` in the root `package.json`), PostgreSQL 19 with the pgvector extension (`pgvector/pgvector:pg19`), and a Rust stable toolchain for the WASM/native crates (`wasm32-unknown-unknown` target plus `wasm-pack` 0.15.1, the version CI installs).
+- **Prerequisites**: Node.js `>=26.0.0`, pnpm `12.30.1` (pinned via `packageManager` in the root `package.json`), PostgreSQL 19 with the pgvector extension (`pgvector/pgvector:pg19`), and a Rust stable toolchain for the WASM/native crates (`wasm32-unknown-unknown` target plus `wasm-pack` 0.15.1, the version CI installs).
 - **Install**: `pnpm install` from the repo root. pnpm strictness enforces no phantom dependencies — every import must be declared in the consuming package's `package.json`.
 - **Environment**: copy the root `.env.example` to `.env` (gitignored, never commit it). The root `.env` is the single runtime config — per-package `.env` files are not read (the tracked `packages/server/.env.test` is test-only).
 - **Database**: run `pnpm db:generate` before build/lint/typecheck/test, then `pnpm db:migrate` and `pnpm db:seed` for a fresh local DB. Turbo's `build` task depends on `db:generate`.

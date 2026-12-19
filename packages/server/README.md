@@ -35,7 +35,7 @@ Production boot requires `ENCRYPTION_KEY` (fail-loud `process.exit(1)` when unse
 ## Prerequisites
 
 - **Node.js >= 26** (root `package.json` `engines`: `>=26.0.0`)
-- **pnpm 12.25.1** (root `packageManager`)
+- **pnpm 12.30.1** (root `packageManager`)
 - **PostgreSQL** reachable via `DATABASE_URL`
 - **Rust toolchain** (`cargo` on `PATH`) — the server imports the native RRF addon at module load and has no TypeScript fallback. Turbo builds `@simmetric-chat/wasm-core-node#build` automatically for server `build` / `test` / `dev`; direct `pnpm --filter server test` / `test:integration` runs bypass turbo and need `pnpm --filter @simmetric-chat/wasm-core-node build` first.
 
@@ -506,7 +506,7 @@ wasm-core  ←(cargo path)  wasm-core-node  --(native/rrf.node artifact)-->  ser
 
 ## Quick Start
 
-Prerequisites: `Node.js >= 26`, `pnpm 12.25.1`, a reachable PostgreSQL instance, and a Rust toolchain (`cargo`) on `PATH`.
+Prerequisites: `Node.js >= 26`, `pnpm 12.30.1`, a reachable PostgreSQL instance, and a Rust toolchain (`cargo`) on `PATH`.
 
 ```bash
 # From the monorepo root

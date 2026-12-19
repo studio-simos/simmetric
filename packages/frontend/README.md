@@ -28,7 +28,7 @@ quindi una modifica a `packages/shared` non richiede un rebuild per il frontend.
 ## Prerequisiti
 
 - **Node.js** `>= 26.0.0` (campo `engines` della root `package.json`).
-- **pnpm** `12.25.1` (campo `packageManager` della root; `corepack enable` se manca).
+- **pnpm** `12.30.1` (campo `packageManager` della root; `corepack enable` se manca).
 - Il backend `packages/server` raggiungibile su `http://localhost:3000`.
 - Per l'anteprima della sezione Embed, il widget service su `http://localhost:3211`.
 - Rust + `wasm-pack 0.15.1` **solo** se devi ricostruire il core WASM

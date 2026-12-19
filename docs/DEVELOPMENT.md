@@ -22,7 +22,7 @@ This guide covers local development setup, build commands, code style, testing, 
 
 ## Local Setup
 
-Prerequisites: Node.js `>=26.0.0` (enforced by `engines.node` in root `package.json`), pnpm `12.25.1` (pinned via `packageManager`), PostgreSQL 19 with the pgvector extension (the compose files pin `pgvector/pgvector:0.8.7-pg19`; CI uses the floating `pgvector/pgvector:pg19` tag), and a stable Rust toolchain (`cargo`) on `PATH`. The server imports the native RRF addon `packages/wasm-core-node/native/rrf.node` at module load, so `build`/`test`/`dev` compile it first; no TypeScript fallback exists. Building the WASM crate additionally needs `wasm-pack` 0.15.1 (the version CI pins) and the `wasm32-unknown-unknown` target. For full setup from scratch — clone, root `.env`, Postgres, Prisma client, seed — see [GETTING_STARTED.md](./GETTING_STARTED.md). The short version:
+Prerequisites: Node.js `>=26.0.0` (enforced by `engines.node` in root `package.json`), pnpm `12.30.1` (pinned via `packageManager`), PostgreSQL 19 with the pgvector extension (the compose files pin `pgvector/pgvector:0.8.7-pg19`; CI uses the floating `pgvector/pgvector:pg19` tag), and a stable Rust toolchain (`cargo`) on `PATH`. The server imports the native RRF addon `packages/wasm-core-node/native/rrf.node` at module load, so `build`/`test`/`dev` compile it first; no TypeScript fallback exists. Building the WASM crate additionally needs `wasm-pack` 0.15.1 (the version CI pins) and the `wasm32-unknown-unknown` target. For full setup from scratch — clone, root `.env`, Postgres, Prisma client, seed — see [GETTING_STARTED.md](./GETTING_STARTED.md). The short version:
 
 ```bash
 git clone git@github.com:studio-simos/simmetric.git simmetric-chat

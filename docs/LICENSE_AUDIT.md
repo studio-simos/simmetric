@@ -1,6 +1,6 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-19T11:34:52+01:00
+**Generated:** 2026-12-19T11:35:53+01:00
 **Command:** `pnpm licenses list --json --prod`
 **Total packages:** 963
 
