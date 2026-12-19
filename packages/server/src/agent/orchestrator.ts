@@ -959,25 +959,6 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
         );
       }
     }
-    // quick QT-4: the token-wall hold settles with the run's REAL prompt/
-    // completion counts (null + tokensFallback → the raw token sum IS the
-    // true-up; estimate-grade only when the snapshot lacks the counts).
-    if (tokenHoldId) {
-      try {
-        await settleCostHold(tokenHoldId, null, {
-          holdKind: "tokens",
-          tokensFallback: {
-            promptTokens: snap.tokensPrompt,
-            completionTokens: snap.tokensCompletion,
-            model: providerConfig.model,
-          },
-        });
-      } catch (err: unknown) {
-        logger.warn(
-          `[cost-quota] Token settle failed for hold ${tokenHoldId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
   }
 
   // Phase 95-04 (D-05 — Pitfall 2 warning sign): advisory parseToolCall
@@ -1779,6 +1760,25 @@ export async function runAgentStreaming(
       } catch (err: unknown) {
         logger.warn(
           `[cost-quota] Settle failed for hold ${costHoldId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    // quick QT-4 / CR-02: the token-wall hold settles with the run's REAL
+    // prompt/completion counts (null + tokensFallback → the raw token sum IS
+    // the true-up; estimate-grade only when the snapshot lacks the counts).
+    if (tokenHoldId) {
+      try {
+        await settleCostHold(tokenHoldId, null, {
+          holdKind: "tokens",
+          tokensFallback: {
+            promptTokens: snap.tokensPrompt,
+            completionTokens: snap.tokensCompletion,
+            model: providerConfig.model,
+          },
+        });
+      } catch (err: unknown) {
+        logger.warn(
+          `[cost-quota] Token settle failed for hold ${tokenHoldId} — TTL reaper will void: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
