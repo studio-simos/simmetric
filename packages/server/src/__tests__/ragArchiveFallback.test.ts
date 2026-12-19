@@ -249,6 +249,7 @@ describe("ARCH-LINK-03: wiki_query archiveId scoping (ftsArchivePages)", () => {
       userId: USER_ID,
       query: "search term",
       archiveId: "archive-params",
+      visibleUserIds: null,
     } as SkillParams);
 
     expect(result.success).toBe(true);
@@ -269,6 +270,7 @@ describe("ARCH-LINK-03: wiki_query archiveId scoping (ftsArchivePages)", () => {
       userId: USER_ID,
       query: "search term",
       archiveId: "archive-params",
+      visibleUserIds: null,
       metadata: { archiveId: "archive-metadata-llm" },
     } as SkillParams);
 

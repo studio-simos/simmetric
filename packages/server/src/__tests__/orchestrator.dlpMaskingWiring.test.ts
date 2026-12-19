@@ -185,3 +185,113 @@ describe("WR-02: the orchestrator threads dlpMaskingEnabled into skill.execute (
     );
   });
 });
+
+describe("CR-01: orchestrator forwards visibleUserIds into skill.execute (both loops)", () => {
+  beforeEach(() => {
+    streamLLMMock.mockClear();
+    skillExecute.mockClear();
+    streamLLMQueue.length = 0;
+    streamLLMQueue.push(
+      {
+        content: "",
+        toolCall: { toolName: "custom_translate", toolInput: { input: "hello" } },
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      },
+      {
+        content: "done",
+        toolCall: null,
+        usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 },
+      },
+    );
+  });
+
+  it("runAgent forwards the non-admin visibleUserIds array", async () => {
+    await runAgent({
+      workspaceId: "ws-test",
+      userId: "u-test",
+      message: "invoke translate",
+      chatId: "c-test",
+      visibleUserIds: ["u-test"],
+    });
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ visibleUserIds: ["u-test"] }),
+    );
+  });
+
+  it("runAgent forwards admin null", async () => {
+    await runAgent({
+      workspaceId: "ws-test",
+      userId: "u-test",
+      message: "invoke translate",
+      chatId: "c-test",
+      visibleUserIds: null,
+    });
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ visibleUserIds: null }),
+    );
+  });
+
+  it("runAgent forwards absent field as undefined", async () => {
+    await runAgent({
+      workspaceId: "ws-test",
+      userId: "u-test",
+      message: "invoke translate",
+      chatId: "c-test",
+    });
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ visibleUserIds: undefined }),
+    );
+  });
+
+  it("runAgentStreaming forwards the non-admin visibleUserIds array", async () => {
+    await runAgentStreaming(
+      {
+        workspaceId: "ws-test",
+        userId: "u-test",
+        message: "invoke translate",
+        chatId: "c-test",
+        visibleUserIds: ["u-test"],
+      },
+      jest.fn(),
+      jest.fn(),
+    );
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ visibleUserIds: ["u-test"] }),
+    );
+  });
+
+  it("runAgentStreaming forwards admin null", async () => {
+    await runAgentStreaming(
+      {
+        workspaceId: "ws-test",
+        userId: "u-test",
+        message: "invoke translate",
+        chatId: "c-test",
+        visibleUserIds: null,
+      },
+      jest.fn(),
+      jest.fn(),
+    );
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ visibleUserIds: null }),
+    );
+  });
+
+  it("runAgentStreaming forwards absent field as undefined", async () => {
+    await runAgentStreaming(
+      {
+        workspaceId: "ws-test",
+        userId: "u-test",
+        message: "invoke translate",
+        chatId: "c-test",
+      },
+      jest.fn(),
+      jest.fn(),
+    );
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ visibleUserIds: undefined }),
+    );
+  });
+});

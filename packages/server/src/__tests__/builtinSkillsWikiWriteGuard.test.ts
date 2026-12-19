@@ -116,6 +116,7 @@ async function runWikiWrite(
     // reaches — and is gated at — the slug check rather than short-circuiting
     // on the archiveId presence check.
     archiveId: "archive-1",
+    visibleUserIds: null,
     metadata: { slug, action: "create" },
     ...overrides,
   } as any);
@@ -191,5 +192,55 @@ describe("Phase 249 / LOCK-03: wiki_write tool-boundary slug guard (T-249-36)", 
     });
     expect(mockedGeneratePreview).toHaveBeenCalledTimes(1);
     expect(mockedGeneratePreview.mock.calls[0]![0]).toBe("archive-meta");
+  });
+});
+
+describe("CR-01: wiki_write per-user archive visibility", () => {
+  it("non-admin cannot preview-write another user's archive", async () => {
+    mockedArchiveFindMany.mockResolvedValueOnce([]);
+
+    const result = await runWikiWrite("valid-slug-1", {
+      visibleUserIds: [USER_ID],
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Archive not found or not accessible");
+    expect(mockedArchiveFindMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["archive-1"] },
+        organizationId: "org-1",
+        deletedAt: null,
+        createdBy: { in: [USER_ID] },
+      },
+      select: { id: true },
+    });
+    expect(mockedGeneratePreview).not.toHaveBeenCalled();
+  });
+
+  it("admin (visibleUserIds null) resolves the archive org-wide", async () => {
+    const result = await runWikiWrite("valid-slug-1", { visibleUserIds: null });
+
+    expect(result.success).toBe(true);
+    expect(mockedGeneratePreview).toHaveBeenCalledTimes(1);
+    const where = mockedArchiveFindMany.mock.calls[0]![0].where;
+    expect(where).not.toHaveProperty("createdBy");
+  });
+
+  it("explicit undefined visibleUserIds fails closed without DB or preview call", async () => {
+    const result = await runWikiWrite("valid-slug-1", { visibleUserIds: undefined });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Archive not found or not accessible");
+    expect(mockedArchiveFindMany).not.toHaveBeenCalled();
+    expect(mockedGeneratePreview).not.toHaveBeenCalled();
+  });
+
+  it("empty visibleUserIds array fails closed without DB or preview call", async () => {
+    const result = await runWikiWrite("valid-slug-1", { visibleUserIds: [] });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Archive not found or not accessible");
+    expect(mockedArchiveFindMany).not.toHaveBeenCalled();
+    expect(mockedGeneratePreview).not.toHaveBeenCalled();
   });
 });

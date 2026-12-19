@@ -82,6 +82,7 @@ async function runWikiQuery(params: {
   archiveId?: string;
   metadataArchiveId?: string;
   attachedArchiveIds?: string[];
+  visibleUserIds?: string[] | null;
 }): Promise<{ success: boolean; data?: unknown; error?: string }> {
   const skill = getSkill("wiki_query");
   if (!skill) throw new Error("wiki_query skill not registered");
@@ -95,6 +96,8 @@ async function runWikiQuery(params: {
       archiveId: params.metadataArchiveId,
     },
     archiveId: params.archiveId,
+    // Existing tests act as admin (org-wide); CR-01 tests override.
+    visibleUserIds: params.visibleUserIds === undefined ? null : params.visibleUserIds,
     ...(params.attachedArchiveIds ? { attachedArchiveIds: params.attachedArchiveIds } : {}),
   } as any);
 }
@@ -268,6 +271,136 @@ describe("KB-01 / D-08: wiki_query deterministic archiveId scoping", () => {
     expect(mockedArchiveFindMany).not.toHaveBeenCalled();
     expect(mockedArchivePageFindFirst).not.toHaveBeenCalled();
     expect(mockedGetPage).not.toHaveBeenCalled();
+  });
+});
+
+describe("CR-01: per-user archive visibility", () => {
+  const USER_OTHER = "user-other";
+
+  function archiveVisibilityFixture() {
+    const owners: Record<string, string> = {
+      "archive-mine": USER_ID,
+      "archive-foreign": USER_OTHER,
+    };
+    mockedArchiveFindMany.mockImplementation(async ({ where }: any) => {
+      const requested: string[] = where?.id?.in ?? [];
+      const allowedCreators: string[] | undefined = where?.createdBy?.in;
+      return requested
+        .filter((id) => owners[id] !== undefined)
+        .filter((id) => {
+          if (where?.organizationId !== "org-1") return false;
+          if (where?.deletedAt !== null) return false;
+          return allowedCreators === undefined || allowedCreators.includes(owners[id]!);
+        })
+        .map((id) => ({ id }));
+    });
+  }
+
+  function runRawWikiQuery(extra: Record<string, unknown>) {
+    const skill = getSkill("wiki_query");
+    if (!skill) throw new Error("wiki_query skill not registered");
+    return skill.execute({
+      workspaceId: WORKSPACE_ID,
+      userId: USER_ID,
+      ...extra,
+    } as any);
+  }
+
+  beforeEach(() => {
+    archiveVisibilityFixture();
+  });
+
+  it("non-admin querying another user's archive fails closed without FTS or page read", async () => {
+    const result = await runWikiQuery({
+      query: "search term",
+      archiveId: "archive-foreign",
+      visibleUserIds: [USER_ID],
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("archiveId is required for full-text wiki search");
+    expect(mockedQueryRaw).not.toHaveBeenCalled();
+    expect(mockedGetPage).not.toHaveBeenCalled();
+    expect(mockedArchiveFindMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["archive-foreign"] },
+        organizationId: "org-1",
+        deletedAt: null,
+        createdBy: { in: [USER_ID] },
+      },
+      select: { id: true },
+    });
+  });
+
+  it("non-admin slug lookup of another user's archive fails closed", async () => {
+    const result = await runWikiQuery({
+      slug: "secret-page",
+      archiveId: "archive-foreign",
+      visibleUserIds: [USER_ID],
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("archiveId is required for wiki page lookup");
+    expect(mockedGetPage).not.toHaveBeenCalled();
+  });
+
+  it("admin (visibleUserIds null) resolves another user's archive org-wide", async () => {
+    queryRawEchoesArchiveId();
+
+    const result = await runWikiQuery({
+      query: "search term",
+      archiveId: "archive-foreign",
+      visibleUserIds: null,
+    });
+
+    expect(result.success).toBe(true);
+    expect(mockedQueryRaw).toHaveBeenCalled();
+    expect(mockedGetPage).toHaveBeenCalled();
+    expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-foreign");
+    const where = mockedArchiveFindMany.mock.calls[0]![0].where;
+    expect(where).not.toHaveProperty("createdBy");
+  });
+
+  it("unresolved scope (visibleUserIds absent) fails closed without querying archives", async () => {
+    const result = await runRawWikiQuery({
+      query: "search term",
+      archiveId: "archive-mine",
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("archiveId is required for full-text wiki search");
+    expect(mockedArchiveFindMany).not.toHaveBeenCalled();
+    expect(mockedQueryRaw).not.toHaveBeenCalled();
+    expect(mockedGetPage).not.toHaveBeenCalled();
+  });
+
+  it("empty visibleUserIds array fails closed without querying archives", async () => {
+    const result = await runWikiQuery({
+      query: "search term",
+      archiveId: "archive-mine",
+      visibleUserIds: [],
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("archiveId is required for full-text wiki search");
+    expect(mockedArchiveFindMany).not.toHaveBeenCalled();
+  });
+
+  it("non-admin attachedArchiveIds mixing own and foreign archives uses only the owned one", async () => {
+    queryRawEchoesArchiveId();
+
+    const result = await runWikiQuery({
+      query: "search term",
+      attachedArchiveIds: ["archive-mine", "archive-foreign"],
+      visibleUserIds: [USER_ID],
+    });
+
+    expect(result.success).toBe(true);
+    expect(mockedGetPage).toHaveBeenCalled();
+    expect(mockedGetPage.mock.calls[0]![0]).toBe("archive-mine");
+    expect(
+      mockedGetPage.mock.calls.every((call: unknown[]) => call[0] !== "archive-foreign"),
+    ).toBe(true);
   });
 });
 
@@ -450,6 +583,7 @@ describe("KB-01 / D-08: wiki_write params.archiveId wins over metadata.archiveId
         archiveId: "archive-Y", // LLM tries to force a different archive
       },
       archiveId: "archive-X", // deterministic chat-scoped archiveId must win
+      visibleUserIds: null,
       sendEvent: jest.fn(),
     } as any);
 

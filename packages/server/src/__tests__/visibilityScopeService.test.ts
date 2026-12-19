@@ -26,6 +26,9 @@ jest.mock("../utils/prisma", () => {
       userSponsorship: {
         findMany: jest.fn(),
       },
+      user: {
+        findUnique: jest.fn(),
+      },
     };
     return prisma;
   };
@@ -34,7 +37,7 @@ jest.mock("../utils/prisma", () => {
 });
 
 import prisma from "../utils/prisma";
-import { getVisibilityScope } from "../services/visibilityScopeService";
+import { getVisibilityScope, loadVisibilityScope } from "../services/visibilityScopeService";
 
 const p = prisma as unknown as Record<string, any>;
 
@@ -161,5 +164,41 @@ describe("getVisibilityScope (Phase 213 D-05/D-06)", () => {
     (p.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
     const plainScope = await getVisibilityScope("user-plain-1", plainFixture);
     expect(plainScope.visibleUserIds![0]).toBe("user-plain-1");
+  });
+});
+
+describe("loadVisibilityScope (CR-01 helper)", () => {
+  it("admin roles payload resolves { visibleUserIds: null } without userSponsorship query", async () => {
+    (p.user.findUnique as jest.Mock).mockResolvedValue(adminFixture);
+
+    const scope = await loadVisibilityScope("user-admin-1");
+
+    expect(scope).toEqual({ visibleUserIds: null });
+    expect(p.userSponsorship.findMany).not.toHaveBeenCalled();
+  });
+
+  it("plain roles payload resolves [actorId, ...subIds] from userSponsorship.findMany", async () => {
+    (p.user.findUnique as jest.Mock).mockResolvedValue(plainFixture);
+    (p.userSponsorship.findMany as jest.Mock).mockResolvedValue([
+      { subUserId: "sub-user-1" },
+      { subUserId: "sub-user-2" },
+    ]);
+
+    const scope = await loadVisibilityScope("user-plain-1");
+
+    expect(scope).toEqual({ visibleUserIds: ["user-plain-1", "sub-user-1", "sub-user-2"] });
+    expect(p.userSponsorship.findMany).toHaveBeenCalledWith({
+      where: { sponsorId: "user-plain-1", deletedAt: null },
+      select: { subUserId: true },
+    });
+  });
+
+  it("null user payload resolves self-only [actorId]", async () => {
+    (p.user.findUnique as jest.Mock).mockResolvedValue(null);
+    (p.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+
+    const scope = await loadVisibilityScope("user-missing-1");
+
+    expect(scope).toEqual({ visibleUserIds: ["user-missing-1"] });
   });
 });
