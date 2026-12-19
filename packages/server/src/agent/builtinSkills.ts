@@ -13,6 +13,8 @@
  */
 
 import axios from "axios";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { Prisma } from "@prisma/client";
 import { registerSkill, type SkillParams, type SkillResult, type SourceCitation } from "./skills";
 // Phase 196 (MCPO-04 D-04): first-party connector skills (gdrive_* / graph_*)
@@ -25,8 +27,9 @@ import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { hybridSearchWithRerank, type HybridSearchResult } from "../services/hybridSearchService";
 import type { HybridSearchFilters } from "@simmetric-chat/shared";
-import { RagMetadataFilterSchema, SLUG_MESSAGE, SLUG_PATTERN } from "@simmetric-chat/shared";
+import { DEFAULT_UPLOAD_SIZE_MB, RagMetadataFilterSchema, SLUG_MESSAGE, SLUG_PATTERN } from "@simmetric-chat/shared";
 import { getSetting, upsertSystemConfigRow } from "../services/systemConfigService";
+import { getStorageProvider } from "../services/storageProvider";
 import { collectorDispatchAgent } from "../utils/collectorDispatchAgent";
 import { getPage, getPages } from "../services/archivePageService";
 import { generatePreview } from "../services/wikiWriteService";
@@ -477,6 +480,82 @@ registerSkill({
 });
 
 // ===== 3. document_temp_process =====
+// CR-01 (CLEAN-01): the LLM supplies ONLY documentId. Any filePath / fileName
+// in tool input is ignored; the document row is resolved server-side scoped to
+// the caller workspace + its organization, and its bytes are read from
+// server-owned storage with realpath containment and a size cap.
+
+const DOCUMENT_PROCESS_ERROR = "Unable to process the requested document";
+const DOCUMENT_UPLOAD_ROOT = "storage/uploads";
+
+interface ResolvedDocumentRow {
+  id: string;
+  name: string;
+  filePath: string;
+  storageKey: string | null;
+  fileSize: number;
+  organizationId: string;
+}
+
+async function resolveWorkspaceOrganizationId(
+  workspaceId: string,
+): Promise<string | null> {
+  const workspace = await prisma.workspace.findFirst({
+    where: { id: workspaceId, deletedAt: null },
+    select: { organizationId: true },
+  });
+  return workspace?.organizationId ?? null;
+}
+
+async function resolveDocumentBytes(
+  doc: ResolvedDocumentRow,
+  maxBytes: number,
+): Promise<Buffer> {
+  if (doc.fileSize > maxBytes) {
+    throw new Error("Document exceeds maximum allowed size");
+  }
+
+  const storageProviderSetting = await getSetting(
+    "STORAGE_PROVIDER",
+    doc.organizationId,
+  );
+  if (storageProviderSetting.value === "s3") {
+    if (!doc.storageKey) {
+      throw new Error("Document is missing a storage key");
+    }
+    const provider = await getStorageProvider(doc.organizationId);
+    const buffer = await provider.get(doc.storageKey);
+    if (buffer.byteLength > maxBytes) {
+      throw new Error("Document exceeds maximum allowed size");
+    }
+    return buffer;
+  }
+
+  const candidate = doc.storageKey
+    ? doc.storageKey.includes("storage/")
+      ? path.resolve(doc.storageKey)
+      : path.resolve(DOCUMENT_UPLOAD_ROOT, doc.storageKey)
+    : path.resolve(doc.filePath);
+
+  const realRoot = await fs.realpath(path.resolve(DOCUMENT_UPLOAD_ROOT));
+  const realCandidate = await fs.realpath(candidate);
+  if (
+    realCandidate === realRoot ||
+    !realCandidate.startsWith(realRoot + path.sep)
+  ) {
+    throw new Error("Document path is outside the upload root");
+  }
+
+  const stat = await fs.stat(realCandidate);
+  if (!stat.isFile()) {
+    throw new Error("Document path is not a regular file");
+  }
+  if (stat.size > maxBytes) {
+    throw new Error("Document exceeds maximum allowed size");
+  }
+  return fs.readFile(realCandidate);
+}
+
 registerSkill({
   name: "document_temp_process",
   displayName: "Temporary Document Processing",
@@ -484,39 +563,58 @@ registerSkill({
   inputSchema: {
     type: "object",
     properties: {
-      filePath: {
-        type: "string",
-        description: "Path to the uploaded file to process",
-      },
       documentId: {
         type: "string",
         description: "The temporary document ID assigned to this upload",
       },
     },
-    required: ["filePath", "documentId"],
+    required: ["documentId"],
   },
   type: "builtin",
   async execute(params: SkillParams): Promise<SkillResult> {
-    const { workspaceId, filePath, metadata } = params;
-    if (!filePath) {
-      return { success: false, error: "filePath parameter is required" };
-    }
-
-    const documentId = metadata?.documentId as string | undefined;
-    if (!documentId) {
-      return { success: false, error: "documentId is required in metadata" };
-    }
+    const { workspaceId, metadata } = params;
+    const documentId =
+      typeof metadata?.documentId === "string" ? metadata.documentId : undefined;
 
     try {
-      const env = getEnv();
-      const fs = await import("fs");
+      if (!workspaceId || !documentId) {
+        throw new Error("workspaceId and documentId are required");
+      }
 
-      const fileBuffer = fs.readFileSync(filePath);
-      const blob = new Blob([fileBuffer]);
+      const organizationId = await resolveWorkspaceOrganizationId(workspaceId);
+      if (!organizationId) {
+        throw new Error("Workspace not found");
+      }
+
+      const doc = await prisma.document.findFirst({
+        where: {
+          id: documentId,
+          workspaceId,
+          organizationId,
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          name: true,
+          filePath: true,
+          storageKey: true,
+          fileSize: true,
+          organizationId: true,
+        },
+      });
+      if (!doc) {
+        throw new Error("Document not found for workspace");
+      }
+
+      const env = getEnv();
+      const maxBytes =
+        (env.MAX_UPLOAD_SIZE_MB ?? DEFAULT_UPLOAD_SIZE_MB) * 1024 * 1024;
+      const fileBuffer = await resolveDocumentBytes(doc, maxBytes);
+      const blob = new Blob([new Uint8Array(fileBuffer)]);
       const formData = new FormData();
-      formData.append("file", blob, (metadata?.fileName as string) || "upload.txt");
-      formData.append("documentId", documentId);
-      if (workspaceId) formData.append("workspaceId", workspaceId);
+      formData.append("file", blob, doc.name);
+      formData.append("documentId", doc.id);
+      formData.append("workspaceId", workspaceId);
       if (env.EMBEDDING_MODEL) formData.append("embeddingModel", env.EMBEDDING_MODEL);
 
       // quick 260918-gxs + 260918-p3h (D-1): same env-driven ingest wait cap
@@ -569,8 +667,13 @@ registerSkill({
         data: `Document processed: ${data.chunks || 0} chunks created. The document has been indexed and can be searched via RAG.`,
       };
     } catch (err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-      return { success: false, error: `Document processing failed: ${message}` };
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn("[document_temp_process] document processing failed", {
+        documentId,
+        workspaceId,
+        error: message,
+      });
+      return { success: false, error: DOCUMENT_PROCESS_ERROR };
     }
   },
 });
