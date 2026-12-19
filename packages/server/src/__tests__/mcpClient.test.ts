@@ -548,7 +548,7 @@ describe("getMCPToolsForWorkspace IDOR scope filter (D-14 / MCP-05)", () => {
     expect(names).not.toContain("toolB");
   });
 
-  it("globals included — null-scope connection tools returned for any workspace", () => {
+  it("null-scope (impossible state) excluded fail-closed for any workspace", () => {
     __setActiveConnectionForTest("conn-global", {
       tools: [{ name: "globalTool", description: "global", inputSchema: {} }],
       connected: true,
@@ -560,10 +560,13 @@ describe("getMCPToolsForWorkspace IDOR scope filter (D-14 / MCP-05)", () => {
       scope: { workspaceId: WS_B, projectId: null },
     });
 
-    const toolsA = getMCPToolsForWorkspace(WS_A);
-    const namesA = toolsA.map((t) => t.name);
-    expect(namesA).toContain("globalTool");
+    const namesA = getMCPToolsForWorkspace(WS_A).map((t) => t.name);
+    expect(namesA).not.toContain("globalTool");
     expect(namesA).not.toContain("toolB");
+
+    const namesB = getMCPToolsForWorkspace(WS_B).map((t) => t.name);
+    expect(namesB).not.toContain("globalTool");
+    expect(namesB).toContain("toolB");
   });
 
   it("disconnected excluded — scope match but connected=false → not returned", () => {

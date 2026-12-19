@@ -135,7 +135,7 @@ interface MCPConnectionState {
   connectionName: string;
   // D-14 / MCP-05: scope metadata populated at connect time from the prisma row.
   // Used by getMCPToolsForWorkspace to filter activeConnections by workspaceId
-  // (globals — both null — are included for any workspace). Prevents T-63-idor.
+  // (a both-null scope is excluded fail-closed). Prevents T-63-idor.
   scope: { workspaceId: string | null; projectId: string | null };
   // Phase 10 fix: the row's `source`, cached so `abortPluginRun` can target the
   // plugin connection without a second DB read.
@@ -857,7 +857,7 @@ export async function connectMCPServer(connectionId: string): Promise<{ tools: D
         effectiveTransport,
         connectionName: connection.name,
         // D-14 / MCP-05: capture scope at connect time so getMCPToolsForWorkspace
-        // can filter by workspaceId. Globals (both null) included for any workspace.
+        // can filter by workspaceId (a both-null scope is excluded fail-closed).
         scope: { workspaceId: connection.workspaceId, projectId: connection.projectId },
         source: connection.source ?? null,
       });
@@ -979,38 +979,27 @@ export async function initializeMCPConnections(): Promise<void> {
  * D-14 / MCP-05 (T-63-idor mitigation): filters `activeConnections` by scope.
  * - Workspace-scoped connections (scope.workspaceId set) are included only when
  *   `scope.workspaceId === workspaceId`.
- * - Global connections (both `scope.workspaceId` and `scope.projectId` null) are
- *   included for any workspace — admin-configured global tools remain usable
- *   from any workspace-scoped chat (D-14 discretion, A3 in RESEARCH.md).
  * - Disconnected connections are always excluded.
  *
+ * Invariant: `createMcpConnectionSchema` and `updateMcpConnectionSchema` require
+ * exactly one of `projectId` or `workspaceId`, so a both-null scope is
+ * unreachable through schema-validated writes. A corrupt both-null row is
+ * intentionally excluded fail-closed by the workspace equality check below.
+ *
  * The `workspaceId` argument MUST be honored — never iterate without the filter
- * (that was the latent IDOR this function replaced).
+ * (that was the latent IDOR this function replaced). Do NOT match `projectId`:
+ * project-scoped connections are excluded from workspace-chat tool resolution.
  *
- * WR-04: INTENTIONALLY LATENT. The only callers today are in
- * `packages/server/src/__tests__/mcpClient.test.ts`. No agent/orchestrator/chat
- * route consumes this function — the chat path resolves MCP skills via
- * `resolveSkillsForChat` (skills.ts) using the pin mechanism + the
- * `builtinSkills` registry. The IDOR fix therefore has zero runtime effect
- * until a caller is wired in. F64 (KB) is responsible for wiring this into the
- * agent's tool-resolution path. Do NOT remove the workspaceId filter — it is
- * the whole point of D-14 and must be honored when F64 wires the call site.
- *
- * The `isGlobal` branch below is DEFENSIVE-ONLY: `createMcpConnectionSchema`
- * refine requires exactly one of projectId/workspaceId (both-null is rejected),
- * and `marketplace.ts` install always sets `workspaceId` with `projectId: null`,
- * so a both-null scope cannot be produced through any current write path. The
- * branch is retained to keep the existing unit test ("globals included") green
- * and to remain forward-compatible if a future phase adds explicit global-scope
- * connections via a schema change.
+ * Runtime caller: `resolveSkillsForChat` in
+ * `packages/server/src/agent/skills.ts` uses this to compute the
+ * workspace-scoped MCP tool set.
  */
 export function getMCPToolsForWorkspace(workspaceId: string): DiscoveredTool[] {
   const tools: DiscoveredTool[] = [];
 
   for (const [, state] of activeConnections) {
     if (!state.connected) continue;
-    const isGlobal = !state.scope.workspaceId && !state.scope.projectId;
-    if (isGlobal || state.scope.workspaceId === workspaceId) {
+    if (state.scope.workspaceId === workspaceId) {
       tools.push(...state.tools);
     }
   }
