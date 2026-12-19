@@ -180,7 +180,7 @@
       // reads built bundle artifacts and is never imported, so knip flags it
       // as an unused file at HEAD. Per-file, never a glob.
       "scripts/tauri/check-doc-artifacts.cjs",
-      // v0.39.2: verify-bundle.cjs is a CLI gate invoked by the CI and release
+      // v0.40.0: verify-bundle.cjs is a CLI gate invoked by the CI and release
       // workflows, but its step now runs it as `timeout --signal=KILL 300 node
       // scripts/tauri/verify-bundle.cjs > "$LOG"`, a shape knip's GitHub
       // Actions parser does not read as an invocation. The sibling self-test

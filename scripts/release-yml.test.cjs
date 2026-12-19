@@ -541,7 +541,7 @@ tests.push([
 ])
 
 // ---------------------------------------------------------------------------
-// Desktop bundle publication (v0.39.1 feature, fixed after the v0.39.2 run)
+// Desktop bundle publication (v0.39.1 feature, fixed after the v0.40.0 run)
 //
 // `tauri-bundles-publish` only downloads the build artifact — it has no
 // checkout — so `gh` cannot infer the repository from a git remote. Release
@@ -571,7 +571,7 @@ tests.push([
     assert.match(
       job,
       /gh release upload[\s\S]*?--repo\s+"?\$(?:GITHUB_REPOSITORY|\{\{ github\.repository \}\})"?/,
-      'gh release upload must pass --repo: without a checkout there is no git remote to infer it from (v0.39.2 run 49092571731 failed with "fatal: not a git repository")'
+      'gh release upload must pass --repo: without a checkout there is no git remote to infer it from (v0.40.0 run 49092571731 failed with "fatal: not a git repository")'
     )
   },
 ])
