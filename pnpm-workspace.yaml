@@ -62,12 +62,12 @@ overrides:
   # sheetjs CDN tarball) resolves to the npm-registry 0.18.5 release, which is
   # the same intent as the original `xlsx@https://cdn.sheetjs.com/...` key.
   xlsx: 0.18.5
-  # quick 261031-rvn (SECURITY): every sharp copy must be at least 0.35.5.
+  # quick 261031-rvn (SECURITY): every sharp copy resolves to 0.35.6.
   # Closes the libvips advisories CVE-2026-33327/33328/35590/35591 (1124066,
   # <0.35.0), GHSA-g89c-p67h-r497 / GHSA-2jg2-4ch7-h545 (1193725, <0.35.4) and
   # the librsvg CVE-2026-96889 advisory (1241331, <0.35.5). Consumers: server
   # (direct), transformers (^0.35.4) and lancedb's nested transformers (0.33.5).
-  sharp: 0.35.5
+  sharp: 0.35.6
   # quick 261031-rvn (SECURITY): adm-zip copy pulled by onnxruntime-node.
   # Closes 1123686, 1239030, 1240032, 1240034 and 1240066 (all fixed 0.6.1).
   adm-zip@0.5.18: 0.6.1

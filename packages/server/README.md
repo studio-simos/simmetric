@@ -336,7 +336,7 @@ The OCR pipeline, URL ingestion, and synthesis pipeline run as in-process 10-sec
 - `pg` (^8.23.1) — PostgreSQL driver (Prisma adapter + pg-boss own pool)
 - `pg-boss` (^12.41.0) — cron job queue + one-shot scan jobs
 - `ioredis` (^5.11.1) + `rate-limit-redis` (^6.0.2) + `redlock` (5.0.0-beta.2) — Redis scale layer
-- `@modelcontextprotocol/client` (2.4.0) / `node` (2.1.2) / `server` (2.4.0) — MCP client/server (SDK 2.x split packages)
+- `@modelcontextprotocol/client` (2.6.0) / `node` (2.1.3) / `server` (2.6.0) — MCP client/server (SDK 2.x split packages)
 - `jsonwebtoken` (^9.0.3) — JWT auth
 - `axios` (^1.22.0) — HTTP client (collector callbacks, LLM APIs, webhooks)
 - `undici` (^7.30.2) — HTTP client for the collector dispatch agent

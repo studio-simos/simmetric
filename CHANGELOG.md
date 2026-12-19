@@ -22,6 +22,9 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Changed
+- **Runtime dependencies bumped to the latest releases that clear the 24-hour release-age window.** Server: `@aws-sdk/client-s3` and `@aws-sdk/lib-storage` pinned exact at 3.1193.0 (the newer 3.1194.0 was under 24 hours old), `@modelcontextprotocol/client` 2.6.0 with `@modelcontextprotocol/server` 2.6.0 and `@modelcontextprotocol/node` 2.1.3 resolving one `@modelcontextprotocol/core` 2.6.0, `nodemailer` 10.6.7, `ws` 8.23.3, `express-rate-limit` 8.7.6, `markdown-it` 15.1.0, `pg-boss` 12.43.0, `sharp` 0.35.6 (paired with the workspace `sharp` override at 0.35.6), `simple-git` 4.3.0, plus the majors `helmet` 9.0.0 and `puppeteer` 26.3.0. Collector: `@langchain/core` 1.5.6, `@lancedb/lancedb` 0.42.1, `@zilliz/milvus2-sdk-node` 3.0.12 (telemetry stays disabled in `milvusProvider.ts`), `mammoth` 1.13.1, `read-excel-file` 9.3.29. Widget: `express-rate-limit` 8.7.6, `helmet` 9.0.0, `ioredis` 6.2.0, `markdown-it` 15.1.0. Held Tier-5 packages and the server-only holds (`ioredis`, `jsdom`, `undici`, `@zilliz/milvus2-sdk-node`) did not move.
+
 ### Fixed
 - **The cost-enforcement estimation arms now reserve in cents, and an unchanged wiki reindex costs nothing.** `estimateTurnCents` and `resolveIngestEmbedding` multiplied a per-token currency price by the token count and rounded it as if it were cents, so a priced model's hold was reserved at one hundredth of its value; both arms now cross the money boundary through `costToCents` and an exact ×100. The wiki index path also checks the stored content hash and vector provider before dispatching: the collector re-embeds every call, so the old post-dispatch transition guard paid the provider on an unchanged reindex and settled nothing. A dispatched page now settles its reported usage even when the metadata transition loses a concurrency race. Regression tests pin the priced estimation arms and both wiki paths.
 

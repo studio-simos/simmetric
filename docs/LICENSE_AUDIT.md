@@ -1,8 +1,8 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-08T19:17:30+01:00
+**Generated:** 2026-12-15T13:59:54+01:00
 **Command:** `pnpm licenses list --json --prod`
-**Total packages:** 968
+**Total packages:** 966
 
 > Full enumeration of every production dependency in the pnpm workspace,
 > grouped by license ID. A defensible audit names each dependency, not
@@ -30,41 +30,41 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | (MIT OR GPL-3.0-or-later) | jszip | 3.10.2 | https://github.com/Stuk/jszip#readme | Stuart Knightley |
 | (MPL-2.0 OR Apache-2.0) | dompurify | 3.5.1 | https://github.com/cure53/DOMPurify | Dr.-Ing. Mario Heiderich, Cure53 |
 | 0BSD | tslib | 2.9.1 | https://www.typescriptlang.org/ | Microsoft Corp. |
-| Apache-2.0 | @aws-sdk/checksums | 3.1002.7 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/checksums | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/client-s3 | 3.1184.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-s3 | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/core | 3.981.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/core | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-env | 3.972.86 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-env | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-http | 3.972.89 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-http | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-ini | 3.973.33 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-ini | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-login | 3.972.94 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-login | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-node | 3.972.100 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-node | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-process | 3.972.86 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-process | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-sso | 3.973.30 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-sso | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/credential-provider-web-identity | 3.972.92 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-web-identity | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/lib-storage | 3.1184.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/lib/lib-storage | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/middleware-sdk-s3 | 3.972.92 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/middleware-sdk-s3 | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/nested-clients | 3.998.5 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/nested-clients | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/signature-v4-multi-region | 3.996.52 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/signature-v4-multi-region | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/token-providers | 3.1177.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/token-providers | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/types | 3.975.1 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/types | AWS SDK for JavaScript Team |
-| Apache-2.0 | @aws-sdk/xml-builder | 3.972.43 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/xml-builder | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/checksums | 3.1002.7, 3.1003.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/checksums | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/client-s3 | 3.1184.0, 3.1193.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-s3 | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/core | 3.981.2, 3.982.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/core | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-env | 3.972.86, 3.972.91 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-env | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-http | 3.972.89, 3.973.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-http | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-ini | 3.973.33, 3.974.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-ini | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-login | 3.972.94, 3.973.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-login | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-node | 3.972.100, 3.973.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-node | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-process | 3.972.86, 3.972.91 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-process | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-sso | 3.973.30, 3.974.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-sso | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/credential-provider-web-identity | 3.972.92, 3.973.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-web-identity | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/lib-storage | 3.1193.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/lib/lib-storage | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/middleware-sdk-s3 | 3.972.92, 3.972.98 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/middleware-sdk-s3 | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/nested-clients | 3.998.10, 3.998.5 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/nested-clients | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/signature-v4-multi-region | 3.996.52, 3.996.53 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/signature-v4-multi-region | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/token-providers | 3.1177.0, 3.1193.0 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages/token-providers | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/types | 3.975.1, 3.975.2 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/types | AWS SDK for JavaScript Team |
+| Apache-2.0 | @aws-sdk/xml-builder | 3.972.43, 3.972.45 | https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/xml-builder | AWS SDK for JavaScript Team |
 | Apache-2.0 | @aws/lambda-invoke-store | 0.3.0 | https://github.com/awslabs/aws-lambda-invoke-store | Amazon Web Services |
 | Apache-2.0 | @electric-sql/pglite | 0.4.3 | https://pglite.dev | Electric DB Limited |
 | Apache-2.0 | @electric-sql/pglite-socket | 0.1.3 | https://pglite.dev | Electric DB Limited |
 | Apache-2.0 | @electric-sql/pglite-tools | 0.3.3 | https://pglite.dev | Electric DB Limited |
-| Apache-2.0 | @grpc/grpc-js | 1.14.7 | https://grpc.io/ | Google Inc. |
+| Apache-2.0 | @grpc/grpc-js | 1.14.6, 1.14.7 | https://grpc.io/ | Google Inc. |
 | Apache-2.0 | @grpc/proto-loader | 0.8.1 | https://grpc.io/ | Google Inc. |
 | Apache-2.0 | @huggingface/tokenizers | 0.2.0 | https://github.com/huggingface/tokenizers.js#readme | Hugging Face |
-| Apache-2.0 | @huggingface/transformers | 3.0.2, 4.3.2 | https://github.com/huggingface/transformers.js#readme | Hugging Face |
-| Apache-2.0 | @img/sharp-linux-x64 | 0.35.5 | https://sharp.pixelplumbing.com | Lovell Fuller |
-| Apache-2.0 | @lancedb/lancedb | 0.41.0 | https://github.com/lancedb/lancedb#readme | — |
-| Apache-2.0 | @lancedb/lancedb-linux-x64-gnu | 0.41.0 | https://github.com/lancedb/lancedb#readme | — |
-| Apache-2.0 | @modelcontextprotocol/client | 2.4.0 | https://modelcontextprotocol.io | Anthropic, PBC |
-| Apache-2.0 | @modelcontextprotocol/core | 2.4.0 | https://modelcontextprotocol.io | Anthropic, PBC |
-| Apache-2.0 | @modelcontextprotocol/node | 2.1.2 | https://modelcontextprotocol.io | Anthropic, PBC |
-| Apache-2.0 | @modelcontextprotocol/server | 2.4.0 | https://modelcontextprotocol.io | Anthropic, PBC |
+| Apache-2.0 | @huggingface/transformers | 4.3.2 | https://github.com/huggingface/transformers.js#readme | Hugging Face |
+| Apache-2.0 | @img/sharp-linux-x64 | 0.35.6 | https://sharp.pixelplumbing.com | Lovell Fuller |
+| Apache-2.0 | @lancedb/lancedb | 0.42.1 | https://github.com/lancedb/lancedb#readme | — |
+| Apache-2.0 | @lancedb/lancedb-linux-x64-gnu | 0.42.1 | https://github.com/lancedb/lancedb#readme | — |
+| Apache-2.0 | @modelcontextprotocol/client | 2.6.0 | https://modelcontextprotocol.io | Anthropic, PBC |
+| Apache-2.0 | @modelcontextprotocol/core | 2.6.0 | https://modelcontextprotocol.io | Anthropic, PBC |
+| Apache-2.0 | @modelcontextprotocol/node | 2.1.3 | https://modelcontextprotocol.io | Anthropic, PBC |
+| Apache-2.0 | @modelcontextprotocol/server | 2.6.0 | https://modelcontextprotocol.io | Anthropic, PBC |
 | Apache-2.0 | @mozilla/readability | 0.6.0 | https://github.com/mozilla/readability | — |
-| Apache-2.0 | @opentelemetry/api | 1.10.0 | https://github.com/open-telemetry/opentelemetry-js/tree/main/api | OpenTelemetry Authors |
+| Apache-2.0 | @opentelemetry/api | 1.10.0, 1.9.1 | https://github.com/open-telemetry/opentelemetry-js/tree/main/api | OpenTelemetry Authors |
 | Apache-2.0 | @prisma/adapter-pg | 7.10.1 | https://github.com/prisma/orm#readme | Tom Houlé |
 | Apache-2.0 | @prisma/client | 7.10.1 | https://www.prisma.io | Tim Suchanek |
 | Apache-2.0 | @prisma/client-runtime-utils | 7.10.1 | https://github.com/prisma/orm#readme | — |
@@ -78,15 +78,15 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | Apache-2.0 | @prisma/query-plan-executor | 7.2.0 | https://github.com/prisma/prisma#readme | — |
 | Apache-2.0 | @prisma/streams-local | 0.1.11 | https://github.com/prisma/streams/tree/main/docs | — |
 | Apache-2.0 | @prisma/studio-core | 0.33.0 | https://github.com/prisma/studio#readme | — |
-| Apache-2.0 | @puppeteer/browsers | 3.3.0 | https://github.com/puppeteer/puppeteer/tree/main#readme | The Chromium Authors |
+| Apache-2.0 | @puppeteer/browsers | 3.3.3 | https://github.com/puppeteer/puppeteer/tree/main#readme | The Chromium Authors |
 | Apache-2.0 | @scarf/scarf | 1.4.0 | https://github.com/scarf-sh/scarf-js | Scarf Systems |
-| Apache-2.0 | @smithy/core | 3.41.1 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/core | AWS Smithy Team |
-| Apache-2.0 | @smithy/credential-provider-imds | 4.5.2 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/credential-provider-imds | AWS SDK for JavaScript Team |
+| Apache-2.0 | @smithy/core | 3.41.1, 3.43.2 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/core | AWS Smithy Team |
+| Apache-2.0 | @smithy/credential-provider-imds | 4.5.2, 4.6.0 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/credential-provider-imds | AWS SDK for JavaScript Team |
 | Apache-2.0 | @smithy/fetch-http-handler | 5.8.1 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/fetch-http-handler | AWS SDK for JavaScript Team |
 | Apache-2.0 | @smithy/node-http-handler | 4.14.2 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/node-http-handler | AWS SDK for JavaScript Team |
-| Apache-2.0 | @smithy/signature-v4 | 5.7.5 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/signature-v4 | AWS SDK for JavaScript Team |
-| Apache-2.0 | @smithy/types | 4.20.0 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/types | AWS Smithy Team |
-| Apache-2.0 | @zilliz/milvus2-sdk-node | 2.6.17, 3.0.11 | https://github.com/milvus-io/milvus-sdk-node#readme | Zilliz |
+| Apache-2.0 | @smithy/signature-v4 | 5.7.5, 5.7.6 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/signature-v4 | AWS SDK for JavaScript Team |
+| Apache-2.0 | @smithy/types | 4.20.0, 4.21.0 | https://github.com/smithy-lang/smithy-typescript/tree/main/packages/types | AWS Smithy Team |
+| Apache-2.0 | @zilliz/milvus2-sdk-node | 2.6.17, 3.0.12 | https://github.com/milvus-io/milvus-sdk-node#readme | Zilliz |
 | Apache-2.0 | apache-arrow | 21.2.0 | https://arrow.apache.org/js/ | Apache Software Foundation |
 | Apache-2.0 | b4a | 1.9.0 | https://github.com/holepunchto/b4a#readme | Holepunch |
 | Apache-2.0 | bare-buffer | 3.7.4 | https://github.com/holepunchto/bare-buffer#readme | Holepunch |
@@ -114,11 +114,11 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | Apache-2.0 | openai | 4.29.2 | https://github.com/openai/openai-node#readme | OpenAI |
 | Apache-2.0 | pdfjs-dist | 6.5.438 | https://mozilla.github.io/pdf.js/ | — |
 | Apache-2.0 | prisma | 7.10.1 | https://www.prisma.io | Tim Suchanek |
-| Apache-2.0 | puppeteer | 25.19.0 | https://github.com/puppeteer/puppeteer/tree/main#readme | The Chromium Authors |
-| Apache-2.0 | puppeteer-core | 25.19.0 | https://github.com/puppeteer/puppeteer/tree/main#readme | The Chromium Authors |
+| Apache-2.0 | puppeteer | 26.3.0 | https://github.com/puppeteer/puppeteer/tree/main#readme | The Chromium Authors |
+| Apache-2.0 | puppeteer-core | 26.3.0 | https://github.com/puppeteer/puppeteer/tree/main#readme | The Chromium Authors |
 | Apache-2.0 | readdir-glob | 3.0.0 | https://github.com/Yqnn/node-readdir-glob | Yann Armelin |
 | Apache-2.0 | reflect-metadata | 0.2.2 | http://rbuckton.github.io/reflect-metadata | Ron Buckton |
-| Apache-2.0 | sharp | 0.35.5 | https://sharp.pixelplumbing.com | Lovell Fuller |
+| Apache-2.0 | sharp | 0.35.6 | https://sharp.pixelplumbing.com | Lovell Fuller |
 | Apache-2.0 | swagger-ui-dist | 5.36.0 | https://github.com/swagger-api/swagger-ui#readme | — |
 | Apache-2.0 | temporal-spec | 1.0.1 | https://github.com/fullcalendar/temporal-polyfill#readme | Adam Shaw |
 | Apache-2.0 | tesseract.js | 7.0.0 | https://github.com/naptha/tesseract.js | — |
@@ -136,7 +136,6 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | BlueOak-1.0.0 | minimatch | 11.0.10 | https://github.com/isaacs/minimatch#readme | Isaac Z. Schlueter |
 | BlueOak-1.0.0 | minipass | 7.1.3 | https://github.com/isaacs/minipass#readme | Isaac Z. Schlueter |
 | BlueOak-1.0.0 | path-scurry | 3.0.3 | https://github.com/isaacs/path-scurry#readme | Isaac Z. Schlueter |
-| BlueOak-1.0.0 | tar | 8.0.4 | https://github.com/isaacs/node-tar#readme | Isaac Z. Schlueter |
 | BSD | duck | 0.1.12 | https://github.com/mwilliamson/duck.js#readme | Michael Williamson |
 | BSD-2-Clause | @mixmark-io/domino | 2.2.0 | https://github.com/mixmark-io/domino#readme | Felix Gnass |
 | BSD-2-Clause | dingbat-to-unicode | 1.0.2 | https://github.com/mwilliamson/dingbat-to-unicode#readme | Michael Williamson |
@@ -145,7 +144,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | BSD-2-Clause | esprima | 4.0.1 | http://esprima.org | Ariya Hidayat |
 | BSD-2-Clause | esutils | 2.0.3 | https://github.com/estools/esutils | — |
 | BSD-2-Clause | lop | 0.4.2 | https://github.com/mwilliamson/lop#readme | Michael Williamson |
-| BSD-2-Clause | mammoth | 1.13.0 | https://github.com/mwilliamson/mammoth.js#readme | Michael Williamson |
+| BSD-2-Clause | mammoth | 1.13.1 | https://github.com/mwilliamson/mammoth.js#readme | Michael Williamson |
 | BSD-2-Clause | option | 0.2.4 | https://github.com/mwilliamson/node-options#readme | Michael Williamson |
 | BSD-2-Clause | webidl-conversions | 3.0.1, 8.0.1 | https://github.com/jsdom/webidl-conversions#readme | Domenic Denicola |
 | BSD-3-Clause | @protobufjs/aspromise | 1.1.2 | https://github.com/dcodeIO/protobuf.js#readme | Daniel Wirtz |
@@ -168,7 +167,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | BSD-3-Clause | d3-sankey | 0.12.3 | https://github.com/d3/d3-sankey | Mike Bostock |
 | BSD-3-Clause | d3-shape | 1.3.7 | https://d3js.org/d3-shape/ | Mike Bostock |
 | BSD-3-Clause | deepmerge-ts | 8.0.2 | https://github.com/RebeccaStevens/deepmerge-ts#readme | Rebecca Stevens |
-| BSD-3-Clause | devtools-protocol | 0.0.1724436 | https://github.com/ChromeDevTools/devtools-protocol#readme | The Chromium Authors |
+| BSD-3-Clause | devtools-protocol | 0.0.1756183 | https://github.com/ChromeDevTools/devtools-protocol#readme | The Chromium Authors |
 | BSD-3-Clause | diff | 8.0.4, 9.0.0 | https://github.com/kpdecker/jsdiff#readme | — |
 | BSD-3-Clause | fast-uri | 3.1.9 | https://github.com/fastify/fast-uri | Vincent Le Goff |
 | BSD-3-Clause | global-agent | 4.1.8 | https://github.com/gajus/global-agent#readme | Gajus Kuizinas |
@@ -237,7 +236,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | ISC | yallist | 3.1.1 | https://github.com/isaacs/yallist#readme | Isaac Z. Schlueter |
 | ISC | yaml | 2.0.0-1, 2.9.1 | https://eemeli.org/yaml/ | Eemeli Aro |
 | ISC | yargs-parser | 21.1.1, 22.0.0 | https://github.com/yargs/yargs-parser#readme | Ben Coe |
-| LGPL-3.0-or-later | @img/sharp-libvips-linux-x64 | 1.3.4 | https://sharp.pixelplumbing.com | Lovell Fuller |
+| LGPL-3.0-or-later | @img/sharp-libvips-linux-x64 | 1.3.5 | https://sharp.pixelplumbing.com | Lovell Fuller |
 | LGPL-3.0-or-later | @zenfs/core | 2.9.0 | https://zenfs.dev/core | James Prevett |
 | LGPL-3.0-or-later | @zenfs/streams | 1.0.2 | https://github.com/zen-fs/streams | James Prevett |
 | LGPL-3.0-or-later | memium | 0.3.11, 1.1.2 | https://github.com/james-pre/memium#readme | James Prevett |
@@ -285,7 +284,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @floating-ui/utils | 0.2.12 | https://floating-ui.com | atomiks |
 | MIT | @hono/node-server | 2.1.6 | https://github.com/honojs/node-server | Yusuke Wada |
 | MIT | @hookform/resolvers | 7.0.10 | https://react-hook-form.com | bluebill1049 |
-| MIT | @huggingface/jinja | 0.3.4, 0.5.13 | https://github.com/huggingface/huggingface.js#readme | Hugging Face |
+| MIT | @huggingface/jinja | 0.5.13 | https://github.com/huggingface/huggingface.js#readme | Hugging Face |
 | MIT | @img/colour | 1.1.0 | https://github.com/lovell/colour#readme | — |
 | MIT | @ioredis/commands | 1.10.0, 2.4.0 | https://github.com/ioredis/commands | Zihua Li |
 | MIT | @jridgewell/gen-mapping | 0.3.13 | https://github.com/jridgewell/sourcemaps/tree/main/packages/gen-mapping | Justin Ridgewell |
@@ -298,7 +297,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @json2csv/plainjs | 7.0.8 | https://juanjodiaz.github.io/json2csv | Juanjo Díaz |
 | MIT | @kwsites/file-exists | 1.1.1 | https://github.com/kwsites/file-exists#readme | Steve King |
 | MIT | @kwsites/promise-deferred | 1.1.1 | https://github.com/kwsites/promise-deferred#readme | Steve King |
-| MIT | @langchain/core | 1.5.2 | https://github.com/langchain-ai/langchainjs/tree/main/langchain-core/ | LangChain |
+| MIT | @langchain/core | 1.5.6 | https://github.com/langchain-ai/langchainjs/tree/main/langchain-core/ | LangChain |
 | MIT | @langchain/textsplitters | 1.0.2 | https://github.com/langchain-ai/langchainjs/tree/main/libs/langchain-textsplitters/ | LangChain |
 | MIT | @microsoft/fetch-event-source | 2.0.1 | https://github.com/Azure/fetch-event-source#readme | Microsoft |
 | MIT | @napi-rs/canvas | 1.2.1 | https://github.com/Brooooooklyn/canvas#readme | — |
@@ -368,7 +367,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @rolldown/pluginutils | 1.1.1 | https://github.com/rolldown/plugins/tree/main/packages/pluginutils#readme | — |
 | MIT | @shanghaikid/parquetjs | 1.8.8, 1.8.9 | https://github.com/shanghaikid/parquetjs | — |
 | MIT | @simple-git/args-pathspec | 1.0.4 | https://github.com/steveukx/git-js#readme | — |
-| MIT | @simple-git/argv-parser | 3.0.0 | https://github.com/steveukx/git-js#readme | — |
+| MIT | @simple-git/argv-parser | 3.1.3 | https://github.com/steveukx/git-js#readme | — |
 | MIT | @so-ric/colorspace | 1.1.6 | https://github.com/so-ric/colorspace | Arnout Kazemier |
 | MIT | @standard-schema/spec | 1.1.0 | https://standardschema.dev | Colin McDonnell |
 | MIT | @standard-schema/utils | 0.3.0 | https://github.com/standard-schema/standard-schema#readme | Fabian Hiller |
@@ -571,7 +570,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | eventsource | 3.0.7 | https://github.com/EventSource/eventsource#readme | Espen Hovlandsdal |
 | MIT | eventsource-parser | 3.1.1 | https://github.com/rexxars/eventsource-parser#readme | Espen Hovlandsdal |
 | MIT | express | 5.3.0 | https://expressjs.com/ | TJ Holowaychuk |
-| MIT | express-rate-limit | 8.7.5 | https://github.com/express-rate-limit/express-rate-limit | Nathan Friedly |
+| MIT | express-rate-limit | 8.7.6 | https://github.com/express-rate-limit/express-rate-limit | Nathan Friedly |
 | MIT | exsolve | 1.2.0 | https://github.com/unjs/exsolve#readme | — |
 | MIT | extend | 3.0.2 | https://github.com/justmoon/node-extend#readme | Stefan Thomas |
 | MIT | extend-shallow | 2.0.1 | https://github.com/jonschlinkert/extend-shallow | Jon Schlinkert |
@@ -583,7 +582,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | fdir | 6.5.0 | https://github.com/thecodrr/fdir#readme | thecodrr |
 | MIT | fecha | 4.2.3 | https://github.com/taylorhakes/fecha | Taylor Hakes |
 | MIT | fetchdts | 0.1.7 | https://github.com/unjs/fetchdts#readme | Daniel Roe |
-| MIT | fflate | 0.8.3 | https://101arrowz.github.io/fflate | Arjun Barrett |
+| MIT | fflate | 0.8.3, 0.8.4 | https://101arrowz.github.io/fflate | Arjun Barrett |
 | MIT | file-type | 22.3.0 | https://github.com/sindresorhus/file-type#readme | Sindre Sorhus |
 | MIT | finalhandler | 2.1.1 | https://github.com/pillarjs/finalhandler#readme | Douglas Christopher Wilson |
 | MIT | find-my-way | 9.7.0 | https://github.com/delvedor/find-my-way#readme | Tomas Della Vedova - @delvedor |
@@ -621,7 +620,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | hasown | 2.0.4 | https://github.com/inspect-js/hasOwn#readme | Jordan Harband |
 | MIT | hast-util-to-jsx-runtime | 2.3.7 | https://github.com/syntax-tree/hast-util-to-jsx-runtime#readme | Titus Wormer |
 | MIT | hast-util-whitespace | 3.0.0 | https://github.com/syntax-tree/hast-util-whitespace#readme | Titus Wormer |
-| MIT | helmet | 8.3.0 | https://helmet.js.org/ | Adam Baldwin |
+| MIT | helmet | 9.0.0 | https://helmet.js.org/ | Adam Baldwin |
 | MIT | hono | 4.13.16 | https://hono.dev | Yusuke Wada |
 | MIT | html-encoding-sniffer | 6.0.0 | https://github.com/jsdom/html-encoding-sniffer#readme | Domenic Denicola |
 | MIT | html-parse-stringify | 4.0.1 | https://github.com/i18next/html-parse-stringify | Henrik Joreteg |
@@ -636,7 +635,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | immer | 11.2.14 | https://github.com/immerjs/immer#readme | Michel Weststrate |
 | MIT | inline-style-parser | 0.2.9 | https://github.com/remarkablemark/inline-style-parser#readme | — |
 | MIT | input-otp | 1.5.0 | https://input-otp.rodz.dev/ | Guilherme Rodz |
-| MIT | ioredis | 5.11.1, 6.1.1 | https://github.com/luin/ioredis#readme | Zihua Li |
+| MIT | ioredis | 5.11.1, 6.2.0 | https://github.com/luin/ioredis#readme | Zihua Li |
 | MIT | ip-address | 10.7.4 | https://github.com/beaugunderson/ip-address#readme | Beau Gunderson |
 | MIT | ipaddr.js | 1.9.1 | https://github.com/whitequark/ipaddr.js#readme | whitequark |
 | MIT | is-alphabetical | 2.0.1 | https://github.com/wooorm/is-alphabetical#readme | Titus Wormer |
@@ -674,7 +673,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | lazystream | 1.0.1 | https://github.com/jpommerening/node-lazystream | Jonas Pommerening |
 | MIT | lie | 3.3.0 | https://github.com/calvinmetcalf/lie#readme | — |
 | MIT | lilconfig | 3.1.5 | https://github.com/antonk52/lilconfig#readme | antonk52 |
-| MIT | linkify-it | 6.1.0 | https://github.com/markdown-it/linkify-it#readme | — |
+| MIT | linkify-it | 6.1.2 | https://github.com/markdown-it/linkify-it#readme | — |
 | MIT | lodash | 4.18.1 | https://lodash.com/ | John-David Dalton |
 | MIT | lodash.camelcase | 4.3.0 | https://lodash.com/ | John-David Dalton |
 | MIT | lodash.includes | 4.3.0 | https://lodash.com/ | John-David Dalton |
@@ -690,7 +689,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | lru.min | 1.1.5 | https://github.com/wellwelwel/lru.min#readme | https://github.com/wellwelwel |
 | MIT | luxon | 3.7.2 | https://github.com/moment/luxon#readme | Isaac Cambron |
 | MIT | magic-string | 0.30.21, 1.4.5 | https://github.com/Rich-Harris/magic-string#readme | Rich Harris |
-| MIT | markdown-it | 15.0.3 | https://github.com/markdown-it/markdown-it#readme | — |
+| MIT | markdown-it | 15.1.0 | https://github.com/markdown-it/markdown-it#readme | — |
 | MIT | markdown-table | 3.1.0 | https://github.com/wooorm/markdown-table#readme | Titus Wormer |
 | MIT | matcher | 4.0.0 | https://github.com/sindresorhus/matcher#readme | Sindre Sorhus |
 | MIT | math-intrinsics | 1.1.0 | https://github.com/es-shims/math-intrinsics#readme | Jordan Harband |
@@ -771,9 +770,9 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | ollama | 0.6.4 | https://github.com/ollama/ollama-js | Saul Boyd |
 | MIT | on-finished | 2.4.2 | https://github.com/jshttp/on-finished#readme | — |
 | MIT | one-time | 1.0.0 | https://github.com/3rd-Eden/one-time#readme | Arnout Kazemier |
-| MIT | onnxruntime-common | 1.19.2, 1.20.0-dev.20241016-2b8fc5529b, 1.30.0, 1.31.0-dev.20260911-2a43ec07e | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
-| MIT | onnxruntime-node | 1.19.2, 1.30.0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
-| MIT | onnxruntime-web | 1.21.0-dev.20241024-d9ca84ef96, 1.31.0-dev.20260914-8d85527a0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
+| MIT | onnxruntime-common | 1.30.0, 1.31.0-dev.20260911-2a43ec07e | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
+| MIT | onnxruntime-node | 1.30.0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
+| MIT | onnxruntime-web | 1.31.0-dev.20260914-8d85527a0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
 | MIT | opencollective-postinstall | 2.0.3 | https://github.com/opencollective/opencollective-postinstall#readme | Xavier Damman |
 | MIT | p-finally | 1.0.0 | https://github.com/sindresorhus/p-finally#readme | Sindre Sorhus |
 | MIT | p-queue | 6.6.2 | https://github.com/sindresorhus/p-queue#readme | — |
@@ -788,7 +787,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | pdf-parse | 1.1.4 | https://github.com/mehmet-kozan/pdf-parse | Mehmet Kozan |
 | MIT | perfect-debounce | 2.1.0 | https://github.com/unjs/perfect-debounce#readme | — |
 | MIT | pg | 8.23.1 | https://github.com/brianc/node-postgres | Brian Carlson |
-| MIT | pg-boss | 12.41.0 | https://pgboss.io | timgit |
+| MIT | pg-boss | 12.43.0 | https://pgboss.io | timgit |
 | MIT | pg-cloudflare | 1.4.1 | https://github.com/brianc/node-postgres#readme | — |
 | MIT | pg-connection-string | 2.14.1 | https://github.com/brianc/node-postgres/tree/master/packages/pg-connection-string | Blaine Bublitz |
 | MIT | pg-pool | 3.14.0 | https://github.com/brianc/node-postgres/tree/master/packages/pg-pool#readme | Brian M. Carlson |
@@ -833,7 +832,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | react-remove-scroll-bar | 2.3.8 | https://github.com/theKashey/react-remove-scroll-bar#readme | Anton Korzunov |
 | MIT | react-resizable-panels | 4.27.0 | https://react-resizable-panels.vercel.app/ | Brian Vaughn |
 | MIT | react-style-singleton | 2.2.3 | https://github.com/theKashey/react-style-singleton#readme | Anton Korzunov |
-| MIT | read-excel-file | 9.3.20 | https://gitlab.com/catamphetamine/read-excel-file#readme | catamphetamine |
+| MIT | read-excel-file | 9.3.29 | https://gitlab.com/catamphetamine/read-excel-file#readme | catamphetamine |
 | MIT | readable-stream | 2.3.8, 3.6.2, 4.8.0 | https://github.com/nodejs/readable-stream | — |
 | MIT | readdirp | 5.1.1 | https://github.com/paulmillr/readdirp | Thorsten Lorenz |
 | MIT | recharts | 3.11.3 | https://github.com/recharts/recharts | recharts group |
@@ -856,12 +855,12 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | rolldown | 1.2.19 | https://rolldown.rs/ | — |
 | MIT | rou3 | 0.8.1 | https://github.com/h3js/rou3#readme | — |
 | MIT | router | 2.3.0 | https://github.com/pillarjs/router#readme | Douglas Christopher Wilson |
-| MIT | rrule-temporal | 2.3.0 | https://ggaabe.github.io/rrule-temporal/ | ggaabe |
+| MIT | rrule-temporal | 2.3.2 | https://ggaabe.github.io/rrule-temporal/ | ggaabe |
 | MIT | safe-buffer | 5.1.2, 5.2.1 | https://github.com/feross/safe-buffer | Feross Aboukhadijeh |
 | MIT | safe-regex2 | 5.1.2 | https://github.com/fastify/safe-regex2 | James Halliday |
 | MIT | safe-stable-stringify | 2.5.0 | https://github.com/BridgeAR/safe-stable-stringify#readme | Ruben Bridgewater |
 | MIT | safer-buffer | 2.1.2 | https://github.com/ChALkeR/safer-buffer#readme | Nikita Skovoroda |
-| MIT | saxen | 11.2.0 | https://github.com/nikku/saxen#readme | Nico Rehwaldt |
+| MIT | saxen | 12.1.0 | https://github.com/nikku/saxen#readme | Nico Rehwaldt |
 | MIT | scheduler | 0.28.0 | https://react.dev/ | — |
 | MIT | section-matter | 1.0.0 | https://github.com/jonschlinkert/section-matter | Jon Schlinkert |
 | MIT | send | 1.2.1 | https://github.com/pillarjs/send#readme | TJ Holowaychuk |
@@ -876,7 +875,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | side-channel-list | 1.0.1 | https://github.com/ljharb/side-channel-list#readme | Jordan Harband |
 | MIT | side-channel-map | 1.0.1 | https://github.com/ljharb/side-channel-map#readme | Jordan Harband |
 | MIT | side-channel-weakmap | 1.0.2 | https://github.com/ljharb/side-channel-weakmap#readme | Jordan Harband |
-| MIT | simple-git | 4.1.0 | https://github.com/steveukx/git-js#readme | Steve King |
+| MIT | simple-git | 4.3.0 | https://github.com/steveukx/git-js#readme | Steve King |
 | MIT | snappyjs | 0.7.0 | https://github.com/zhipeng-jia/snappyjs#readme | Zhipeng Jia |
 | MIT | sonner | 2.0.8 | https://sonner.emilkowal.ski/ | Emil Kowalski |
 | MIT | space-separated-tokens | 2.0.2 | https://github.com/wooorm/space-separated-tokens#readme | Titus Wormer |
@@ -962,7 +961,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | winston-transport | 4.9.0 | https://github.com/winstonjs/winston-transport#readme | Charlie Robbins |
 | MIT | worker-f | 0.1.25 | https://gitlab.com/catamphetamine/worker-f#readme | catamphetamine |
 | MIT | wrap-ansi | 7.0.0, 9.0.2 | https://github.com/chalk/wrap-ansi#readme | Sindre Sorhus |
-| MIT | ws | 5.2.8, 8.23.1 | https://github.com/websockets/ws | Einar Otto Stangvik |
+| MIT | ws | 5.2.8, 8.23.1, 8.23.3 | https://github.com/websockets/ws | Einar Otto Stangvik |
 | MIT | xmlbuilder | 10.1.1 | http://github.com/oozcitak/xmlbuilder-js | Ozgur Ozcitak |
 | MIT | xmlbuilder2 | 4.0.3 | https://github.com/oozcitak/xmlbuilder2 | Ozgur Ozcitak |
 | MIT | xmlchars | 2.2.0 | https://github.com/lddubeau/xmlchars#readme | Louis-Dominique Dubeau |
@@ -980,7 +979,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT AND ISC AND BSD-3-Clause | victory-vendor | 38.1.1 | https://commerce.nearform.com/open-source/victory | Formidable |
 | MIT-0 | @csstools/color-helpers | 6.1.3 | https://github.com/csstools/postcss-plugins/tree/main/packages/color-helpers#readme | — |
 | MIT-0 | @csstools/css-syntax-patches-for-csstree | 1.1.17 | https://github.com/csstools/postcss-plugins/tree/main/packages/css-syntax-patches-for-csstree#readme | — |
-| MIT-0 | nodemailer | 10.6.3 | https://nodemailer.com/ | Andris Reinman |
+| MIT-0 | nodemailer | 10.6.7 | https://nodemailer.com/ | Andris Reinman |
 | MPL-2.0 | lightningcss | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme | — |
 | MPL-2.0 | lightningcss-linux-x64-gnu | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme | — |
 | MPL-2.0 | web-push | 3.6.7 | https://github.com/web-push-libs/web-push#readme | Marco Castelluccio |
@@ -989,7 +988,6 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | OFL-1.1 | @fontsource-variable/inter | 5.3.0 | https://fontsource.org/fonts/inter | Google Inc. |
 | PSF-2.0 | argparse | 3.0.4 | https://github.com/nodeca/argparse#readme | — |
 | Python-2.0 | argparse | 2.0.1 | https://github.com/nodeca/argparse#readme | — |
-| Unknown | flatbuffers | 1.12.0 | https://google.github.io/flatbuffers/ | The FlatBuffers project |
 | Unlicense | isbot | 5.2.5 | https://isbot.js.org | — |
 | Unlicense | postgres | 3.4.7 | https://github.com/porsager/postgres | Rasmus Porsager |
 | Unlicense | robust-predicates | 3.0.3 | https://github.com/mourner/robust-predicates#readme | Vladimir Agafonkin |
