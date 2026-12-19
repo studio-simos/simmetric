@@ -70,9 +70,12 @@ jest.mock("../utils/collectorDispatchAgent", () => ({
 jest.mock("../agent/connectors/skills", () => ({}));
 
 import fs from "node:fs/promises";
+import syncFs from "node:fs";
 import path from "node:path";
 import prisma from "../utils/prisma";
+import { logger } from "../utils/logger";
 import { getSetting } from "../services/systemConfigService";
+import { getStorageProvider } from "../services/storageProvider";
 import { getSkill, type SkillParams, type SkillResult } from "../agent/skills";
 // Importing builtinSkills triggers registerSkill() side effects for all skills
 import "../agent/builtinSkills";
@@ -81,9 +84,12 @@ const WORKSPACE_ID = "ws-1";
 const USER_ID = "user-1";
 const ORGANIZATION_ID = "org-1";
 const DOCUMENT_ID = "doc-1";
+const GENERIC_ERROR = "Unable to process the requested document";
+const MAX_BYTES = 1 * 1024 * 1024;
 
 const uploadsDir = path.resolve("storage/uploads");
 const createdPaths: string[] = [];
+const createdDirs: string[] = [];
 let fixtureCounter = 0;
 
 let currentDoc: Record<string, unknown> | null = null;
@@ -107,6 +113,45 @@ async function runDocumentTempProcess(
   });
 }
 
+function uniqueName(prefix: string): string {
+  fixtureCounter += 1;
+  return `${prefix}-${process.pid}-${Date.now()}-${fixtureCounter}.txt`;
+}
+
+function toRepoRelative(absPath: string): string {
+  return path.relative(process.cwd(), absPath).split(path.sep).join("/");
+}
+
+/**
+ * Point the mocked Document row at a repo-relative fixture path.
+ */
+function setDocForPath(
+  relPath: string,
+  overrides: Record<string, unknown> = {},
+): void {
+  currentDoc = {
+    id: DOCUMENT_ID,
+    name: "report.txt",
+    filePath: relPath,
+    storageKey: null,
+    fileSize: currentContent.length,
+    organizationId: ORGANIZATION_ID,
+    ...overrides,
+  };
+}
+
+function useS3Provider(): jest.Mock {
+  (getSetting as jest.Mock).mockImplementation(async (key: string) => {
+    if (key === "STORAGE_PROVIDER") {
+      return { key, value: "s3", readOnly: false };
+    }
+    return { key, value: "", readOnly: false };
+  });
+  const getMock = jest.fn();
+  (getStorageProvider as jest.Mock).mockResolvedValue({ get: getMock });
+  return getMock;
+}
+
 /**
  * Create a real fixture file under the cwd-relative storage/uploads root.
  */
@@ -124,19 +169,17 @@ async function createUploadFixture(
 beforeEach(async () => {
   jest.clearAllMocks();
   createdPaths.length = 0;
+  createdDirs.length = 0;
 
   (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
     organizationId: ORGANIZATION_ID,
   });
+  (getStorageProvider as jest.Mock).mockReset();
 
-  fixtureCounter += 1;
-  currentFileName = `document-temp-process-${process.pid}-${Date.now()}-${fixtureCounter}.txt`;
+  currentFileName = uniqueName("document-temp-process");
   currentContent = Buffer.from("hello document temp process");
   const fullPath = await createUploadFixture(currentFileName, currentContent);
-  const relPath = path
-    .relative(process.cwd(), fullPath)
-    .split(path.sep)
-    .join("/");
+  const relPath = toRepoRelative(fullPath);
 
   currentDoc = {
     id: DOCUMENT_ID,
@@ -169,8 +212,16 @@ afterEach(async () => {
   for (const target of createdPaths) {
     await fs.rm(target, { recursive: true, force: true });
   }
+  for (const dir of createdDirs) {
+    await fs.rmdir(dir).catch(() => {
+      /* best-effort: only removes the sibling-prefix fixture dir when empty */
+    });
+  }
   createdPaths.length = 0;
+  createdDirs.length = 0;
 });
+
+const mockedLogger = logger as unknown as { warn: jest.Mock };
 
 describe("document_temp_process — CLEAN-01 server-side document resolution", () => {
   it("registers documentId-only inputSchema and dispatches scoped document bytes, ignoring LLM filePath", async () => {
@@ -226,5 +277,218 @@ describe("document_temp_process — CLEAN-01 server-side document resolution", (
     expect(file.name).toBe("report.txt");
     const bytes = Buffer.from(await file.arrayBuffer());
     expect(bytes.equals(currentContent)).toBe(true);
+  });
+
+  it("fails generically when the workspace organization cannot be resolved", async () => {
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(prisma.document.findFirst).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("fails generically when documentId is missing from metadata", async () => {
+    const result = await runDocumentTempProcess({ metadata: {} });
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(prisma.workspace.findFirst).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("fails generically for a missing, foreign, or deleted document", async () => {
+    currentDoc = null;
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(prisma.document.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: DOCUMENT_ID,
+          workspaceId: WORKSPACE_ID,
+          organizationId: ORGANIZATION_ID,
+          deletedAt: null,
+        },
+      }),
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns one generic error with no path or fs error detail and logs identifiers", async () => {
+    const missingRel = toRepoRelative(
+      path.join(uploadsDir, "does-not-exist-secret.txt"),
+    );
+    setDocForPath(missingRel);
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(result.error).not.toContain("does-not-exist-secret.txt");
+    expect(result.error).not.toContain("storage/uploads");
+    expect(result.error).not.toMatch(/ENOENT|no such file/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockedLogger.warn).toHaveBeenCalledWith(
+      "[document_temp_process] document processing failed",
+      expect.objectContaining({
+        documentId: DOCUMENT_ID,
+        workspaceId: WORKSPACE_ID,
+        error: expect.any(String),
+      }),
+    );
+  });
+
+  it("rejects a document row above the size cap before reading", async () => {
+    currentDoc = { ...currentDoc!, fileSize: MAX_BYTES + 1 };
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a real file one byte above the size cap", async () => {
+    const content = Buffer.alloc(MAX_BYTES + 1, 0x61);
+    const fullPath = await createUploadFixture(
+      uniqueName("document-temp-process-oversize"),
+      content,
+    );
+    setDocForPath(toRepoRelative(fullPath), { fileSize: MAX_BYTES });
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a real file exactly at the size cap", async () => {
+    const content = Buffer.alloc(MAX_BYTES, 0x62);
+    const fullPath = await createUploadFixture(
+      uniqueName("document-temp-process-exact-cap"),
+      content,
+    );
+    setDocForPath(toRepoRelative(fullPath), { fileSize: MAX_BYTES });
+    const result = await runDocumentTempProcess();
+    expect(result.success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = (fetchMock.mock.calls[0][1] as RequestInit).body as FormData;
+    const file = body.get("file") as File;
+    const bytes = Buffer.from(await file.arrayBuffer());
+    expect(bytes.byteLength).toBe(MAX_BYTES);
+  });
+
+  it("rejects a symlink inside storage/uploads that points outside the root", async () => {
+    const linkPath = path.join(
+      uploadsDir,
+      uniqueName("document-temp-process-link"),
+    );
+    await fs.symlink(path.resolve("package.json"), linkPath);
+    createdPaths.push(linkPath);
+    setDocForPath(toRepoRelative(linkPath));
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a sibling-prefix path under storage/uploads-evil", async () => {
+    const siblingDir = path.resolve("storage", "uploads-evil");
+    await fs.mkdir(siblingDir, { recursive: true });
+    createdDirs.push(siblingDir);
+    const evilPath = path.join(
+      siblingDir,
+      uniqueName("document-temp-process-sibling"),
+    );
+    await fs.writeFile(evilPath, "sibling bytes");
+    createdPaths.push(evilPath);
+    setDocForPath(toRepoRelative(evilPath));
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a directory candidate because stat.isFile() is false", async () => {
+    const dirPath = path.join(
+      uploadsDir,
+      uniqueName("document-temp-process-dir"),
+    );
+    await fs.mkdir(dirPath, { recursive: true });
+    createdPaths.push(dirPath);
+    setDocForPath(toRepoRelative(dirPath));
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads s3-backed rows through getStorageProvider(org).get(storageKey)", async () => {
+    const s3Bytes = Buffer.from("s3-backed document bytes");
+    const storageKey = `${ORGANIZATION_ID}/uploads/${DOCUMENT_ID}.txt`;
+    currentDoc = {
+      ...currentDoc!,
+      storageKey,
+      fileSize: s3Bytes.length,
+    };
+    const getMock = useS3Provider();
+    getMock.mockResolvedValue(s3Bytes);
+
+    const result = await runDocumentTempProcess();
+    expect(result.success).toBe(true);
+    expect(getSetting).toHaveBeenCalledWith(
+      "STORAGE_PROVIDER",
+      ORGANIZATION_ID,
+    );
+    expect(getStorageProvider).toHaveBeenCalledWith(ORGANIZATION_ID);
+    expect(getMock).toHaveBeenCalledWith(storageKey);
+
+    const body = (fetchMock.mock.calls[0][1] as RequestInit).body as FormData;
+    const file = body.get("file") as File;
+    expect(file.name).toBe("report.txt");
+    expect(Buffer.from(await file.arrayBuffer()).equals(s3Bytes)).toBe(true);
+  });
+
+  it("rejects an s3 provider buffer larger than the size cap", async () => {
+    const storageKey = `${ORGANIZATION_ID}/uploads/${DOCUMENT_ID}.txt`;
+    currentDoc = {
+      ...currentDoc!,
+      storageKey,
+      fileSize: 10,
+    };
+    const getMock = useS3Provider();
+    getMock.mockResolvedValue(Buffer.alloc(MAX_BYTES + 1, 0x63));
+
+    const result = await runDocumentTempProcess();
+    expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+    expect(getMock).toHaveBeenCalledWith(storageKey);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("ignores metadata.filePath and metadata.fileName in favor of the scoped document", async () => {
+    const otherContent = Buffer.from("different readable file content");
+    const otherPath = await createUploadFixture(
+      uniqueName("document-temp-process-other"),
+      otherContent,
+    );
+    const otherRel = toRepoRelative(otherPath);
+
+    const result = await runDocumentTempProcess({
+      metadata: {
+        documentId: DOCUMENT_ID,
+        filePath: otherRel,
+        fileName: "malicious-name.exe",
+      },
+    });
+    expect(result.success).toBe(true);
+
+    const body = (fetchMock.mock.calls[0][1] as RequestInit).body as FormData;
+    const file = body.get("file") as File;
+    expect(file.name).toBe("report.txt");
+    const bytes = Buffer.from(await file.arrayBuffer());
+    expect(bytes.equals(currentContent)).toBe(true);
+    expect(bytes.equals(otherContent)).toBe(false);
+  });
+
+  it("reads the document asynchronously even when fs.readFileSync throws", async () => {
+    const readFileSyncSpy = jest
+      .spyOn(syncFs, "readFileSync")
+      .mockImplementation(() => {
+        throw new Error("synchronous fs read must not be used");
+      });
+    try {
+      const result = await runDocumentTempProcess();
+      expect(result.success).toBe(true);
+      expect(readFileSyncSpy).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      readFileSyncSpy.mockRestore();
+    }
   });
 });
