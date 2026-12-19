@@ -1,8 +1,8 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-15T13:59:54+01:00
+**Generated:** 2026-12-19T11:32:36+01:00
 **Command:** `pnpm licenses list --json --prod`
-**Total packages:** 966
+**Total packages:** 963
 
 > Full enumeration of every production dependency in the pnpm workspace,
 > grouped by license ID. A defensible audit names each dependency, not
@@ -220,7 +220,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | ISC | isexe | 2.0.0 | https://github.com/isaacs/isexe#readme | Isaac Z. Schlueter |
 | ISC | jsonrepair | 3.15.0 | https://github.com/josdejong/jsonrepair#readme | Jos de Jong |
 | ISC | lru-cache | 5.1.1, 9.1.2 | https://github.com/isaacs/node-lru-cache#readme | Isaac Z. Schlueter |
-| ISC | lucide-react | 1.87.0 | https://lucide.dev | Eric Fennis |
+| ISC | lucide-react | 1.94.0 | https://lucide.dev | Eric Fennis |
 | ISC | minimalistic-assert | 1.0.1 | https://github.com/calvinmetcalf/minimalistic-assert | — |
 | ISC | once | 1.4.0 | https://github.com/isaacs/once#readme | Isaac Z. Schlueter |
 | ISC | pg-int8 | 1.0.1 | https://github.com/charmander/pg-int8#readme | — |
@@ -283,7 +283,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @floating-ui/react-dom | 2.1.9 | https://floating-ui.com/docs/react-dom | atomiks |
 | MIT | @floating-ui/utils | 0.2.12 | https://floating-ui.com | atomiks |
 | MIT | @hono/node-server | 2.1.6 | https://github.com/honojs/node-server | Yusuke Wada |
-| MIT | @hookform/resolvers | 7.0.10 | https://react-hook-form.com | bluebill1049 |
+| MIT | @hookform/resolvers | 7.0.22 | https://react-hook-form.com | bluebill1049 |
 | MIT | @huggingface/jinja | 0.5.13 | https://github.com/huggingface/huggingface.js#readme | Hugging Face |
 | MIT | @img/colour | 1.1.0 | https://github.com/lovell/colour#readme | — |
 | MIT | @ioredis/commands | 1.10.0, 2.4.0 | https://github.com/ioredis/commands | Zihua Li |
@@ -307,63 +307,61 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @oozcitak/infra | 2.0.2 | http://github.com/oozcitak/infra | Ozgur Ozcitak |
 | MIT | @oozcitak/url | 3.0.0 | http://github.com/oozcitak/url | Ozgur Ozcitak |
 | MIT | @oozcitak/util | 10.0.0 | http://github.com/oozcitak/util | Ozgur Ozcitak |
-| MIT | @oxc-project/types | 0.156.0 | https://oxc.rs | Boshen and oxc contributors |
+| MIT | @oxc-project/types | 0.163.0 | https://oxc.rs | Boshen and oxc contributors |
 | MIT | @petamoriken/float16 | 3.9.3 | https://github.com/petamoriken/float16 | Kenta Moriuchi |
-| MIT | @radix-ui/number | 1.1.3 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/primitive | 1.1.3, 1.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-accordion | 1.3.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-alert-dialog | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-arrow | 1.1.17 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-aspect-ratio | 1.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-avatar | 1.3.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-checkbox | 1.4.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-collapsible | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-collection | 1.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-compose-refs | 1.1.2, 1.1.5 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-context | 1.3.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-context-menu | 2.4.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-dialog | 1.3.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-direction | 1.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-dismissable-layer | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-dropdown-menu | 2.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-focus-guards | 1.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-focus-scope | 1.3.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-hover-card | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-id | 1.1.4 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-label | 2.1.17 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-menu | 2.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-menubar | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-navigation-menu | 1.4.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-popover | 1.3.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-popper | 1.4.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-portal | 1.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-presence | 1.1.11 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-primitive | 2.1.3, 2.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-progress | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-radio-group | 1.5.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-roving-focus | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-scroll-area | 1.4.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-select | 2.4.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-separator | 1.2.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-slider | 1.6.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-slot | 1.2.3, 1.5.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-switch | 1.4.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-tabs | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-toggle | 1.1.10, 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-toggle-group | 1.2.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-tooltip | 1.4.1 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-callback-ref | 1.1.5 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-controllable-state | 1.2.2, 1.3.0 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-effect-event | 0.0.2, 0.0.5 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-is-hydrated | 0.1.3 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-layout-effect | 1.1.1, 1.1.4 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-previous | 1.1.4 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-rect | 1.1.4 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-use-size | 1.1.5 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/react-visually-hidden | 1.2.13 | https://radix-ui.com/primitives | — |
-| MIT | @radix-ui/rect | 1.1.3 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/primitive | 1.1.3 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-accordion | 1.3.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-alert-dialog | 1.2.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-arrow | 1.1.21 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-aspect-ratio | 1.2.4 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-avatar | 1.3.5 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-checkbox | 1.4.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-collapsible | 1.2.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-collection | 1.2.4 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-compose-refs | 1.1.2, 1.1.5, 1.1.7 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-context | 1.3.2 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-context-menu | 2.5.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-dialog | 1.3.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-direction | 1.2.2 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-dismissable-layer | 1.2.5 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-dropdown-menu | 2.3.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-focus-guards | 1.2.2 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-focus-scope | 1.3.5 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-hover-card | 1.3.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-id | 1.1.4, 1.1.7 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-label | 2.1.21 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-menu | 2.3.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-menubar | 1.3.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-navigation-menu | 1.4.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-popover | 1.4.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-popper | 1.5.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-portal | 1.3.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-presence | 1.1.15 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-primitive | 2.1.3, 2.2.0, 2.2.4 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-progress | 1.2.5 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-radio-group | 1.5.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-roving-focus | 1.2.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-scroll-area | 1.4.5 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-select | 2.5.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-separator | 1.2.4 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-slider | 1.7.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-slot | 1.2.3, 1.5.0, 1.5.4 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-switch | 1.4.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-tabs | 1.2.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-toggle | 1.1.10, 1.2.5 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-toggle-group | 1.2.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-tooltip | 1.5.1 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-use-callback-ref | 1.1.7 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-use-controllable-state | 1.2.2, 1.3.4 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-use-effect-event | 0.0.2, 0.0.7 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-use-is-hydrated | 0.1.5 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-use-layout-effect | 1.1.1, 1.1.4, 1.1.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-use-previous | 1.1.6 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-use-size | 1.1.8 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/react-visually-hidden | 1.2.17 | https://radix-ui.com/primitives | — |
+| MIT | @radix-ui/utils | 0.0.6 | https://radix-ui.com/primitives | — |
 | MIT | @reduxjs/toolkit | 2.16.0 | https://redux-toolkit.js.org | Mark Erikson |
-| MIT | @rolldown/binding-linux-x64-gnu | 1.2.19 | https://rolldown.rs/ | — |
+| MIT | @rolldown/binding-linux-x64-gnu | 1.5.1 | https://rolldown.rs/ | — |
 | MIT | @rolldown/pluginutils | 1.1.1 | https://github.com/rolldown/plugins/tree/main/packages/pluginutils#readme | — |
 | MIT | @shanghaikid/parquetjs | 1.8.8, 1.8.9 | https://github.com/shanghaikid/parquetjs | — |
 | MIT | @simple-git/args-pathspec | 1.0.4 | https://github.com/steveukx/git-js#readme | — |
@@ -377,10 +375,10 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @tailwindcss/oxide-linux-x64-gnu | 4.3.5 | https://github.com/tailwindlabs/tailwindcss#readme | — |
 | MIT | @tailwindcss/oxide-wasm32-wasi | 4.3.5 | https://github.com/tailwindlabs/tailwindcss#readme | — |
 | MIT | @tailwindcss/vite | 4.3.5 | https://tailwindcss.com | — |
-| MIT | @tanstack/charts | 1.5.0 | https://github.com/TanStack/charts#readme | — |
+| MIT | @tanstack/charts | 1.5.1 | https://github.com/TanStack/charts#readme | — |
 | MIT | @tanstack/history | 1.162.5 | https://tanstack.com/router | Tanner Linsley |
-| MIT | @tanstack/query-core | 5.108.4 | https://tanstack.com/query | tannerlinsley |
-| MIT | @tanstack/react-query | 5.108.4 | https://tanstack.com/query | tannerlinsley |
+| MIT | @tanstack/query-core | 5.108.8 | https://tanstack.com/query | tannerlinsley |
+| MIT | @tanstack/react-query | 5.108.8 | https://tanstack.com/query | tannerlinsley |
 | MIT | @tanstack/react-router | 1.170.46 | https://tanstack.com/router | Tanner Linsley |
 | MIT | @tanstack/react-start | 1.168.61 | https://tanstack.com/start | Tanner Linsley |
 | MIT | @tanstack/react-start-client | 1.168.40 | https://tanstack.com/start | Tanner Linsley |
@@ -462,7 +460,6 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | append-field | 1.0.0 | https://github.com/LinusU/node-append-field#readme | Linus Unnebäck |
 | MIT | archiver | 8.0.0 | https://github.com/archiverjs/node-archiver | Chris Talkington |
 | MIT | argparse | 1.0.10 | https://github.com/nodeca/argparse#readme | — |
-| MIT | aria-hidden | 1.2.6 | https://github.com/theKashey/aria-hidden#readme | Anton Korzunov |
 | MIT | asn1.js | 5.4.1 | https://github.com/indutny/asn1.js | Fedor Indutny |
 | MIT | async | 3.2.6 | https://caolan.github.io/async/ | Caolan McMahon |
 | MIT | async-limiter | 1.0.1 | https://github.com/strml/async-limiter#readme | Samuel Reed |
@@ -799,7 +796,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | pkce-challenge | 5.0.2 | https://github.com/crouchcd/pkce-challenge#readme | crouchcd |
 | MIT | pkg-types | 2.4.0 | https://github.com/unjs/pkg-types#readme | — |
 | MIT | platform | 1.3.6 | https://github.com/bestiejs/platform.js#readme | Benjamin Tan |
-| MIT | postcss | 8.5.34 | https://postcss.org/ | Andrey Sitnik |
+| MIT | postcss | 8.5.35 | https://postcss.org/ | Andrey Sitnik |
 | MIT | postgres-array | 2.0.0, 3.0.4 | https://github.com/bendrucker/postgres-array#readme | Ben Drucker |
 | MIT | postgres-bytea | 1.0.1 | https://github.com/bendrucker/postgres-bytea#readme | Ben Drucker |
 | MIT | postgres-date | 1.0.7 | https://github.com/bendrucker/postgres-date#readme | Ben Drucker |
@@ -821,16 +818,16 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | raw-body | 3.0.2 | https://github.com/stream-utils/raw-body#readme | Jonathan Ong |
 | MIT | rc9 | 3.1.0 | https://github.com/unjs/rc9#readme | — |
 | MIT | react | 19.3.1 | https://react.dev/ | — |
-| MIT | react-day-picker | 10.0.2 | https://daypicker.dev | Giampaolo Bellavite |
+| MIT | react-day-picker | 10.0.3 | https://daypicker.dev | Giampaolo Bellavite |
 | MIT | react-dom | 19.3.1 | https://react.dev/ | — |
-| MIT | react-hook-form | 7.92.0 | https://react-hook-form.com | Beier |
+| MIT | react-hook-form | 7.93.0 | https://react-hook-form.com | Beier |
 | MIT | react-i18next | 17.1.13 | https://github.com/i18next/react-i18next | Jan Mühlemann |
 | MIT | react-is | 19.3.1 | https://react.dev/ | — |
 | MIT | react-markdown | 10.1.0 | https://github.com/remarkjs/react-markdown#readme | Espen Hovlandsdal |
 | MIT | react-redux | 9.3.1 | https://github.com/reduxjs/react-redux | Dan Abramov |
 | MIT | react-remove-scroll | 2.7.2 | https://github.com/theKashey/react-remove-scroll#readme | Anton Korzunov |
 | MIT | react-remove-scroll-bar | 2.3.8 | https://github.com/theKashey/react-remove-scroll-bar#readme | Anton Korzunov |
-| MIT | react-resizable-panels | 4.27.0 | https://react-resizable-panels.vercel.app/ | Brian Vaughn |
+| MIT | react-resizable-panels | 4.27.5 | https://react-resizable-panels.vercel.app/ | Brian Vaughn |
 | MIT | react-style-singleton | 2.2.3 | https://github.com/theKashey/react-style-singleton#readme | Anton Korzunov |
 | MIT | read-excel-file | 9.3.29 | https://gitlab.com/catamphetamine/read-excel-file#readme | catamphetamine |
 | MIT | readable-stream | 2.3.8, 3.6.2, 4.8.0 | https://github.com/nodejs/readable-stream | — |
@@ -852,7 +849,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | reselect | 5.2.0 | https://github.com/reduxjs/reselect#readme | — |
 | MIT | ret | 0.5.1 | https://github.com/fent/ret.js#readme | fent |
 | MIT | retry | 0.12.0 | https://github.com/tim-kos/node-retry | Tim Koschützki |
-| MIT | rolldown | 1.2.19 | https://rolldown.rs/ | — |
+| MIT | rolldown | 1.5.1 | https://rolldown.rs/ | — |
 | MIT | rou3 | 0.8.1 | https://github.com/h3js/rou3#readme | — |
 | MIT | router | 2.3.0 | https://github.com/pillarjs/router#readme | Douglas Christopher Wilson |
 | MIT | rrule-temporal | 2.3.2 | https://ggaabe.github.io/rrule-temporal/ | ggaabe |
@@ -919,7 +916,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | trough | 2.2.0 | https://github.com/wooorm/trough#readme | Titus Wormer |
 | MIT | tsx | 4.23.15 | https://tsx.hirok.io | Hiroki Osame |
 | MIT | turndown | 7.2.5 | https://github.com/mixmark-io/turndown#readme | Dom Christie |
-| MIT | tw-animate-css | 1.4.0 | https://github.com/Wombosvideo/tw-animate-css#readme | Luca Bosin |
+| MIT | tw-animate-css | 1.5.0 | https://github.com/Wombosvideo/tw-animate-css#readme | Luca Bosin |
 | MIT | type-is | 1.6.18, 2.1.0 | https://github.com/jshttp/type-is#readme | — |
 | MIT | typed-query-selector | 2.12.4 | https://github.com/g-plane/typed-query-selector#readme | Pig Fang |
 | MIT | uc.micro | 3.0.0 | https://github.com/markdown-it/uc.micro#readme | — |
@@ -949,7 +946,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | vaul | 1.1.2 | https://vaul.emilkowal.ski/ | Emil Kowalski |
 | MIT | vfile | 6.0.3 | https://github.com/vfile/vfile#readme | Titus Wormer |
 | MIT | vfile-message | 4.0.4 | https://github.com/vfile/vfile-message#readme | Titus Wormer |
-| MIT | vite | 8.3.8 | https://vite.dev | Evan You |
+| MIT | vite | 8.4.4 | https://vite.dev | Evan You |
 | MIT | vitefu | 1.1.4 | https://github.com/svitejs/vitefu#readme | — |
 | MIT | w3c-xmlserializer | 5.0.0 | https://github.com/jsdom/w3c-xmlserializer#readme | — |
 | MIT | web-streams-polyfill | 3.3.3, 4.0.0-beta.3 | https://github.com/MattiasBuelens/web-streams-polyfill#readme | Mattias Buelens |
@@ -983,9 +980,9 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MPL-2.0 | lightningcss | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme | — |
 | MPL-2.0 | lightningcss-linux-x64-gnu | 1.33.0 | https://github.com/parcel-bundler/lightningcss#readme | — |
 | MPL-2.0 | web-push | 3.6.7 | https://github.com/web-push-libs/web-push#readme | Marco Castelluccio |
-| OFL-1.1 | @fontsource-variable/geist | 5.3.0 | https://fontsource.org/fonts/geist | Google Inc. |
-| OFL-1.1 | @fontsource-variable/geist-mono | 5.3.0 | https://fontsource.org/fonts/geist-mono | Google Inc. |
-| OFL-1.1 | @fontsource-variable/inter | 5.3.0 | https://fontsource.org/fonts/inter | Google Inc. |
+| OFL-1.1 | @fontsource-variable/geist | 5.3.1 | https://fontsource.org/fonts/geist | Google Inc. |
+| OFL-1.1 | @fontsource-variable/geist-mono | 5.3.1 | https://fontsource.org/fonts/geist-mono | Google Inc. |
+| OFL-1.1 | @fontsource-variable/inter | 5.3.2 | https://fontsource.org/fonts/inter | Google Inc. |
 | PSF-2.0 | argparse | 3.0.4 | https://github.com/nodeca/argparse#readme | — |
 | Python-2.0 | argparse | 2.0.1 | https://github.com/nodeca/argparse#readme | — |
 | Unlicense | isbot | 5.2.5 | https://isbot.js.org | — |
