@@ -1272,5 +1272,55 @@ describe("261117-fqz — embedOrigin injection and the 403 boot gate", () => {
     expect(res.status).toBe(403);
     expect(res.text).toBe("");
     expect(res.text).not.toContain("widget-config");
+    expect(res.text.toLowerCase()).not.toContain("<!doctype html");
+    expect(res.headers["content-security-policy"]).toBeUndefined();
+  });
+});
+
+// ─── WR-03 / CLEAN-06: fail-closed config status mapping ───────────────────
+describe("GET /widget/:widgetId — config failure status mapping (WR-03 / CLEAN-06)", () => {
+  const expectNoShell = (res: request.Response): void => {
+    expect(res.text).not.toContain("widget-config");
+    expect(res.text.toLowerCase()).not.toContain("<!doctype html");
+    expect(res.headers["content-security-policy"]).toBeUndefined();
+  };
+
+  it("maps an upstream 402 to 503 Widget disabled without serving HTML or CSP", async () => {
+    mockedGetWidgetConfig.mockRejectedValue({ response: { status: 402 } });
+
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: "Widget disabled" });
+    expectNoShell(res);
+  });
+
+  it("maps an upstream 404 to 404 Widget not found without serving HTML or CSP", async () => {
+    mockedGetWidgetConfig.mockRejectedValue({ response: { status: 404 } });
+
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Widget not found" });
+    expectNoShell(res);
+  });
+
+  it("maps a generic network/upstream failure to 502 Widget unavailable without serving HTML or CSP", async () => {
+    mockedGetWidgetConfig.mockRejectedValue(new Error("upstream unreachable"));
+
+    const res = await request(app).get(`/widget/${TEST_WIDGET_ID}`);
+
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({ error: "Widget unavailable" });
+    expectNoShell(res);
+  });
+
+  it("rejects a non-UUID widget id with 404 without calling getWidgetConfig or serving HTML/CSP", async () => {
+    const res = await request(app).get("/widget/not-a-uuid");
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Widget not found" });
+    expect(mockedGetWidgetConfig).not.toHaveBeenCalled();
+    expectNoShell(res);
   });
 });
