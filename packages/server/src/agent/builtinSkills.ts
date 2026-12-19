@@ -1243,15 +1243,30 @@ registerSkill({
         return { success: false, error: "Permission denied: archive:write required" };
       }
 
+      // CR-02 (CLEAN-02): validate the chosen archive id against the workspace
+      // organization and Archive.deletedAt: null before generating a preview.
+      // Runs after the cheap guards + RBAC (LOCK-03) and before generatePreview.
+      const organizationId = params.workspaceId
+        ? await resolveWorkspaceOrganizationId(params.workspaceId)
+        : null;
+      const scopedArchiveIds = await resolveScopedArchiveIds(
+        [archiveId],
+        organizationId,
+      );
+      const validatedArchiveId = scopedArchiveIds[0];
+      if (!validatedArchiveId) {
+        return { success: false, error: "Archive not found or not accessible" };
+      }
+
       // Generate preview (dry-run)
-      const run = await generatePreview(archiveId, slug, content, userId, action);
+      const run = await generatePreview(validatedArchiveId, slug, content, userId, action);
       const previewJson = run.previewJson as Record<string, any>;
 
       // Emit wiki_edit SSE event if sendEvent is available
       if (sendEvent) {
         sendEvent("wiki_edit", {
           pageSlug: slug,
-          archiveId,
+          archiveId: validatedArchiveId,
           action: "preview",
           diff: previewJson?.diff ?? null,
           destructive: previewJson?.destructive ?? false,

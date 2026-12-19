@@ -82,6 +82,8 @@ import "../agent/builtinSkills";
 
 const mockedGeneratePreview = generatePreview as unknown as jest.Mock;
 const mockedFindUnique = prisma.user.findUnique as jest.Mock;
+const mockedWorkspaceFindFirst = prisma.workspace.findFirst as jest.Mock;
+const mockedArchiveFindMany = prisma.archive.findMany as jest.Mock;
 
 const WORKSPACE_ID = "ws-1";
 const USER_ID = "u-1";
@@ -100,7 +102,10 @@ function grantArchiveWrite() {
   });
 }
 
-async function runWikiWrite(slug: string): Promise<{ success: boolean; data?: unknown; error?: string }> {
+async function runWikiWrite(
+  slug: string,
+  overrides: Record<string, unknown> = {},
+): Promise<{ success: boolean; data?: unknown; error?: string }> {
   const skill = getSkill("wiki_write");
   if (!skill) throw new Error("wiki_write skill not registered");
   return skill.execute({
@@ -112,12 +117,15 @@ async function runWikiWrite(slug: string): Promise<{ success: boolean; data?: un
     // on the archiveId presence check.
     archiveId: "archive-1",
     metadata: { slug, action: "create" },
-  });
+    ...overrides,
+  } as any);
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
   grantArchiveWrite();
+  mockedWorkspaceFindFirst.mockReset().mockResolvedValue({ organizationId: "org-1" });
+  mockedArchiveFindMany.mockReset().mockResolvedValue([{ id: "archive-1" }]);
   mockedGeneratePreview.mockResolvedValue({
     id: "run-1",
     previewJson: { destructive: false, diff: {} },
@@ -138,6 +146,9 @@ describe("Phase 249 / LOCK-03: wiki_write tool-boundary slug guard (T-249-36)", 
     // The guard runs before the RBAC lookup, so a hostile slug learns nothing
     // about permissions and costs no database round-trip.
     expect(mockedFindUnique).not.toHaveBeenCalled();
+    // CR-02: archive validation also runs after the slug guard.
+    expect(mockedWorkspaceFindFirst).not.toHaveBeenCalled();
+    expect(mockedArchiveFindMany).not.toHaveBeenCalled();
   });
 
   it("still previews a conforming slug through generatePreview", async () => {
@@ -149,5 +160,36 @@ describe("Phase 249 / LOCK-03: wiki_write tool-boundary slug guard (T-249-36)", 
     expect(mockedGeneratePreview).toHaveBeenCalledTimes(1);
     expect(mockedGeneratePreview.mock.calls[0]![1]).toBe("valid-slug-1");
     expect(result.data).toMatchObject({ runId: "run-1" });
+  });
+
+  it("rejects an archive that does not resolve to the workspace organization without calling generatePreview", async () => {
+    mockedArchiveFindMany.mockResolvedValueOnce([]);
+
+    const result = await runWikiWrite("valid-slug-1");
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("Archive not found or not accessible");
+    expect(mockedArchiveFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ["archive-1"] }, organizationId: "org-1", deletedAt: null },
+      select: { id: true },
+    });
+    expect(mockedGeneratePreview).not.toHaveBeenCalled();
+  });
+
+  it("falls back to metadata.archiveId when params.archiveId is absent and previews the validated id", async () => {
+    mockedArchiveFindMany.mockResolvedValueOnce([{ id: "archive-meta" }]);
+
+    const result = await runWikiWrite("valid-slug-1", {
+      archiveId: undefined,
+      metadata: { slug: "valid-slug-1", action: "create", archiveId: "archive-meta" },
+    });
+
+    expect(result.success).toBe(true);
+    expect(mockedArchiveFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ["archive-meta"] }, organizationId: "org-1", deletedAt: null },
+      select: { id: true },
+    });
+    expect(mockedGeneratePreview).toHaveBeenCalledTimes(1);
+    expect(mockedGeneratePreview.mock.calls[0]![0]).toBe("archive-meta");
   });
 });
