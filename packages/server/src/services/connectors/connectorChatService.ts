@@ -33,6 +33,7 @@ import { runInlet, runOutlet } from "../../filters/filterChain";
 import { getSetting } from "../../services/systemConfigService";
 import { getDlpBypassRoles } from "../../filters/plugins/dlp";
 import { resolveWidgetSystemPrompt } from "../../services/widgetChatPrompt";
+import { loadVisibilityScope } from "../visibilityScopeService";
 import { seedServiceAccount } from "../seedService";
 import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
 
@@ -154,6 +155,10 @@ export async function runConnectorChatTurn(
     throw new Error(`Connector ${connector.id} has no resolvable owner — quota principal unresolvable (P2)`);
   }
   // Phase 216: gate = the runAgent seam's hold (this principal) — see above.
+  // CR-01 (D-04): the connector acts as the service account on behalf of
+  // Connector.createdBy — resolve that owner principal's visibility scope so
+  // the server-configured archive binding keeps working under the lattice.
+  const archiveVisibility = await loadVisibilityScope(quotaPrincipal);
 
   // (b) History: the chat's NEWEST 20 rows (WR-01 — `asc` + take:20 with no
   // skip returns the conversation's OPENING messages and freezes agent
@@ -234,6 +239,7 @@ export async function runConnectorChatTurn(
     providerId: connector.responseProviderId ?? undefined,
     model: connector.responseModel ?? undefined,
     archiveId: connector.archiveId ?? undefined,
+    visibleUserIds: archiveVisibility.visibleUserIds,
     locale: connector.fallbackLocale,
     widgetSystemPrompt: resolveWidgetSystemPrompt(null),
     dlpMaskingEnabled: dlpScanEnabled,

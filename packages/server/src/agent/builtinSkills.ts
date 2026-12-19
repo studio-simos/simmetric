@@ -508,15 +508,23 @@ async function resolveWorkspaceOrganizationId(
 }
 
 /**
- * CR-02 (CLEAN-02): org-scoped archive validation shared by the wiki skills.
+ * CR-02 (CLEAN-02) + CR-01 (D-04): org- and visibility-scoped archive
+ * validation shared by the wiki skills.
  * Filters to non-empty string ids, dedupes preserving order, and validates
  * them against Archive rows owned by the workspace organization and not
- * soft-deleted. Empty input or a missing organization returns [] WITHOUT a DB
- * query, so callers fail closed on an empty allowed set.
+ * soft-deleted.
+ *
+ * Visibility contract: `visibleUserIds === null` is the admin arm (org-wide,
+ * no createdBy filter); a string array is the non-admin creator set and adds
+ * `createdBy: { in: visibleUserIds }` (same shape as archiveService.getArchive);
+ * `undefined` is an unresolved scope and fails closed. Empty input, a missing
+ * organization, an unresolved scope, or an empty array all return [] WITHOUT
+ * a DB query, so callers fail closed on an empty allowed set.
  */
 async function resolveScopedArchiveIds(
   rawIds: Array<string | undefined | null>,
   organizationId: string | null | undefined,
+  visibleUserIds: string[] | null | undefined,
 ): Promise<string[]> {
   const uniqueIds: string[] = [];
   for (const raw of rawIds) {
@@ -524,8 +532,18 @@ async function resolveScopedArchiveIds(
     if (!uniqueIds.includes(raw)) uniqueIds.push(raw);
   }
   if (uniqueIds.length === 0 || !organizationId) return [];
+  if (visibleUserIds === undefined) return [];
+  if (Array.isArray(visibleUserIds) && visibleUserIds.length === 0) return [];
+  const where: Record<string, unknown> = {
+    id: { in: uniqueIds },
+    organizationId,
+    deletedAt: null,
+  };
+  if (Array.isArray(visibleUserIds)) {
+    where.createdBy = { in: visibleUserIds };
+  }
   const found = await prisma.archive.findMany({
-    where: { id: { in: uniqueIds }, organizationId, deletedAt: null },
+    where,
     select: { id: true },
   });
   const foundIds = new Set((found ?? []).map((a: { id: string }) => a.id));
@@ -892,6 +910,7 @@ registerSkill({
           ...attachedArchiveIds,
         ],
         organizationId,
+        params.visibleUserIds,
       );
       const allowedArchiveIdSet = new Set(allowedArchiveIds);
       const boundArchiveId = paramArchiveId
@@ -1252,6 +1271,7 @@ registerSkill({
       const scopedArchiveIds = await resolveScopedArchiveIds(
         [archiveId],
         organizationId,
+        params.visibleUserIds,
       );
       const validatedArchiveId = scopedArchiveIds[0];
       if (!validatedArchiveId) {

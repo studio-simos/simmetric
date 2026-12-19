@@ -88,11 +88,19 @@ export interface SkillParams {
   dlpMaskingEnabled?: boolean;
   // Phase 191 (KNOW-01 D-04): chat-attached wiki-archive IDs — org-validated
   // upstream by archiveAttachmentService.resolveAttachedArchives (silent
-  // org-scoped filter); skills NEVER re-validate. rag_search consumes them
-  // as a retrieval union over archive:<id> pseudo-workspaces; wiki_query
-  // uses them as its archive scope when the legacy Chat.archiveId is unset
-  // (or as the union with it). Other skills ignore the field.
+  // org-scoped filter). rag_search relies on the upstream org-scoped resolver;
+  // wiki_query/wiki_write re-validate against the workspace organization AND
+  // the caller's visibility scope (defense-in-depth, CR-01 D-04). rag_search
+  // consumes them as a retrieval union over archive:<id> pseudo-workspaces;
+  // wiki_query uses them as its archive scope when the legacy Chat.archiveId
+  // is unset (or as the union with it). Other skills ignore the field.
   attachedArchiveIds?: string[];
+  // CR-01 (D-04): caller's Phase 215 visibility scope, threaded from the
+  // chat/connector callers. Contract: null = admin (org-wide archive
+  // resolution); string array = non-admin creator set (Archive.createdBy must
+  // be in the array); undefined = unresolved scope — wiki_query/wiki_write
+  // fail closed. Additive-optional for non-wiki skills.
+  visibleUserIds?: string[] | null;
   // Phase 10 (D-135.a): per-run identity for the MCP actor claim. The core
   // signs `{ userId, workspaceId, chatId, runId }` into X-WS-Actor on every
   // `source === "plugin"` callTool; the plugin resolves the task from runId.

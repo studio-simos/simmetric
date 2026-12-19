@@ -72,6 +72,35 @@ export async function getVisibilityScope(
   return { visibleUserIds: [actorId, ...rows.map((r) => r.subUserId)] };
 }
 
+/**
+ * Resolve an actor's visibility scope from the DB user row alone.
+ *
+ * Exists for service-account surfaces (widget proxy, connector chat) that act
+ * on behalf of a configured owner principal but never carry that principal's
+ * JWT `req.user` payload. Reuses getVisibilityScope (same lattice, no
+ * re-derivation) and projects only the permissions the admin check needs.
+ */
+export async function loadVisibilityScope(
+  actorId: string,
+): Promise<VisibilityScope> {
+  const user = await prisma.user.findUnique({
+    where: { id: actorId },
+    select: {
+      roles: {
+        select: {
+          role: {
+            select: {
+              permissions: { select: { permissionName: true } },
+            },
+          },
+        },
+      },
+      permissionOverrides: { select: { permissionName: true } },
+    },
+  });
+  return getVisibilityScope(actorId, user);
+}
+
 // ---------------------------------------------------------------------------
 // Phase 215 (VIS-06, D-01/D-02) — D-05 formula helpers, planner discretion
 // A7/Q7: ONE primitive, zero per-route copies. Both are PURE functions over

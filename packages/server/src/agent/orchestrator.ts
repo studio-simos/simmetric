@@ -168,10 +168,17 @@ export interface AgentRunParams {
   dlpMaskingEnabled?: boolean;
   // Phase 191 (KNOW-01 D-04): chat-attached wiki-archive IDs — org-validated
   // upstream by archiveAttachmentService.resolveAttachedArchives (silent
-  // org-scoped filter); skills never re-validate. rag_search unions them
-  // into its retrieval as archive:<id> pseudo-workspaces. Additive-optional:
-  // absent/empty → byte-identical (the workspace string call is unchanged).
+  // org-scoped filter). rag_search relies on the upstream org-scoped resolver;
+  // wiki_query/wiki_write re-validate against the workspace organization AND
+  // the caller's visibility scope (defense-in-depth, CR-01 D-04). rag_search
+  // unions them into its retrieval as archive:<id> pseudo-workspaces.
+  // Additive-optional: absent/empty → byte-identical (the workspace string
+  // call is unchanged).
   attachedArchiveIds?: string[];
+  // CR-01 (D-04): caller's Phase 215 visibility scope forwarded to skill.execute.
+  // Contract: null = admin (org-wide); string array = non-admin creator set;
+  // undefined = unresolved scope (wiki skills fail closed). Additive-optional.
+  visibleUserIds?: string[] | null;
   /**
    * 260919 model-missing UX — strict model resolution. TRUE on user-facing
    * chat paths (chat.ts both handlers): the user-selected model must be
@@ -779,6 +786,8 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
             // Phase 191 (D-04): chat-attached archives → rag_search union
             // (additive-optional — absent stays byte-identical).
             ...(params.attachedArchiveIds?.length ? { attachedArchiveIds: params.attachedArchiveIds } : {}),
+            // CR-01 (D-04): caller's visibility scope enforced by wiki skills.
+            visibleUserIds: params.visibleUserIds,
           }),
           toolName
         );
@@ -1641,6 +1650,8 @@ export async function runAgentStreaming(
             // Phase 191 (D-04): chat-attached archives → rag_search union
             // (additive-optional — absent stays byte-identical).
             ...(params.attachedArchiveIds?.length ? { attachedArchiveIds: params.attachedArchiveIds } : {}),
+            // CR-01 (D-04): caller's visibility scope enforced by wiki skills.
+            visibleUserIds: params.visibleUserIds,
           }),
           toolName
         );

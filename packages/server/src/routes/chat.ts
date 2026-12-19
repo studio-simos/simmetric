@@ -48,7 +48,7 @@ import { resolveWikilinks, extractWikilinkSlugs } from "../services/wikiLinkServ
 // Phase 215 gap closure (CR-01): the chat route's display-side link-map
 // resolution is lattice-scoped — the body-less service arm narrows to the
 // caller's visibleSet (per-request resolve, never cached — 213 D-04).
-import { getVisibilityScope } from "../services/visibilityScopeService";
+import { getVisibilityScope, loadVisibilityScope } from "../services/visibilityScopeService";
 import { recordWidgetEvent } from "../services/widgetAnalyticsService";
 import { resolveMcpSourceName } from "../agent/mcpClient";
 import { generateAutoTitle, generateTagsAndFollowUps, generateBatchedTitleTagsAndFollowUps } from "../services/postProcessingService";
@@ -499,6 +499,10 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       skillCallForAgent = resolved.skillCall;
     }
 
+    // CR-01 (D-04): resolve the caller's visibility scope once and reuse it for
+    // both wiki skill execution and post-run wikilink resolution.
+    const archiveVisibility = await getVisibilityScope(req.userId!, req.user);
+
     // Run the agent
     const result = await runAgent({
       workspaceId,
@@ -510,6 +514,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       providerId: providerId || chat.providerId || undefined,
       model: model || chat.model || undefined,
       archiveId: chat.archiveId ?? undefined,  // D-08: deterministic chat-scoped archiveId
+      visibleUserIds: archiveVisibility.visibleUserIds,
       // Phase 190 (SKIL-04): the spotlighted payload rides the additive-optional
       // field (Pattern 4 ordering — resolve → mask → compile → spread).
       ...(skillCallForAgent ? { skillCall: skillCallForAgent } : {}),
@@ -633,8 +638,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const wikilinkSlugsNs = extractWikilinkSlugs(finalResponse);
     // Phase 215 gap closure (CR-01): scope the wikilink resolution to the
     // caller's visibleSet (SC-1 — the body-less arm was a cross-org oracle).
-    const wikiScopeNs = await getVisibilityScope(req.userId!, req.user);
-    const resolvedWikilinksNs = await resolveWikilinks(wikilinkSlugsNs, undefined, wikiScopeNs.visibleUserIds);
+    const resolvedWikilinksNs = await resolveWikilinks(wikilinkSlugsNs, undefined, archiveVisibility.visibleUserIds);
 
     res.json({
       chatId: chat.id,
@@ -1154,6 +1158,15 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       ? await resolveWidgetQuotaPrincipal(workspaceId, widgetCostAttributionUserId ?? undefined)
       : undefined;
 
+    // CR-01 (D-04): resolve the caller's visibility scope once and reuse it for
+    // wiki skill execution and post-run wikilink resolution. The widget proxy
+    // runs as the zero-role widget-service account while its bound archive is
+    // owner/admin-configured — resolve the owner principal's scope so widget
+    // archive Q&A keeps working while the lattice stays enforced.
+    const archiveVisibility = isWidgetSource
+      ? await loadVisibilityScope(quotaPrincipal!)
+      : await getVisibilityScope(req.userId!, req.user);
+
     const result = await runAgentStreaming(
       {
         workspaceId,
@@ -1163,6 +1176,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         chatId: chat.id,
         history,
         ragContext: effectiveRagContext,  // Pre-computed RAG context from widget chat + attached document (NOT redacted per D-13)
+        visibleUserIds: archiveVisibility.visibleUserIds,
         disableRagSearch,  // WID-02 D-04: forwarded to orchestrator to filter rag_search fallback
         // 131-07 (G-131-19): the visitor locale reaches the orchestrator so
         // the no-results sentence follows the chat language (additive — the
@@ -1344,8 +1358,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const wikilinkSlugs = extractWikilinkSlugs(fullResponse);
     // Phase 215 gap closure (CR-01): lattice-scoped link-map resolution
     // (SC-1 — the body-less service arm narrows to the caller's visibleSet).
-    const wikiScope = await getVisibilityScope(req.userId!, req.user);
-    const resolvedWikilinks = await resolveWikilinks(wikilinkSlugs, undefined, wikiScope.visibleUserIds);
+    const resolvedWikilinks = await resolveWikilinks(wikilinkSlugs, undefined, archiveVisibility.visibleUserIds);
 
     // Extract MCP sources from tool calls (per D-16, D-17, D-18).
     // D-13: resolve UUID-prefixed tool names back to human-readable connection.name
