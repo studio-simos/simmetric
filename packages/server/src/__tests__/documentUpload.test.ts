@@ -1073,3 +1073,67 @@ describe("POST /api/documents/upload — multer temp cleanup (CLEAN-03)", () => 
     }
   });
 });
+
+// =========================================================================
+// Phase 271.1 (CLEAN-04) — explicit temp cleanup on the two handler early
+// returns: workspace_required and embedding_not_configured (WR-02).
+// =========================================================================
+describe("POST /api/documents/upload — handler early-return temp cleanup (CLEAN-04)", () => {
+  it("workspace_required early return unlinks the attached temp file", async () => {
+    const token = uniqueToken("leak-no-ws");
+    const unlinkSpy = jest.spyOn(fs, "unlinkSync");
+    try {
+      const jwt = generateTestToken(regularUser.id);
+      // The graded workspace gate resolves workspaceId from params/body/query;
+      // passing it only as a query param lets that middleware proceed while
+      // the handler's req.body.workspaceId stays undefined, exercising the
+      // workspace_required early return with a multipart body and no field.
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .query({ workspaceId: WS_ID })
+        .set("Authorization", `Bearer ${jwt}`)
+        .attach("file", Buffer.from("hello"), { filename: `${token}.txt`, contentType: "text/plain" });
+      await flushResponseLifecycle();
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("workspace_required");
+      expect(unlinkCallsFor(unlinkSpy, token).length).toBeGreaterThan(0);
+      expect(filesMatching(token)).toEqual([]);
+    } finally {
+      unlinkSpy.mockRestore();
+      cleanupMatching(token);
+    }
+  });
+
+  it("embedding_not_configured early return unlinks the attached temp file", async () => {
+    const token = uniqueToken("leak-embed");
+    const previousGetSetting = (getSetting as jest.Mock).getMockImplementation();
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "EMBEDDING_MODEL") return { value: "" };
+      if (key === "ALLOW_NON_ADMIN_UPLOAD") return { value: "true" };
+      if (key === "WORKSPACE_ROLE_ENFORCEMENT") return { value: "" };
+      if (key === "OCR_DEFAULT_MODEL") return { value: "glm-ocr:latest" };
+      return { value: "" };
+    });
+    const unlinkSpy = jest.spyOn(fs, "unlinkSync");
+    try {
+      const jwt = generateTestToken(regularUser.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${jwt}`)
+        .attach("file", Buffer.from("hello"), { filename: `${token}.txt`, contentType: "text/plain" })
+        .field("workspaceId", WS_ID);
+      await flushResponseLifecycle();
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("embedding_not_configured");
+      expect(unlinkCallsFor(unlinkSpy, token).length).toBeGreaterThan(0);
+      expect(filesMatching(token)).toEqual([]);
+    } finally {
+      unlinkSpy.mockRestore();
+      cleanupMatching(token);
+      if (previousGetSetting) (getSetting as jest.Mock).mockImplementation(previousGetSetting);
+      else (getSetting as jest.Mock).mockReset();
+    }
+  });
+});

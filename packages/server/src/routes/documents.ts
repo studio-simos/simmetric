@@ -741,6 +741,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
 
     const workspaceId = req.body.workspaceId;
     if (!workspaceId) {
+      // WR-02 (267-REVIEW): multer already wrote the file; clean it up before
+      // rejecting (the response lifecycle hook is the backstop).
+      unlinkUploadIfPresent(req);
       sendError(res, 400, "workspace_required", "workspaceId is required");
       return;
     }
@@ -765,6 +768,9 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     const embeddingModel = modelSetting.value;
 
     if (!embeddingModel) {
+      // WR-02 (267-REVIEW): multer already wrote the file; clean it up before
+      // rejecting (the response lifecycle hook is the backstop).
+      unlinkUploadIfPresent(req);
       sendError(res, 400, "embedding_not_configured", "Embedding model not configured. Please set an embedding model in Settings > LLM & Embedding.");
       return;
     }
