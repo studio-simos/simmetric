@@ -355,6 +355,58 @@ describe("useChatAttachment (multi-document)", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("frees the cap slot when an attachment is cancelled (IN-03)", async () => {
+    uploadDocument.mockImplementation(
+      ({ file: uploaded, signal }: { file: File; signal?: AbortSignal }) => {
+        if (uploaded.name === "Pending.pdf") {
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            );
+          });
+        }
+        return Promise.resolve({
+          id: `d-${uploaded.name}`,
+          name: uploaded.name,
+          status: "pending",
+          progress: 0,
+        });
+      },
+    );
+    fetchDocumentStatus.mockResolvedValue({ name: "x", status: "completed", progress: 100 });
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 1 }));
+
+    act(() =>
+      result.current.attachFiles([
+        file("Pending.pdf"),
+        file("A.pdf"),
+        file("B.pdf"),
+        file("C.pdf"),
+        file("D.pdf"),
+      ]),
+    );
+    await waitFor(() => expect(result.current.documents).toHaveLength(5));
+    await waitFor(() =>
+      expect(result.current.documents.filter((doc) => doc.status === "ready")).toHaveLength(4),
+    );
+    expect(result.current.canAttach).toBe(false);
+
+    const pendingKey = result.current.documents.find((doc) => doc.name === "Pending.pdf")
+      ?.key as string;
+    act(() => result.current.remove(pendingKey));
+    expect(
+      result.current.documents.find((doc) => doc.name === "Pending.pdf")?.status,
+    ).toBe("cancelled");
+    expect(result.current.documents).toHaveLength(5);
+    expect(result.current.canAttach).toBe(true);
+
+    act(() => result.current.attachFiles([file("E.pdf")]));
+    await waitFor(() =>
+      expect(result.current.documents.some((doc) => doc.name === "E.pdf")).toBe(true),
+    );
+    expect(result.current.documents).toHaveLength(6);
+  });
+
   it("shows the file name while it is uploading", async () => {
     let resolveUpload: ((value: unknown) => void) | undefined;
     uploadDocument.mockImplementation(

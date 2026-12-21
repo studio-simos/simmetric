@@ -66,6 +66,11 @@ function storedFrom(documents: AttachedDocument[]): StoredAttachment[] {
     .map((doc) => ({ id: doc.id, name: doc.name }));
 }
 
+/** Cancelled entries stay visible until removed but do not consume a cap slot. */
+function activeDocumentCount(documents: readonly AttachedDocument[]): number {
+  return documents.filter((doc) => doc.status !== "cancelled").length;
+}
+
 /**
  * Up to `MAX_ATTACHED_DOCUMENTS` documents attached to the composer. Each file
  * owns its upload, its ingestion poll and its error; the selection is persisted
@@ -236,7 +241,7 @@ export function useChatAttachment(
   const attachFiles = useCallback(
     (files: File[]): void => {
       if (!workspaceId) return;
-      const remaining = MAX_ATTACHED_DOCUMENTS - documentsRef.current.length;
+      const remaining = MAX_ATTACHED_DOCUMENTS - activeDocumentCount(documentsRef.current);
       if (remaining <= 0) return;
       const accepted = files.slice(0, remaining);
       if (accepted.length === 0) return;
@@ -408,7 +413,7 @@ export function useChatAttachment(
 
   return {
     documents,
-    canAttach: documents.length < MAX_ATTACHED_DOCUMENTS,
+    canAttach: activeDocumentCount(documents) < MAX_ATTACHED_DOCUMENTS,
     attachFiles,
     remove,
   };
