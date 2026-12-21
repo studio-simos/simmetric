@@ -9,6 +9,7 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceAccess } from "../middleware/rbac";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+import { resolveAccessContext, canAccessChat } from "../services/accessService";
 
 const router = Router();
 router.use(authMiddleware);
@@ -68,16 +69,26 @@ router.use(tenantContextMiddleware);
 // no tokens by construction). NO metadata fallback (203 honesty: a message without a
 // ledger row is absence, never invented); the per-chat totals can read LESS than the
 // full history for unattributed rows (documented in REQUIREMENTS COST-01).
-router.get("/:workspaceId/chats/:chatId/tokens", requireWorkspaceAccess, async (req: Request, res: Response) => {
+// Phase 274 (D-04, D-05, D-07): per-chat access goes through the shared
+// canAccessChat predicate (non-enumerating 404); the workspace-wide
+// /tokens/today route below keeps requireWorkspaceAccess.
+router.get("/:workspaceId/chats/:chatId/tokens", async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   const chatId = req.params.chatId as string;
 
   try {
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
     const chat = await prisma.chat.findFirst({
       where: { id: chatId, workspaceId, deletedAt: null },
-      select: { id: true },
+      // Widened select: canAccessChat reads createdBy and deletedAt; never a
+      // narrow `select: { id: true }` (would make both guards see undefined).
+      select: { id: true, workspaceId: true, createdBy: true, deletedAt: true },
     });
-    if (!chat) {
+    if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
       res.status(404).json({ error: "Chat not found" });
       return;
     }

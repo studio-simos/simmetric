@@ -83,12 +83,23 @@ jest.mock("../services/chatArchiveService", () => ({
   linkArchive: jest.fn(),
 }));
 
+jest.mock("../services/tokenUsageAggregationService", () => ({
+  getChatCost: jest.fn(),
+  getWorkspaceCostSince: jest.fn(),
+}));
+
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { linkArchive } from "../services/chatArchiveService";
+import { getChatCost, getWorkspaceCostSince } from "../services/tokenUsageAggregationService";
 import chatCrudRoutes from "../routes/chatCrud";
 import chatExportRoutes from "../routes/chatExport";
+import chatTokensRoutes from "../routes/chatTokens";
+import chatCostRoutes from "../routes/chatCost";
+
+const getChatCostMock = getChatCost as jest.Mock;
+const getWorkspaceCostSinceMock = getWorkspaceCostSince as jest.Mock;
 
 const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
 const linkArchiveMock = linkArchive as jest.Mock;
@@ -165,6 +176,8 @@ const app = express();
 app.use(express.json());
 app.use("/api/workspaces", chatCrudRoutes);
 app.use("/api/workspaces", chatExportRoutes);
+app.use("/api/workspaces", chatTokensRoutes);
+app.use("/api/workspaces", chatCostRoutes);
 
 function authed(builder: request.Test): request.Test {
   return builder.set("Authorization", "Bearer test-token");
@@ -220,6 +233,21 @@ beforeEach(() => {
   (prisma.chatMessage.update as jest.Mock).mockResolvedValue(messageRow());
   (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({ name: "WS" });
   (prisma.chat.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
+    _sum: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+  });
+  getChatCostMock.mockReset();
+  getChatCostMock.mockResolvedValue({
+    totalByCurrency: { USD: 0.1 },
+    billedByCurrency: { USD: 0.1 },
+    breakdown: [],
+  });
+  getWorkspaceCostSinceMock.mockReset();
+  getWorkspaceCostSinceMock.mockResolvedValue({
+    totalByCurrency: { USD: 0.1 },
+    billedByCurrency: { USD: 0.1 },
+  });
   linkArchiveMock.mockReset();
 });
 
@@ -591,5 +619,192 @@ describe("chatExport — shared access on workspace and single-chat export", () 
         where: { workspaceId: WS_ID, deletedAt: null, createdBy: { in: ["user-1"] } },
       }),
     );
+  });
+});
+
+describe("chatTokens and chatCost — shared access on per-chat routes", () => {
+  function tokenLookup() {
+    const calls = (prisma.chat.findFirst as jest.Mock).mock.calls;
+    return calls[calls.length - 1][0];
+  }
+
+  it("per-chat tokens returns 404 Chat not found for an absent chat", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+    );
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(prisma.workspaceTokenUsage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("per-chat tokens returns 404 for an inaccessible (foreign) chat and selects createdBy/deletedAt", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+    );
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(prisma.workspaceTokenUsage.findMany).not.toHaveBeenCalled();
+    const lookup = tokenLookup();
+    expect(lookup.where).toEqual({ id: CHAT_ID, workspaceId: WS_ID, deletedAt: null });
+    expect(lookup.select).toEqual(
+      expect.objectContaining({ createdBy: true, deletedAt: true, workspaceId: true }),
+    );
+    expect(lookup.select).not.toEqual({ id: true });
+  });
+
+  it("per-chat tokens returns the existing aggregation shape for a creator without a grant", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "user-1" }),
+    );
+    (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([
+      { id: "usage-1", promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    ]);
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      totalInput: 10,
+      totalOutput: 5,
+      total: 15,
+      perMessage: [{ id: "usage-1", role: "assistant", input: 10, output: 5, total: 15 }],
+    });
+  });
+
+  it("per-chat tokens: explicit-mode admin without a grant is denied; full-mode admin is allowed", async () => {
+    privacyMode = "explicit";
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const denied = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+    );
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Chat not found" });
+
+    privacyMode = "full";
+    const allowed = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+    );
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.total).toBe(0);
+  });
+
+  it("workspace-wide /tokens/today keeps requireWorkspaceAccess for a non-member", async () => {
+    asPlain();
+    workspaceNotMember = true;
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/tokens/today`),
+    );
+
+    expect(res.status).toBe(403);
+    expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
+  });
+
+  it("per-chat cost returns 404 Chat not found for an absent chat", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+    );
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(getChatCostMock).not.toHaveBeenCalled();
+  });
+
+  it("per-chat cost returns 404 for an inaccessible (foreign) chat and selects createdBy/deletedAt", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+    );
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(getChatCostMock).not.toHaveBeenCalled();
+    const lookup = tokenLookup();
+    expect(lookup.where).toEqual({ id: CHAT_ID, workspaceId: WS_ID, deletedAt: null });
+    expect(lookup.select).toEqual(
+      expect.objectContaining({ createdBy: true, deletedAt: true, workspaceId: true }),
+    );
+    expect(lookup.select).not.toEqual({ id: true });
+  });
+
+  it("per-chat cost returns the existing shape for a granted member", async () => {
+    asPlain();
+    grants.set(`user-1:${WS_ID}`, "viewer");
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.totalByCurrency).toEqual({ USD: 0.1 });
+    expect(res.body.billedByCurrency).toEqual({ USD: 0.1 });
+    expect(res.body.breakdown).toEqual([]);
+    expect(getChatCostMock).toHaveBeenCalledWith({
+      organizationId: "org-1",
+      workspaceId: WS_ID,
+      chatId: CHAT_ID,
+      visibleUserIds: null,
+    });
+  });
+
+  it("per-chat cost: explicit-mode admin without a grant is denied; full-mode admin is allowed", async () => {
+    privacyMode = "explicit";
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const denied = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+    );
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Chat not found" });
+    expect(getChatCostMock).not.toHaveBeenCalled();
+
+    privacyMode = "full";
+    const allowed = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+    );
+    expect(allowed.status).toBe(200);
+    expect(getChatCostMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("workspace-wide /cost/today keeps requireWorkspaceAccess for a non-member", async () => {
+    asPlain();
+    workspaceNotMember = true;
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/cost/today`),
+    );
+
+    expect(res.status).toBe(403);
+    expect(getWorkspaceCostSinceMock).not.toHaveBeenCalled();
   });
 });

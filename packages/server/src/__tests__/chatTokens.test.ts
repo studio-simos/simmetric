@@ -34,7 +34,13 @@ jest.mock("../services/licenseService", () => ({
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
-jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  // Phase 274 (plan 05): ADMIN_PRIVACY_MODE explicit for the shared access layer.
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 
@@ -56,12 +62,19 @@ jest.mock("../middleware/rbac", () => ({
   requirePermission: () => (_req: any, _res: any, next: any) => next(),
   requireAdmin: (_req: any, _res: any, next: any) => next(),
   requireProjectAccess: (_req: any, _res: any, next: any) => next(),
-  requireWorkspaceAccess: (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceAccess: (req: any, res: any, next: any) => {
+    if ((globalThis as any).__notMember) {
+      res.status(403).json({ error: "Access denied" });
+      return;
+    }
+    next();
+  },
   // Phase 189 (189-02 sweep): routes now import the graded middlewares —
   // the mock must export them (shadow no-op) or express throws at load.
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
-
+  // Phase 274 (plan 05): accessService imports resolveWorkspaceRole from rbac.
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
 }));
 
 import request from "supertest";
@@ -81,6 +94,7 @@ const CHAT_ID = "00000000-0000-0000-0000-000000000001";
 describe("Token aggregation endpoints", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (globalThis as any).__notMember = false;
     // Phase 185 (185-01 tracer): workspaceRoutes mounts tenantContextMiddleware
     // for the whole /api/workspaces prefix — seed a live membership so the
     // JWT arm resolves and the chain proceeds.
@@ -91,7 +105,13 @@ describe("Token aggregation endpoints", () => {
 
   describe("GET /api/workspaces/:workspaceId/chats/:chatId/tokens", () => {
     it("aggregates token usage FROM THE LEDGER (Phase 232 COST-01 — 1 usage row per run)", async () => {
-      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID });
+      const chatRow = {
+        id: CHAT_ID,
+        workspaceId: WORKSPACE_ID,
+        createdBy: "admin-001",
+        deletedAt: null,
+      };
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow);
       (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([
         { id: "usage-1", promptTokens: 120, completionTokens: 80, totalTokens: 200 },
         { id: "usage-2", promptTokens: 50, completionTokens: 30, totalTokens: 80 },
@@ -116,6 +136,13 @@ describe("Token aggregation endpoints", () => {
       );
       // NO metadata fallback: the messages table is NOT read anymore (COST-01).
       expect(prisma.chatMessage.findMany).not.toHaveBeenCalled();
+      // Phase 274 (D-04): the chat lookup selects createdBy + deletedAt so
+      // canAccessChat evaluates them on real fields (never select: { id: true }).
+      const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
+      expect(lookup.select).toEqual(
+        expect.objectContaining({ createdBy: true, deletedAt: true, workspaceId: true }),
+      );
+      expect(lookup.select).not.toEqual({ id: true });
     });
 
     it("returns 404 when chat does not exist", async () => {
@@ -130,7 +157,12 @@ describe("Token aggregation endpoints", () => {
     });
 
     it("returns zero totals when the ledger has NO attributed rows (203 honesty — never invented)", async () => {
-      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID });
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+        id: CHAT_ID,
+        workspaceId: WORKSPACE_ID,
+        createdBy: "admin-001",
+        deletedAt: null,
+      });
       (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([] as never);
 
       const res = await request(app)
@@ -145,7 +177,12 @@ describe("Token aggregation endpoints", () => {
     });
 
     it("omits rows with all-zero tokens from perMessage but counts nothing silently-fake", async () => {
-      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID });
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+        id: CHAT_ID,
+        workspaceId: WORKSPACE_ID,
+        createdBy: "admin-001",
+        deletedAt: null,
+      });
       (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([
         { id: "usage-zero", promptTokens: 0, completionTokens: 0, totalTokens: 0 },
         { id: "usage-real", promptTokens: 10, completionTokens: 5, totalTokens: 15 },
@@ -207,6 +244,17 @@ describe("Token aggregation endpoints", () => {
     it("requires authentication", async () => {
       const res = await request(app).get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`);
       expect(res.status).toBe(401);
+    });
+
+    it("still rejects a non-member through requireWorkspaceAccess (workspace-wide gate kept)", async () => {
+      (globalThis as any).__notMember = true;
+
+      const res = await request(app)
+        .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
+        .set(adminAuth());
+
+      expect(res.status).toBe(403);
+      expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
     });
   });
 });

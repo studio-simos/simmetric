@@ -25,8 +25,14 @@ jest.mock("../utils/prisma", () => {
   // Debug 2026-11-18 (analytics-sql-aggregation): /tokens and /cost aggregate
   // through the service's parameterized $queryRaw instead of findMany.
   (prisma as any).$queryRaw = jest.fn();
-  return { __esModule: true, default: prisma };
+  return { __esModule: true, default: prisma, withSoftDelete: (where: unknown) => where };
 });
+
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  // Phase 274 (plan 05): ADMIN_PRIVACY_MODE for the shared access layer.
+  getSetting: jest.fn(),
+}));
 
 jest.mock("../middleware/auth", () => ({
   authMiddleware: (req: any, _res: any, next: any) => {
@@ -76,13 +82,34 @@ jest.mock("../middleware/rbac", () => ({
     }
     next();
   },
+  // Phase 274 (plan 05): accessService imports resolveWorkspaceRole from rbac.
+  resolveWorkspaceRole: jest.fn(),
 }));
 
 import express from "express";
 import request from "supertest";
 import prisma from "../utils/prisma";
+import { getSetting } from "../services/systemConfigService";
+import { resolveWorkspaceRole } from "../middleware/rbac";
 import costRoutes from "../routes/chatCost";
 import analyticsRoutes from "../routes/analytics";
+
+const getSettingMock = getSetting as jest.Mock;
+const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
+
+let privacyMode = "explicit";
+let grants = new Map<string, "owner" | "editor" | "viewer">();
+
+function hasAdminSettings(user: unknown): boolean {
+  const roles = (user as { roles?: Array<{ role?: { permissions?: Array<{ permissionName?: string }> } }> })
+    ?.roles;
+  return Boolean(
+    roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
+  );
+}
+
+const COST_CHAT_ID = "c-1";
+const COST_WS_ID = "ws-1";
 
 function costApp() {
   const app = express();
@@ -105,6 +132,30 @@ beforeEach(() => {
   (prisma.workspaceTokenUsage.findMany as jest.Mock).mockReset();
   (prisma.workspaceTokenUsage.groupBy as jest.Mock).mockReset();
   ((prisma as any).$queryRaw as jest.Mock).mockReset();
+
+  privacyMode = "explicit";
+  grants = new Map([[`u-admin:${COST_WS_ID}`, "editor"]]);
+  getSettingMock.mockImplementation(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? privacyMode : "",
+  }));
+  resolveWorkspaceRoleMock.mockImplementation(
+    async (
+      userId: string,
+      workspaceId: string,
+      user: unknown,
+      opts?: { skipAdminBypass?: boolean },
+    ) => {
+      if (hasAdminSettings(user) && !opts?.skipAdminBypass) return "admin";
+      return grants.get(`${userId}:${workspaceId}`) ?? null;
+    },
+  );
+  (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+    id: COST_CHAT_ID,
+    workspaceId: COST_WS_ID,
+    createdBy: "someone-else",
+    deletedAt: null,
+  });
 });
 
 describe("GET /:workspaceId/chats/:chatId/cost (MCC-02, D5)", () => {
@@ -161,12 +212,59 @@ describe("GET /:workspaceId/chats/:chatId/cost (MCC-02, D5)", () => {
     expect(arg.sql).toContain('ORDER BY "createdAt" ASC');
     expect(arg.sql).not.toContain('"userId"');
     expect(arg.values).toEqual(["org-default", "ws-1", "c-1"]);
+    // Phase 274 (D-04): the chat lookup selects createdBy + deletedAt.
+    const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
+    expect(lookup.select).toEqual(
+      expect.objectContaining({ createdBy: true, deletedAt: true, workspaceId: true }),
+    );
+    expect(lookup.select).not.toEqual({ id: true });
   });
 
-  it("403 for a non-member (requireWorkspaceAccess gate)", async () => {
-    (globalThis as any).__notMember = true;
+  it("returns 404 Chat not found for an inaccessible chat (canAccessChat denial)", async () => {
+    grants.clear();
     const res = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect((prisma as any).$queryRaw as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 Chat not found for an absent chat", async () => {
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+    const res = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+  });
+
+  it("explicit-mode admin without a grant is denied; full-mode admin is allowed", async () => {
+    grants.clear();
+    privacyMode = "explicit";
+    const denied = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Chat not found" });
+
+    privacyMode = "full";
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue([
+      {
+        messageId: "msg-1",
+        promptCost: 0.00015,
+        completionCost: 0.0003,
+        totalCost: 0.00045,
+        billedCost: 0.0006,
+        currency: "USD",
+        currencyTotal: 0.00045,
+        currencyBilled: 0.0006,
+      },
+    ]);
+    const allowed = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.totalByCurrency.USD).toBeCloseTo(0.00045, 8);
+  });
+
+  it("per-chat cost ignores the retired requireWorkspaceAccess gate (403 flag has no effect)", async () => {
+    (globalThis as any).__notMember = true;
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue([]);
+    const res = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+    expect(res.status).toBe(200);
   });
 });
 
@@ -190,6 +288,12 @@ describe("GET /:workspaceId/cost/today (MCC-02, D5)", () => {
     expect(arg.values[1]).toBe("ws-1");
     expect(typeof arg.values[2]).toBe("string");
     expect(String(arg.values[2])).not.toMatch(/Z$/);
+  });
+
+  it("still rejects a non-member through requireWorkspaceAccess (workspace-wide gate kept)", async () => {
+    (globalThis as any).__notMember = true;
+    const res = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
+    expect(res.status).toBe(403);
   });
 });
 

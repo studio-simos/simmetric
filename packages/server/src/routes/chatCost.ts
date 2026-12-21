@@ -7,9 +7,9 @@
  * Phase 203 (MCC-02, 203-02 Task 1/3) — workspace cost endpoints.
  *
  * GET /:workspaceId/chats/:chatId/cost — per-chat per-currency totals +
- * per-message breakdown, member-gated (requireWorkspaceAccess — the
- * chatTokens.ts:153 idiom).
- * GET /:workspaceId/cost/today — today's per-currency totals.
+ * per-message breakdown. Phase 274 (D-04, D-05, D-07): gated by the shared
+ * canAccessChat predicate (non-enumerating 404).
+ * GET /:workspaceId/cost/today — today's per-currency totals (requireWorkspaceAccess).
  *
  * Both reads delegate to `tokenUsageAggregationService`. Raw `$queryRaw`
  * bypasses the scopedPrisma tenant extension, so the service writes the
@@ -30,6 +30,8 @@ import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceAccess } from "../middleware/rbac";
+import prisma from "../utils/prisma";
+import { resolveAccessContext, canAccessChat } from "../services/accessService";
 import {
   getChatCost,
   getWorkspaceCostSince,
@@ -42,11 +44,24 @@ router.use(authMiddleware, tenantContextMiddleware);
 // GET /:workspaceId/chats/:chatId/cost — per-chat cost + per-message breakdown.
 router.get(
   "/:workspaceId/chats/:chatId/cost",
-  requireWorkspaceAccess,
   async (req: Request, res: Response) => {
     try {
       const workspaceId = String(req.params.workspaceId);
       const chatId = String(req.params.chatId);
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      const chat = await prisma.chat.findFirst({
+        where: { id: chatId, workspaceId, deletedAt: null },
+        // Widened select: canAccessChat reads createdBy and deletedAt.
+        select: { id: true, workspaceId: true, createdBy: true, deletedAt: true },
+      });
+      if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
+        res.status(404).json({ error: "Chat not found" });
+        return;
+      }
       const { totalByCurrency, billedByCurrency, breakdown } = await getChatCost({
         organizationId: req.organizationId!,
         workspaceId,
