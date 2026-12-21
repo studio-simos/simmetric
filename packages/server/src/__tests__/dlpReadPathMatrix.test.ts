@@ -751,6 +751,7 @@ describe("Row 13 — Chat export (services/chatExportService.ts)", () => {
       __esModule: true,
       chatAccessWhere: jest.fn().mockResolvedValue({ workspaceId: "ws-1", deletedAt: null }),
       canAccessChat: jest.fn().mockResolvedValue(true),
+      resolveChatWorkspaceRole: jest.fn().mockResolvedValue("viewer"),
     }));
     jest.resetModules();
     const { exportWorkspaceChats } = await import("../services/chatExportService");

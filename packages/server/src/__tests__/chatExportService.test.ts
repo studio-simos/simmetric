@@ -17,7 +17,7 @@ jest.mock("../utils/prisma", () => ({
   __esModule: true,
   default: {
     workspace: { findUnique: jest.fn() },
-    chat: { findMany: jest.fn(), findFirst: jest.fn() },
+    chat: { findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn() },
   },
   withSoftDelete: jest.fn((where: unknown) => where),
 }));
@@ -31,21 +31,28 @@ jest.mock("../services/accessService", () => ({
   __esModule: true,
   chatAccessWhere: jest.fn(),
   canAccessChat: jest.fn(),
+  resolveChatWorkspaceRole: jest.fn(),
 }));
 
 import prisma, { withSoftDelete } from "../utils/prisma";
 import { parseMetadata } from "../utils/parseMetadata";
-import { chatAccessWhere, canAccessChat, type AccessContext } from "../services/accessService";
+import {
+  chatAccessWhere,
+  canAccessChat,
+  resolveChatWorkspaceRole,
+  type AccessContext,
+} from "../services/accessService";
 import { sanitizeFilename, exportWorkspaceChats, exportSingleChat } from "../services/chatExportService";
 
 const mockPrisma = prisma as unknown as {
   workspace: { findUnique: jest.Mock };
-  chat: { findMany: jest.Mock; findFirst: jest.Mock };
+  chat: { findMany: jest.Mock; findFirst: jest.Mock; count: jest.Mock };
 };
 const mockWithSoftDelete = withSoftDelete as jest.Mock;
 const mockParseMetadata = parseMetadata as jest.Mock;
 const mockChatAccessWhere = chatAccessWhere as jest.Mock;
 const mockCanAccessChat = canAccessChat as jest.Mock;
+const mockResolveWorkspaceRole = resolveChatWorkspaceRole as jest.Mock;
 
 const ctx = {
   actor: { userId: "user-1" },
@@ -62,6 +69,8 @@ beforeEach(() => {
   mockWithSoftDelete.mockImplementation((w: unknown) => w);
   mockChatAccessWhere.mockResolvedValue({ workspaceId: "ws-1", deletedAt: null });
   mockCanAccessChat.mockResolvedValue(true);
+  mockResolveWorkspaceRole.mockResolvedValue("viewer");
+  mockPrisma.chat.count.mockResolvedValue(0);
 });
 
 describe("sanitizeFilename", () => {
@@ -99,6 +108,45 @@ describe("exportWorkspaceChats", () => {
 
     await expect(exportWorkspaceChats("ws-missing", ctx)).rejects.toThrow("Workspace not found");
     expect(mockPrisma.chat.findMany).not.toHaveBeenCalled();
+  });
+
+  it("throws 'Workspace not found' when the caller has no workspace role and no visible chats", async () => {
+    mockPrisma.workspace.findUnique.mockResolvedValue({ name: "Secret Workspace" });
+    mockResolveWorkspaceRole.mockResolvedValue(null);
+    mockChatAccessWhere.mockResolvedValue({
+      workspaceId: "ws-1",
+      deletedAt: null,
+      createdBy: { in: ["user-1"] },
+    });
+    mockPrisma.chat.count.mockResolvedValue(0);
+
+    await expect(exportWorkspaceChats("ws-1", ctx)).rejects.toThrow("Workspace not found");
+    expect(mockPrisma.chat.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.chat.count).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-1", deletedAt: null, createdBy: { in: ["user-1"] } },
+    });
+  });
+
+  it("creator-scoped caller with visible chats still exports (chatList parity)", async () => {
+    mockPrisma.workspace.findUnique.mockResolvedValue({ name: "Shared Workspace" });
+    mockResolveWorkspaceRole.mockResolvedValue(null);
+    mockChatAccessWhere.mockResolvedValue({
+      workspaceId: "ws-1",
+      deletedAt: null,
+      createdBy: { in: ["user-1"] },
+    });
+    mockPrisma.chat.count.mockResolvedValue(1);
+    mockPrisma.chat.findMany.mockResolvedValue([]);
+
+    const result = await exportWorkspaceChats("ws-1", ctx);
+
+    expect(result.workspace.name).toBe("Shared Workspace");
+    expect(result.chats).toEqual([]);
+    expect(mockPrisma.chat.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { workspaceId: "ws-1", deletedAt: null, createdBy: { in: ["user-1"] } },
+      }),
+    );
   });
 
   it("happy path: returns ChatExportData with workspace name + mapped chats", async () => {

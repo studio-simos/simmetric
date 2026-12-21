@@ -6,7 +6,12 @@
 import prisma, { withSoftDelete } from "../utils/prisma";
 import type { ChatExportData, ChatExportItem, ChatExportMessage } from "@simmetric-chat/shared";
 import { parseMetadata } from "../utils/parseMetadata";
-import { chatAccessWhere, canAccessChat, type AccessContext } from "./accessService";
+import {
+  chatAccessWhere,
+  canAccessChat,
+  resolveChatWorkspaceRole,
+  type AccessContext,
+} from "./accessService";
 
 /**
  * Sanitize a string for use as a filename.
@@ -21,6 +26,9 @@ export function sanitizeFilename(name: string): string {
  * Export all non-deleted chats from a workspace as D-09/D-10 compliant JSON.
  * Phase 274 (D-04, D-05): the chat set is filtered through `chatAccessWhere`
  * so accessibility mirrors `canAccessChat` (workspace role or creator scope).
+ * WR-01: mirror `chatList`'s non-enumerating workspace gate — a caller with
+ * no workspace role and no visible chats gets the same 404 "Workspace not
+ * found" (never the workspace name), so the export is not an existence oracle.
  */
 export async function exportWorkspaceChats(
   workspaceId: string,
@@ -35,8 +43,17 @@ export async function exportWorkspaceChats(
     throw new Error("Workspace not found");
   }
 
+  const role = await resolveChatWorkspaceRole(ctx, workspaceId);
+  const accessWhere = await chatAccessWhere(ctx, workspaceId);
+  if (role === null) {
+    const visibleCount = await prisma.chat.count({ where: accessWhere });
+    if (visibleCount === 0) {
+      throw new Error("Workspace not found");
+    }
+  }
+
   const chats = await prisma.chat.findMany({
-    where: await chatAccessWhere(ctx, workspaceId),
+    where: accessWhere,
     include: {
       messages: { orderBy: { createdAt: "asc" as const } },
       folder: { select: { name: true } },

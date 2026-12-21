@@ -233,6 +233,7 @@ beforeEach(() => {
   (prisma.chatMessage.update as jest.Mock).mockResolvedValue(messageRow());
   (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({ name: "WS" });
   (prisma.chat.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.chat.count as jest.Mock).mockResolvedValue(0);
   (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
     _sum: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
@@ -590,6 +591,8 @@ describe("chatExport — shared access on workspace and single-chat export", () 
   it("workspace export: explicit-mode admin without a grant filters to the creator arm", async () => {
     privacyMode = "explicit";
     asAdmin();
+    // The admin has visible chats in the creator arm (chatList parity).
+    (prisma.chat.count as jest.Mock).mockResolvedValueOnce(1);
 
     const res = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
 
@@ -599,6 +602,20 @@ describe("chatExport — shared access on workspace and single-chat export", () 
         where: { workspaceId: WS_ID, deletedAt: null, createdBy: "admin-1" },
       }),
     );
+  });
+
+  it("workspace export: callers with no workspace relationship get the non-enumerating 404 (no workspace.name leak)", async () => {
+    privacyMode = "explicit";
+    asPlain();
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({ name: "Secret Workspace" });
+    (prisma.chat.count as jest.Mock).mockResolvedValueOnce(0);
+
+    const res = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
+    expect(res.text).not.toContain("Secret Workspace");
+    expect(prisma.chat.findMany).not.toHaveBeenCalled();
   });
 
   it("workspace export: full-mode admin is unfiltered by creator; non-member plain user is scoped to self", async () => {
@@ -612,6 +629,7 @@ describe("chatExport — shared access on workspace and single-chat export", () 
 
     privacyMode = "explicit";
     asPlain();
+    (prisma.chat.count as jest.Mock).mockResolvedValueOnce(1);
     const plainRes = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
     expect(plainRes.status).toBe(200);
     expect(prisma.chat.findMany).toHaveBeenLastCalledWith(
