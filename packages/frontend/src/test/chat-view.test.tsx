@@ -949,6 +949,32 @@ describe("ChatView", () => {
     });
   });
 
+  it("shows an interrupted notice when a new-chat answer stops with partial content", async () => {
+    mockNewChatPath({ chats: () => [] });
+    const stream = installStreamCapture();
+
+    const { router } = renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Domanda" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+    act(() => {
+      stream.handlers.onmessage?.({ event: "token", data: "Parziale" });
+    });
+    await waitFor(() => expect(screen.getByText("Parziale")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.stop") }));
+
+    await waitFor(() => expect(screen.getByText(i18n.t("chat.stopped"))).toBeTruthy());
+    expect(screen.queryByRole("button", { name: i18n.t("chat.stop") })).toBeNull();
+    expect(router.state.location.pathname).toBe("/");
+
+    await act(async () => {
+      stream.finish();
+    });
+  });
+
   it("keeps a repeated message bubble in an existing chat while the answer streams", async () => {
     const previousTurn = [
       { id: "u1", role: "user", content: "hello", createdAt: "2026-11-03T09:00:00.000Z" },

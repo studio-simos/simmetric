@@ -460,11 +460,15 @@ export function ChatView({ threadId }: { threadId?: string }) {
   const [pendingCreatedAt, setPendingCreatedAt] = useState(() => new Date().toISOString());
 
   const stream = sendChat.state;
+  // WR-05: a new chat has no cache entry, so a run cut short by Stop has no
+  // server-side `markStopped` — derive "stopped" from the run state itself.
   const localAssistantStatus: MessageStatus = stream.error
     ? "error"
     : stream.done
       ? "done"
-      : "streaming";
+      : sendChat.isStreaming
+        ? "streaming"
+        : "stopped";
   const localMessages: ChatMessage[] =
     threadId === undefined && pendingPrompt !== null
       ? [
