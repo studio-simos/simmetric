@@ -81,7 +81,7 @@ interface RenderOptions {
 }
 
 function mockApi({
-  permissions = [],
+  permissions = ["document:read"],
   text = documentText(),
   textStatus,
   textPayload,
@@ -163,7 +163,7 @@ const unmaskRequests = () =>
 describe("DocumentViewerPage", () => {
   it("parte mascherato e mostra il toggle solo con dlp:unmask", async () => {
     renderViewer({
-      permissions: ["dlp:unmask", "document:write"],
+      permissions: ["document:read", "dlp:unmask", "document:write"],
       text: documentText({ text: MASKED_TEXT }),
     });
 
@@ -183,7 +183,7 @@ describe("DocumentViewerPage", () => {
 
   it("su un documento pulito il toggle non esiste", async () => {
     renderViewer({
-      permissions: ["dlp:unmask", "document:write"],
+      permissions: ["document:read", "dlp:unmask", "document:write"],
       text: documentText({ text: CLEAN_TEXT }),
     });
 
@@ -193,7 +193,7 @@ describe("DocumentViewerPage", () => {
 
   it("senza document:write la matita non esiste", async () => {
     renderViewer({
-      permissions: ["dlp:unmask"],
+      permissions: ["document:read", "dlp:unmask"],
       text: documentText({ text: CLEAN_TEXT }),
     });
 
@@ -203,7 +203,7 @@ describe("DocumentViewerPage", () => {
 
   it("un documento non completato mostra lo stato di elaborazione", async () => {
     renderViewer({
-      permissions: [],
+      permissions: ["document:read"],
       text: documentText({ text: "", status: "processing" }),
     });
 
@@ -234,8 +234,20 @@ describe("DocumentViewerPage", () => {
   it("un 403 senza permesso ha una copy dedicata", async () => {
     renderViewer({ textStatus: 403 });
 
-    expect(await screen.findByText(/non hai il permesso/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Non hai il permesso per visualizzare questo documento."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/impossibile leggere il documento/i)).toBeNull();
+  });
+
+  it("senza document:read mostra il divieto e non chiede il testo", async () => {
+    renderViewer({ permissions: [], text: documentText({ text: CLEAN_TEXT }) });
+
+    expect(
+      await screen.findByText("Non hai il permesso per visualizzare questo documento."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(CLEAN_TEXT)).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/text"))).toBe(false);
   });
 
   it("un documento senza testo mostra lo stato vuoto", async () => {
@@ -268,7 +280,7 @@ describe("DocumentViewerPage", () => {
 
   it("il salvataggio manda il testo e segnala la reindicizzazione", async () => {
     renderViewer({
-      permissions: ["document:write"],
+      permissions: ["document:read", "document:write"],
       text: documentText({ text: CLEAN_TEXT }),
     });
 
@@ -296,7 +308,7 @@ describe("DocumentViewerPage", () => {
 
   it("un salvataggio fallito resta nell'editor e non duplica il toast", async () => {
     renderViewer({
-      permissions: ["document:write"],
+      permissions: ["document:read", "document:write"],
       text: documentText({ text: CLEAN_TEXT }),
       putFails: true,
     });
@@ -314,7 +326,7 @@ describe("DocumentViewerPage", () => {
   });
 
   it("con placeholder e senza dlp:unmask la modifica è bloccata prima della richiesta", async () => {
-    renderViewer({ permissions: ["document:write"] });
+    renderViewer({ permissions: ["document:read", "document:write"] });
 
     expect(await screen.findByText(/\[PERSON_1\]/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /modifica/i }));
@@ -331,7 +343,7 @@ describe("DocumentViewerPage", () => {
   });
 
   it("con dlp:unmask la modifica richiede il testo originale già caricato", async () => {
-    renderViewer({ permissions: ["dlp:unmask", "document:write"] });
+    renderViewer({ permissions: ["document:read", "dlp:unmask", "document:write"] });
 
     expect(await screen.findByText(/\[PERSON_1\]/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /modifica/i }));
@@ -351,7 +363,7 @@ describe("DocumentViewerPage", () => {
   });
 
   it("se lo svelamento fallisce resta il testo mascherato con riprova", async () => {
-    renderViewer({ permissions: ["dlp:unmask"], unmaskFails: true });
+    renderViewer({ permissions: ["document:read", "dlp:unmask"], unmaskFails: true });
 
     expect(await screen.findByText(/\[PERSON_1\]/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /mostra originale/i }));

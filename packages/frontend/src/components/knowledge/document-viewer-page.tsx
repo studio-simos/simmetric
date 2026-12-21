@@ -243,7 +243,11 @@ function textErrorMessageKey(status: number | undefined): string {
 export function DocumentViewerPage({ documentId }: { documentId: string }) {
   const { t } = useTranslation();
   const me = useMe();
-  const textQuery = useDocumentText(documentId);
+  const permissions = me.data?.permissions ?? [];
+  const canRead = permissions.includes("document:read");
+  // Keep the hook unconditional; a null id keeps the request disabled until
+  // the caller is known to hold document:read.
+  const textQuery = useDocumentText(canRead ? documentId : null);
   const refetchText = textQuery.refetch;
 
   const ingestionActive = textQuery.data !== undefined && !isTerminalStatus(textQuery.data.status);
@@ -257,7 +261,7 @@ export function DocumentViewerPage({ documentId }: { documentId: string }) {
     return () => clearInterval(interval);
   }, [ingestionActive, refetchText]);
 
-  if (textQuery.isLoading || me.isLoading) {
+  if (me.isLoading || (canRead && textQuery.isLoading)) {
     return (
       <ViewerShell>
         <div role="status" aria-label={t("common.loading")} className="space-y-3">
@@ -265,6 +269,16 @@ export function DocumentViewerPage({ documentId }: { documentId: string }) {
           <Skeleton className="h-4 w-full" />
           <Skeleton className="h-4 w-5/6" />
         </div>
+      </ViewerShell>
+    );
+  }
+
+  if (!canRead) {
+    return (
+      <ViewerShell>
+        <p className="py-16 text-center text-sm text-muted-foreground">
+          {t("knowledge.document.forbidden")}
+        </p>
       </ViewerShell>
     );
   }
@@ -303,7 +317,6 @@ export function DocumentViewerPage({ documentId }: { documentId: string }) {
     );
   }
 
-  const permissions = me.data?.permissions ?? [];
   const hasEntities = hasDlpPlaceholders(document.text);
   const canUnmask = hasEntities && permissions.includes("dlp:unmask");
 
