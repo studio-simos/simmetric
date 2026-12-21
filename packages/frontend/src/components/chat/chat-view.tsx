@@ -309,7 +309,10 @@ export function ChatView({ threadId }: { threadId?: string }) {
     userPreference,
     workspaceSelection,
   });
+  // WR-02: the "unavailable" notice describes a fallback, never the user's own
+  // valid pick while the chat list refetch (PATCH result) is still in flight.
   const staleSelection =
+    localSelection === null &&
     persistedSelection !== null &&
     (selectedModel === null ||
       selectedModel.providerId !== persistedSelection.providerId ||

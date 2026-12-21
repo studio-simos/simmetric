@@ -24,7 +24,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import "@/i18n";
+import { i18n } from "@/i18n";
 import { ChatView } from "@/components/chat/chat-view";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
@@ -263,7 +263,11 @@ describe("ChatView model selector", () => {
     fireEvent.click(screen.getByRole("button", { name: /Scegli il modello/ }));
     fireEvent.click(within(screen.getByRole("dialog")).getByText("Sonnet"));
 
+    // The freshly picked model is valid: no "unavailable" notice while the
+    // chat list refetch is still in flight (WR-02).
+    expect(screen.queryByText(i18n.t("chat.model.unavailable"))).toBeNull();
     await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    expect(screen.queryByText(i18n.t("chat.model.unavailable"))).toBeNull();
     const call = patchCalls()[0];
     expect(String(call?.[0])).toBe("/api/workspaces/w1/chats/c1/model");
     expect(JSON.parse(String(call?.[1].body))).toEqual({
