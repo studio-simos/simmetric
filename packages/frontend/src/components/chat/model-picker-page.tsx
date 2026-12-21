@@ -110,7 +110,7 @@ export function ModelPickerPage() {
                         {active ? <Check className="h-4 w-4" /> : null}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-medium">
+                        <span className="block truncate text-sm font-medium">
                           {model.displayName ?? model.name}
                         </span>
                         <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">

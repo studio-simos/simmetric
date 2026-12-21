@@ -208,6 +208,55 @@ it("un errore iniziale mostra l'errore e il Retry ricarica la lista", async () =
   expect(await screen.findByRole("button", { name: /GLM 5\.3/ })).toBeInTheDocument();
 });
 
+it("tronca in una riga un nome modello lungo e mantiene visibile il badge", async () => {
+  const longName = `ollama-${"x".repeat(120)}`;
+  fetchMock.mockImplementation((url: string) => {
+    if (String(url).endsWith("/providers/models/available")) {
+      return Promise.resolve(
+        json([
+          {
+            id: "p-long",
+            name: "Ollama",
+            type: "ollama",
+            baseUrl: "http://localhost:11434",
+            isEnabled: true,
+            isValid: true,
+            models: [
+              {
+                id: "m-long",
+                name: longName,
+                displayName: longName,
+                isLocal: false,
+                isEnabled: true,
+                isAvailable: true,
+                isEmbedding: false,
+                isOcr: false,
+                capabilities: ["chat"],
+              },
+            ],
+          },
+        ]),
+      );
+    }
+    return Promise.resolve(json({}));
+  });
+
+  renderPage();
+
+  const nameEl = await screen.findByText(longName);
+  expect(nameEl).toHaveClass("truncate");
+  expect(nameEl.parentElement).toHaveClass("min-w-0");
+  expect(nameEl.parentElement).toHaveClass("flex-1");
+
+  const row = nameEl.closest("button");
+  expect(row).not.toBeNull();
+  expect(row?.tagName).toBe("BUTTON");
+  expect(row).toHaveAttribute("aria-pressed");
+
+  const badge = screen.getByText("Cloud");
+  expect(badge).toHaveClass("shrink-0");
+});
+
 it("non legge localStorage durante il render server", () => {
   window.localStorage.setItem(
     "simmetric.activeModel",
