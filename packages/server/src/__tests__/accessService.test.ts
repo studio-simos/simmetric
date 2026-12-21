@@ -7,7 +7,8 @@
  * Unit tests for the shared access module (Phase 274, D-04/D-07/D-10).
  *
  * Covers:
- *  - ADMIN_PRIVACY_MODE parsing: full/explicit/none, empty/unknown/thrown → explicit + warn
+ *  - ADMIN_PRIVACY_MODE parsing: full/explicit/none, empty sentinel → silent
+ *    explicit, unknown/missing/thrown → explicit + warn
  *  - resolveAccessContext: admin bypass only in full; DB-loaded service-account path
  *  - resolveChatWorkspaceRole/canAccessWorkspace: skipAdminBypass driven by mode
  *  - canAccessChat: workspace role, creator scope (incl. agency), soft-deleted,
@@ -149,10 +150,10 @@ describe("readAdminPrivacyMode", () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it("fails closed to explicit on the empty sentinel and warns", async () => {
+  it("fails closed to explicit on the empty sentinel without warning", async () => {
     setMode("");
     await expect(readAdminPrivacyMode()).resolves.toBe("explicit");
-    expect(logger.warn).toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it("fails closed to explicit on an unknown value and warns", async () => {

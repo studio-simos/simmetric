@@ -86,20 +86,33 @@ export type DocumentAccessResult = DocumentWithWorkspace & {
 
 /**
  * Read `ADMIN_PRIVACY_MODE` per request (no new caching; `getSetting` already
- * resolves DB > ENV > default). Any parse failure — including the empty-string
- * sentinel, an unknown value, or a thrown/unavailable `getSetting` — logs a
- * warning and fails closed to `explicit`. Never returns `full` on failure
- * (D-07, T-274-01).
+ * resolves DB > ENV > default). The seeded empty-string sentinel
+ * (`CONFIG_DEFAULTS.ADMIN_PRIVACY_MODE = ""`) is the unconfigured default and
+ * resolves silently to `explicit` (WR-05 — no warn on every request). A
+ * genuinely unknown non-empty value, a missing/unreadable entry, or a thrown
+ * `getSetting` logs a warning and fails closed to `explicit`. Never returns
+ * `full` on failure (D-07, T-274-01).
  */
 export async function readAdminPrivacyMode(
   organizationId?: string,
 ): Promise<AdminPrivacyMode> {
   try {
     const entry = await getSetting("ADMIN_PRIVACY_MODE", organizationId);
-    const parsed = adminPrivacyModeSchema.safeParse(entry?.value ?? "");
+    const rawValue = entry?.value;
+    if (rawValue === "") {
+      // Default sentinel — effective mode is explicit, no warning.
+      return "explicit";
+    }
+    if (rawValue === undefined || rawValue === null) {
+      logger.warn("[access] ADMIN_PRIVACY_MODE missing — fail-closed to explicit", {
+        value: rawValue,
+      });
+      return "explicit";
+    }
+    const parsed = adminPrivacyModeSchema.safeParse(rawValue);
     if (!parsed.success) {
-      logger.warn("[access] ADMIN_PRIVACY_MODE missing/invalid — fail-closed to explicit", {
-        value: entry?.value,
+      logger.warn("[access] ADMIN_PRIVACY_MODE invalid — fail-closed to explicit", {
+        value: rawValue,
       });
       return "explicit";
     }
