@@ -65,12 +65,12 @@ import { resolveBilledCostStamper } from "../services/billedCostStamperRegistry"
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { resolveSystemPrompt, resolveSkills, getTemplateForWorkspace } from "../services/templateService";
-import { resolveProviderConfig, resolveProviderConfigStrict } from "../services/providerService";
 import { isModelEnabledForUser } from "../services/userModelService";
 import type { ProviderConfig, AgentPlan, SourceCitation } from "@simmetric-chat/shared";
 import { streamLLM, buildProviderTools, type OnTokenCallback, type OnThinkingCallback, type DoneReason } from "./llmStreaming";
 import { formatPlanInjection } from "./planParser";
-import { buildFallbackConfig, shouldFallbackForDoneReason } from "./modelFallback";
+import { shouldFallbackForDoneReason } from "./modelFallback";
+import { resolveTurnProviderConfig } from "./modelChain";
 import { resolveToolCall } from "./toolCallResolver";
 import { compact_messages_for_request } from "./contextCompaction";
 import { retrieveAndInjectMemory } from "./memoryRetrieval";
@@ -420,38 +420,36 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
   const skills = await resolveSkillsForChat(workspaceId, chatId, enabledSkillNames, { userId: params.userId });
   const env = getEnv();
 
-  // Resolve provider config: per-request override > workspace config > default > env fallback
-  // quick 261116-oxn: the resolver's third argument is the KEY principal, not
-  // the ledger principal — personal keys never apply to widget/connector runs.
-  // 260919 model-missing UX: strict resolution on user-facing chat paths —
-  // a user-selected model that cannot be resolved throws a typed error the
-  // frontend turns into a "choose a model" prompt (no silent substitute).
+  // Resolve provider config — shared chain (FIX-02 D-04): explicit request >
+  // workspace default (agentConfig.providerId/model) > global default > env
+  // fallback. quick 261116-oxn: the resolver's third argument is the KEY
+  // principal, not the ledger principal — personal keys never apply to
+  // widget/connector runs. 260919 model-missing UX: a user-selected model
+  // that cannot be resolved throws a typed error the frontend turns into a
+  // "choose a model" prompt (no silent substitute); workspace/global/env
+  // defaults never throw.
   // Phase 203 (MCC-02, D4): the run's cost — computed in the finally
   // (snapshot at run time), surfaced on the result for the done payload.
   let runCost: ComputedCost | null = null;
   // quick 261015-ojr (D-2): the client-billed amount captured from the same
   // await'd stamp that decorates the ledger row — one seam, two consumers.
   let runBilledCost: Prisma.Decimal | null = null;
-  let providerConfig: ProviderConfig;
-  if (params.strictModelResolution) {
-    const { config, requestedModel } = await resolveProviderConfigStrict(params.providerId, params.model, keyPrincipalUserId);
-    if (!config) {
-      throw new ModelNotAvailableError(requestedModel ?? params.model ?? "default");
-    }
-    providerConfig = config;
-  } else {
-    const resolved = await resolveProviderConfig(params.providerId, params.model, keyPrincipalUserId);
-    if (resolved && resolved.model) {
-      providerConfig = resolved;
-      // Workspace-level model override (only if no per-request override)
-      if (!params.model && agentConfig.model && agentConfig.model !== "default") {
-        providerConfig.model = agentConfig.model;
-      }
-      providerConfig.temperature = agentConfig.temperature ?? 0.7;
-    } else {
-      providerConfig = buildFallbackConfig(env, params.model || agentConfig.model || "gemma4:latest", agentConfig.temperature ?? 0.7);
-    }
+  const turnResolution = await resolveTurnProviderConfig({
+    providerId: params.providerId,
+    model: params.model,
+    agentConfig: { providerId: agentConfig.providerId, model: agentConfig.model },
+    principalUserId: keyPrincipalUserId,
+    strictModelResolution: params.strictModelResolution,
+    env,
+    temperature: agentConfig.temperature ?? 0.7,
+  });
+  if (turnResolution.config === null) {
+    // The chain only returns a null config for a missing explicit selection
+    // (missingExplicitModel is set) — a workspace/global/env fallback never
+    // reaches this branch.
+    throw new ModelNotAvailableError(turnResolution.missingExplicitModel);
   }
+  const providerConfig: ProviderConfig = turnResolution.config;
 
   // Enforce localLLMOnly constraint (Medical template)
   if (isLocalLLMOnly && providerConfig.type !== "ollama") {
@@ -1211,35 +1209,33 @@ export async function runAgentStreaming(
   const skills = await resolveSkillsForChat(workspaceId, chatId, enabledSkillNames, { userId: params.userId });
   const env = getEnv();
 
-  // Resolve provider config: per-request override > workspace config > default > env fallback
-  // quick 261116-oxn: the resolver's third argument is the KEY principal, not
-  // the ledger principal — personal keys never apply to widget/connector runs.
-  // 260919 model-missing UX: streaming twin of the runAgent strict arm.
+  // Resolve provider config — streaming twin of the shared chain (FIX-02
+  // D-04): explicit request > workspace default > global default > env
+  // fallback. quick 261116-oxn: the resolver's third argument is the KEY
+  // principal, not the ledger principal — personal keys never apply to
+  // widget/connector runs. 260919 model-missing UX: same strict semantics as
+  // runAgent (typed error only for an explicit user-selected model).
   // Phase 203 (MCC-02, D4): the run's cost — computed in the finally
   // (snapshot at run time), surfaced on the result for the done payload.
   let runCost: ComputedCost | null = null;
   // quick 261015-ojr (D-2): streaming twin of the billed capture (same seam).
   let runBilledCost: Prisma.Decimal | null = null;
-  let providerConfig: ProviderConfig;
-  if (params.strictModelResolution) {
-    const { config, requestedModel } = await resolveProviderConfigStrict(params.providerId, params.model, keyPrincipalUserId);
-    if (!config) {
-      throw new ModelNotAvailableError(requestedModel ?? params.model ?? "default");
-    }
-    providerConfig = config;
-  } else {
-    const resolved = await resolveProviderConfig(params.providerId, params.model, keyPrincipalUserId);
-    if (resolved && resolved.model) {
-      providerConfig = resolved;
-      // Workspace-level model override (only if no per-request override)
-      if (!params.model && agentConfig.model && agentConfig.model !== "default") {
-        providerConfig.model = agentConfig.model;
-      }
-      providerConfig.temperature = agentConfig.temperature ?? 0.7;
-    } else {
-      providerConfig = buildFallbackConfig(env, params.model || agentConfig.model || "gemma4:latest", agentConfig.temperature ?? 0.7);
-    }
+  const turnResolution = await resolveTurnProviderConfig({
+    providerId: params.providerId,
+    model: params.model,
+    agentConfig: { providerId: agentConfig.providerId, model: agentConfig.model },
+    principalUserId: keyPrincipalUserId,
+    strictModelResolution: params.strictModelResolution,
+    env,
+    temperature: agentConfig.temperature ?? 0.7,
+  });
+  if (turnResolution.config === null) {
+    // The chain only returns a null config for a missing explicit selection
+    // (missingExplicitModel is set) — a workspace/global/env fallback never
+    // reaches this branch.
+    throw new ModelNotAvailableError(turnResolution.missingExplicitModel);
   }
+  const providerConfig: ProviderConfig = turnResolution.config;
 
   if (isLocalLLMOnly && providerConfig.type !== "ollama") {
     const msg = "This workspace requires a local LLM for privacy compliance. Please configure Ollama as the LLM provider.";

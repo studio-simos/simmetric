@@ -114,6 +114,9 @@ jest.mock("../utils/logger", () => ({
 
 jest.mock("../services/providerService", () => ({
   resolveProviderConfig: jest.fn().mockResolvedValue(null),
+  // Phase 272 (FIX-02): the shared model-chain helper imports the strict
+  // resolver too; stub it so the mock module exposes the whole seam.
+  resolveProviderConfigStrict: jest.fn().mockResolvedValue({ config: null }),
   // Phase 95 (D-01): modelFallback.ts now imports deriveCapabilities to
   // thread `nativeToolsReliable` on the env-var fallback path. The mock
   // must expose it so buildFallbackConfig resolves (mock-seam additive —
