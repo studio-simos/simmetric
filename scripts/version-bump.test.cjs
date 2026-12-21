@@ -185,6 +185,9 @@ function stubFromFixture(pkgVersion, changelog, argv, templateContent) {
 }
 
 const UNRELEASED_HEADER = '## [Unreleased]\n'
+// D-11: a real bump requires at least one bullet under [Unreleased].
+const UNRELEASED_WITH_BULLET = '## [Unreleased]\n\n### Added\n- item\n'
+const HEADERS_ONLY_UNRELEASED = '## [Unreleased]\n\n### Added\n### Changed\n'
 
 function scenario(name, setup, expectedExit, assertWrites) {
   return async () => {
@@ -265,7 +268,7 @@ const tests = [
     '3. leading-v strip (v1.5.0 → 1.5.0) → exit 0',
     scenario(
       'leading-v-strip',
-      stubFromFixture('1.4.0', UNRELEASED_HEADER, ['v1.5.0']),
+      stubFromFixture('1.4.0', UNRELEASED_WITH_BULLET, ['v1.5.0']),
       0,
       (writes) => {
         const pkg = JSON.parse(writes['package.json'])
@@ -277,7 +280,7 @@ const tests = [
     '4. pre-release (1.5.0-alpha.1) → exit 0',
     scenario(
       'prerelease',
-      stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0-alpha.1']),
+      stubFromFixture('1.4.0', UNRELEASED_WITH_BULLET, ['1.5.0-alpha.1']),
       0,
       (writes) => {
         const pkg = JSON.parse(writes['package.json'])
@@ -322,7 +325,7 @@ const tests = [
     scenario(
       'missing-tauri',
       (orig, writes) => {
-        const builder = stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'])(orig, writes)
+        const builder = stubFromFixture('1.4.0', UNRELEASED_WITH_BULLET, ['1.5.0'])(orig, writes)
         const read = builder.readFileSync
         builder.readFileSync = (file, enc) => {
           if (file.endsWith(TAURI_TOML)) {
@@ -360,7 +363,7 @@ const tests = [
     '10. template happy path: four project tags move, infra pins untouched',
     scenario(
       'template-happy',
-      stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'], templateFixture('1.4.0')),
+      stubFromFixture('1.4.0', UNRELEASED_WITH_BULLET, ['1.5.0'], templateFixture('1.4.0')),
       0,
       (writes, mod) => {
         assert.ok(writes[TEMPLATE], 'expected a template write')
@@ -405,7 +408,7 @@ const tests = [
     '11. atomicity: a template with three project tags writes nothing',
     scenario(
       'template-atomic',
-      stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'], templateFixture('1.4.0', 3)),
+      stubFromFixture('1.4.0', UNRELEASED_WITH_BULLET, ['1.5.0'], templateFixture('1.4.0', 3)),
       1,
       (writes) => {
         for (const rel of PKG_FILES) {
@@ -422,7 +425,7 @@ const tests = [
     '12. idempotency: two consecutive bumps are byte-identical',
     async () => {
       const first = makeScript(
-        stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'], templateFixture('1.4.0'))
+        stubFromFixture('1.4.0', UNRELEASED_WITH_BULLET, ['1.5.0'], templateFixture('1.4.0'))
       )
       assert.strictEqual(first.mainCode, 0, 'first bump must exit 0')
       const firstTemplate = first.writes[TEMPLATE]
@@ -461,6 +464,51 @@ const tests = [
         )
       }
     },
+  ],
+  [
+    '13. D-11 empty [Unreleased] with target absent → exit 1 and zero writes',
+    scenario(
+      'empty-unreleased-no-writes',
+      stubFromFixture('1.4.0', UNRELEASED_HEADER, ['1.5.0'], templateFixture('1.4.0')),
+      1,
+      (writes) => {
+        for (const rel of PKG_FILES) {
+          assert.ok(!writes[rel], 'no manifest write expected for ' + rel)
+        }
+        assert.ok(!writes[TAURI_JSON], 'no tauri.conf.json write expected')
+        assert.ok(!writes[TAURI_TOML], 'no Cargo.toml write expected')
+        assert.ok(!writes[TEMPLATE], 'no template write expected')
+        assert.ok(!writes['CHANGELOG.md'], 'no CHANGELOG write expected')
+        assert.strictEqual(Object.keys(writes).length, 0, 'no file writes at all')
+      }
+    ),
+  ],
+  [
+    '14. D-11 headers-only [Unreleased] (no bullets) → exit 1 and zero writes',
+    scenario(
+      'headers-only-unreleased-no-writes',
+      stubFromFixture('1.4.0', HEADERS_ONLY_UNRELEASED, ['1.5.0'], templateFixture('1.4.0')),
+      1,
+      (writes) => {
+        assert.strictEqual(Object.keys(writes).length, 0, 'no file writes at all')
+      }
+    ),
+  ],
+  [
+    '15. D-11 idempotent: existing target version + empty [Unreleased] → exit 0, no CHANGELOG write',
+    scenario(
+      'idempotent-empty-unreleased-existing-target',
+      stubFromFixture(
+        '1.5.0',
+        '# Changelog\n\n## [Unreleased]\n\n## [v1.5.0] — 2026-12-20\n\n### Added\n- shipped thing\n',
+        ['1.5.0'],
+        templateFixture('1.5.0')
+      ),
+      0,
+      (writes) => {
+        assert.ok(!writes['CHANGELOG.md'], 'idempotent rerun must not rewrite the CHANGELOG')
+      }
+    ),
   ],
 ]
 

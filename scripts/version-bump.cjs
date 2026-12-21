@@ -105,6 +105,28 @@ function bumpCargoToml(content, version) {
 }
 
 /**
+ * Count bullet lines (`- ` / `* `) under `## [Unreleased]`, scanning from the
+ * header to the next `## [` header or EOF. Category headers and blank lines do
+ * not count. Returns 0 when the header is absent.
+ * @param {string} changelog full CHANGELOG.md content
+ * @returns {number}
+ */
+function countUnreleasedBullets(changelog) {
+  const headerIdx = changelog.indexOf('## [Unreleased]')
+  if (headerIdx === -1) return 0
+  const fromHeader = changelog.slice(headerIdx + '## [Unreleased]'.length)
+  const nextHeaderMatch = fromHeader.match(/^## \[/m)
+  const section =
+    nextHeaderMatch === null ? fromHeader : fromHeader.slice(0, nextHeaderMatch.index)
+  let count = 0
+  for (const line of section.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) count++
+  }
+  return count
+}
+
+/**
  * Bump the version in all 6 package.json files + rename the CHANGELOG
  * `[Unreleased]` section. Returns the exit code (0 = success, 1 = failure).
  * Does NOT call `process.exit` — the CLI wrapper does that.
@@ -225,6 +247,21 @@ function main(argv) {
   } else {
     const versionHeader = '## [v' + version + '] —'
     if (changelog.indexOf(versionHeader) === -1) {
+      // D-11: refuse to rename an empty [Unreleased] into an empty release
+      // section. This runs before any fs.writeFileSync, so the bump aborts
+      // atomically with zero file writes.
+      const bullets = countUnreleasedBullets(changelog)
+      if (bullets === 0) {
+        console.error(
+          '✗ CHANGELOG.md: "## [Unreleased]" has no entries — refusing to create an empty [v' +
+            version +
+            '] release section (no files written)'
+        )
+        console.error(
+          '  Add at least one bullet under ## [Unreleased] before running pnpm version:bump'
+        )
+        return 1
+      }
       changelogDate = new Date().toISOString().slice(0, 10)
       const replacement =
         '## [Unreleased]\n\n## [v' + version + '] — ' + changelogDate
