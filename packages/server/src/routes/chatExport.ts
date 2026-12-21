@@ -8,7 +8,7 @@ import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { exportWorkspaceChats, exportSingleChat, sanitizeFilename } from "../services/chatExportService";
 import { resolveAccessContext } from "../services/accessService";
-import { sendInternalServerError } from "../utils/httpError";
+import { sendError, sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
 router.use(authMiddleware);
@@ -65,8 +65,11 @@ router.get("/:workspaceId/chats/:chatId/export", async (req: Request, res: Respo
     res.setHeader("Content-Type", "application/json");
     res.json(exportData);
   } catch (err: unknown) {
-    if ((err instanceof Error ? err.message : String(err)) === "Chat not found") {
-      res.status(404).json({ error: "Chat not found" });
+    const message = err instanceof Error ? err.message : String(err);
+    // WR-02: absent workspace and absent/inaccessible chat both answer the
+    // same non-enumerating 404 envelope (never 500).
+    if (message === "Chat not found" || message === "Workspace not found") {
+      sendError(res, 404, "chat_not_found", "Chat not found");
       return;
     }
     sendInternalServerError(res, err);

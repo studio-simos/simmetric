@@ -519,7 +519,19 @@ describe("chatExport — shared access on workspace and single-chat export", () 
     );
 
     expect(res.status).toBe(404);
-    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(res.body.error.code).toBe("chat_not_found");
+  });
+
+  it("single export maps a missing workspace to the same non-enumerating 404 (not 500)", async () => {
+    asPlain();
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValueOnce(null);
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("chat_not_found");
   });
 
   it("single export returns 404 Chat not found for an inaccessible (foreign) chat and keeps a full-row lookup", async () => {
@@ -533,7 +545,7 @@ describe("chatExport — shared access on workspace and single-chat export", () 
     );
 
     expect(res.status).toBe(404);
-    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(res.body.error.code).toBe("chat_not_found");
     const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
     assertLookupCarriesAccessFields(lookup);
     expect(lookup.select).toBeUndefined();
@@ -566,7 +578,7 @@ describe("chatExport — shared access on workspace and single-chat export", () 
       request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
     );
     expect(denied.status).toBe(404);
-    expect(denied.body).toEqual({ error: "Chat not found" });
+    expect(denied.body.error.code).toBe("chat_not_found");
 
     privacyMode = "full";
     const allowed = await authed(
