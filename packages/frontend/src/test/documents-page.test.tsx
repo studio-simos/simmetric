@@ -76,7 +76,7 @@ const DEFAULT_PERMISSIONS = [
 interface RenderOptions {
   body?: unknown;
   workspaces?: unknown[] | "pending" | "error";
-  me?: "pending";
+  me?: "pending" | "error";
   sections?: string[];
   permissions?: string[];
   archives?: unknown[] | "error";
@@ -100,6 +100,14 @@ function renderPage({
     const url = String(input);
     if (url.endsWith("/auth/me")) {
       if (me === "pending") return new Promise(() => {});
+      if (me === "error") {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          statusText: "Server Error",
+          json: async () => ({ error: "boom" }),
+        } as Response);
+      }
       return Promise.resolve(
         ok({
           id: "u1",
@@ -349,6 +357,14 @@ describe("DocumentsPage", () => {
     renderPage({ me: "pending" });
     expect(await screen.findByRole("status")).toBeTruthy();
     expect(screen.queryByText(/Non hai il permesso di leggere i documenti/)).toBeNull();
+  });
+
+  it("un errore di /auth/me mostra l'errore con Riprova, non il permesso mancante", async () => {
+    renderPage({ me: "error", noRetry: true });
+    expect(await screen.findByText("Impossibile caricare la conoscenza")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Riprova/ })).toBeTruthy();
+    expect(screen.queryByText(/Non hai il permesso di leggere i documenti/)).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/documents"))).toBe(false);
   });
 
   it("con document:read mostra il link di apertura e mantiene gli altri gate", async () => {

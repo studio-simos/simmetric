@@ -273,10 +273,23 @@ export function DocumentViewerPage({ documentId }: { documentId: string }) {
     );
   }
 
+  if (me.isError) {
+    return (
+      <ViewerShell>
+        <div role="alert" className="flex flex-col items-center gap-3 py-16 text-center">
+          <p className="text-sm text-muted-foreground">{t("knowledge.loadError")}</p>
+          <Button type="button" onClick={() => void me.refetch()}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      </ViewerShell>
+    );
+  }
+
   if (!canRead) {
     return (
       <ViewerShell>
-        <p className="py-16 text-center text-sm text-muted-foreground">
+        <p role="alert" className="py-16 text-center text-sm text-muted-foreground">
           {t("knowledge.document.forbidden")}
         </p>
       </ViewerShell>

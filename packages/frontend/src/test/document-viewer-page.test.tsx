@@ -72,6 +72,7 @@ const failure = (status: number, message: string) =>
 
 interface RenderOptions {
   permissions?: string[];
+  meError?: boolean;
   text?: DocumentText;
   textStatus?: number;
   textPayload?: unknown;
@@ -82,6 +83,7 @@ interface RenderOptions {
 
 function mockApi({
   permissions = ["document:read"],
+  meError = false,
   text = documentText(),
   textStatus,
   textPayload,
@@ -92,6 +94,7 @@ function mockApi({
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/auth/me")) {
+      if (meError) return Promise.resolve(failure(500, "boom"));
       return Promise.resolve(
         ok({
           id: "u1",
@@ -247,6 +250,17 @@ describe("DocumentViewerPage", () => {
       await screen.findByText("Non hai il permesso per visualizzare questo documento."),
     ).toBeInTheDocument();
     expect(screen.queryByText(CLEAN_TEXT)).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/text"))).toBe(false);
+  });
+
+  it("un errore di /auth/me mostra l'errore con Riprova, non il divieto", async () => {
+    renderViewer({ meError: true });
+
+    expect(await screen.findByText("Impossibile caricare la conoscenza")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Riprova/ })).toBeInTheDocument();
+    expect(
+      screen.queryByText("Non hai il permesso per visualizzare questo documento."),
+    ).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/text"))).toBe(false);
   });
 

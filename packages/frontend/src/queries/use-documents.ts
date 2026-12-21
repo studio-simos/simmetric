@@ -19,6 +19,8 @@ export interface DocumentsOptions {
   refetchIntervalMs?: number;
   /** Admin-only view: `GET /documents` with no workspace filter. */
   allWorkspaces?: boolean;
+  /** Permission gate: no request while the caller lacks `document:read`. */
+  enabled?: boolean;
 }
 
 function invalidResponse(): ApiError {
@@ -68,6 +70,7 @@ function normalizeBulkDeleteResult(raw: unknown): BulkDeleteResult {
 export function useDocuments(workspaceId: string | null, options?: DocumentsOptions) {
   const refetchIntervalMs = options?.refetchIntervalMs ?? 4000;
   const allWorkspaces = options?.allWorkspaces ?? false;
+  const enabled = options?.enabled ?? true;
 
   return useQuery<DocumentSummary[], ApiError>({
     queryKey: queryKeys.documents.list(allWorkspaces ? "all" : (workspaceId ?? "")),
@@ -81,7 +84,7 @@ export function useDocuments(workspaceId: string | null, options?: DocumentsOpti
       if (documents === null) throw invalidResponse();
       return documents;
     },
-    enabled: hasToken() && (allWorkspaces || Boolean(workspaceId)),
+    enabled: hasToken() && enabled && (allWorkspaces || Boolean(workspaceId)),
     staleTime: 10_000,
     retry: retryUnlessUnreadable,
     // Ingestion is asynchronous: the rows refresh while any document is in

@@ -38,7 +38,9 @@ export function DocumentsPage() {
   const { workspaceId } = useCurrentWorkspace(workspacesQuery.data);
   const meQuery = useMe();
   const [allWorkspaces, setAllWorkspaces] = useState(false);
-  const documentsQuery = useDocuments(workspaceId, { allWorkspaces });
+  const permissions = meQuery.data?.permissions ?? [];
+  const canRead = permissions.includes("document:read");
+  const documentsQuery = useDocuments(workspaceId, { allWorkspaces, enabled: canRead });
   const deleteDocument = useDeleteDocument(workspaceId);
   const cancelDocument = useCancelDocument(workspaceId);
   const bulkDelete = useBulkDeleteDocuments(workspaceId);
@@ -49,8 +51,6 @@ export function DocumentsPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
 
-  const permissions = meQuery.data?.permissions ?? [];
-  const canRead = permissions.includes("document:read");
   const isAdmin = permissions.includes("admin:settings");
   const canDelete = permissions.includes("document:delete");
   const canCancel = permissions.includes("document:write");
@@ -158,7 +158,7 @@ export function DocumentsPage() {
             </Label>
           </div>
         ) : null}
-        {canUpload ? (
+        {canUpload && canRead ? (
           <Button asChild size="sm" className={isAdmin ? "" : "ml-auto"}>
             <Link to="/uploads" data-testid="documents-upload-cta">
               {t("knowledge.documents.upload")}
@@ -172,12 +172,14 @@ export function DocumentsPage() {
 
       <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pb-12">
         <div className="flex flex-wrap items-center gap-3">
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("knowledge.documents.search")}
-            className="h-9 w-full max-w-sm rounded-xl border bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring/60"
-          />
+          {canRead ? (
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("knowledge.documents.search")}
+              className="h-9 w-full max-w-sm rounded-xl border bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring/60"
+            />
+          ) : null}
           {allWorkspaces ? (
             <p className="text-sm text-muted-foreground">
               {t("knowledge.documents.allWorkspaces")}
@@ -198,12 +200,19 @@ export function DocumentsPage() {
               {t("common.retry")}
             </Button>
           </div>
+        ) : meQuery.isError ? (
+          <div role="alert" className="flex flex-col items-center gap-3 py-10 text-center">
+            <p className="text-sm text-muted-foreground">{t("knowledge.loadError")}</p>
+            <Button type="button" onClick={() => void meQuery.refetch()}>
+              {t("common.retry")}
+            </Button>
+          </div>
         ) : noWorkspace ? (
           <p className="py-10 text-center text-sm text-muted-foreground">
             {t("knowledge.documents.noWorkspace")}
           </p>
         ) : !canRead || documentsForbidden ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">
+          <p role="alert" className="py-10 text-center text-sm text-muted-foreground">
             {t("knowledge.documents.noReadPermission")}
           </p>
         ) : documentsQuery.isLoading ? (
