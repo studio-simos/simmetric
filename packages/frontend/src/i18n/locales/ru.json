@@ -1566,6 +1566,8 @@
   "chat.model.unavailable": "Выбранная модель больше недоступна: чат использует модель по умолчанию.",
   "chat.model.loading": "Загрузка моделей…",
   "chat.model.loadError": "Не удалось прочитать модели.",
+  "chat.model.local": "Локальная",
+  "chat.model.cloud": "Облачная",
   "chat.providerBanner.title": "Поставщик ИИ не настроен",
   "chat.providerBanner.body": "Подключите OpenAI, Anthropic или внешний экземпляр Ollama в настройках, чтобы начать общаться.",
   "chat.providerBanner.cta": "Открыть настройки поставщиков",

@@ -1542,6 +1542,8 @@
   "chat.model.unavailable": "El modelo elegido ya no está disponible: el chat usa el predeterminado.",
   "chat.model.loading": "Cargando modelos…",
   "chat.model.loadError": "No se pudieron leer los modelos.",
+  "chat.model.local": "Local",
+  "chat.model.cloud": "Nube",
   "chat.providerBanner.title": "Ningún proveedor de IA configurado",
   "chat.providerBanner.body": "Conecta OpenAI, Anthropic o una instancia externa de Ollama en Ajustes para empezar a chatear.",
   "chat.providerBanner.cta": "Abrir ajustes de proveedores",

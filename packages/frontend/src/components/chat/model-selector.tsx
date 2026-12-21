@@ -8,6 +8,7 @@ import { Cpu } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
+import { ModelLocalityBadge } from "@/components/chat/model-locality-badge";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -23,6 +24,7 @@ import {
   type AvailableModel,
   type ModelSelection,
 } from "@/lib/available-models";
+import { modelLocalityI18nKey, ollamaLocality } from "@/lib/model-locality";
 
 interface ModelGroup {
   providerId: string;
@@ -107,6 +109,13 @@ export function ModelSelector({
     );
   }
 
+  const valueLocality = value ? ollamaLocality(value) : null;
+  const triggerAriaLabel = value
+    ? `${t("chat.model.select")}: ${labelOf(value)}${
+        valueLocality === null ? "" : `, ${t(modelLocalityI18nKey(valueLocality))}`
+      }`
+    : t("chat.model.select");
+
   return (
     <div className="flex flex-col gap-1">
       <Popover open={open} onOpenChange={setOpen}>
@@ -116,13 +125,14 @@ export function ModelSelector({
             variant="ghost"
             size="sm"
             className="min-w-0 max-w-[14rem] gap-1.5"
-            aria-label={
-              value ? `${t("chat.model.select")}: ${labelOf(value)}` : t("chat.model.select")
-            }
+            aria-label={triggerAriaLabel}
             disabled={disabled}
           >
             <Cpu className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{value ? labelOf(value) : t("chat.model.select")}</span>
+            <span className="min-w-0 truncate">
+              {value ? labelOf(value) : t("chat.model.select")}
+            </span>
+            {value ? <ModelLocalityBadge model={value} /> : null}
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-72 p-0">
@@ -150,6 +160,7 @@ export function ModelSelector({
                             {model.name}
                           </span>
                         ) : null}
+                        <ModelLocalityBadge model={model} />
                         {model.isDefault ? (
                           <Badge variant="secondary">{t("chat.model.default")}</Badge>
                         ) : null}

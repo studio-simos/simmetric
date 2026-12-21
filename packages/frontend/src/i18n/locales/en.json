@@ -1518,6 +1518,8 @@
   "chat.model.unavailable": "The chosen model is no longer available: the chat uses the default one.",
   "chat.model.loading": "Loading models…",
   "chat.model.loadError": "Could not read the models.",
+  "chat.model.local": "Local",
+  "chat.model.cloud": "Cloud",
   "chat.providerBanner.title": "No AI provider configured",
   "chat.providerBanner.body": "Connect OpenAI, Anthropic or an external Ollama instance in Settings to start chatting.",
   "chat.providerBanner.cta": "Open provider settings",

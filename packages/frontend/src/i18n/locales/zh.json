@@ -1518,6 +1518,8 @@
   "chat.model.unavailable": "所选模型已不可用：聊天使用默认模型。",
   "chat.model.loading": "正在加载模型…",
   "chat.model.loadError": "无法读取模型。",
+  "chat.model.local": "本地",
+  "chat.model.cloud": "云端",
   "chat.providerBanner.title": "未配置 AI 提供商",
   "chat.providerBanner.body": "在设置中连接 OpenAI、Anthropic 或外部 Ollama 实例以开始聊天。",
   "chat.providerBanner.cta": "打开提供商设置",
