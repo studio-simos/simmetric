@@ -681,6 +681,12 @@ model Chat {
   // guarantee (today org resolves transitively via workspaceId)
   organizationId String @default("00000000-0000-0000-0000-000000000000")
   workspaceId  String
+  // Phase 274 (D-01) — additive scalar creator id (not a FK, consistent with
+  // Project.createdBy). Nullable with no default: legacy chats are filled
+  // deterministically by the startup backfill (D-02) and unresolved rows stay
+  // explicitly NULL. Exposed as an additive field in chat API payloads
+  // (RESEARCH Open Question 7 resolution: accepted, no select/omit change).
+  createdBy    String?
   name         String   @default("New Chat")
     prompt       String? @db.Text
   // D-01 (Phase 98): "auto" = title gen eligible; "user" = user renamed, skip title gen (Pitfall 10).
@@ -744,6 +750,9 @@ model Chat {
   // Phase 232 (COST-02): the widget-cost aggregation walks a session's chats
   // (WidgetDetailPage Spese tab → sessions → chats → ledger rows).
   @@index([widgetSessionId])
+  // Phase 274 (D-01): workspace-scoped creator lookups for the shared access
+  // filter (chatAccessWhere).
+  @@index([workspaceId, createdBy])
   @@map("chats")
 }
 

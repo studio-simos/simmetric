@@ -26,6 +26,18 @@ export const vectorDbTestSchema = z.object({
   apiKey: z.string().optional(),
 });
 
+/**
+ * Phase 274 (D-07) — admin privacy mode skeleton. Semantics:
+ *  - "full": admins keep the workspace bypass (legacy behavior).
+ *  - "explicit" (default): admins access only workspaces they own or for which
+ *    they hold an explicit grant (`skipAdminBypass: true`).
+ *  - "none": identical to "explicit" in Phase 274; the break-glass/self-grant
+ *    difference lands in Phase 277.
+ * A missing, empty, unknown or unreadable value falls closed to "explicit".
+ */
+export const adminPrivacyModeSchema = z.enum(["full", "explicit", "none"]);
+export type AdminPrivacyMode = z.infer<typeof adminPrivacyModeSchema>;
+
 export const configKeySchema = z.enum([
   // LLM Configuration
   "LLM_PROVIDER",
@@ -291,6 +303,13 @@ export const configKeySchema = z.enum([
   // already overrides the env-derived cached license at boot — the same
   // DB>ENV precedence doctrine).
   "INSTANCE_LICENSE",
+
+  // Phase 274 (D-07) — admin privacy mode ("full" | "explicit" | "none",
+  // default "explicit"). CONFIG_DEFAULTS seeds "" (the
+  // DLP_UNMASK_RETENTION_DAYS / UI_LANGUAGES_ENABLED sentinel) so the ENV
+  // override tier stays reachable (DB > ENV > default); the access-layer
+  // resolver maps ""/missing/invalid/unreadable to "explicit" with a warn log.
+  "ADMIN_PRIVACY_MODE",
 ]);
 
 /**

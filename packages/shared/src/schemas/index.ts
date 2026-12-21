@@ -67,8 +67,8 @@ export type {
 
 export { bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema } from "./document.schema";
 
-export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, languagePolicySchema, avatarCapSchema } from "./config.schema";
-export type { ConfigKey, SetConfigInput, LanguagePolicyInput, AvatarCapInput } from "./config.schema";
+export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, languagePolicySchema, avatarCapSchema, adminPrivacyModeSchema } from "./config.schema";
+export type { ConfigKey, SetConfigInput, LanguagePolicyInput, AvatarCapInput, AdminPrivacyMode } from "./config.schema";
 
 export { chatRetentionSchema } from "./chatRetention.schema";
 

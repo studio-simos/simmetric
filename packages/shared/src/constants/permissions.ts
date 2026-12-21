@@ -862,4 +862,14 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // register() ceiling check, Plan 208-03). All three audited via logEvent.
   AUTH_RESET_VIA_EMAIL: "",
   ORG_USER_CEILING: "",
+
+  // Phase 274 (D-07) — admin privacy mode ("full" | "explicit" | "none").
+  // The empty string is the load-bearing sentinel (same rationale as
+  // DLP_UNMASK_RETENTION_DAYS and UI_LANGUAGES_ENABLED): getSetting's global
+  // path evaluates `dbValue || (hasEnvOverride ? envValue! : "")` over
+  // `CONFIG_DEFAULTS[key] ?? ""`, so a non-empty default (or a seeded
+  // non-empty row) would shadow every process.env override. The access-layer
+  // resolver maps ""/missing/unknown/unreadable to the effective default
+  // "explicit" with a warn log (fail-closed).
+  ADMIN_PRIVACY_MODE: "",
 } as const;
