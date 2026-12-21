@@ -183,4 +183,28 @@ describe("ModelSelector", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
+
+  it("tronca in una riga un nome modello Ollama lungo nel trigger", () => {
+    const longName = `ollama-${"x".repeat(120)}`;
+    const longModel = model({
+      id: "m-long",
+      name: longName,
+      providerId: "p-long",
+      providerName: "Ollama",
+      providerType: "ollama",
+      isLocal: true,
+    });
+
+    render(<ModelSelector models={[longModel]} value={longModel} onSelect={vi.fn()} />);
+
+    const trigger = screen.getByRole("button");
+    expect(trigger).toHaveClass("max-w-[14rem]");
+
+    const label = screen.getByText(longName);
+    expect(label).toHaveClass("min-w-0");
+    expect(label).toHaveClass("truncate");
+
+    const badge = screen.getByText("Locale");
+    expect(badge).toHaveClass("shrink-0");
+  });
 });

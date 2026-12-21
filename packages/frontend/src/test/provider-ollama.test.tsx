@@ -418,6 +418,45 @@ describe("OllamaCloudLogin", () => {
     expect(invalidate).not.toHaveBeenCalled();
   });
 
+  it("avvolge un lungo messaggio di errore non spezzato nell'alert", async () => {
+    vi.useFakeTimers();
+    const longError = "E".repeat(240);
+    fetchMock.mockResolvedValue(failing(500, { error: longError }));
+    renderLogin();
+
+    fireEvent.click(screen.getByRole("button", { name: "Login Cloud" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(longError);
+    expect(alert).toHaveClass("break-words");
+  });
+
+  it("avvolge un lungo connect URL valido https nel link", async () => {
+    vi.useFakeTimers();
+    const longUrl = `https://ollama.com/connect?code=${"a".repeat(200)}`;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/providers/p1/ollama-login") {
+        return ok({ status: "pending", connectUrl: longUrl });
+      }
+      return ok({ status: "pending" });
+    });
+    renderLogin();
+
+    fireEvent.click(screen.getByRole("button", { name: "Login Cloud" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const link = screen.getByRole("link", { name: "Apri la pagina di autorizzazione" });
+    expect(link).toHaveAttribute("href", longUrl);
+    expect(link).toHaveClass("break-all");
+    expect(link.parentElement).toHaveClass("min-w-0");
+    expect(link.parentElement).toHaveClass("flex-wrap");
+  });
+
   it("un errore del polling ferma il ciclo e mostra il messaggio", async () => {
     vi.useFakeTimers();
     fetchMock.mockImplementation(async (url: string) => {

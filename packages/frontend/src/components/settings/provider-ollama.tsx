@@ -372,13 +372,13 @@ export function OllamaCloudLogin({ providerId }: { providerId: string }) {
   };
 
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-2">
       {state === "authenticated" ? (
         <Button type="button" size="sm" variant="outline" disabled>
           {t("settings.providers.ollamaCloud.success")}
         </Button>
       ) : state === "pending" ? (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="outline" disabled>
             {t("settings.providers.ollamaCloud.pending")}
           </Button>
@@ -387,7 +387,7 @@ export function OllamaCloudLogin({ providerId }: { providerId: string }) {
               href={connectUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-xs text-primary underline underline-offset-2"
+              className="min-w-0 break-all text-xs text-primary underline underline-offset-2"
             >
               {t("settings.providers.ollamaCloud.openLink")}
             </a>
@@ -400,7 +400,7 @@ export function OllamaCloudLogin({ providerId }: { providerId: string }) {
       )}
 
       {error ? (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="break-words text-xs text-destructive">
           {error}
         </p>
       ) : null}
