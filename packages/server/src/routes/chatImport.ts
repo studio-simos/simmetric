@@ -11,6 +11,7 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 // flag persisted "true").
 import { requireWorkspaceWriteAccess } from "../middleware/rbac";
 import { generateImportPreview, importChats } from "../services/chatImportService";
+import { resolveAccessContext, resolveChatWorkspaceRole } from "../services/accessService";
 import multer from "multer";
 import { sendInternalServerError } from "../utils/httpError";
 
@@ -65,6 +66,24 @@ router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(),
   const format = req.body.format;
 
   try {
+    // Phase 274 (D-07): privacy-aware workspace write gate. The shared role
+    // resolver honours ADMIN_PRIVACY_MODE (explicit/full) while preserving
+    // the existing write-gate response shapes.
+    const ctx = await resolveAccessContext({
+      userId,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const role = await resolveChatWorkspaceRole(ctx, workspaceId);
+    if (role === null) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    if (role === "viewer") {
+      res.status(403).json({ error: "Access denied to this workspace" });
+      return;
+    }
+
     if (!req.file) {
       res.status(400).json({ error: "No file uploaded" });
       return;

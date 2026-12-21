@@ -91,7 +91,11 @@ jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn(() => ({ value: "false" })),
+  // Phase 274 (D-07): this suite pins the legacy admin bypass tier, which is
+  // the `full` ADMIN_PRIVACY_MODE; other keys keep their shadow default.
+  getSetting: jest.fn((key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "full" : "false",
+  })),
 }));
 
 import request from "supertest";
@@ -185,9 +189,9 @@ describe("wikiDistillChatAccess — POST /api/wiki-write/distill chat-arm tri-ch
     // chat (the tenant arm).
     (prisma.chat.findUnique as jest.Mock).mockImplementation((args: any) => {
       const id = args?.where?.id;
-      if (id === CHAT_MINE) return Promise.resolve({ id: CHAT_MINE, workspaceId: WS_MINE, organizationId: ORG_ID });
-      if (id === CHAT_OTHERORG) return Promise.resolve({ id: CHAT_OTHERORG, workspaceId: "ws-foreign-org", organizationId: FOREIGN_ORG });
-      if (id === CHAT_ORG_FOREIGNWORKSPACE) return Promise.resolve({ id: CHAT_ORG_FOREIGNWORKSPACE, workspaceId: WS_ORG_FOREIGN, organizationId: ORG_ID });
+      if (id === CHAT_MINE) return Promise.resolve({ id: CHAT_MINE, workspaceId: WS_MINE, organizationId: ORG_ID, createdBy: CALLER_ID, deletedAt: null });
+      if (id === CHAT_OTHERORG) return Promise.resolve({ id: CHAT_OTHERORG, workspaceId: "ws-foreign-org", organizationId: FOREIGN_ORG, createdBy: CALLER_ID, deletedAt: null });
+      if (id === CHAT_ORG_FOREIGNWORKSPACE) return Promise.resolve({ id: CHAT_ORG_FOREIGNWORKSPACE, workspaceId: WS_ORG_FOREIGN, organizationId: ORG_ID, createdBy: OTHERUSER_ID, deletedAt: null });
       return Promise.resolve(null);
     });
 

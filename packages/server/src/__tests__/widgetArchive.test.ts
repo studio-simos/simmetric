@@ -18,7 +18,12 @@ import "./helpers/setupEnv";
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
-  return { __esModule: true, default: createMockPrisma().prisma };
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    // Phase 274: the shared accessService imports withSoftDelete.
+    withSoftDelete: (where: unknown) => where,
+  };
 });
 
 jest.mock("../config/env", () => ({
@@ -40,7 +45,10 @@ jest.mock("../services/licenseService", () => ({
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
-jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn().mockResolvedValue({ value: "explicit" }),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../services/hybridSearchService", () => ({
   hybridSearch: jest.fn(),
@@ -121,6 +129,8 @@ const mockMultiWsWidget = {
   workspaces: [{ workspaceId: WS_ID }, { workspaceId: WS_ID_2 }],
 };
 
+const SERVICE_ACCOUNT_ID = "service-account-001";
+
 const mockChat = {
   id: CHAT_ID,
   workspaceId: WS_ID,
@@ -128,9 +138,22 @@ const mockChat = {
   archiveId: null,
   providerId: null,
   model: "gemma4:latest",
+  createdBy: SERVICE_ACCOUNT_ID,
+  deletedAt: null,
   createdAt: new Date("2026-01-01"),
   updatedAt: new Date("2026-01-01"),
 };
+
+/** Chat lookups must select createdBy + deletedAt (or omit select). */
+function assertChatLookupCarriesAccessFields(): void {
+  const call = (prisma.chat.findFirst as jest.Mock).mock.calls.at(-1)?.[0] as
+    | { select?: Record<string, unknown> }
+    | undefined;
+  expect(call).toBeDefined();
+  if (call?.select === undefined) return;
+  expect(call.select.createdBy).toBe(true);
+  expect(call.select.deletedAt).toBe(true);
+}
 
 const API_KEY = "sk-test-key";
 
@@ -153,7 +176,7 @@ describe("Widget PATCH /api/internal/widget/session/:token/chat/archive (D-10 wi
   it("widget PATCH /archive links archive: valid session, whitelisted workspace, archiveId in same workspace → 200, full Chat with archiveId set", async () => {
     (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
-    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WS_ID });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ ...mockChat });
     linkArchiveMock.mockResolvedValue({ chat: { ...mockChat, archiveId: ARCHIVE_ID } });
 
     const res = await request(app)
@@ -171,13 +194,34 @@ describe("Widget PATCH /api/internal/widget/session/:token/chat/archive (D-10 wi
       workspaceId: WS_ID,
       userId: null,
     });
+    assertChatLookupCarriesAccessFields();
+  });
+
+  // Phase 274 (D-06): legacy NULL-createdBy chat fails closed for the
+  // service-account delegate (documented residual gap).
+  it("widget PATCH /archive legacy chat with createdBy: null → 404 'Chat not found' and no linkArchive call", async () => {
+    (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      ...mockChat,
+      createdBy: null,
+    });
+
+    const res = await request(app)
+      .patch(`/api/internal/widget/session/${VALID_TOKEN}/chat/archive`)
+      .set("X-Api-Key", API_KEY)
+      .send({ chatId: CHAT_ID, archiveId: ARCHIVE_ID });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(linkArchiveMock).not.toHaveBeenCalled();
   });
 
   // ARCH-LINK-01 widget — unlink
   it("widget PATCH /archive unlinks: archiveId=null → 200, Chat.archiveId === null", async () => {
     (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
-    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WS_ID });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ ...mockChat });
     linkArchiveMock.mockResolvedValue({ chat: { ...mockChat, archiveId: null } });
 
     const res = await request(app)
@@ -249,7 +293,7 @@ describe("Widget PATCH /api/internal/widget/session/:token/chat/archive (D-10 wi
     (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
     // widget whitelisted for both WS_ID and WS_ID_2, so session-IDOR passes (chat in WS_ID)
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockMultiWsWidget);
-    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WS_ID });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ ...mockChat });
     // linkArchive service catches the cross-workspace archive IDOR
     linkArchiveMock.mockResolvedValue({ error: "archive_not_found" });
 
@@ -296,7 +340,7 @@ describe("Widget PATCH /api/internal/widget/session/:token/chat/archive (D-10 wi
   it("widget PATCH /archive emits audit with userId=null: route calls linkArchive with userId=null (anonymous widget session)", async () => {
     (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
-    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WS_ID });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ ...mockChat });
     linkArchiveMock.mockResolvedValue({ chat: { ...mockChat, archiveId: ARCHIVE_ID } });
 
     const res = await request(app)

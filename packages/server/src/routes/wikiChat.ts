@@ -7,7 +7,8 @@ import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requirePermission, resolveWorkspaceRole } from "../middleware/rbac";
+import { requirePermission } from "../middleware/rbac";
+import { resolveAccessContext, canAccessChat } from "../services/accessService";
 import {
   wikiWritePreviewSchema,
   wikiWriteApproveRejectSchema,
@@ -731,14 +732,26 @@ router.post(
       // (byte-identical to the mcpPins.ts:53/:88 arms — Pitfall-9).
       const chat = await prisma.chat.findUnique({
         where: { id: chatId },
-        select: { id: true, workspaceId: true, organizationId: true },
+        select: {
+          id: true,
+          workspaceId: true,
+          organizationId: true,
+          createdBy: true,
+          deletedAt: true,
+        },
       });
       if (!chat || chat.organizationId !== req.organizationId) {
         res.status(404).json({ error: "Chat not found" });
         return;
       }
-      const chatRole = await resolveWorkspaceRole(req.userId!, chat.workspaceId, req.user);
-      if (!chatRole) {
+      // Phase 274 (D-04/D-05): the shared chat predicate replaces the inline
+      // workspace-role check (privacy-mode aware, creator-scoped).
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      if (!(await canAccessChat(ctx, chat))) {
         res.status(404).json({ error: "Chat not found" });
         return;
       }

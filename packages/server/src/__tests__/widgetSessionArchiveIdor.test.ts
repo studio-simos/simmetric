@@ -28,7 +28,12 @@ import "./helpers/setupEnv";
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
-  return { __esModule: true, default: createMockPrisma().prisma };
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    // Phase 274: the shared accessService imports withSoftDelete.
+    withSoftDelete: (where: unknown) => where,
+  };
 });
 
 jest.mock("../config/env", () => ({
@@ -50,7 +55,10 @@ jest.mock("../services/licenseService", () => ({
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
-jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn().mockResolvedValue({ value: "explicit" }),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../services/hybridSearchService", () => ({
   hybridSearch: jest.fn(),
@@ -138,7 +146,12 @@ async function sendArchivePatch() {
   (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
     organizationId: "org-widget-default",
   });
-  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WS_ID });
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+    id: CHAT_ID,
+    workspaceId: WS_ID,
+    createdBy: "service-account-001",
+    deletedAt: null,
+  });
   return request(app)
     .patch(`/api/internal/widget/session/${VALID_TOKEN}/chat/archive`)
     .set("X-Api-Key", API_KEY)

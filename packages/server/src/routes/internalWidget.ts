@@ -42,6 +42,7 @@ function sanitizeLocalizedBookingHtml(
   return { localizedTexts: out };
 }
 import { linkArchive } from "../services/chatArchiveService";
+import { resolveAccessContext, canAccessChat } from "../services/accessService";
 import { isFeatureEnabled } from "../services/licenseService";
 import prisma from "../utils/prisma";
 import { runInTenant } from "../utils/tenantContext";
@@ -1077,9 +1078,22 @@ router.patch("/session/:token/chat/archive", async (req: Request, res: Response)
     // Hide existence with 404 — do NOT leak that the chat lives elsewhere.
     const chat = await prisma.chat.findFirst({
       where: { id: chatId, workspaceId: { in: workspaceIds } },
-      select: { id: true, workspaceId: true },
+      select: { id: true, workspaceId: true, createdBy: true, deletedAt: true },
     });
     if (!chat) {
+      res.status(404).json({ error: "Chat not found" });
+      return;
+    }
+    // Phase 274 (D-06): the widget delegate resolves its actor through the
+    // service account and requires the shared chat access predicate. A chat
+    // stamped with the widget service account passes; a legacy NULL-createdBy
+    // chat fails closed (documented residual gap).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessChat(ctx, chat, chat.workspaceId))) {
       res.status(404).json({ error: "Chat not found" });
       return;
     }

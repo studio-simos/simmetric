@@ -56,6 +56,7 @@ import {
   type ImageActor,
 } from "../services/images/imageService";
 import { ImageEngineError } from "../services/images/types";
+import { resolveAccessContext, canAccessChat } from "../services/accessService";
 
 const router = Router();
 
@@ -86,7 +87,6 @@ function userRoleNames(req: Request): string[] {
  */
 router.post(
   "/:workspaceId/image-requests",
-  requireWorkspaceAccess,
   requirePermission("image:generate"),
   requireFeature("image_generation"),
   async (req: Request, res: Response) => {
@@ -98,11 +98,18 @@ router.post(
     }
 
     try {
+      // Phase 274 (D-05/D-07): privacy-mode aware chat access. The hard-coded
+      // workspace admin bypass no longer front-runs the check.
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
       const chat = await prisma.chat.findFirst({
         where: { id: parsed.data.chatId, workspaceId, deletedAt: null },
-        select: { id: true },
+        select: { id: true, workspaceId: true, createdBy: true, deletedAt: true },
       });
-      if (!chat) {
+      if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
         sendError(res, 404, "chat_not_found", "Chat not found");
         return;
       }

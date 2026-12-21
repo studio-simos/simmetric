@@ -1,0 +1,578 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 274 (plan 06) — auxiliary chat surface access pins (D-04/D-05/D-06/D-07).
+ *
+ * Route-level pins for:
+ *  - POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-aware
+ *    workspace write gate (null role → 404, viewer → 403, editor/owner or
+ *    full-mode admin → import);
+ *  - PATCH /api/internal/widget/session/:token/chat/archive — session-IDOR
+ *    whitelist + canAccessChat; a chat stamped with the widget service account
+ *    succeeds, a foreign/inaccessible chat and a legacy NULL-createdBy chat
+ *    answer the same 404 Chat not found;
+ *  - POST /api/workspaces/:workspaceId/image-requests — canAccessChat replaces
+ *    the hard-coded workspace admin bypass (inaccessible chat → 404
+ *    chat_not_found before createImageRequest);
+ *  - POST /api/wiki-write/distill — canAccessChat replaces the inline
+ *    resolveWorkspaceRole check (cross-org, inaccessible and explicit-admin
+ *    chats → 404 Chat not found; accessible chats distill);
+ *  - every chat lookup selects createdBy and deletedAt (or omits select).
+ */
+import "./helpers/setupEnv";
+import fs from "node:fs";
+import path from "node:path";
+import request from "supertest";
+
+jest.mock("../utils/prisma", () => {
+  const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    withSoftDelete: (where: unknown) => where,
+  };
+});
+
+jest.mock("../config/env", () => ({
+  getEnv: jest.fn(() => ({
+    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+    NODE_ENV: "test",
+    SERVER_PORT: 3000,
+    SESSION_EXPIRY: 86400000,
+    ALLOW_REGISTRATION: true,
+    COLLECTOR_URL: "http://localhost:3210",
+    COLLECTOR_SECRET: "test-collector-secret-for-unit-tests",
+  })),
+}));
+
+jest.mock("../services/licenseService", () => ({
+  initLicense: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  getLicenseInfo: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  isFeatureEnabled: jest.fn(() => true),
+  getFeatureLimit: jest.fn(() => Infinity),
+}));
+
+jest.mock("../services/eventLogService", () => ({
+  logEvent: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("../agent/builtinSkills", () => {});
+jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn(),
+}));
+jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
+jest.mock("../services/hybridSearchService", () => ({
+  hybridSearch: jest.fn(),
+  multiWorkspaceHybridSearch: jest.fn(),
+  hybridSearchWithRerank: jest.fn(),
+}));
+jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
+
+jest.mock("../services/chatImportService", () => ({
+  generateImportPreview: jest.fn(),
+  importChats: jest.fn(),
+}));
+jest.mock("../services/chatArchiveService", () => ({
+  linkArchive: jest.fn(),
+}));
+jest.mock("../services/archivePageService", () => ({
+  createPage: jest.fn(),
+}));
+jest.mock("../services/archiveIndexService", () => ({
+  rebuildAllIndexFiles: jest.fn().mockResolvedValue({ reindexed: 0, errors: [] }),
+}));
+jest.mock("../services/providerService", () => ({
+  resolveProviderConfig: jest.fn().mockResolvedValue({ provider: "test", model: "test-model" }),
+}));
+jest.mock("../agent/llmStreaming", () => ({
+  streamLLM: jest.fn().mockResolvedValue({
+    content: "## Wiki Page\n\nDistilled content with [[wikilinks]].",
+  }),
+}));
+
+const PLAIN_USER = { id: "user-1", roles: [] };
+const ADMIN_USER = {
+  id: "admin-1",
+  roles: [{ role: { name: "admin", permissions: [{ permissionName: "admin:settings" }] } }],
+};
+const SERVICE_ACCOUNT = {
+  id: "service-account-001",
+  username: "widget-service",
+  roles: [],
+};
+
+let currentActor: { id: string; user: Record<string, unknown> } = { id: "user-1", user: PLAIN_USER };
+
+jest.mock("../middleware/auth", () => ({
+  authMiddleware: (req: any, res: any, next: () => void) => {
+    if (!req.headers.authorization?.startsWith("Bearer ")) {
+      res.status(401).json({ error: "Missing or invalid authorization header" });
+      return;
+    }
+    req.userId = currentActor.id;
+    req.user = currentActor.user;
+    next();
+  },
+  apiKeyMiddleware: (req: any, res: any, next: () => void) => {
+    if (!req.headers["x-api-key"]) {
+      res.status(401).json({ error: "Missing API key" });
+      return;
+    }
+    req.userId = SERVICE_ACCOUNT.id;
+    req.user = SERVICE_ACCOUNT;
+    next();
+  },
+}));
+
+jest.mock("../middleware/tenantContext", () => ({
+  tenantContextMiddleware: (req: any, _res: any, next: () => void) => {
+    req.organizationId = "org-default";
+    next();
+  },
+}));
+
+jest.mock("../middleware/rbac", () => ({
+  requirePermission: (_perm: unknown) => (_req: any, _res: any, next: () => void) => next(),
+  requireAdmin: (_req: any, _res: any, next: () => void) => next(),
+  requireProjectAccess: (_req: any, _res: any, next: () => void) => next(),
+  requireWorkspaceAccess: (_req: any, _res: any, next: () => void) => next(),
+  requireWorkspaceRead: () => (_req: any, _res: any, next: () => void) => next(),
+  requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: () => void) => next(),
+  resolveWorkspaceRole: jest.fn(),
+}));
+
+import { createApp } from "../index";
+import prisma from "../utils/prisma";
+import { getSetting } from "../services/systemConfigService";
+import { resolveWorkspaceRole } from "../middleware/rbac";
+import { importChats } from "../services/chatImportService";
+import { linkArchive } from "../services/chatArchiveService";
+import { createPage } from "../services/archivePageService";
+import { streamLLM } from "../agent/llmStreaming";
+
+const app = createApp();
+
+const getSettingMock = getSetting as jest.Mock;
+const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
+const importChatsMock = importChats as jest.Mock;
+const linkArchiveMock = linkArchive as jest.Mock;
+const createPageMock = createPage as jest.Mock;
+const streamLLMMock = streamLLM as jest.Mock;
+
+const WS_ID = "00000000-0000-4000-8000-000000000010";
+const OTHER_WS_ID = "00000000-0000-4000-8000-000000000020";
+const CHAT_ID = "11111111-1111-4111-8111-111111111111";
+const ARCHIVE_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab";
+const WIDGET_ID = "widget-001";
+const VALID_TOKEN = "a".repeat(64);
+const API_KEY = "sk-test-key";
+
+let privacyMode = "explicit";
+let grants = new Map<string, "owner" | "editor" | "viewer">();
+
+function isAdminUser(user: unknown): boolean {
+  const roles = (user as { roles?: Array<{ role?: { permissions?: Array<{ permissionName?: string }> } }> })
+    ?.roles;
+  return Boolean(
+    roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
+  );
+}
+
+function asPlain(): void {
+  currentActor = { id: "user-1", user: PLAIN_USER };
+}
+function asAdmin(): void {
+  currentActor = { id: "admin-1", user: ADMIN_USER };
+}
+
+function auth(): { Authorization: string } {
+  return { Authorization: "Bearer test-token" };
+}
+
+function chatRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: CHAT_ID,
+    workspaceId: WS_ID,
+    organizationId: "org-default",
+    name: "Test Chat",
+    createdBy: "user-1",
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+/**
+ * Every chat lookup must carry real createdBy + deletedAt values: either no
+ * `select` (full row) or a select that includes both fields. A mock ignoring
+ * `select` would otherwise hide a narrow-select regression.
+ */
+function assertLookupCarriesAccessFields(arg: { select?: Record<string, unknown> } | undefined): void {
+  expect(arg).toBeDefined();
+  if (arg?.select === undefined) return;
+  expect(arg.select.createdBy).toBe(true);
+  expect(arg.select.deletedAt).toBe(true);
+}
+
+const mockSession = {
+  id: "session-001",
+  widgetId: WIDGET_ID,
+  sessionToken: VALID_TOKEN,
+  ipAddress: "127.0.0.1",
+  messageCount: 1,
+  conversationCount: 1,
+  lastMessageAt: new Date("2026-01-01T12:00:00Z"),
+  lastResetAt: new Date("2026-01-01T00:00:00Z"),
+  createdAt: new Date("2026-01-01"),
+  expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+};
+
+const mockWidget = {
+  id: WIDGET_ID,
+  name: "Test Widget",
+  isActive: true,
+  deletedAt: null,
+  workspaces: [{ workspaceId: WS_ID }],
+};
+
+function archiveArmMatches(arm: unknown, actorId: string): boolean {
+  if (typeof arm === "string") return arm === actorId;
+  if (arm && typeof arm === "object" && Array.isArray((arm as { in?: unknown }).in)) {
+    return ((arm as { in: string[] }).in).includes(actorId);
+  }
+  return false;
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  privacyMode = "explicit";
+  grants = new Map();
+  asPlain();
+
+  getSettingMock.mockReset();
+  getSettingMock.mockImplementation(async (key: string) => {
+    if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode };
+    if (key === "WORKSPACE_ROLE_ENFORCEMENT") return { value: "false" };
+    return { value: "" };
+  });
+
+  resolveWorkspaceRoleMock.mockReset();
+  resolveWorkspaceRoleMock.mockImplementation(
+    async (
+      userId: string,
+      workspaceId: string,
+      user: unknown,
+      opts?: { skipAdminBypass?: boolean },
+    ) => {
+      if (isAdminUser(user) && !opts?.skipAdminBypass) return "admin";
+      return grants.get(`${userId}:${workspaceId}`) ?? null;
+    },
+  );
+
+  importChatsMock.mockReset();
+  importChatsMock.mockResolvedValue({ imported: 1, skipped: 0 });
+  linkArchiveMock.mockReset();
+  linkArchiveMock.mockResolvedValue({
+    chat: { id: CHAT_ID, workspaceId: WS_ID, archiveId: ARCHIVE_ID },
+  });
+  createPageMock.mockReset();
+  createPageMock.mockResolvedValue({ id: "distill-page-1", title: "t", category: "entities" });
+  streamLLMMock.mockReset();
+  streamLLMMock.mockResolvedValue({
+    content: "## Wiki Page\n\nDistilled content with [[wikilinks]].",
+  });
+
+  (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.chat.findUnique as jest.Mock).mockResolvedValue(null);
+  (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
+  (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+  (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+    id: WS_ID,
+    organizationId: "org-default",
+    project: { id: "proj-1", createdBy: "user-1" },
+  });
+  (prisma.document.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.archive.findFirst as jest.Mock).mockImplementation(async (args: any) => {
+    const where = args?.where ?? {};
+    if (where.id !== ARCHIVE_ID) return null;
+    const arm = where.createdBy;
+    const owner = archiveArmMatches(arm, currentActor.id);
+    return owner ? { id: ARCHIVE_ID, createdBy: currentActor.id, deletedAt: null } : null;
+  });
+  (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
+});
+
+// ─── chatImport confirm — privacy-aware workspace write gate ────────────────
+
+describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-aware write gate", () => {
+  const importPayload = [
+    { title: "Imported", messages: [{ role: "user", content: "hello" }] },
+  ];
+
+  function confirmImport() {
+    return request(app)
+      .post(`/api/workspaces/${WS_ID}/chats/import/confirm`)
+      .set(auth())
+      .field("format", "generic")
+      .attach("file", Buffer.from(JSON.stringify(importPayload)), "import.json");
+  }
+
+  it("null role (no grant) → 404 'Workspace not found' and no import", async () => {
+    asPlain();
+    const res = await confirmImport();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("resolved viewer role → 403 'Access denied to this workspace' and no import", async () => {
+    asPlain();
+    grants.set("user-1:" + WS_ID, "viewer");
+    const res = await confirmImport();
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "Access denied to this workspace" });
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("explicit-mode admin without a grant → 404 'Workspace not found' (D-07 fail-closed)", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+    const res = await confirmImport();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("full-mode admin proceeds to importChats (admin bypass tier)", async () => {
+    asAdmin();
+    privacyMode = "full";
+    const res = await confirmImport();
+    expect(res.status).toBe(200);
+    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "admin-1", importPayload, "generic");
+  });
+
+  it("granted editor proceeds to importChats", async () => {
+    asPlain();
+    grants.set("user-1:" + WS_ID, "editor");
+    const res = await confirmImport();
+    expect(res.status).toBe(200);
+    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic");
+  });
+});
+
+// ─── internalWidget archive-link — whitelist + canAccessChat ────────────────
+
+describe("PATCH /api/internal/widget/session/:token/chat/archive — whitelist and canAccessChat", () => {
+  function archivePatch(body: Record<string, unknown> = { chatId: CHAT_ID, archiveId: ARCHIVE_ID }) {
+    return request(app)
+      .patch(`/api/internal/widget/session/${VALID_TOKEN}/chat/archive`)
+      .set("X-Api-Key", API_KEY)
+      .send(body);
+  }
+
+  it("chat outside the widget whitelist → 404 'Chat not found' and no linkArchive", async () => {
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+    const res = await archivePatch();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+    const arg = (prisma.chat.findFirst as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(arg.where).toMatchObject({ id: CHAT_ID, workspaceId: { in: [WS_ID] } });
+  });
+
+  it("chat failing canAccessChat (foreign creator, no workspace grant) → 404 'Chat not found'", async () => {
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    const res = await archivePatch();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+  });
+
+  it("chat stamped with the widget service account → 200 and linkArchive; lookup selects createdBy/deletedAt", async () => {
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: SERVICE_ACCOUNT.id }),
+    );
+    const res = await archivePatch();
+    expect(res.status).toBe(200);
+    expect(linkArchiveMock).toHaveBeenCalledWith({
+      chatId: CHAT_ID,
+      archiveId: ARCHIVE_ID,
+      workspaceId: WS_ID,
+      userId: null,
+    });
+    assertLookupCarriesAccessFields((prisma.chat.findFirst as jest.Mock).mock.calls.at(-1)?.[0]);
+  });
+
+  it("legacy chat with createdBy: null → 404 'Chat not found' (documented residual gap)", async () => {
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: null }),
+    );
+    const res = await archivePatch();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+  });
+});
+
+// ─── images — canAccessChat replaces hard-coded workspace bypass ────────────
+
+describe("POST /api/workspaces/:workspaceId/image-requests — canAccessChat guard", () => {
+  function imagePost(body: Record<string, unknown> = { chatId: CHAT_ID, modelId: "model-1", prompt: "draw a cat" }) {
+    return request(app)
+      .post(`/api/workspaces/${WS_ID}/image-requests`)
+      .set(auth())
+      .send(body);
+  }
+
+  it("inaccessible chat → 404 chat_not_found and no image request created", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    const res = await imagePost();
+    expect(res.status).toBe(404);
+    expect((res.body.error as { code: string } | undefined)?.code).toBe("chat_not_found");
+    expect(prisma.generatedImage.create).not.toHaveBeenCalled();
+    assertLookupCarriesAccessFields((prisma.chat.findFirst as jest.Mock).mock.calls.at(-1)?.[0]);
+  });
+
+  it("explicit-mode admin without a grant is denied with the same 404 (admin bypass not front-running)", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    const res = await imagePost();
+    expect(res.status).toBe(404);
+    expect((res.body.error as { code: string } | undefined)?.code).toBe("chat_not_found");
+    expect(prisma.generatedImage.create).not.toHaveBeenCalled();
+  });
+});
+
+// ─── wikiChat distill — canAccessChat replaces inline resolveWorkspaceRole ───
+
+describe("POST /api/wiki-write/distill — canAccessChat chat arm", () => {
+  const messages = [
+    { id: "a2150001-0000-4000-8000-000000000001", chatId: CHAT_ID, role: "user", content: "hello", createdAt: new Date("2026-01-01T00:00:00Z") },
+    { id: "a2150002-0000-4000-8000-000000000002", chatId: CHAT_ID, role: "assistant", content: "hi", createdAt: new Date("2026-01-01T00:00:01Z") },
+  ];
+
+  function distill(body: Record<string, unknown> = {
+    archiveId: ARCHIVE_ID,
+    chatId: CHAT_ID,
+    title: "Distilled page",
+  }) {
+    return request(app)
+      .post("/api/wiki-write/distill")
+      .set(auth())
+      .send(body);
+  }
+
+  it("cross-org chat → 404 'Chat not found' and zero message fetches", async () => {
+    asPlain();
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ organizationId: "org-other" }),
+    );
+    const res = await distill();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(prisma.chatMessage.findMany).not.toHaveBeenCalled();
+    assertLookupCarriesAccessFields((prisma.chat.findUnique as jest.Mock).mock.calls.at(-1)?.[0]);
+  });
+
+  it("same-org inaccessible chat (no workspace role, not creator) → 404 'Chat not found'", async () => {
+    asPlain();
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    const res = await distill();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(prisma.chatMessage.findMany).not.toHaveBeenCalled();
+    expect(streamLLMMock).not.toHaveBeenCalled();
+  });
+
+  it("explicit-mode admin without a grant → 404 'Chat not found' (D-07 fail-closed)", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "user-1" }),
+    );
+    const res = await distill();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(prisma.chatMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("accessible chat (granted workspace member) → 201 and message fetch is chat-scoped", async () => {
+    asPlain();
+    grants.set("user-1:" + WS_ID, "editor");
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue(messages);
+    const res = await distill();
+    expect(res.status).toBe(201);
+    expect(res.body.id).toBe("distill-page-1");
+    const fetchArg = (prisma.chatMessage.findMany as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(fetchArg.where.chatId).toBe(CHAT_ID);
+    expect(streamLLMMock).toHaveBeenCalled();
+  });
+});
+
+// ─── source pins (acceptance criteria) ──────────────────────────────────────
+
+describe("route source pins — shared access adoption", () => {
+  const readRoute = (name: string) =>
+    fs.readFileSync(path.resolve(__dirname, "../routes", name), "utf8");
+
+  it("chatImport confirm calls resolveChatWorkspaceRole with 404/403 mapping", () => {
+    const src = readRoute("chatImport.ts");
+    expect(src).toMatch(/resolveAccessContext/);
+    expect(src).toMatch(/resolveChatWorkspaceRole\(ctx, workspaceId\)/);
+    expect(src).toMatch(/Workspace not found/);
+    expect(src).toMatch(/Access denied to this workspace/);
+  });
+
+  it("internalWidget archive calls canAccessChat before linkArchive", () => {
+    const src = readRoute("internalWidget.ts");
+    expect(src).toMatch(/canAccessChat\(ctx, chat, chat\.workspaceId\)/);
+    expect(src.indexOf("canAccessChat")).toBeLessThan(src.indexOf("await linkArchive"));
+  });
+
+  it("images image-request route calls canAccessChat and no longer mounts requireWorkspaceAccess", () => {
+    const src = readRoute("images.ts");
+    const postStart = src.indexOf('"/:workspaceId/image-requests"');
+    const cancelStart = src.indexOf('"/:workspaceId/image-requests/:requestId/cancel"');
+    expect(postStart).toBeGreaterThan(-1);
+    expect(cancelStart).toBeGreaterThan(postStart);
+    const postBlock = src.slice(postStart, cancelStart);
+    expect(postBlock).not.toMatch(/requireWorkspaceAccess/);
+    expect(postBlock).toMatch(/canAccessChat\(ctx, chat, workspaceId\)/);
+  });
+
+  it("wikiChat calls canAccessChat and no longer calls resolveWorkspaceRole inline", () => {
+    const src = readRoute("wikiChat.ts");
+    expect(src).toMatch(/canAccessChat\(ctx, chat\)/);
+    expect(src).not.toMatch(/resolveWorkspaceRole/);
+  });
+
+  it("chatPrivacyLedger has no document tri-check and keeps the OCR/synthesis arms", () => {
+    const src = readRoute("chatPrivacyLedger.ts");
+    expect(src).toMatch(/assertDocumentAccess\(ctx/);
+    expect(src).not.toMatch(/isCreatorInScope/);
+    expect(src).toMatch(/ocrJobPrivacyLedgerRoutes/);
+    expect(src).toMatch(/synthesisRunPrivacyLedgerRoutes/);
+  });
+});
+
+// Referenced so unused-fixture lint stays quiet (route mounts use OTHER_WS_ID).
+void OTHER_WS_ID;

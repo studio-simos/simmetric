@@ -262,11 +262,12 @@ beforeEach(() => {
   (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
   (prisma.projectAccess.findMany as jest.Mock).mockResolvedValue([]);
 
-  // Chat ownership: only this workspace's chat resolves.
+  // Chat ownership: only this workspace's chat resolves. The row carries
+  // createdBy/deletedAt so canAccessChat evaluates real access fields.
   (prisma.chat.findFirst as jest.Mock).mockImplementation((args: any) =>
     Promise.resolve(
       args?.where?.id === CHAT_ID && args?.where?.workspaceId === WS_ID
-        ? { id: CHAT_ID }
+        ? { id: CHAT_ID, workspaceId: WS_ID, createdBy: imageUser.id, deletedAt: null }
         : null,
     ),
   );
