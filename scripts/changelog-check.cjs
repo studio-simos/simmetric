@@ -4,11 +4,13 @@
  *
  * Asserts three things about the repo's CHANGELOG.md:
  *
- * 1. CL-01 / D-01 — a PR touching a package's `src/` tree (excluding
- *    `__tests__` dirs at ANY depth under `src/`) must add at least one bullet
- *    (`- ` or `* ` prefixed line) under `## [Unreleased]`.
+ * 1. CL-01 / D-01 / D-11 — a range touching source files must add at least one
+ *    bullet (`- ` or `* ` prefixed line) under `## [Unreleased]`. Source files
+ *    are `packages/<pkg>/src/**` (excluding `__tests__` dirs at ANY depth under
+ *    `src/`) plus `packages/<pkg>/prisma/**`, `prisma/**`, `src-tauri/**`,
+ *    `docker/**`, and `.github/workflows/**` (D-11 extended scope).
  *    Category headers (`### Added`) without bullets do NOT count as content.
- *    Test-only / docs-only / CI-only changes need no entry.
+ *    Test-only / docs-only changes (and changes outside that scope) need no entry.
  *
  * 2. CL-02 / D-03 — pragmatic Keep-a-Changelog 1.1.0 format validation of the
  *    project's ESTABLISHED conventions: the `## [Unreleased]` header exists,
@@ -90,7 +92,7 @@ const CATEGORIES = [
 // ` — Title` suffix. The same format version-bump.cjs generates.
 const RELEASED_HEADER_RE = /^## \[v\d+\.\d+(\.\d+)?\] — \d{4}-\d{2}-\d{2}( — .+)?$/
 
-// D-02: the `packages/*/src/**` scope filter.
+// D-02: the `packages/*/src/**` scope filter (extended by D-11 below).
 const SRC_RE = /^packages\/[^/]+\/src\//
 
 // D-02: the exclusion — matches `__tests__` at ANY depth under `src/`
