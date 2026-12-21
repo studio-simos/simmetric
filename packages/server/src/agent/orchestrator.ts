@@ -121,6 +121,9 @@ class ModelNotAvailableError extends Error {
 export interface AgentRunParams {
   workspaceId: string;
   userId: string;
+  // Phase 274 (WR-06): per-request organization id forwarded to skill.execute
+  // so per-organization ADMIN_PRIVACY_MODE overrides apply inside skills.
+  organizationId?: string;
   message: string;
   chatId: string;
   history?: ChatMessageEntry[];
@@ -766,6 +769,7 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
           skill.execute({
             workspaceId,
             userId,
+            organizationId: params.organizationId,
             query: toolInput.query as string | undefined,
             content: toolInput.content as string | undefined,
             archiveId: params.archiveId,
@@ -1608,6 +1612,7 @@ export async function runAgentStreaming(
           skill.execute({
             workspaceId,
             userId,
+            organizationId: params.organizationId,
             query: toolInput.query as string | undefined,
             content: toolInput.content as string | undefined,
             archiveId: params.archiveId,

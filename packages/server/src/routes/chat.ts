@@ -540,6 +540,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const result = await runAgent({
       workspaceId,
       userId: req.userId!,
+      ...(req.organizationId ? { organizationId: req.organizationId } : {}),
       message: processedMessage,
       chatId: chat.id,
       history,
@@ -1277,6 +1278,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       {
         workspaceId,
         userId: req.userId!,
+        ...(req.organizationId ? { organizationId: req.organizationId } : {}),
         ...(quotaPrincipal ? { quotaPrincipal } : {}),
         message: processedMessage,
         chatId: chat.id,

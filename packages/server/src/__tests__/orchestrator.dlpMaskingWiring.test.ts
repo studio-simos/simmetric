@@ -295,3 +295,55 @@ describe("CR-01: orchestrator forwards visibleUserIds into skill.execute (both l
     );
   });
 });
+
+describe("WR-06: orchestrator forwards organizationId into skill.execute (both loops)", () => {
+  beforeEach(() => {
+    streamLLMMock.mockClear();
+    skillExecute.mockClear();
+    streamLLMQueue.length = 0;
+    streamLLMQueue.push(
+      {
+        content: "",
+        toolCall: { toolName: "custom_translate", toolInput: { input: "hello" } },
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      },
+      {
+        content: "done",
+        toolCall: null,
+        usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 },
+      },
+    );
+  });
+
+  it("runAgent forwards organizationId", async () => {
+    await runAgent({
+      workspaceId: "ws-test",
+      userId: "u-test",
+      organizationId: "org-42",
+      message: "invoke translate",
+      chatId: "c-test",
+    });
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ organizationId: "org-42" }),
+    );
+  });
+
+  it("runAgentStreaming forwards organizationId", async () => {
+    await runAgentStreaming(
+      {
+        workspaceId: "ws-test",
+        userId: "u-test",
+        organizationId: "org-42",
+        message: "invoke translate",
+        chatId: "c-test",
+      },
+      jest.fn(),
+      jest.fn(),
+    );
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ organizationId: "org-42" }),
+    );
+  });
+});

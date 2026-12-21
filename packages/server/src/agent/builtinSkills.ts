@@ -233,7 +233,10 @@ registerSkill({
           const allowedIds = new Set<string>();
           if (docIds.length > 0) {
             try {
-              const ctx = await resolveAccessContext({ userId: params.userId });
+              const ctx = await resolveAccessContext({
+                userId: params.userId,
+                organizationId: params.organizationId,
+              });
               const accessFilter: Prisma.DocumentWhereInput = ctx.isServiceAccount
                 ? { deletedAt: null, workspaceId }
                 : documentAccessWhere(ctx);

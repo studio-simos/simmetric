@@ -232,6 +232,21 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     });
   });
 
+  it("forwards organizationId to resolveAccessContext (per-organization ADMIN_PRIVACY_MODE)", async () => {
+    mockedHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("allowed", ALLOWED_DOC, "both", "ALLOWED-CONTENT"),
+    ]);
+
+    const skill = getSkill("rag_search");
+    if (!skill) throw new Error("rag_search skill not registered");
+    const result = (await skill.execute(
+      baseParams({ organizationId: "org-42" }),
+    )) as SkillResult;
+
+    expect(result.success).toBe(true);
+    expect(getSetting).toHaveBeenCalledWith("ADMIN_PRIVACY_MODE", "org-42");
+  });
+
   it("archive union results pass through untouched and are never sent through the document filter", async () => {
     mockedHybridSearch.mockResolvedValueOnce([
       makeWorkspaceResult("allowed", ALLOWED_DOC, "both", "ALLOWED-CONTENT"),

@@ -181,6 +181,8 @@ describe("runConnectorChatTurn — happy path (D-07)", () => {
     expect(params.workspaceId).toBe(WORKSPACE_ID); // the row's binding
     expect(params.userId).toBe(SVC_ID); // service account acting user
     expect(params.chatId).toBe(CHAT_ID);
+    // Phase 274 (WR-06): organizationId threads through for per-org privacy mode.
+    expect(params.organizationId).toBe(ORG_ID);
     // NO strictModelResolution (the widget-style lenient chain, D-07).
     expect(params.strictModelResolution).toBeUndefined();
   });

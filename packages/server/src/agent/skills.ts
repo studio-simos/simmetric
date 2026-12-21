@@ -65,6 +65,11 @@ export interface AgentSkillDefinition {
 export interface SkillParams {
   workspaceId: string;
   userId: string;
+  // Phase 274 (WR-06): the request's organization id, threaded from the
+  // orchestrator so skills resolving ADMIN_PRIVACY_MODE honor per-organization
+  // overrides (getSetting("ADMIN_PRIVACY_MODE", organizationId)). Additive-
+  // optional: existing callers compile and read the global/default setting.
+  organizationId?: string;
   query?: string;
   content?: string;
   filePath?: string;

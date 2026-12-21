@@ -231,6 +231,8 @@ export async function runConnectorChatTurn(
   const result = await runAgent({
     workspaceId: connector.workspaceId,
     userId,
+    // Phase 274 (WR-06): per-org ADMIN_PRIVACY_MODE override resolution.
+    organizationId,
     // Phase 207 (D-05): usage ledger attributes to the connector's owner.
     quotaPrincipal,
     message: processedMessage,
