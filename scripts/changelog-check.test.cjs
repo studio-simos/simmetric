@@ -10,8 +10,9 @@
  * `git diff --name-only`) via the require-cache-clear + injection pattern from
  * `version-check.test.cjs`. The stub passes through to the real methods for any
  * file/command that is NOT the stubbed target so Node's require() can still
- * load the script under test. Scenarios set/clear `process.env.GITHUB_BASE_REF`
- * around the `main()` call to exercise both diff paths (PR vs push, D-02).
+ * load the script under test. Scenarios set/clear `GITHUB_BASE_REF`,
+ * `CHANGELOG_BASE_SHA` and `CHANGELOG_HEAD_SHA` around the `main()` call to
+ * exercise the PR, explicit-range and fallback diff paths (D-02 / D-11).
  */
 
 const assert = require('node:assert')
@@ -52,9 +53,10 @@ function makeScript(stubBuilder, extraOptions = {}) {
 
 // The script resolves CHANGELOG.md via path.resolve(__dirname,'..','CHANGELOG.md');
 // we match by suffix. The execSync stub returns the fixture diff output for any
-// `git diff --name-only` command (PR and push paths), or throws when the fixture
-// is null to simulate a git failure (fail-loud contract, T-173-02).
-function stubFromMap(changelogFixture, diffFixture) {
+// `git diff --name-only` command (PR and explicit-range paths), records the
+// command for range assertions, or throws when the fixture is null to simulate
+// a git failure (fail-loud contract, T-173-02).
+function stubFromMap(changelogFixture, diffFixture, capture) {
   return (orig) => ({
     readFileSync: (file, enc) => {
       if (file.endsWith('CHANGELOG.md')) {
@@ -64,8 +66,9 @@ function stubFromMap(changelogFixture, diffFixture) {
     },
     execSync: (cmd, opt) => {
       if (cmd.startsWith('git diff --name-only')) {
+        if (capture) capture.commands.push(cmd)
         if (diffFixture === null) {
-          const err = new Error('fatal: ambiguous argument \'HEAD~1\': unknown revision or path not in the working tree')
+          const err = new Error('fatal: bad revision in git diff')
           err.code = 128
           throw err
         }
@@ -76,28 +79,58 @@ function stubFromMap(changelogFixture, diffFixture) {
   })
 }
 
-// baseRef: string → PR context (GITHUB_BASE_REF set); null → push context.
-function scenario(name, changelogFixture, diffFixture, baseRef, expectedExit, extraOptions = {}) {
+// baseRef: string → PR context (GITHUB_BASE_REF set); null → push/fallback.
+// env: extra environment overrides applied around the main() call (use null to
+// clear a key). assertCapture: optional callback receiving `{ commands }`.
+function scenario(
+  name,
+  changelogFixture,
+  diffFixture,
+  baseRef,
+  expectedExit,
+  extraOptions = {},
+  env = {},
+  assertCapture = null
+) {
   return async () => {
-    const prev = process.env.GITHUB_BASE_REF
+    const tracked = ['GITHUB_BASE_REF', 'CHANGELOG_BASE_SHA', 'CHANGELOG_HEAD_SHA', 'CHANGELOG_LANGUAGE_ONLY']
+    const saved = {}
+    for (const key of tracked) saved[key] = process.env[key]
+    delete process.env.CHANGELOG_BASE_SHA
+    delete process.env.CHANGELOG_HEAD_SHA
+    delete process.env.CHANGELOG_LANGUAGE_ONLY
     if (baseRef === null) {
       delete process.env.GITHUB_BASE_REF
     } else {
       process.env.GITHUB_BASE_REF = baseRef
     }
+    for (const [key, value] of Object.entries(env)) {
+      if (value === null || value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
     try {
-      const { mainCode, exitCode, mod } = makeScript(stubFromMap(changelogFixture, diffFixture), extraOptions)
+      const capture = { commands: [] }
+      const { mainCode, exitCode } = makeScript(
+        stubFromMap(changelogFixture, diffFixture, capture),
+        extraOptions
+      )
       const code = mainCode !== null ? mainCode : exitCode
       assert.strictEqual(
         code,
         expectedExit,
         name + ': expected exit ' + expectedExit + ', got ' + code
       )
+      for (const cmd of capture.commands) {
+        assert.ok(
+          !cmd.includes('HEAD~1'),
+          name + ': git command must never fall back to HEAD~1: ' + cmd
+        )
+      }
+      if (typeof assertCapture === 'function') assertCapture(capture, name)
     } finally {
-      if (prev === undefined) {
-        delete process.env.GITHUB_BASE_REF
-      } else {
-        process.env.GITHUB_BASE_REF = prev
+      for (const key of tracked) {
+        if (saved[key] === undefined) delete process.env[key]
+        else process.env[key] = saved[key]
       }
     }
   }
@@ -250,6 +283,46 @@ const FIXTURE = {
     '- Renamed the chiave helper used by the settings page.',
     '',
   ].join('\n'),
+  // D-11 completeness: newest released section (first after [Unreleased]) has
+  // zero bullets while [Unreleased] is populated → exit 1 on source changes.
+  newestReleaseEmpty: [
+    '## [Unreleased]',
+    '',
+    '### Changed',
+    '- pending item',
+    '',
+    '---',
+    '',
+    '## [v1.5.0] — 2026-12-20',
+    '',
+    '### Added',
+    '',
+    '## [v1.4] — 2026-08-27',
+    '',
+    '### Changed',
+    '- older thing',
+    '',
+  ].join('\n'),
+  // D-11 completeness: newest released section has a bullet while an OLDER
+  // historical section is empty → exit 0 (historical sections are exempt).
+  newestReleaseFilledHistoricalEmpty: [
+    '## [Unreleased]',
+    '',
+    '### Changed',
+    '- pending item',
+    '',
+    '---',
+    '',
+    '## [v1.5.0] — 2026-12-20',
+    '',
+    '### Added',
+    '- shipped thing',
+    '',
+    '## [v1.4] — 2026-08-27',
+    '',
+    '### Added',
+    '',
+  ].join('\n'),
 }
 
 const DIFF = {
@@ -259,6 +332,30 @@ const DIFF = {
     'packages/server/src/agent/__tests__/x.test.ts\n' +
     'packages/frontend/src/components/ui/__tests__/y.test.ts\n',
   docs: 'docs/README.md\n',
+  // D-11: extended source-touch paths.
+  prismaSchema: 'packages/server/prisma/schema.prisma\n',
+  prismaMigration: 'packages/server/prisma/migrations/20261213_add_x/migration.sql\n',
+  rootPrisma: 'prisma/schema.prisma\n',
+  tauriRust: 'src-tauri/src/lib.rs\n',
+  dockerfile: 'docker/Dockerfile.server\n',
+  workflow: '.github/workflows/ci.yml\n',
+  // D-11: a multi-commit push where the head commit is docs-only but an
+  // earlier commit in the range touched source files.
+  multiCommitDocsHead: 'docs/README.md\npackages/server/src/routes/auth.ts\n',
+}
+
+const BASE_SHA = '1111111111111111111111111111111111111111'
+const HEAD_SHA = '2222222222222222222222222222222222222222'
+const ZERO_SHA = '0000000000000000000000000000000000000000'
+
+// Assert the exact captured git diff command(s) for a scenario.
+function expectCommand(expected) {
+  return (capture, name) => {
+    assert.ok(capture.commands.length > 0, name + ': expected a git diff command')
+    for (const cmd of capture.commands) {
+      assert.strictEqual(cmd, expected, name + ': unexpected git command')
+    }
+  }
 }
 
 const tests = [
@@ -337,6 +434,151 @@ const tests = [
     scenario('language-only-italian', FIXTURE.italianUnreleased, DIFF.src, null, 1, {
       languageOnly: true,
     }),
+  ],
+  [
+    '18. D-11 range: PR base ref still uses origin/main...HEAD → exit 0',
+    scenario(
+      'pr-base-ref-range',
+      FIXTURE.withBullets,
+      DIFF.src,
+      'refs/heads/main',
+      0,
+      {},
+      {},
+      expectCommand('git diff --name-only origin/main...HEAD')
+    ),
+  ],
+  [
+    '19. D-11 range: explicit base/head uses base...head and never HEAD~1 → exit 0',
+    scenario(
+      'explicit-range',
+      FIXTURE.withBullets,
+      DIFF.src,
+      null,
+      0,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA },
+      expectCommand('git diff --name-only ' + BASE_SHA + '...' + HEAD_SHA)
+    ),
+  ],
+  [
+    '20. D-11 range: explicit base with omitted head defaults to HEAD → exit 0',
+    scenario(
+      'explicit-base-default-head',
+      FIXTURE.withBullets,
+      DIFF.src,
+      null,
+      0,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA },
+      expectCommand('git diff --name-only ' + BASE_SHA + '...HEAD')
+    ),
+  ],
+  [
+    '21. D-11 range: multi-commit push with source in an earlier commit and docs-only head requires [Unreleased] bullet → exit 1',
+    scenario(
+      'multi-commit-range',
+      FIXTURE.emptyWithCategoryHeaders,
+      DIFF.multiCommitDocsHead,
+      null,
+      1,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA },
+      expectCommand('git diff --name-only ' + BASE_SHA + '...' + HEAD_SHA)
+    ),
+  ],
+  [
+    '22. D-11 source paths: packages/server/prisma/schema.prisma requires a bullet → exit 1',
+    scenario('path-prisma-schema', FIXTURE.emptyWithCategoryHeaders, DIFF.prismaSchema, null, 1),
+  ],
+  [
+    '23. D-11 source paths: a prisma migration SQL requires a bullet → exit 1',
+    scenario('path-prisma-migration', FIXTURE.emptyWithCategoryHeaders, DIFF.prismaMigration, null, 1),
+  ],
+  [
+    '24. D-11 source paths: root prisma/schema.prisma requires a bullet → exit 1',
+    scenario('path-root-prisma', FIXTURE.emptyWithCategoryHeaders, DIFF.rootPrisma, null, 1),
+  ],
+  [
+    '25. D-11 source paths: src-tauri/src/lib.rs requires a bullet → exit 1',
+    scenario('path-tauri-rust', FIXTURE.emptyWithCategoryHeaders, DIFF.tauriRust, null, 1),
+  ],
+  [
+    '26. D-11 source paths: docker/Dockerfile.server requires a bullet → exit 1',
+    scenario('path-docker', FIXTURE.emptyWithCategoryHeaders, DIFF.dockerfile, null, 1),
+  ],
+  [
+    '27. D-11 source paths: .github/workflows/ci.yml requires a bullet → exit 1',
+    scenario('path-workflow', FIXTURE.emptyWithCategoryHeaders, DIFF.workflow, null, 1),
+  ],
+  [
+    '28. D-11 fallback: all-zero base SHA falls back to origin/main...HEAD → exit 0',
+    scenario(
+      'zero-base-fallback',
+      FIXTURE.withBullets,
+      DIFF.src,
+      null,
+      0,
+      {},
+      { CHANGELOG_BASE_SHA: ZERO_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA },
+      expectCommand('git diff --name-only origin/main...HEAD')
+    ),
+  ],
+  [
+    '29. D-11 fallback: missing base SHA with no PR ref uses origin/main...HEAD → exit 0',
+    scenario(
+      'missing-base-fallback',
+      FIXTURE.withBullets,
+      DIFF.src,
+      null,
+      0,
+      {},
+      {},
+      expectCommand('git diff --name-only origin/main...HEAD')
+    ),
+  ],
+  [
+    '30. D-11 fail-loud: git diff fails with an explicit base/head range → exit 1',
+    scenario(
+      'explicit-range-git-failure',
+      FIXTURE.withBullets,
+      null,
+      null,
+      1,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA },
+      expectCommand('git diff --name-only ' + BASE_SHA + '...' + HEAD_SHA)
+    ),
+  ],
+  [
+    '31. D-11 completeness: newest released section empty + source changes → exit 1',
+    scenario('newest-release-empty', FIXTURE.newestReleaseEmpty, DIFF.src, null, 1),
+  ],
+  [
+    '32. D-11 completeness: non-empty newest released section + older empty historical section + source changes → exit 0',
+    scenario(
+      'newest-release-filled-historical-empty',
+      FIXTURE.newestReleaseFilledHistoricalEmpty,
+      DIFF.src,
+      null,
+      0
+    ),
+  ],
+  [
+    '33. D-11 completeness: newest released section empty + docs-only change → exit 0',
+    scenario('newest-release-empty-docs-only', FIXTURE.newestReleaseEmpty, DIFF.docs, null, 0),
+  ],
+  [
+    '34. D-11 language gate still rejects Italian prose with an explicit range and source changes → exit 1',
+    scenario(
+      'language-italian-explicit-range',
+      FIXTURE.italianReleased,
+      DIFF.src,
+      null,
+      1,
+      {},
+      { CHANGELOG_BASE_SHA: BASE_SHA, CHANGELOG_HEAD_SHA: HEAD_SHA }
+    ),
   ],
 ]
 

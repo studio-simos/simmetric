@@ -71,11 +71,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           # Full history required by the changelog discipline gate (Phase 173
-          # CL-01 / D-02): the gate computes `git diff --name-only
-          # origin/main...HEAD` (PR) / `HEAD~1` (push) against the merge base —
-          # a default shallow checkout has no such history and the gate fails
-          # loud. Phase 172's version:check does NOT need this (`git describe`
-          # works shallow); keep this for the changelog diff detection only.
+          # CL-01 / D-02, hardened by Phase 272 D-11): the gate diffs the FULL
+          # pushed range `git diff --name-only <base>...<head>` (or
+          # origin/main...HEAD) against the merge base — a default shallow
+          # checkout has no such history and the gate fails loud. Phase 172's
+          # version:check does NOT need this (`git describe` works shallow);
+          # keep this for the changelog diff detection only.
           # Precedent: the `security` job checkout (line 364).
           fetch-depth: 0
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4 (annotated tag — dereferenced to commit, Pitfall P1)
@@ -142,7 +143,10 @@ jobs:
       # gate only; it compares the root manifest with the latest git tag and is
       # expected red between a version bump and the owner's release tag, so it
       # is deliberately NOT a CI step.
-      - name: Changelog discipline check ([Unreleased] non-empty + KaC format)
+      - name: Changelog discipline check ([Unreleased] + newest release non-empty + KaC format)
+        env:
+          CHANGELOG_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CHANGELOG_HEAD_SHA: ${{ github.sha }}
         run: pnpm changelog:check
 
   cla-check:

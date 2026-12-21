@@ -28,20 +28,33 @@
  *    section carrying at least `ITALIAN_MIN_MARKERS` distinct Italian tokens.
  *    The check applies to the WHOLE file, including released sections.
  *
- * Diff-based PR detection (D-02): `git diff --name-only origin/main...HEAD`
- * (three-dot merge-base diff) when `GITHUB_BASE_REF` is set (PR context),
- * `git diff --name-only HEAD~1` otherwise (push context). A git failure
- * (missing `origin/main`, shallow history) is fail-LOUD exit 1 — a gate that
- * cannot see the diff must fail, never silently pass.
+ * Diff-based range detection (D-02, hardened by D-11): the changed files come
+ * from the FULL pushed/PR range, never from `HEAD~1`:
+ *   - when `CHANGELOG_BASE_SHA` is a non-empty, non-zero SHA, run
+ *     `git diff --name-only <base>...<head>` (head = `CHANGELOG_HEAD_SHA` or
+ *     `HEAD`);
+ *   - otherwise, for a PR (`GITHUB_BASE_REF` set) or push with no base, run
+ *     `git diff --name-only origin/main...HEAD` (three-dot merge-base diff).
+ * A git failure (missing `origin/main`, shallow history) is fail-LOUD exit 1 —
+ * a gate that cannot see the diff must fail, never silently pass.
+ *
+ * Source-touch scope (D-11): `packages/<pkg>/src/**` excluding `__tests__` at
+ * any depth, plus `packages/<pkg>/prisma/**`, root `prisma/**`, `src-tauri/**`,
+ * `docker/**`, and `.github/workflows/**`.
+ *
+ * Release completeness (D-11): when the range touches source files, the
+ * newest released section (the first `## [vX.Y.Z] — …` after `[Unreleased]`)
+ * must contain at least one bullet. Historical sections are exempt.
  *
  * The gate is READ-ONLY: it never modifies CHANGELOG.md (the v1.5 section
  * rename happens in Phase 175 via `version:bump`).
  *
  * Exit-code contract (mirrors `version-check.cjs`):
- *   0 = format valid AND prose is English AND (no src-touching files OR
- *       [Unreleased] has bullets)
- *   1 = format violation, OR Italian prose detected, OR src-touching PR with
- *       empty [Unreleased], OR CHANGELOG.md unreadable, OR git diff failed
+ *   0 = format valid AND prose is English AND (no source-touching files OR
+ *       [Unreleased] has bullets AND the newest released section has bullets)
+ *   1 = format violation, OR Italian prose detected, OR source-touching range
+ *       with empty [Unreleased] or empty newest released section, OR
+ *       CHANGELOG.md unreadable, OR git diff failed
  *
  * Plain-Node CJS Script Pattern: zero deps (only `node:fs` / `node:path` /
  * `node:child_process`), `main()` returns the exit code (the thin
@@ -85,6 +98,23 @@ const SRC_RE = /^packages\/[^/]+\/src\//
 // `packages/frontend/src/components/ui/__tests__/`). A top-level-only regex
 // would false-positive exit 1 on test-only PRs touching nested test dirs.
 const TESTS_RE = /^packages\/[^/]+\/src\/(?:[^/]+\/)*__tests__\//
+
+// D-11: extended source-touch paths beyond `packages/*/src/**` — Prisma schema
+// and migrations, the Tauri desktop shell, Docker images/compose, and CI
+// workflows all change shipped behaviour and need a changelog entry.
+const EXTRA_SOURCE_RES = [
+  /^packages\/[^/]+\/prisma\//,
+  /^prisma\//,
+  /^src-tauri\//,
+  /^docker\//,
+  /^\.github\/workflows\//,
+]
+
+// D-11: SHA guards for the explicit base/head env. All-zeros means GitHub's
+// "no previous commit" sentinel (new branch / manual dispatch); anything else
+// must be a hex SHA so it cannot smuggle shell metacharacters into execSync.
+const ZERO_SHA_RE = /^0+$/
+const SHA_RE = /^[0-9a-f]{4,64}$/i
 
 // Language gate (2026-12-05): CHANGELOG.md is the VERBATIM source of the
 // GitHub Release notes (`release.yml` → "Extract release notes from
@@ -270,6 +300,59 @@ function countUnreleasedBullets(changelog) {
 }
 
 /**
+ * Parse `## [` sections and count bullet lines (`- ` / `* `) in each.
+ * Category headers, blank lines and `---` separators do not count.
+ * @param {string} changelog full CHANGELOG.md content
+ * @returns {{ header: string, bullets: number }[]}
+ */
+function parseSections(changelog) {
+  const sections = []
+  let current = null
+  for (const line of changelog.split('\n')) {
+    if (line.startsWith('## [')) {
+      if (current !== null) sections.push(current)
+      current = { header: line, bullets: 0 }
+      continue
+    }
+    if (current === null) continue
+    const trimmed = line.trim()
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) current.bullets++
+  }
+  if (current !== null) sections.push(current)
+  return sections
+}
+
+/**
+ * Locate the newest released section: the first released header matching
+ * `RELEASED_HEADER_RE` after `## [Unreleased]` (or the first released header
+ * when `[Unreleased]` is absent). Historical sections are never inspected.
+ * @param {string} changelog full CHANGELOG.md content
+ * @returns {{ header: string, bullets: number }|null}
+ */
+function findNewestReleasedSection(changelog) {
+  const sections = parseSections(changelog)
+  const unreleasedIdx = sections.findIndex((section) =>
+    section.header.startsWith('## [Unreleased]')
+  )
+  const candidates = unreleasedIdx === -1 ? sections : sections.slice(unreleasedIdx + 1)
+  for (const section of candidates) {
+    if (RELEASED_HEADER_RE.test(section.header)) return section
+  }
+  return null
+}
+
+/**
+ * D-11 source-touch predicate: `packages/<pkg>/src/**` excluding `__tests__` at
+ * any depth, plus Prisma schema/migrations, the Tauri shell, Docker and workflows.
+ * @param {string} file repo-relative path from `git diff --name-only`
+ * @returns {boolean}
+ */
+function isSourceFile(file) {
+  if (SRC_RE.test(file)) return !TESTS_RE.test(file)
+  return EXTRA_SOURCE_RES.some((re) => re.test(file))
+}
+
+/**
  * Validate the CHANGELOG format (CL-02 / D-03):
  *   (1) the literal `## [Unreleased]` header exists;
  *   (2) every other `## [` header matches `RELEASED_HEADER_RE`;
@@ -302,20 +385,36 @@ function validateFormat(changelog) {
 }
 
 /**
- * Compute the changed files of the current change (D-02):
- * `git diff --name-only origin/main...HEAD` when `GITHUB_BASE_REF` is set
- * (PR context — three-dot = merge-base diff), `git diff --name-only HEAD~1`
- * otherwise (push context).
- * On execSync failure (missing `origin/main`, shallow history, no `HEAD~1`):
- * prints a ✗ error + hint and returns `null` (fail-loud — a gate that cannot
- * see the diff must fail, never silently pass).
+ * Compute the changed files of the current change (D-02, hardened by D-11):
+ *   - explicit `CHANGELOG_BASE_SHA` (non-empty, not all zeros) and
+ *     `CHANGELOG_HEAD_SHA` (default `HEAD`): `git diff --name-only <base>...<head>`
+ *     (three-dot merge-base diff — the FULL pushed range, never `HEAD~1`);
+ *   - otherwise `git diff --name-only origin/main...HEAD` (PR and fallback).
+ * On execSync failure (missing `origin/main`, shallow history): prints a ✗
+ * error + hint and returns `null` (fail-loud — a gate that cannot see the diff
+ * must fail, never silently pass).
  * @returns {string[]|null} changed file paths, or null on git failure
  */
 function getChangedFiles() {
-  const cmd =
-    process.env.GITHUB_BASE_REF !== undefined
-      ? 'git diff --name-only origin/main...HEAD'
-      : 'git diff --name-only HEAD~1'
+  const baseRaw = (process.env.CHANGELOG_BASE_SHA || '').trim()
+  const headRaw = (process.env.CHANGELOG_HEAD_SHA || '').trim()
+  const head = headRaw.length > 0 ? headRaw : 'HEAD'
+  let cmd
+  if (baseRaw.length > 0 && !ZERO_SHA_RE.test(baseRaw)) {
+    if (!SHA_RE.test(baseRaw)) {
+      console.error('✗ invalid CHANGELOG_BASE_SHA (expected a hex SHA): ' + baseRaw)
+      return null
+    }
+    if (head !== 'HEAD' && !SHA_RE.test(head)) {
+      console.error('✗ invalid CHANGELOG_HEAD_SHA (expected a hex SHA or HEAD): ' + head)
+      return null
+    }
+    cmd = 'git diff --name-only ' + baseRaw + '...' + head
+  } else {
+    // PR context (`GITHUB_BASE_REF` set) and the no-base fallback both use the
+    // merge-base diff against origin/main.
+    cmd = 'git diff --name-only origin/main...HEAD'
+  }
   let out
   try {
     out = execSync(cmd, { encoding: 'utf8' })
@@ -405,11 +504,12 @@ function main(options = {}) {
   const changed = getChangedFiles()
   if (changed === null) return 1
 
-  // D-02 scope filter: `packages/*/src/**` minus `packages/*/src/**/__tests__/**`.
-  const srcFiles = changed.filter((f) => SRC_RE.test(f) && !TESTS_RE.test(f))
+  // D-11 scope filter: packages/*/src/** minus __tests__, plus prisma/, src-tauri/,
+  // docker/ and .github/workflows/.
+  const srcFiles = changed.filter((f) => isSourceFile(f))
   if (srcFiles.length === 0) {
     console.log(
-      '✓ no packages/*/src/** changes (excluding __tests__/ at any depth) — changelog entry not required'
+      '✓ no source changes (packages/*/src/** excluding __tests__/, prisma/, src-tauri/, docker/, .github/workflows/) — changelog entry not required'
     )
     return 0
   }
@@ -417,11 +517,27 @@ function main(options = {}) {
   const bullets = countUnreleasedBullets(changelog)
   if (bullets === 0) {
     console.error(
-      '✗ [Unreleased] has no entries but this PR touches packages/*/src/**'
+      '✗ [Unreleased] has no entries but this range touches source files'
     )
     console.error('  Add a bullet under ## [Unreleased] in CHANGELOG.md (e.g. under ### Added)')
     return 1
   }
+
+  // D-11 release completeness: the NEWEST released section must carry at
+  // least one bullet when the range touches sources. Historical empty sections
+  // (v0.17–v0.19, v0.18.0, …) are intentionally exempt.
+  const newestRelease = findNewestReleasedSection(changelog)
+  if (newestRelease !== null && newestRelease.bullets === 0) {
+    console.error(
+      '✗ newest released section has no entries while this range touches source files: ' +
+        newestRelease.header
+    )
+    console.error(
+      '  Add at least one bullet to the newest released section in CHANGELOG.md'
+    )
+    return 1
+  }
+
   console.log('✓ [Unreleased] has ' + bullets + ' entries — changelog discipline satisfied')
   return 0
 }
