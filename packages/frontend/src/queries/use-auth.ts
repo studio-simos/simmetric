@@ -88,12 +88,17 @@ export interface MenuSectionsResponse {
   settingsSubSectionModify?: string[];
 }
 
+/** Shared `/auth/me` query definition, reused when a deferred caller needs the user id. */
+export const meQueryOptions = {
+  queryKey: queryKeys.auth.me,
+  queryFn: () => apiGet<AuthUser>("/auth/me"),
+  staleTime: 5 * 60 * 1000,
+} as const;
+
 export function useMe(enabled = true) {
   return useQuery<AuthUser, ApiError>({
-    queryKey: queryKeys.auth.me,
-    queryFn: () => apiGet<AuthUser>("/auth/me"),
+    ...meQueryOptions,
     enabled: enabled && hasToken(),
-    staleTime: 5 * 60 * 1000,
   });
 }
 

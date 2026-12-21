@@ -39,7 +39,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { useModelCompareShortcut } from "@/hooks/use-model-compare-shortcut";
 import { useAvailableModels } from "@/queries/use-available-models";
-import { useMe } from "@/queries/use-auth";
+import { meQueryOptions, useMe } from "@/queries/use-auth";
 import { useMcpConnectionList } from "@/queries/use-mcp-connections";
 import { useSkillCatalog } from "@/queries/use-skills";
 import type { ModelSelection } from "@/lib/available-models";
@@ -348,7 +348,17 @@ export function ChatView({ threadId }: { threadId?: string }) {
         // The drafts attached before the chat existed belong to this chat.
         adoptAttachments(workspaceId, createdId);
         adoptArchiveDraft(workspaceId, createdId);
-        adoptComposerDraft(me.data?.id ?? null, workspaceId, createdId);
+        const meUserId = me.data?.id ?? null;
+        if (meUserId) {
+          adoptComposerDraft(meUserId, workspaceId, createdId);
+        } else {
+          // WR-01: `me` can still be loading on a cold open; wait for the
+          // shared query instead of dropping the new-chat draft.
+          void queryClient
+            .ensureQueryData(meQueryOptions)
+            .then((user) => adoptComposerDraft(user.id, workspaceId, createdId))
+            .catch(() => undefined);
+        }
       }
       void navigate({ to: "/chat/$threadId", params: { threadId: createdId } });
     },

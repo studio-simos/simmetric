@@ -744,6 +744,36 @@ describe("Composer draft persistence", () => {
     expect(localStorage.getItem(keyC2)).toBe("Bozza c2 nuova");
   });
 
+  it("keeps text typed before the user id resolves and persists it under the full scope", async () => {
+    const { rerender } = renderComposer({
+      draftScope: { userId: null, workspaceId: "w1", chatId: "new" },
+    });
+    fireEvent.change(textarea(), { target: { value: "Bozza precoce" } });
+    expect(textarea().value).toBe("Bozza precoce");
+    expect(localStorage.getItem("chatComposer:u1:w1:new")).toBeNull();
+
+    rerender({ draftScope: { userId: "u1", workspaceId: "w1", chatId: "new" } });
+
+    await waitFor(() => expect(localStorage.getItem("chatComposer:u1:w1:new")).toBe("Bozza precoce"));
+    expect(textarea().value).toBe("Bozza precoce");
+  });
+
+  it("keeps text typed before the workspace resolves and persists it under the full scope", async () => {
+    const { rerender } = renderComposer({
+      draftScope: { userId: "u1", workspaceId: null, chatId: null },
+    });
+    fireEvent.change(textarea(), { target: { value: "Bozza senza workspace" } });
+    expect(textarea().value).toBe("Bozza senza workspace");
+    expect(localStorage.getItem("chatComposer:u1:w1:new")).toBeNull();
+
+    rerender({ draftScope: { userId: "u1", workspaceId: "w1", chatId: null } });
+
+    await waitFor(() =>
+      expect(localStorage.getItem("chatComposer:u1:w1:new")).toBe("Bozza senza workspace"),
+    );
+    expect(textarea().value).toBe("Bozza senza workspace");
+  });
+
   it("is a no-op without a draft scope", () => {
     localStorage.setItem(keyC1, "Bozza salvata");
     renderComposer();

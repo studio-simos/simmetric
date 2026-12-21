@@ -136,8 +136,12 @@ export function Composer({
       const resolved = typeof next === "function" ? next(valueRef.current) : next;
       valueRef.current = resolved;
       setValue(resolved);
-      if (!canPersistDraft || draftKey === null) return;
+      if (draftKey === null) return;
+      // WR-01: remember the scope even while persistence is unavailable
+      // (`me` or the workspace list still loading) so resolving the scope
+      // preserves the typed text instead of reading an empty stored slot.
       typedDraftKeyRef.current = draftKey;
+      if (!canPersistDraft) return;
       if (mounted && hydratedDraftKeyRef.current === draftKey) {
         writeComposerDraft(draftUserId, draftWorkspaceId, draftChatId, resolved);
       }
@@ -147,12 +151,24 @@ export function Composer({
   useEffect(() => {
     if (!mounted || draftKey === null) return;
     if (hydratedDraftKeyRef.current === draftKey) return;
+    const previousKey = hydratedDraftKeyRef.current;
     const typedInThisScope = typedDraftKeyRef.current === draftKey;
     hydratedDraftKeyRef.current = draftKey;
     typedDraftKeyRef.current = null;
     if (!canPersistDraft) return;
-    if (typedInThisScope) {
-      // The user typed before the restore read: keep their text and persist it.
+    // WR-01: a key change that only fills in a previously missing userId or
+    // workspaceId keeps the text already typed in the field and persists it
+    // under the complete key; only a real chat/scope switch reads storage.
+    const [prevUserId = "", prevWorkspaceId = "", prevChatId = "new"] =
+      (previousKey ?? "").split("|");
+    const scopeResolved =
+      previousKey !== null &&
+      prevChatId === (draftChatId ?? "new") &&
+      (prevUserId === "" || prevUserId === draftUserId) &&
+      (prevWorkspaceId === "" || prevWorkspaceId === draftWorkspaceId);
+    if (typedInThisScope || (scopeResolved && valueRef.current !== "")) {
+      // The user typed before the restore read or before the scope resolved:
+      // keep their text and persist it.
       writeComposerDraft(draftUserId, draftWorkspaceId, draftChatId, valueRef.current);
       return;
     }
