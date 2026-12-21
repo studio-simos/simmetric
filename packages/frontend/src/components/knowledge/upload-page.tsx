@@ -88,6 +88,7 @@ export function UploadsPage() {
   const controllersRef = useRef(new Map<string, AbortController>());
   const draftIdsRef = useRef(new Map<string, string>());
   const cancelledRef = useRef(new Set<string>());
+  const cancelConfirmedRef = useRef(new Set<string>());
 
   const patch = useCallback((id: string, next: Partial<StageItem>) => {
     itemsRef.current = itemsRef.current.map((item) =>
@@ -123,7 +124,23 @@ export function UploadsPage() {
           destination: item.destination,
           ...(item.archiveId ? { archiveId: item.archiveId } : {}),
         });
-        if (cancelledRef.current.has(item.id) || controller.signal.aborted) return;
+        if (cancelledRef.current.has(item.id) || controller.signal.aborted) {
+          // WR-03: the assign can create the legs after the user's cancel
+          // reached the server (which found none in flight). Cancel again now
+          // that the legs exist so the UI's "Cancelled" state is truthful.
+          try {
+            await cancelDraft.mutateAsync({ id: draft.id });
+            cancelConfirmedRef.current.add(item.id);
+            patch(item.id, { state: "cancelled", error: null });
+          } catch {
+            // The mutation hook already toasted the failure. The assign
+            // succeeded and the server keeps processing: show the real outcome.
+            if (!cancelConfirmedRef.current.has(item.id)) {
+              patch(item.id, { state: "done", progress: 100, error: null });
+            }
+          }
+          return;
+        }
       }
       patch(item.id, { state: "done", progress: 100, error: null });
     } catch (failure) {
@@ -144,6 +161,7 @@ export function UploadsPage() {
     if (item.state !== "queued" && item.state !== "uploading" && item.state !== "processing") {
       return;
     }
+    if (cancelledRef.current.has(id)) return;
     cancelledRef.current.add(id);
     if (item.state === "queued") {
       queueRef.current = queueRef.current.filter((queued) => queued.id !== id);
@@ -151,11 +169,33 @@ export function UploadsPage() {
       return;
     }
     controllersRef.current.get(id)?.abort();
-    patch(id, { state: "cancelled", error: null });
     const draftId = draftIdsRef.current.get(id);
-    if (draftId) {
-      void cancelDraft.mutateAsync({ id: draftId }).catch(() => undefined);
+    if (!draftId) {
+      // No server draft yet: aborting the local upload is the whole cancel.
+      patch(id, { state: "cancelled", error: null });
+      return;
     }
+    if (item.state === "processing") {
+      // WR-03: a row whose assign may be racing shows "Cancelled" only after
+      // the server confirms it. On failure the hook toasted the error and the
+      // assign completion path settles the row with the real outcome.
+      void cancelDraft.mutateAsync({ id: draftId }).then(
+        () => {
+          cancelConfirmedRef.current.add(id);
+          patch(id, { state: "cancelled", error: null });
+        },
+        () => {
+          if (!cancelConfirmedRef.current.has(id)) cancelledRef.current.delete(id);
+        },
+      );
+      return;
+    }
+    patch(id, { state: "cancelled", error: null });
+    void cancelDraft.mutateAsync({ id: draftId })
+      .then(() => {
+        cancelConfirmedRef.current.add(id);
+      })
+      .catch(() => undefined);
   };
 
   /**

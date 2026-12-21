@@ -123,6 +123,7 @@ interface RenderOptions {
   copyStatus?: number;
   noRetry?: boolean;
   deferAssign?: boolean;
+  cancelFails?: boolean;
 }
 
 function renderPage({
@@ -134,6 +135,7 @@ function renderPage({
   copyStatus,
   noRetry = false,
   deferAssign = false,
+  cancelFails = false,
 }: RenderOptions = {}) {
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -189,6 +191,10 @@ function renderPage({
         });
       }
       return Promise.resolve(ok({}));
+    }
+    if (url.endsWith("/cancel") && method === "POST") {
+      if (cancelFails) return Promise.resolve(fail());
+      return Promise.resolve(ok({ id: "d1", cancelled: [] }));
     }
     return Promise.resolve(ok({}));
   });
@@ -529,7 +535,37 @@ describe("UploadsPage", () => {
     await act(async () => {
       await Promise.resolve();
     });
+    // WR-03: the assign created the legs after the first cancel; a second
+    // cancel lands once the assign settles.
+    await waitFor(() => expect(posts("/api/uploads/d1/cancel")).toHaveLength(2));
     expect(screen.getByText("Annullato")).toBeInTheDocument();
     expect(screen.queryByText("Completato")).toBeNull();
+  });
+
+  it("ripristina lo stato reale quando la cancel di una riga in elaborazione fallisce", async () => {
+    FakeXhr.responses = [
+      { status: 201, body: { id: "d1", originalName: "a.pdf", parseStatus: "uploaded" } },
+    ];
+    renderPage({ deferAssign: true, cancelFails: true });
+    await screen.findByText(/trascina/i);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Solo chat (RAG)" }));
+    dropFiles([new File(["a"], "a.pdf", { type: "application/pdf" })]);
+
+    await screen.findByText(/Elaborazione/);
+    fireEvent.click(screen.getByRole("button", { name: "Annulla a.pdf" }));
+
+    await waitFor(() => expect(posts("/api/uploads/d1/cancel")).toHaveLength(1));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    // Not confirmed by the server: the row is not declared cancelled.
+    expect(screen.queryByText("Annullato")).toBeNull();
+    expect(screen.getByText(/Elaborazione/)).toBeInTheDocument();
+
+    assignResolve?.();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("Completato")).toBeInTheDocument();
+    expect(posts("/api/uploads/d1/cancel").length).toBeGreaterThanOrEqual(1);
   });
 });
