@@ -68,7 +68,10 @@ export function stageUploadDraft({
 
     if (signal) {
       if (signal.aborted) {
-        xhr.abort();
+        // WR-04: an opened-but-not-sent XHR emits no `abort` event, so waiting
+        // for `onabort` would leave this Promise pending forever. Reject
+        // explicitly and return without sending.
+        reject(new DOMException("Aborted", "AbortError"));
         return;
       }
       signal.addEventListener("abort", () => xhr.abort(), { once: true });

@@ -18,8 +18,14 @@ class FakeXhr {
   responseText = "";
   open = vi.fn();
   setRequestHeader = vi.fn();
-  send = vi.fn();
-  abort = vi.fn(() => this.onabort?.());
+  sent = false;
+  send = vi.fn(() => {
+    this.sent = true;
+  });
+  abort = vi.fn(() => {
+    // The real XHR only emits `abort` once the request has been sent.
+    if (this.sent) this.onabort?.();
+  });
   constructor() {
     FakeXhr.instances.push(this);
   }
@@ -62,7 +68,6 @@ describe("stageUploadDraft AbortSignal", () => {
     });
     const xhr = FakeXhr.instances[0];
 
-    expect(xhr?.abort).toHaveBeenCalled();
     expect(xhr?.send).not.toHaveBeenCalled();
     await expect(promise).rejects.toMatchObject({ name: "AbortError" });
   });

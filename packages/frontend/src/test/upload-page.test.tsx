@@ -34,7 +34,9 @@ class FakeXhr {
   responseText = "";
   open = vi.fn();
   setRequestHeader = vi.fn();
+  sent = false;
   send = vi.fn(() => {
+    this.sent = true;
     const next = FakeXhr.responses.shift();
     if (next === "pending") return;
     queueMicrotask(() => {
@@ -47,7 +49,9 @@ class FakeXhr {
       this.onload?.();
     });
   });
-  abort = vi.fn(() => this.onabort?.());
+  abort = vi.fn(() => {
+    if (this.sent) this.onabort?.();
+  });
   constructor() {
     FakeXhr.instances.push(this);
   }
