@@ -112,7 +112,7 @@ export function UploadsPage() {
         },
       });
       draftIdsRef.current.set(item.id, draft.id);
-      if (cancelledRef.current.has(item.id) || controller.signal.aborted) {
+      if (cancelledRef.current.has(item.id)) {
         // The cancel raced the upload response: stop the server legs too.
         await cancelDraft.mutateAsync({ id: draft.id }).catch(() => undefined);
         return;
@@ -124,7 +124,7 @@ export function UploadsPage() {
           destination: item.destination,
           ...(item.archiveId ? { archiveId: item.archiveId } : {}),
         });
-        if (cancelledRef.current.has(item.id) || controller.signal.aborted) {
+        if (cancelledRef.current.has(item.id)) {
           // WR-03: the assign can create the legs after the user's cancel
           // reached the server (which found none in flight). Cancel again now
           // that the legs exist so the UI's "Cancelled" state is truthful.
