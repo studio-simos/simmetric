@@ -167,6 +167,53 @@ describe("listAvailableProviders — server-side picker scoping (D-03)", () => {
     expect(result.flatMap((p: { models: unknown[] }) => p.models)).toHaveLength(3);
     expect(mockedUserFindUnique).not.toHaveBeenCalled();
   });
+
+  // Phase 273 (PROV-02, T-273-07/D-07): a refresh that adds a new :cloud model
+  // with isLocal: false must not bypass the custom-mode allowlist; locals stay
+  // visible regardless.
+  test("custom user: newly refreshed :cloud model stays hidden unless allowlisted; locals always show", async () => {
+    const REFRESHED = [
+      {
+        id: "p-ollama",
+        name: "Ollama",
+        type: "ollama",
+        kind: "text",
+        baseUrl: "http://127.0.0.1:11434",
+        isDefault: false,
+        apiKey: null,
+        models: [
+          { id: "m-local", name: "gemma", displayName: null, isLocal: true, isDefault: false, isOcr: false, isEmbedding: false },
+          { id: "m-cloud", name: "foo:cloud", displayName: null, isLocal: false, isDefault: false, isOcr: false, isEmbedding: false },
+        ],
+      },
+    ];
+    mockedProviderFindMany.mockResolvedValue(REFRESHED);
+    mockedUserFindUnique.mockResolvedValue({ cloudModelMode: "custom" });
+
+    // Not allowlisted: the new cloud model is hidden, the local one stays.
+    mockedAccessFindMany.mockResolvedValue([]);
+    const hidden = await listAvailableProviders(USER);
+    expect(hidden.map((p: { id: string }) => p.id)).toEqual(["p-ollama"]);
+    expect(hidden[0]?.models.map((m: { name: string }) => m.name)).toEqual(["gemma"]);
+
+    // Allowlisted: the cloud model becomes visible with server isLocal: false.
+    mockedAccessFindMany.mockResolvedValue([{ providerId: "p-ollama", modelName: "foo:cloud" }]);
+    const visible = await listAvailableProviders(USER);
+    const names = visible[0]?.models.map((m: { name: string }) => m.name);
+    expect(names).toEqual(expect.arrayContaining(["gemma", "foo:cloud"]));
+    const cloud = visible[0]?.models.find((m: { name: string }) => m.name === "foo:cloud");
+    expect(cloud?.isLocal).toBe(false);
+  });
+});
+
+describe("refresh paths never write UserModelAccess (T-273-07, D-07)", () => {
+  test("providerService source has no userModelAccess upsert/create", () => {
+    const src = readFileSync(
+      path.resolve(__dirname, "../services/providerService.ts"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/userModelAccess\.(upsert|create)/);
+  });
 });
 
 describe("orchestrator gate seam (D-03/D-04) — source pinned", () => {

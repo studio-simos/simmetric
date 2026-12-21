@@ -1666,6 +1666,113 @@ describe("Provider Routes", () => {
     });
   });
 
+  // ===== Phase 273 (PROV-02, D-05/D-07) — post-login Ollama catalogue refresh =====
+
+  describe("Ollama login model refresh (D-05/D-07)", () => {
+    const mockedExecFile = execFile as unknown as jest.Mock;
+    const originalEgress = process.env.NETWORK_EGRESS_BLOCKED;
+
+    function mockSignedIn() {
+      mockedExecFile.mockImplementation(
+        (_cmd: string, _args: string[], _opts: unknown, cb: (e: Error | null, stdout: string, stderr: string) => void) =>
+          cb(null, "", ""),
+      );
+    }
+
+    afterEach(() => {
+      if (originalEgress === undefined) delete process.env.NETWORK_EGRESS_BLOCKED;
+      else process.env.NETWORK_EGRESS_BLOCKED = originalEgress;
+    });
+
+    it("POST authenticated calls refreshModels once with silent: true", async () => {
+      delete process.env.NETWORK_EGRESS_BLOCKED;
+      (providerService.getProvider as jest.Mock).mockResolvedValue(mockProvider);
+      mockSignedIn();
+
+      const res = await request(app)
+        .post("/api/providers/prov-001/ollama-login")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ status: "authenticated" });
+      expect(providerService.refreshModels).toHaveBeenCalledTimes(1);
+      expect(providerService.refreshModels).toHaveBeenCalledWith("prov-001", { silent: true });
+    });
+
+    it("POST pending does not call refreshModels", async () => {
+      (providerService.getProvider as jest.Mock).mockResolvedValue(mockProvider);
+      mockedExecFile.mockImplementation(
+        (_cmd: string, _args: string[], _opts: unknown, cb: (e: Error | null, stdout: string, stderr: string) => void) =>
+          cb(null, "https://ollama.com/connect?name=host&key=abc\n", ""),
+      );
+
+      const res = await request(app)
+        .post("/api/providers/prov-001/ollama-login")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe("pending");
+      expect(providerService.refreshModels).not.toHaveBeenCalled();
+    });
+
+    it("GET status authenticated calls refreshModels once with silent: true", async () => {
+      delete process.env.NETWORK_EGRESS_BLOCKED;
+      (providerService.getProvider as jest.Mock).mockResolvedValue(mockProvider);
+      mockSignedIn();
+
+      const res = await request(app)
+        .get("/api/providers/prov-001/ollama-login/status")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ status: "authenticated" });
+      expect(providerService.refreshModels).toHaveBeenCalledTimes(1);
+      expect(providerService.refreshModels).toHaveBeenCalledWith("prov-001", { silent: true });
+    });
+
+    it("keeps returning authenticated when the post-login refresh rejects (both endpoints)", async () => {
+      delete process.env.NETWORK_EGRESS_BLOCKED;
+      (providerService.getProvider as jest.Mock).mockResolvedValue(mockProvider);
+      (providerService.refreshModels as jest.Mock).mockRejectedValue(new Error("ollama down"));
+      mockSignedIn();
+
+      const post = await request(app)
+        .post("/api/providers/prov-001/ollama-login")
+        .set(adminAuth());
+      expect(post.status).toBe(200);
+      expect(post.body).toEqual({ status: "authenticated" });
+      expect(providerService.refreshModels).toHaveBeenCalledWith("prov-001", { silent: true });
+
+      (providerService.refreshModels as jest.Mock).mockClear();
+      const status = await request(app)
+        .get("/api/providers/prov-001/ollama-login/status")
+        .set(adminAuth());
+      expect(status.status).toBe(200);
+      expect(status.body).toEqual({ status: "authenticated" });
+      expect(providerService.refreshModels).toHaveBeenCalledWith("prov-001", { silent: true });
+    });
+
+    it("with NETWORK_EGRESS_BLOCKED=1 both authenticated endpoints skip refreshModels", async () => {
+      process.env.NETWORK_EGRESS_BLOCKED = "1";
+      (providerService.getProvider as jest.Mock).mockResolvedValue(mockProvider);
+      mockSignedIn();
+
+      const post = await request(app)
+        .post("/api/providers/prov-001/ollama-login")
+        .set(adminAuth());
+      expect(post.status).toBe(200);
+      expect(post.body).toEqual({ status: "authenticated" });
+      expect(providerService.refreshModels).not.toHaveBeenCalled();
+
+      const status = await request(app)
+        .get("/api/providers/prov-001/ollama-login/status")
+        .set(adminAuth());
+      expect(status.status).toBe(200);
+      expect(status.body).toEqual({ status: "authenticated" });
+      expect(providerService.refreshModels).not.toHaveBeenCalled();
+    });
+  });
+
   // ===== requireAdmin gate on ollama-login endpoints =====
 
   describe("requireAdmin gate on ollama-login endpoints", () => {

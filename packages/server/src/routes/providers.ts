@@ -18,6 +18,7 @@ import { maskApiKey } from "../services/encryptionService";
 import * as providerService from "../services/providerService";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
+import { isImageEgressBlocked } from "../services/images/egressGuard";
 import prisma from "../utils/prisma";
 import { logEvent } from "../services/eventLogService";
 import { revokeUserProviderKeysForProvider } from "../services/userProviderKeyService";
@@ -810,6 +811,25 @@ router.delete("/:providerId/models/:modelId", requirePermission("provider:write"
   }
 });
 
+// Phase 273 (PROV-02, D-05/D-07): after an authenticated Ollama cloud login,
+// refresh the model catalogue best-effort so newly available :cloud models
+// appear immediately. Bypasses the read-path throttle/single-flight (it calls
+// refreshModels directly) but NEVER the air-gap guard: no outbound discovery
+// while NETWORK_EGRESS_BLOCKED is active. Errors are logged at warn only and
+// never fail the login response.
+async function refreshAfterOllamaLogin(providerId: string): Promise<void> {
+  if (isImageEgressBlocked()) return;
+  try {
+    await providerService.refreshModels(providerId, { silent: true });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn("[providers] Ollama model refresh after login failed", {
+      providerId,
+      error: message,
+    });
+  }
+}
+
 // POST /:id/ollama-login — trigger `ollama login` inside the Ollama container
 // (via the host Docker socket) to obtain the ollama.com/connect URL. Admin-only.
 // No request body is parsed; container name comes from the Zod-validated
@@ -817,7 +837,11 @@ router.delete("/:providerId/models/:modelId", requirePermission("provider:write"
 // docker CLI args — execFile with a static args array, never exec).
 router.post("/:id/ollama-login", requireAdmin, async (req: Request, res: Response) => {
   try {
-    const result = await runOllamaLogin(req.params.id as string);
+    const providerId = req.params.id as string;
+    const result = await runOllamaLogin(providerId);
+    if (result.status === "authenticated") {
+      await refreshAfterOllamaLogin(providerId);
+    }
     res.json(result);
   } catch (err: unknown) {
     respondOllamaLoginError(res, err instanceof Error ? err.message : String(err), "triggering");
@@ -830,7 +854,11 @@ router.post("/:id/ollama-login", requireAdmin, async (req: Request, res: Respons
 // connect URL again → { status: "pending", connectUrl }. Admin-only.
 router.get("/:id/ollama-login/status", requireAdmin, async (req: Request, res: Response) => {
   try {
-    const result = await runOllamaLogin(req.params.id as string);
+    const providerId = req.params.id as string;
+    const result = await runOllamaLogin(providerId);
+    if (result.status === "authenticated") {
+      await refreshAfterOllamaLogin(providerId);
+    }
     res.json(result);
   } catch (err: unknown) {
     respondOllamaLoginError(res, err instanceof Error ? err.message : String(err), "checking status of");
