@@ -11,10 +11,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createQueryClient } from "@/lib/query-client";
 import { readMessages } from "@/lib/chat-messages-cache";
 import { createStreamState, reduceStreamEvent } from "@/lib/chat-stream";
-import type { ChatSummary } from "@/lib/chat-types";
+import type { ChatMessage, ChatSummary } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   prependChatSummary,
+  reconcileAdoptedMessages,
   seedAdoptedChatMessages,
   useSendChatMessage,
 } from "@/queries/use-chat-messages";
@@ -251,6 +252,45 @@ it("hands the finished new-chat run to onChatCreated at done", async () => {
   expect(createdId).toBe("c9");
   expect(finalState.content).toBe("Risposta");
   expect(finalState.done?.messageId).toBe("m2");
+});
+
+it("reconciles server rows over the seeded turn without duplicates", () => {
+  const seededUser: ChatMessage = {
+    id: "temp-user-1",
+    role: "user",
+    content: "Domanda",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    status: "done",
+  };
+  const seededAssistant: ChatMessage = {
+    id: "temp-assistant-1",
+    role: "assistant",
+    content: "Risposta",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    status: "streaming",
+  };
+  const serverUser: ChatMessage = {
+    id: "u9",
+    role: "user",
+    content: "Domanda",
+    createdAt: "2026-12-21T10:00:00.000Z",
+  };
+  const serverAssistant: ChatMessage = {
+    id: "m2",
+    role: "assistant",
+    content: "Risposta",
+    createdAt: "2026-12-21T10:00:00.000Z",
+  };
+
+  const reconciled = reconcileAdoptedMessages([
+    seededUser,
+    seededAssistant,
+    serverUser,
+    serverAssistant,
+  ]);
+  expect(reconciled.map((message) => message.id)).toEqual(["u9", "m2"]);
+  // Server rows alone are left untouched.
+  expect(reconcileAdoptedMessages([serverUser, serverAssistant])).toHaveLength(2);
 });
 
 it("prepends the created chat summary while preserving pages and cursors", () => {

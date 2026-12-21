@@ -197,6 +197,56 @@ function mockHappyPathWithModels() {
   });
 }
 
+interface StreamHandlers {
+  onmessage?: (event: { event: string; data: string }) => void;
+  onclose?: () => void;
+}
+
+/** A new-chat surface whose server responses can change over the test. */
+function mockNewChatPath(options: {
+  chats: () => unknown[];
+  messages?: (chatId: string) => unknown[];
+}) {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+    const path = url.split("?")[0] ?? url;
+    if (url.endsWith("/providers/models/available")) {
+      return Promise.resolve(response(availableModels));
+    }
+    if (path.endsWith("/workspaces")) {
+      return Promise.resolve(response([{ id: "w1", name: "A" }]));
+    }
+    if (path.endsWith("/workspaces/w1/chats")) {
+      return Promise.resolve(response(options.chats()));
+    }
+    const messagesMatch = path.match(/\/workspaces\/w1\/chats\/([^/]+)\/messages$/);
+    if (messagesMatch) {
+      return Promise.resolve(response(options.messages?.(messagesMatch[1] ?? "") ?? []));
+    }
+    return Promise.resolve(response({}));
+  });
+}
+
+/** Captures the SSE handlers and holds the stream open until `finish()`. */
+function installStreamCapture() {
+  let handlers: StreamHandlers = {};
+  let finishStream!: () => void;
+  fetchEventSource.mockImplementation(
+    async (_url: string, options: Record<string, unknown>) => {
+      handlers = options as StreamHandlers;
+      await new Promise<void>((resolve) => {
+        finishStream = resolve;
+      });
+    },
+  );
+  return {
+    get handlers() {
+      return handlers;
+    },
+    finish: () => finishStream(),
+  };
+}
+
 const baseUser = {
   id: "u1",
   username: "admin",
@@ -829,6 +879,96 @@ describe("ChatView", () => {
     expect(screen.getByText("Risposta")).toBeTruthy();
     expect(screen.queryByText(i18n.t("chat.notFound"))).toBeNull();
     expect(screen.getByRole("textbox")).toBeTruthy();
+  });
+
+  it("keeps the sent bubble and assistant loader visible while streaming a new chat", async () => {
+    mockNewChatPath({ chats: () => [] });
+    const stream = installStreamCapture();
+
+    const { router } = renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Domanda" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    // The optimistic user bubble is visible and the assistant loader sits below it.
+    const userBubble = await screen.findByText("Domanda");
+    const loader = screen.getByLabelText(i18n.t("chat.thinking"));
+    expect(
+      userBubble.compareDocumentPosition(loader) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // The composer stays rendered (LoadingState would have hidden both).
+    expect(screen.getByRole("textbox")).toBeTruthy();
+    expect(screen.getByRole("button", { name: i18n.t("chat.stop") })).toBeTruthy();
+
+    // The early SSE `chat` event adopts the id for stop/retry without navigating
+    // or remounting while the stream is still active.
+    act(() => {
+      stream.handlers.onmessage?.({ event: "chat", data: JSON.stringify({ chatId: "c9" }) });
+    });
+    expect(router.state.location.pathname).toBe("/");
+    expect(screen.getByRole("textbox")).toBeTruthy();
+    expect(screen.getByLabelText(i18n.t("chat.thinking"))).toBeTruthy();
+
+    await act(async () => {
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
+  });
+
+  it("reconciles a server refetch of the created chat without duplicate bubbles", async () => {
+    const createdChat = {
+      id: "c9",
+      name: "Domanda",
+      workspaceId: "w1",
+      createdAt: "2026-12-21T10:00:00.000Z",
+      updatedAt: "2026-12-21T10:00:00.000Z",
+    };
+    let serverChats: unknown[] = [];
+    const serverMessages = [
+      { id: "u9", role: "user", content: "Domanda", createdAt: "2026-12-21T10:00:00.000Z" },
+      { id: "m2", role: "assistant", content: "Risposta", createdAt: "2026-12-21T10:00:00.000Z" },
+    ];
+    mockNewChatPath({ chats: () => serverChats, messages: () => serverMessages });
+    const stream = installStreamCapture();
+
+    const { router, client } = renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Domanda" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    serverChats = [createdChat];
+    await act(async () => {
+      stream.handlers.onmessage?.({ event: "token", data: "Risposta" });
+      stream.handlers.onmessage?.({
+        event: "done",
+        data: JSON.stringify({ chatId: "c9", messageId: "m2" }),
+      });
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/c9"));
+    expect(screen.getAllByText("Risposta")).toHaveLength(1);
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.chats.messages("w1", "c9") });
+    });
+
+    await waitFor(() => {
+      expect(readMessages(client, "w1", "c9").map((message) => message.id)).toEqual([
+        "u9",
+        "m2",
+      ]);
+    });
+    const userBubbles = screen
+      .getAllByText("Domanda")
+      .filter((node) => node.tagName === "DIV");
+    expect(userBubbles).toHaveLength(1);
+    expect(screen.getAllByText("Risposta")).toHaveLength(1);
+    expect(screen.queryByLabelText(i18n.t("chat.thinking"))).toBeNull();
   });
 
   it("shows the offline notice and disables send until the connection returns", async () => {

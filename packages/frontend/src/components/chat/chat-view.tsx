@@ -64,6 +64,7 @@ import { useChatMessages, useChats, useUpdateChatModel } from "@/queries/use-cha
 import { useRegenerateLast } from "@/queries/use-chat-mutations";
 import {
   prependChatSummary,
+  reconcileAdoptedMessages,
   seedAdoptedChatMessages,
   useSendChatMessage,
 } from "@/queries/use-chat-messages";
@@ -449,7 +450,13 @@ export function ChatView({ threadId }: { threadId?: string }) {
             : []),
         ]
       : [];
-  const displayMessages = threadId === undefined ? localMessages : messages;
+  const displayMessages = reconcileAdoptedMessages(
+    threadId === undefined ? localMessages : messages,
+  );
+  // D-01: an optimistic/streaming/seeded turn must stay visible through id
+  // adoption; LoadingState may only cover a cold history load.
+  const hasVisibleTurn =
+    displayMessages.length > 0 || pendingPrompt !== null || sendChat.isStreaming;
 
   // IMG-04 (D-04/D-07) — one chronological timeline: messages and the synthetic
   // image request cards share it, ordered by each side's earliest timestamp.
@@ -607,8 +614,9 @@ export function ChatView({ threadId }: { threadId?: string }) {
 
   const loading =
     workspacesQuery.isLoading ||
-    (threadId !== undefined && chatsLoading) ||
-    (threadId !== undefined && Boolean(chat) && messagesQuery.isLoading);
+    (threadId !== undefined &&
+      !hasVisibleTurn &&
+      (chatsLoading || (Boolean(chat) && messagesQuery.isLoading)));
   // The server answers `200 []` for unknown or foreign chats, so membership in
   // the active workspace's list is the only reliable not-found signal.
   const notFound = isChatMissing({

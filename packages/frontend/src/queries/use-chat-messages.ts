@@ -21,6 +21,8 @@ import { queryKeys } from "@/lib/query-keys";
 
 /** Client-only id for the answer while it streams; replaced by the server id. */
 const TEMP_ASSISTANT_ID = "temp-assistant";
+/** Client-only prefix for the optimistic user bubble until the server row lands. */
+const TEMP_USER_PREFIX = "temp-user-";
 
 let runSequence = 0;
 
@@ -112,7 +114,7 @@ function appendOptimisticUserMessage(
   content: string,
   attachments?: StoredAttachment[],
 ): string {
-  const id = `temp-user-${Date.now()}`;
+  const id = `${TEMP_USER_PREFIX}${Date.now()}`;
   if (!chatId) return id;
   const messages = readMessages(client, workspaceId, chatId);
   const message = buildOptimisticUserMessage(
@@ -211,7 +213,7 @@ export function seedAdoptedChatMessages(
   if (readMessages(client, workspaceId, chatId).length > 0) return;
 
   const userMessage = buildOptimisticUserMessage(
-    `temp-user-${Date.now()}`,
+    `${TEMP_USER_PREFIX}${Date.now()}`,
     input.prompt,
     input.createdAt,
     input.attachments,
@@ -236,6 +238,33 @@ interface ChatsListPage {
 interface ChatsListData {
   pages: ChatsListPage[];
   pageParams: (string | null)[];
+}
+
+/**
+ * D-01: when a server refetch lands alongside the seeded optimistic turn, drop
+ * the seeded temp user bubble when a server user row with the same content is
+ * present and the temp assistant bubble when the server assistant row is
+ * present. Server rows are never removed, so a turn never renders twice.
+ */
+export function reconcileAdoptedMessages(messages: ChatMessage[]): ChatMessage[] {
+  const serverUserContents = new Set<string>();
+  const serverAssistantContents = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "user" && !message.id.startsWith(TEMP_USER_PREFIX)) {
+      serverUserContents.add(message.content);
+    } else if (message.role === "assistant" && !message.id.startsWith(TEMP_ASSISTANT_ID)) {
+      serverAssistantContents.add(message.content);
+    }
+  }
+  return messages.filter((message) => {
+    if (message.role === "user" && message.id.startsWith(TEMP_USER_PREFIX)) {
+      return !serverUserContents.has(message.content);
+    }
+    if (message.role === "assistant" && message.id.startsWith(TEMP_ASSISTANT_ID)) {
+      return !serverAssistantContents.has(message.content);
+    }
+    return true;
+  });
 }
 
 /**
