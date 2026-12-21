@@ -4,6 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { useId, useState, type KeyboardEvent } from "react";
+import { Link } from "@tanstack/react-router";
 import { Image as ImageIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -337,9 +338,15 @@ export function ImageGenerationPopover({
       return (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">{t("image.composer.noModels")}</p>
-          <a href="/settings" className="text-sm font-medium text-primary hover:underline">
+          <Link
+            to="/settings/$section"
+            params={{ section: "provider" }}
+            search={{}}
+            onClick={() => setOpen(false)}
+            className="text-sm font-medium text-primary hover:underline"
+          >
             {t("image.composer.openProviders")}
-          </a>
+          </Link>
         </div>
       );
     }
