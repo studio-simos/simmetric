@@ -34,6 +34,12 @@ export interface StageUploadInput {
   file: File;
   workspaceId: string;
   onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  return (error as { name?: unknown }).name === "AbortError";
 }
 
 export interface StageUploadUrlInput {
@@ -102,11 +108,15 @@ export function useStageUpload() {
   const client = useQueryClient();
 
   return useMutation<UploadDraft, ApiError, StageUploadInput>({
-    mutationFn: ({ file, workspaceId, onProgress }) =>
-      onProgress
-        ? stageUploadDraft({ file, workspaceId, onProgress })
-        : stageUploadDraft({ file, workspaceId }),
+    mutationFn: ({ file, workspaceId, onProgress, signal }) =>
+      stageUploadDraft({
+        file,
+        workspaceId,
+        ...(onProgress ? { onProgress } : {}),
+        ...(signal ? { signal } : {}),
+      }),
     onError: (error) => {
+      if (isAbortError(error)) return;
       toast.error(mutationErrorMessage(error));
     },
     onSuccess: (_draft, { workspaceId }) => {

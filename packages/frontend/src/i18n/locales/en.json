@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "Processing {{progress}}%",
   "knowledge.uploads.done": "Done",
   "knowledge.uploads.error": "Error",
+  "knowledge.uploads.cancel": "Cancel",
+  "knowledge.uploads.cancelled": "Cancelled",
   "knowledge.uploads.noWorkspace": "Select a workspace to upload",
   "knowledge.uploads.failed": "Ingestion failed",
   "knowledge.uploads.disabled.heading": "Uploads disabled",

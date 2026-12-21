@@ -5,7 +5,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -25,7 +25,7 @@ const fetchMock = vi.fn();
 /** File staging is XHR-based: queue one reply per staged file. */
 class FakeXhr {
   static instances: FakeXhr[] = [];
-  static responses: Array<{ status: number; body: unknown } | "network-error"> = [];
+  static responses: Array<{ status: number; body: unknown } | "network-error" | "pending"> = [];
   upload = { onprogress: null as ((event: ProgressEvent) => void) | null };
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -36,6 +36,7 @@ class FakeXhr {
   setRequestHeader = vi.fn();
   send = vi.fn(() => {
     const next = FakeXhr.responses.shift();
+    if (next === "pending") return;
     queueMicrotask(() => {
       if (next === "network-error") {
         this.onerror?.();
@@ -52,6 +53,8 @@ class FakeXhr {
   }
 }
 
+let assignResolve: (() => void) | null = null;
+
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
   return {
@@ -66,6 +69,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   FakeXhr.instances = [];
   FakeXhr.responses = [];
+  assignResolve = null;
   toastSuccess.mockReset();
   toastError.mockReset();
   setToken("jwt");
@@ -118,6 +122,7 @@ interface RenderOptions {
   documents?: unknown[];
   copyStatus?: number;
   noRetry?: boolean;
+  deferAssign?: boolean;
 }
 
 function renderPage({
@@ -128,6 +133,7 @@ function renderPage({
   documents = [documentRow("d1", "Manuale.pdf"), documentRow("d2", "Note.txt")],
   copyStatus,
   noRetry = false,
+  deferAssign = false,
 }: RenderOptions = {}) {
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -176,6 +182,14 @@ function renderPage({
         ok({ id: "u1", originalName: "url", parseStatus: "uploaded", ragEnabled: false }),
       );
     }
+    if (url.endsWith("/assign") && method === "POST") {
+      if (deferAssign) {
+        return new Promise<Response>((resolve) => {
+          assignResolve = () => resolve(ok({}));
+        });
+      }
+      return Promise.resolve(ok({}));
+    }
     return Promise.resolve(ok({}));
   });
 
@@ -195,6 +209,13 @@ const posts = (suffix: string) =>
   fetchMock.mock.calls.filter(
     ([url, init]) =>
       String(url).endsWith(suffix) &&
+      ((init as RequestInit | undefined)?.method ?? "GET") === "POST",
+  );
+
+const cancelPosts = () =>
+  fetchMock.mock.calls.filter(
+    ([url, init]) =>
+      String(url).endsWith("/cancel") &&
       ((init as RequestInit | undefined)?.method ?? "GET") === "POST",
   );
 
@@ -436,5 +457,79 @@ describe("UploadsPage", () => {
     expect(await screen.findByText("Completato")).toBeInTheDocument();
     const [, init] = posts("/assign")[0] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ rag: false, kb: true, archiveId: "a1" });
+  });
+
+  it("annulla una riga in coda senza avviarla né chiamare il server", async () => {
+    FakeXhr.responses = ["pending"];
+    renderPage();
+    await screen.findByText(/trascina/i);
+
+    dropFiles([
+      new File(["a"], "a.pdf", { type: "application/pdf" }),
+      new File(["b"], "b.pdf", { type: "application/pdf" }),
+    ]);
+
+    const cancelB = await screen.findByRole("button", { name: "Annulla b.pdf" });
+    expect(FakeXhr.instances).toHaveLength(1);
+    fireEvent.click(cancelB);
+
+    expect(await screen.findByText("Annullato")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Annulla b.pdf" })).toBeNull();
+
+    const xhr = FakeXhr.instances[0];
+    if (xhr) {
+      xhr.status = 201;
+      xhr.responseText = JSON.stringify({
+        id: "u1",
+        originalName: "a.pdf",
+        parseStatus: "uploaded",
+      });
+      xhr.onload?.();
+    }
+    await waitFor(() => expect(screen.getByText("Completato")).toBeInTheDocument());
+    expect(FakeXhr.instances).toHaveLength(1);
+    expect(cancelPosts()).toHaveLength(0);
+  });
+
+  it("annulla un caricamento in corso abortendo la richiesta locale", async () => {
+    FakeXhr.responses = ["pending"];
+    renderPage();
+    await screen.findByText(/trascina/i);
+
+    dropFiles([new File(["a"], "a.pdf", { type: "application/pdf" })]);
+    const cancelA = await screen.findByRole("button", { name: "Annulla a.pdf" });
+    const xhr = FakeXhr.instances[0];
+    fireEvent.click(cancelA);
+
+    expect(xhr?.abort).toHaveBeenCalled();
+    expect(await screen.findByText("Annullato")).toBeInTheDocument();
+    expect(cancelPosts()).toHaveLength(0);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("annulla una riga in elaborazione chiamando il cancel del draft senza gamba", async () => {
+    FakeXhr.responses = [
+      { status: 201, body: { id: "d1", originalName: "a.pdf", parseStatus: "uploaded" } },
+    ];
+    renderPage({ deferAssign: true });
+    await screen.findByText(/trascina/i);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Solo chat (RAG)" }));
+    dropFiles([new File(["a"], "a.pdf", { type: "application/pdf" })]);
+
+    await screen.findByText(/Elaborazione/);
+    fireEvent.click(screen.getByRole("button", { name: "Annulla a.pdf" }));
+
+    await waitFor(() => expect(posts("/api/uploads/d1/cancel")).toHaveLength(1));
+    const [, init] = posts("/api/uploads/d1/cancel")[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({});
+    expect(screen.getByText("Annullato")).toBeInTheDocument();
+
+    assignResolve?.();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Annullato")).toBeInTheDocument();
+    expect(screen.queryByText("Completato")).toBeNull();
   });
 });

@@ -13,6 +13,7 @@ export interface StageUploadDraftInput {
   file: File;
   workspaceId: string;
   onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
 }
 
 function clampPercent(value: number): number {
@@ -29,6 +30,7 @@ export function stageUploadDraft({
   file,
   workspaceId,
   onProgress,
+  signal,
 }: StageUploadDraftInput): Promise<UploadDraft> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -63,6 +65,14 @@ export function stageUploadDraft({
     };
     xhr.onerror = () => reject(new ApiError(0, "Network error", undefined, "network_error"));
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+
+    if (signal) {
+      if (signal.aborted) {
+        xhr.abort();
+        return;
+      }
+      signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    }
 
     const body = new FormData();
     body.append("file", file);

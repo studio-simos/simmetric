@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "Traitement {{progress}}%",
   "knowledge.uploads.done": "Terminé",
   "knowledge.uploads.error": "Erreur",
+  "knowledge.uploads.cancel": "Annuler",
+  "knowledge.uploads.cancelled": "Annulé",
   "knowledge.uploads.noWorkspace": "Sélectionnez un espace de travail pour importer",
   "knowledge.uploads.failed": "Échec de l'ingestion",
   "knowledge.uploads.disabled.heading": "Imports désactivés",

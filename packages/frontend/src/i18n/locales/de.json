@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "Wird verarbeitet: {{progress}}%",
   "knowledge.uploads.done": "Fertig",
   "knowledge.uploads.error": "Fehler",
+  "knowledge.uploads.cancel": "Abbrechen",
+  "knowledge.uploads.cancelled": "Abgebrochen",
   "knowledge.uploads.noWorkspace": "Arbeitsbereich zum Hochladen auswählen",
   "knowledge.uploads.failed": "Erfassung fehlgeschlagen",
   "knowledge.uploads.disabled.heading": "Uploads deaktiviert",

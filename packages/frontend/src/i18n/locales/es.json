@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "Procesando {{progress}}%",
   "knowledge.uploads.done": "Hecho",
   "knowledge.uploads.error": "Error",
+  "knowledge.uploads.cancel": "Cancelar",
+  "knowledge.uploads.cancelled": "Cancelado",
   "knowledge.uploads.noWorkspace": "Selecciona un espacio de trabajo para subir",
   "knowledge.uploads.failed": "Error de ingesta",
   "knowledge.uploads.disabled.heading": "Subidas deshabilitadas",

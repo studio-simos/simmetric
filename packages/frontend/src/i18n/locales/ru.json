@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "Обработка {{progress}}%",
   "knowledge.uploads.done": "Готово",
   "knowledge.uploads.error": "Ошибка",
+  "knowledge.uploads.cancel": "Отменить",
+  "knowledge.uploads.cancelled": "Отменено",
   "knowledge.uploads.noWorkspace": "Выберите рабочее пространство для загрузки",
   "knowledge.uploads.failed": "Ошибка обработки",
   "knowledge.uploads.disabled.heading": "Загрузки отключены",

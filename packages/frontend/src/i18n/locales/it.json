@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "Elaborazione {{progress}}%",
   "knowledge.uploads.done": "Completato",
   "knowledge.uploads.error": "Errore",
+  "knowledge.uploads.cancel": "Annulla",
+  "knowledge.uploads.cancelled": "Annullato",
   "knowledge.uploads.noWorkspace": "Seleziona un workspace per caricare",
   "knowledge.uploads.failed": "Ingestion fallita",
   "knowledge.uploads.disabled.heading": "Caricamenti disabilitati",

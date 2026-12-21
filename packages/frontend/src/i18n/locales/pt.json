@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "Processando {{progress}}%",
   "knowledge.uploads.done": "Concluído",
   "knowledge.uploads.error": "Erro",
+  "knowledge.uploads.cancel": "Cancelar",
+  "knowledge.uploads.cancelled": "Cancelado",
   "knowledge.uploads.noWorkspace": "Selecione um espaço de trabalho para enviar",
   "knowledge.uploads.failed": "Falha na ingestão",
   "knowledge.uploads.disabled.heading": "Envios desativados",

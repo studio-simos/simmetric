@@ -17,7 +17,7 @@ import type { DraftDestination } from "@/lib/upload-draft-types";
 import { resolveUploadGate } from "@/lib/upload-gate";
 import { useMe } from "@/queries/use-auth";
 import { useSystemSettings } from "@/queries/use-system-settings";
-import { useAssignDraft, useStageUpload } from "@/queries/use-upload-drafts";
+import { useAssignDraft, useCancelDraftLeg, useStageUpload } from "@/queries/use-upload-drafts";
 import { useWorkspaces } from "@/queries/use-workspaces";
 import { PendingDocsPanel } from "./pending-docs-panel";
 import { UploadDestinationChooser } from "./upload-destination-chooser";
@@ -40,6 +40,11 @@ interface StageItem extends UploadItem {
   workspaceId: string;
   destination: DraftDestination;
   archiveId: string;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  return (error as { name?: unknown }).name === "AbortError";
 }
 
 export function UploadsPage() {
@@ -76,21 +81,41 @@ export function UploadsPage() {
 
   const stageUpload = useStageUpload();
   const assignDraft = useAssignDraft(workspaceId ?? "");
+  const cancelDraft = useCancelDraftLeg(workspaceId ?? "");
   const queueRef = useRef<StageItem[]>([]);
   const runningRef = useRef(false);
+  const itemsRef = useRef<StageItem[]>([]);
+  const controllersRef = useRef(new Map<string, AbortController>());
+  const draftIdsRef = useRef(new Map<string, string>());
+  const cancelledRef = useRef(new Set<string>());
 
   const patch = useCallback((id: string, next: Partial<StageItem>) => {
-    setItems((current) => current.map((item) => (item.id === id ? { ...item, ...next } : item)));
+    itemsRef.current = itemsRef.current.map((item) =>
+      item.id === id ? { ...item, ...next } : item,
+    );
+    setItems(itemsRef.current);
   }, []);
 
   const stageOne = async (item: StageItem) => {
+    if (cancelledRef.current.has(item.id)) return;
+    const controller = new AbortController();
+    controllersRef.current.set(item.id, controller);
     try {
       patch(item.id, { state: "uploading", progress: 0 });
       const draft = await stageUpload.mutateAsync({
         file: item.file,
         workspaceId: item.workspaceId,
-        onProgress: (percent) => patch(item.id, { progress: percent }),
+        signal: controller.signal,
+        onProgress: (percent) => {
+          if (!cancelledRef.current.has(item.id)) patch(item.id, { progress: percent });
+        },
       });
+      draftIdsRef.current.set(item.id, draft.id);
+      if (cancelledRef.current.has(item.id) || controller.signal.aborted) {
+        // The cancel raced the upload response: stop the server legs too.
+        await cancelDraft.mutateAsync({ id: draft.id }).catch(() => undefined);
+        return;
+      }
       if (item.destination !== "unassigned") {
         patch(item.id, { state: "processing" });
         await assignDraft.mutateAsync({
@@ -98,10 +123,38 @@ export function UploadsPage() {
           destination: item.destination,
           ...(item.archiveId ? { archiveId: item.archiveId } : {}),
         });
+        if (cancelledRef.current.has(item.id) || controller.signal.aborted) return;
       }
       patch(item.id, { state: "done", progress: 100, error: null });
     } catch (failure) {
+      if (cancelledRef.current.has(item.id) || isAbortError(failure)) {
+        cancelledRef.current.add(item.id);
+        patch(item.id, { state: "cancelled", error: null });
+        return;
+      }
       patch(item.id, { state: "error", error: mutationErrorMessage(failure) });
+    } finally {
+      controllersRef.current.delete(item.id);
+    }
+  };
+
+  const cancelItem = (id: string) => {
+    const item = itemsRef.current.find((entry) => entry.id === id);
+    if (!item) return;
+    if (item.state !== "queued" && item.state !== "uploading" && item.state !== "processing") {
+      return;
+    }
+    cancelledRef.current.add(id);
+    if (item.state === "queued") {
+      queueRef.current = queueRef.current.filter((queued) => queued.id !== id);
+      patch(id, { state: "cancelled", error: null });
+      return;
+    }
+    controllersRef.current.get(id)?.abort();
+    patch(id, { state: "cancelled", error: null });
+    const draftId = draftIdsRef.current.get(id);
+    if (draftId) {
+      void cancelDraft.mutateAsync({ id: draftId }).catch(() => undefined);
     }
   };
 
@@ -115,7 +168,7 @@ export function UploadsPage() {
     try {
       let next = queueRef.current.shift();
       while (next) {
-        await stageOne(next);
+        if (!cancelledRef.current.has(next.id)) await stageOne(next);
         next = queueRef.current.shift();
       }
     } finally {
@@ -145,7 +198,8 @@ export function UploadsPage() {
       destination,
       archiveId,
     }));
-    setItems((current) => [...current, ...staged]);
+    itemsRef.current = [...itemsRef.current, ...staged];
+    setItems(itemsRef.current);
     queueRef.current.push(...staged);
     void drain();
   };
@@ -237,7 +291,7 @@ export function UploadsPage() {
               />
             )}
 
-            <UploadQueue items={items} />
+            <UploadQueue items={items} onCancel={cancelItem} />
 
             <PendingDocsPanel
               workspaceId={workspaceId}

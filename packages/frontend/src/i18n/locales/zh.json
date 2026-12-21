@@ -252,6 +252,8 @@
   "knowledge.uploads.processing": "正在处理 {{progress}}%",
   "knowledge.uploads.done": "完成",
   "knowledge.uploads.error": "错误",
+  "knowledge.uploads.cancel": "取消",
+  "knowledge.uploads.cancelled": "已取消",
   "knowledge.uploads.noWorkspace": "请选择要上传到的工作区",
   "knowledge.uploads.failed": "导入失败",
   "knowledge.uploads.disabled.heading": "上传已禁用",
