@@ -306,7 +306,10 @@ export function createMockPrisma() {
       updateMany: jest.fn(),
       // Phase 274 (D-02): chatCreatedByBackfill counts remaining NULL owners
       // via chat.count — the delegate must exist (missing-delegate class).
-      count: jest.fn(),
+      // Phase 274 (plan 04): the chat list's non-enumerating 404 counts the
+      // caller's visible chats — default 0 (no visible chats) so unrelated
+      // suites that do not stub count stay conservative.
+      count: jest.fn().mockResolvedValue(0),
     },
     chatFolder: {
       findFirst: jest.fn(),

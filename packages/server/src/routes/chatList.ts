@@ -6,7 +6,13 @@
 import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requireWorkspaceAccess } from "../middleware/rbac";
+import {
+  resolveAccessContext,
+  resolveChatWorkspaceRole,
+  chatAccessWhere,
+  canAccessChat,
+  documentAccessWhere,
+} from "../services/accessService";
 import prisma from "../utils/prisma";
 import { parseMetadata } from "../utils/parseMetadata";
 import { logger } from "../utils/logger";
@@ -62,10 +68,29 @@ router.use(tenantContextMiddleware);
  *       400: { description: Invalid query parameters or cursor }
  *       403: { description: Not a workspace member }
  */
-router.get("/:workspaceId/chats", requireWorkspaceAccess, async (req: Request, res: Response) => {
+router.get("/:workspaceId/chats", async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
 
   try {
+    // Phase 274 (D-04, D-05, D-07): per-request shared access resolution
+    // replaces the old workspace-access middleware. The non-enumerating
+    // workspace 404 is preserved: a caller with no workspace role and no
+    // creator-scoped chats gets the exact `{ error: "Workspace not found" }`.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const role = await resolveChatWorkspaceRole(ctx, workspaceId);
+    const accessWhere = await chatAccessWhere(ctx, workspaceId);
+    if (role === null) {
+      const visibleCount = await prisma.chat.count({ where: accessWhere });
+      if (visibleCount === 0) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
+    }
+
     // api-design sweep (2026-09-24): opt-in keyset pagination (documents.list
     // twin). No query params → legacy bare array (byte-identical); `cursor`
     // or `limit` → {items, nextCursor} envelope. Keyset on (updatedAt DESC,
@@ -79,7 +104,7 @@ router.get("/:workspaceId/chats", requireWorkspaceAccess, async (req: Request, r
     const envelopeMode = cursor !== undefined || rawLimit !== undefined;
     const limit = rawLimit ?? 50;
 
-    const where: Record<string, unknown> = { workspaceId, deletedAt: null };
+    const where: Record<string, unknown> = accessWhere as Record<string, unknown>;
     let cursorWhere: Record<string, unknown> | null = null;
     if (cursor) {
       const decoded = decodeCursor(cursor);
@@ -99,9 +124,9 @@ router.get("/:workspaceId/chats", requireWorkspaceAccess, async (req: Request, r
         _count: { select: { messages: true } },
         pins: { where: { userId: req.userId! } },
         // Phase 199 (ECCO-05 §7.9-1, D-10): zero-migration platform badge join —
-        // the include is transitive and tenant-safe (the route sits behind
-        // requireWorkspaceAccess) and the select narrows to `platform` only, so
-        // no connector secret column is reachable through the projection
+        // the include is transitive and tenant-safe (the route resolves shared
+        // chat access per request) and the select narrows to `platform` only,
+        // so no connector secret column is reachable through the projection
         // (T-199-12 mitigation).
         connectorSessions: {
           include: { connector: { select: { platform: true } } },
@@ -143,11 +168,25 @@ router.get("/:workspaceId/chats", requireWorkspaceAccess, async (req: Request, r
 });
 
 // GET /api/workspaces/:workspaceId/chats/:chatId/messages — get chat messages
-router.get("/:workspaceId/chats/:chatId/messages", requireWorkspaceAccess, async (req: Request, res: Response) => {
+router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   const chatId = req.params.chatId as string;
 
   try {
+    // Phase 274 (D-04, D-05): every chat-id lookup goes through canAccessChat.
+    // One byte-identical 404 for absent, soft-deleted, foreign or inaccessible
+    // chats (T-274-05 non-enumerating).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const chat = await prisma.chat.findFirst({ where: { id: chatId, workspaceId } });
+    if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
+      sendError(res, 404, "chat_not_found", "Chat not found");
+      return;
+    }
+
     // Opt-in keyset pagination (the chat-list duality, replayed on createdAt).
     // No query params → legacy bare array capped at CHAT_MESSAGES_MAX;
     // `before` or `limit` → {items, nextCursor}, where items is the NEWEST
@@ -182,8 +221,8 @@ router.get("/:workspaceId/chats/:chatId/messages", requireWorkspaceAccess, async
     // Safety cap only in legacy mode. Envelope mode asks for one extra row to
     // learn whether an older page exists without a second count query.
     const messagesDesc = await prisma.chatMessage.findMany({
-      // Bind the chat to the URL's workspace. requireWorkspaceAccess proves
-      // access to :workspaceId, NOT that :chatId belongs to it — without this
+      // Bind the chat to the URL's workspace. The access gate proves access
+      // to the chat, NOT that :chatId belongs to :workspaceId — without this
       // relation filter a caller could read another workspace's chat (same org)
       // by passing its id. Applies to both legacy and envelope modes.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursor-mode AND-composition over the typed base where
@@ -227,7 +266,10 @@ router.get("/:workspaceId/chats/:chatId/messages", requireWorkspaceAccess, async
     const allIds = Array.from(new Set(parsedWithIds.flatMap((entry) => entry.ids)));
     const docs = allIds.length > 0
       ? await prisma.document.findMany({
-          where: { id: { in: allIds }, workspaceId, deletedAt: null },
+          // Phase 274 (D-10): attached document names go through the shared
+          // document access predicate; inaccessible ids stay null in the name
+          // array while the ids array stays as stored.
+          where: { ...documentAccessWhere(ctx), id: { in: allIds }, workspaceId },
           select: { id: true, name: true },
         })
       : [];

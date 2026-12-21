@@ -12,6 +12,14 @@
  * chatList router with mocked middleware, so the D-10 include extension +
  * nullable connectorPlatform mapping are pinned at the route surface.
  *
+ * Phase 274 (plan 04) — shared access adoption pins:
+ *  - GET /chats uses chatAccessWhere and preserves the non-enumerating
+ *    `{ error: "Workspace not found" }` 404 for a caller with no workspace
+ *    role and no creator-scoped chats;
+ *  - GET /chats/:chatId/messages answers one byte-identical 404
+ *    chat_not_found for absent and inaccessible chats;
+ *  - attached-document names are filtered through documentAccessWhere.
+ *
  * Pins:
  *  (a) a chat WITH one connectorSession (connector platform "discord")
  *      serializes connectorPlatform === "discord";
@@ -34,8 +42,25 @@ import request from "supertest";
 jest.mock("../utils/prisma", () => ({
   __esModule: true,
   default: {
+    workspace: {
+      findFirst: jest.fn(),
+    },
+    workspaceAccess: {
+      findFirst: jest.fn(),
+    },
+    projectAccess: {
+      findFirst: jest.fn(),
+    },
+    userSponsorship: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    user: {
+      findUnique: jest.fn(),
+    },
     chat: {
       findMany: jest.fn(),
+      findFirst: jest.fn(),
+      count: jest.fn().mockResolvedValue(0),
     },
     chatMessage: {
       findMany: jest.fn(),
@@ -58,21 +83,46 @@ jest.mock("../middleware/tenantContext", () => ({
 
 jest.mock("../middleware/rbac", () => ({
   requireWorkspaceAccess: (_req: Request, _res: Response, next: NextFunction) => next(),
+  // accessService imports resolveWorkspaceRole from this module — the mock
+  // must export it or the named import resolves undefined.
+  resolveWorkspaceRole: jest.fn(),
 }));
+const mockResolveWorkspaceRole = require("../middleware/rbac").resolveWorkspaceRole as jest.Mock;
+
+jest.mock("../services/systemConfigService", () => ({
+  getSetting: jest.fn().mockResolvedValue({ value: "explicit" }),
+}));
+const mockGetSetting = require("../services/systemConfigService").getSetting as jest.Mock;
 
 import chatListRoutes from "../routes/chatList";
 import { decodeCursor, encodeCursor } from "../utils/httpError";
 
 const WS_ID = "aaaaaaaa-0000-4000-8000-0000000000aa";
 const USER_ID = "user-199-04";
+const ADMIN_USER = {
+  id: USER_ID,
+  roles: [
+    {
+      role: {
+        name: "admin",
+        permissions: [{ permissionName: "admin:settings" }],
+      },
+    },
+  ],
+};
+const PLAIN_USER = { id: USER_ID, roles: [] };
 
-function buildApp() {
+let workspaceRole: string | null = "editor";
+
+function buildApp(user: Record<string, unknown> = PLAIN_USER) {
   const app = express();
   app.use(express.json());
-  // The route reads req.userId! for the pins include — seed it the way
-  // authMiddleware would.
+  // The route reads req.userId!/req.user/req.organizationId — seed them the
+  // way authMiddleware/tenantContextMiddleware would.
   app.use((req: Request, _res: Response, next: NextFunction) => {
     (req as unknown as { userId: string }).userId = USER_ID;
+    (req as unknown as { user: unknown }).user = user;
+    (req as unknown as { organizationId: string }).organizationId = "org-1";
     next();
   });
   app.use("/api/workspaces", chatListRoutes);
@@ -88,6 +138,42 @@ const baseChat = {
   _count: { messages: 3 },
   pins: [],
 };
+
+const accessibleChatRow = {
+  id: "chat-1",
+  workspaceId: WS_ID,
+  createdBy: USER_ID,
+  deletedAt: null,
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  workspaceRole = "editor";
+  // Mirror the real resolveWorkspaceRole privacy-aware admin tier: admin
+  // bypass applies only when skipAdminBypass is not set.
+  mockResolveWorkspaceRole.mockImplementation(
+    async (
+      _userId: string,
+      _workspaceId: string,
+      user: unknown,
+      opts?: { skipAdminBypass?: boolean },
+    ) => {
+      const roles = (user as { roles?: Array<{ role?: { permissions?: Array<{ permissionName?: string }> } }> })
+        ?.roles;
+      const isAdminUser = Boolean(
+        roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
+      );
+      if (isAdminUser && !opts?.skipAdminBypass) return "admin";
+      return workspaceRole;
+    },
+  );
+  mockGetSetting.mockResolvedValue({ value: "explicit" });
+  (mockPrisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+  (mockPrisma.chat.count as jest.Mock).mockResolvedValue(0);
+  (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue(accessibleChatRow);
+  (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
+  (mockPrisma.document.findMany as jest.Mock).mockResolvedValue([]);
+});
 
 describe("GET /api/workspaces/:workspaceId/chats — connectorPlatform badge (D-10)", () => {
   beforeEach(() => {
@@ -182,6 +268,166 @@ describe("GET /api/workspaces/:workspaceId/chats — connectorPlatform badge (D-
     expect(res.body[0].connectorPlatform).toBeNull();
   });
 });
+
+describe("GET /chats — shared access filter and non-enumerating workspace 404 (D-04, D-05)", () => {
+  it("a caller with no workspace role and no creator-scoped chats gets 404 { error: 'Workspace not found' }", async () => {
+    workspaceRole = null;
+    (mockPrisma.chat.count as jest.Mock).mockResolvedValue(0);
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats`);
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
+    expect(mockPrisma.chat.count).toHaveBeenCalledWith({
+      where: {
+        workspaceId: WS_ID,
+        deletedAt: null,
+        createdBy: { in: [USER_ID] },
+      },
+    });
+    expect(mockPrisma.chat.findMany).not.toHaveBeenCalled();
+  });
+
+  it("a caller with no workspace role and creator-scoped chats gets 200 with the creator-arm where", async () => {
+    workspaceRole = null;
+    (mockPrisma.chat.count as jest.Mock).mockResolvedValue(1);
+    (mockPrisma.chat.findMany as jest.Mock).mockResolvedValue([
+      { ...baseChat, createdBy: USER_ID, connectorSessions: [] },
+    ]);
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    const arg = (mockPrisma.chat.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual({
+      workspaceId: WS_ID,
+      deletedAt: null,
+      createdBy: { in: [USER_ID] },
+    });
+  });
+
+  it("a member (workspace role non-null) sees all workspace chats without the count probe", async () => {
+    workspaceRole = "viewer";
+    (mockPrisma.chat.findMany as jest.Mock).mockResolvedValue([
+      { ...baseChat, connectorSessions: [] },
+    ]);
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats`);
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.chat.count).not.toHaveBeenCalled();
+    const arg = (mockPrisma.chat.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual({ workspaceId: WS_ID, deletedAt: null });
+  });
+
+  it("full-mode admin is unfiltered (no count probe, workspace-wide where)", async () => {
+    workspaceRole = null;
+    mockGetSetting.mockResolvedValue({ value: "full" });
+    (mockPrisma.chat.findMany as jest.Mock).mockResolvedValue([]);
+
+    const res = await request(buildApp(ADMIN_USER)).get(`/api/workspaces/${WS_ID}/chats`);
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.chat.count).not.toHaveBeenCalled();
+    const arg = (mockPrisma.chat.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual({ workspaceId: WS_ID, deletedAt: null });
+  });
+
+  it("explicit-mode admin without a grant gets the creator-arm filter (404 when no creator-scoped chats)", async () => {
+    workspaceRole = null;
+    mockGetSetting.mockResolvedValue({ value: "explicit" });
+    (mockPrisma.chat.count as jest.Mock).mockResolvedValue(0);
+
+    const res = await request(buildApp(ADMIN_USER)).get(`/api/workspaces/${WS_ID}/chats`);
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
+    // Admin terminal scope → creatorArm returns the literal self id (never in:).
+    expect(mockPrisma.chat.count).toHaveBeenCalledWith({
+      where: {
+        workspaceId: WS_ID,
+        deletedAt: null,
+        createdBy: USER_ID,
+      },
+    });
+    expect(mockPrisma.chat.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /messages — shared chat access gate and document filter (D-04, D-05, D-10)", () => {
+  it("returns a byte-identical 404 chat_not_found for absent and inaccessible chats", async () => {
+    (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+    const absent = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-missing/messages`);
+    expect(absent.status).toBe(404);
+    expect(absent.body.error.code).toBe("chat_not_found");
+
+    // Inaccessible: no workspace role, chat owned by someone else.
+    workspaceRole = null;
+    (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-foreign",
+      workspaceId: WS_ID,
+      createdBy: "someone-else",
+      deletedAt: null,
+    });
+    const inaccessible = await request(buildApp()).get(
+      `/api/workspaces/${WS_ID}/chats/chat-foreign/messages`,
+    );
+    expect(inaccessible.status).toBe(404);
+    expect(inaccessible.body).toEqual(absent.body);
+    expect(mockPrisma.chatMessage.findMany).not.toHaveBeenCalled();
+    // The lookup reads a full row (no narrow select) so createdBy/deletedAt
+    // are available to canAccessChat.
+    const arg = (mockPrisma.chat.findFirst as jest.Mock).mock.calls[0][0];
+    expect(arg.select).toBeUndefined();
+  });
+
+  it("soft-deleted chat returns the same 404 chat_not_found", async () => {
+    workspaceRole = null;
+    (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-deleted",
+      workspaceId: WS_ID,
+      createdBy: USER_ID,
+      deletedAt: new Date("2026-01-01T00:00:00Z"),
+    });
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-deleted/messages`);
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("chat_not_found");
+    expect(mockPrisma.chatMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("attached document names are filtered through documentAccessWhere", async () => {
+    workspaceRole = "editor";
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: "m1",
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        attachedDocumentId: "d1",
+        metadata: null,
+      },
+    ]);
+    (mockPrisma.document.findMany as jest.Mock).mockResolvedValue([{ id: "d1", name: "Manual.pdf" }]);
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-1/messages`);
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].attachedDocumentName).toBe("Manual.pdf");
+    const arg = (mockPrisma.document.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual({
+      deletedAt: null,
+      OR: [
+        { workspace: { project: { createdBy: { in: [USER_ID] } } } },
+        { workspace: { accessGrants: { some: { userId: USER_ID } } } },
+        { workspace: { project: { accessGrants: { some: { userId: USER_ID } } } } },
+      ],
+      id: { in: ["d1"] },
+      workspaceId: WS_ID,
+    });
+  });
+});
+
 describe("unbounded-query safety caps (no pagination)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
