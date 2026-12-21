@@ -178,7 +178,13 @@ jest.mock("../services/archiveImportService", () => ({
 // --- ocrJobService (createOcrJob mock for 71-02 OCR branch) -----------------
 jest.mock("../services/ocrJobService", () => ({
   createOcrJob: jest.fn(() => Promise.resolve({ id: "ocr-job-1" })),
+  cancelOcrJob: jest.fn(() => Promise.resolve()),
   parseOcrJobResult: jest.fn((r: unknown) => (r && typeof r === "object" ? r : {})),
+}));
+
+// --- eventLogService (Phase 272: cancel route audit payload) --------------
+jest.mock("../services/eventLogService", () => ({
+  logEvent: jest.fn().mockResolvedValue(undefined),
 }));
 
 // --- documents route (DST-04 RAG leg isolation) ---------------------------
@@ -223,6 +229,8 @@ import { isDraftStorageKey } from "../utils/fileUtils";
 import { dispatchUploadDraft, dispatchKbLeg, dispatchRagLeg, enrichDraftWithLegStatus } from "../services/uploadDraftService";
 import { dispatchUploadToArchive } from "../services/archiveImportService";
 import { getSetting } from "../services/systemConfigService";
+import { cancelOcrJob } from "../services/ocrJobService";
+import { logEvent } from "../services/eventLogService";
 import { logger } from "../utils/logger";
 import {
   mockGetStorageProvider,
@@ -4174,5 +4182,177 @@ describe("Phase 210 FILEORG-01 — v2 user-scoped storage surfaces (cross-cuttin
     // on the shared provider surface:
     await mockProviderDelete(minted);
     expect(mockProviderDelete).toHaveBeenLastCalledWith(minted);
+  });
+});
+
+// ==========================================================================
+// Phase 272 (FIX-03, D-06/D-07): cooperative draft cancel route contract.
+// Pins the endpoint consumed by the Tools -> Uploads cancel action.
+// ==========================================================================
+describe("POST /api/uploads/:id/cancel — cooperative draft cancel contract", () => {
+  beforeEach(() => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockReset();
+    (mockPrisma.document.findUnique as jest.Mock).mockReset();
+    (mockPrisma.document.update as jest.Mock).mockReset();
+    (mockPrisma.archiveImportJob.findUnique as jest.Mock).mockReset();
+    (mockPrisma.archiveImportJob.update as jest.Mock).mockReset();
+    (cancelOcrJob as jest.Mock).mockClear();
+    (logEvent as jest.Mock).mockClear();
+  });
+
+  it("omitted leg cancels both the in-flight RAG document and the PROCESSING KB job plus its OCR job", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({
+        ragEnabled: true,
+        ragJobId: "doc-rag-1",
+        kbEnabled: true,
+        kbJobId: "aij-1",
+      }),
+    );
+    (mockPrisma.document.findUnique as jest.Mock).mockResolvedValue({ status: "processing" });
+    (mockPrisma.document.update as jest.Mock).mockResolvedValue({});
+    (mockPrisma.archiveImportJob.findUnique as jest.Mock).mockResolvedValue({
+      status: "PROCESSING",
+      result: { ocrJobId: "ocr-1" },
+    });
+    (mockPrisma.archiveImportJob.update as jest.Mock).mockResolvedValue({});
+
+    const res = await request(app).post("/api/uploads/draft-1/cancel").send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: "draft-1", cancelled: ["rag", "kb"] });
+    expect(mockPrisma.document.update).toHaveBeenCalledWith({
+      where: { id: "doc-rag-1" },
+      data: {
+        status: "cancelled",
+        cancelledAt: expect.any(Date),
+        statusMessage: "Cancelled by user",
+      },
+    });
+    expect(mockPrisma.archiveImportJob.update).toHaveBeenCalledWith({
+      where: { id: "aij-1" },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: expect.any(Date),
+        error: "Cancelled by user",
+      },
+    });
+    expect(cancelOcrJob).toHaveBeenCalledWith("ocr-1", "Cancelled by user");
+    expect(logEvent).toHaveBeenCalledWith(
+      "upload_draft",
+      "draft-1",
+      "upload_draft.leg_cancelled",
+      "user-a",
+      { legs: ["rag", "kb"] },
+    );
+  });
+
+  it("an explicit leg cancels only that leg", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({
+        ragEnabled: true,
+        ragJobId: "doc-rag-1",
+        kbEnabled: true,
+        kbJobId: "aij-1",
+      }),
+    );
+    (mockPrisma.document.findUnique as jest.Mock).mockResolvedValue({ status: "processing" });
+    (mockPrisma.document.update as jest.Mock).mockResolvedValue({});
+
+    const res = await request(app).post("/api/uploads/draft-1/cancel").send({ leg: "rag" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: "draft-1", cancelled: ["rag"] });
+    expect(mockPrisma.document.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.archiveImportJob.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.archiveImportJob.update).not.toHaveBeenCalled();
+    expect(cancelOcrJob).not.toHaveBeenCalled();
+    expect(logEvent).toHaveBeenCalledWith(
+      "upload_draft",
+      "draft-1",
+      "upload_draft.leg_cancelled",
+      "user-a",
+      { legs: ["rag"] },
+    );
+  });
+
+  it("terminal legs return 200 with an empty cancelled list and no writes", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({
+        ragEnabled: true,
+        ragJobId: "doc-rag-1",
+        kbEnabled: true,
+        kbJobId: "aij-1",
+      }),
+    );
+    (mockPrisma.document.findUnique as jest.Mock).mockResolvedValue({ status: "completed" });
+    (mockPrisma.archiveImportJob.findUnique as jest.Mock).mockResolvedValue({
+      status: "COMPLETED",
+      result: null,
+    });
+
+    const res = await request(app).post("/api/uploads/draft-1/cancel").send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: "draft-1", cancelled: [] });
+    expect(mockPrisma.document.update).not.toHaveBeenCalled();
+    expect(mockPrisma.archiveImportJob.update).not.toHaveBeenCalled();
+    expect(cancelOcrJob).not.toHaveBeenCalled();
+    expect(logEvent).toHaveBeenCalledWith(
+      "upload_draft",
+      "draft-1",
+      "upload_draft.leg_cancelled",
+      "user-a",
+      { legs: [] },
+    );
+  });
+
+  it("missing job ids or disabled legs return 200 with an empty cancelled list", async () => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(
+      draftFixture({ ragEnabled: false, kbEnabled: true, kbJobId: "aij-1" }),
+    );
+    (mockPrisma.archiveImportJob.findUnique as jest.Mock).mockResolvedValue({
+      status: "COMPLETED",
+      result: null,
+    });
+
+    const res = await request(app).post("/api/uploads/draft-1/cancel").send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: "draft-1", cancelled: [] });
+    expect(mockPrisma.document.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.archiveImportJob.update).not.toHaveBeenCalled();
+    expect(cancelOcrJob).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid leg with 400 before looking up the draft", async () => {
+    const res = await request(app)
+      .post("/api/uploads/draft-1/cancel")
+      .send({ leg: "invalid" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid request body");
+    expect(res.body.details).toBeDefined();
+    expect(mockPrisma.uploadDraft.findUnique).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unknown", null],
+    ["soft-deleted", draftFixture({ deletedAt: new Date("2026-01-01T00:00:00Z") })],
+    ["cross-org", draftFixture({ organizationId: "org-other" })],
+    ["non-owner", draftFixture({ uploadedBy: "other-user" })],
+  ])("returns the same non-enumerating 404 for %s drafts", async (_label, draft) => {
+    (mockPrisma.uploadDraft.findUnique as jest.Mock).mockResolvedValue(draft);
+
+    const res = await request(app).post("/api/uploads/draft-1/cancel").send({});
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Draft not found" });
+    expect(mockPrisma.document.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.document.update).not.toHaveBeenCalled();
+    expect(mockPrisma.archiveImportJob.update).not.toHaveBeenCalled();
+    expect(cancelOcrJob).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
   });
 });

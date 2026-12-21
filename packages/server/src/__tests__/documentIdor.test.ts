@@ -65,6 +65,7 @@ import { createApp } from "../index";
 import {
   generateTestToken,
   regularUser,
+  noDocWriteUser,
   adminUser,
   adminWithWorkspaceAccess,
   adminWithoutWorkspaceAccess,
@@ -72,6 +73,7 @@ import {
   regularUserWithoutWorkspaceAccess,
 } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
+import { logEvent } from "../services/eventLogService";
 
 const app = createApp();
 
@@ -108,6 +110,7 @@ beforeEach(() => {
     if (id === adminWithoutWorkspaceAccess.id) return Promise.resolve(adminWithoutWorkspaceAccess);
     if (id === regularUserWithWorkspaceAccess.id) return Promise.resolve(regularUserWithWorkspaceAccess);
     if (id === regularUserWithoutWorkspaceAccess.id) return Promise.resolve(regularUserWithoutWorkspaceAccess);
+    if (id === noDocWriteUser.id) return Promise.resolve(noDocWriteUser);
     return Promise.resolve(null);
   });
 
@@ -296,5 +299,122 @@ describe("POST /api/documents/upload — D-04 preservation pin (admin with/witho
     expect(res.status).toBe(404);
     expect(res.body.error.message).toBe("Workspace not found");
     expect(res.body.error.code).toBe("workspace_not_found");
+  });
+});
+
+// ==========================================================================
+// Phase 272 (FIX-03, D-06): cooperative document cancel route contract.
+// Pins the endpoint consumed by the chat attachment cancel action.
+// ==========================================================================
+describe("POST /api/documents/:documentId/cancel — cooperative cancel contract", () => {
+  it.each(["pending", "processing"])(
+    "cancels a %s document in workspace, updates the row and logs document.cancelled",
+    async (status) => {
+      (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+        ...documentFixture,
+        status,
+      });
+      (prisma.document.update as jest.Mock).mockResolvedValue({ id: DOC_ID, status: "cancelled" });
+
+      const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+      const res = await request(app)
+        .post(`/api/documents/${DOC_ID}/cancel`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ id: DOC_ID, status: "cancelled" });
+      expect(prisma.document.update).toHaveBeenCalledWith({
+        where: { id: DOC_ID },
+        data: {
+          status: "cancelled",
+          cancelledAt: expect.any(Date),
+          statusMessage: "Cancelled by user",
+        },
+      });
+      expect(logEvent).toHaveBeenCalledWith(
+        "document",
+        DOC_ID,
+        "document.cancelled",
+        regularUserWithWorkspaceAccess.id,
+      );
+    },
+  );
+
+  it("accepts the project-creator scope arm for a processing document", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...documentFixture,
+      status: "processing",
+      workspace: {
+        ...documentFixture.workspace,
+        project: { id: PROJECT_ID, createdBy: regularUser.id },
+      },
+    });
+    (prisma.document.update as jest.Mock).mockResolvedValue({ id: DOC_ID, status: "cancelled" });
+
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .post(`/api/documents/${DOC_ID}/cancel`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: DOC_ID, status: "cancelled" });
+    expect(prisma.document.update).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["completed", "failed", "cancelled"])(
+    "returns 409 document_not_processing for a %s document and never updates it",
+    async (status) => {
+      (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+        ...documentFixture,
+        status,
+      });
+
+      const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+      const res = await request(app)
+        .post(`/api/documents/${DOC_ID}/cancel`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("document_not_processing");
+      expect(res.body.error.message).toBe("Document is not processing");
+      expect(prisma.document.update).not.toHaveBeenCalled();
+      expect(logEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["a non-access user", regularUserWithoutWorkspaceAccess],
+    ["an admin without workspace access", adminWithoutWorkspaceAccess],
+  ])(
+    "returns the same non-enumerating 404 for %s",
+    async (_label, fixture) => {
+      (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+        ...documentFixture,
+        status: "processing",
+      });
+
+      const token = generateTestToken(fixture.id);
+      const res = await request(app)
+        .post(`/api/documents/${DOC_ID}/cancel`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("document_not_found");
+      expect(res.body.error.message).toBe("Document not found");
+      expect(prisma.document.update).not.toHaveBeenCalled();
+      expect(logEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a caller without document:write via the permission middleware", async () => {
+    const token = generateTestToken(noDocWriteUser.id);
+    const res = await request(app)
+      .post(`/api/documents/${DOC_ID}/cancel`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "Insufficient permissions" });
+    expect(prisma.document.findFirst).not.toHaveBeenCalled();
+    expect(prisma.document.update).not.toHaveBeenCalled();
   });
 });
