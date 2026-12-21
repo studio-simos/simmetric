@@ -334,6 +334,7 @@
   "chat.attachment.remove": "Quitar adjunto",
   "chat.attachment.uploading": "Subiendo {{progress}}%",
   "chat.attachment.processing": "Procesando {{progress}}%",
+  "chat.attachment.cancelled": "Cancelado",
   "chat.attachment.document": "Documento adjunto",
   "chat.attachment.maxReached": "Máximo {{max}} documentos adjuntos",
   "chat.skillsPalette.paramError": "No se pudieron leer los parámetros de /{{slug}}. Prueba /{{slug}} clave=valor.",

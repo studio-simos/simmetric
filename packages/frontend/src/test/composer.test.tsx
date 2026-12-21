@@ -274,6 +274,22 @@ describe("Composer", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("does not block the send when the only attachment is cancelled", () => {
+    const onSend = vi.fn();
+    renderComposer({
+      onSend,
+      attachment: {
+        documents: [attachedDocument({ status: "cancelled" })],
+        canAttach: true,
+      },
+    });
+    expect(screen.getByText(i18n.t("chat.attachment.cancelled"))).toBeInTheDocument();
+    const box = textarea();
+    fireEvent.change(box, { target: { value: "Ciao" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("Ciao");
+  });
+
   it("renders the model slot, the paperclip and the knowledge trigger", () => {
     renderComposer({ modelSlot: <span data-testid="model-slot">modello</span> });
     expect(screen.getByTestId("model-slot")).toBeInTheDocument();

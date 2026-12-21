@@ -334,6 +334,7 @@
   "chat.attachment.remove": "移除附件",
   "chat.attachment.uploading": "正在上传 {{progress}}%",
   "chat.attachment.processing": "正在处理 {{progress}}%",
+  "chat.attachment.cancelled": "已取消",
   "chat.attachment.document": "已附加文档",
   "chat.attachment.maxReached": "最多可附加 {{max}} 个文档",
   "chat.skillsPalette.paramError": "无法读取 /{{slug}} 的参数。试试 /{{slug}} 键=值。",

@@ -334,6 +334,7 @@
   "chat.attachment.remove": "Rimuovi allegato",
   "chat.attachment.uploading": "Caricamento {{progress}}%",
   "chat.attachment.processing": "Elaborazione {{progress}}%",
+  "chat.attachment.cancelled": "Annullato",
   "chat.attachment.document": "Documento allegato",
   "chat.attachment.maxReached": "Massimo {{max}} documenti allegati",
   "chat.skillsPalette.paramError": "Impossibile leggere i parametri per /{{slug}}. Prova /{{slug}} chiave=valore.",

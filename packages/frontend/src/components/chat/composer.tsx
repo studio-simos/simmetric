@@ -132,7 +132,11 @@ export function Composer({
     textareaRef.current?.focus();
   }, [focusKey, isStreaming]);
 
-  const documentsReady = attachment.documents.every((doc) => doc.status === "ready");
+  // Cancelled attachments are dropped from the next send: only ready ones
+  // travel, and a cancelled chip must not block sending.
+  const documentsReady = attachment.documents.every(
+    (doc) => doc.status === "ready" || doc.status === "cancelled",
+  );
   const canSend = value.trim().length > 0 && !isStreaming && documentsReady && !sendBlocked;
 
   const submit = () => {

@@ -6,7 +6,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import "@/i18n";
+import { i18n } from "@/i18n";
 import { AttachmentChip } from "@/components/chat/attachment-chip";
 
 const name = "Manuale.pdf";
@@ -47,5 +47,19 @@ describe("AttachmentChip", () => {
       />,
     );
     expect(screen.getByText("Ingestion non riuscita")).toBeTruthy();
+  });
+
+  it("shows the localized cancelled label without the failure text", () => {
+    render(
+      <AttachmentChip
+        name={name}
+        status="cancelled"
+        progress={0}
+        error="Ingestion non riuscita"
+        onRemove={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(i18n.t("chat.attachment.cancelled"))).toBeTruthy();
+    expect(screen.queryByText("Ingestion non riuscita")).toBeNull();
   });
 });

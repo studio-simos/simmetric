@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { ApiError } from "@/lib/api";
+import { ApiError, apiPost } from "@/lib/api";
 import {
   MAX_ATTACHED_DOCUMENTS,
   readAttachments,
@@ -16,7 +16,13 @@ import {
 import { fetchDocumentStatus, uploadDocument } from "@/lib/upload-transport";
 import { useKeyedReset } from "@/hooks/use-keyed-reset";
 
-export type ChatAttachmentStatus = "idle" | "uploading" | "processing" | "ready" | "error";
+export type ChatAttachmentStatus =
+  | "idle"
+  | "uploading"
+  | "processing"
+  | "ready"
+  | "cancelled"
+  | "error";
 
 /** One document in the composer, tracked independently of the others. */
 export interface AttachedDocument {
@@ -48,10 +54,16 @@ interface PollToken {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-/** Storage only ever holds id-bearing entries (a draft cannot resume an upload). */
+/**
+ * Storage only ever holds id-bearing, non-cancelled entries (a draft cannot
+ * resume an upload, and a cancelled document must not resurrect on reload).
+ */
 function storedFrom(documents: AttachedDocument[]): StoredAttachment[] {
   return documents
-    .filter((doc): doc is AttachedDocument & { id: string } => doc.id !== null)
+    .filter(
+      (doc): doc is AttachedDocument & { id: string } =>
+        doc.id !== null && doc.status !== "cancelled",
+    )
     .map((doc) => ({ id: doc.id, name: doc.name }));
 }
 
@@ -139,7 +151,19 @@ export function useChatAttachment(
             updateEntry(entryKey, { status: "ready", progress: response.progress });
             return;
           }
-          if (response.status === "failed" || response.status === "cancelled") {
+          if (response.status === "cancelled") {
+            updateEntry(entryKey, { status: "cancelled", error: null });
+            stopPoll(documentId);
+            if (attachmentKey.workspaceId) {
+              writeAttachments(
+                attachmentKey.workspaceId,
+                attachmentKey.chatId,
+                storedFrom(documentsRef.current),
+              );
+            }
+            return;
+          }
+          if (response.status === "failed") {
             updateEntry(entryKey, {
               status: "error",
               error: tRef.current("chat.attachment.failed"),
@@ -284,16 +308,104 @@ export function useChatAttachment(
   const remove = useCallback(
     (key: string): void => {
       const entry = documentsRef.current.find((doc) => doc.key === key);
-      uploadsRef.current.get(key)?.abort();
-      uploadsRef.current.delete(key);
-      if (entry?.id) stopPoll(entry.id);
+      if (!entry) return;
 
-      setDocumentsSynced((previous) => previous.filter((doc) => doc.key !== key));
-      if (workspaceId) {
-        writeAttachments(workspaceId, chatId, storedFrom(documentsRef.current));
+      const abortLocal = (): void => {
+        uploadsRef.current.get(key)?.abort();
+        uploadsRef.current.delete(key);
+        if (entry.id) stopPoll(entry.id);
+      };
+
+      const rewriteStorage = (): void => {
+        if (workspaceId) {
+          writeAttachments(workspaceId, chatId, storedFrom(documentsRef.current));
+        }
+      };
+
+      // Settled entries are a pure detach: never cancel a ready/terminal document.
+      if (
+        entry.status === "ready" ||
+        entry.status === "cancelled" ||
+        entry.status === "error" ||
+        entry.status === "idle"
+      ) {
+        abortLocal();
+        setDocumentsSynced((previous) => previous.filter((doc) => doc.key !== key));
+        rewriteStorage();
+        return;
       }
+
+      // An upload still in flight with no server id has nothing to cancel remotely.
+      if (entry.status === "uploading" && !entry.id) {
+        abortLocal();
+        updateEntry(key, { status: "cancelled", error: null });
+        rewriteStorage();
+        return;
+      }
+
+      const documentId = entry.id;
+      if (!documentId) {
+        abortLocal();
+        updateEntry(key, { status: "cancelled", error: null });
+        rewriteStorage();
+        return;
+      }
+
+      // Cooperative cancel: stop local work, then ask the server to flip the row.
+      abortLocal();
+      const generation = generationRef.current;
+      const attachmentKey: AttachmentKey = { workspaceId, chatId };
+
+      void (async () => {
+        try {
+          await apiPost<unknown>(`/documents/${documentId}/cancel`, {});
+          if (generation !== generationRef.current) return;
+          updateEntry(key, { status: "cancelled", error: null });
+          rewriteStorage();
+        } catch (failure) {
+          if (generation !== generationRef.current) return;
+          if (failure instanceof ApiError && failure.status === 404) {
+            // Deleted elsewhere: drop only this entry and rewrite the draft.
+            setDocumentsSynced((previous) => previous.filter((doc) => doc.key !== key));
+            rewriteStorage();
+            return;
+          }
+          if (failure instanceof ApiError && failure.status === 409) {
+            // Already terminal on the server: reconcile with its authoritative state.
+            try {
+              const response = await fetchDocumentStatus(documentId);
+              if (generation !== generationRef.current) return;
+              if (response.status === "completed") {
+                updateEntry(key, {
+                  status: "ready",
+                  progress: response.progress,
+                  error: null,
+                });
+              } else if (response.status === "failed") {
+                updateEntry(key, {
+                  status: "error",
+                  error: tRef.current("chat.attachment.failed"),
+                });
+              } else if (response.status === "cancelled") {
+                updateEntry(key, { status: "cancelled", error: null });
+              } else {
+                poll(documentId, key, attachmentKey);
+                return;
+              }
+              rewriteStorage();
+              return;
+            } catch {
+              if (generation !== generationRef.current) return;
+              poll(documentId, key, attachmentKey);
+              return;
+            }
+          }
+          // Cancel failed: do not claim cancellation; keep processing and re-poll.
+          poll(documentId, key, attachmentKey);
+        }
+      })();
     },
-    [workspaceId, chatId, stopPoll, setDocumentsSynced],
+    [workspaceId, chatId, stopPoll, setDocumentsSynced, updateEntry, poll],
   );
 
   return {

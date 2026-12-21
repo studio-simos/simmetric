@@ -6,20 +6,26 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { uploadDocument, fetchDocumentStatus } = vi.hoisted(() => ({
+const { uploadDocument, fetchDocumentStatus, apiPost } = vi.hoisted(() => ({
   uploadDocument: vi.fn(),
   fetchDocumentStatus: vi.fn(),
+  apiPost: vi.fn(),
 }));
 vi.mock("@/lib/upload-transport", () => ({ uploadDocument, fetchDocumentStatus }));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, apiPost };
+});
 
 import { ApiError } from "@/lib/api";
 import { readAttachments, writeAttachments } from "@/lib/chat-attachment-storage";
 import { useChatAttachment } from "@/components/chat/use-chat-attachment";
-import "@/i18n";
+import { i18n } from "@/i18n";
 
 beforeEach(() => {
   uploadDocument.mockReset();
   fetchDocumentStatus.mockReset();
+  apiPost.mockReset();
   localStorage.clear();
 });
 
@@ -101,6 +107,174 @@ describe("useChatAttachment (multi-document)", () => {
     expect(result.current.documents).toHaveLength(1);
     expect(result.current.documents[0]?.name).toBe("B.pdf");
     expect(readAttachments("w1", "c1")).toEqual([{ id: "d-B.pdf", name: "B.pdf" }]);
+    // Removing a ready attachment is a pure detach: never a server cancel.
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it("aborts an uploading attachment locally without calling the cancel route", async () => {
+    let signal: AbortSignal | undefined;
+    uploadDocument.mockImplementation(
+      (args: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          signal = args.signal;
+          args.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+    );
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }));
+    act(() => result.current.attachFiles([file()]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("uploading"));
+
+    const key = result.current.documents[0]?.key as string;
+    act(() => result.current.remove(key));
+
+    expect(signal?.aborted).toBe(true);
+    expect(apiPost).not.toHaveBeenCalled();
+    expect(result.current.documents[0]?.status).toBe("cancelled");
+    expect(result.current.documents[0]?.error).toBeNull();
+  });
+
+  it("cancels a processing document on the server, stops polling and drops it from storage", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockResolvedValue({ name: "Manuale.pdf", status: "processing", progress: 10 });
+    apiPost.mockResolvedValue({ id: "d1", status: "cancelled" });
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }));
+    act(() => result.current.attachFiles([file()]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("processing"));
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(1));
+    expect(readAttachments("w1", "c1")).toEqual([{ id: "d1", name: "Manuale.pdf" }]);
+
+    const key = result.current.documents[0]?.key as string;
+    act(() => result.current.remove(key));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("cancelled"));
+    expect(apiPost).toHaveBeenCalledWith("/documents/d1/cancel", {});
+    expect(result.current.documents[0]?.error).toBeNull();
+    expect(readAttachments("w1", "c1")).toEqual([]);
+
+    const callsBefore = fetchDocumentStatus.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchDocumentStatus).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it("maps a server cancelled poll status to cancelled, not error, and drops it from storage", async () => {
+    writeAttachments("w1", "c1", [{ id: "d1", name: "A.pdf" }]);
+    fetchDocumentStatus.mockResolvedValue({ name: "A.pdf", status: "cancelled", progress: 0 });
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("cancelled"));
+    expect(result.current.documents[0]?.error).toBeNull();
+    expect(readAttachments("w1", "c1")).toEqual([]);
+  });
+
+  it("reconciles a 409 to the completed server state as ready and keeps it stored", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus
+      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "processing", progress: 10 })
+      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "completed", progress: 100 });
+    apiPost.mockRejectedValue(
+      new ApiError(409, "Document is not processing", undefined, "document_not_processing"),
+    );
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }));
+    act(() => result.current.attachFiles([file()]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("processing"));
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(1));
+
+    act(() => result.current.remove(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("ready"));
+    expect(result.current.documents[0]?.error).toBeNull();
+    expect(readAttachments("w1", "c1")).toEqual([{ id: "d1", name: "Manuale.pdf" }]);
+  });
+
+  it("reconciles a 409 to the failed server state as error", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus
+      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "processing", progress: 10 })
+      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "failed", progress: 0 });
+    apiPost.mockRejectedValue(
+      new ApiError(409, "Document is not processing", undefined, "document_not_processing"),
+    );
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }));
+    act(() => result.current.attachFiles([file()]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("processing"));
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(1));
+
+    act(() => result.current.remove(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("error"));
+    expect(result.current.documents[0]?.error).toBe(i18n.t("chat.attachment.failed"));
+  });
+
+  it("reconciles a 409 to the cancelled server state and drops it from storage", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus
+      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "processing", progress: 10 })
+      .mockResolvedValueOnce({ name: "Manuale.pdf", status: "cancelled", progress: 0 });
+    apiPost.mockRejectedValue(
+      new ApiError(409, "Document is not processing", undefined, "document_not_processing"),
+    );
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }));
+    act(() => result.current.attachFiles([file()]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("processing"));
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(1));
+
+    act(() => result.current.remove(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("cancelled"));
+    expect(result.current.documents[0]?.error).toBeNull();
+    expect(readAttachments("w1", "c1")).toEqual([]);
+  });
+
+  it("keeps processing and re-polls when the cancel call fails with a network error", async () => {
+    uploadDocument.mockResolvedValue({
+      id: "d1",
+      name: "Manuale.pdf",
+      status: "pending",
+      progress: 0,
+    });
+    fetchDocumentStatus.mockResolvedValue({ name: "Manuale.pdf", status: "processing", progress: 10 });
+    apiPost.mockRejectedValue(new Error("network down"));
+
+    const { result } = renderHook(() => useChatAttachment("w1", "c1", { pollIntervalMs: 60000 }));
+    act(() => result.current.attachFiles([file()]));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe("processing"));
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(1));
+
+    act(() => result.current.remove(result.current.documents[0]?.key as string));
+
+    await waitFor(() => expect(fetchDocumentStatus).toHaveBeenCalledTimes(2));
+    expect(apiPost).toHaveBeenCalledWith("/documents/d1/cancel", {});
+    expect(result.current.documents[0]?.status).toBe("processing");
+    expect(result.current.documents[0]?.error).toBeNull();
+    expect(readAttachments("w1", "c1")).toEqual([{ id: "d1", name: "Manuale.pdf" }]);
   });
 
   it("restores an array draft and resumes polling each document", async () => {

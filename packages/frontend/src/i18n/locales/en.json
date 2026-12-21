@@ -334,6 +334,7 @@
   "chat.attachment.remove": "Remove attachment",
   "chat.attachment.uploading": "Uploading {{progress}}%",
   "chat.attachment.processing": "Processing {{progress}}%",
+  "chat.attachment.cancelled": "Cancelled",
   "chat.attachment.document": "Attached document",
   "chat.attachment.maxReached": "Maximum {{max}} attached documents",
   "chat.skillsPalette.paramError": "Could not read parameters for /{{slug}}. Try /{{slug}} key=value.",

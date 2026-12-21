@@ -21,6 +21,7 @@ export interface AttachmentChipProps {
 function statusText(status: ChatAttachmentStatus, progress: number, t: TFunction): string | null {
   if (status === "uploading") return t("chat.attachment.uploading", { progress });
   if (status === "processing") return t("chat.attachment.processing", { progress });
+  if (status === "cancelled") return t("chat.attachment.cancelled");
   return null;
 }
 

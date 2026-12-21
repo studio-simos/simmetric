@@ -334,6 +334,7 @@
   "chat.attachment.remove": "Retirer la pièce jointe",
   "chat.attachment.uploading": "Importation {{progress}}%",
   "chat.attachment.processing": "Traitement {{progress}}%",
+  "chat.attachment.cancelled": "Annulé",
   "chat.attachment.document": "Document joint",
   "chat.attachment.maxReached": "Maximum {{max}} documents joints",
   "chat.skillsPalette.paramError": "Impossible de lire les paramètres de /{{slug}}. Essayez /{{slug}} clé=valeur.",

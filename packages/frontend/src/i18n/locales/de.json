@@ -334,6 +334,7 @@
   "chat.attachment.remove": "Anhang entfernen",
   "chat.attachment.uploading": "Wird hochgeladen: {{progress}}%",
   "chat.attachment.processing": "Wird verarbeitet: {{progress}}%",
+  "chat.attachment.cancelled": "Abgebrochen",
   "chat.attachment.document": "Angehängtes Dokument",
   "chat.attachment.maxReached": "Maximal {{max}} angehängte Dokumente",
   "chat.skillsPalette.paramError": "Die Parameter für /{{slug}} konnten nicht gelesen werden. Verwende /{{slug}} Schlüssel=Wert.",
