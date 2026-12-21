@@ -4,12 +4,14 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "@/i18n";
+import { i18n } from "@/i18n";
 import { WidgetGeneralTab } from "@/components/widgets/widget-tab-general";
 import { setToken } from "@/lib/auth-token";
+import { queryKeys } from "@/lib/query-keys";
 import { EMPTY_WIDGET_FORM } from "@/lib/widgets-detail";
 
 const fetchMock = vi.fn();
@@ -82,4 +84,38 @@ it("mostra il suffisso Locale/Cloud solo per i modelli Ollama del widget", async
   const anthropicOption = screen.getByRole("option", { name: "Claude Sonnet · Anthropic" });
   expect(anthropicOption).not.toHaveTextContent("Locale");
   expect(anthropicOption).not.toHaveTextContent("Cloud");
+});
+
+it("un refetch fallito mantiene le opzioni in cache e non mostra modelsError", async () => {
+  const baseImpl = fetchMock.getMockImplementation()!;
+  let failModels = false;
+  fetchMock.mockImplementation((url: string) =>
+    String(url).endsWith("/providers/models/available") && failModels
+      ? Promise.resolve(json({ error: "Internal server error" }, 500))
+      : baseImpl(url),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <WidgetGeneralTab
+        form={{ ...EMPTY_WIDGET_FORM }}
+        patch={vi.fn()}
+        isActive
+        setIsActive={vi.fn()}
+        showActive={false}
+      />
+    </QueryClientProvider>,
+  );
+
+  const trigger = await screen.findByRole("combobox", { name: "Modello di risposta" });
+  fireEvent.click(trigger);
+  await screen.findByRole("option", { name: "Llama 3 · Ollama · Locale" });
+
+  failModels = true;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: queryKeys.providers.available });
+  });
+
+  expect(screen.getByRole("option", { name: "Llama 3 · Ollama · Locale" })).toBeInTheDocument();
+  expect(screen.queryByText(i18n.t("widgets.form.modelsError"))).toBeNull();
 });

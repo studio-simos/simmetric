@@ -109,15 +109,16 @@ export function WorkspaceEditPage({ workspaceId }: { workspaceId: string }) {
   // A value that could not be read must not be written back: an unreadable
   // agent config or a failed models read disables both controls and skips the
   // agent-config PUT.
-  const agentDefaultsDisabled = unreadable || !availableModelsQuery.isSuccess;
+  const agentDefaultsDisabled =
+    unreadable || (!availableModelsQuery.isSuccess && availableModelsQuery.data === undefined);
   const agentDefaultsNote = availableModelsQuery.isLoading
     ? t("knowledge.workspaces.config.defaultModelLoading")
-    : availableModelsQuery.isError
+    : availableModelsQuery.isError && availableModelsQuery.data === undefined
       ? t("knowledge.workspaces.config.defaultModelError")
       : null;
   const agentDefaultsEmptyNote = unreadable
     ? t("knowledge.workspaces.config.agentDefaultsUnreadable")
-    : availableModelsQuery.isSuccess && selectableModels.length === 0
+    : availableModelsQuery.data !== undefined && selectableModels.length === 0
       ? t("knowledge.workspaces.config.agentDefaultsEmpty")
       : null;
 
@@ -179,7 +180,7 @@ export function WorkspaceEditPage({ workspaceId }: { workspaceId: string }) {
         id: workspace.id,
         ...buildWorkspaceUpdateBody(form, { agentReadable: !unreadable, includeDlp: true }),
       });
-      if (!unreadable && availableModelsQuery.isSuccess) {
+      if (!unreadable && availableModelsQuery.data !== undefined) {
         try {
           await updateAgentConfig.mutateAsync({
             workspaceId: workspace.id,

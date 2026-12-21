@@ -171,7 +171,7 @@ export function WidgetGeneralTab({
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">{t("widgets.form.responseModelHint")}</p>
-        {models.isError ? (
+        {models.isError && models.data === undefined ? (
           <p className="text-xs text-destructive">{t("widgets.form.modelsError")}</p>
         ) : null}
       </div>

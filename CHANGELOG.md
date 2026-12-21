@@ -22,6 +22,9 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 
 ## [Unreleased]
 
+### Added
+- **Local/Cloud badge on Ollama models and automatic Ollama catalogue refresh (PROV-01, PROV-02).** Chat model lists now show the server-truth Local/Cloud badge for Ollama models derived from the `isLocal` field of `GET /api/providers/models/available` (non-Ollama providers show none) across the chat selector, model picker, compare panes and the workspace and widget default-model lists. Opening the chat or compare selector, or mounting the picker or compare page, refetches the available-models catalogue without clearing cached rows; authenticated Ollama cloud login invalidates both provider query keys; and the server refreshes the Ollama catalogue best-effort on the read path and after authenticated login, keeping the last cached list usable when a background refresh fails.
+
 ### Fixed
 - **Chat timeline, default model chain, upload cancellation, composer drafts and the image empty-state link (FIX-01–FIX-05).** While a new chat adopts its server id, the optimistic user turn and the assistant loader stay visible under a deterministic timeline order (timestamp, then local sequence); new chats resolve their model through saved chat → browser default → workspace default → global default → env fallback, honoring `ProviderModel.isDefault` and the empty-model follow-the-chain sentinel; cancelling an in-flight upload calls the cooperative cancel routes, shows a distinct `Cancelled` state and reconciles a terminal `409`, and Tools → Uploads cancels every in-flight leg and queued row of the draft; the composer text draft is stored in `localStorage` per user, workspace and chat (including the new chat) and survives navigation and reload; and the image-generation empty state links to the provider settings section through the router base path.
 

@@ -22,6 +22,7 @@ import { WorkspaceEditPage } from "@/components/knowledge/workspace-edit-page";
 import { WorkspacesPage } from "@/components/knowledge/workspaces-page";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
+import { queryKeys } from "@/lib/query-keys";
 // The page's DLP read normalizes through WASM: stub it so the fetch is what
 // the suite observes (the real loader cannot fetch the .wasm bytes in jsdom).
 vi.mock(
@@ -247,7 +248,7 @@ function renderCreatePage(projects: unknown[] = [PROJECT], permissions?: string[
 }
 
 function renderEditPage(workspaceId = "w1") {
-  return renderAt(`/workspaces/${workspaceId}/edit`, [
+  return renderAtWithClient(`/workspaces/${workspaceId}/edit`, [
     LIST_ROUTE,
     {
       path: "/workspaces/$workspaceId/edit",
@@ -364,7 +365,7 @@ it("shows the forbidden state without workspace:create", async () => {
 
 it("loads the workspace for edit and saves back to the list", async () => {
   respond({ workspaces: [rawWorkspace()] });
-  const router = renderEditPage();
+  const { router } = renderEditPage();
 
   expect(await screen.findByRole("heading", { name: "Ops" })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Salva configurazione" }));
@@ -677,6 +678,60 @@ it("se i modelli non si leggono i default restano disabilitati e non vengono scr
   expect(fetchMock.mock.calls.some(([url]) => url === "/api/workspaces/w1/agent-config")).toBe(
     false,
   );
+});
+
+it("un refetch fallito mantiene le opzioni in cache e salva il modello scelto", async () => {
+  respond({
+    workspaces: [
+      rawWorkspace({
+        systemPrompt: "Prompt salvato",
+        enabledSkills: JSON.stringify(["ws_list_files"]),
+        constraints: JSON.stringify({
+          localLLMOnly: false,
+          hybridSearchForced: false,
+          citationRequired: false,
+        }),
+        parsingConfig: JSON.stringify({ ocrRequired: false }),
+        providerId: "p1",
+        model: "qwen2.5:3b",
+        planMode: false,
+      }),
+    ],
+  });
+  const baseImpl = fetchMock.getMockImplementation()!;
+  let failModels = false;
+  fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+    String(url).endsWith("/providers/models/available") && failModels
+      ? Promise.resolve(json({ error: "Internal server error" }, 500))
+      : baseImpl(url, init),
+  );
+  const { router, client } = renderEditPage();
+  await screen.findByRole("heading", { name: "Ops" });
+  await openTab("Agente");
+
+  const select = await screen.findByLabelText("Modello predefinito");
+  await screen.findByRole("option", { name: "Ollama — Qwen 2.5 7B · Cloud" });
+
+  failModels = true;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: queryKeys.providers.available });
+  });
+
+  expect(select).toBeEnabled();
+  expect(
+    screen.queryByText("Non è stato possibile leggere i modelli: il valore resta invariato."),
+  ).toBeNull();
+  expect(screen.getByRole("option", { name: "Ollama — Qwen 2.5 7B · Cloud" })).toBeInTheDocument();
+
+  fireEvent.change(select, { target: { value: "p1::qwen2.5:7b" } });
+  fireEvent.click(screen.getByRole("button", { name: "Salva configurazione" }));
+
+  expect(await agentConfigBody()).toEqual({
+    providerId: "p1",
+    model: "qwen2.5:7b",
+    planMode: false,
+  });
+  await waitFor(() => expect(router.state.location.pathname).toBe("/workspaces"));
 });
 
 it("la modifica espone la scheda Dati chat con l'esportazione", async () => {
