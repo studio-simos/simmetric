@@ -144,7 +144,7 @@ describe("Chat Model Selection", () => {
       (prisma.chat.update as jest.Mock).mockResolvedValue({
         ...mockChat,
         providerId: null,
-        model: null,
+        model: "",
       });
 
       const res = await request(app)
@@ -154,11 +154,42 @@ describe("Chat Model Selection", () => {
 
       expect(res.status).toBe(200);
       expect(res.body.providerId).toBeNull();
-      expect(res.body.model).toBeNull();
+      // Phase 272 (D-05): null maps to the "" follow-the-chain sentinel.
+      expect(res.body.model).toBe("");
       expect(prisma.chat.update).toHaveBeenCalledWith({
         where: { id: mockChat.id },
-        data: { providerId: null, model: null },
+        data: { providerId: null, model: "" },
       });
+      const updateData = (prisma.chat.update as jest.Mock).mock.calls[0][0].data;
+      expect(updateData.model).not.toBeNull();
+    });
+
+    it("accepts the empty-string model sentinel unchanged and never writes null", async () => {
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+        ...mockChat,
+        providerId: PROVIDER_ID,
+        model: "gpt-4",
+      });
+      (prisma.chat.update as jest.Mock).mockResolvedValue({
+        ...mockChat,
+        providerId: PROVIDER_ID,
+        model: "",
+      });
+
+      const res = await request(app)
+        .patch(`/api/workspaces/${mockChat.workspaceId}/chats/${mockChat.id}/model`)
+        .set(adminAuth())
+        .send({ model: "" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.model).toBe("");
+      expect(prisma.chat.update).toHaveBeenCalledWith({
+        where: { id: mockChat.id },
+        data: { model: "" },
+      });
+      const updateData = (prisma.chat.update as jest.Mock).mock.calls[0][0].data;
+      expect(updateData.model).toBe("");
+      expect(updateData.model).not.toBeNull();
     });
 
     it("updates only the model without changing providerId", async () => {

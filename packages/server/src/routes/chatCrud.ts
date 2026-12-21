@@ -85,7 +85,10 @@ router.patch("/:workspaceId/chats/:chatId/model", requireWorkspaceWriteAccess(),
       where: { id: chatId },
       data: {
         ...(validated.providerId !== undefined && { providerId: validated.providerId }),
-        ...(validated.model !== undefined && { model: validated.model }),
+        // Phase 272 (FIX-02, D-05): Chat.model is a non-nullable string whose
+        // "" value is the follow-the-chain sentinel — a null payload maps to
+        // "" and SQL NULL is never written.
+        ...(validated.model !== undefined && { model: validated.model ?? "" }),
       } as Record<string, unknown>,
     });
 
