@@ -26,10 +26,7 @@ import { PageActions } from "@/components/layout/page-actions";
 import { PageBreadcrumbs, type BreadcrumbItem } from "@/components/layout/page-breadcrumbs";
 import { Composer } from "@/components/chat/composer";
 import { ImageRequestCard } from "@/components/chat/image-request-card";
-import {
-  useChatImageGroups,
-  type ImageRequestGroup,
-} from "@/components/chat/image-request-cards";
+import { useChatImageGroups } from "@/components/chat/image-request-cards";
 import { ModelSelector } from "@/components/chat/model-selector";
 import { PlanBanner } from "@/components/chat/plan-banner";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -48,6 +45,7 @@ import { readActiveModel } from "@/lib/model-preference";
 import { isMacPlatform, shortcutLabel } from "@/lib/model-compare";
 import { adoptAttachments } from "@/lib/chat-attachment-storage";
 import { flattenMessagePages } from "@/lib/chat-messages-cache";
+import { compareTimelineEntries, type TimelineEntry } from "@/lib/chat-timeline";
 import {
   adoptArchiveDraft,
   MAX_ATTACHED_ARCHIVES,
@@ -145,11 +143,6 @@ function LoadingState() {
     </div>
   );
 }
-
-/** One entry of the merged chat timeline: a persisted message or an image card. */
-type ChatTimelineEntry =
-  | { kind: "message"; message: ChatMessage; index: number }
-  | { kind: "image"; group: ImageRequestGroup };
 
 export function ChatView({ threadId }: { threadId?: string }) {
   const { t } = useTranslation();
@@ -433,8 +426,8 @@ export function ChatView({ threadId }: { threadId?: string }) {
   // IMG-04 (D-04/D-07) — one chronological timeline: messages and the synthetic
   // image request cards share it, ordered by each side's earliest timestamp.
   // The cards are NOT ChatMessage rows; the merge is client-side only.
-  const chatTimeline = useMemo<ChatTimelineEntry[]>(() => {
-    const entries: ChatTimelineEntry[] = displayMessages.map((message, index) => ({
+  const chatTimeline = useMemo<TimelineEntry[]>(() => {
+    const entries: TimelineEntry[] = displayMessages.map((message, index) => ({
       kind: "message",
       message,
       index,
@@ -442,12 +435,8 @@ export function ChatView({ threadId }: { threadId?: string }) {
     if (workspaceId !== null) {
       for (const group of imageGroups) entries.push({ kind: "image", group });
     }
-    return entries.sort((left, right) => {
-      const leftAt = left.kind === "message" ? left.message.createdAt : left.group.earliest;
-      const rightAt = right.kind === "message" ? right.message.createdAt : right.group.earliest;
-      // Same instant: the message came first, then the request card it anchors.
-      return leftAt.localeCompare(rightAt) || (left.kind === "message" ? -1 : 1);
-    });
+    // D-02: deterministic total order, message before an image card on a tie.
+    return entries.sort(compareTimelineEntries);
   }, [displayMessages, imageGroups, workspaceId]);
 
   // WR-03: the partial notice belongs to the selected turn, not the global run.
