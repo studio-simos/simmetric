@@ -105,8 +105,10 @@ export async function resolveTurnProviderConfig(
 
   // 2. Workspace default — only when the request carries no selection. The
   //    workspace providerId is passed to the resolver (never mutated onto a
-  //    config resolved for another provider). An unusable workspace default
-  //    logs and falls through to the global tier without throwing (A2).
+  //    config resolved for another provider). When only `model` is pinned
+  //    (no providerId) the resolver searches it across every enabled text
+  //    provider before degrading (WR-06). An unusable workspace default logs
+  //    and falls through to the global tier without throwing (A2).
   if (!hasExplicitSelection) {
     if (wsProviderId || wsModel) {
       const wsConfig = await resolveProviderConfig(wsProviderId, wsModel, principalUserId);

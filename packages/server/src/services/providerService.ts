@@ -1263,6 +1263,67 @@ export async function resolveProviderConfig(
     }
   }
 
+  // 1b. Phase 272 (WR-06): an unpinned model (`providerId` absent, `model`
+  // present) is resolved by exact name across every enabled text provider
+  // before any provider-level degrade. Otherwise a workspace default with
+  // only `model` would degrade on the default provider without ever
+  // consulting the provider that actually owns that model. Deterministic
+  // tie-break mirrors the any-provider tier.
+  if (!providerId && model) {
+    const modelProvider = await prisma.provider.findFirst({
+      where: {
+        isEnabled: true,
+        kind: "text",
+        models: {
+          some: { name: model, isEnabled: true, isAvailable: true, isImage: false },
+        },
+      },
+      include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
+      orderBy: [{ isDefault: "desc" }, { name: "asc" }, { id: "asc" }],
+    });
+    if (modelProvider) {
+      const foundModel = modelProvider.models.find(
+        (m) => m.name === model && !m.isImage && !m.isOcr && !m.isEmbedding,
+      );
+      if (foundModel) {
+        const effectiveType = effectiveProviderType(
+          modelProvider.type,
+          modelProvider.endpointType,
+        );
+        const userKey = principalUserId
+          ? await resolveUserProviderKey(principalUserId, modelProvider.id)
+          : null;
+        const apiKey = userKey ?? (modelProvider.apiKey ? decrypt(modelProvider.apiKey) : null);
+        const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
+        const presetNativeTools = findPresetNativeToolsReliable(
+          effectiveType,
+          modelProvider.baseUrl,
+        );
+        const nativeToolsReliable = deriveCapabilities(
+          foundModel.name,
+          effectiveType,
+          isOllamaCloud,
+          presetNativeTools,
+        ).includes("nativeTools");
+        return {
+          providerId: modelProvider.id,
+          type: effectiveType,
+          baseUrl:
+            effectiveType === "ollama"
+              ? resolveOllamaEndpoint(modelProvider.baseUrl, foundModel.isLocal)
+              : modelProvider.baseUrl,
+          apiKey,
+          model: foundModel.name,
+          displayName: foundModel.displayName || null,
+          temperature: foundModel.temperature ?? 0.7,
+          maxTokens: clampMaxTokens(foundModel.maxTokens),
+          isLocal: foundModel.isLocal ?? true,
+          nativeToolsReliable,
+        };
+      }
+    }
+  }
+
   // 2. Try default provider
   const defaultProvider = await prisma.provider.findFirst({
     // Phase 263 (IMG-01, T-263-17): the chat default is always a text

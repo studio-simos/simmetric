@@ -227,6 +227,23 @@ describe("resolveTurnProviderConfig — chain order", () => {
     expect(resolveMock).toHaveBeenCalledWith("ws-prov", "ws-model", "user-1");
   });
 
+  it("resolves a workspace default pinned only by model across providers (WR-06)", async () => {
+    resolveMock.mockResolvedValueOnce(
+      makeConfig({ providerId: "other-prov", model: "ws-model" }),
+    );
+
+    const result = await resolveTurnProviderConfig({
+      agentConfig: { model: "ws-model" },
+      principalUserId: "user-1",
+      strictModelResolution: true,
+      env: TEST_ENV,
+    });
+
+    expect(result.config?.model).toBe("ws-model");
+    expect(result.config?.providerId).toBe("other-prov");
+    expect(resolveMock).toHaveBeenCalledWith(undefined, "ws-model", "user-1");
+  });
+
   it("explicit request wins over the workspace default", async () => {
     strictMock.mockResolvedValueOnce({
       config: makeConfig({ providerId: "explicit-prov", model: "explicit-model" }),

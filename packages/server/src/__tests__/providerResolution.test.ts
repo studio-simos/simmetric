@@ -332,6 +332,31 @@ describe("resolveProviderConfig", () => {
       expect(result!.temperature).toBe(0.5);
       expect(result!.maxTokens).toBe(8192);
     });
+
+    it("resolves an unpinned model from a non-default provider before degrading (WR-06)", async () => {
+      (prisma.provider.findFirst as jest.Mock).mockResolvedValueOnce(
+        mockProvider(OLLAMA_PROVIDER),
+      );
+
+      const result = await resolveProviderConfig(undefined, "mistral");
+
+      expect(result).not.toBeNull();
+      expect(result!.providerId).toBe(OLLAMA_PROVIDER.id);
+      expect(result!.type).toBe("ollama");
+      expect(result!.model).toBe("mistral");
+      expect(result!.degradedFrom).toBeUndefined();
+      expect(prisma.provider.findFirst).toHaveBeenNthCalledWith(1, {
+        where: {
+          isEnabled: true,
+          kind: "text",
+          models: {
+            some: { name: "mistral", isEnabled: true, isAvailable: true, isImage: false },
+          },
+        },
+        include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
+        orderBy: [{ isDefault: "desc" }, { name: "asc" }, { id: "asc" }],
+      });
+    });
   });
 
   describe("fallback to any enabled provider", () => {
