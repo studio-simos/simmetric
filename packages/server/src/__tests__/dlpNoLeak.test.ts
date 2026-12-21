@@ -58,7 +58,11 @@ jest.mock("../services/templateService", () => ({
 }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn().mockResolvedValue({ value: "false" }),
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the access layer;
+  // every other key stays "false" until enableDlp overrides.
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
 }));
 jest.mock("../services/dlpFilter", () => {
   // Real scanContentAsync / progressiveDLPFlush — the assertions need genuine
@@ -97,6 +101,9 @@ jest.mock("../middleware/rbac", () => ({
   requireWorkspaceAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  // Phase 274 (plan 04): accessService imports resolveWorkspaceRole from rbac —
+  // the mock must export it; editor grade grants the JWT test actor.
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
 }));
 
 import http from "http";
@@ -163,8 +170,14 @@ function parseSse(raw: string): Array<{ event: string; data: Record<string, unkn
 }
 
 function seedPrismaForStream() {
-  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null });
-  (prisma.chat.create as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null });
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
+  });
+  (prisma.chat.create as jest.Mock).mockResolvedValue({
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
+  });
   (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
@@ -174,7 +187,11 @@ function seedPrismaForStream() {
 
 function enableDlp() {
   (jest.requireMock("../services/systemConfigService").getSetting as jest.Mock).mockImplementation(
-    async (key: string) => ({ value: key === "DLP_ENABLED" ? "true" : "false" }),
+    async (key: string) => ({
+      value:
+        key === "ADMIN_PRIVACY_MODE" ? "explicit" :
+        key === "DLP_ENABLED" ? "true" : "false",
+    }),
   );
 }
 

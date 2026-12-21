@@ -32,7 +32,13 @@ jest.mock("../services/licenseService", () => ({
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
-jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the shared access layer.
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 
@@ -72,7 +78,8 @@ jest.mock("../middleware/rbac", () => ({
   // the mock must export them (shadow no-op) or express throws at load.
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
-
+  // Phase 274 (plan 04): accessService imports resolveWorkspaceRole from rbac.
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
 }));
 
 import request from "supertest";

@@ -55,7 +55,11 @@ jest.mock("../services/templateService", () => ({
 }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn().mockResolvedValue({ value: "false" }),
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the access layer;
+  // every other key stays "false" until setConfig overrides.
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
 }));
 // Mock the dlp plugin module: keep the REAL scan/bypass logic
 // (scanContent/progressiveDLPFlush come from dlpFilter and run unmocked via
@@ -119,6 +123,9 @@ jest.mock("../middleware/rbac", () => ({
   // the mock must export them (shadow no-op) or express throws at load.
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  // Phase 274 (plan 04): accessService imports resolveWorkspaceRole from rbac —
+  // the mock must export it; editor grade grants the JWT test actor.
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
 
 }));
 
@@ -162,6 +169,7 @@ function mockStream() {
 function setConfig(dlpEnabled: string, bypassRoles: string) {
   (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
     value:
+      key === "ADMIN_PRIVACY_MODE" ? "explicit" :
       key === "DLP_ENABLED" ? dlpEnabled :
       key === "DLP_BYPASS_ROLES" ? bypassRoles :
       "false",
@@ -169,8 +177,14 @@ function setConfig(dlpEnabled: string, bypassRoles: string) {
 }
 
 function seedPrismaForStream() {
-  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null });
-  (prisma.chat.create as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null });
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
+  });
+  (prisma.chat.create as jest.Mock).mockResolvedValue({
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
+  });
   (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
   // Phase 207 (D-05/P2): widget-path quota principal = org admin; owner quota

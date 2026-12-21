@@ -54,7 +54,11 @@ jest.mock("../services/templateService", () => ({
 }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn().mockResolvedValue({ value: "false" }), // DLP disabled
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit (fail-closed default) for
+  // the access layer; every other key stays "false" (DLP disabled).
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
 }));
 jest.mock("../services/dlpFilter", () => {
   // Real scanContent/progressiveDLPFlush — the accumulation test below needs
@@ -106,6 +110,9 @@ jest.mock("../middleware/rbac", () => ({
   // the mock must export them (shadow no-op) or express throws at load.
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  // Phase 274 (plan 04): accessService imports resolveWorkspaceRole from rbac —
+  // the mock must export it; editor grade grants the JWT test actor.
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
 
 }));
 
@@ -149,8 +156,14 @@ function postSSE(path: string, token: string, body: unknown): Promise<string> {
 }
 
 function seedPrismaForStream() {
-  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null });
-  (prisma.chat.create as jest.Mock).mockResolvedValue({ id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null });
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
+  });
+  (prisma.chat.create as jest.Mock).mockResolvedValue({
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
+  });
   (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
   // Phase 185 (185-01 tracer): workspaceRoutes mounts tenantContextMiddleware
@@ -208,7 +221,11 @@ describe("chat/stream — assistant message persistence (truncation regression)"
   // despite the row having a match-type badge.
   it("dlp.output_match accumulates matches from ALL flushes (early chunk matches, clean tail)", async () => {
     (jest.requireMock("../services/systemConfigService").getSetting as jest.Mock).mockImplementation(
-      async (key: string) => ({ value: key === "DLP_ENABLED" ? "true" : "false" }),
+      async (key: string) => ({
+        value:
+          key === "ADMIN_PRIVACY_MODE" ? "explicit" :
+          key === "DLP_ENABLED" ? "true" : "false",
+      }),
     );
     (runAgentStreaming as jest.Mock).mockImplementation(
       async (_p: unknown, onToken: (t: string) => void) => {
@@ -247,7 +264,11 @@ describe("chat/stream — assistant message persistence (truncation regression)"
 
   it("does NOT write dlp.output_match when no chunk matched (DLP enabled, clean stream)", async () => {
     (jest.requireMock("../services/systemConfigService").getSetting as jest.Mock).mockImplementation(
-      async (key: string) => ({ value: key === "DLP_ENABLED" ? "true" : "false" }),
+      async (key: string) => ({
+        value:
+          key === "ADMIN_PRIVACY_MODE" ? "explicit" :
+          key === "DLP_ENABLED" ? "true" : "false",
+      }),
     );
     (runAgentStreaming as jest.Mock).mockImplementation(
       async (_p: unknown, onToken: (t: string) => void) => {
@@ -313,6 +334,7 @@ describe("chat/stream — early chat event (Q3-quick: one message must not open 
     const V4 = "123e4567-e89b-42d3-a456-426614174000";
     (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
       id: V4, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+      createdBy: "admin-001", deletedAt: null,
     });
     const text = await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
       message: "follow up",
@@ -322,6 +344,10 @@ describe("chat/stream — early chat event (Q3-quick: one message must not open 
     expect(chatEventIdx).toBeGreaterThanOrEqual(0);
     const dataLine = text.slice(chatEventIdx).split("\n")[1] ?? "";
     expect(dataLine).toContain(V4);
+    // Phase 274 (D-05): the continuation lookup reads a full row (no narrow
+    // select) so canAccessChat sees createdBy/deletedAt.
+    const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
+    expect(lookup).toEqual({ where: { id: V4, workspaceId: WORKSPACE_ID } });
   });
 });
 

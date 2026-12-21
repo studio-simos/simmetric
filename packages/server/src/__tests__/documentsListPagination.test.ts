@@ -54,7 +54,11 @@ jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn(() => ({ value: "false" })),
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the shared access layer;
+  // every other key stays "false".
+  getSetting: jest.fn((key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -294,6 +298,15 @@ describe("GET /api/workspaces/:workspaceId/chats — cursor pagination (opt-in)"
     (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
       id: WS_ID,
       organizationId: "00000000-0000-0000-0000-000000000000",
+    });
+    // Phase 274 (D-04/D-07): the chat list resolves workspace access through
+    // the shared access layer — the admin fixture owns the workspace via
+    // project.createdBy so the explicit-mode grant check passes.
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      id: WS_ID,
+      deletedAt: null,
+      projectId: "proj-cursor-1",
+      project: { id: "proj-cursor-1", createdBy: adminUser.id },
     });
     (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
       organizationId: "00000000-0000-0000-0000-000000000000",

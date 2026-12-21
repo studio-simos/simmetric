@@ -59,7 +59,11 @@ jest.mock("../services/templateService", () => ({
 }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn().mockResolvedValue({ value: "false" }), // DLP disabled
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the access layer;
+  // every other key stays "false" (DLP disabled).
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -99,6 +103,9 @@ jest.mock("../middleware/rbac", () => ({
   // the mock must export them (shadow no-op) or express throws at load.
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  // Phase 274 (plan 04): accessService imports resolveWorkspaceRole from rbac —
+  // the mock must export it; editor grade grants the JWT test actor.
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
 
 }));
 
@@ -178,9 +185,11 @@ function mockAgentResult() {
 function seedPrismaForStream() {
   (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
     id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
   });
   (prisma.chat.create as jest.Mock).mockResolvedValue({
     id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    createdBy: "admin-001", deletedAt: null,
   });
   (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);

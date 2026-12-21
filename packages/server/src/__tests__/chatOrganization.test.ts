@@ -42,7 +42,14 @@ jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
   getSetting: jest.fn(async (key: string) =>
-    key === "WORKSPACE_ROLE_ENFORCEMENT" ? { value: "false" } : { value: "" }),
+    // Phase 274: ADMIN_PRIVACY_MODE explicit (fail-closed default) for the
+    // shared access layer; the admin fixture owns the workspace via
+    // project.createdBy so the explicit-mode grant check passes.
+    key === "ADMIN_PRIVACY_MODE"
+      ? { value: "explicit" }
+      : key === "WORKSPACE_ROLE_ENFORCEMENT"
+        ? { value: "false" }
+        : { value: "" }),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -140,6 +147,14 @@ describe("Chat Organization API", () => {
     // JWT arm resolves and the chain proceeds.
     (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
       organizationId: "00000000-0000-0000-0000-000000000000",
+    });
+    // Phase 274 (D-04/D-07): the shared access layer resolves the workspace
+    // role — the admin fixture owns ws-1 via project.createdBy.
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      id: "ws-1",
+      deletedAt: null,
+      projectId: "proj-1",
+      project: { id: "proj-1", createdBy: "admin-001" },
     });
   });
 

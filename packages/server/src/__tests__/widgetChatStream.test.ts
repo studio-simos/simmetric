@@ -41,6 +41,7 @@
     (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue({ id: SESSION_ID });
     (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
       id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null, widgetSessionId: SESSION_ID,
+      createdBy: "service-account-001", deletedAt: null,
     });
     (prisma.chat.update as jest.Mock).mockClear();
     (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
@@ -115,7 +116,11 @@ jest.mock("../services/templateService", () => ({
 }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn().mockResolvedValue({ value: "false" }), // DLP disabled
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the access layer;
+  // every other key stays "false" (DLP disabled).
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -166,7 +171,10 @@ jest.mock("../middleware/rbac", () => ({
   // the mock must export them (shadow no-op) or express throws at load.
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
-
+  // Phase 274 (plan 04): the widget service account has NO workspace role —
+  // accessService's creator branch (createdBy === service account) is what
+  // grants widget chat continuation.
+  resolveWorkspaceRole: jest.fn().mockResolvedValue(null),
 }));
 
 import request from "supertest";
@@ -510,6 +518,10 @@ describe("POST /api/internal/widget/chat/stream — SSE happy path", () => {
 
   it("scopes chatId continuation to the whitelisted workspace", async () => {
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+      widgetSessionId: SESSION_ID, createdBy: "service-account-001", deletedAt: null,
+    });
     (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
 
     const res = await request(app)
@@ -518,9 +530,11 @@ describe("POST /api/internal/widget/chat/stream — SSE happy path", () => {
       .send({ message: "continue", chatId: CHAT_ID });
 
     expect(res.status).toBe(200);
+    expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
     expect(prisma.chat.findFirst).toHaveBeenCalledWith({
       where: { id: CHAT_ID, workspaceId: WORKSPACE_ID },
     });
+    expect(prisma.chat.create).not.toHaveBeenCalled();
   });
 
   it("uses the primary whitelisted workspace when the widget has multiple workspaces", async () => {
@@ -756,6 +770,7 @@ describe("POST /api/internal/widget/chat/stream — response model pin (260831-h
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidgetWithModel);
     (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
       id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: "old-provider", model: "old-model",
+      widgetSessionId: SESSION_ID, createdBy: "service-account-001", deletedAt: null,
     });
     (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
 
@@ -783,7 +798,11 @@ describe("POST /api/internal/widget/chat/stream — DLP source tag (260829-ms8)"
     jest.clearAllMocks();
     seedPrismaForStream();
     (getSetting as jest.Mock).mockImplementation(
-      async (key: string) => ({ value: key === "DLP_ENABLED" ? "true" : "false" }),
+      async (key: string) => ({
+        value:
+          key === "ADMIN_PRIVACY_MODE" ? "explicit" :
+          key === "DLP_ENABLED" ? "true" : "false",
+      }),
     );
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
   });
@@ -858,6 +877,7 @@ describe("chat stream — attachedArchiveIds mirror gate (191-03 WR-01)", () => 
     (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
       id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
       attachedArchiveIds: ["00000000-0000-4000-8000-0000000000aa"],
+      createdBy: "jwt-user-001", deletedAt: null,
     });
     (prisma.chat.create as jest.Mock).mockImplementation(({ data }: { data: Record<string, unknown> }) => ({
       id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
@@ -924,6 +944,7 @@ describe("chat stream — attachedArchiveIds mirror gate (191-03 WR-01)", () => 
     (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
       id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
       attachedArchiveIds: ["00000000-0000-4000-8000-0000000000aa"],
+      createdBy: "jwt-user-001", deletedAt: null,
     });
     (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
     const { handleChatStream } = await import("../routes/chat");
@@ -1123,6 +1144,7 @@ describe("chat stream — session-thread reuse (261020-jaf)", () => {
     (prisma.chat.findFirst as jest.Mock).mockReset();
     (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
       id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null, widgetSessionId: SESSION_ID,
+      createdBy: "service-account-001", deletedAt: null,
     });
 
     const res = await request(app)
@@ -1144,25 +1166,25 @@ describe("chat stream — session-thread reuse (261020-jaf)", () => {
     expect(prisma.chat.create).not.toHaveBeenCalled();
   });
 
-  it("(b) client chatId does not resolve (deleted/foreign) → still falls back to the session thread, no fork", async () => {
+  it("(b) client chatId does not resolve (deleted/foreign) → 404 chat_not_found, no session fallback and no fork (Phase 274 D-05)", async () => {
     (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
     (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
     (prisma.chat.findFirst as jest.Mock).mockReset();
-    (prisma.chat.findFirst as jest.Mock)
-      // arm 1: by-id lookup misses
-      .mockResolvedValueOnce(null)
-      // arm 2: session resolution finds the visitor's thread
-      .mockResolvedValueOnce({ id: CHAT_ID, workspaceId: WORKSPACE_ID, widgetSessionId: SESSION_ID });
+    // arm 1: by-id lookup misses. The old fall-through to the session arm was
+    // removed by Phase 274: a supplied chatId that fails shared access must
+    // answer 404 without creating or continuing another chat.
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValueOnce(null);
 
     const res = await request(app)
       .post("/api/internal/widget/chat/stream")
       .set(streamHeaders())
       .send({ message: "hi", chatId: "00000000-0000-4000-8000-0000000000ff" }); // schema-valid UUID that never resolves
 
-    expect(res.status).toBe(200);
-    expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+    expect(res.status).toBe(404);
+    expect((res.body as { error: { code: string } }).error.code).toBe("chat_not_found");
     expect(prisma.chat.create).not.toHaveBeenCalled();
-    // The by-id arm stayed IDOR-scoped to the workspace...
+    // Only the by-id lookup ran (workspace-scoped); the session arm never ran.
+    expect((prisma.chat.findFirst as jest.Mock).mock.calls).toHaveLength(1);
     expect((prisma.chat.findFirst as jest.Mock).mock.calls[0][0].where).toEqual({
       id: "00000000-0000-4000-8000-0000000000ff",
       workspaceId: WORKSPACE_ID,
