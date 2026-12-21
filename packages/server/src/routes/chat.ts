@@ -11,6 +11,14 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 // flag persisted "true"). Chat GETs in chatTokens.ts/mcpPins.ts stay binary on
 // requireWorkspaceAccess (D-11 read half, v1.5 debt unchanged).
 import { requireWorkspaceWriteAccess } from "../middleware/rbac";
+// Phase 274 (D-04, D-05, D-06, D-07): shared access predicates — no inline
+// workspace-role or creator tri-checks in this route.
+import {
+  resolveAccessContext,
+  canAccessWorkspace,
+  canAccessChat,
+  type AccessContext,
+} from "../services/accessService";
 import { runAgent, runAgentStreaming } from "../agent/orchestrator";
 // Phase 207 (D-04): quota breach family — mapped 1:1 in both chat catches.
 import { QuotaError, resolveWidgetQuotaPrincipal } from "../services/quotaService";
@@ -71,7 +79,7 @@ import {
   requestActiveRunAbort,
   unregisterActiveRun,
 } from "../services/activeRunRegistry";
-import { sendInternalServerError } from "../utils/httpError";
+import { sendError, sendInternalServerError } from "../utils/httpError";
 
 // Phase 154 (CSW-02): chat route file map — each sub-file owns one domain.
 // chat.ts ← chatCrud.ts — rename/move/edit-message/link-archive mutations on chats.
@@ -370,10 +378,31 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     attachedDocumentIds ?? (attachedDocumentId ? [attachedDocumentId as string] : []);
 
   try {
-    // Get or create chat
+    // Phase 274 (D-07): privacy-aware workspace write gate — JWT entry point
+    // ONLY. The shared handleChatStream core is reused by internalWidget's
+    // service-account delegate and MUST NOT run this gate (its gate is the
+    // widget API key + DB workspace whitelist).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+
+    // Get or create chat (D-05): a supplied chatId must resolve shared access;
+    // absent, soft-deleted, foreign or inaccessible → one 404 chat_not_found
+    // and NO silent create. Full-row lookup (no narrow select).
     let chat;
     if (chatId) {
-      chat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
+      const existingChat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
+      if (!existingChat || !(await canAccessChat(ctx, existingChat, workspaceId))) {
+        sendError(res, 404, "chat_not_found", "Chat not found");
+        return;
+      }
+      chat = existingChat;
     }
 
     if (!chat) {
@@ -720,14 +749,42 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
 // Thin JWT wrapper over the shared handleChatStream core (260809-tuw): the
 // internal widget route (internalWidget.ts POST /chat/stream) reuses the same
 // handler with the widget-service account as the acting user.
-router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), (req: Request, res: Response) => {
-  // 260815-k5s: thread the body's archiveId (selected before the first
-  // message) as the 4th arg. `handleChatStream` validates the full body via
-  // `chatRequestSchema.safeParse` (line 426) — an invalid archiveId is
-  // rejected with 400 before reaching chat.create. `?? null` normalizes
-  // undefined to null so the existing `...(archiveId && { archiveId })`
-  // spread at line 489 omits the key (byte-identical to today when absent).
-  void handleChatStream(req, res, req.params.workspaceId as string, req.body?.archiveId ?? null);
+router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
+  const workspaceId = req.params.workspaceId as string;
+  try {
+    // Phase 274 (D-07): privacy-aware workspace write gate — JWT entry point
+    // ONLY (never inside the shared handleChatStream core, which the
+    // internalWidget service-account delegate calls directly).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+    // 260815-k5s: thread the body's archiveId (selected before the first
+    // message) as the 4th arg. `handleChatStream` validates the full body via
+    // `chatRequestSchema.safeParse` (line 426) — an invalid archiveId is
+    // rejected with 400 before reaching chat.create. `?? null` normalizes
+    // undefined to null so the existing `...(archiveId && { archiveId })`
+    // spread at line 489 omits the key (byte-identical to today when absent).
+    // Phase 274: the already-resolved AccessContext rides the trailing arg.
+    await handleChatStream(
+      req,
+      res,
+      workspaceId,
+      req.body?.archiveId ?? null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      ctx,
+    );
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
 });
 
 /**
@@ -743,7 +800,7 @@ router.post("/:workspaceId/chat/stream", requireWorkspaceWriteAccess(), (req: Re
  *   WidgetWorkspace rows (IDOR-safe — never client-supplied)
  */
 export async function handleChatStream(req: Request, res: Response, workspaceId: string, archiveId?: string | null, locale?: string, widgetModel?: { providerId?: string | null; model?: string | null; systemPrompt?: string | null; systemPromptIsCustom?: boolean }, chatName?: string, // Quick 261020-gf5: the per-widget cost-attribution override (the widget row's costAttributionUserId — threaded from the internal route, never client-influenced; the JWT route never sends it).
- widgetCostAttributionUserId?: string | null): Promise<void> {
+ widgetCostAttributionUserId?: string | null, accessCtx?: AccessContext): Promise<void> {
   const parsed = chatRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -770,6 +827,67 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
   // 6th arg → effective* === body values (byte-identical legacy behavior).
   const effectiveProviderId = providerId || widgetModel?.providerId || undefined;
   const effectiveModel = model || widgetModel?.model || undefined;
+
+  // Phase 274 (D-06, D-07): reuse the caller's pre-resolved access context when
+  // provided (the JWT route wrapper resolves it for the workspace write gate).
+  // The internalWidget delegate path resolves its own service-account
+  // self-scope here with NO workspace role and NO workspace write gate — the
+  // widget gate remains the API key + DB workspace whitelist.
+  const ctx = accessCtx ?? (await resolveAccessContext({
+    userId: req.userId!,
+    user: req.user,
+    organizationId: req.organizationId,
+  }));
+
+  // Phase 274 (D-05, D-06): resolve the chat BEFORE the SSE headers are
+  // flushed so an absent, soft-deleted, foreign or inaccessible supplied
+  // chatId answers a plain 404 chat_not_found and NEVER silently creates a
+  // chat or falls through to the widget-session arm (T-274-05).
+  // 261020-jaf: the session id is HOISTED above get-or-create — it now
+  // participates in chat RESOLUTION (was append-only since Phase 232
+  // COST-02). JWT path: header absent → every step below stays inert.
+  const widgetSessionIdHeader = req.headers["x-widget-session-id"] as string | undefined;
+  type ChatRow = NonNullable<Awaited<ReturnType<typeof prisma.chat.findFirst>>>;
+  let chat: ChatRow | null = null;
+  try {
+    // 1) client-supplied chatId — workspace-scoped full-row lookup (no narrow
+    //    select so createdBy/deletedAt/widgetSessionId are available).
+    if (chatId) {
+      chat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
+      const sessionMismatch =
+        Boolean(widgetSessionIdHeader) &&
+        (chat as { widgetSessionId?: string | null } | null)?.widgetSessionId !== widgetSessionIdHeader;
+      if (!chat || !(await canAccessChat(ctx, chat, workspaceId)) || sessionMismatch) {
+        sendError(res, 404, "chat_not_found", "Chat not found");
+        return;
+      }
+    }
+
+    // 2) 261020-jaf (one-thread-per-visitor-session): the widget client does
+    //    not always know the chatId at POST time — a rapid second send
+    //    outruns the first stream's `chat` event, and a restored session may
+    //    arrive without a preserved chat map. Creating on a missing chatId
+    //    spawned the "one chat per question / per reload" rows. When the
+    //    proxy supplies the visitor's WidgetSession id, CONTINUE that
+    //    session's current thread (its latest non-deleted chat —
+    //    withSoftDelete filters deleted rows; workspace-scoped to the
+    //    whitelist arm) instead of forking a new one. The resolved chat still
+    //    passes canAccessChat: a legacy NULL-createdBy widget chat fails
+    //    closed with 404 (D-02 residual gap, D-06).
+    if (!chat && widgetSessionIdHeader) {
+      chat = await prisma.chat.findFirst({
+        where: { widgetSessionId: widgetSessionIdHeader, workspaceId },
+        orderBy: { updatedAt: "desc" },
+      });
+      if (chat && !(await canAccessChat(ctx, chat, workspaceId))) {
+        sendError(res, 404, "chat_not_found", "Chat not found");
+        return;
+      }
+    }
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+    return;
+  }
 
   // Set SSE headers
   res.setHeader("Content-Type", "text/event-stream");
@@ -805,35 +923,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
   };
 
   try {
-    // Get or create chat
-    let chat;
-    // 261020-jaf: the session id is HOISTED above get-or-create — it now
-    // participates in chat RESOLUTION (was append-only since Phase 232
-    // COST-02). JWT path: header absent → every step below stays inert.
-    const widgetSessionIdHeader = req.headers["x-widget-session-id"] as string | undefined;
-
-    // 1) client-supplied chatId — workspace-scoped (IDOR: a foreign chat id
-    //    never resolves, falls through to the session arms below).
-    if (chatId) {
-      chat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
-    }
-
-    // 2) 261020-jaf (one-thread-per-visitor-session): the widget client does
-    //    not always know the chatId at POST time — a rapid second send
-    //    outruns the first stream's `chat` event, and a restored session may
-    //    arrive without a preserved chat map. Creating on a missing chatId
-    //    spawned the "one chat per question / per reload" rows. When the
-    //    proxy supplies the visitor's WidgetSession id, CONTINUE that
-    //    session's current thread (its latest non-deleted chat —
-    //    withSoftDelete filters deleted rows; workspace-scoped to the
-    //    whitelist arm) instead of forking a new one.
-    if (!chat && widgetSessionIdHeader) {
-      chat = await prisma.chat.findFirst({
-        where: { widgetSessionId: widgetSessionIdHeader, workspaceId },
-        orderBy: { updatedAt: "desc" },
-      });
-    }
-
+    // Chat already resolved/validated before the SSE headers were flushed
+    // (Phase 274). Absent chatId → create (on the JWT path the workspace
+    // write gate already passed; on the widget path the whitelist workspace
+    // is the gate).
     if (!chat) {
       chat = await prisma.chat.create({
         data: {
@@ -862,9 +955,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       });
     }
 
+    // TS: the create branch above always yields a row; `activeChat` is the
+    // const alias TS keeps non-null inside closures (a bare test stub that
+    // returns undefined still surfaces through the outer catch, as before).
+    const activeChat = chat as ChatRow;
+
     // Phase 10 fix: make this run abortable from an explicit stop request.
-    registerActiveRun(chat.id, req.userId!, abortController);
-    res.on("close", () => unregisterActiveRun(chat.id, abortController));
+    registerActiveRun(activeChat.id, req.userId!, abortController);
+    res.on("close", () => unregisterActiveRun(activeChat.id, abortController));
 
     // Phase 232 (COST-02, D-01): attach the widget session — the widget delegate's
     // X-Widget-Session-Id header carries the SESSION ID (the widget's chat route
@@ -1444,25 +1542,25 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       const titleOn = (await getSetting("auto_title_enabled")).value === "true";
       const tagsOn = (await getSetting("auto_tags_enabled")).value === "true";
       if (batchEnabled && titleOn && tagsOn) {
-        void generateBatchedTitleTagsAndFollowUps(chat.id, assistantMessage.id, message, fullResponse).catch(
+        void generateBatchedTitleTagsAndFollowUps(activeChat.id, assistantMessage.id, message, fullResponse).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Batched generation failed", {
-              chatId: chat.id,
+              chatId: activeChat.id,
               error: err instanceof Error ? err.message : String(err),
             }),
         );
       } else {
-        void generateAutoTitle(chat.id, message, fullResponse).catch((err: unknown) =>
+        void generateAutoTitle(activeChat.id, message, fullResponse).catch((err: unknown) =>
           logger.warn("[post-proc] Auto title generation failed", {
-            chatId: chat.id,
+            chatId: activeChat.id,
             error: err instanceof Error ? err.message : String(err),
           }),
         );
         // D-06: Tag + follow-up gen — fire-and-forget, parallel with title gen.
-        void generateTagsAndFollowUps(chat.id, assistantMessage.id, message, fullResponse).catch(
+        void generateTagsAndFollowUps(activeChat.id, assistantMessage.id, message, fullResponse).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Tag/follow-up generation failed", {
-              chatId: chat.id,
+              chatId: activeChat.id,
               error: err instanceof Error ? err.message : String(err),
             }),
         );
@@ -1607,10 +1705,18 @@ router.post(
       res.status(400).json({ error: "invalid_params" });
       return;
     }
+    // Phase 274 (D-04, D-05): shared chat access check — a missing or
+    // inaccessible chat returns the existing 404 chat_not_found. Full-row
+    // lookup (no narrow select) so canAccessChat reads createdBy/deletedAt.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
     const chat = await prisma.chat.findFirst({
       where: { id: chatId, workspaceId },
     });
-    if (!chat) {
+    if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
       res.status(404).json({ error: "chat_not_found" });
       return;
     }
