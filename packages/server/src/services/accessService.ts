@@ -49,6 +49,28 @@ export interface AccessContext {
   /** True only when the mode is `full` AND the actor is an admin (D-07). */
   bypassAdmin: boolean;
   scope: VisibilityScope;
+  /**
+   * True for the shared widget/connector service account
+   * (`widget-service@system` / `widget-service`). It has no workspace role,
+   * grant or project ownership; service-account agent runs stay scoped to the
+   * resolved workspace (D-02/D-06) instead of evaluating an empty user
+   * predicate.
+   */
+  isServiceAccount: boolean;
+}
+
+const SERVICE_ACCOUNT_USERNAMES = new Set(["widget-service"]);
+const SERVICE_ACCOUNT_EMAILS = new Set(["widget-service@system"]);
+
+function isServiceAccountUser(user: unknown): boolean {
+  if (!user || typeof user !== "object") return false;
+  const candidate = user as { username?: unknown; email?: unknown };
+  return (
+    (typeof candidate.username === "string" &&
+      SERVICE_ACCOUNT_USERNAMES.has(candidate.username)) ||
+    (typeof candidate.email === "string" &&
+      SERVICE_ACCOUNT_EMAILS.has(candidate.email))
+  );
 }
 
 type DocumentWithWorkspace = Prisma.DocumentGetPayload<{
@@ -105,6 +127,8 @@ export async function resolveAccessContext(actor: AccessActor): Promise<AccessCo
     resolvedUser = await prisma.user.findUnique({
       where: { id: actor.userId },
       select: {
+        username: true,
+        email: true,
         roles: {
           select: {
             role: {
@@ -128,6 +152,7 @@ export async function resolveAccessContext(actor: AccessActor): Promise<AccessCo
     isAdmin: actorIsAdmin,
     bypassAdmin: mode === "full" && actorIsAdmin,
     scope,
+    isServiceAccount: isServiceAccountUser(resolvedUser),
   };
 }
 

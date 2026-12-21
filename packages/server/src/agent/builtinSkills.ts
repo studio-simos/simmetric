@@ -210,8 +210,12 @@ registerSkill({
       // (both FTS and vector legs arrive fused in `results`). Archive
       // pseudo-workspace legs — `source === "archive"` or an
       // `archive:<id>` sourceWorkspaceId — have no Document rows and pass
-      // through untouched. If the filter query throws, drop workspace results
-      // fail-closed and keep archive results (T-274-11).
+      // through untouched. The service-account actor (widget/connector agent
+      // runs) carries no workspace role/grant/ownership, so its grounding is
+      // scoped to the workspace instead of an empty per-user predicate
+      // (fail-open *within* the resolved workspace only). If the filter query
+      // throws, drop workspace results fail-closed and keep archive results
+      // (T-274-11).
       if (results.length > 0) {
         const isArchiveResult = (r: HybridSearchResult) =>
           r.source === "archive" ||
@@ -230,8 +234,11 @@ registerSkill({
           if (docIds.length > 0) {
             try {
               const ctx = await resolveAccessContext({ userId: params.userId });
+              const accessFilter: Prisma.DocumentWhereInput = ctx.isServiceAccount
+                ? { deletedAt: null, workspaceId }
+                : documentAccessWhere(ctx);
               const allowedDocs = await prisma.document.findMany({
-                where: { AND: [{ id: { in: docIds } }, documentAccessWhere(ctx)] },
+                where: { AND: [{ id: { in: docIds } }, accessFilter] },
                 select: { id: true },
               });
               for (const doc of allowedDocs ?? []) allowedIds.add(doc.id);

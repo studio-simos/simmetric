@@ -86,7 +86,11 @@ const regularUser = {
     },
   ],
 };
-const serviceAccountUser = { id: SERVICE_ACCOUNT_ID, roles: [] };
+const serviceAccountUser = {
+  id: SERVICE_ACCOUNT_ID,
+  username: "widget-service",
+  roles: [],
+};
 
 const mockedGetSetting = getSetting as jest.Mock;
 const mockedResolveRole = resolveWorkspaceRole as jest.Mock;
@@ -176,6 +180,7 @@ describe("resolveAccessContext", () => {
     expect(ctx.mode).toBe("full");
     expect(ctx.isAdmin).toBe(true);
     expect(ctx.bypassAdmin).toBe(true);
+    expect(ctx.isServiceAccount).toBe(false);
     expect(ctx.scope).toEqual({ visibleUserIds: null });
   });
 
@@ -201,6 +206,8 @@ describe("resolveAccessContext", () => {
     expect(prisma.user.findUnique).toHaveBeenCalledWith({
       where: { id: SERVICE_ACCOUNT_ID },
       select: {
+        username: true,
+        email: true,
         roles: {
           select: {
             role: {
@@ -215,6 +222,7 @@ describe("resolveAccessContext", () => {
     });
     expect(ctx.isAdmin).toBe(false);
     expect(ctx.bypassAdmin).toBe(false);
+    expect(ctx.isServiceAccount).toBe(true);
     expect(ctx.scope.visibleUserIds).toEqual([SERVICE_ACCOUNT_ID]);
   });
 

@@ -194,6 +194,44 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(arg.select).toEqual({ id: true });
   });
 
+  it("keeps workspace-scoped grounding for the service-account actor (connector/widget runs)", async () => {
+    const SERVICE_ACCOUNT_ID = "service-account-274";
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      id: SERVICE_ACCOUNT_ID,
+      username: "widget-service",
+      roles: [],
+      permissionOverrides: [],
+    });
+    (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
+      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
+      return Promise.resolve(requested.map((id) => ({ id })));
+    });
+    mockedHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("conn-1", ALLOWED_DOC, "both", "CONNECTOR-CONTENT"),
+      makeWorkspaceResult("conn-2", DENIED_FTS_DOC, "fts", "CONNECTOR-CONTENT-2"),
+    ]);
+
+    const skill = getSkill("rag_search");
+    if (!skill) throw new Error("rag_search skill not registered");
+    const result = (await skill.execute(
+      baseParams({ userId: SERVICE_ACCOUNT_ID }),
+    )) as SkillResult;
+
+    expect(result.success).toBe(true);
+    expect(result.sources).toHaveLength(2);
+    expect(result.data as string).toContain("CONNECTOR-CONTENT");
+    // The service account has no role/grant/ownership: the filter is the
+    // workspace scope (never the empty per-user OR arms).
+    const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where.AND[0]).toEqual({
+      id: { in: [ALLOWED_DOC, DENIED_FTS_DOC] },
+    });
+    expect(arg.where.AND[1]).toEqual({
+      deletedAt: null,
+      workspaceId: WORKSPACE_ID,
+    });
+  });
+
   it("archive union results pass through untouched and are never sent through the document filter", async () => {
     mockedHybridSearch.mockResolvedValueOnce([
       makeWorkspaceResult("allowed", ALLOWED_DOC, "both", "ALLOWED-CONTENT"),
