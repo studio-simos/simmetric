@@ -136,4 +136,39 @@ describe("ModelSelector", () => {
     expect(within(list).getByText("Sonnet")).toBeInTheDocument();
     expect(within(list).getByText("claude-sonnet-5")).toBeInTheDocument();
   });
+
+  it("mostra il badge Locale/Cloud solo per i modelli Ollama nelle righe", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: /Scegli il modello/ }));
+    const list = screen.getByRole("dialog");
+
+    const sonnetRow = within(list).getByText("Sonnet").closest("[cmdk-item]");
+    expect(sonnetRow).not.toBeNull();
+    expect(sonnetRow).not.toHaveTextContent("Locale");
+    expect(sonnetRow).not.toHaveTextContent("Cloud");
+
+    const llamaRow = within(list).getByText("llama3").closest("[cmdk-item]") as HTMLElement | null;
+    expect(llamaRow).not.toBeNull();
+    if (llamaRow !== null) {
+      expect(within(llamaRow).queryByText("Locale")).not.toBeNull();
+    }
+    expect(within(list).getAllByText("Locale")).toHaveLength(1);
+    expect(within(list).queryByText("Cloud")).toBeNull();
+  });
+
+  it("mostra il badge e il nome accessibile del trigger per un modello Ollama", () => {
+    const ollama = models.find((entry) => entry.name === "llama3") ?? null;
+    setup(ollama);
+    const trigger = screen.getByRole("button", { name: /Scegli il modello/ });
+    expect(trigger.getAttribute("aria-label")).toBe("Scegli il modello: llama3, Locale");
+    expect(trigger).toHaveTextContent("llama3");
+    expect(trigger).toHaveTextContent("Locale");
+  });
+
+  it("non mostra il badge di località sul trigger per un modello non Ollama", () => {
+    setup(models[0] ?? null);
+    const trigger = screen.getByRole("button", { name: /Scegli il modello.*Sonnet/ });
+    expect(trigger).not.toHaveTextContent("Locale");
+    expect(trigger).not.toHaveTextContent("Cloud");
+  });
 });
