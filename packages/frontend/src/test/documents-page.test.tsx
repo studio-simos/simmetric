@@ -66,30 +66,40 @@ const archiveRow = {
   updatedAt: "2026-11-03T10:00:00Z",
 };
 
-const DEFAULT_PERMISSIONS = ["document:delete", "document:write", "archive:write"];
+const DEFAULT_PERMISSIONS = [
+  "document:read",
+  "document:delete",
+  "document:write",
+  "archive:write",
+];
 
 interface RenderOptions {
   body?: unknown;
   workspaces?: unknown[] | "pending" | "error";
+  me?: "pending";
   sections?: string[];
   permissions?: string[];
   archives?: unknown[] | "error";
   bulkDeleteResult?: unknown;
+  documentsStatus?: number;
   noRetry?: boolean;
 }
 
 function renderPage({
   body = rows,
   workspaces = [{ id: "w1", name: "A" }],
+  me,
   sections = ["documents", "uploads"],
   permissions = DEFAULT_PERMISSIONS,
   archives = [archiveRow],
   bulkDeleteResult = { deleted: ["d1"], failed: [] },
+  documentsStatus,
   noRetry = false,
 }: RenderOptions = {}) {
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/auth/me")) {
+      if (me === "pending") return new Promise(() => {});
       return Promise.resolve(
         ok({
           id: "u1",
@@ -122,8 +132,17 @@ function renderPage({
       }
       return Promise.resolve(ok(workspaces));
     }
-    if (url.endsWith("/api/documents")) return Promise.resolve(ok(body));
-    if (url.includes("/documents?workspaceId=w1")) return Promise.resolve(ok(body));
+    const documentsResponse =
+      documentsStatus !== undefined
+        ? Promise.resolve({
+            ok: false,
+            status: documentsStatus,
+            statusText: "Forbidden",
+            json: async () => ({ error: { code: "forbidden", message: "Insufficient permissions" } }),
+          } as Response)
+        : Promise.resolve(ok(body));
+    if (url.endsWith("/api/documents")) return documentsResponse;
+    if (url.includes("/documents?workspaceId=w1")) return documentsResponse;
     if (url.includes("/documents/bulk-delete")) {
       return Promise.resolve(ok(bulkDeleteResult));
     }
@@ -283,7 +302,11 @@ describe("DocumentsPage", () => {
   });
 
   it("mostra lo switch admin e la colonna workspace", async () => {
-    renderPage({ sections: ["documents"], permissions: ["admin:settings"], archives: [] });
+    renderPage({
+      sections: ["documents"],
+      permissions: ["admin:settings", "document:read"],
+      archives: [],
+    });
     const toggle = await screen.findByLabelText(/tutti i workspace/i);
     fireEvent.click(toggle);
     expect(await screen.findByText("Workspace")).toBeInTheDocument();
@@ -291,7 +314,7 @@ describe("DocumentsPage", () => {
   });
 
   it("non mostra lo switch a chi non è admin", async () => {
-    renderPage({ sections: ["documents"], permissions: [] });
+    renderPage({ sections: ["documents"], permissions: ["document:read"] });
     await screen.findByText("Manuale.pdf");
     expect(screen.queryByLabelText(/tutti i workspace/i)).toBeNull();
   });
@@ -303,9 +326,42 @@ describe("DocumentsPage", () => {
   });
 
   it("l'eliminazione singola resta disponibile per chi ha document:delete", async () => {
-    renderPage({ permissions: ["document:delete"] });
+    renderPage({ permissions: ["document:read", "document:delete"] });
     fireEvent.click(await screen.findByRole("button", { name: /elimina/i }));
     await screen.findByRole("alertdialog");
+  });
+
+  it("senza document:read mostra il permesso mancante e nessuna riga", async () => {
+    renderPage({ permissions: ["document:delete", "document:write"], body: rows });
+    expect(await screen.findByText(/Non hai il permesso di leggere i documenti/)).toBeTruthy();
+    expect(screen.queryByText("Manuale.pdf")).toBeNull();
+    expect(screen.queryByRole("link", { name: /apri/i })).toBeNull();
+  });
+
+  it("un 403 dall'elenco mostra il permesso mancante, non l'errore generico", async () => {
+    renderPage({ documentsStatus: 403, noRetry: true });
+    expect(await screen.findByText(/Non hai il permesso di leggere i documenti/)).toBeTruthy();
+    expect(screen.queryByText(/Impossibile caricare la conoscenza/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Riprova/ })).toBeNull();
+  });
+
+  it("mentre /auth/me è in caricamento mostra lo skeleton e non il permesso mancante", async () => {
+    renderPage({ me: "pending" });
+    expect(await screen.findByRole("status")).toBeTruthy();
+    expect(screen.queryByText(/Non hai il permesso di leggere i documenti/)).toBeNull();
+  });
+
+  it("con document:read mostra il link di apertura e mantiene gli altri gate", async () => {
+    renderPage({
+      permissions: ["document:read"],
+      sections: ["documents"],
+      body: [{ ...rows[0], status: "processing", progress: 40 }],
+    });
+    const link = await screen.findByRole("link", { name: /apri/i });
+    expect(link.getAttribute("href")).toContain("/documents/d1");
+    expect(screen.queryByRole("button", { name: /elimina/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /annulla/i })).toBeNull();
+    expect(screen.queryByText("Carica file")).toBeNull();
   });
 
   it("blocca la copia senza archivi scrivibili", async () => {

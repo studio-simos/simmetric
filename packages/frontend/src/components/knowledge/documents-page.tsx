@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import { ApiError } from "@/lib/api";
 import type { DocumentSummary } from "@/lib/document-types";
 import { useMenuSections, useMe } from "@/queries/use-auth";
 import { useArchives } from "@/queries/use-archives";
@@ -49,6 +50,7 @@ export function DocumentsPage() {
   const [copyOpen, setCopyOpen] = useState(false);
 
   const permissions = meQuery.data?.permissions ?? [];
+  const canRead = permissions.includes("document:read");
   const isAdmin = permissions.includes("admin:settings");
   const canDelete = permissions.includes("document:delete");
   const canCancel = permissions.includes("document:write");
@@ -72,6 +74,8 @@ export function DocumentsPage() {
   // admin's all-workspaces view does not need one.
   const noWorkspace = workspacesQuery.isSuccess && workspaceId === null && !allWorkspaces;
 
+  const documentsForbidden =
+    documentsQuery.error instanceof ApiError && documentsQuery.error.status === 403;
   const documents = documentsQuery.data ?? [];
   const normalized = query.trim().toLowerCase();
   const filtered = normalized
@@ -181,7 +185,7 @@ export function DocumentsPage() {
           ) : null}
         </div>
 
-        {workspacesLoading ? (
+        {workspacesLoading || meQuery.isLoading ? (
           <div role="status" aria-label={t("common.loading")} className="space-y-2">
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
@@ -197,6 +201,10 @@ export function DocumentsPage() {
         ) : noWorkspace ? (
           <p className="py-10 text-center text-sm text-muted-foreground">
             {t("knowledge.documents.noWorkspace")}
+          </p>
+        ) : !canRead || documentsForbidden ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">
+            {t("knowledge.documents.noReadPermission")}
           </p>
         ) : documentsQuery.isLoading ? (
           <div className="space-y-2">
@@ -257,6 +265,7 @@ export function DocumentsPage() {
               onCancel={handleCancel}
               cancellingId={cancellingId}
               onDelete={(document) => deleteDocument.mutate(document.id)}
+              canRead={canRead}
               canDelete={canDelete}
               canCancel={canCancel}
               showWorkspace={showWorkspace}

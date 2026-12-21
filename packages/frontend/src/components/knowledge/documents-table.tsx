@@ -50,6 +50,7 @@ export function DocumentsTable({
   onCancel,
   cancellingId,
   onDelete,
+  canRead,
   canDelete,
   canCancel,
   showWorkspace,
@@ -62,6 +63,7 @@ export function DocumentsTable({
   onCancel: (document: DocumentSummary) => void;
   cancellingId: string | null;
   onDelete: (document: DocumentSummary) => void;
+  canRead: boolean;
   canDelete: boolean;
   canCancel: boolean;
   showWorkspace: boolean;
@@ -153,11 +155,13 @@ export function DocumentsTable({
                         : t("knowledge.documents.cancel")}
                     </Button>
                   ) : null}
-                  <Button asChild variant="ghost" size="sm">
-                    <Link to="/documents/$documentId" params={{ documentId: document.id }}>
-                      {t("knowledge.documents.view")}
-                    </Link>
-                  </Button>
+                  {canRead ? (
+                    <Button asChild variant="ghost" size="sm">
+                      <Link to="/documents/$documentId" params={{ documentId: document.id }}>
+                        {t("knowledge.documents.view")}
+                      </Link>
+                    </Button>
+                  ) : null}
                   {canDelete ? (
                     <Button
                       type="button"
