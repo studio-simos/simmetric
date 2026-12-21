@@ -561,7 +561,6 @@
   "strumenti.breadcrumb.root": "Tools",
   "model.picker.title": "Choose model",
   "model.picker.subtitle": "The chosen model applies to new chats; every existing chat keeps its own.",
-  "model.picker.local": "local",
   "model.picker.serverDefault": "server default",
   "model.picker.saved": "Active model updated.",
   "model.picker.cleared": "Back to the server default.",

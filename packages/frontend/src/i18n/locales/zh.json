@@ -561,7 +561,6 @@
   "strumenti.breadcrumb.root": "工具",
   "model.picker.title": "选择模型",
   "model.picker.subtitle": "所选模型适用于新对话；每个现有对话保留自己的模型。",
-  "model.picker.local": "本地",
   "model.picker.serverDefault": "服务器默认",
   "model.picker.saved": "活动模型已更新。",
   "model.picker.cleared": "已恢复为服务器默认。",

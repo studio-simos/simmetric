@@ -579,7 +579,6 @@
   "strumenti.breadcrumb.root": "Инструменты",
   "model.picker.title": "Выбрать модель",
   "model.picker.subtitle": "Выбранная модель применяется к новым чатам; каждый существующий чат сохраняет свою.",
-  "model.picker.local": "локальная",
   "model.picker.serverDefault": "по умолчанию на сервере",
   "model.picker.saved": "Активная модель обновлена.",
   "model.picker.cleared": "Возвращено к серверной модели по умолчанию.",

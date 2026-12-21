@@ -570,7 +570,6 @@
   "strumenti.breadcrumb.root": "Ferramentas",
   "model.picker.title": "Escolher modelo",
   "model.picker.subtitle": "O modelo escolhido vale para novos chats; cada chat existente mantém o seu.",
-  "model.picker.local": "local",
   "model.picker.serverDefault": "padrão do servidor",
   "model.picker.saved": "Modelo ativo atualizado.",
   "model.picker.cleared": "De volta ao padrão do servidor.",

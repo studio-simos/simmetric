@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { Check } from "lucide-react";
 
 import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
+import { ModelLocalityBadge } from "@/components/chat/model-locality-badge";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
@@ -105,10 +106,12 @@ export function ModelPickerPage() {
                         <span className="block text-sm font-medium">
                           {model.displayName ?? model.name}
                         </span>
-                        <span className="block text-xs text-muted-foreground">
-                          {model.providerName}
-                          {model.isLocal ? ` · ${t("model.picker.local")}` : ""}
-                          {model.isDefault ? ` · ${t("model.picker.serverDefault")}` : ""}
+                        <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          <span>{model.providerName}</span>
+                          <ModelLocalityBadge model={model} />
+                          {model.isDefault ? (
+                            <span>· {t("model.picker.serverDefault")}</span>
+                          ) : null}
                         </span>
                       </span>
                     </button>

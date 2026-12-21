@@ -68,6 +68,27 @@ const PROVIDERS = [
       },
     ],
   },
+  {
+    id: "p2",
+    name: "Anthropic",
+    type: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    isEnabled: true,
+    isValid: true,
+    models: [
+      {
+        id: "m4",
+        name: "claude-sonnet-5",
+        displayName: "Claude Sonnet",
+        isEnabled: true,
+        isAvailable: true,
+        isEmbedding: false,
+        isOcr: false,
+        isDefault: false,
+        capabilities: ["chat"],
+      },
+    ],
+  },
 ];
 
 beforeEach(() => {
@@ -125,6 +146,22 @@ it("applica la preferenza salvata dopo il mount", async () => {
   const preferred = await screen.findByRole("button", { name: /GLM 4\.5/ });
   await waitFor(() => expect(preferred).toHaveAttribute("aria-pressed", "true"));
   expect(screen.getByRole("button", { name: /GLM 5\.3/ })).toHaveAttribute("aria-pressed", "false");
+});
+
+it("mostra il badge Cloud per i modelli Ollama e nessun badge per gli altri provider", async () => {
+  renderPage();
+
+  const glm = await screen.findByRole("button", { name: /GLM 5\.3/ });
+  expect(glm).toHaveTextContent("Cloud");
+  expect(glm).toHaveTextContent("predefinito del server");
+
+  const anthropic = await screen.findByRole("button", { name: /Claude Sonnet/ });
+  expect(anthropic).not.toHaveTextContent("Cloud");
+  expect(anthropic).not.toHaveTextContent("Locale");
+
+  expect(screen.getAllByText("Cloud")).toHaveLength(2);
+  expect(screen.queryByText("locale")).toBeNull();
+  expect(screen.queryByText("local")).toBeNull();
 });
 
 it("non legge localStorage durante il render server", () => {

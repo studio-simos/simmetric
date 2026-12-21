@@ -570,7 +570,6 @@
   "strumenti.breadcrumb.root": "Outils",
   "model.picker.title": "Choisir le modèle",
   "model.picker.subtitle": "Le modèle choisi s'applique aux nouveaux chats ; chaque chat existant conserve le sien.",
-  "model.picker.local": "local",
   "model.picker.serverDefault": "par défaut du serveur",
   "model.picker.saved": "Modèle actif mis à jour.",
   "model.picker.cleared": "Retour au modèle par défaut du serveur.",

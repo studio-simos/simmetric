@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -44,6 +44,22 @@ const PROVIDERS = [
       { id: "m3", name: "glm-4.5", displayName: "GLM 4.5", isEnabled: true, isAvailable: true },
     ],
   },
+  {
+    id: "p2",
+    name: "Anthropic",
+    type: "anthropic",
+    isEnabled: true,
+    isValid: true,
+    models: [
+      {
+        id: "m4",
+        name: "claude-sonnet-5",
+        displayName: "Claude Sonnet",
+        isEnabled: true,
+        isAvailable: true,
+      },
+    ],
+  },
 ];
 
 const WORKSPACES = [{ id: "w1", name: "Emilaro", projectId: "p1", projectName: "Progetto" }];
@@ -57,8 +73,16 @@ function respond(workspaces: unknown[]) {
   });
 }
 
+// cmdk measures its list in the browser; jsdom has neither API.
+class NoopResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 beforeEach(() => {
   window.localStorage.clear();
+  vi.stubGlobal("ResizeObserver", NoopResizeObserver);
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
   setToken("jwt");
@@ -127,6 +151,34 @@ it("applica la preferenza salvata dopo il mount su entrambi i riquadri", async (
 
   await waitFor(() =>
     expect(screen.getAllByRole("button", { name: /GLM 4\.5/ })).toHaveLength(2),
+  );
+});
+
+it("apre il selettore di un riquadro con il badge Cloud per i modelli Ollama", async () => {
+  respond(WORKSPACES);
+  renderPage();
+
+  const triggers = await screen.findAllByRole("button", { name: /Scegli il modello/ });
+  expect(triggers.length).toBeGreaterThan(0);
+  fireEvent.click(triggers[0]!);
+
+  const list = await screen.findByRole("dialog");
+  expect(within(list).getAllByText("Cloud")).toHaveLength(2);
+
+  const glmRow = within(list).getByText("GLM 4.5").closest("[cmdk-item]");
+  expect(glmRow).not.toBeNull();
+  expect(glmRow).toHaveTextContent("Cloud");
+
+  const anthropicRow = within(list).getByText("Claude Sonnet").closest("[cmdk-item]");
+  expect(anthropicRow).not.toBeNull();
+  expect(anthropicRow).not.toHaveTextContent("Cloud");
+  expect(anthropicRow).not.toHaveTextContent("Locale");
+
+  fireEvent.click(within(list).getByText("GLM 4.5"));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: /Scegli il modello: GLM 4\.5, Cloud/ }),
+    ).toBeInTheDocument(),
   );
 });
 
