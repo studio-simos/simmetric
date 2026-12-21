@@ -111,12 +111,23 @@ function makeClient(): QueryClient {
 
 function renderComposer(overrides: Partial<ComposerProps> = {}) {
   const props = baseProps(overrides);
-  const view = render(
-    <QueryClientProvider client={makeClient()}>
-      <Composer {...props} />
-    </QueryClientProvider>,
+  const client = makeClient();
+  const element = (next: ComposerProps) => (
+    <QueryClientProvider client={client}>
+      <Composer {...next} />
+    </QueryClientProvider>
   );
-  return { props, container: document.body, unmount: view.unmount };
+  const view = render(element(props));
+  return {
+    props,
+    container: document.body,
+    unmount: view.unmount,
+    rerender: (next: Partial<ComposerProps> = {}) => {
+      const nextProps = baseProps({ ...overrides, ...next });
+      view.rerender(element(nextProps));
+      return nextProps;
+    },
+  };
 }
 
 /**
@@ -641,5 +652,102 @@ describe("Composer", () => {
       "aria-activedescendant",
       "skills-palette-option-riassumi",
     );
+  });
+});
+
+describe("Composer draft persistence", () => {
+  const scopeC1 = { userId: "u1", workspaceId: "w1", chatId: "c1" };
+  const keyC1 = "chatComposer:u1:w1:c1";
+  const keyC2 = "chatComposer:u1:w1:c2";
+
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("restores a saved draft after mount without clearing it", async () => {
+    localStorage.setItem(keyC1, "Bozza salvata");
+    renderComposer({ draftScope: scopeC1 });
+
+    await waitFor(() => expect(textarea().value).toBe("Bozza salvata"));
+    expect(localStorage.getItem(keyC1)).toBe("Bozza salvata");
+  });
+
+  it("persists every change under user+workspace+chat", () => {
+    renderComposer({ draftScope: scopeC1 });
+
+    fireEvent.change(textarea(), { target: { value: "Sto scrivendo" } });
+
+    expect(localStorage.getItem(keyC1)).toBe("Sto scrivendo");
+    expect(localStorage.getItem("chatComposer:u1:w1:new")).toBeNull();
+  });
+
+  it("clears value and stored draft after a successful send", async () => {
+    const { props } = renderComposer({ draftScope: scopeC1 });
+    const box = textarea();
+
+    fireEvent.change(box, { target: { value: "Ciao" } });
+    await waitFor(() => expect(localStorage.getItem(keyC1)).toBe("Ciao"));
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(props.onSend).toHaveBeenCalledWith("Ciao");
+    expect(box.value).toBe("");
+    expect(localStorage.getItem(keyC1)).toBeNull();
+  });
+
+  it("retains value and stored draft when the send is blocked", () => {
+    const { props } = renderComposer({ draftScope: scopeC1, sendBlocked: true });
+    const box = textarea();
+
+    fireEvent.change(box, { target: { value: "Bozza" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(props.onSend).not.toHaveBeenCalled();
+    expect(box.value).toBe("Bozza");
+    expect(localStorage.getItem(keyC1)).toBe("Bozza");
+  });
+
+  it("retains value and stored draft when a skill invocation fails to parse", async () => {
+    const requiredSkill = makeSkill({
+      slug: "riassumi",
+      inputSchema: {
+        properties: { testo: { type: "string" } },
+        required: ["testo"],
+      },
+    });
+    const { props } = await renderComposerRouted({
+      invocableSkills: [requiredSkill],
+      draftScope: scopeC1,
+    });
+    const box = textarea();
+
+    fireEvent.change(box, { target: { value: "/riassumi " } });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(props.onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(box.value).toBe("/riassumi ");
+    expect(localStorage.getItem(keyC1)).toBe("/riassumi ");
+  });
+
+  it("swaps displayed drafts when the scope changes", async () => {
+    localStorage.setItem(keyC2, "Bozza c2");
+    const { rerender } = renderComposer({ draftScope: scopeC1 });
+
+    fireEvent.change(textarea(), { target: { value: "Bozza c1" } });
+    expect(localStorage.getItem(keyC1)).toBe("Bozza c1");
+
+    rerender({ draftScope: { userId: "u1", workspaceId: "w1", chatId: "c2" } });
+    await waitFor(() => expect(textarea().value).toBe("Bozza c2"));
+    expect(localStorage.getItem(keyC1)).toBe("Bozza c1");
+
+    fireEvent.change(textarea(), { target: { value: "Bozza c2 nuova" } });
+    expect(localStorage.getItem(keyC2)).toBe("Bozza c2 nuova");
+  });
+
+  it("is a no-op without a draft scope", () => {
+    localStorage.setItem(keyC1, "Bozza salvata");
+    renderComposer();
+    expect(textarea().value).toBe("");
+    expect(localStorage.getItem(keyC1)).toBe("Bozza salvata");
   });
 });

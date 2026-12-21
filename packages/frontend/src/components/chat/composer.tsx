@@ -9,7 +9,13 @@ import { useTranslation } from "react-i18next";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useArchives } from "@/queries/use-archives";
+import { useMounted } from "@/hooks/use-mounted";
 import { MAX_ATTACHED_DOCUMENTS } from "@/lib/chat-attachment-storage";
+import {
+  clearComposerDraft,
+  readComposerDraft,
+  writeComposerDraft,
+} from "@/lib/chat-composer-storage";
 import { useChatStore } from "@/lib/chat-store";
 import {
   parseSkillArgs,
@@ -47,6 +53,12 @@ const EMPTY_PROVIDER_LIST: readonly string[] = [];
 const EMPTY_ARCHIVE_IDS: string[] = [];
 const NOOP_TOGGLE_ARCHIVE = (): void => {};
 
+export interface ComposerDraftScope {
+  userId: string | null;
+  workspaceId: string | null;
+  chatId: string | null;
+}
+
 export interface ComposerProps {
   onSend: (text: string, skillCall?: SkillCall) => void;
   onStop: () => void;
@@ -75,6 +87,8 @@ export interface ComposerProps {
   imageChatId?: string | null;
   /** Streaming/offline: the image trigger follows its siblings. */
   imageDisabled?: boolean;
+  /** Phase 272 (D-08): per user+workspace+chat text draft persistence. */
+  draftScope?: ComposerDraftScope;
 }
 
 export function Composer({
@@ -97,9 +111,55 @@ export function Composer({
   imageWorkspaceId = null,
   imageChatId = null,
   imageDisabled = false,
+  draftScope,
 }: ComposerProps) {
   const { t, i18n } = useTranslation();
   const [value, setValue] = useState("");
+  // D-08: the draft lives in localStorage keyed by user + workspace + chat; it
+  // is read only after mount (never at import or in the state initializer) and
+  // written on every post-hydration change.
+  const mounted = useMounted();
+  const draftUserId = draftScope?.userId ?? null;
+  const draftWorkspaceId = draftScope?.workspaceId ?? null;
+  const draftChatId = draftScope?.chatId ?? null;
+  const hasDraftScope = draftScope !== undefined;
+  const canPersistDraft = hasDraftScope && Boolean(draftUserId && draftWorkspaceId);
+  const draftKey =
+    hasDraftScope
+      ? `${draftUserId ?? ""}|${draftWorkspaceId ?? ""}|${draftChatId ?? "new"}`
+      : null;
+  const hydratedDraftKeyRef = useRef<string | null>(null);
+  const typedDraftKeyRef = useRef<string | null>(null);
+  const valueRef = useRef("");
+  const applyValue = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      const resolved = typeof next === "function" ? next(valueRef.current) : next;
+      valueRef.current = resolved;
+      setValue(resolved);
+      if (!canPersistDraft || draftKey === null) return;
+      typedDraftKeyRef.current = draftKey;
+      if (mounted && hydratedDraftKeyRef.current === draftKey) {
+        writeComposerDraft(draftUserId, draftWorkspaceId, draftChatId, resolved);
+      }
+    },
+    [canPersistDraft, draftKey, mounted, draftUserId, draftWorkspaceId, draftChatId],
+  );
+  useEffect(() => {
+    if (!mounted || draftKey === null) return;
+    if (hydratedDraftKeyRef.current === draftKey) return;
+    const typedInThisScope = typedDraftKeyRef.current === draftKey;
+    hydratedDraftKeyRef.current = draftKey;
+    typedDraftKeyRef.current = null;
+    if (!canPersistDraft) return;
+    if (typedInThisScope) {
+      // The user typed before the restore read: keep their text and persist it.
+      writeComposerDraft(draftUserId, draftWorkspaceId, draftChatId, valueRef.current);
+      return;
+    }
+    const restored = readComposerDraft(draftUserId, draftWorkspaceId, draftChatId);
+    valueRef.current = restored;
+    setValue(restored);
+  }, [mounted, draftKey, canPersistDraft, draftUserId, draftWorkspaceId, draftChatId]);
   /** Slug whose invocation could not be parsed; the notice names it. */
   const [paramErrorSlug, setParamErrorSlug] = useState<string | null>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -139,6 +199,14 @@ export function Composer({
   );
   const canSend = value.trim().length > 0 && !isStreaming && documentsReady && !sendBlocked;
 
+  const clearDraftAfterSend = () => {
+    valueRef.current = "";
+    setValue("");
+    if (canPersistDraft) {
+      clearComposerDraft(draftUserId, draftWorkspaceId, draftChatId);
+    }
+  };
+
   const submit = () => {
     if (!canSend) return;
     const trimmed = value.trim();
@@ -162,13 +230,13 @@ export function Composer({
         // D-06: the message stays exactly what the user typed; the structured
         // call rides additively and the server re-resolves it.
         onSend(trimmed, { slug: skill.slug, params: parsed.params });
-        setValue("");
+        clearDraftAfterSend();
         return;
       }
     }
     setParamErrorSlug(null);
     onSend(trimmed);
-    setValue("");
+    clearDraftAfterSend();
   };
 
   // --- Skills palette (D-07) ---------------------------------------------
@@ -219,7 +287,7 @@ export function Composer({
     const leadingSlash = value.indexOf("/");
     const prefix = leadingSlash >= 0 ? value.slice(0, leadingSlash) : value;
     const next = `${prefix}/${slug} `;
-    setValue(next);
+    applyValue(next);
     setParamErrorSlug(null);
     closePalette();
     const nextCaret = next.length;
@@ -263,7 +331,7 @@ export function Composer({
     // reading it inside the updater would strip the typed suffix (#G-245-1).
     const nextTranscript = dictation.transcript;
     const previousLength = span.length;
-    setValue(
+    applyValue(
       (prev) =>
         prev.slice(0, span.start) +
         nextTranscript +
@@ -271,7 +339,7 @@ export function Composer({
     );
     span.length = nextTranscript.length;
     setParamErrorSlug(null);
-  }, [dictation.transcript]);
+  }, [dictation.transcript, applyValue]);
 
   const toggleDictation = () => {
     if (dictation.listening) {
@@ -379,7 +447,7 @@ export function Composer({
           value={value}
           {...comboboxProps}
           onChange={(e) => {
-            setValue(e.target.value);
+            applyValue(e.target.value);
             setParamErrorSlug(null);
             // The next qualifying value change re-opens a suppressed palette.
             setPaletteSuppressed(false);
