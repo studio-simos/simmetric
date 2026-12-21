@@ -240,10 +240,15 @@ export function ChatView({ threadId }: { threadId?: string }) {
 
   const availableModelsQuery = useAvailableModels();
   const availableModels = availableModelsQuery.data ?? [];
+  // D-06: only a load failure with no cached data is a blocking error; a failed
+  // background refetch keeps the cached list rendered (TanStack v5 sets
+  // isError while keeping data).
+  const modelsLoadError =
+    availableModelsQuery.isError && availableModelsQuery.data === undefined;
   // D-04: "no usable model" — the catalog resolved without error and is empty.
   const noProvider =
     !availableModelsQuery.isLoading &&
-    !availableModelsQuery.isError &&
+    !modelsLoadError &&
     availableModels.length === 0;
   // Warm on mount, not on the first `/`: a slash invocation typed before the
   // catalog resolves would send without `skillCall` (RESEARCH Pitfall 4).
@@ -848,8 +853,9 @@ export function ChatView({ threadId }: { threadId?: string }) {
                 stale={staleSelection}
                 disabled={sendChat.isStreaming}
                 loading={availableModelsQuery.isLoading}
-                error={availableModelsQuery.isError}
+                error={modelsLoadError}
                 onRetry={() => void availableModelsQuery.refetch()}
+                onOpen={() => void availableModelsQuery.refetch()}
               />
             }
           />

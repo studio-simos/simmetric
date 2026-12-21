@@ -307,6 +307,43 @@ describe("ChatView model selector", () => {
     );
   });
 
+  it("un refetch fallito all'apertura mantiene i modelli in cache senza errore né toast", async () => {
+    let availableCalls = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/workspaces")) return Promise.resolve(response([{ id: "w1", name: "A" }]));
+      if ((url.split("?")[0] ?? url).endsWith("/workspaces/w1/chats")) {
+        return Promise.resolve(response([chat]));
+      }
+      if ((url.split("?")[0] ?? url).endsWith("/workspaces/w1/chats/c1/messages")) {
+        return Promise.resolve(response([]));
+      }
+      if (url.endsWith("/providers/models/available")) {
+        availableCalls += 1;
+        if (availableCalls > 1) {
+          return Promise.resolve(
+            response({ error: "Internal server error" }, { ok: false, status: 500 }),
+          );
+        }
+        return Promise.resolve(response(availableModels));
+      }
+      return Promise.resolve(response({}));
+    });
+    renderView("c1");
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent("llama3"),
+    );
+    const before = availableCalls;
+    fireEvent.click(screen.getByRole("button", { name: /Scegli il modello/ }));
+
+    await waitFor(() => expect(availableCalls).toBeGreaterThan(before));
+    expect(within(await screen.findByRole("dialog")).getByText("Sonnet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent("llama3");
+    expect(screen.queryByText(i18n.t("chat.model.loadError"))).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it("una chat nuova usa il default del workspace prima del globale", async () => {
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
       const url = String(input);

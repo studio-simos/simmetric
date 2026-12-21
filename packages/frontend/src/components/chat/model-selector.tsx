@@ -62,6 +62,7 @@ export function ModelSelector({
   loading = false,
   error = false,
   onRetry,
+  onOpen,
 }: {
   models: readonly AvailableModel[];
   value: AvailableModel | null;
@@ -72,6 +73,8 @@ export function ModelSelector({
   loading?: boolean;
   error?: boolean;
   onRetry?: () => void;
+  /** Invoked when the popover opens (D-04 background catalogue refetch). */
+  onOpen?: () => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -118,7 +121,13 @@ export function ModelSelector({
 
   return (
     <div className="flex flex-col gap-1">
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (next) onOpen?.();
+        }}
+      >
         <PopoverTrigger asChild>
           <Button
             type="button"

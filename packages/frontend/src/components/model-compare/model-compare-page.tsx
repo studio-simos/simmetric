@@ -40,7 +40,14 @@ export function ModelComparePage() {
   const workspacesQuery = useWorkspaces();
   const { workspaceId } = useCurrentWorkspace(workspacesQuery.data);
   const modelsQuery = useAvailableModels();
+  const { refetch: refetchModels } = modelsQuery;
+  // D-04: background refetch on mount without clearing cached data; the shared
+  // hook defaults stay unchanged (`refetch` identity is stable).
+  useEffect(() => {
+    void refetchModels();
+  }, [refetchModels]);
   const models = useMemo(() => selectableModels(modelsQuery.data ?? []), [modelsQuery.data]);
+  const modelsLoadError = modelsQuery.isError && modelsQuery.data === undefined;
 
   // Both sides start on the model the user last chose: the page must not
   // invent a comparison between two models nobody asked about. D-03/D-04: the
@@ -73,7 +80,7 @@ export function ModelComparePage() {
   const blockedReason =
     workspaceId === null
       ? t("modelCompare.noWorkspace")
-      : modelsQuery.isError
+      : modelsLoadError
         ? t("modelCompare.modelsError")
         : !modelsQuery.isLoading && models.length === 0
           ? t("modelCompare.noModels")
@@ -143,7 +150,7 @@ export function ModelComparePage() {
                 pane={panes[id]}
                 models={models}
                 modelsLoading={modelsQuery.isLoading}
-                modelsError={modelsQuery.isError}
+                modelsError={modelsLoadError}
                 onRetryModels={() => void modelsQuery.refetch()}
               />
             </div>

@@ -171,4 +171,16 @@ describe("ModelSelector", () => {
     expect(trigger).not.toHaveTextContent("Locale");
     expect(trigger).not.toHaveTextContent("Cloud");
   });
+
+  it("chiama onOpen una sola volta all'apertura del popover", () => {
+    const onOpen = vi.fn();
+    setup(models[0] ?? null, { onOpen });
+    expect(onOpen).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Scegli il modello/ }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
 });

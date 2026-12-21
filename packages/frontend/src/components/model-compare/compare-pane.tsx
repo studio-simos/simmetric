@@ -90,6 +90,7 @@ export function ComparePaneView({
           loading={modelsLoading}
           error={modelsError}
           onRetry={onRetryModels}
+          onOpen={onRetryModels}
         />
         {pane.chatId !== null ? (
           <Link

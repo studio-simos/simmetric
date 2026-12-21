@@ -32,6 +32,13 @@ import { useAvailableModels } from "@/queries/use-available-models";
 export function ModelPickerPage() {
   const { t } = useTranslation();
   const modelsQuery = useAvailableModels();
+  const { refetch: refetchModels } = modelsQuery;
+  // D-04: background refetch on mount without clearing cached data; the shared
+  // hook defaults stay unchanged (`refetch` identity is stable).
+  useEffect(() => {
+    void refetchModels();
+  }, [refetchModels]);
+  const modelsLoadError = modelsQuery.isError && modelsQuery.data === undefined;
   // D-03/D-04: read the browser preference only after mount so the server
   // render and the first client render agree (no hydration mismatch).
   const mounted = useMounted();
@@ -74,7 +81,7 @@ export function ModelPickerPage() {
             <Skeleton className="h-16 w-full" />
             <Skeleton className="h-16 w-full" />
           </div>
-        ) : modelsQuery.isError ? (
+        ) : modelsLoadError ? (
           <div className="flex flex-col items-center gap-3 py-10 text-center">
             <p className="text-sm text-muted-foreground">{t("model.picker.loadError")}</p>
             <Button type="button" onClick={() => void modelsQuery.refetch()}>

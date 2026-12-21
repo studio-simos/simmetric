@@ -10,6 +10,7 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "@/i18n";
+import { i18n } from "@/i18n";
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ to, children }: { to: string; children: ReactNode }) => <a href={to}>{children}</a>,
@@ -180,6 +181,42 @@ it("apre il selettore di un riquadro con il badge Cloud per i modelli Ollama", a
       screen.getByRole("button", { name: /Scegli il modello: GLM 4\.5, Cloud/ }),
     ).toBeInTheDocument(),
   );
+});
+
+it("un refetch fallito mantiene i modelli in cache e nessun errore o blocco", async () => {
+  let failModels = false;
+  let availableCalls = 0;
+  fetchMock.mockImplementation((url: string) => {
+    const target = String(url);
+    if (target.endsWith("/workspaces")) return Promise.resolve(json(WORKSPACES));
+    if (target.endsWith("/providers/models/available")) {
+      availableCalls += 1;
+      return Promise.resolve(
+        failModels ? json({ error: "Internal server error" }, 500) : json(PROVIDERS),
+      );
+    }
+    return Promise.resolve(json({}));
+  });
+  renderPage();
+
+  const triggers = await screen.findAllByRole("button", { name: /Scegli il modello/ });
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: /Scegli il modello: GLM 5\.3, Cloud/ })).toHaveLength(2),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const before = availableCalls;
+
+  failModels = true;
+  fireEvent.click(triggers[0]!);
+
+  await waitFor(() => expect(availableCalls).toBeGreaterThan(before));
+  const list = await screen.findByRole("dialog");
+  expect(within(list).getByText("GLM 4.5")).toBeInTheDocument();
+  expect(screen.queryByText(i18n.t("modelCompare.modelsError"))).toBeNull();
+  expect(screen.queryByText(i18n.t("chat.model.loadError"))).toBeNull();
+  expect(
+    screen.getAllByRole("button", { name: /Scegli il modello: GLM 5\.3, Cloud/ }),
+  ).toHaveLength(2);
 });
 
 it("non legge localStorage durante il render server", () => {

@@ -10,6 +10,7 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "@/i18n";
+import { i18n } from "@/i18n";
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ to, children }: { to: string; children: ReactNode }) => <a href={to}>{children}</a>,
@@ -17,7 +18,9 @@ vi.mock("@tanstack/react-router", () => ({
 
 import { ModelPickerPage } from "@/components/chat/model-picker-page";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { normalizeAvailableModels, type AvailableModel } from "@/lib/available-models";
 import { setToken } from "@/lib/auth-token";
+import { queryKeys } from "@/lib/query-keys";
 
 const fetchMock = vi.fn();
 function json(body: unknown, status = 200): Response {
@@ -106,14 +109,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderPage() {
+function renderPage(seed?: AvailableModel[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (seed) client.setQueryData(queryKeys.providers.available, seed);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <SidebarProvider>{children}</SidebarProvider>
     </QueryClientProvider>
   );
   render(<ModelPickerPage />, { wrapper });
+  return { client };
+}
+
+function availableCalls(): number {
+  return fetchMock.mock.calls.filter(([url]) =>
+    String(url).endsWith("/providers/models/available"),
+  ).length;
 }
 
 it("elenca i modelli selezionabili e sceglie quello attivo", async () => {
@@ -162,6 +173,39 @@ it("mostra il badge Cloud per i modelli Ollama e nessun badge per gli altri prov
   expect(screen.getAllByText("Cloud")).toHaveLength(2);
   expect(screen.queryByText("locale")).toBeNull();
   expect(screen.queryByText("local")).toBeNull();
+});
+
+it("un refetch fallito al mount mantiene i modelli in cache e non mostra l'errore", async () => {
+  fetchMock.mockImplementation((url: string) => {
+    if (String(url).endsWith("/providers/models/available")) {
+      return Promise.resolve(json({ error: "Internal server error" }, 500));
+    }
+    return Promise.resolve(json({}));
+  });
+  renderPage(normalizeAvailableModels(PROVIDERS));
+
+  const glm = await screen.findByRole("button", { name: /GLM 5\.3/ });
+  await waitFor(() => expect(availableCalls()).toBeGreaterThan(0));
+  expect(glm).toBeInTheDocument();
+  expect(screen.queryByText(i18n.t("model.picker.loadError"))).toBeNull();
+});
+
+it("un errore iniziale mostra l'errore e il Retry ricarica la lista", async () => {
+  let fail = true;
+  fetchMock.mockImplementation((url: string) => {
+    if (String(url).endsWith("/providers/models/available")) {
+      return Promise.resolve(
+        fail ? json({ error: "Internal server error" }, 500) : json(PROVIDERS),
+      );
+    }
+    return Promise.resolve(json({}));
+  });
+  renderPage();
+
+  expect(await screen.findByText(i18n.t("model.picker.loadError"))).toBeInTheDocument();
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("common.retry") }));
+  expect(await screen.findByRole("button", { name: /GLM 5\.3/ })).toBeInTheDocument();
 });
 
 it("non legge localStorage durante il render server", () => {

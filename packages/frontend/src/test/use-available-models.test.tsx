@@ -58,4 +58,36 @@ describe("useAvailableModels", () => {
     await vi.waitFor(() => expect(result.current.fetchStatus).toBe("idle"));
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("dopo un caricamento riuscito un refetch fallito mantiene i dati in cache", async () => {
+    setToken("jwt");
+    fetchMock.mockResolvedValueOnce(
+      ok([
+        {
+          id: "p1",
+          name: "Anthropic",
+          type: "anthropic",
+          models: [{ id: "m1", name: "claude-sonnet-5", displayName: "Sonnet" }],
+        },
+      ]),
+    );
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useAvailableModels(), { wrapper });
+
+    await vi.waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const cached = result.current.data;
+
+    // TanStack Query v5 sets status=error on a failed background refetch while
+    // keeping the previous data — the data-aware gates rely on this.
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      statusText: "Internal Server Error",
+      json: async () => ({ error: "Internal server error" }),
+    } as Response);
+    await result.current.refetch();
+
+    await vi.waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data).toEqual(cached);
+  });
 });
