@@ -27,8 +27,15 @@ jest.mock("../utils/parseMetadata", () => ({
   parseMetadata: jest.fn(),
 }));
 
+jest.mock("../services/accessService", () => ({
+  __esModule: true,
+  chatAccessWhere: jest.fn(),
+  canAccessChat: jest.fn(),
+}));
+
 import prisma, { withSoftDelete } from "../utils/prisma";
 import { parseMetadata } from "../utils/parseMetadata";
+import { chatAccessWhere, canAccessChat, type AccessContext } from "../services/accessService";
 import { sanitizeFilename, exportWorkspaceChats, exportSingleChat } from "../services/chatExportService";
 
 const mockPrisma = prisma as unknown as {
@@ -37,12 +44,24 @@ const mockPrisma = prisma as unknown as {
 };
 const mockWithSoftDelete = withSoftDelete as jest.Mock;
 const mockParseMetadata = parseMetadata as jest.Mock;
+const mockChatAccessWhere = chatAccessWhere as jest.Mock;
+const mockCanAccessChat = canAccessChat as jest.Mock;
+
+const ctx = {
+  actor: { userId: "user-1" },
+  mode: "explicit",
+  isAdmin: false,
+  bypassAdmin: false,
+  scope: { visibleUserIds: ["user-1"] },
+} as unknown as AccessContext;
 
 beforeEach(() => {
   jest.clearAllMocks();
   // Default: parseMetadata returns {} (no model)
   mockParseMetadata.mockReturnValue({});
   mockWithSoftDelete.mockImplementation((w: unknown) => w);
+  mockChatAccessWhere.mockResolvedValue({ workspaceId: "ws-1", deletedAt: null });
+  mockCanAccessChat.mockResolvedValue(true);
 });
 
 describe("sanitizeFilename", () => {
@@ -78,7 +97,7 @@ describe("exportWorkspaceChats", () => {
   it("throws 'Workspace not found' when workspace.findUnique returns null", async () => {
     mockPrisma.workspace.findUnique.mockResolvedValue(null);
 
-    await expect(exportWorkspaceChats("ws-missing")).rejects.toThrow("Workspace not found");
+    await expect(exportWorkspaceChats("ws-missing", ctx)).rejects.toThrow("Workspace not found");
     expect(mockPrisma.chat.findMany).not.toHaveBeenCalled();
   });
 
@@ -102,7 +121,7 @@ describe("exportWorkspaceChats", () => {
     ]);
     mockParseMetadata.mockImplementationOnce(() => ({})).mockImplementationOnce(() => ({ model: "gpt-4" }));
 
-    const result = await exportWorkspaceChats("ws-1");
+    const result = await exportWorkspaceChats("ws-1", ctx);
 
     expect(result.version).toBe("1.0");
     expect(result.workspace.name).toBe("My Workspace");
@@ -113,8 +132,11 @@ describe("exportWorkspaceChats", () => {
     expect(result.chats[0].messages[0].role).toBe("user");
     expect(result.chats[0].messages[0].content).toBe("Hello");
     expect(result.chats[0].messages[1].model).toBe("gpt-4");
-    // withSoftDelete was used to wrap the where clause
-    expect(mockWithSoftDelete).toHaveBeenCalled();
+    // Phase 274 (D-04): the workspace export filters through chatAccessWhere.
+    expect(mockChatAccessWhere).toHaveBeenCalledWith(ctx, "ws-1");
+    expect(mockPrisma.chat.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { workspaceId: "ws-1", deletedAt: null } }),
+    );
   });
 });
 
@@ -122,7 +144,7 @@ describe("exportSingleChat", () => {
   it("throws 'Workspace not found' when workspace.findUnique returns null", async () => {
     mockPrisma.workspace.findUnique.mockResolvedValue(null);
 
-    await expect(exportSingleChat("ws-missing", "chat-1")).rejects.toThrow("Workspace not found");
+    await expect(exportSingleChat("ws-missing", "chat-1", ctx)).rejects.toThrow("Workspace not found");
     expect(mockPrisma.chat.findFirst).not.toHaveBeenCalled();
   });
 
@@ -130,7 +152,30 @@ describe("exportSingleChat", () => {
     mockPrisma.workspace.findUnique.mockResolvedValue({ name: "WS" });
     mockPrisma.chat.findFirst.mockResolvedValue(null);
 
-    await expect(exportSingleChat("ws-1", "chat-missing")).rejects.toThrow("Chat not found");
+    await expect(exportSingleChat("ws-1", "chat-missing", ctx)).rejects.toThrow("Chat not found");
+  });
+
+  it("throws 'Chat not found' when canAccessChat denies the chat (non-enumerating)", async () => {
+    mockPrisma.workspace.findUnique.mockResolvedValue({ name: "WS" });
+    mockPrisma.chat.findFirst.mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "someone-else",
+      deletedAt: null,
+      name: "Foreign Chat",
+      folder: null,
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      updatedAt: new Date("2026-01-01T00:00:00Z"),
+      messages: [],
+    });
+    mockCanAccessChat.mockResolvedValue(false);
+
+    await expect(exportSingleChat("ws-1", "chat-1", ctx)).rejects.toThrow("Chat not found");
+    expect(mockCanAccessChat).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ id: "chat-1", createdBy: "someone-else" }),
+      "ws-1",
+    );
   });
 
   it("happy path: returns ChatExportData with a single chat", async () => {
@@ -138,8 +183,11 @@ describe("exportSingleChat", () => {
     const createdAt = new Date("2026-01-01T00:00:00Z");
     const updatedAt = new Date("2026-01-02T00:00:00Z");
     const msgDate = new Date("2026-01-01T01:00:00Z");
-    mockPrisma.chat.findFirst.mockResolvedValue({
+    const chatRow = {
       id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "user-1",
+      deletedAt: null,
       name: "Solo Chat",
       folder: null,
       createdAt,
@@ -147,9 +195,10 @@ describe("exportSingleChat", () => {
       messages: [
         { role: "user", content: "Test", createdAt: msgDate, metadata: null },
       ],
-    });
+    };
+    mockPrisma.chat.findFirst.mockResolvedValue(chatRow);
 
-    const result = await exportSingleChat("ws-1", "chat-1");
+    const result = await exportSingleChat("ws-1", "chat-1", ctx);
 
     expect(result.chats).toHaveLength(1);
     expect(result.chats[0].title).toBe("Solo Chat");
@@ -157,5 +206,9 @@ describe("exportSingleChat", () => {
     expect(result.chats[0].messages).toHaveLength(1);
     expect(result.chats[0].messages[0].role).toBe("user");
     expect(result.chats[0].messages[0].model).toBeNull();
+    // Phase 274 (D-04): single-chat export checks canAccessChat on the full row.
+    expect(mockCanAccessChat).toHaveBeenCalledWith(ctx, chatRow, "ws-1");
+    const lookup = mockPrisma.chat.findFirst.mock.calls[0][0];
+    expect(lookup.select).toBeUndefined();
   });
 });

@@ -731,13 +731,22 @@ describe("Row 13 — Chat export (services/chatExportService.ts)", () => {
       __esModule: true,
       parseMetadata: jest.fn((m: unknown) => (typeof m === "string" ? JSON.parse(m) : {})),
     }));
+    // Phase 274 (D-04): exportWorkspaceChats takes an AccessContext and filters
+    // through chatAccessWhere. The doMock Prisma harness lacks the delegates
+    // resolveChatWorkspaceRole touches, so stub the access module.
+    jest.doMock("../services/accessService", () => ({
+      __esModule: true,
+      chatAccessWhere: jest.fn().mockResolvedValue({ workspaceId: "ws-1", deletedAt: null }),
+      canAccessChat: jest.fn().mockResolvedValue(true),
+    }));
     jest.resetModules();
     const { exportWorkspaceChats } = await import("../services/chatExportService");
-    const data = await exportWorkspaceChats("ws-1");
+    const data = await exportWorkspaceChats("ws-1", { actor: { userId: "user-1" } } as any);
     const exported = JSON.stringify(data);
     expectMaskedArtifact(exported);
     // Structural negatives: the export service has no decrypt/recompose arm.
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    jest.dontMock("../services/accessService");
     jest.dontMock("../utils/prisma");
     jest.dontMock("../utils/parseMetadata");
     jest.resetModules();

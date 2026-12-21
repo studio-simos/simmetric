@@ -6,8 +6,8 @@
 import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requireWorkspaceAccess } from "../middleware/rbac";
 import { exportWorkspaceChats, exportSingleChat, sanitizeFilename } from "../services/chatExportService";
+import { resolveAccessContext } from "../services/accessService";
 import { sendInternalServerError } from "../utils/httpError";
 
 const router = Router();
@@ -18,11 +18,18 @@ router.use(authMiddleware);
 router.use(tenantContextMiddleware);
 
 // GET /:workspaceId/chats/export — export all chats in workspace as JSON (per D-08/D-09/D-10)
-router.get("/:workspaceId/chats/export", requireWorkspaceAccess, async (req: Request, res: Response) => {
+// Phase 274 (D-04, D-05): no binary workspace middleware — the export service
+// filters chats through chatAccessWhere using the per-request access context.
+router.get("/:workspaceId/chats/export", async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const exportData = await exportWorkspaceChats(workspaceId);
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const exportData = await exportWorkspaceChats(workspaceId, ctx);
     const workspaceName = exportData.workspace.name.replace(/[^a-zA-Z0-9]/g, "_");
     const date = new Date().toISOString().split("T")[0];
     const filename = `${workspaceName}_${date}.json`;
@@ -39,12 +46,19 @@ router.get("/:workspaceId/chats/export", requireWorkspaceAccess, async (req: Req
 });
 
 // GET /:workspaceId/chats/:chatId/export — download single chat as JSON (per D-09/D-10 schema)
-router.get("/:workspaceId/chats/:chatId/export", requireWorkspaceAccess, async (req: Request, res: Response) => {
+// Phase 274 (D-04, D-05): exportSingleChat checks canAccessChat and throws the
+// same "Chat not found" for absent and inaccessible chats (404 mapping below).
+router.get("/:workspaceId/chats/:chatId/export", async (req: Request, res: Response) => {
   const chatId = req.params.chatId as string;
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const exportData = await exportSingleChat(workspaceId, chatId);
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const exportData = await exportSingleChat(workspaceId, chatId, ctx);
     const chatTitle = exportData.chats[0]?.title || "chat";
     const filename = sanitizeFilename(chatTitle) + ".json";
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);

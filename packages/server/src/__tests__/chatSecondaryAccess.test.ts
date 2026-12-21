@@ -88,6 +88,7 @@ import { getSetting } from "../services/systemConfigService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { linkArchive } from "../services/chatArchiveService";
 import chatCrudRoutes from "../routes/chatCrud";
+import chatExportRoutes from "../routes/chatExport";
 
 const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
 const linkArchiveMock = linkArchive as jest.Mock;
@@ -163,6 +164,7 @@ function messageRow(overrides: Record<string, unknown> = {}) {
 const app = express();
 app.use(express.json());
 app.use("/api/workspaces", chatCrudRoutes);
+app.use("/api/workspaces", chatExportRoutes);
 
 function authed(builder: request.Test): request.Test {
   return builder.set("Authorization", "Bearer test-token");
@@ -216,6 +218,8 @@ beforeEach(() => {
   (prisma.chatMessage.findUnique as jest.Mock).mockResolvedValue(null);
   (prisma.chatMessage.delete as jest.Mock).mockResolvedValue(messageRow());
   (prisma.chatMessage.update as jest.Mock).mockResolvedValue(messageRow());
+  (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({ name: "WS" });
+  (prisma.chat.findMany as jest.Mock).mockResolvedValue([]);
   linkArchiveMock.mockReset();
 });
 
@@ -463,5 +467,129 @@ describe("chatCrud archive — canAccessChat runs before linkArchive", () => {
     expect(allowed.status).toBe(200);
     expect(allowed.body.archiveId).toBe(ARCHIVE_ID);
     expect(linkArchiveMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("chatExport — shared access on workspace and single-chat export", () => {
+  function exportableChat(overrides: Record<string, unknown> = {}) {
+    return chatRow({
+      folder: null,
+      messages: [
+        { role: "user", content: "Hello", createdAt: new Date("2026-01-01"), metadata: null },
+      ],
+      ...overrides,
+    });
+  }
+
+  it("single export returns 404 Chat not found for an absent chat", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+  });
+
+  it("single export returns 404 Chat not found for an inaccessible (foreign) chat and keeps a full-row lookup", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      exportableChat({ createdBy: "someone-else" }),
+    );
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
+    assertLookupCarriesAccessFields(lookup);
+    expect(lookup.select).toBeUndefined();
+  });
+
+  it("single export returns the existing shape for a creator without a workspace grant", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      exportableChat({ createdBy: "user-1" }),
+    );
+
+    const res = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.chats[0].id).toBe(CHAT_ID);
+    expect(res.body.chats[0].messages[0].content).toBe("Hello");
+    expect(res.headers["content-disposition"]).toContain(".json");
+  });
+
+  it("single export: explicit-mode admin without a grant is denied; full-mode admin is allowed", async () => {
+    privacyMode = "explicit";
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      exportableChat({ createdBy: "someone-else" }),
+    );
+
+    const denied = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Chat not found" });
+
+    privacyMode = "full";
+    const allowed = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.chats[0].id).toBe(CHAT_ID);
+  });
+
+  it("workspace export filters chats through chatAccessWhere for a granted member", async () => {
+    asPlain();
+    grants.set(`user-1:${WS_ID}`, "viewer");
+
+    const res = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+
+    expect(res.status).toBe(200);
+    expect(prisma.chat.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { workspaceId: WS_ID, deletedAt: null } }),
+    );
+  });
+
+  it("workspace export: explicit-mode admin without a grant filters to the creator arm", async () => {
+    privacyMode = "explicit";
+    asAdmin();
+
+    const res = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+
+    expect(res.status).toBe(200);
+    expect(prisma.chat.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { workspaceId: WS_ID, deletedAt: null, createdBy: "admin-1" },
+      }),
+    );
+  });
+
+  it("workspace export: full-mode admin is unfiltered by creator; non-member plain user is scoped to self", async () => {
+    privacyMode = "full";
+    asAdmin();
+    const adminRes = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+    expect(adminRes.status).toBe(200);
+    expect(prisma.chat.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { workspaceId: WS_ID, deletedAt: null } }),
+    );
+
+    privacyMode = "explicit";
+    asPlain();
+    const plainRes = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+    expect(plainRes.status).toBe(200);
+    expect(prisma.chat.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { workspaceId: WS_ID, deletedAt: null, createdBy: { in: ["user-1"] } },
+      }),
+    );
   });
 });

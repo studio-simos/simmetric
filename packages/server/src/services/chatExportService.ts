@@ -6,6 +6,7 @@
 import prisma, { withSoftDelete } from "../utils/prisma";
 import type { ChatExportData, ChatExportItem, ChatExportMessage } from "@simmetric-chat/shared";
 import { parseMetadata } from "../utils/parseMetadata";
+import { chatAccessWhere, canAccessChat, type AccessContext } from "./accessService";
 
 /**
  * Sanitize a string for use as a filename.
@@ -18,8 +19,13 @@ export function sanitizeFilename(name: string): string {
 
 /**
  * Export all non-deleted chats from a workspace as D-09/D-10 compliant JSON.
+ * Phase 274 (D-04, D-05): the chat set is filtered through `chatAccessWhere`
+ * so accessibility mirrors `canAccessChat` (workspace role or creator scope).
  */
-export async function exportWorkspaceChats(workspaceId: string): Promise<ChatExportData> {
+export async function exportWorkspaceChats(
+  workspaceId: string,
+  ctx: AccessContext,
+): Promise<ChatExportData> {
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId, deletedAt: null },
     select: { name: true },
@@ -30,7 +36,7 @@ export async function exportWorkspaceChats(workspaceId: string): Promise<ChatExp
   }
 
   const chats = await prisma.chat.findMany({
-    where: withSoftDelete({ workspaceId, deletedAt: null }),
+    where: await chatAccessWhere(ctx, workspaceId),
     include: {
       messages: { orderBy: { createdAt: "asc" as const } },
       folder: { select: { name: true } },
@@ -68,8 +74,16 @@ export async function exportWorkspaceChats(workspaceId: string): Promise<ChatExp
 /**
  * Export a single chat from a workspace as D-09/D-10 compliant JSON.
  * Returns a ChatExportData with a single chat in the chats array.
+ * Phase 274 (D-04, D-05): absent and inaccessible chats answer the same
+ * "Chat not found" error (mapped to a non-enumerating 404 by the route).
+ * The lookup keeps the full row (no narrow `select`) so `canAccessChat` reads
+ * real `createdBy` and `deletedAt` values.
  */
-export async function exportSingleChat(workspaceId: string, chatId: string): Promise<ChatExportData> {
+export async function exportSingleChat(
+  workspaceId: string,
+  chatId: string,
+  ctx: AccessContext,
+): Promise<ChatExportData> {
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId, deletedAt: null },
     select: { name: true },
@@ -87,7 +101,7 @@ export async function exportSingleChat(workspaceId: string, chatId: string): Pro
     },
   });
 
-  if (!chat) {
+  if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
     throw new Error("Chat not found");
   }
 
