@@ -99,6 +99,8 @@ const mockChat = {
   providerId: null,
   model: "gemma4:latest",
   name: "Test Chat",
+  createdBy: "admin-001",
+  deletedAt: null,
   createdAt: new Date("2026-01-01"),
   updatedAt: new Date("2026-01-01"),
 };

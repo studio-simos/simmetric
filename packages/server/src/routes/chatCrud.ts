@@ -13,7 +13,9 @@ import { requirePermission, requireWorkspaceWriteAccess } from "../middleware/rb
 import prisma, { withSoftDelete } from "../utils/prisma";
 import { renameChatSchema, updateChatModelSchema, moveChatSchema, editMessageSchema, linkArchiveSchema } from "@simmetric-chat/shared";
 import { z } from "zod";
+import type { Chat } from "@prisma/client";
 import { linkArchive } from "../services/chatArchiveService";
+import { resolveAccessContext, canAccessChat } from "../services/accessService";
 import { parseMetadata } from "../utils/parseMetadata";
 import { sendInternalServerError } from "../utils/httpError";
 
@@ -23,6 +25,34 @@ router.use(authMiddleware);
 // middleware resolves req.organizationId (D-01 membership lookup) and opens
 // the ALS tenant run before any rbac/license gate.
 router.use(tenantContextMiddleware);
+
+/**
+ * Phase 274 (D-04, D-05, D-07): resolve the per-request access context, fetch
+ * the chat row, then require the shared `canAccessChat` predicate. Returns
+ * null for an absent, foreign, soft-deleted or inaccessible chat so every
+ * handler answers the same non-enumerating 404.
+ *
+ * The lookup keeps the full chat row (no narrow `select`) so `createdBy` and
+ * `deletedAt` are real values when the creator arm and soft-delete guard run.
+ */
+async function findAccessibleChat(
+  req: Request,
+  chatId: string,
+  workspaceId: string,
+  options?: { activeOnly?: boolean },
+): Promise<Chat | null> {
+  const ctx = await resolveAccessContext({
+    userId: req.userId!,
+    user: req.user,
+    organizationId: req.organizationId,
+  });
+  const where = options?.activeOnly
+    ? withSoftDelete({ id: chatId, workspaceId, deletedAt: null })
+    : { id: chatId, workspaceId };
+  const chat = await prisma.chat.findFirst({ where });
+  if (!chat) return null;
+  return (await canAccessChat(ctx, chat, workspaceId)) ? chat : null;
+}
 
 // PUT /api/workspaces/:workspaceId/chats/:chatId — rename a chat
 router.put("/:workspaceId/chats/:chatId", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
@@ -37,9 +67,7 @@ router.put("/:workspaceId/chats/:chatId", requireWorkspaceWriteAccess(), async (
     }
     const validated = parsed.data;
 
-    const chat = await prisma.chat.findFirst({
-      where: { id: chatId, workspaceId },
-    });
+    const chat = await findAccessibleChat(req, chatId, workspaceId);
 
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });
@@ -72,9 +100,7 @@ router.patch("/:workspaceId/chats/:chatId/model", requireWorkspaceWriteAccess(),
     }
     const validated = parsed.data;
 
-    const chat = await prisma.chat.findFirst({
-      where: { id: chatId, workspaceId },
-    });
+    const chat = await findAccessibleChat(req, chatId, workspaceId);
 
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });
@@ -124,6 +150,14 @@ router.patch(
       }
       const validated = parsed.data;
 
+      // Phase 274 (D-04, D-05): the shared chat access decision runs BEFORE
+      // linkArchive so the widget and JWT paths share the same predicate.
+      const accessibleChat = await findAccessibleChat(req, chatId, workspaceId);
+      if (!accessibleChat) {
+        res.status(404).json({ error: "Chat not found" });
+        return;
+      }
+
       const result = await linkArchive({
         chatId,
         archiveId: validated.archiveId,
@@ -160,10 +194,8 @@ router.delete("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspac
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    // Verify chat belongs to workspace
-    const chat = await prisma.chat.findFirst({
-      where: { id: chatId, workspaceId },
-    });
+    // Verify chat belongs to workspace and the actor can access it
+    const chat = await findAccessibleChat(req, chatId, workspaceId);
 
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });
@@ -203,9 +235,7 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
     }
     const validated = parsed.data;
 
-    const chat = await prisma.chat.findFirst({
-      where: { id: chatId, workspaceId },
-    });
+    const chat = await findAccessibleChat(req, chatId, workspaceId);
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });
       return;
@@ -254,10 +284,8 @@ router.delete("/:workspaceId/chats/:chatId", requireWorkspaceWriteAccess(), asyn
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    // Verify chat belongs to workspace and is not already deleted
-    const chat = await prisma.chat.findFirst({
-      where: withSoftDelete({ id: chatId, workspaceId, deletedAt: null }),
-    });
+    // Verify chat belongs to workspace, is not already deleted and is accessible
+    const chat = await findAccessibleChat(req, chatId, workspaceId, { activeOnly: true });
 
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });
@@ -289,10 +317,8 @@ router.put("/:workspaceId/chats/:chatId/move", requireWorkspaceWriteAccess(), as
     }
     const validated = parsed.data;
 
-    // Verify chat belongs to workspace
-    const chat = await prisma.chat.findFirst({
-      where: withSoftDelete({ id: chatId, workspaceId, deletedAt: null }),
-    });
+    // Verify chat belongs to workspace and the actor can access it
+    const chat = await findAccessibleChat(req, chatId, workspaceId, { activeOnly: true });
 
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });
@@ -327,9 +353,7 @@ router.post("/:workspaceId/chats/:chatId/pin", requireWorkspaceWriteAccess(), as
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const chat = await prisma.chat.findFirst({
-      where: { id: chatId, workspaceId },
-    });
+    const chat = await findAccessibleChat(req, chatId, workspaceId);
 
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });
@@ -352,9 +376,7 @@ router.delete("/:workspaceId/chats/:chatId/pin", requireWorkspaceWriteAccess(), 
   const workspaceId = req.params.workspaceId as string;
 
   try {
-    const chat = await prisma.chat.findFirst({
-      where: { id: chatId, workspaceId },
-    });
+    const chat = await findAccessibleChat(req, chatId, workspaceId);
 
     if (!chat) {
       res.status(404).json({ error: "Chat not found" });

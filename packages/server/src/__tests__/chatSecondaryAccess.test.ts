@@ -1,0 +1,467 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 274 (plan 05) — secondary chat surface access pins.
+ *
+ * Route-level pins (D-04, D-05, D-07) for chatCrud mutations/messages and
+ * archive linking:
+ *  - rename/model/archive/move/pin/unpin/delete and message edit/delete return
+ *    the non-enumerating 404 `{ error: "Chat not found" }` for an absent,
+ *    foreign, soft-deleted or inaccessible chat;
+ *  - the archive route checks canAccessChat BEFORE linkArchive;
+ *  - explicit-mode admin without a workspace grant is denied, full-mode admin
+ *    is allowed;
+ *  - accessible chats keep their existing response shapes;
+ *  - chat lookups carry createdBy and deletedAt (no narrow select).
+ */
+import "./helpers/setupEnv";
+import express, { type NextFunction, type Request, type Response } from "express";
+import request from "supertest";
+
+jest.mock("../utils/prisma", () => {
+  const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    withSoftDelete: (where: unknown) => where,
+  };
+});
+
+jest.mock("../utils/logger", () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn(),
+}));
+
+type TestActor = { id: string; user: Record<string, unknown> };
+let currentActor: TestActor = { id: "user-1", user: { id: "user-1", roles: [] } };
+let workspaceNotMember = false;
+
+jest.mock("../middleware/auth", () => ({
+  authMiddleware: (req: Request, res: Response, next: NextFunction) => {
+    if (!req.headers.authorization?.startsWith("Bearer ")) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    (req as unknown as { userId: string }).userId = currentActor.id;
+    (req as unknown as { user: unknown }).user = currentActor.user;
+    next();
+  },
+  apiKeyMiddleware: (_req: Request, res: Response) => res.status(401).json({ error: "Missing API key" }),
+}));
+
+jest.mock("../middleware/tenantContext", () => ({
+  tenantContextMiddleware: (req: Request, _res: Response, next: NextFunction) => {
+    (req as unknown as { organizationId: string }).organizationId = "org-1";
+    next();
+  },
+}));
+
+jest.mock("../middleware/rbac", () => ({
+  requirePermission: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+  requireAdmin: (_req: Request, _res: Response, next: NextFunction) => next(),
+  requireProjectAccess: (_req: Request, _res: Response, next: NextFunction) => next(),
+  requireWorkspaceAccess: (_req: Request, res: Response, next: NextFunction) => {
+    if (workspaceNotMember) {
+      res.status(403).json({ error: "Access denied" });
+      return;
+    }
+    next();
+  },
+  requireWorkspaceWriteAccess: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+  requireWorkspaceRead: () => (_req: Request, _res: Response, next: NextFunction) => next(),
+  resolveWorkspaceRole: jest.fn(),
+}));
+
+jest.mock("../services/chatArchiveService", () => ({
+  linkArchive: jest.fn(),
+}));
+
+import prisma from "../utils/prisma";
+import { getSetting } from "../services/systemConfigService";
+import { resolveWorkspaceRole } from "../middleware/rbac";
+import { linkArchive } from "../services/chatArchiveService";
+import chatCrudRoutes from "../routes/chatCrud";
+
+const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
+const linkArchiveMock = linkArchive as jest.Mock;
+const getSettingMock = getSetting as jest.Mock;
+
+const WS_ID = "550e8400-e29b-41d4-a716-4466554400aa";
+const CHAT_ID = "550e8400-e29b-41d4-a716-4466554400bb";
+const MSG_ID = "550e8400-e29b-41d4-a716-4466554400dd";
+const ARCHIVE_ID = "550e8400-e29b-41d4-a716-4466554400ee";
+
+const ADMIN_USER = {
+  id: "admin-1",
+  roles: [
+    {
+      role: {
+        name: "admin",
+        permissions: [{ permissionName: "admin:settings" }],
+      },
+    },
+  ],
+};
+const PLAIN_USER = { id: "user-1", roles: [{ role: { name: "user", permissions: [] } }] };
+
+function hasAdminSettings(user: unknown): boolean {
+  const roles = (user as { roles?: Array<{ role?: { permissions?: Array<{ permissionName?: string }> } }> })
+    ?.roles;
+  return Boolean(
+    roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
+  );
+}
+
+let privacyMode = "explicit";
+let grants = new Map<string, "owner" | "editor" | "viewer">();
+
+function asPlain() {
+  currentActor = { id: "user-1", user: PLAIN_USER };
+}
+function asAdmin() {
+  currentActor = { id: "admin-1", user: ADMIN_USER };
+}
+
+function chatRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: CHAT_ID,
+    workspaceId: WS_ID,
+    name: "Test Chat",
+    createdBy: "user-1",
+    deletedAt: null,
+    folderId: null,
+    providerId: null,
+    model: null,
+    archiveId: null,
+    createdAt: new Date("2026-01-01"),
+    updatedAt: new Date("2026-01-01"),
+    ...overrides,
+  };
+}
+
+function messageRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: MSG_ID,
+    chatId: CHAT_ID,
+    organizationId: "org-1",
+    role: "user",
+    content: "Hello",
+    metadata: null,
+    createdAt: new Date("2026-01-01"),
+    updatedAt: new Date("2026-01-01"),
+    ...overrides,
+  };
+}
+
+const app = express();
+app.use(express.json());
+app.use("/api/workspaces", chatCrudRoutes);
+
+function authed(builder: request.Test): request.Test {
+  return builder.set("Authorization", "Bearer test-token");
+}
+
+/**
+ * Every chat lookup must carry real createdBy + deletedAt values: either no
+ * `select` (full row) or a select that includes both fields. A mock ignoring
+ * `select` would otherwise hide a narrow-select regression.
+ */
+function assertLookupCarriesAccessFields(arg: { select?: Record<string, unknown> }): void {
+  if (arg.select === undefined) return;
+  expect(arg.select.createdBy).toBe(true);
+  expect(arg.select.deletedAt).toBe(true);
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  privacyMode = "explicit";
+  grants = new Map();
+  workspaceNotMember = false;
+  currentActor = { id: "user-1", user: PLAIN_USER };
+
+  getSettingMock.mockImplementation(async (key: string) => {
+    if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode };
+    if (key === "WORKSPACE_ROLE_ENFORCEMENT") return { value: "false" };
+    return { value: "" };
+  });
+
+  resolveWorkspaceRoleMock.mockImplementation(
+    async (
+      userId: string,
+      workspaceId: string,
+      user: unknown,
+      opts?: { skipAdminBypass?: boolean },
+    ) => {
+      if (hasAdminSettings(user) && !opts?.skipAdminBypass) return "admin";
+      return grants.get(`${userId}:${workspaceId}`) ?? null;
+    },
+  );
+
+  (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.chat.update as jest.Mock).mockImplementation(async (args: { data: Record<string, unknown> }) =>
+    chatRow(args.data),
+  );
+  (prisma.chatPin.create as jest.Mock).mockResolvedValue({ userId: "user-1", chatId: CHAT_ID });
+  (prisma.chatPin.delete as jest.Mock).mockResolvedValue({ userId: "user-1", chatId: CHAT_ID });
+  (prisma.chatFolder.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.chatMessage.findUnique as jest.Mock).mockResolvedValue(null);
+  (prisma.chatMessage.delete as jest.Mock).mockResolvedValue(messageRow());
+  (prisma.chatMessage.update as jest.Mock).mockResolvedValue(messageRow());
+  linkArchiveMock.mockReset();
+});
+
+describe("chatCrud — non-enumerating 404 for absent, foreign and soft-deleted chats", () => {
+  it.each([
+    ["rename", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`)).send({ name: "New" })],
+    ["model", () => authed(request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/model`)).send({ model: "gpt-4o" })],
+    ["move", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/move`)).send({ folderId: null })],
+    ["pin", () => authed(request(app).post(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`))],
+    ["unpin", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`))],
+    ["delete chat", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`))],
+    ["delete message", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`))],
+    ["edit message", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`)).send({ content: "Edited" })],
+  ])("%s returns 404 for an absent chat", async (_label, run) => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await run();
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+  });
+
+  it.each([
+    ["rename", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`)).send({ name: "New" })],
+    ["model", () => authed(request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/model`)).send({ model: "gpt-4o" })],
+    ["move", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/move`)).send({ folderId: null })],
+    ["pin", () => authed(request(app).post(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`))],
+    ["unpin", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`))],
+    ["delete chat", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`))],
+    ["delete message", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`))],
+    ["edit message", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`)).send({ content: "Edited" })],
+  ])("%s returns 404 for a foreign (inaccessible) chat", async (_label, run) => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+
+    const res = await run();
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+  });
+
+  it("returns 404 for a soft-deleted chat even for its creator", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "user-1", deletedAt: new Date("2026-01-02") }),
+    );
+
+    const res = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/model`),
+    ).send({ model: "gpt-4o" });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(prisma.chat.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("chatCrud — accessible responses and privacy-mode admin handling", () => {
+  it("rename returns the updated chat for a granted member (existing shape)", async () => {
+    asPlain();
+    grants.set(`user-1:${WS_ID}`, "editor");
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+    (prisma.chat.update as jest.Mock).mockResolvedValue(chatRow({ name: "Renamed" }));
+
+    const res = await authed(
+      request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`),
+    ).send({ name: "Renamed" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(CHAT_ID);
+    expect(res.body.name).toBe("Renamed");
+    expect(prisma.chat.findFirst).toHaveBeenCalledWith({
+      where: { id: CHAT_ID, workspaceId: WS_ID },
+    });
+  });
+
+  it("a creator without a workspace grant keeps access (D-04 creator arm)", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "user-1" }));
+    (prisma.chat.update as jest.Mock).mockResolvedValue(chatRow({ model: "gpt-4o", providerId: null }));
+
+    const res = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/model`),
+    ).send({ model: "gpt-4o" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ providerId: null, model: "gpt-4o" });
+  });
+
+  it("explicit-mode admin without a workspace grant is denied (404)", async () => {
+    privacyMode = "explicit";
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+
+    const res = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/model`),
+    ).send({ model: "gpt-4o" });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(prisma.chat.update).not.toHaveBeenCalled();
+  });
+
+  it("full-mode admin is allowed without a workspace grant", async () => {
+    privacyMode = "full";
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+    (prisma.chat.update as jest.Mock).mockResolvedValue(chatRow({ model: "gpt-4o", providerId: null }));
+
+    const res = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/model`),
+    ).send({ model: "gpt-4o" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.model).toBe("gpt-4o");
+  });
+
+  it("move/pin/unpin/delete keep their existing success shapes", async () => {
+    asPlain();
+    grants.set(`user-1:${WS_ID}`, "editor");
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+    (prisma.chat.update as jest.Mock).mockResolvedValue(chatRow({ folderId: null }));
+
+    const moveRes = await authed(
+      request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/move`),
+    ).send({ folderId: null });
+    expect(moveRes.status).toBe(200);
+    expect(moveRes.body.folderId).toBeNull();
+
+    const pinRes = await authed(
+      request(app).post(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`),
+    );
+    expect(pinRes.status).toBe(200);
+    expect(pinRes.body).toEqual({ pinned: true });
+
+    const unpinRes = await authed(
+      request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`),
+    );
+    expect(unpinRes.status).toBe(200);
+    expect(unpinRes.body).toEqual({ pinned: false });
+
+    const deleteRes = await authed(
+      request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`),
+    );
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.body).toEqual({ id: CHAT_ID, status: "deleted" });
+  });
+
+  it("message edit and delete keep their shapes and the cross-org 404 assertion", async () => {
+    asPlain();
+    grants.set(`user-1:${WS_ID}`, "editor");
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+    (prisma.chatMessage.findUnique as jest.Mock).mockResolvedValue(messageRow());
+    (prisma.chatMessage.update as jest.Mock).mockResolvedValue(messageRow({ content: "Edited" }));
+
+    const editRes = await authed(
+      request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`),
+    ).send({ content: "Edited" });
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.content).toBe("Edited");
+    expect(editRes.body.metadata).toBeNull();
+
+    const deleteRes = await authed(
+      request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`),
+    );
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.body).toEqual({ id: MSG_ID, status: "deleted" });
+
+    (prisma.chatMessage.findUnique as jest.Mock).mockResolvedValue(
+      messageRow({ organizationId: "org-other" }),
+    );
+    const crossOrgRes = await authed(
+      request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`),
+    );
+    expect(crossOrgRes.status).toBe(404);
+    expect(crossOrgRes.body).toEqual({ error: "Message not found" });
+  });
+
+  it("chat lookups carry createdBy and deletedAt (no narrow select)", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "user-1" }));
+
+    const res = await authed(
+      request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`),
+    ).send({ name: "Renamed" });
+
+    expect(res.status).toBe(200);
+    const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
+    assertLookupCarriesAccessFields(lookup);
+    expect(lookup.select).toBeUndefined();
+  });
+});
+
+describe("chatCrud archive — canAccessChat runs before linkArchive", () => {
+  it("denies an inaccessible chat with 404 and never calls linkArchive", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+
+    const res = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+    ).send({ archiveId: ARCHIVE_ID });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+  });
+
+  it("delegates to linkArchive for an accessible chat and keeps the existing shape", async () => {
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "user-1" }));
+    linkArchiveMock.mockResolvedValue({ chat: chatRow({ archiveId: ARCHIVE_ID }) });
+
+    const res = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+    ).send({ archiveId: ARCHIVE_ID });
+
+    expect(res.status).toBe(200);
+    expect(res.body.archiveId).toBe(ARCHIVE_ID);
+    expect(linkArchiveMock).toHaveBeenCalledWith({
+      chatId: CHAT_ID,
+      archiveId: ARCHIVE_ID,
+      workspaceId: WS_ID,
+      userId: "user-1",
+    });
+  });
+
+  it("explicit-mode admin without a grant is denied before linkArchive; full-mode admin is allowed", async () => {
+    privacyMode = "explicit";
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow({ createdBy: "someone-else" }));
+
+    const denied = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+    ).send({ archiveId: ARCHIVE_ID });
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Chat not found" });
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+
+    privacyMode = "full";
+    linkArchiveMock.mockResolvedValue({ chat: chatRow({ archiveId: ARCHIVE_ID }) });
+    const allowed = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+    ).send({ archiveId: ARCHIVE_ID });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.archiveId).toBe(ARCHIVE_ID);
+    expect(linkArchiveMock).toHaveBeenCalledTimes(1);
+  });
+});

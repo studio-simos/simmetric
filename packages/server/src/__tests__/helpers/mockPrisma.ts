@@ -343,6 +343,10 @@ export function createMockPrisma() {
       findMany: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      // Phase 274 (plan 05): chatCrud DELETE /messages/:messageId removes the
+      // message row — the delegate must exist or the route suite crashes on
+      // the missing-delegate class documented in server AGENTS.md.
+      delete: jest.fn(),
     },
     workspaceTokenUsage: {
       aggregate: jest.fn(),
