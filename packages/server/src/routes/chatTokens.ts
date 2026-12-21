@@ -6,10 +6,13 @@
 import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requireWorkspaceAccess } from "../middleware/rbac";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
-import { resolveAccessContext, canAccessChat } from "../services/accessService";
+import {
+  resolveAccessContext,
+  canAccessChat,
+  canAccessWorkspace,
+} from "../services/accessService";
 
 const router = Router();
 router.use(authMiddleware);
@@ -71,7 +74,8 @@ router.use(tenantContextMiddleware);
 // full history for unattributed rows (documented in REQUIREMENTS COST-01).
 // Phase 274 (D-04, D-05, D-07): per-chat access goes through the shared
 // canAccessChat predicate (non-enumerating 404); the workspace-wide
-// /tokens/today route below keeps requireWorkspaceAccess.
+// /tokens/today route below uses the privacy-mode-aware canAccessWorkspace
+// check (WR-04: explicit/none admins without a grant are denied).
 router.get("/:workspaceId/chats/:chatId/tokens", async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   const chatId = req.params.chatId as string;
@@ -162,10 +166,22 @@ router.get("/:workspaceId/chats/:chatId/tokens", async (req: Request, res: Respo
 // Phase 232 (COST-01, D-03): the workspace's ENTIRE day consumption (chat+widget+
 // connector+OCR/ingest — every ledger row counts) — the req.userId filter REMOVED
 // (the per-session counter now reads the workspace's day, owner-confirmed D-03).
-router.get("/:workspaceId/tokens/today", requireWorkspaceAccess, async (req: Request, res: Response) => {
+// Phase 274 (WR-04): privacy-mode-aware workspace access replaces the binary
+// requireWorkspaceAccess middleware (which bypassed ADMIN_PRIVACY_MODE).
+router.get("/:workspaceId/tokens/today", async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
 
   try {
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessWorkspace(ctx, workspaceId))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+
     // Start of today in server local time, expressed as a Date for Prisma.
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);

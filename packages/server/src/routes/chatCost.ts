@@ -9,7 +9,8 @@
  * GET /:workspaceId/chats/:chatId/cost — per-chat per-currency totals +
  * per-message breakdown. Phase 274 (D-04, D-05, D-07): gated by the shared
  * canAccessChat predicate (non-enumerating 404).
- * GET /:workspaceId/cost/today — today's per-currency totals (requireWorkspaceAccess).
+ * GET /:workspaceId/cost/today — today's per-currency totals (Phase 274 WR-04:
+ * privacy-mode-aware canAccessWorkspace gate).
  *
  * Both reads delegate to `tokenUsageAggregationService`. Raw `$queryRaw`
  * bypasses the scopedPrisma tenant extension, so the service writes the
@@ -29,9 +30,12 @@
 import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requireWorkspaceAccess } from "../middleware/rbac";
 import prisma from "../utils/prisma";
-import { resolveAccessContext, canAccessChat } from "../services/accessService";
+import {
+  resolveAccessContext,
+  canAccessChat,
+  canAccessWorkspace,
+} from "../services/accessService";
 import {
   getChatCost,
   getWorkspaceCostSince,
@@ -79,12 +83,22 @@ router.get(
 );
 
 // GET /:workspaceId/cost/today — per-currency totals for today.
+// Phase 274 (WR-04): privacy-mode-aware workspace access replaces the binary
+// requireWorkspaceAccess middleware (which bypassed ADMIN_PRIVACY_MODE).
 router.get(
   "/:workspaceId/cost/today",
-  requireWorkspaceAccess,
   async (req: Request, res: Response) => {
     try {
       const workspaceId = String(req.params.workspaceId);
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      if (!(await canAccessWorkspace(ctx, workspaceId))) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
       const startOfDay = new Date();
       startOfDay.setHours(0, 0, 0, 0);
       // quick 261015-gou: billed totals beside the originals (client expense

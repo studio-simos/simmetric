@@ -735,16 +735,35 @@ describe("chatTokens and chatCost — shared access on per-chat routes", () => {
     expect(allowed.body.total).toBe(0);
   });
 
-  it("workspace-wide /tokens/today keeps requireWorkspaceAccess for a non-member", async () => {
+  it("workspace-wide /tokens/today denies a plain user without a workspace grant (404)", async () => {
     asPlain();
-    workspaceNotMember = true;
 
     const res = await authed(
       request(app).get(`/api/workspaces/${WS_ID}/tokens/today`),
     );
 
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
     expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
+  });
+
+  it("workspace-wide /tokens/today denies an explicit-mode admin without a grant; full-mode admin is allowed", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+
+    const denied = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/tokens/today`),
+    );
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Workspace not found" });
+    expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
+
+    privacyMode = "full";
+    const allowed = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/tokens/today`),
+    );
+    expect(allowed.status).toBe(200);
+    expect(prisma.workspaceTokenUsage.aggregate).toHaveBeenCalledTimes(1);
   });
 
   it("per-chat cost returns 404 Chat not found for an absent chat", async () => {
@@ -826,15 +845,34 @@ describe("chatTokens and chatCost — shared access on per-chat routes", () => {
     expect(getChatCostMock).toHaveBeenCalledTimes(1);
   });
 
-  it("workspace-wide /cost/today keeps requireWorkspaceAccess for a non-member", async () => {
+  it("workspace-wide /cost/today denies a plain user without a workspace grant (404)", async () => {
     asPlain();
-    workspaceNotMember = true;
 
     const res = await authed(
       request(app).get(`/api/workspaces/${WS_ID}/cost/today`),
     );
 
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
     expect(getWorkspaceCostSinceMock).not.toHaveBeenCalled();
+  });
+
+  it("workspace-wide /cost/today denies an explicit-mode admin without a grant; full-mode admin is allowed", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+
+    const denied = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/cost/today`),
+    );
+    expect(denied.status).toBe(404);
+    expect(denied.body).toEqual({ error: "Workspace not found" });
+    expect(getWorkspaceCostSinceMock).not.toHaveBeenCalled();
+
+    privacyMode = "full";
+    const allowed = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/cost/today`),
+    );
+    expect(allowed.status).toBe(200);
+    expect(getWorkspaceCostSinceMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -80,9 +80,11 @@ jest.mock("../middleware/rbac", () => ({
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
+import { resolveWorkspaceRole } from "../middleware/rbac";
 import { generateTestToken } from "./helpers/mockAuth";
 
 const app = createApp();
+const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
 
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
@@ -94,6 +96,7 @@ const CHAT_ID = "00000000-0000-0000-0000-000000000001";
 describe("Token aggregation endpoints", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resolveWorkspaceRoleMock.mockResolvedValue("editor");
     (globalThis as any).__notMember = false;
     // Phase 185 (185-01 tracer): workspaceRoutes mounts tenantContextMiddleware
     // for the whole /api/workspaces prefix — seed a live membership so the
@@ -246,14 +249,15 @@ describe("Token aggregation endpoints", () => {
       expect(res.status).toBe(401);
     });
 
-    it("still rejects a non-member through requireWorkspaceAccess (workspace-wide gate kept)", async () => {
-      (globalThis as any).__notMember = true;
+    it("rejects a caller without a workspace role (privacy-aware workspace gate)", async () => {
+      resolveWorkspaceRoleMock.mockResolvedValueOnce(null);
 
       const res = await request(app)
         .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
         .set(adminAuth());
 
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: "Workspace not found" });
       expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
     });
   });

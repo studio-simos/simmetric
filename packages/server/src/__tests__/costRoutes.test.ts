@@ -290,10 +290,21 @@ describe("GET /:workspaceId/cost/today (MCC-02, D5)", () => {
     expect(String(arg.values[2])).not.toMatch(/Z$/);
   });
 
-  it("still rejects a non-member through requireWorkspaceAccess (workspace-wide gate kept)", async () => {
-    (globalThis as any).__notMember = true;
+  it("rejects an explicit-mode admin without a workspace grant (privacy-aware gate)", async () => {
+    grants.clear();
+    privacyMode = "explicit";
     const res = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Workspace not found" });
+    expect((prisma as any).$queryRaw as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it("allows a full-mode admin without a workspace grant (admin bypass kept in full)", async () => {
+    grants.clear();
+    privacyMode = "full";
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue([]);
+    const res = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
+    expect(res.status).toBe(200);
   });
 });
 
