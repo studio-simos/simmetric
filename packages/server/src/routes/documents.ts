@@ -88,6 +88,14 @@ import { getEffectivePermissions } from "../utils/auth";
 // tri-checks widen via isCreatorInScope (ONE scope resolve per handler,
 // never per row in the bulk-delete loop).
 import { getVisibilityScope, creatorArm, isCreatorInScope } from "../services/visibilityScopeService";
+// Phase 274 (D-04, D-10): the single shared access module. Every document
+// access decision (list filter, id-scoped reads/writes, upload workspace
+// gate) routes through this module — no inline tri-check here.
+import {
+  resolveAccessContext,
+  assertDocumentAccess,
+  documentAccessWhere,
+} from "../services/accessService";
 import { z } from "zod";
 import { isAdmin } from "../utils/auth";
 import { Prisma } from "@prisma/client";
@@ -609,7 +617,7 @@ router.use(tenantContextMiddleware);
  *       400: { description: Invalid query parameters }
  *       500: { description: Internal error }
  */
-router.get("/", async (req: Request, res: Response) => {
+router.get("/", requirePermission("document:read"), async (req: Request, res: Response) => {
   try {
     // api-design sweep (2026-09-24): opt-in keyset pagination. The bare-array
     // legacy response is preserved byte-identical when NO query params are
@@ -624,32 +632,19 @@ router.get("/", async (req: Request, res: Response) => {
     const envelopeMode = cursor !== undefined || rawLimit !== undefined;
     const limit = rawLimit ?? 50;
 
-    const where: Prisma.DocumentWhereInput = { deletedAt: null };
-
-    if (workspaceId) {
-      where.workspaceId = workspaceId;
-    }
-
-    // WR-04 (D-04 consistency): the workspace-access OR filter applies to ALL
-    // users including admins — same gate as GET /:id and POST /upload. The
-    // previous `if (!admin)` guard let admins list documents across every
-    // workspace boundary, which is inconsistent with the per-document 403 they
-    // get on GET /:id and leaks document existence/metadata for workspaces the
-    // admin has no access to.
-    // Phase 215 (VIS-06, D-01/D-06): the arm set STILL applies to ALL users
-    // (no admin if/else fork). creatorArm's admin null-fallback keeps the
-    // first arm's arg a LITERAL string for admins (WR-04 byte-shape, SC-4 —
-    // never skipped, never un-filtered) while non-admins get
-    // `createdBy: { in: visibleUserIds }` (self ∪ sub-users). The two grant
-    // arms stay literal `req.userId` for everyone (D-01: grants stay
-    // caller-scoped — no rollup); the workspaceId filter, keyset composition
-    // and response shapes are untouched.
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    where.OR = [
-      { workspace: { project: { createdBy: creatorArm(scope, req.userId!) } } },
-      { workspace: { accessGrants: { some: { userId: req.userId! } } } },
-      { workspace: { project: { accessGrants: { some: { userId: req.userId! } } } } },
-    ];
+    // Phase 274 (D-08, D-10): the list access filter is the single shared
+    // `documentAccessWhere(ctx)` predicate (creator scope + workspace/project
+    // grants; privacy-mode aware admin bypass). The workspaceId filter and
+    // the keyset cursor compose exactly as before.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const where: Prisma.DocumentWhereInput = {
+      ...documentAccessWhere(ctx),
+      ...(workspaceId ? { workspaceId } : {}),
+    };
 
     // Keyset predicate (cursor mode only): merged under AND so it composes
     // with the access OR-filter above — rows strictly AFTER the cursor in
@@ -1073,36 +1068,20 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
 });
 
 // GET /api/documents/:documentId — get document details with status
-router.get("/:documentId", async (req: Request, res: Response) => {
+router.get("/:documentId", requirePermission("document:read"), async (req: Request, res: Response) => {
   try {
-    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
-    const document = await prisma.document.findFirst({
-      where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
-      include: { chunks: true, workspace: { include: { project: true } } },
+    // Phase 274 (D-08, D-10): shared document predicate — absent and
+    // inaccessible documents both map to the same non-enumerating 404.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string, {
+      includeChunks: true,
     });
 
     if (!document) {
-      sendError(res, 404, "document_not_found", "Document not found");
-      return;
-    }
-
-    // D-04 (T-61-01): workspace access check applies to ALL users including admins.
-    // Unlike rbac.ts requireWorkspaceAccess (where admin bypasses), the documents
-    // route applies the semantic variation: admin requires workspace access here.
-    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
-    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
-    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-      where: { userId: req.userId!, workspaceId: document.workspaceId },
-    });
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: req.userId!, projectId: document.workspace?.projectId },
-    });
-    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      // Phase 215 (D-05): no-access on a known id is 404 — indistinguishable
-      // from the missing-document arm above; the RBAC router-level 403s are
-      // untouched.
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
@@ -1119,33 +1098,18 @@ router.get("/:documentId", async (req: Request, res: Response) => {
 // GET /:documentId exactly (D-04: admin does NOT bypass; Phase 215 D-05:
 // no-access is the non-enumerating 404). The GET /:documentId contract MINUS
 // the chunks — a 1.5s chip poller must never drag the full chunk payload.
-router.get("/:documentId/attachment-status", async (req: Request, res: Response) => {
+router.get("/:documentId/attachment-status", requirePermission("document:read"), async (req: Request, res: Response) => {
   try {
-    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
-    const document = await prisma.document.findFirst({
-      where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
-      include: { workspace: { include: { project: true } } },
+    // Phase 274 (D-08, D-10): shared document predicate without chunks (chip
+    // poller must stay lightweight); absent and inaccessible share the 404.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
     });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string);
 
     if (!document) {
-      sendError(res, 404, "document_not_found", "Document not found");
-      return;
-    }
-
-    // D-04 (T-61-01): workspace access check applies to ALL users including admins.
-    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
-    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
-    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-      where: { userId: req.userId!, workspaceId: document.workspaceId },
-    });
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: req.userId!, projectId: document.workspace?.projectId },
-    });
-    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      // Phase 215 (D-05): no-access on a known id is 404 — indistinguishable
-      // from the missing-document arm above.
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
@@ -1171,12 +1135,18 @@ router.get("/:documentId/attachment-status", async (req: Request, res: Response)
 // access gate AND holding dlp:unmask via the Phase 189 single resolver
 // (resolveWorkspaceRole) in a workspace with the DLP toggle on. The entity
 // map loads ONLY after the access gate passes (cost + leak discipline).
-router.get("/:documentId/text", async (req: Request, res: Response) => {
+router.get("/:documentId/text", requirePermission("document:read"), async (req: Request, res: Response) => {
   try {
-    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
-    const document = await prisma.document.findFirst({
-      where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
-      include: { chunks: true, workspace: { include: { project: true } } },
+    // Phase 274 (D-08, D-10): shared document predicate — the access check
+    // runs before any chunk/unmask work, and absent/inaccessible share the
+    // same non-enumerating 404.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string, {
+      includeChunks: true,
     });
 
     if (!document) {
@@ -1184,27 +1154,9 @@ router.get("/:documentId/text", async (req: Request, res: Response) => {
       return;
     }
 
-    // D-04 (T-78-01): workspace access check applies to ALL users including admins.
-    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
-    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
-    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-      where: { userId: req.userId!, workspaceId: document.workspaceId },
-    });
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: req.userId!, projectId: document.workspace?.projectId },
-    });
-    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
-      // missing-document arm.
-      sendError(res, 404, "document_not_found", "Document not found");
-      return;
-    }
-
     // chunkIndex is NOT a Prisma column — encoded in chunk.id as `${documentId}-${chunkIndex}`.
     // Sort client-side by parsing the trailing index segment.
-    const sortedChunks = [...document.chunks].sort((a, b) => {
+    const sortedChunks = [...(document.chunks ?? [])].sort((a, b) => {
       const idxA = parseInt(a.id.split("-").pop()!, 10);
       const idxB = parseInt(b.id.split("-").pop()!, 10);
       return idxA - idxB;

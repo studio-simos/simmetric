@@ -88,6 +88,26 @@ export const noDocWriteUser = {
   ],
 };
 
+/** User without document:read — can write documents but cannot read them (RBAC-01) */
+export const noDocReadUser = {
+  id: "user-004",
+  username: "nodocread",
+  email: "nodocread@test.com",
+  passwordHash: "hashed",
+  roles: [
+    {
+      role: {
+        name: "user",
+        permissions: [
+          { permissionName: "chat:write" },
+          { permissionName: "document:write" },
+          { permissionName: "workspace:read" },
+        ],
+      },
+    },
+  ],
+};
+
 /** Backup operator user — has read-only backup permissions but no write/restore */
 export const backupOperatorUser = {
   id: "op-001",
