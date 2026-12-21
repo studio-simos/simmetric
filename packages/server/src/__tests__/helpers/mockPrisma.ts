@@ -304,6 +304,9 @@ export function createMockPrisma() {
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
+      // Phase 274 (D-02): chatCreatedByBackfill counts remaining NULL owners
+      // via chat.count — the delegate must exist (missing-delegate class).
+      count: jest.fn(),
     },
     chatFolder: {
       findFirst: jest.fn(),

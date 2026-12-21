@@ -41,7 +41,12 @@ const CHAT_NAME_MAX = 80;
  */
 let serviceAccountId: string | null = null;
 
-async function getServiceAccountId(): Promise<string> {
+/**
+ * Phase 274 (D-02): exported so the chatCreatedBy startup backfill reuses this
+ * lookup (and its module cache) instead of a third copy of the
+ * `widget-service@system` / `widget-service` query.
+ */
+export async function getServiceAccountId(): Promise<string> {
   if (serviceAccountId) return serviceAccountId;
   const account = await prisma.user.findFirst({
     where: {
