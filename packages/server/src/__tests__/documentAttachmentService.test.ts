@@ -17,6 +17,7 @@ import {
   buildAttachedDocumentsContext,
   type ResolvedAttachedDocument,
 } from "../services/documentAttachmentService";
+import type { AccessContext } from "../services/accessService";
 import { buildAttachmentNoticeChunk } from "../utils/attachmentNotice";
 
 jest.mock("../utils/prisma", () => ({
@@ -32,9 +33,19 @@ const prisma = require("../utils/prisma").default;
 const mockFindMany = prisma.document.findMany as jest.Mock;
 
 const WORKSPACE = "11111111-1111-1111-1111-111111111111";
+const ACTOR = "aaaaaaaa-1111-1111-1111-111111111111";
 const D1 = "d1d1d1d1-1111-1111-1111-111111111111";
 const D2 = "d2d2d2d2-2222-2222-2222-222222222222";
 const D3 = "d3d3d3d3-3333-3333-3333-333333333333";
+
+/** Minimal non-admin AccessContext (privacy mode explicit, self-only scope). */
+const ctx: AccessContext = {
+  actor: { userId: ACTOR },
+  mode: "explicit",
+  isAdmin: false,
+  bypassAdmin: false,
+  scope: { visibleUserIds: [ACTOR] },
+};
 
 function row(id: string, chunks: string[], overrides: Record<string, unknown> = {}) {
   return {
@@ -54,16 +65,25 @@ describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () =>
   });
 
   it("short-circuits empty input to [] with NO findMany call", async () => {
-    const result = await resolveAttachedDocuments([], WORKSPACE);
+    const result = await resolveAttachedDocuments([], WORKSPACE, ctx);
     expect(result).toEqual([]);
     expect(mockFindMany).not.toHaveBeenCalled();
   });
 
-  it("queries workspace-scoped and excludes soft-deleted documents", async () => {
+  it("queries workspace-scoped, actor-accessible and excludes soft-deleted documents", async () => {
     mockFindMany.mockResolvedValue([row(D1, ["uno"])]);
-    const result = await resolveAttachedDocuments([D1], WORKSPACE);
+    const result = await resolveAttachedDocuments([D1], WORKSPACE, ctx);
     expect(mockFindMany).toHaveBeenCalledWith({
-      where: { id: { in: [D1] }, workspaceId: WORKSPACE, deletedAt: null },
+      where: {
+        deletedAt: null,
+        OR: [
+          { workspace: { project: { createdBy: { in: [ACTOR] } } } },
+          { workspace: { accessGrants: { some: { userId: ACTOR } } } },
+          { workspace: { project: { accessGrants: { some: { userId: ACTOR } } } } },
+        ],
+        id: { in: [D1] },
+        workspaceId: WORKSPACE,
+      },
       select: {
         id: true,
         name: true,
@@ -77,7 +97,7 @@ describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () =>
 
   it("dedupes duplicate requested IDs before the query", async () => {
     mockFindMany.mockResolvedValue([row(D1, [])]);
-    await resolveAttachedDocuments([D1, D1, D1], WORKSPACE);
+    await resolveAttachedDocuments([D1, D1, D1], WORKSPACE, ctx);
     expect(mockFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: [D1] } }) }),
     );
@@ -85,7 +105,7 @@ describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () =>
 
   it("slices defensively to the 5-id wire cap (T-261205-hp8-02)", async () => {
     const ids = [D1, D2, D3, "d4", "d5", "d6"];
-    await resolveAttachedDocuments(ids, WORKSPACE);
+    await resolveAttachedDocuments(ids, WORKSPACE, ctx);
     expect(mockFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: ids.slice(0, 5) } }) }),
     );
@@ -94,31 +114,51 @@ describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () =>
   it("silently drops unknown and cross-workspace IDs (no error, no 4xx)", async () => {
     // Only D1 belongs to the caller: D2/D3 are excluded by the scoped WHERE.
     mockFindMany.mockResolvedValue([row(D1, [])]);
-    const result = await resolveAttachedDocuments([D1, D2, D3], WORKSPACE);
+    const result = await resolveAttachedDocuments([D1, D2, D3], WORKSPACE, ctx);
     expect(result.map((doc) => doc.id)).toEqual([D1]);
+  });
+
+  it("silently drops documents excluded by documentAccessWhere (no error, no 4xx)", async () => {
+    // D1 is actor-accessible; D2 has no creator/grant arm → the predicate's
+    // OR filter excludes it at the DB (the mock respects the where shape).
+    mockFindMany.mockImplementation(async ({ where }: any) => {
+      const ids: string[] = where?.id?.in ?? [];
+      const allowed = ids.includes(D1) ? [D1] : [];
+      return allowed.map((id) => row(id, []));
+    });
+    const result = await resolveAttachedDocuments([D2, D1], WORKSPACE, ctx);
+    expect(result.map((doc) => doc.id)).toEqual([D1]);
+    const arg = mockFindMany.mock.calls[0][0];
+    expect(arg.where.deletedAt).toBeNull();
+    expect(arg.where.OR).toHaveLength(3);
+    expect(arg.where.OR[0]).toEqual({ workspace: { project: { createdBy: { in: [ACTOR] } } } });
+    expect(arg.where.OR[1]).toEqual({ workspace: { accessGrants: { some: { userId: ACTOR } } } });
+    expect(arg.where.OR[2]).toEqual({
+      workspace: { project: { accessGrants: { some: { userId: ACTOR } } } },
+    });
   });
 
   it("silently drops soft-deleted documents", async () => {
     mockFindMany.mockResolvedValue([]);
-    const result = await resolveAttachedDocuments([D1], WORKSPACE);
+    const result = await resolveAttachedDocuments([D1], WORKSPACE, ctx);
     expect(result).toEqual([]);
   });
 
   it("preserves the caller's order in the resolved subset", async () => {
     mockFindMany.mockResolvedValue([row(D2, []), row(D1, [])]);
-    const result = await resolveAttachedDocuments([D2, D1], WORKSPACE);
+    const result = await resolveAttachedDocuments([D2, D1], WORKSPACE, ctx);
     expect(result.map((doc) => doc.id)).toEqual([D2, D1]);
   });
 
   it("concatenates a document's chunk texts with a blank line", async () => {
     mockFindMany.mockResolvedValue([row(D1, ["primo", "secondo"])]);
-    const [doc] = await resolveAttachedDocuments([D1], WORKSPACE);
+    const [doc] = await resolveAttachedDocuments([D1], WORKSPACE, ctx);
     expect(doc?.chunks).toBe("primo\n\nsecondo");
   });
 
   it("returns a zero-chunk document with an empty chunks string", async () => {
     mockFindMany.mockResolvedValue([row(D1, [], { status: "processing", progress: 40 })]);
-    const [doc] = await resolveAttachedDocuments([D1], WORKSPACE);
+    const [doc] = await resolveAttachedDocuments([D1], WORKSPACE, ctx);
     expect(doc).toEqual({
       id: D1,
       name: `${D1}.pdf`,

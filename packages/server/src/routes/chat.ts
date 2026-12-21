@@ -443,9 +443,10 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     }
 
     // 261205-hp8 (D-03/D-06): resolve every attached document BEFORE the user
-    // row is written — the resolved ids are persisted on it. Workspace-scoped
-    // silent filter: foreign/unknown/soft-deleted ids simply vanish.
-    const resolvedDocuments = await resolveAttachedDocuments(requestedDocumentIds, workspaceId);
+    // row is written — the resolved ids are persisted on it. Phase 274
+    // (D-05/D-10): actor-aware silent filter — foreign/unknown/soft-deleted
+    // and inaccessible ids simply vanish (no 4xx oracle).
+    const resolvedDocuments = await resolveAttachedDocuments(requestedDocumentIds, workspaceId, ctx);
     const effectiveDocumentIds = resolvedDocuments.map((doc) => doc.id);
     const firstEffectiveDocumentId = effectiveDocumentIds[0];
 
@@ -1037,8 +1038,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // 261205-hp8 (D-03/D-06): resolve every attached document BEFORE the user
     // row is written — the resolved ids are persisted on it. Resolution runs
     // even on regeneration (no new user row) because the turn still needs the
-    // documents' chunks. Workspace-scoped silent filter (no 4xx oracle).
-    const resolvedDocuments = await resolveAttachedDocuments(requestedDocumentIds, workspaceId);
+    // documents' chunks. Phase 274 (D-05/D-10): actor-aware silent filter
+    // (no 4xx oracle).
+    const resolvedDocuments = await resolveAttachedDocuments(requestedDocumentIds, workspaceId, ctx);
     const effectiveDocumentIds = resolvedDocuments.map((doc) => doc.id);
     const firstEffectiveDocumentId = effectiveDocumentIds[0];
 

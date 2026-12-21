@@ -23,6 +23,7 @@
 
 import prisma from "../utils/prisma";
 import { buildAttachmentNoticeChunk } from "../utils/attachmentNotice";
+import { documentAccessWhere, type AccessContext } from "./accessService";
 
 /** Hard cap mirroring `chatRequestSchema.attachedDocumentIds.max(5)` (D-01/T-02). */
 const MAX_ATTACHED_DOCUMENTS = 5;
@@ -42,24 +43,28 @@ export interface ResolvedAttachedDocument {
 }
 
 /**
- * Resolve the requested document ids to the workspace-scoped, non-deleted
- * subset (D-06). Order-preserving (the caller's order decides the injection
- * order), deduplicated, and silently narrow to what was found. Empty input
- * short-circuits to [] WITHOUT a DB round-trip.
+ * Resolve the requested document ids to the workspace-scoped, non-deleted,
+ * actor-accessible subset (Phase 274 D-05/D-10). Order-preserving (the
+ * caller's order decides the injection order), deduplicated, and silently
+ * narrow to what was found. Empty input short-circuits to [] WITHOUT a DB
+ * round-trip.
  */
 export async function resolveAttachedDocuments(
   requestedIds: string[],
   workspaceId: string,
+  ctx: AccessContext,
 ): Promise<ResolvedAttachedDocument[]> {
   // Dedupe defensively and bound the per-turn chunk injection (T-261205-hp8-02)
   // even if a caller bypasses the shared schema.
   const uniqueIds = Array.from(new Set(requestedIds)).slice(0, MAX_ATTACHED_DOCUMENTS);
   if (uniqueIds.length === 0 || !workspaceId) return [];
 
-  // Workspace-scoped silent filter: unknown ids, foreign-workspace ids and
-  // soft-deleted rows simply do not come back — no error, no 4xx (D-06).
+  // Silent filter: unknown ids, foreign-workspace ids, soft-deleted rows and
+  // documents the actor cannot read (documentAccessWhere: creator scope +
+  // workspace/project grants) simply do not come back — no error, no 4xx
+  // oracle (D-05/D-10, T-274-11).
   const found = await prisma.document.findMany({
-    where: { id: { in: uniqueIds }, workspaceId, deletedAt: null },
+    where: { ...documentAccessWhere(ctx), id: { in: uniqueIds }, workspaceId },
     select: {
       id: true,
       name: true,
