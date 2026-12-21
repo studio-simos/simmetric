@@ -460,3 +460,52 @@ test.describe("Accessibility and themes", () => {
     });
   }
 });
+
+test.describe("Empty image catalog", () => {
+  test("6 — the empty-state link opens the provider settings section", async ({ page }) => {
+    // D-09: with no enabled image provider the catalog is empty. Record the
+    // enabled image providers (including the one seeded in beforeAll) and
+    // restore their state in finally so the suite leaves no trace.
+    const enabledImageProviders = await prisma.provider.findMany({
+      where: { organizationId: ORG_ID, kind: "image", isEnabled: true },
+      select: { id: true },
+    });
+    const providerIds = enabledImageProviders.map((provider) => provider.id);
+
+    try {
+      await prisma.provider.updateMany({
+        where: { id: { in: providerIds } },
+        data: { isEnabled: false },
+      });
+
+      await loginAsAdmin(page);
+      await page.goto(`/chat/${cardsChatId}`);
+
+      const imageTrigger = page.getByRole("button", { name: "Generate image" }).first();
+      await imageTrigger.waitFor({ state: "visible", timeout: 15000 });
+      await expect(imageTrigger).toBeEnabled();
+      await imageTrigger.click();
+
+      const dialog = page.getByRole("dialog").first();
+      await dialog.waitFor({ state: "visible", timeout: 10000 });
+      await expect(dialog).toContainText("No image model is configured");
+
+      const link = dialog.getByRole("link", { name: "Open provider settings" });
+      await expect(link).toBeVisible();
+      await link.click();
+
+      await page.waitForURL(
+        (url) => url.pathname.endsWith("/settings/provider"),
+        { timeout: 10000 },
+      );
+      await expect(
+        page.getByRole("region", { name: "Providers" }).first(),
+      ).toBeVisible({ timeout: 10000 });
+      await expect(page.getByText("Manage the language model providers.")).toBeVisible();
+    } finally {
+      for (const id of providerIds) {
+        await prisma.provider.update({ where: { id }, data: { isEnabled: true } });
+      }
+    }
+  });
+});
