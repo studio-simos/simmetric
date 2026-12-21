@@ -143,6 +143,22 @@ describe("resolveProviderConfig", () => {
       expect(result!.model).toBe("gemma4:latest");
     });
 
+    it("picks the provider's isDefault model when no model override is given", async () => {
+      const providerWithDefault = {
+        ...OLLAMA_PROVIDER,
+        models: [
+          { name: "alpha", isEnabled: true, isAvailable: true, isDefault: false, temperature: null, maxTokens: null },
+          { name: "zeta", isEnabled: true, isAvailable: true, isDefault: true, temperature: null, maxTokens: null },
+        ],
+      };
+      (prisma.provider.findUnique as jest.Mock).mockResolvedValue(mockProvider(providerWithDefault));
+
+      const result = await resolveProviderConfig(OLLAMA_PROVIDER.id);
+
+      expect(result).not.toBeNull();
+      expect(result!.model).toBe("zeta");
+    });
+
     it("returns null when the requested model exists in no provider", async () => {
       // 260917-mz6 UPDATE: with the graceful-degradation arms in place, a
       // named model that exists NOWHERE still returns null only when the
@@ -263,11 +279,48 @@ describe("resolveProviderConfig", () => {
 
       expect(result).not.toBeNull();
       expect(result!.type).toBe("openai");
-      expect(result!.model).toBe("gpt-4o");
+      // Phase 272 (D-05): deterministic name-ascending selection when no
+      // model carries isDefault ("gpt-4" < "gpt-4o").
+      expect(result!.model).toBe("gpt-4");
       expect(prisma.provider.findFirst).toHaveBeenCalledWith({
         where: { isDefault: true, isEnabled: true, kind: "text" },
         include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
+        orderBy: { name: "asc" },
       });
+    });
+
+    it("prefers a non-first ProviderModel flagged isDefault on the default-provider tier", async () => {
+      const providerWithDefault = {
+        ...OPENAI_PROVIDER,
+        models: [
+          { name: "gpt-4o", isEnabled: true, isAvailable: true, isDefault: false, temperature: 1.0, maxTokens: 16384 },
+          { name: "gpt-4", isEnabled: true, isAvailable: true, isDefault: true, temperature: 0.5, maxTokens: 8192 },
+        ],
+      };
+      (prisma.provider.findFirst as jest.Mock).mockResolvedValue(mockProvider(providerWithDefault));
+
+      const result = await resolveProviderConfig();
+
+      expect(result).not.toBeNull();
+      expect(result!.model).toBe("gpt-4");
+    });
+
+    it("chooses the name-ascending winner deterministically when several models are non-default", async () => {
+      const provider = {
+        ...OLLAMA_PROVIDER,
+        models: [
+          { name: "zeta", isEnabled: true, isAvailable: true, isDefault: false, temperature: null, maxTokens: null },
+          { name: "beta", isEnabled: true, isAvailable: true, isDefault: false, temperature: null, maxTokens: null },
+          { name: "alpha", isEnabled: true, isAvailable: true, isDefault: false, temperature: null, maxTokens: null },
+        ],
+      };
+      (prisma.provider.findFirst as jest.Mock).mockResolvedValue(mockProvider(provider));
+
+      const first = await resolveProviderConfig();
+      const second = await resolveProviderConfig();
+
+      expect(first!.model).toBe("alpha");
+      expect(second!.model).toBe("alpha");
     });
 
     it("resolves specific model from default provider", async () => {
@@ -292,6 +345,30 @@ describe("resolveProviderConfig", () => {
       expect(result).not.toBeNull();
       expect(result!.type).toBe("ollama");
       expect(result!.model).toBe("gemma4:latest");
+      // Phase 272 (D-05): deterministic provider ordering on the any-tier.
+      expect(prisma.provider.findFirst).toHaveBeenNthCalledWith(2, {
+        where: { isEnabled: true, kind: "text" },
+        include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
+        orderBy: [{ isDefault: "desc" }, { name: "asc" }, { id: "asc" }],
+      });
+    });
+
+    it("picks the isDefault model on the any-provider tier deterministically", async () => {
+      const providerWithDefault = {
+        ...OLLAMA_PROVIDER,
+        models: [
+          { name: "aaa-first", isEnabled: true, isAvailable: true, isDefault: false, temperature: null, maxTokens: null },
+          { name: "zzz-default", isEnabled: true, isAvailable: true, isDefault: true, temperature: null, maxTokens: null },
+        ],
+      };
+      (prisma.provider.findFirst as jest.Mock)
+        .mockResolvedValueOnce(null) // no default provider
+        .mockResolvedValueOnce(mockProvider(providerWithDefault)); // any enabled
+
+      const result = await resolveProviderConfig();
+
+      expect(result).not.toBeNull();
+      expect(result!.model).toBe("zzz-default");
     });
   });
 
@@ -370,7 +447,21 @@ describe("resolveProviderConfig", () => {
 
       expect(requestedModel).toBeUndefined();
       expect(config).not.toBeNull();
-      expect(config!.model).toBe("gpt-4o");
+      // Phase 272 (D-05): deterministic name-ascending selection.
+      expect(config!.model).toBe("gpt-4");
+    });
+
+    it("strict: a missing requested model reports not-found while the lenient result carries degradedFrom", async () => {
+      (prisma.provider.findUnique as jest.Mock).mockResolvedValue(mockProvider(OPENAI_PROVIDER));
+      (prisma.provider.findFirst as jest.Mock).mockResolvedValue(mockProvider(OPENAI_PROVIDER));
+
+      const strict = await resolveProviderConfigStrict(OPENAI_PROVIDER.id, "nonexistent-model");
+      expect(strict.config).toBeNull();
+      expect(strict.requestedModel).toBe("nonexistent-model");
+
+      const lenient = await resolveProviderConfig(OPENAI_PROVIDER.id, "nonexistent-model");
+      expect(lenient).not.toBeNull();
+      expect(lenient!.degradedFrom).toBe("nonexistent-model");
     });
 
     it("strict: missing model everywhere reports not-found (not-found is distinct from null-provider)", async () => {

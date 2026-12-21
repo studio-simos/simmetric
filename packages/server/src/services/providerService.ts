@@ -1103,6 +1103,36 @@ function degradeToAvailableModel<
 }
 
 /**
+ * Phase 272 (FIX-02, D-05): deterministic model selection when a resolver tier
+ * receives no requested model. Filter to selectable chat models, prefer one
+ * flagged `ProviderModel.isDefault`, and otherwise sort a copy with
+ * `isDefault` descending then name ascending instead of relying on DB
+ * insertion order (`models[0]`).
+ */
+function selectDefaultModel<
+  T extends {
+    name: string;
+    isEnabled: boolean;
+    isAvailable: boolean;
+    isImage?: boolean;
+    isOcr?: boolean;
+    isEmbedding?: boolean;
+    isDefault?: boolean;
+  },
+>(models: T[]): T | undefined {
+  const selectable = models.filter(
+    (m) => m.isEnabled && m.isAvailable && !m.isImage && !m.isOcr && !m.isEmbedding,
+  );
+  if (selectable.length === 0) return undefined;
+  return [...selectable].sort((a, b) => {
+    if (Boolean(a.isDefault) !== Boolean(b.isDefault)) return a.isDefault ? -1 : 1;
+    if (a.name < b.name) return -1;
+    if (a.name > b.name) return 1;
+    return 0;
+  })[0];
+}
+
+/**
  * 260919 model-missing UX — strict resolution for USER-FACING chat paths.
  *
  * The user (or the chat record they chose) picked a specific model. If that
@@ -1202,7 +1232,9 @@ export async function resolveProviderConfig(
       // resolver can reject it for user-facing chats.
       const foundModel = model ? provider.models.find((m) => m.name === model && !m.isImage) : undefined;
       const resolvedModel = foundModel ??
-        (model ? degradeToAvailableModel(provider.models.filter((m) => !m.isImage), model, provider.name) : provider.models.find((m) => m.isEnabled && m.isAvailable && !m.isImage));
+        (model
+          ? degradeToAvailableModel(provider.models.filter((m) => !m.isImage), model, provider.name)
+          : selectDefaultModel(provider.models));
       if (resolvedModel) {
         const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
         const presetNativeTools = findPresetNativeToolsReliable(effectiveType, provider.baseUrl);
@@ -1237,6 +1269,9 @@ export async function resolveProviderConfig(
     // provider with non-image models.
     where: { isDefault: true, isEnabled: true, kind: "text" },
     include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
+    // Phase 272 (FIX-02, D-05): deterministic provider selection (isDefault is
+    // already filtered true — name ascending is the stable tie-break).
+    orderBy: { name: "asc" },
   });
   if (defaultProvider) {
     // Phase 258 (D-10): a generic row is dispatched on its endpointType.
@@ -1251,7 +1286,9 @@ export async function resolveProviderConfig(
     // 260919: degraded configs carry `degradedFrom` (strict resolver reads it).
     const foundModel = model ? defaultProvider.models.find((m) => m.name === model) : undefined;
     const resolvedModel = foundModel ??
-      (model ? degradeToAvailableModel(defaultProvider.models, model, defaultProvider.name) : defaultProvider.models[0]);
+      (model
+        ? degradeToAvailableModel(defaultProvider.models, model, defaultProvider.name)
+        : selectDefaultModel(defaultProvider.models));
     if (resolvedModel) {
       const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
       const presetNativeTools = findPresetNativeToolsReliable(effectiveType, defaultProvider.baseUrl);
@@ -1282,6 +1319,9 @@ export async function resolveProviderConfig(
     // Phase 263 (IMG-01, T-263-17): same chat-only filter as the default arm.
     where: { isEnabled: true, kind: "text" },
     include: { models: { where: { isEnabled: true, isAvailable: true, isImage: false } } },
+    // Phase 272 (FIX-02, D-05): deterministic provider tie-break — prefer a
+    // flagged default provider, then name ascending, then id ascending.
+    orderBy: [{ isDefault: "desc" }, { name: "asc" }, { id: "asc" }],
   });
   if (anyProvider) {
     // Phase 258 (D-10): a generic row is dispatched on its endpointType.
@@ -1295,7 +1335,9 @@ export async function resolveProviderConfig(
     // 260919: degraded configs carry `degradedFrom` (strict resolver reads it).
     const foundModel = model ? anyProvider.models.find((m) => m.name === model) : undefined;
     const resolvedModel = foundModel ??
-      (model ? degradeToAvailableModel(anyProvider.models, model, anyProvider.name) : anyProvider.models[0]);
+      (model
+        ? degradeToAvailableModel(anyProvider.models, model, anyProvider.name)
+        : selectDefaultModel(anyProvider.models));
     if (resolvedModel) {
       const isOllamaCloud = effectiveType === "ollama" && !!apiKey;
       const presetNativeTools = findPresetNativeToolsReliable(effectiveType, anyProvider.baseUrl);
