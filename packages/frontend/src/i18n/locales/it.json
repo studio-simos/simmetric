@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "Riprova {{leg}}",
   "knowledge.uploads.pending.cancelLeg": "Annulla",
   "knowledge.uploads.pending.cancelLegFor": "Annulla {{leg}}",
+  "knowledge.uploads.pending.cancelDraft": "Annulla caricamento",
   "knowledge.uploads.pending.rename": "Rinomina",
   "knowledge.uploads.pending.delete": "Elimina",
   "knowledge.uploads.pending.deleteInFlightBlocked": "Non puoi eliminare un draft mentre una gamba è in volo.",

@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "Повторить {{leg}}",
   "knowledge.uploads.pending.cancelLeg": "Отменить",
   "knowledge.uploads.pending.cancelLegFor": "Отменить {{leg}}",
+  "knowledge.uploads.pending.cancelDraft": "Отменить загрузку",
   "knowledge.uploads.pending.rename": "Переименовать",
   "knowledge.uploads.pending.delete": "Удалить",
   "knowledge.uploads.pending.deleteInFlightBlocked": "Нельзя удалить черновик, пока одна из частей выполняется.",

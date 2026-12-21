@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "Retry {{leg}}",
   "knowledge.uploads.pending.cancelLeg": "Cancel",
   "knowledge.uploads.pending.cancelLegFor": "Cancel {{leg}}",
+  "knowledge.uploads.pending.cancelDraft": "Cancel upload",
   "knowledge.uploads.pending.rename": "Rename",
   "knowledge.uploads.pending.delete": "Delete",
   "knowledge.uploads.pending.deleteInFlightBlocked": "You can't delete a draft while a leg is still running.",

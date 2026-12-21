@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "Réessayer {{leg}}",
   "knowledge.uploads.pending.cancelLeg": "Annuler",
   "knowledge.uploads.pending.cancelLegFor": "Annuler {{leg}}",
+  "knowledge.uploads.pending.cancelDraft": "Annuler l'importation",
   "knowledge.uploads.pending.rename": "Renommer",
   "knowledge.uploads.pending.delete": "Supprimer",
   "knowledge.uploads.pending.deleteInFlightBlocked": "Impossible de supprimer un brouillon tant qu'une partie est en cours.",

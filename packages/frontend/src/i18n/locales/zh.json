@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "重试 {{leg}}",
   "knowledge.uploads.pending.cancelLeg": "取消",
   "knowledge.uploads.pending.cancelLegFor": "取消 {{leg}}",
+  "knowledge.uploads.pending.cancelDraft": "取消上传",
   "knowledge.uploads.pending.rename": "重命名",
   "knowledge.uploads.pending.delete": "删除",
   "knowledge.uploads.pending.deleteInFlightBlocked": "处理中的草稿无法删除。",

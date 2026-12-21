@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "Tentar novamente {{leg}}",
   "knowledge.uploads.pending.cancelLeg": "Cancelar",
   "knowledge.uploads.pending.cancelLegFor": "Cancelar {{leg}}",
+  "knowledge.uploads.pending.cancelDraft": "Cancelar upload",
   "knowledge.uploads.pending.rename": "Renomear",
   "knowledge.uploads.pending.delete": "Excluir",
   "knowledge.uploads.pending.deleteInFlightBlocked": "Não é possível excluir um rascunho enquanto uma parte estiver em andamento.",

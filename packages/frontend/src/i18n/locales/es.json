@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "Reintentar {{leg}}",
   "knowledge.uploads.pending.cancelLeg": "Cancelar",
   "knowledge.uploads.pending.cancelLegFor": "Cancelar {{leg}}",
+  "knowledge.uploads.pending.cancelDraft": "Cancelar carga",
   "knowledge.uploads.pending.rename": "Renombrar",
   "knowledge.uploads.pending.delete": "Eliminar",
   "knowledge.uploads.pending.deleteInFlightBlocked": "No puedes eliminar un borrador mientras una parte sigue en curso.",

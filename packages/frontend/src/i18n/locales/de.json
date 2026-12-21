@@ -305,6 +305,7 @@
   "knowledge.uploads.pending.retryLeg": "{{leg}} erneut versuchen",
   "knowledge.uploads.pending.cancelLeg": "Abbrechen",
   "knowledge.uploads.pending.cancelLegFor": "{{leg}} abbrechen",
+  "knowledge.uploads.pending.cancelDraft": "Upload abbrechen",
   "knowledge.uploads.pending.rename": "Umbenennen",
   "knowledge.uploads.pending.delete": "Löschen",
   "knowledge.uploads.pending.deleteInFlightBlocked": "Ein Entwurf kann nicht gelöscht werden, solange ein Teil noch läuft.",

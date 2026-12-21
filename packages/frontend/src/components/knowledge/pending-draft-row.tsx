@@ -55,7 +55,6 @@ interface LegChipProps {
   available: boolean;
   retryDisabled: boolean;
   onRetry: (leg: DraftLeg) => void;
-  onCancel: (leg: DraftLeg) => void;
 }
 
 function LegChip({
@@ -67,7 +66,6 @@ function LegChip({
   available,
   retryDisabled,
   onRetry,
-  onCancel,
 }: LegChipProps) {
   const { t } = useTranslation();
   const label = t(leg === "rag" ? "knowledge.uploads.pending.rag" : "knowledge.uploads.pending.kb");
@@ -90,19 +88,6 @@ function LegChip({
           {t("knowledge.uploads.pending.retry")}
         </Button>
       ) : null}
-      {canWrite && isLegInFlight(status) ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-6 px-1 text-xs"
-          aria-label={t("knowledge.uploads.pending.cancelLegFor", { leg: label })}
-          disabled={busy}
-          onClick={() => onCancel(leg)}
-        >
-          {t("knowledge.uploads.pending.cancelLeg")}
-        </Button>
-      ) : null}
     </span>
   );
 }
@@ -121,7 +106,7 @@ export interface PendingDraftRowProps {
   onCommitRename: () => void;
   onCancelRename: () => void;
   onRetryLeg: (leg: DraftLeg) => void;
-  onCancelLeg: (leg: DraftLeg) => void;
+  onCancelDraft: () => void;
   onDelete: () => void;
 }
 
@@ -140,13 +125,14 @@ export function PendingDraftRow({
   onCommitRename,
   onCancelRename,
   onRetryLeg,
-  onCancelLeg,
+  onCancelDraft,
   onDelete,
 }: PendingDraftRowProps) {
   const { t, i18n } = useTranslation();
   // Escape must not let the unmount-triggered blur commit the cancelled name.
   const skipBlurRef = useRef(false);
   const expires = formatExpiry(draft.expiresAt, i18n.language);
+  const hasInFlightLeg = isLegInFlight(draft.ragStatus) || isLegInFlight(draft.kbStatus);
 
   return (
     <li className="space-y-2 rounded-xl border bg-surface px-3 py-2">
@@ -201,6 +187,19 @@ export function PendingDraftRow({
 
         {canWrite && !renaming ? (
           <div className="flex items-center gap-1">
+            {hasInFlightLeg ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-destructive"
+                aria-label={t("knowledge.uploads.pending.cancelDraft")}
+                disabled={busy}
+                onClick={onCancelDraft}
+              >
+                {t("knowledge.uploads.pending.cancelLeg")}
+              </Button>
+            ) : null}
             <Button type="button" variant="ghost" size="sm" onClick={onStartRename}>
               {t("knowledge.uploads.pending.rename")}
             </Button>
@@ -228,7 +227,6 @@ export function PendingDraftRow({
           available={draft.ragEnabled || draft.ragStatus !== null}
           retryDisabled={false}
           onRetry={onRetryLeg}
-          onCancel={onCancelLeg}
         />
         {draft.ragJobId ? <DocumentPrivacyChip documentId={draft.ragJobId} /> : null}
         <LegChip
@@ -240,7 +238,6 @@ export function PendingDraftRow({
           available={draft.kbEnabled || draft.kbStatus !== null}
           retryDisabled={!draft.assignedArchiveId}
           onRetry={onRetryLeg}
-          onCancel={onCancelLeg}
         />
       </div>
 

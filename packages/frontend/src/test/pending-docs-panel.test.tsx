@@ -144,15 +144,28 @@ describe("PendingDocsPanel", () => {
     expect(JSON.parse(String(init.body))).toEqual({ rag: true, kb: false });
   });
 
-  it("annulla una gamba in volo", async () => {
-    mockServer({ pending: [draftRow({ ragStatus: "completed", kbStatus: "PROCESSING" })] });
+  it("annulla tutte le gambe in volo con una sola azione", async () => {
+    mockServer({
+      pending: [
+        draftRow({
+          ragStatus: "processing",
+          ragProgress: 40,
+          kbStatus: "PROCESSING",
+          kbProgress: 20,
+        }),
+      ],
+    });
     renderPanel();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Annulla KB" }));
+    expect(await screen.findByRole("button", { name: "Annulla caricamento" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Annulla RAG" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Annulla KB" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Annulla caricamento" }));
 
     await waitFor(() => expect(callsOn("/api/uploads/d1/cancel", "POST")).toHaveLength(1));
     const [, init] = callsOn("/api/uploads/d1/cancel", "POST")[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body))).toEqual({ leg: "kb" });
+    expect(JSON.parse(String(init.body))).toEqual({});
   });
 
   it("rinomina ed elimina un draft", async () => {

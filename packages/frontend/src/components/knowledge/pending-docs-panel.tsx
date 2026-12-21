@@ -164,8 +164,8 @@ export function PendingDocsPanel({
     });
   };
 
-  const handleCancelLeg = (draft: UploadDraft, leg: DraftLeg) => {
-    cancelLeg.mutate({ id: draft.id, leg });
+  const handleCancelDraft = (draft: UploadDraft) => {
+    cancelLeg.mutate({ id: draft.id });
   };
 
   const handleDelete = (draft: UploadDraft) => {
@@ -409,7 +409,7 @@ export function PendingDocsPanel({
                 onCommitRename={() => handleCommitRename(draft)}
                 onCancelRename={() => setRenamingId(null)}
                 onRetryLeg={(leg) => handleRetryLeg(draft, leg)}
-                onCancelLeg={(leg) => handleCancelLeg(draft, leg)}
+                onCancelDraft={() => handleCancelDraft(draft)}
                 onDelete={() => handleDelete(draft)}
               />
             ))}

@@ -187,7 +187,7 @@ function renderRow(draft: UploadDraft) {
         onCommitRename={() => {}}
         onCancelRename={() => {}}
         onRetryLeg={() => {}}
-        onCancelLeg={() => {}}
+        onCancelDraft={() => {}}
         onDelete={() => {}}
       />
     </QueryClientProvider>,
