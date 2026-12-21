@@ -569,8 +569,19 @@ describe("Row 9 — rag_search skill (agent/builtinSkills.ts textChunks + source
   it("skill output textChunks and sources carry the masked chunkText verbatim — never originals", async () => {
     jest.doMock("../utils/prisma", () => ({
       __esModule: true,
-      default: { workspace: { findMany: jest.fn().mockResolvedValue([]) }, $queryRaw: jest.fn().mockResolvedValue([]) },
+      default: {
+        workspace: { findMany: jest.fn().mockResolvedValue([]) },
+        document: { findMany: jest.fn().mockResolvedValue([{ id: DOC_ID }]) },
+        $queryRaw: jest.fn().mockResolvedValue([]),
+      },
       withSoftDelete: (w: Record<string, unknown>) => w,
+    }));
+    // Phase 274 (D-10): rag_search filters workspace hits through documentAccessWhere.
+    // The doMock Prisma harness lacks the delegates resolveAccessContext touches, so stub the access module.
+    jest.doMock("../services/accessService", () => ({
+      __esModule: true,
+      resolveAccessContext: jest.fn().mockResolvedValue({ actor: { userId: "u" } }),
+      documentAccessWhere: jest.fn().mockReturnValue({ workspaceId: WS_ID }),
     }));
     jest.resetModules();
     jest.doMock("../services/hybridSearchService", () => ({
@@ -611,6 +622,7 @@ describe("Row 9 — rag_search skill (agent/builtinSkills.ts textChunks + source
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
 
     jest.dontMock("../utils/prisma");
+    jest.dontMock("../services/accessService");
     jest.dontMock("../services/hybridSearchService");
     jest.dontMock("../services/systemConfigService");
     jest.resetModules();
