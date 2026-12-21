@@ -188,8 +188,9 @@ describe("Row 2 — Document detail (routes/documents.ts GET /:documentId)", () 
     const fs = require("fs");
     const path = require("path");
     const src = fs.readFileSync(path.resolve(__dirname, "../routes/documents.ts"), "utf8");
-    // Match the detail route exactly (the /status route shares the prefix).
-    const routeStart = src.indexOf('router.get("/:documentId", async');
+    // Match the detail route exactly (the /status route shares the prefix; the
+    // Phase 274 document:read middleware now sits between path and handler).
+    const routeStart = src.indexOf('router.get("/:documentId",');
     const routeEnd = src.indexOf("// GET /api/documents/:documentId/text", routeStart);
     const block = src.slice(routeStart, routeEnd);
     expect(block).toContain("res.json(document)");

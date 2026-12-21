@@ -40,6 +40,8 @@ jest.mock("../services/systemConfigService", () => ({
   // D-04 access check; ALLOW_NON_ADMIN_UPLOAD defaults true so the existing
   // gate shapes are unaffected.
   getSetting: jest.fn((key: string) => {
+    // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the shared access layer.
+    if (key === "ADMIN_PRIVACY_MODE") return { value: "explicit" };
     if (key === "ALLOW_NON_ADMIN_UPLOAD") return { value: "true" };
     if (key === "EMBEDDING_MODEL") return { value: "Xenova/all-MiniLM-L6-v2" };
     if (key === "OCR_DEFAULT_MODEL") return { value: "glm-ocr:latest" };
@@ -115,6 +117,7 @@ beforeEach(() => {
   });
 
   (prisma.document.findFirst as jest.Mock).mockResolvedValue(documentFixture);
+  (prisma.document.findMany as jest.Mock).mockResolvedValue([]);
 
   // workspaceAccess.findFirst: returns a record only when userId has access to ws-1
   (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
@@ -187,6 +190,34 @@ describe("GET /api/documents/:documentId — IDOR prevention (D-04)", () => {
 
     expect(res.status).toBe(404);
     expect(res.body.error.message).toBe("Document not found");
+  });
+
+  it("allows a WorkspaceAccess viewer grant to GET detail and text (read is not role-graded)", async () => {
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      if (
+        args?.where?.userId === regularUserWithoutWorkspaceAccess.id &&
+        args?.where?.workspaceId === WS_ID
+      ) {
+        return Promise.resolve({
+          userId: regularUserWithoutWorkspaceAccess.id,
+          workspaceId: WS_ID,
+          role: "viewer",
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
+
+    const detail = await request(app)
+      .get(`/api/documents/${DOC_ID}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.id).toBe(DOC_ID);
+
+    const text = await request(app)
+      .get(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(text.status).toBe(200);
   });
 });
 
@@ -285,20 +316,66 @@ describe("POST /api/documents/upload — D-04 preservation pin (admin with/witho
     expect(res.status).not.toBe(403);
   });
 
-  it("admin WITHOUT any access row → 404 'Workspace not found' (Phase 215 D-05: the inline shadow-mode denial is non-enumerating)", async () => {
+  it("admin WITHOUT any access row → 404 'Workspace not found' and unlinks the uploaded temp file", async () => {
     (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
     (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
 
+    const fs = require("fs");
+    const unlinkSpy = jest.spyOn(fs, "unlinkSync");
+    try {
+      const token = generateTestToken(adminWithoutWorkspaceAccess.id);
+      const res = await request(app)
+        .post("/api/documents/upload")
+        .set("Authorization", `Bearer ${token}`)
+        .attach("file", Buffer.from("hello"), { filename: "pin.txt", contentType: "text/plain" })
+        .field("workspaceId", UPLOAD_WS_ID);
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.message).toBe("Workspace not found");
+      expect(res.body.error.code).toBe("workspace_not_found");
+      // WR-01 cleanup: the multer upload is unlinked before rejecting.
+      expect(
+        unlinkSpy.mock.calls.some((call: unknown[]) => String(call[0]).includes("pin.txt")),
+      ).toBe(true);
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+  });
+});
+
+// ==========================================================================
+// Phase 274 (Task 2, D-10): bulk-delete and DELETE route a foreign document
+// through the shared access predicate and keep the non-enumerating body.
+// ==========================================================================
+describe("POST /api/documents/bulk-delete and DELETE /:documentId — shared access denial", () => {
+  it("bulk-delete reports a foreign document in failed[] as 'Document not found' (access filter applied in the query)", async () => {
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([]);
     const token = generateTestToken(adminWithoutWorkspaceAccess.id);
     const res = await request(app)
-      .post("/api/documents/upload")
+      .post("/api/documents/bulk-delete")
       .set("Authorization", `Bearer ${token}`)
-      .attach("file", Buffer.from("hello"), { filename: "pin.txt", contentType: "text/plain" })
-      .field("workspaceId", UPLOAD_WS_ID);
+      .send({ documentIds: [DOC_ID] });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      deleted: [],
+      failed: [{ id: DOC_ID, error: "Document not found" }],
+    });
+    const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0] as any;
+    expect(arg.where.AND).toBeDefined();
+    expect(JSON.stringify(arg.where)).toContain("accessGrants");
+  });
+
+  it("DELETE returns the non-enumerating 404 document_not_found for a foreign document", async () => {
+    const token = generateTestToken(adminWithoutWorkspaceAccess.id);
+    const res = await request(app)
+      .delete(`/api/documents/${DOC_ID}`)
+      .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(404);
-    expect(res.body.error.message).toBe("Workspace not found");
-    expect(res.body.error.code).toBe("workspace_not_found");
+    expect(res.body.error.code).toBe("document_not_found");
+    expect(res.body.error.message).toBe("Document not found");
+    expect(prisma.document.update).not.toHaveBeenCalled();
   });
 });
 

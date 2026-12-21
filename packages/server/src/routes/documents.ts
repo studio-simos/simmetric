@@ -25,7 +25,7 @@ import { recordPrivacyLedgerEntry } from "../services/privacyLedgerService";
 // without the SaaS plugin / flag-off — 08-CONTEXT D-07/D-08).
 import { requireStorageQuota } from "../middleware/uploadGate";
 import { assertNonAdminUploadAllowed } from "../middleware/uploadGate";
-import prisma, { withSoftDelete } from "../utils/prisma";
+import prisma from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { logEvent } from "../services/eventLogService";
 import { getSetting } from "../services/systemConfigService";
@@ -82,12 +82,6 @@ import { substituteWithReport } from "../services/dlpRecomposeService";
 import { recordUnmaskEvent } from "../services/dlpUnmaskEventService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
-// Phase 215 (VIS-06, D-01/D-02): the visibility-lattice helpers. The list
-// OR-arm widens via creatorArm (the admin null-fallback keeps the WR-04
-// literal arm byte-invariant — NO admin if/else fork) and the seven inline
-// tri-checks widen via isCreatorInScope (ONE scope resolve per handler,
-// never per row in the bulk-delete loop).
-import { getVisibilityScope, creatorArm, isCreatorInScope } from "../services/visibilityScopeService";
 // Phase 274 (D-04, D-10): the single shared access module. Every document
 // access decision (list filter, id-scoped reads/writes, upload workspace
 // gate) routes through this module — no inline tri-check here.
@@ -95,6 +89,7 @@ import {
   resolveAccessContext,
   assertDocumentAccess,
   documentAccessWhere,
+  canAccessWorkspace,
 } from "../services/accessService";
 import { z } from "zod";
 import { isAdmin } from "../utils/auth";
@@ -776,7 +771,7 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
     const admin = isAdmin(req.user);
 
     // Workspace existence check applies to everyone (prevents FK violation on bad workspaceId)
-    // visibleSet: upload tri-check widened via isCreatorInScope below (Phase 215 D-02 — grep-gate site)
+    // visibleSet: shared access module (Phase 274 D-10 — grep-gate site)
     const workspace = await prisma.workspace.findFirst({
       where: { id: workspaceId, deletedAt: null },
       include: { project: true },
@@ -791,18 +786,14 @@ router.post("/upload", uploadSingle("file"), requirePermission("document:write")
 
     // D-04: workspace access check applies to ALL users (admin included).
     // Admin does NOT bypass workspace access for document uploads.
-    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
-    // — the agency passes on its sub-users' workspaces (SC-3); the admin
-    // null-fallback keeps the literal comparison byte-invariant (D-06).
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    const isProjectOwner = isCreatorInScope(scope, req.userId!, workspace.project?.createdBy);
-    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-      where: { userId: req.userId!, workspaceId },
+    // Phase 274 (D-10): routed through the shared access module with
+    // `adminBypass: false`, preserving the D-04 admin-requires-a-grant rule.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
     });
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: req.userId!, projectId: workspace.projectId },
-    });
-    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
+    if (!(await canAccessWorkspace(ctx, workspaceId, { adminBypass: false }))) {
       // WR-01: clean up the multer upload before rejecting.
       unlinkUploadIfPresent(req);
       // Phase 215 (D-05) — the FIRST flip in this file: no-access on a known
@@ -1335,12 +1326,17 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
       throw err;
     }
 
-    // 2. IDOR/soft-delete gate — mirrors the /text read route EXACTLY
-    // (workspace + project include for the D-04 access triple-check).
-    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
-    const document = await prisma.document.findFirst({
-      where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
-      include: { workspace: { include: { project: true } } },
+    // 2. IDOR/soft-delete gate — mirrors the /text read route EXACTLY.
+    // Phase 274 (D-10): the shared predicate carries the existence check,
+    // the soft-delete guard and the WR-02 role grading (WorkspaceAccess rows
+    // must be owner/editor; project owner and ProjectAccess still pass).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string, {
+      minWorkspaceRole: "editor",
     });
     if (!document) {
       // Phase 216: the hold opened before this lookup — a 404 must NOT leak
@@ -1361,42 +1357,6 @@ router.put("/:documentId/text", requirePermission("document:write"), async (req:
       sendError(res, 409, "stale_version", "Document was modified by another editor", {
         currentUpdatedAt: document.updatedAt.toISOString(),
       });
-      return;
-    }
-
-    // D-04 (T-78-01): workspace access check applies to ALL users including
-    // admins — mirrored from the GET /:documentId/text gate, PLUS the WR-02
-    // role grading: a workspaceAccess row with role "viewer" (the column
-    // default) must NOT grant text rewrites — the edit re-enters the RAG
-    // corpus with attacker-supplied text. This mirrors the upload path's
-    // editor-grade intent (requireWorkspaceWriteAccess under graded
-    // enforcement) without mounting it: the middleware resolves the
-    // workspaceId from the path/body/query (resolveRequestWorkspaceId), and
-    // this route carries only :documentId. Role resolution stays through the
-    // single-resolver columns (owner/editor filter here; the project-owner
-    // arm below covers the implicit owner).
-    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
-    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
-    // The WR-02 role grading below (owner/editor row filter) is UNCHANGED —
-    // the role-grade intent stays; only the id-scoped no-access denial shape
-    // flips (D-05).
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
-    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-      where: {
-        userId: req.userId!,
-        workspaceId: document.workspaceId,
-        role: { in: ["owner", "editor"] },
-      },
-    });
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: req.userId!, projectId: document.workspace?.projectId },
-    });
-    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
-      // missing-document arm.
-      await releaseReservedHolds(costHoldId, tokenHoldId);
-      sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
 
@@ -1644,12 +1604,21 @@ router.post("/bulk-delete", requirePermission("document:delete"), async (req: Re
     }
     const { documentIds } = parsed.data;
 
-    // Fetch all candidate docs in ONE query. Soft-delete-aware: already-deleted
-    // docs are excluded (so a repeat bulk-delete reports them as "not found").
-    // CR-01: include workspace+project for the D-04 access check below.
-    // visibleSet: per-doc tri-checks widened via isCreatorInScope below (Phase 215 D-02/D-05 — grep-gate site)
+    // Fetch all candidate docs in ONE query. Soft-delete-aware and access-
+    // filtered through the single shared predicate (Phase 274 D-10): a
+    // foreign id never enters docMap, so it falls into failed[] exactly like
+    // an absent one. CR-01: workspace+project ride the projection for the
+    // collector cleanup below.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    // visibleSet: shared document access filter (Phase 274 D-10 — grep-gate site)
     const docs = await prisma.document.findMany({
-      where: withSoftDelete({ id: { in: documentIds }, deletedAt: null }),
+      where: {
+        AND: [{ id: { in: documentIds } }, documentAccessWhere(ctx)],
+      },
       select: { id: true, workspaceId: true, workspace: { include: { project: true } } },
     });
     const docMap = new Map(docs.map((d) => [d.id, d]));
@@ -1657,32 +1626,12 @@ router.post("/bulk-delete", requirePermission("document:delete"), async (req: Re
     const failed: Array<{ id: string; error: string }> = [];
     const toDelete: typeof docs = [];
 
-    // Per-document access check — CR-01 D-04 applies to ALL users including
-    // admins (same gate as the single DELETE /:documentId route). Without this,
-    // any document:delete holder could soft-delete documents in workspaces they
-    // have no access to.
-    // Phase 215 (VIS-06, D-02): the scope resolves ONCE before the loop
-    // (Pitfall-4: never per row) and each per-id owner arm widens to
-    // creator ∈ visibleSet — the agency deletes its sub-users' documents
-    // (SC-3); the admin null-fallback keeps the literal comparison (D-06).
-    const scope = await getVisibilityScope(req.userId!, req.user);
+    // Phase 274 (D-10): the access decision already ran in the WHERE above —
+    // inaccessible ids land in failed[] indistinguishable from missing ones
+    // (the 200-with-failed[] contract itself is unchanged).
     for (const id of documentIds) {
       const doc = docMap.get(id);
       if (!doc) {
-        failed.push({ id, error: "Document not found" });
-        continue;
-      }
-      const isProjectOwner = isCreatorInScope(scope, req.userId!, doc.workspace?.project?.createdBy);
-      const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-        where: { userId: req.userId!, workspaceId: doc.workspaceId },
-      });
-      const hasProjectAccess = await prisma.projectAccess.findFirst({
-        where: { userId: req.userId!, projectId: doc.workspace?.projectId },
-      });
-      if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-        // Phase 215 (D-05): the per-id failure entry stops confirming
-        // existence — a foreign id is indistinguishable from a missing one
-        // (the 200-with-failed[] contract itself is unchanged).
         failed.push({ id, error: "Document not found" });
         continue;
       }
@@ -1778,31 +1727,15 @@ router.post("/bulk-delete", requirePermission("document:delete"), async (req: Re
 // row cancelled when a completing ingest races the flip (T-P3H-04).
 router.post("/:documentId/cancel", requirePermission("document:write"), async (req: Request, res: Response) => {
   try {
-    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
-    const document = await prisma.document.findFirst({
-      where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
-      select: { id: true, status: true, workspaceId: true, workspace: { include: { project: true } } },
+    // Phase 274 (D-10): shared document predicate (CR-01 D-04 access gate
+    // applies to ALL users including admins; non-enumerating 404).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
     });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string);
     if (!document) {
-      sendError(res, 404, "document_not_found", "Document not found");
-      return;
-    }
-
-    // CR-01 D-04: workspace access check applies to ALL users including
-    // admins — same gate as the DELETE route above (IDOR posture T-P3H-02).
-    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
-    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
-    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-      where: { userId: req.userId!, workspaceId: document.workspaceId },
-    });
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: req.userId!, projectId: document.workspace?.projectId },
-    });
-    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
-      // missing-document arm.
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }
@@ -1839,38 +1772,17 @@ router.post("/:documentId/cancel", requirePermission("document:write"), async (r
 // DELETE /api/documents/:documentId — soft-delete a document
 router.delete("/:documentId", requirePermission("document:delete"), async (req: Request, res: Response) => {
   try {
-    // Fetch the document first so we know its workspaceId for the best-effort
-    // vector cleanup below (the collector DELETE needs it to target the right
-    // LanceDB table). Soft-delete-aware: a doc already soft-deleted is 404.
-    // CR-01: include workspace+project for the D-04 access check below.
-    // visibleSet: tri-check widened via isCreatorInScope (Phase 215 D-02/D-05 — grep-gate site)
-    const document = await prisma.document.findFirst({
-      where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
-      select: { id: true, workspaceId: true, workspace: { include: { project: true } } },
+    // Phase 274 (D-10): shared document predicate (CR-01 D-04 access gate
+    // applies to ALL users including admins; non-enumerating 404). Returns
+    // the row with workspace.project so the vector cleanup below can target
+    // the right collection.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
     });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string);
     if (!document) {
-      sendError(res, 404, "document_not_found", "Document not found");
-      return;
-    }
-
-    // CR-01 (D-04 regression): workspace access check applies to ALL users
-    // including admins — same gate as GET /:id and POST /upload. Without this,
-    // any `document:delete` holder (admin included) could soft-delete documents
-    // in workspaces they have no access to, contradicting the D-04 policy the
-    // phase enforces for read and upload.
-    // Phase 215 (VIS-06, D-02): the owner arm widens to creator ∈ visibleSet
-    // (SC-3 rollup); the admin null-fallback keeps the literal comparison (D-06).
-    const scope = await getVisibilityScope(req.userId!, req.user);
-    const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
-    const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-      where: { userId: req.userId!, workspaceId: document.workspaceId },
-    });
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: req.userId!, projectId: document.workspace?.projectId },
-    });
-    if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-      // Phase 215 (D-05): 404 non-enumerating, same shape as the route's own
-      // missing-document arm.
       sendError(res, 404, "document_not_found", "Document not found");
       return;
     }

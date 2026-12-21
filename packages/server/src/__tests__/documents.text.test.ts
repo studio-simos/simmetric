@@ -34,7 +34,13 @@ jest.mock("../services/licenseService", () => ({
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
-jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the shared access layer.
+  getSetting: jest.fn((key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "",
+  })),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 
@@ -90,10 +96,18 @@ beforeEach(() => {
     const userId = args?.where?.userId;
     const workspaceId = args?.where?.workspaceId;
     if (workspaceId !== WS_ID) return Promise.resolve(null);
-    const accessMap: Record<string, boolean> = {
-      [regularUserWithWorkspaceAccess.id]: true,
-    };
-    return Promise.resolve(accessMap[userId] ? { userId, workspaceId } : null);
+    if (userId !== regularUserWithWorkspaceAccess.id) return Promise.resolve(null);
+    const row = { userId, workspaceId, role: "editor" };
+    const roleFilter = args?.where?.role;
+    const allowed =
+      roleFilter === undefined
+        ? true
+        : typeof roleFilter === "string"
+          ? roleFilter === row.role
+          : Array.isArray(roleFilter?.in)
+            ? roleFilter.in.includes(row.role)
+            : false;
+    return Promise.resolve(allowed ? row : null);
   });
 
   (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
@@ -150,5 +164,94 @@ describe("GET /api/documents/:documentId/text — document text endpoint (DOC-01
 
     expect(res.status).toBe(200);
     expect(res.body.text).toBe("first chunk\n\nmiddle chunk\n\nsecond chunk");
+  });
+});
+
+describe("PUT /api/documents/:documentId/text — shared access role grading (D-10)", () => {
+  // A processing document isolates the access decision: accepted access
+  // reaches the completed-status guard (409 document_not_completed), denied
+  // access returns the non-enumerating 404 before any status check.
+  const processingDocument = {
+    ...documentWithChunks,
+    status: "processing",
+  };
+
+  it("denies a WorkspaceAccess viewer grant with the non-enumerating 404", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(documentWithChunks);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      const roleFilter = args?.where?.role;
+      const row = { userId: regularUserWithWorkspaceAccess.id, workspaceId: WS_ID, role: "viewer" };
+      const allowed =
+        roleFilter === undefined
+          ? true
+          : typeof roleFilter === "string"
+            ? roleFilter === row.role
+            : Array.isArray(roleFilter?.in)
+              ? roleFilter.in.includes(row.role)
+              : false;
+      return Promise.resolve(allowed ? row : null);
+    });
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "viewer edit" });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("document_not_found");
+    expect(res.body.error.message).toBe("Document not found");
+  });
+
+  it("accepts an owner/editor WorkspaceAccess grant", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(processingDocument);
+    const token = generateTestToken(regularUserWithWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "editor edit" });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("document_not_completed");
+  });
+
+  it("accepts the project owner arm", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...processingDocument,
+      workspace: {
+        ...processingDocument.workspace,
+        project: { id: PROJECT_ID, createdBy: regularUser.id },
+      },
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "owner edit" });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("document_not_completed");
+  });
+
+  it("accepts the ProjectAccess arm", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(processingDocument);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.projectAccess.findFirst as jest.Mock).mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.where?.userId === regularUserWithoutWorkspaceAccess.id
+          ? { userId: regularUserWithoutWorkspaceAccess.id, projectId: PROJECT_ID }
+          : null,
+      ),
+    );
+    const token = generateTestToken(regularUserWithoutWorkspaceAccess.id);
+    const res = await request(app)
+      .put(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ body: "project access edit" });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("document_not_completed");
   });
 });

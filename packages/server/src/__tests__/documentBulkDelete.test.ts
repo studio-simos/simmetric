@@ -133,19 +133,16 @@ describe("POST /api/documents/bulk-delete", () => {
     );
   });
 
-  it("reports inaccessible docs in failed[] as 'Document not found' (admin does NOT bypass per CR-01 D-04; Phase 215 D-05: the entry stops confirming existence)", async () => {
-    // Doc 2's project.createdBy !== admin → not project owner, and both
-    // access lookups return null → access denied.
+  it("reports inaccessible docs in failed[] as 'Document not found' (admin does NOT bypass per CR-01 D-04; the shared access filter excludes them from the query)", async () => {
+    // Doc 2's project.createdBy !== admin → the shared documentAccessWhere
+    // filter excludes it at query time, so only doc 1 is returned. The route
+    // still reports the missing-from-result id as indistinguishable from a
+    // genuinely missing one.
     (prisma.document.findMany as jest.Mock).mockResolvedValue([
       {
         id: DOC_ID_1,
         workspaceId: WS_ID,
         workspace: { projectId: "proj-bulk-1", name: "Bulk WS", project: { createdBy: adminUser.id } },
-      },
-      {
-        id: DOC_ID_2,
-        workspaceId: "ws-other",
-        workspace: { projectId: "proj-other", name: "Other WS", project: { createdBy: "someone-else" } },
       },
     ]);
 
@@ -160,6 +157,10 @@ describe("POST /api/documents/bulk-delete", () => {
     // Phase 215 (D-05): a foreign (known-but-inaccessible) id is
     // indistinguishable from a missing one in failed[].
     expect(res.body.failed).toEqual([{ id: DOC_ID_2, error: "Document not found" }]);
+    // The query carries the shared access filter under AND.
+    const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0] as any;
+    expect(arg.where.AND).toBeDefined();
+    expect(JSON.stringify(arg.where)).toContain("accessGrants");
     // Only the accessible doc is in the transaction
     const txArgs = (prisma.$transaction as jest.Mock).mock.calls[0][0];
     expect(txArgs).toHaveLength(2);
