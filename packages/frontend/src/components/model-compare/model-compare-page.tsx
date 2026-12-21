@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { PageActions } from "@/components/layout/page-actions";
@@ -11,6 +11,8 @@ import { PageBreadcrumbs } from "@/components/layout/page-breadcrumbs";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import { useComparePane } from "@/hooks/use-compare-pane";
+import { useMounted } from "@/hooks/use-mounted";
+import type { ModelSelection } from "@/lib/available-models";
 import { readActiveModel } from "@/lib/model-preference";
 import {
   COMPARE_PANES,
@@ -41,8 +43,19 @@ export function ModelComparePage() {
   const models = useMemo(() => selectableModels(modelsQuery.data ?? []), [modelsQuery.data]);
 
   // Both sides start on the model the user last chose: the page must not
-  // invent a comparison between two models nobody asked about.
-  const initialSelection = useMemo(() => initialPaneSelection(models, readActiveModel()), [models]);
+  // invent a comparison between two models nobody asked about. D-03/D-04: the
+  // browser preference is read only after mount; until then the panes use the
+  // deterministic catalog default so SSR and hydration agree.
+  const mounted = useMounted();
+  const [userPreference, setUserPreference] = useState<ModelSelection | null>(null);
+  useEffect(() => {
+    if (!mounted) return;
+    setUserPreference(readActiveModel());
+  }, [mounted]);
+  const initialSelection = useMemo(
+    () => initialPaneSelection(models, userPreference),
+    [models, userPreference],
+  );
 
   const paneA = useComparePane(workspaceId, initialSelection);
   const paneB = useComparePane(workspaceId, initialSelection);

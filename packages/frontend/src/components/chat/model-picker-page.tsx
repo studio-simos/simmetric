@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Check } from "lucide-react";
@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PageActions } from "@/components/layout/page-actions";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useMounted } from "@/hooks/use-mounted";
 import {
   isSelectableModel,
   resolveEffectiveModel,
@@ -30,7 +31,14 @@ import { useAvailableModels } from "@/queries/use-available-models";
 export function ModelPickerPage() {
   const { t } = useTranslation();
   const modelsQuery = useAvailableModels();
-  const [preference, setPreference] = useState<ModelSelection | null>(() => readActiveModel());
+  // D-03/D-04: read the browser preference only after mount so the server
+  // render and the first client render agree (no hydration mismatch).
+  const mounted = useMounted();
+  const [preference, setPreference] = useState<ModelSelection | null>(null);
+  useEffect(() => {
+    if (!mounted) return;
+    setPreference(readActiveModel());
+  }, [mounted]);
 
   const models = modelsQuery.data ?? [];
   const usable = useMemo(() => models.filter(isSelectableModel), [models]);

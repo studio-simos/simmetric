@@ -4,8 +4,9 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -40,6 +41,7 @@ const PROVIDERS = [
         isAvailable: true,
         isEmbedding: true,
       },
+      { id: "m3", name: "glm-4.5", displayName: "GLM 4.5", isEnabled: true, isAvailable: true },
     ],
   },
 ];
@@ -61,7 +63,10 @@ beforeEach(() => {
   fetchMock.mockReset();
   setToken("jwt");
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function renderPage() {
   const client = new QueryClient({
@@ -110,4 +115,35 @@ it("il confronto parte su entrambi i riquadri e si può restringere a uno", asyn
   fireEvent.click(toggle);
   expect(toggle).toHaveTextContent("Solo A");
   expect(toggle).toHaveAttribute("aria-pressed", "true");
+});
+
+it("applica la preferenza salvata dopo il mount su entrambi i riquadri", async () => {
+  respond(WORKSPACES);
+  window.localStorage.setItem(
+    "simmetric.activeModel",
+    JSON.stringify({ providerId: "p1", model: "glm-4.5" }),
+  );
+  renderPage();
+
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: /GLM 4\.5/ })).toHaveLength(2),
+  );
+});
+
+it("non legge localStorage durante il render server", () => {
+  respond(WORKSPACES);
+  window.localStorage.setItem(
+    "simmetric.activeModel",
+    JSON.stringify({ providerId: "p1", model: "glm-4.5" }),
+  );
+  const getItem = vi.spyOn(Storage.prototype, "getItem");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderToString(
+    <SidebarProvider>
+      <QueryClientProvider client={client}>
+        <ModelComparePage />
+      </QueryClientProvider>
+    </SidebarProvider>,
+  );
+  expect(getItem).not.toHaveBeenCalledWith("simmetric.activeModel");
 });

@@ -4,8 +4,9 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -54,6 +55,17 @@ const PROVIDERS = [
         isDefault: false,
         capabilities: [],
       },
+      {
+        id: "m3",
+        name: "glm-4.5",
+        displayName: "GLM 4.5",
+        isEnabled: true,
+        isAvailable: true,
+        isEmbedding: false,
+        isOcr: false,
+        isDefault: false,
+        capabilities: ["chat"],
+      },
     ],
   },
 ];
@@ -68,7 +80,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   setToken("jwt");
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -98,4 +113,33 @@ it("il breadcrumb riporta agli strumenti", async () => {
   renderPage();
   const home = await screen.findByRole("link", { name: "Strumenti" });
   expect(home).toHaveAttribute("href", "/strumenti");
+});
+
+it("applica la preferenza salvata dopo il mount", async () => {
+  window.localStorage.setItem(
+    "simmetric.activeModel",
+    JSON.stringify({ providerId: "p1", model: "glm-4.5" }),
+  );
+  renderPage();
+
+  const preferred = await screen.findByRole("button", { name: /GLM 4\.5/ });
+  await waitFor(() => expect(preferred).toHaveAttribute("aria-pressed", "true"));
+  expect(screen.getByRole("button", { name: /GLM 5\.3/ })).toHaveAttribute("aria-pressed", "false");
+});
+
+it("non legge localStorage durante il render server", () => {
+  window.localStorage.setItem(
+    "simmetric.activeModel",
+    JSON.stringify({ providerId: "p1", model: "glm-4.5" }),
+  );
+  const getItem = vi.spyOn(Storage.prototype, "getItem");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderToString(
+    <QueryClientProvider client={client}>
+      <SidebarProvider>
+        <ModelPickerPage />
+      </SidebarProvider>
+    </QueryClientProvider>,
+  );
+  expect(getItem).not.toHaveBeenCalledWith("simmetric.activeModel");
 });
