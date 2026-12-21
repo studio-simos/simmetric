@@ -13,6 +13,7 @@ const STORAGE_KEY = "simmetric.activeModel";
  * existing chat keeps the model it was created with.
  */
 export function readActiveModel(): ModelSelection | null {
+  if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw === null) return null;
@@ -30,6 +31,7 @@ export function readActiveModel(): ModelSelection | null {
 }
 
 export function writeActiveModel(selection: ModelSelection | null): void {
+  if (typeof window === "undefined") return;
   try {
     if (selection === null) window.localStorage.removeItem(STORAGE_KEY);
     else window.localStorage.setItem(STORAGE_KEY, JSON.stringify(selection));

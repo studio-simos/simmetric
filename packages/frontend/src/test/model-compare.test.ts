@@ -28,6 +28,7 @@ function model(overrides: Partial<AvailableModel>): AvailableModel {
     providerType: overrides.providerType ?? "ollama",
     isLocal: overrides.isLocal ?? true,
     isDefault: overrides.isDefault ?? false,
+    providerIsDefault: overrides.providerIsDefault ?? false,
     isOcr: overrides.isOcr ?? false,
     isEmbedding: overrides.isEmbedding ?? false,
     capabilities: overrides.capabilities ?? [],

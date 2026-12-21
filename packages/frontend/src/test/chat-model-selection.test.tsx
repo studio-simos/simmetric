@@ -5,11 +5,13 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  Outlet,
   RouterProvider,
   createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
+  useParams,
 } from "@tanstack/react-router";
 import {
   act,
@@ -26,6 +28,7 @@ import "@/i18n";
 import { ChatView } from "@/components/chat/chat-view";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
+import { writeStoredWorkspaceId } from "@/lib/workspace-selection";
 import { useRegenerateLast } from "@/queries/use-chat-mutations";
 import { useUpdateChatModel } from "@/queries/use-chats";
 import { buildStreamBody } from "@/lib/chat-stream";
@@ -106,24 +109,32 @@ function mockHappyPath() {
   });
 }
 
+/** The real route remounts on `key={threadId}` (`routes/chat.$threadId.tsx`). */
+function ChatRouteComponent() {
+  const { threadId } = useParams({ strict: false }) as { threadId: string };
+  return (
+    <SidebarProvider>
+      <ChatView key={threadId} threadId={threadId} />
+    </SidebarProvider>
+  );
+}
+
 function renderView(threadId?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const rootRoute = createRootRoute({
-    component: () => (
-      <SidebarProvider>
-        <ChatView {...(threadId ? { threadId } : {})} />
-      </SidebarProvider>
-    ),
-  });
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
-    component: () => null,
+    component: () => (
+      <SidebarProvider>
+        <ChatView />
+      </SidebarProvider>
+    ),
   });
   const chatRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/chat/$threadId",
-    component: () => null,
+    component: ChatRouteComponent,
   });
   const compareRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -140,6 +151,7 @@ function renderView(threadId?: string) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return { router };
 }
 
 function patchCalls(): Array<[string, RequestInit]> {
@@ -258,6 +270,8 @@ describe("ChatView model selector", () => {
       providerId: "p1",
       model: "claude-sonnet-5",
     });
+    // D-03/D-04: the chat selector never writes the browser preference.
+    expect(localStorage.getItem("simmetric.activeModel")).toBeNull();
   });
 
   it("non invia PATCH per una chat nuova", async () => {
@@ -271,6 +285,175 @@ describe("ChatView model selector", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByText("Sonnet"));
 
     expect(patchCalls()).toHaveLength(0);
+    expect(localStorage.getItem("simmetric.activeModel")).toBeNull();
+  });
+
+  it("una chat riaperta ignora una preferenza browser diversa", async () => {
+    mockHappyPath();
+    localStorage.setItem(
+      "simmetric.activeModel",
+      JSON.stringify({ providerId: "p1", model: "claude-sonnet-5" }),
+    );
+    renderView("c1");
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent(
+        "llama3",
+      ),
+    );
+  });
+
+  it("una chat nuova usa il default del workspace prima del globale", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/workspaces")) {
+        return Promise.resolve(
+          response([{ id: "w1", name: "A", agentConfig: { providerId: "p2", model: "llama3" } }]),
+        );
+      }
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      return Promise.resolve(response({}));
+    });
+    renderView(undefined);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent(
+        "llama3",
+      ),
+    );
+  });
+
+  it.each([
+    ["vuoto", { providerId: "p2", model: "" }],
+    ["'default' con provider", { providerId: "p2", model: "default" }],
+    ["'default' senza provider", { providerId: null, model: "default" }],
+  ])(
+    "tratta il default workspace %s come assente e ricade sul default globale",
+    async (_label, agentConfig) => {
+      fetchMock.mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/workspaces")) {
+          return Promise.resolve(response([{ id: "w1", name: "A", agentConfig }]));
+        }
+        if (url.endsWith("/providers/models/available")) {
+          return Promise.resolve(response(availableModels));
+        }
+        return Promise.resolve(response({}));
+      });
+      renderView(undefined);
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent(
+          "Sonnet",
+        ),
+      );
+    },
+  );
+
+  it("resetta la selezione locale cambiando workspace", async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      const path = url.split("?")[0] ?? url;
+      if (url.endsWith("/workspaces")) {
+        return Promise.resolve(
+          response([
+            { id: "w1", name: "A" },
+            { id: "w2", name: "B", agentConfig: { providerId: "p2", model: "llama3" } },
+          ]),
+        );
+      }
+      if (path.endsWith("/workspaces/w1/chats")) return Promise.resolve(response([chat]));
+      if (path.endsWith("/workspaces/w2/chats")) {
+        // Same chat id in w2 with no persisted pin, so only the workspace
+        // default can produce llama3 after the switch.
+        return Promise.resolve(response([{ ...chat, providerId: "", model: "" }]));
+      }
+      if (path.endsWith("/messages")) return Promise.resolve(response([]));
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      return Promise.resolve(response({}));
+    });
+    renderView("c1");
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent(
+        "llama3",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Scegli il modello/ }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("Sonnet"));
+    expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent("Sonnet");
+
+    await act(async () => {
+      writeStoredWorkspaceId("w2");
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent(
+        "llama3",
+      ),
+    );
+  });
+
+  it("resetta la selezione locale cambiando chat", async () => {
+    const models = [
+      {
+        id: "p1",
+        name: "Anthropic",
+        type: "anthropic",
+        models: [{ id: "m1", name: "claude-sonnet-5", displayName: "Sonnet", isDefault: true }],
+      },
+      {
+        id: "p2",
+        name: "Ollama",
+        type: "ollama",
+        models: [
+          { id: "m3", name: "llama3", isLocal: true },
+          { id: "m4", name: "gemma2", isLocal: true },
+        ],
+      },
+    ];
+    const secondChat = {
+      ...chat,
+      id: "c2",
+      name: "Due",
+      providerId: "p2",
+      model: "gemma2",
+    };
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      const path = url.split("?")[0] ?? url;
+      if (url.endsWith("/workspaces")) return Promise.resolve(response([{ id: "w1", name: "A" }]));
+      if (path.endsWith("/workspaces/w1/chats")) {
+        return Promise.resolve(response([chat, secondChat]));
+      }
+      if (path.endsWith("/messages")) return Promise.resolve(response([]));
+      if (url.endsWith("/providers/models/available")) return Promise.resolve(response(models));
+      return Promise.resolve(response({}));
+    });
+    const { router } = renderView("c1");
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent(
+        "llama3",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Scegli il modello/ }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("Sonnet"));
+    expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent("Sonnet");
+
+    await act(async () => {
+      await router.navigate({ to: "/chat/$threadId", params: { threadId: "c2" } });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Scegli il modello/ })).toHaveTextContent(
+        "gemma2",
+      ),
+    );
   });
 });
 

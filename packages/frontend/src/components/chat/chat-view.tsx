@@ -35,12 +35,15 @@ import { useAutoLoadOnVisible } from "@/hooks/use-auto-load-on-visible";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
 import { useOnlineStatus } from "@/hooks/use-online-status";
 import { useAppName } from "@/hooks/use-app-name";
+import { useMounted } from "@/hooks/use-mounted";
+import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { useModelCompareShortcut } from "@/hooks/use-model-compare-shortcut";
 import { useAvailableModels } from "@/queries/use-available-models";
 import { useMe } from "@/queries/use-auth";
 import { useMcpConnectionList } from "@/queries/use-mcp-connections";
 import { useSkillCatalog } from "@/queries/use-skills";
-import { resolveEffectiveModel, type ModelSelection } from "@/lib/available-models";
+import type { ModelSelection } from "@/lib/available-models";
+import { resolveChatModel } from "@/lib/chat-model-chain";
 import { readActiveModel } from "@/lib/model-preference";
 import { isMacPlatform, shortcutLabel } from "@/lib/model-compare";
 import { adoptAttachments } from "@/lib/chat-attachment-storage";
@@ -258,21 +261,55 @@ export function ChatView({ threadId }: { threadId?: string }) {
     [skillsQuery.data, workspaceId],
   );
   const updateChatModel = useUpdateChatModel(workspaceId);
-  // A new chat has nothing to persist to yet: the choice travels with the
-  // first send, which creates the chat with the model already set.
-  const [draftSelection, setDraftSelection] = useState<ModelSelection | null>(() =>
-    readActiveModel(),
-  );
+  // D-04: the explicit pick belongs to this chat and resets on a workspace or
+  // chat switch; it is never seeded from browser storage.
+  const [localSelection, setLocalSelection] = useState<ModelSelection | null>(null);
+  useKeyedReset(`${workspaceId ?? ""}|${threadId ?? "new"}`, () => setLocalSelection(null));
+  // D-03/D-04: the browser preference is read only after mount so the server
+  // render and the first client render agree (no hydration mismatch). Only
+  // Strumenti → Scegli modello writes it.
+  const mounted = useMounted();
+  const [userPreference, setUserPreference] = useState<ModelSelection | null>(null);
+  useEffect(() => {
+    if (!mounted) return;
+    setUserPreference(readActiveModel());
+  }, [mounted]);
 
+  // A saved chat pin is the chat's own model: both fields non-empty and the
+  // `"default"` / `""` sentinels are "no pin" (D-04/D-05).
+  const persistedProviderId = (chat?.providerId ?? "").trim();
+  const persistedModel = (chat?.model ?? "").trim();
   const persistedSelection: ModelSelection | null =
-    chat?.providerId && chat.model ? { providerId: chat.providerId, model: chat.model } : null;
-  const selectedModel = resolveEffectiveModel(
-    availableModels,
-    draftSelection ?? persistedSelection,
-  );
+    persistedProviderId !== "" && persistedModel !== "" && persistedModel !== "default"
+      ? { providerId: persistedProviderId, model: persistedModel }
+      : null;
+  // D-05: the active workspace's default; empty / `"default"` model values are
+  // treated as absent. Only the authenticated workspace list is consulted
+  // (T-272-04).
+  const workspaceAgentConfig =
+    workspaces?.find((workspace) => workspace.id === workspaceId)?.agentConfig ?? null;
+  const workspaceModel = (workspaceAgentConfig?.model ?? "").trim();
+  const workspaceProvider = (workspaceAgentConfig?.providerId ?? "").trim();
+  const workspaceSelection =
+    workspaceModel !== "" && workspaceModel !== "default"
+      ? {
+          providerId:
+            workspaceProvider === "" || workspaceProvider === "default"
+              ? null
+              : workspaceProvider,
+          model: workspaceModel,
+        }
+      : null;
+
+  const selectedModel = resolveChatModel({
+    models: availableModels,
+    localSelection,
+    chatSelection: persistedSelection,
+    userPreference,
+    workspaceSelection,
+  });
   const staleSelection =
     persistedSelection !== null &&
-    draftSelection === null &&
     (selectedModel === null ||
       selectedModel.providerId !== persistedSelection.providerId ||
       selectedModel.name !== persistedSelection.model);
@@ -577,7 +614,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
   };
 
   const handleSelectModel = (selection: ModelSelection) => {
-    setDraftSelection(selection);
+    setLocalSelection(selection);
     if (threadId !== undefined) {
       updateChatModel.mutate({
         chatId: threadId,

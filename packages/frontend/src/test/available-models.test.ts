@@ -72,6 +72,24 @@ describe("normalizeAvailableModels", () => {
     expect(models[2]?.isLocal).toBe(true);
   });
 
+  it("normalizza isDefault del provider in providerIsDefault", () => {
+    const models = normalizeAvailableModels(raw);
+    expect(models.find((model) => model.providerId === "p1")?.providerIsDefault).toBe(false);
+    expect(models.find((model) => model.providerId === "p2")?.providerIsDefault).toBe(true);
+
+    const withExtra = normalizeAvailableModels([
+      ...raw,
+      {
+        id: "p3",
+        name: "OpenAI",
+        type: "openai",
+        models: [{ id: "m4", name: "gpt-4" }],
+      },
+    ]);
+    expect(withExtra.find((model) => model.providerId === "p2")?.providerIsDefault).toBe(true);
+    expect(withExtra.find((model) => model.providerId === "p3")?.providerIsDefault).toBe(false);
+  });
+
   it("scarta i provider e i modelli senza id", () => {
     const models = normalizeAvailableModels([
       { name: "senza id", models: [{ id: "m9", name: "x" }] },

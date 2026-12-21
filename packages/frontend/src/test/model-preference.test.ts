@@ -3,13 +3,17 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { describe, expect, it, beforeEach, vi } from "vitest";
+import { afterEach, describe, expect, it, beforeEach, vi } from "vitest";
 
 import { readActiveModel, writeActiveModel } from "@/lib/model-preference";
 
 beforeEach(() => {
   window.localStorage.clear();
   vi.restoreAllMocks();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("model preference", () => {
@@ -37,5 +41,14 @@ describe("model preference", () => {
       throw new Error("denied");
     });
     expect(() => writeActiveModel({ providerId: "p1", model: "m1" })).not.toThrow();
+  });
+
+  it("senza window (SSR) legge null e la scrittura è un no-op", () => {
+    writeActiveModel({ providerId: "p1", model: "m1" });
+    vi.stubGlobal("window", undefined);
+
+    expect(readActiveModel()).toBeNull();
+    expect(() => writeActiveModel({ providerId: "p1", model: "m1" })).not.toThrow();
+    expect(() => writeActiveModel(null)).not.toThrow();
   });
 });

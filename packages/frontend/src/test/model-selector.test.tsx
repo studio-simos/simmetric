@@ -31,6 +31,7 @@ function model(overrides: Partial<AvailableModel> = {}): AvailableModel {
     providerType: "anthropic",
     isLocal: false,
     isDefault: false,
+    providerIsDefault: false,
     isOcr: false,
     isEmbedding: false,
     capabilities: [],

@@ -21,6 +21,8 @@ export interface AvailableModel {
   providerType: ProviderTypeOrUnknown;
   isLocal: boolean;
   isDefault: boolean;
+  /** Whether the provider row itself is the global default provider. */
+  providerIsDefault: boolean;
   isOcr: boolean;
   isEmbedding: boolean;
   capabilities: string[];
@@ -54,6 +56,7 @@ export function normalizeAvailableModels(raw: unknown): AvailableModel[] {
     if (!providerId) continue;
     const providerModels = provider["models"];
     if (!Array.isArray(providerModels)) continue;
+    const providerIsDefault = asBool(provider["isDefault"], false);
 
     for (const modelRow of providerModels) {
       const model = asRecord(modelRow);
@@ -71,6 +74,7 @@ export function normalizeAvailableModels(raw: unknown): AvailableModel[] {
         providerType: asProviderType(provider["type"]),
         isLocal: asBool(model["isLocal"], false),
         isDefault: asBool(model["isDefault"], false),
+        providerIsDefault,
         isOcr: asBool(model["isOcr"], false),
         isEmbedding: asBool(model["isEmbedding"], false),
         capabilities: Array.isArray(capabilities)
