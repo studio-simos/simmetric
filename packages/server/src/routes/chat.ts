@@ -386,6 +386,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
           // CR-03 (185-05, D-04): explicit org stamp (JWT path — the tenant
           // slot populated req.organizationId upstream).
           organizationId: req.organizationId!,
+          // Phase 274 (D-03): deterministic owner stamp — the authenticated
+          // actor (JWT user or widget service account via apiKeyMiddleware).
+          createdBy: req.userId!,
         },
       });
     }
@@ -852,6 +855,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           // widgetTenantContext populated req.organizationId from the
           // widget row's whitelist chain).
           organizationId: req.organizationId!,
+          // Phase 274 (D-03): deterministic owner stamp — the authenticated
+          // actor (JWT user or widget service account via apiKeyMiddleware).
+          createdBy: req.userId!,
         },
       });
     }

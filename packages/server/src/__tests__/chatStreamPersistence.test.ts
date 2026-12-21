@@ -374,3 +374,31 @@ describe("chat/stream — Q4-quick model-pin regression (no hardcoded default)",
     expect(text).toContain("event: done");
   });
 });
+
+describe("chat/stream — createdBy stamp (Phase 274 D-03)", () => {
+  const token = generateTestToken("admin-001");
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    seedPrismaForStream();
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken("ok ");
+        return {
+          response: "ok", sources: [], toolCalls: [], iterations: 1,
+          tokenUsage: null, providerType: "ollama", resolvedModel: "gemma:latest",
+        };
+      },
+    );
+  });
+
+  it("stamps createdBy with the authenticated actor on the streaming create payload", async () => {
+    await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, { message: "hello" });
+
+    const createCall = (prisma.chat.create as jest.Mock).mock.calls[0]?.[0] as
+      | { data: Record<string, unknown> }
+      | undefined;
+    expect(createCall).toBeDefined();
+    expect(createCall!.data.createdBy).toBe("admin-001");
+  });
+});

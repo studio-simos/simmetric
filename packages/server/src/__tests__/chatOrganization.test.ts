@@ -46,6 +46,15 @@ jest.mock("../services/systemConfigService", () => ({
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
+jest.mock("../agent/orchestrator", () => ({
+  runAgent: jest.fn(),
+  runAgentStreaming: jest.fn(),
+}));
+jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../services/wikiLinkService", () => ({
+  resolveWikilinks: jest.fn().mockResolvedValue([]),
+  extractWikilinkSlugs: jest.fn().mockReturnValue([]),
+}));
 
 jest.mock("../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
@@ -81,6 +90,7 @@ jest.mock("../middleware/auth", () => ({
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
+import { runAgent } from "../agent/orchestrator";
 import { generateTestToken } from "./helpers/mockAuth";
 
 const app = createApp();
@@ -223,6 +233,40 @@ describe("Chat Organization API", () => {
         .set(adminAuth());
 
       expect(res.status).toBe(500);
+    });
+  });
+
+  // ─── Non-streaming chat create ───────────────────────────────────────
+
+  describe("POST /api/workspaces/:workspaceId/chat", () => {
+    it("stamps createdBy (authenticated actor) alongside organizationId on create", async () => {
+      (prisma.chat.create as jest.Mock).mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: "550e8400-e29b-41d4-a716-446655440002", ...data }),
+      );
+      (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
+      (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
+      (runAgent as jest.Mock).mockResolvedValue({
+        response: "ok",
+        sources: [],
+        toolCalls: [],
+        iterations: 1,
+        tokenUsage: null,
+        providerType: "ollama",
+        resolvedModel: "gemma:latest",
+      });
+
+      const res = await request(app)
+        .post("/api/workspaces/ws-1/chat")
+        .set(adminAuth())
+        .send({ message: "hello" });
+
+      expect(res.status).toBe(200);
+      const createData = (prisma.chat.create as jest.Mock).mock.calls[0]?.[0]?.data as
+        | Record<string, unknown>
+        | undefined;
+      expect(createData).toBeDefined();
+      expect(createData!.organizationId).toBe("00000000-0000-0000-0000-000000000000");
+      expect(createData!.createdBy).toBe("admin-001");
     });
   });
 
