@@ -1,0 +1,301 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 274 (D-02, D-04, D-07, D-10) — THE single shared server access module.
+ *
+ * Every chat and document access decision composes the existing primitives
+ * (`resolveWorkspaceRole`, `getVisibilityScope` / `creatorArm` /
+ * `isCreatorInScope`, `getSetting`) with the `ADMIN_PRIVACY_MODE` skeleton.
+ * No route re-implements a role or visibility query.
+ *
+ * Privacy mode semantics (D-07):
+ *   - `full`     — admins bypass workspace/document grants (legacy behaviour).
+ *   - `explicit` — default, fail-closed. Admins access only workspaces they
+ *                  own or hold a grant on (`skipAdminBypass: true`).
+ *   - `none`     — behaves like `explicit` in Phase 274 (break-glass/audit is
+ *                  Phase 277).
+ * Non-admins are unaffected by the mode. A missing, empty, unknown or
+ * unreadable `ADMIN_PRIVACY_MODE` always resolves fail-closed to `explicit`.
+ */
+
+import { Prisma } from "@prisma/client";
+import { adminPrivacyModeSchema, type AdminPrivacyMode } from "@simmetric-chat/shared";
+import { resolveWorkspaceRole, type WorkspaceRole } from "../middleware/rbac";
+import { isAdmin } from "../utils/auth";
+import {
+  getVisibilityScope,
+  creatorArm,
+  isCreatorInScope,
+  type VisibilityScope,
+} from "./visibilityScopeService";
+import { getSetting } from "./systemConfigService";
+import { logger } from "../utils/logger";
+import prisma, { withSoftDelete } from "../utils/prisma";
+
+export interface AccessActor {
+  userId: string;
+  /** JWT/API-key `req.user` payload. Omitted for service-account surfaces. */
+  user?: unknown;
+  organizationId?: string;
+}
+
+export interface AccessContext {
+  actor: AccessActor;
+  mode: AdminPrivacyMode;
+  isAdmin: boolean;
+  /** True only when the mode is `full` AND the actor is an admin (D-07). */
+  bypassAdmin: boolean;
+  scope: VisibilityScope;
+}
+
+type DocumentWithWorkspace = Prisma.DocumentGetPayload<{
+  include: { workspace: { include: { project: true } } };
+}>;
+type DocumentWithChunks = Prisma.DocumentGetPayload<{
+  include: { chunks: true };
+}>;
+
+export type DocumentAccessResult = DocumentWithWorkspace & {
+  chunks?: DocumentWithChunks["chunks"];
+};
+
+/**
+ * Read `ADMIN_PRIVACY_MODE` per request (no new caching; `getSetting` already
+ * resolves DB > ENV > default). Any parse failure — including the empty-string
+ * sentinel, an unknown value, or a thrown/unavailable `getSetting` — logs a
+ * warning and fails closed to `explicit`. Never returns `full` on failure
+ * (D-07, T-274-01).
+ */
+export async function readAdminPrivacyMode(
+  organizationId?: string,
+): Promise<AdminPrivacyMode> {
+  try {
+    const entry = await getSetting("ADMIN_PRIVACY_MODE", organizationId);
+    const parsed = adminPrivacyModeSchema.safeParse(entry?.value ?? "");
+    if (!parsed.success) {
+      logger.warn("[access] ADMIN_PRIVACY_MODE missing/invalid — fail-closed to explicit", {
+        value: entry?.value,
+      });
+      return "explicit";
+    }
+    return parsed.data;
+  } catch (err: unknown) {
+    logger.warn("[access] ADMIN_PRIVACY_MODE read failed — fail-closed to explicit", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return "explicit";
+  }
+}
+
+/**
+ * Resolve the per-request access context: privacy mode, actor identity,
+ * admin flag, bypass flag and visibility scope. `actor.user` is used when
+ * present (JWT / API-key); otherwise the DB user row is loaded with the same
+ * roles + permissionOverrides select that `loadVisibilityScope` uses (service
+ * accounts resolve no admin role).
+ */
+export async function resolveAccessContext(actor: AccessActor): Promise<AccessContext> {
+  const mode = await readAdminPrivacyMode(actor.organizationId);
+
+  let resolvedUser: unknown = actor.user;
+  if (resolvedUser === undefined || resolvedUser === null) {
+    resolvedUser = await prisma.user.findUnique({
+      where: { id: actor.userId },
+      select: {
+        roles: {
+          select: {
+            role: {
+              select: {
+                permissions: { select: { permissionName: true } },
+              },
+            },
+          },
+        },
+        permissionOverrides: { select: { permissionName: true } },
+      },
+    });
+  }
+
+  const scope = await getVisibilityScope(actor.userId, resolvedUser);
+  const actorIsAdmin = isAdmin(resolvedUser);
+
+  return {
+    actor: { ...actor, user: resolvedUser },
+    mode,
+    isAdmin: actorIsAdmin,
+    bypassAdmin: mode === "full" && actorIsAdmin,
+    scope,
+  };
+}
+
+/**
+ * Resolve the actor's workspace role through the single role resolver,
+ * driving `skipAdminBypass` from the privacy mode: `full` permits the admin
+ * bypass tier, `explicit`/`none` require the admin's own grant.
+ */
+export async function resolveChatWorkspaceRole(
+  ctx: AccessContext,
+  workspaceId: string,
+): Promise<WorkspaceRole | null> {
+  return resolveWorkspaceRole(ctx.actor.userId, workspaceId, ctx.actor.user, {
+    skipAdminBypass: !ctx.bypassAdmin,
+  });
+}
+
+/**
+ * Workspace-level access predicate built on `resolveChatWorkspaceRole`.
+ * `opts.adminBypass === false` forces `skipAdminBypass: true` (the admin must
+ * hold an underlying grant, mirroring the D-04 upload exception).
+ */
+export async function canAccessWorkspace(
+  ctx: AccessContext,
+  workspaceId: string,
+  opts?: { minRole?: "viewer" | "editor" | "owner"; adminBypass?: boolean },
+): Promise<boolean> {
+  const skipAdminBypass = opts?.adminBypass === false ? true : !ctx.bypassAdmin;
+  const role = await resolveWorkspaceRole(ctx.actor.userId, workspaceId, ctx.actor.user, {
+    skipAdminBypass,
+  });
+  if (role === null) return false;
+
+  const minRole = opts?.minRole ?? "viewer";
+  if (minRole === "owner") {
+    return role === "owner" || role === "admin";
+  }
+  if (minRole === "editor") {
+    return role === "owner" || role === "editor" || role === "admin";
+  }
+  // viewer+: any resolved role.
+  return true;
+}
+
+export interface ChatAccessTarget {
+  id: string;
+  workspaceId: string;
+  createdBy?: string | null;
+  deletedAt?: Date | null;
+}
+
+/**
+ * Chat access predicate (D-04): the chat must exist, be non-soft-deleted and
+ * belong to the requested workspace; access is granted when the actor has a
+ * workspace role (privacy-mode aware) OR the chat's `createdBy` is in the
+ * actor's visibility scope. A NULL-`createdBy` chat with no workspace role
+ * resolves false (fail-closed service-account residual gap, D-02).
+ */
+export async function canAccessChat(
+  ctx: AccessContext,
+  chat: ChatAccessTarget | null | undefined,
+  workspaceId?: string,
+): Promise<boolean> {
+  if (!chat) return false;
+  if (chat.deletedAt !== null && chat.deletedAt !== undefined) return false;
+  if (workspaceId !== undefined && chat.workspaceId !== workspaceId) return false;
+
+  const role = await resolveChatWorkspaceRole(ctx, chat.workspaceId);
+  if (role !== null) return true;
+
+  return isCreatorInScope(ctx.scope, ctx.actor.userId, chat.createdBy);
+}
+
+/**
+ * Prisma where-clause mirroring `canAccessChat` for chat list surfaces (D-04).
+ * Uses `creatorArm` so a null `visibleUserIds` (admin terminal scope) is never
+ * fed into an `in:` filter.
+ */
+export async function chatAccessWhere(
+  ctx: AccessContext,
+  workspaceId: string,
+): Promise<Prisma.ChatWhereInput> {
+  const role = await resolveChatWorkspaceRole(ctx, workspaceId);
+  if (role !== null) {
+    return { workspaceId, deletedAt: null };
+  }
+  return {
+    workspaceId,
+    deletedAt: null,
+    createdBy: creatorArm(ctx.scope, ctx.actor.userId),
+  };
+}
+
+/**
+ * Document access predicate (D-10): returns the document only when it exists,
+ * is non-soft-deleted and the actor accesses it via visibility scope
+ * (creator), a `WorkspaceAccess` grant (role-graded when `minWorkspaceRole`
+ * is supplied) or a `ProjectAccess` grant. In `full` mode an admin bypasses
+ * the grant checks; in `explicit`/`none` the admin needs a grant, matching the
+ * current document behaviour. Returns `null` for absent or inaccessible docs
+ * (caller maps to a non-enumerating 404).
+ */
+export async function assertDocumentAccess(
+  ctx: AccessContext,
+  documentId: string,
+  opts?: { minWorkspaceRole?: "owner" | "editor"; includeChunks?: boolean },
+): Promise<DocumentAccessResult | null> {
+  const where = withSoftDelete({ id: documentId, deletedAt: null });
+  const document: DocumentAccessResult | null = opts?.includeChunks
+    ? await prisma.document.findFirst({
+        where,
+        include: { workspace: { include: { project: true } }, chunks: true },
+      })
+    : await prisma.document.findFirst({
+        where,
+        include: { workspace: { include: { project: true } } },
+      });
+
+  if (!document) return null;
+  if (ctx.bypassAdmin) return document;
+
+  if (isCreatorInScope(ctx.scope, ctx.actor.userId, document.workspace?.project?.createdBy)) {
+    return document;
+  }
+
+  const workspaceAccessWhere: Prisma.WorkspaceAccessWhereInput =
+    opts?.minWorkspaceRole === "editor"
+      ? {
+          userId: ctx.actor.userId,
+          workspaceId: document.workspaceId,
+          role: { in: ["owner", "editor"] },
+        }
+      : opts?.minWorkspaceRole === "owner"
+        ? { userId: ctx.actor.userId, workspaceId: document.workspaceId, role: "owner" }
+        : { userId: ctx.actor.userId, workspaceId: document.workspaceId };
+
+  const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
+    where: workspaceAccessWhere,
+  });
+  if (hasWorkspaceAccess) return document;
+
+  const projectId = document.workspace?.projectId;
+  if (projectId) {
+    const hasProjectAccess = await prisma.projectAccess.findFirst({
+      where: { userId: ctx.actor.userId, projectId },
+    });
+    if (hasProjectAccess) return document;
+  }
+
+  return null;
+}
+
+/**
+ * Prisma where-clause mirroring `assertDocumentAccess` for document list
+ * surfaces. In `full` mode an admin bypasses the grant arms; otherwise the
+ * three OR arms match the existing inline tri-check (creator scope,
+ * WorkspaceAccess grant, ProjectAccess grant).
+ */
+export function documentAccessWhere(ctx: AccessContext): Prisma.DocumentWhereInput {
+  if (ctx.bypassAdmin) {
+    return { deletedAt: null };
+  }
+  return {
+    deletedAt: null,
+    OR: [
+      { workspace: { project: { createdBy: creatorArm(ctx.scope, ctx.actor.userId) } } },
+      { workspace: { accessGrants: { some: { userId: ctx.actor.userId } } } },
+      { workspace: { project: { accessGrants: { some: { userId: ctx.actor.userId } } } } },
+    ],
+  };
+}
