@@ -107,6 +107,29 @@ const MODEL_ROWS = [
         isOcr: false,
         isEmbedding: true,
       },
+      {
+        id: "m4",
+        name: "qwen2.5:14b",
+        displayName: "Qwen 2.5 14B",
+        isOcr: false,
+        isEmbedding: false,
+        isLocal: true,
+      },
+    ],
+  },
+  {
+    id: "p2",
+    name: "Anthropic",
+    type: "anthropic",
+    models: [
+      {
+        id: "m5",
+        name: "claude-sonnet-5",
+        displayName: "Claude Sonnet",
+        isOcr: false,
+        isEmbedding: false,
+        isLocal: true,
+      },
     ],
   },
 ];
@@ -535,7 +558,9 @@ it("mostra e salva modello predefinito e modalità piano", async () => {
   const planMode = screen.getByRole("switch", { name: "Modalità piano" });
   expect(planMode).toBeChecked();
 
-  await screen.findByRole("option", { name: "Ollama — Qwen 2.5 7B" });
+  await screen.findByRole("option", { name: "Ollama — Qwen 2.5 7B · Cloud" });
+  await screen.findByRole("option", { name: "Ollama — Qwen 2.5 14B · Locale" });
+  await screen.findByRole("option", { name: "Anthropic — Claude Sonnet" });
   fireEvent.change(select, { target: { value: "p1::qwen2.5:7b" } });
   fireEvent.click(planMode);
 
@@ -570,7 +595,7 @@ it("scegliere il predefinito del server azzera il pin", async () => {
   await openTab("Agente");
 
   const select = await screen.findByLabelText("Modello predefinito");
-  await screen.findByRole("option", { name: "Ollama — Qwen 2.5 3B" });
+  await screen.findByRole("option", { name: "Ollama — Qwen 2.5 3B · Cloud" });
   fireEvent.change(select, { target: { value: "" } });
 
   fireEvent.click(screen.getByRole("button", { name: "Salva configurazione" }));

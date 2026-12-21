@@ -9,6 +9,7 @@ import { SwitchRow, TextAreaField } from "@/components/ui/form-field";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import type { AvailableModel } from "@/lib/available-models";
+import { modelLocalityI18nKey, ollamaLocality } from "@/lib/model-locality";
 import type { AgentSkill } from "@/lib/skill-normalize";
 import {
   formatModelSelection,
@@ -113,14 +114,19 @@ export function WorkspaceAgentTab({
                   })}
                 </option>
               ) : null}
-              {modelOptions.map((model) => (
-                <option
-                  key={`${model.providerId}::${model.name}`}
-                  value={formatModelSelection(model.providerId, model.name)}
-                >
-                  {`${model.providerName} — ${model.displayName ?? model.name}`}
-                </option>
-              ))}
+              {modelOptions.map((model) => {
+                const locality = ollamaLocality(model);
+                return (
+                  <option
+                    key={`${model.providerId}::${model.name}`}
+                    value={formatModelSelection(model.providerId, model.name)}
+                  >
+                    {`${model.providerName} — ${model.displayName ?? model.name}${
+                      locality === null ? "" : ` · ${t(modelLocalityI18nKey(locality))}`
+                    }`}
+                  </option>
+                );
+              })}
             </NativeSelect>
             {modelsNote ? (
               <p className="text-xs text-muted-foreground">{modelsNote}</p>

@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { isSelectableModel } from "@/lib/available-models";
+import { modelLocalityI18nKey, ollamaLocality } from "@/lib/model-locality";
 import { WIDGET_POSITIONS, type WidgetFormState } from "@/lib/widgets-detail";
 import { useArchives } from "@/queries/use-archives";
 import { useAvailableModels } from "@/queries/use-available-models";
@@ -153,14 +154,20 @@ export function WidgetGeneralTab({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={NO_MODEL}>{t("widgets.form.defaultModel")}</SelectItem>
-            {selectable.map((model) => (
-              <SelectItem
-                key={`${model.providerId}:${model.name}`}
-                value={`${model.providerId}:${model.name}`}
-              >
-                {model.displayName ?? model.name} · {model.providerName}
-              </SelectItem>
-            ))}
+            {selectable.map((model) => {
+              const locality = ollamaLocality(model);
+              const label = `${model.displayName ?? model.name} · ${model.providerName}${
+                locality === null ? "" : ` · ${t(modelLocalityI18nKey(locality))}`
+              }`;
+              return (
+                <SelectItem
+                  key={`${model.providerId}:${model.name}`}
+                  value={`${model.providerId}:${model.name}`}
+                >
+                  {label}
+                </SelectItem>
+              );
+            })}
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">{t("widgets.form.responseModelHint")}</p>
