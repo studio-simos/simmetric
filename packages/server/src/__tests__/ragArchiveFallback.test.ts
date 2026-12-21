@@ -134,6 +134,13 @@ beforeEach(() => {
     const ids: string[] = where?.id?.in ?? [];
     return Promise.resolve(ids.map((id) => ({ id })));
   });
+  // Phase 274 (D-05/D-10): rag_search verifies workspace document ids through
+  // prisma.document.findMany — echo every requested id so these fallback pins
+  // stay access-neutral (the access filter is pinned by ragAccess.test.ts).
+  (prisma.document.findMany as jest.Mock).mockImplementation((args: any) => {
+    const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
+    return Promise.resolve(ids.map((id) => ({ id })));
+  });
   // Default: $queryRaw returns empty array (no FTS matches).
   mockedQueryRaw.mockResolvedValue([]);
   // Default: hybridSearchWithRerank returns empty.

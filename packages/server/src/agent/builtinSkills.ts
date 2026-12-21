@@ -25,6 +25,7 @@ import "./connectors/skills";
 import prisma from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
+import { resolveAccessContext, documentAccessWhere } from "../services/accessService";
 import { hybridSearchWithRerank, type HybridSearchResult } from "../services/hybridSearchService";
 import type { HybridSearchFilters } from "@simmetric-chat/shared";
 import { DEFAULT_UPLOAD_SIZE_MB, RagMetadataFilterSchema, SLUG_MESSAGE, SLUG_PATTERN } from "@simmetric-chat/shared";
@@ -200,6 +201,50 @@ registerSkill({
           results = results.filter((r) => r.score >= threshold);
           logger.debug(
             `[rag_search] score cutoff: ratio=${ratio} topScore=${topScore} threshold=${threshold}, kept ${results.length}/${originalCount}`,
+          );
+        }
+      }
+
+      // Phase 274 (D-05/D-10): filter workspace-sourced results through the
+      // authoritative Document table and the shared document access predicate
+      // (both FTS and vector legs arrive fused in `results`). Archive
+      // pseudo-workspace legs — `source === "archive"` or an
+      // `archive:<id>` sourceWorkspaceId — have no Document rows and pass
+      // through untouched. If the filter query throws, drop workspace results
+      // fail-closed and keep archive results (T-274-11).
+      if (results.length > 0) {
+        const isArchiveResult = (r: HybridSearchResult) =>
+          r.source === "archive" ||
+          (typeof r.metadata?.sourceWorkspaceId === "string" &&
+            r.metadata.sourceWorkspaceId.startsWith("archive:"));
+        const workspaceResults = results.filter((r) => !isArchiveResult(r));
+        if (workspaceResults.length > 0) {
+          const docIds = Array.from(
+            new Set(
+              workspaceResults
+                .map((r) => r.documentId)
+                .filter((id): id is string => typeof id === "string" && id.length > 0),
+            ),
+          );
+          const allowedIds = new Set<string>();
+          if (docIds.length > 0) {
+            try {
+              const ctx = await resolveAccessContext({ userId: params.userId });
+              const allowedDocs = await prisma.document.findMany({
+                where: { AND: [{ id: { in: docIds } }, documentAccessWhere(ctx)] },
+                select: { id: true },
+              });
+              for (const doc of allowedDocs ?? []) allowedIds.add(doc.id);
+            } catch (err: unknown) {
+              logger.warn(
+                `[rag_search] document access filter failed — dropping workspace results (fail-closed): ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            }
+          }
+          results = results.filter(
+            (r) => isArchiveResult(r) || allowedIds.has(r.documentId ?? ""),
           );
         }
       }

@@ -45,10 +45,19 @@ jest.mock("../utils/prisma", () => ({
   __esModule: true,
   default: {
     workspace: { findUnique: jest.fn() },
-    document: { findMany: jest.fn().mockResolvedValue([]) },
+    // Phase 274 (D-05/D-10): rag_search resolves actor access and verifies
+    // workspace document ids through prisma.document.findMany — echo every
+    // requested id so these retrieval suites stay access-neutral.
+    document: {
+      findMany: jest.fn().mockImplementation((args: any) => {
+        const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
+        return Promise.resolve(ids.map((id) => ({ id })));
+      }),
+    },
     // 183-02: find-first surface (keyed upsert/findUnique dropped from the inventory)
     systemConfig: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     user: { findUnique: jest.fn() },
+    userSponsorship: { findMany: jest.fn().mockResolvedValue([]) },
     archivePage: { findFirst: jest.fn() },
   },
 }));

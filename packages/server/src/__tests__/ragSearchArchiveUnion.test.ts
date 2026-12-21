@@ -63,6 +63,7 @@ jest.mock("../config/env", () => ({
   })),
 }));
 
+import prisma from "../utils/prisma";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
 import { getSkill } from "../agent/skills";
 // Importing builtinSkills triggers registerSkill() side effects for all skills.
@@ -116,6 +117,14 @@ function baseParams(overrides: Partial<SkillParams> = {}): SkillParams {
 beforeEach(() => {
   jest.clearAllMocks();
   mockedHybridSearch.mockResolvedValue([]);
+  // Phase 274 (D-05/D-10): rag_search verifies workspace document ids
+  // through prisma.document.findMany — echo every requested id so these
+  // union-shape pins stay access-neutral (the access filter is pinned by
+  // ragAccess.test.ts).
+  (prisma.document.findMany as jest.Mock).mockImplementation((args: any) => {
+    const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
+    return Promise.resolve(ids.map((id) => ({ id })));
+  });
 });
 
 describe("Phase 191 rag_search retrieval union (D-04)", () => {

@@ -65,6 +65,7 @@ jest.mock("../config/env", () => ({
   })),
 }));
 
+import prisma from "../utils/prisma";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
 import { getSkill } from "../agent/skills";
 // Importing builtinSkills triggers registerSkill() side effects for all skills.
@@ -123,6 +124,16 @@ function makeArchiveLegResult(): HybridSearchResult {
 }
 
 describe("Phase 194 interaction matrix — DLP × RAG (masked serving through the 191 retrieval union)", () => {
+  beforeEach(() => {
+    // Phase 274 (D-05/D-10): rag_search resolves workspace document ids through
+    // prisma.document.findMany — echo every requested id so this DLP×RAG pin
+    // stays access-neutral (access filtering is pinned by ragAccess.test.ts).
+    (prisma.document.findMany as jest.Mock).mockImplementation((args: any) => {
+      const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
+      return Promise.resolve(ids.map((id) => ({ id })));
+    });
+  });
+
   it("masked workspace chunks + attached archive: the union serves MASKED workspace-leg chunkText, keeps the archive leg untouched with source:'archive' provenance, and preserves the union shape", async () => {
     // ONE union call — the Phase 191 array form [workspaceId, archive:<id>].
     mockedHybridSearch.mockResolvedValueOnce([makeMaskedWorkspaceResult(), makeArchiveLegResult()]);
