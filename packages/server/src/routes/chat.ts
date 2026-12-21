@@ -870,14 +870,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     //    arrive without a preserved chat map. Creating on a missing chatId
     //    spawned the "one chat per question / per reload" rows. When the
     //    proxy supplies the visitor's WidgetSession id, CONTINUE that
-    //    session's current thread (its latest non-deleted chat —
-    //    withSoftDelete filters deleted rows; workspace-scoped to the
-    //    whitelist arm) instead of forking a new one. The resolved chat still
-    //    passes canAccessChat: a legacy NULL-createdBy widget chat fails
-    //    closed with 404 (D-02 residual gap, D-06).
+    //    session's current thread (its latest non-deleted chat — explicit
+    //    `deletedAt: null` because `withSoftDelete` is a no-op; workspace-
+    //    scoped to the whitelist arm) instead of forking a new one. The
+    //    resolved chat still passes canAccessChat: a legacy NULL-createdBy
+    //    widget chat fails closed with 404 (D-02 residual gap, D-06).
     if (!chat && widgetSessionIdHeader) {
       chat = await prisma.chat.findFirst({
-        where: { widgetSessionId: widgetSessionIdHeader, workspaceId },
+        where: { widgetSessionId: widgetSessionIdHeader, workspaceId, deletedAt: null },
         orderBy: { updatedAt: "desc" },
       });
       if (chat && !(await canAccessChat(ctx, chat, workspaceId))) {

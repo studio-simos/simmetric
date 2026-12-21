@@ -1159,7 +1159,7 @@ describe("chat stream — session-thread reuse (261020-jaf)", () => {
     const findFirstCalls = (prisma.chat.findFirst as jest.Mock).mock.calls;
     expect(findFirstCalls.length).toBe(1);
     expect(findFirstCalls[0][0]).toEqual({
-      where: { widgetSessionId: SESSION_ID, workspaceId: WORKSPACE_ID },
+      where: { widgetSessionId: SESSION_ID, workspaceId: WORKSPACE_ID, deletedAt: null },
       orderBy: { updatedAt: "desc" },
     });
     // The thread CONTINUES — no fork.

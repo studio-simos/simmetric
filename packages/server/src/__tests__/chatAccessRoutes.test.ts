@@ -454,8 +454,26 @@ describe("internalWidget delegate path — no workspace write gate (D-06)", () =
     expect(prisma.chat.create).not.toHaveBeenCalled();
     const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
     expect(lookup).toEqual({
-      where: { widgetSessionId: "sess-1", workspaceId: WS_ID },
+      where: { widgetSessionId: "sess-1", workspaceId: WS_ID, deletedAt: null },
       orderBy: { updatedAt: "desc" },
+    });
+  });
+
+  it("widget-session continuation ignores soft-deleted chats and creates a fresh chat instead of pinning 404", async () => {
+    // The query filters deletedAt: null, so a soft-deleted latest chat is not
+    // returned; the one-thread-per-session contract creates a fresh chat.
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await postDelegate({ message: "after delete" }, { "X-Widget-Session-Id": "sess-1" });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+    expect(prisma.chat.create).toHaveBeenCalledTimes(1);
+    const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls[0][0];
+    expect(lookup.where).toEqual({
+      widgetSessionId: "sess-1",
+      workspaceId: WS_ID,
+      deletedAt: null,
     });
   });
 
