@@ -6,12 +6,15 @@
 import { Router, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
-import { requireWorkspaceAccess } from "../middleware/rbac";
-import prisma, { withSoftDelete } from "../utils/prisma";
+import prisma from "../utils/prisma";
 import { sendError, sendInternalServerError } from "../utils/httpError";
 import { logger } from "../utils/logger";
-import { getVisibilityScope, isCreatorInScope } from "../services/visibilityScopeService";
 import { getPrivacyLedger } from "../services/privacyLedgerService";
+import {
+  resolveAccessContext,
+  canAccessChat,
+  assertDocumentAccess,
+} from "../services/accessService";
 // OCR-jobs arm guard — the same permission the OCR jobs read route enforces.
 import { requirePermission } from "../middleware/rbac";
 
@@ -44,19 +47,26 @@ chatPrivacyLedgerRoutes.get(
   authMiddleware,
   // Phase 185 (D-09): chain order auth → tenant → permission (chatList idiom).
   tenantContextMiddleware,
-  requireWorkspaceAccess,
   async (req: Request, res: Response) => {
     const chatId = req.params.chatId as string;
     const workspaceId = req.params.workspaceId as string;
 
     try {
-      // Identical shape to the chatCrud reads — non-oracle 404 (existence and
-      // membership are indistinguishable for a foreign requester).
+      // Phase 274 (D-04/D-05): shared chat access predicate. The lookup
+      // selects createdBy/deletedAt so canAccessChat evaluates the creator
+      // branch and soft-delete guard on real values.
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
       const chat = await prisma.chat.findFirst({
         where: { id: chatId, workspaceId },
-        select: { id: true },
+        select: { id: true, workspaceId: true, createdBy: true, deletedAt: true },
       });
-      if (!chat) {
+      if (!chat || !(await canAccessChat(ctx, chat, workspaceId))) {
+        // Identical shape to the chatCrud reads — non-oracle 404 (existence
+        // and accessibility are indistinguishable for a foreign requester).
         res.status(404).json({ error: "Chat not found" });
         return;
       }
@@ -97,27 +107,16 @@ documentPrivacyLedgerRoutes.get(
   tenantContextMiddleware,
   async (req: Request, res: Response) => {
     try {
-      // The GET /:documentId read guard, byte-aligned: visibleSet tri-check via
-      // isCreatorInScope (Phase 215 D-02/D-05 — grep-gate family) + workspace
-      // /project access — D-04: admin does NOT bypass. Non-oracle 404
+      // Phase 274 (D-10): the single shared document predicate (creator-scope /
+      // WorkspaceAccess / ProjectAccess, privacy-mode aware). Non-oracle 404
       // ("document_not_found" identical body for absent and not-yours).
-      const document = await prisma.document.findFirst({
-        where: withSoftDelete({ id: req.params.documentId as string, deletedAt: null }),
-        select: { id: true, workspaceId: true, workspace: { include: { project: { select: { createdBy: true } } } } },
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
       });
+      const document = await assertDocumentAccess(ctx, req.params.documentId as string);
       if (!document) {
-        sendError(res, 404, "document_not_found", "Document not found");
-        return;
-      }
-      const scope = await getVisibilityScope(req.userId!, req.user);
-      const isProjectOwner = isCreatorInScope(scope, req.userId!, document.workspace?.project?.createdBy);
-      const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-        where: { userId: req.userId!, workspaceId: document.workspaceId },
-      });
-      const hasProjectAccess = await prisma.projectAccess.findFirst({
-        where: { userId: req.userId!, projectId: document.workspace?.projectId },
-      });
-      if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
         sendError(res, 404, "document_not_found", "Document not found");
         return;
       }

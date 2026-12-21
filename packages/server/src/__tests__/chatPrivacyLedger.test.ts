@@ -17,10 +17,21 @@ jest.mock("../utils/prisma", () => {
   return { __esModule: true, default: createMockPrisma().prisma, withSoftDelete: (w: unknown) => w };
 });
 
+const PLAIN_USER = { id: "user-001", roles: [] };
+const ADMIN_USER = {
+  id: "admin-001",
+  roles: [{ role: { name: "admin", permissions: [{ permissionName: "admin:settings" }] } }],
+};
+let currentActor: { id: string; user: Record<string, unknown> } = {
+  id: "user-001",
+  user: PLAIN_USER,
+};
+
 jest.mock("../middleware/auth", () => ({
   __esModule: true,
-  authMiddleware: (req: { userId?: string; organizationId?: string }, _res: unknown, next: () => void) => {
-    req.userId = "user-001";
+  authMiddleware: (req: { userId?: string; user?: unknown; organizationId?: string }, _res: unknown, next: () => void) => {
+    req.userId = currentActor.id;
+    req.user = currentActor.user;
     req.organizationId = "org-default";
     void _res;
     next();
@@ -67,7 +78,15 @@ jest.mock("../middleware/rbac", () => ({
     }
     next();
   },
+  // Phase 274 (D-04/D-07): the shared accessService resolves workspace roles
+  // through this single resolver — the suite drives grants and admin bypass.
+  resolveWorkspaceRole: jest.fn(),
 } as never));
+
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn(),
+}));
 
 const mockScope = { scope: { visibleUserIds: null as string[] | null } };
 jest.mock("../services/visibilityScopeService", () => {
@@ -85,8 +104,42 @@ jest.mock("../services/visibilityScopeService", () => {
 import request from "supertest";
 import express from "express";
 import prisma from "../utils/prisma";
+import { getSetting } from "../services/systemConfigService";
+import { resolveWorkspaceRole } from "../middleware/rbac";
 import { chatPrivacyLedgerRoutes, documentPrivacyLedgerRoutes } from "../routes/chatPrivacyLedger";
 import { mergePrivacyIntoLatestUserMessage } from "../services/privacyLedgerService";
+
+const getSettingMock = getSetting as jest.Mock;
+const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
+
+let privacyMode = "explicit";
+let grants = new Map<string, "owner" | "editor" | "viewer">();
+
+function isAdminUser(user: unknown): boolean {
+  const roles = (user as { roles?: Array<{ role?: { permissions?: Array<{ permissionName?: string }> } }> })
+    ?.roles;
+  return Boolean(
+    roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
+  );
+}
+
+function asPlain(): void {
+  currentActor = { id: "user-001", user: PLAIN_USER };
+}
+function asAdmin(): void {
+  currentActor = { id: "admin-001", user: ADMIN_USER };
+}
+
+/**
+ * Every chat lookup must carry real createdBy + deletedAt values: either no
+ * `select` (full row) or a select that includes both fields. A mock ignoring
+ * `select` would otherwise hide a narrow-select regression.
+ */
+function assertChatLookupCarriesAccessFields(arg: { select?: Record<string, unknown> }): void {
+  if (arg.select === undefined) return;
+  expect(arg.select.createdBy).toBe(true);
+  expect(arg.select.deletedAt).toBe(true);
+}
 
 function buildChatApp(): express.Express {
   const app = express();
@@ -100,34 +153,125 @@ function buildDocApp(): express.Express {
   return app;
 }
 
+function setupAccessMocks(): void {
+  privacyMode = "explicit";
+  grants = new Map();
+  asPlain();
+  mockScope.scope = { visibleUserIds: null };
+  getSettingMock.mockImplementation(async (key: string) => {
+    if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode };
+    return { value: "" };
+  });
+  resolveWorkspaceRoleMock.mockImplementation(
+    async (
+      userId: string,
+      workspaceId: string,
+      user: unknown,
+      opts?: { skipAdminBypass?: boolean },
+    ) => {
+      if (isAdminUser(user) && !opts?.skipAdminBypass) return "admin";
+      return grants.get(`${userId}:${workspaceId}`) ?? null;
+    },
+  );
+  (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+}
+
 describe("GET /:workspaceId/chats/:chatId/privacy-ledger (PRIVIND-03 D-06/D-07)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({ id: "chat-1" });
+    setupAccessMocks();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "user-001",
+      deletedAt: null,
+    });
     (prisma.privacyLedger.findMany as jest.Mock).mockResolvedValue([
       { id: "pl-1", kind: "online", pipeline: "chat", payload: "prompt [REDACTED]", createdAt: new Date("2026-10-07T00:00:00Z") },
     ]);
     (prisma.privacyLedger.count as jest.Mock).mockResolvedValue(1);
   });
 
-  it("chat in workspace → 200 {logs,total} + where carries the chatId", async () => {
+  it("chat in workspace → 200 {logs,total} + where carries the chatId (lookup selects access fields)", async () => {
     const res = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
     expect(res.status).toBe(200);
     expect(res.body.total).toBe(1);
     expect(res.body.logs[0].payload).toBe("prompt [REDACTED]");
     const where = (prisma.privacyLedger.findMany as jest.Mock).mock.calls[0]![0].where;
     expect(where).toMatchObject({ chatId: "chat-1" });
+    assertChatLookupCarriesAccessFields((prisma.chat.findFirst as jest.Mock).mock.calls[0]![0]);
   });
 
-  it("chat not in workspace / absent → byte-identical 'Chat not found' 404 (non-oracle)", async () => {
-    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
-    const resForeign = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+  it("absent, foreign and inaccessible chats → byte-identical 'Chat not found' 404 (non-oracle)", async () => {
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValueOnce(null);
     const resAbsent = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-404/privacy-ledger");
 
-    expect(resForeign.status).toBe(404);
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValueOnce({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "someone-else",
+      deletedAt: null,
+    });
+    const resForeign = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+
     expect(resAbsent.status).toBe(404);
+    expect(resForeign.status).toBe(404);
+    expect(resAbsent.body).toEqual({ error: "Chat not found" });
     expect(resForeign.body).toEqual({ error: "Chat not found" });
     expect(resForeign.body).toEqual(resAbsent.body);
+  });
+
+  it("soft-deleted chat is denied even for its creator", async () => {
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "user-001",
+      deletedAt: new Date("2026-01-02"),
+    });
+    const res = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+  });
+
+  it("granted workspace member reads a chat created by someone else", async () => {
+    grants.set("user-001:ws-1", "viewer");
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "someone-else",
+      deletedAt: null,
+    });
+    const res = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+    expect(res.status).toBe(200);
+  });
+
+  it("explicit-mode admin without a grant → 404 'Chat not found' (D-07 fail-closed)", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "user-001",
+      deletedAt: null,
+    });
+    const res = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+  });
+
+  it("full-mode admin bypasses the workspace grant and reads the chat", async () => {
+    asAdmin();
+    privacyMode = "full";
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "user-001",
+      deletedAt: null,
+    });
+    const res = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+    expect(res.status).toBe(200);
   });
 
   it("malformed from/to → 400 (never a silent ignore)", async () => {
@@ -153,12 +297,12 @@ describe("GET /api/documents/:documentId/privacy-ledger (222-01-02 D-09)", () =>
   const DOC = {
     id: "doc-1",
     workspaceId: "ws-1",
-    workspace: { project: { createdBy: "user-001" } },
+    workspace: { projectId: "proj-1", project: { createdBy: "user-001" } },
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockScope.scope = { visibleUserIds: null };
+    setupAccessMocks();
     (prisma.document.findFirst as jest.Mock).mockResolvedValue(DOC);
     (prisma.privacyLedger.findMany as jest.Mock).mockResolvedValue([
       { id: "pl-2", kind: "online", pipeline: "ocr", payload: "[REDACTED]", createdAt: new Date("2026-10-07T00:00:00Z") },
@@ -173,15 +317,14 @@ describe("GET /api/documents/:documentId/privacy-ledger (222-01-02 D-09)", () =>
     expect(where).toMatchObject({ documentId: "doc-1" });
   });
 
-  it("no access (not creator, no workspace/project access) → identical document_not_found 404", async () => {
+  it("absent, foreign and inaccessible documents → identical document_not_found 404", async () => {
     mockScope.scope = { visibleUserIds: ["user-999"] };
     (prisma.document.findFirst as jest.Mock).mockResolvedValue({
       ...DOC,
-      workspace: { project: { createdBy: "creator-777" } },
+      workspace: { projectId: "proj-1", project: { createdBy: "creator-777" } },
     });
-    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
-    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
     const resForeign = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(null);
     const resAbsent = await request(buildDocApp()).get("/api/documents/doc-absent/privacy-ledger");
     expect(resForeign.status).toBe(404);
     expect(resAbsent.status).toBe(404);
@@ -195,8 +338,24 @@ describe("GET /api/documents/:documentId/privacy-ledger (222-01-02 D-09)", () =>
     mockScope.scope = { visibleUserIds: ["child-1"] };
     (prisma.document.findFirst as jest.Mock).mockResolvedValue({
       ...DOC,
-      workspace: { project: { createdBy: "child-1" } },
+      workspace: { projectId: "proj-1", project: { createdBy: "child-1" } },
     });
+    const res = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
+    expect(res.status).toBe(200);
+  });
+
+  it("explicit-mode admin without a grant → 404 document_not_found (D-07/D-10)", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+    const res = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
+    expect(res.status).toBe(404);
+    expect((res.body.error as { code: string; message: string } | undefined)?.message).toBe("Document not found");
+  });
+
+  it("full-mode admin bypasses the grant checks and reads the document", async () => {
+    asAdmin();
+    privacyMode = "full";
+    mockScope.scope = { visibleUserIds: null };
     const res = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
     expect(res.status).toBe(200);
   });
