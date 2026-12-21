@@ -219,6 +219,7 @@
   "knowledge.documents.copy.forbidden": "Access denied to one or more selected documents.",
   "knowledge.documents.toggleSelectAll": "Select or clear all",
   "knowledge.documents.copy.loadError": "Could not load the archives.",
+  "knowledge.documents.noReadPermission": "You do not have permission to read documents.",
   "knowledge.documents.bulkDeleteTitle_one": "Delete {{count}} document?",
   "knowledge.documents.bulkDeleteTitle_other": "Delete {{count}} documents?",
   "knowledge.documents.bulkDeleteTitle_few": "Delete {{count}} documents?",

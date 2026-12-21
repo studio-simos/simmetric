@@ -219,6 +219,7 @@
   "knowledge.documents.copy.forbidden": "无权访问一个或多个所选文档。",
   "knowledge.documents.toggleSelectAll": "全选或取消全选",
   "knowledge.documents.copy.loadError": "无法加载归档。",
+  "knowledge.documents.noReadPermission": "您没有读取文档的权限。",
   "knowledge.documents.bulkDeleteTitle_one": "删除 {{count}} 个文档？",
   "knowledge.documents.bulkDeleteTitle_other": "删除 {{count}} 个文档？",
   "knowledge.documents.bulkDeleteTitle_few": "删除 {{count}} 个文档？",

@@ -219,6 +219,7 @@
   "knowledge.documents.copy.forbidden": "Доступ к одному или нескольким выбранным документам запрещён.",
   "knowledge.documents.toggleSelectAll": "Выбрать или снять выбор со всех",
   "knowledge.documents.copy.loadError": "Не удалось загрузить архивы.",
+  "knowledge.documents.noReadPermission": "У вас нет разрешения на чтение документов.",
   "knowledge.documents.bulkDeleteTitle_one": "Удалить {{count}} документ?",
   "knowledge.documents.bulkDeleteTitle_other": "Удалить {{count}} документов?",
   "knowledge.documents.bulkDeleteTitle_few": "Удалить {{count}} документа?",

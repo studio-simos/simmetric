@@ -219,6 +219,7 @@
   "knowledge.documents.copy.forbidden": "Acceso denegado a uno o varios documentos seleccionados.",
   "knowledge.documents.toggleSelectAll": "Seleccionar o deseleccionar todo",
   "knowledge.documents.copy.loadError": "No se pudieron cargar los archivos.",
+  "knowledge.documents.noReadPermission": "No tienes permiso para leer documentos.",
   "knowledge.documents.bulkDeleteTitle_one": "¿Eliminar {{count}} documento?",
   "knowledge.documents.bulkDeleteTitle_other": "¿Eliminar {{count}} documentos?",
   "knowledge.documents.bulkDeleteTitle_few": "¿Eliminar {{count}} documentos?",

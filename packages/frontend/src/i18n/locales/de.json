@@ -219,6 +219,7 @@
   "knowledge.documents.copy.forbidden": "Zugriff auf ein oder mehrere ausgewählte Dokumente verweigert.",
   "knowledge.documents.toggleSelectAll": "Alle auswählen oder abwählen",
   "knowledge.documents.copy.loadError": "Die Archive konnten nicht geladen werden.",
+  "knowledge.documents.noReadPermission": "Sie haben keine Berechtigung, Dokumente zu lesen.",
   "knowledge.documents.bulkDeleteTitle_one": "{{count}} Dokument löschen?",
   "knowledge.documents.bulkDeleteTitle_other": "{{count}} Dokumente löschen?",
   "knowledge.documents.bulkDeleteTitle_few": "{{count}} Dokumente löschen?",
