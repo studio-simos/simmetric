@@ -140,6 +140,7 @@ const mockChat = {
   model: "gemma4:latest",
   createdBy: SERVICE_ACCOUNT_ID,
   deletedAt: null,
+  widgetSessionId: mockSession.id,
   createdAt: new Date("2026-01-01"),
   updatedAt: new Date("2026-01-01"),
 };
@@ -237,6 +238,35 @@ describe("Widget PATCH /api/internal/widget/session/:token/chat/archive (D-10 wi
       workspaceId: WS_ID,
       userId: null,
     });
+  });
+
+  // Phase 274 (D-06 CR-02): a chat belonging to ANOTHER widget session is
+  // rejected with the same non-enumerating 404 — the token cannot link an
+  // archive on another session's chat even when createdBy is the shared
+  // service account.
+  it("widget PATCH /archive chat of another widget session → 404 'Chat not found' and no linkArchive; lookup is scoped to session.id", async () => {
+    (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      ...mockChat,
+      widgetSessionId: "session-002",
+    });
+
+    const res = await request(app)
+      .patch(`/api/internal/widget/session/${VALID_TOKEN}/chat/archive`)
+      .set("X-Api-Key", API_KEY)
+      .send({ chatId: CHAT_ID, archiveId: ARCHIVE_ID });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Chat not found" });
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+    const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(lookup.where).toEqual({
+      id: CHAT_ID,
+      widgetSessionId: mockSession.id,
+      workspaceId: { in: [WS_ID] },
+    });
+    expect(lookup.select.widgetSessionId).toBe(true);
   });
 
   // ARCH-LINK-02 widget — session-IDOR: chat in non-whitelisted workspace → 404 hide existence

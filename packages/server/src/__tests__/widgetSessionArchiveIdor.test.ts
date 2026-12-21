@@ -151,6 +151,7 @@ async function sendArchivePatch() {
     workspaceId: WS_ID,
     createdBy: "service-account-001",
     deletedAt: null,
+    widgetSessionId: mockSession.id,
   });
   return request(app)
     .patch(`/api/internal/widget/session/${VALID_TOKEN}/chat/archive`)
@@ -202,6 +203,38 @@ describe("COV-01: Widget session-IDOR cross-workspace 404 indistinguishability",
       archiveId: ARCHIVE_ID,
       workspaceId: WS_ID,
       userId: null,
+    });
+  });
+
+  // Case 2b (Phase 274 CR-02, D-06): chat belongs to ANOTHER widget session →
+  // the same non-enumerating 404 and no linkArchive delegation.
+  it("cross-session chat (widgetSessionId !== session.id) → HTTP 404 single-key body and no linkArchive", async () => {
+    (prisma.widgetSession.findUnique as jest.Mock).mockResolvedValue(mockSession);
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      organizationId: "org-widget-default",
+    });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: CHAT_ID,
+      workspaceId: WS_ID,
+      createdBy: "service-account-001",
+      deletedAt: null,
+      widgetSessionId: "session-other",
+    });
+
+    const res = await request(app)
+      .patch(`/api/internal/widget/session/${VALID_TOKEN}/chat/archive`)
+      .set("X-Api-Key", API_KEY)
+      .send({ chatId: CHAT_ID, archiveId: ARCHIVE_ID });
+
+    expect(res.status).toBe(404);
+    expect(Object.keys(res.body)).toEqual(["error"]);
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+    const lookup = (prisma.chat.findFirst as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(lookup.where).toEqual({
+      id: CHAT_ID,
+      widgetSessionId: mockSession.id,
+      workspaceId: { in: [WS_ID] },
     });
   });
 

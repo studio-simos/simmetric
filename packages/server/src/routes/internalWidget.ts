@@ -1034,8 +1034,9 @@ router.patch("/session/:token/increment", async (req: Request, res: Response) =>
 // path as the JWT route in 80-02). Body carries chatId because the session token
 // occupies the path param.
 //
-// IDOR layers (ARCH-LINK-02):
-//   1. Widget-side session-IDOR: chat must belong to a workspace whitelisted on
+// IDOR layers (ARCH-LINK-02, D-06):
+//   1. Widget-side session-IDOR: chat must belong to the CURRENT widget session
+//      (WidgetSession.id resolved from the token) AND a workspace whitelisted on
 //      the widget (resolved from DB, NOT client-supplied) → 404 hide existence.
 //   2. Cross-workspace archive IDOR: delegated to linkArchive service (80-02),
 //      which scoping archive.findFirst to chat.workspaceId → 404 hide existence.
@@ -1074,13 +1075,14 @@ router.patch("/session/:token/chat/archive", async (req: Request, res: Response)
     const widget = req.tenantWidget!;
     const workspaceIds = widget.workspaces.map(w => w.workspaceId);
 
-    // Widget-side session-IDOR: chat must belong to a whitelisted workspace.
-    // Hide existence with 404 — do NOT leak that the chat lives elsewhere.
+    // Widget-side session-IDOR (D-06): chat must belong to THIS session and to
+    // a whitelisted workspace. Hide existence with 404 — do NOT leak that the
+    // chat lives elsewhere (or belongs to another visitor session).
     const chat = await prisma.chat.findFirst({
-      where: { id: chatId, workspaceId: { in: workspaceIds } },
-      select: { id: true, workspaceId: true, createdBy: true, deletedAt: true },
+      where: { id: chatId, widgetSessionId: session.id, workspaceId: { in: workspaceIds } },
+      select: { id: true, workspaceId: true, createdBy: true, deletedAt: true, widgetSessionId: true },
     });
-    if (!chat) {
+    if (!chat || chat.widgetSessionId !== session.id) {
       res.status(404).json({ error: "Chat not found" });
       return;
     }

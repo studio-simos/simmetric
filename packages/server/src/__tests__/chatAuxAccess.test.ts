@@ -202,6 +202,7 @@ function chatRow(overrides: Record<string, unknown> = {}) {
     name: "Test Chat",
     createdBy: "user-1",
     deletedAt: null,
+    widgetSessionId: mockSession.id,
     ...overrides,
   };
 }
