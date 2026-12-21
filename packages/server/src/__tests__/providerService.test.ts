@@ -18,6 +18,17 @@ jest.mock("../utils/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
+// Phase 273 (PROV-02): Ollama discovery goes through getOllamaClient().list().
+// Mock the factory so the :cloud → isLocal mapping is pinned without network.
+jest.mock("../services/ollamaClient", () => {
+  const list = jest.fn();
+  return {
+    __esModule: true,
+    getOllamaClient: jest.fn(() => ({ list })),
+    __mockList: list,
+  };
+});
+
 // Mock axios for the Gemini non-streaming handler test.
 const mockAxiosPost = jest.fn();
 const mockAxiosGet = jest.fn();
@@ -42,6 +53,10 @@ jest.mock("../services/privacyLedgerService", () => ({
 // Re-import after mocks
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
+const mockOllamaList = (require("../services/ollamaClient") as { __mockList: jest.Mock }).__mockList;
+const mockedGetOllamaClient = (require("../services/ollamaClient") as {
+  getOllamaClient: jest.Mock;
+}).getOllamaClient;
 const {
   isEmbeddingModel,
   resolveProviderConfig,
@@ -57,6 +72,8 @@ const {
   probeProviderKey,
   updateProvider,
   deleteProvider,
+  refreshOllamaModelsBestEffort,
+  resetOllamaCatalogSyncForTests,
 } = jest.requireActual("../services/providerService");
 import type { ProviderConfig } from "@simmetric-chat/shared";
 
@@ -1127,5 +1144,71 @@ describe("deleteProvider not-found contract", () => {
     });
 
     expect(prisma.provider.delete).not.toHaveBeenCalled();
+  });
+});
+
+// Phase 273 (PROV-02, D-01/D-07) — Ollama discovery maps :cloud names to
+// isLocal: false and local names to isLocal: true through refreshModels.
+describe("Phase 273 — Ollama model classification through refresh", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetOllamaCatalogSyncForTests();
+  });
+
+  it("maps foo:cloud to isLocal false and gemma to isLocal true", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
+      id: "p-ollama",
+      type: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+      apiKey: null,
+      kind: "text",
+      isEnabled: true,
+      organizationId: "org-ollama",
+      models: [],
+    });
+    mockOllamaList.mockResolvedValue({
+      models: [{ name: "foo:cloud" }, { name: "gemma" }],
+    });
+
+    await refreshModels("p-ollama");
+
+    const upserts = (prisma.providerModel.upsert as jest.Mock).mock.calls.map((c) => c[0]);
+    const cloud = upserts.find((u) => u.create.name === "foo:cloud");
+    const local = upserts.find((u) => u.create.name === "gemma");
+    expect(cloud?.create.isLocal).toBe(false);
+    expect(cloud?.update.isLocal).toBe(false);
+    expect(local?.create.isLocal).toBe(true);
+    expect(local?.update.isLocal).toBe(true);
+    // Default discovery timeout stays 15000 for explicit/boot refreshes.
+    expect(mockedGetOllamaClient).toHaveBeenCalledWith(
+      "http://127.0.0.1:11434",
+      expect.objectContaining({ timeoutMs: 15000 }),
+    );
+  });
+
+  it("passes the short timeout option through to discovery", async () => {
+    (prisma.provider.findUnique as jest.Mock).mockResolvedValue({
+      id: "p-ollama",
+      type: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+      apiKey: null,
+      kind: "text",
+      isEnabled: true,
+      organizationId: "org-ollama",
+      models: [],
+    });
+    mockOllamaList.mockResolvedValue({ models: [{ name: "gemma" }] });
+
+    await refreshModels("p-ollama", { timeoutMs: 2500, silent: true });
+
+    expect(mockedGetOllamaClient).toHaveBeenCalledWith(
+      "http://127.0.0.1:11434",
+      expect.objectContaining({ timeoutMs: 2500 }),
+    );
+  });
+
+  it("exports the best-effort sync helper and its test reset", () => {
+    expect(typeof refreshOllamaModelsBestEffort).toBe("function");
+    expect(typeof resetOllamaCatalogSyncForTests).toBe("function");
   });
 });

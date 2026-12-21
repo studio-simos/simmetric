@@ -111,6 +111,9 @@ jest.mock("../services/encryptionService", () => ({
 jest.mock("../services/providerService", () => ({
   listProviders: jest.fn(),
   listAvailableProviders: jest.fn(),
+  // Phase 273 (PROV-02, D-03): GET /models/available calls the best-effort
+  // Ollama catalogue sync before listing.
+  refreshOllamaModelsBestEffort: jest.fn(),
   getProvider: jest.fn(),
   createProvider: jest.fn(),
   updateProvider: jest.fn(),
@@ -214,6 +217,9 @@ describe("Provider Routes", () => {
     // (resolveUserSections bypasses to modify:true on all tabs) so the EXISTING
     // mutation pins run their handler unchanged; the gate's deny pins below
     // override this mock per-test.
+    // Phase 273 (PROV-02): GET /models/available awaits the best-effort sync;
+    // resetAllMocks wipes the factory, so re-seed a resolving default.
+    (providerService.refreshOllamaModelsBestEffort as jest.Mock).mockResolvedValue(undefined);
     (prisma.user.findUnique as jest.Mock).mockResolvedValue({
       id: "admin-001",
       roles: [
@@ -922,6 +928,54 @@ describe("Provider Routes", () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual([]);
+    });
+
+    it("calls refreshOllamaModelsBestEffort before listAvailableProviders (PROV-02, D-03)", async () => {
+      const callOrder: string[] = [];
+      (providerService.refreshOllamaModelsBestEffort as jest.Mock).mockImplementation(
+        async () => {
+          callOrder.push("refresh");
+        },
+      );
+      (providerService.listAvailableProviders as jest.Mock).mockImplementation(
+        async () => {
+          callOrder.push("list");
+          return [];
+        },
+      );
+
+      const res = await request(app)
+        .get("/api/providers/models/available")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(callOrder).toEqual(["refresh", "list"]);
+    });
+
+    it("still returns 200 with the saved list when the auto-refresh rejects (D-06)", async () => {
+      (providerService.refreshOllamaModelsBestEffort as jest.Mock).mockRejectedValue(
+        new Error("ollama unreachable secret-detail"),
+      );
+      (providerService.listAvailableProviders as jest.Mock).mockResolvedValue([
+        {
+          id: "prov-001",
+          name: "Test Ollama",
+          type: "ollama",
+          isDefault: true,
+          models: [
+            { id: "model-001", name: "gemma4:latest", displayName: null, isLocal: true },
+          ],
+        },
+      ]);
+
+      const res = await request(app)
+        .get("/api/providers/models/available")
+        .set(adminAuth());
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(1);
+      expect(res.body[0].models).toHaveLength(1);
+      expect(JSON.stringify(res.body)).not.toContain("secret-detail");
     });
   });
 

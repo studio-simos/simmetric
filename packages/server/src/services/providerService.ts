@@ -28,7 +28,7 @@ import { PROVIDER_MODEL_MAX_TOKENS_LIMIT, IMAGE_MAX_DISCOVERED_MODELS, IMAGE_MAX
 // Phase 263 (F7): model discovery is egress too. The shared destination-keyed
 // guard runs before any dispatch so an air-gapped install cannot discover
 // models over the network while generation is already blocked.
-import { assertImageEgressAllowed } from "./images/egressGuard";
+import { assertImageEgressAllowed, isImageEgressBlocked } from "./images/egressGuard";
 import { ImageEngineError } from "./images/types";
 import {
   EMBEDDING_PATTERNS,
@@ -436,8 +436,12 @@ interface DiscoveredModel {
   isLocal: boolean;
 }
 
-async function discoverOllamaModels(baseUrl: string, apiKey?: string | null): Promise<DiscoveredModel[]> {
-  const response = await getOllamaClient(baseUrl, { timeoutMs: 15000, apiKey: apiKey ?? undefined }).list();
+async function discoverOllamaModels(
+  baseUrl: string,
+  apiKey?: string | null,
+  timeoutMs = 15000,
+): Promise<DiscoveredModel[]> {
+  const response = await getOllamaClient(baseUrl, { timeoutMs, apiKey: apiKey ?? undefined }).list();
   const models: Array<{ name: string }> = response.models || [];
   return models.map((m) => ({ name: m.name, isLocal: !m.name.endsWith(":cloud") }));
 }
@@ -736,7 +740,10 @@ export async function probeDiscovery(input: {
   }
 }
 
-export async function refreshModels(providerId: string): Promise<number> {
+export async function refreshModels(
+  providerId: string,
+  options?: { timeoutMs?: number; silent?: boolean },
+): Promise<number> {
   const provider = await prisma.provider.findUnique({
     where: { id: providerId },
     include: { models: true },
@@ -763,6 +770,7 @@ export async function refreshModels(providerId: string): Promise<number> {
           discovered = await discoverOllamaModels(
             resolveOllamaUrl(provider.baseUrl),
             apiKey,
+            options?.timeoutMs ?? 15000,
           );
           break;
         case "openrouter":
@@ -809,7 +817,9 @@ export async function refreshModels(providerId: string): Promise<number> {
   const message = err instanceof Error ? err.message : String(err);
     await prisma.provider.update({
       where: { id: providerId },
-      data: { lastError: message, lastSyncAt: new Date() },
+      data: options?.silent
+        ? { lastSyncAt: new Date() }
+        : { lastError: message, lastSyncAt: new Date() },
     });
     throw err;
   }
@@ -876,13 +886,22 @@ export async function refreshModels(providerId: string): Promise<number> {
     });
   }
 
-  // Mark absent models as unavailable
-  for (const existing of provider.models) {
-    if (!discoveredNames.has(existing.name) && existing.isAvailable) {
-      await prisma.providerModel.update({
-        where: { id: existing.id },
-        data: { isAvailable: false },
-      });
+  // Mark absent models as unavailable. A silent (automatic) refresh skips this
+  // when the provider already has enabled models and discovery returned fewer
+  // rows than are saved: a transient empty/partial /api/tags must never empty
+  // or thin the chat selector (D-06, PITFALLS P7).
+  const skipAbsentMarking =
+    options?.silent === true &&
+    provider.models.some((m) => m.isEnabled) &&
+    cappedDiscovered.length < provider.models.length;
+  if (!skipAbsentMarking) {
+    for (const existing of provider.models) {
+      if (!discoveredNames.has(existing.name) && existing.isAvailable) {
+        await prisma.providerModel.update({
+          where: { id: existing.id },
+          data: { isAvailable: false },
+        });
+      }
     }
   }
 
@@ -893,6 +912,86 @@ export async function refreshModels(providerId: string): Promise<number> {
   });
 
   return cappedDiscovered.length;
+}
+
+// ===== Best-effort Ollama catalogue sync (Phase 273, PROV-02, D-03/D-06/D-07) =====
+
+const AUTO_REFRESH_WINDOW_MS = 30_000;
+const AUTO_REFRESH_TIMEOUT_MS = 2500;
+const inFlightAutoRefresh = new Map<string, Promise<void>>();
+
+/** Test isolation for the module-level single-flight map. */
+export function resetOllamaCatalogSyncForTests(): void {
+  inFlightAutoRefresh.clear();
+}
+
+/**
+ * Automatic, best-effort Ollama catalogue refresh run on the read path of
+ * `GET /models/available`. Chat users hold `provider:read` only, so freshness
+ * cannot rely on the write-gated refresh route.
+ *
+ * - In air-gap (`NETWORK_EGRESS_BLOCKED`) it returns before any query or
+ *   outbound discovery (D-07).
+ * - It queries enabled text Ollama providers through the tenant-scoped Prisma
+ *   extension and only refreshes those whose `lastSyncAt` is null or older
+ *   than the throttle window (~30 s).
+ * - Concurrent callers for the same provider share one in-flight promise.
+ * - Discovery uses a short timeout and silent mode; failures are caught and
+ *   logged at warn level only — the saved rows stay the response (D-06).
+ */
+export async function refreshOllamaModelsBestEffort(now = Date.now()): Promise<void> {
+  if (isImageEgressBlocked()) return;
+
+  let providers: Array<{ id: string; lastSyncAt: Date | null }>;
+  try {
+    providers = await prisma.provider.findMany({
+      where: { type: "ollama", isEnabled: true, kind: "text" },
+      select: { id: true, lastSyncAt: true },
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn("[provider] Ollama auto-refresh query failed", { error: message });
+    return;
+  }
+
+  const due = providers.filter(
+    (p) =>
+      p.lastSyncAt === null ||
+      now - p.lastSyncAt.getTime() >= AUTO_REFRESH_WINDOW_MS,
+  );
+  if (due.length === 0) return;
+
+  await Promise.all(
+    due.map(async (p) => {
+      const existing = inFlightAutoRefresh.get(p.id);
+      if (existing) {
+        await existing;
+        return;
+      }
+      const flight = (async () => {
+        try {
+          await refreshModels(p.id, {
+            timeoutMs: AUTO_REFRESH_TIMEOUT_MS,
+            silent: true,
+          });
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          logger.warn("[provider] Ollama auto-refresh failed (using saved rows)", {
+            providerId: p.id,
+            error: message,
+          });
+        }
+      })();
+      inFlightAutoRefresh.set(p.id, flight);
+      try {
+        await flight;
+      } finally {
+        if (inFlightAutoRefresh.get(p.id) === flight) {
+          inFlightAutoRefresh.delete(p.id);
+        }
+      }
+    }),
+  );
 }
 
 // ===== Missing exports needed by routes/providers.ts =====

@@ -38,6 +38,16 @@ router.use(tenantContextMiddleware);
 // Must be before /:id routes to avoid route conflicts
 router.get("/models/available", requirePermission("provider:read"), async (req: Request, res: Response) => {
   try {
+    // Phase 273 (PROV-02, D-03/D-06): best-effort Ollama catalogue refresh on
+    // the read path (chat users lack provider:write). The helper is throttled,
+    // single-flighted, air-gap-safe and swallows its own errors; the inner
+    // try/catch guarantees a sync failure never fails the listing.
+    try {
+      await providerService.refreshOllamaModelsBestEffort();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn("[providers] Ollama auto-refresh failed", { error: message });
+    }
     // Phase 209 (CLOUD-02, D-03): user-scoped picker surface — the SAME
     // enablement truth the orchestrator gate enforces; local models never
     // filtered. Absent req.userId (theoretical) = legacy behavior.
