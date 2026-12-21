@@ -373,6 +373,38 @@ function mockPaginatedPath() {
   });
 }
 
+
+/** Signed-in user with no admin permission: models + chats + the current user. */
+function mockDraftPath(options: {
+  chats?: () => unknown[];
+  messages?: (chatId: string) => unknown[];
+} = {}) {
+  fetchMock.mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input);
+    const path = url.split("?")[0] ?? url;
+    if (url.endsWith("/providers/models/available")) {
+      return Promise.resolve(response(availableModels));
+    }
+    if (path.endsWith("/auth/me")) {
+      return Promise.resolve(response({ ...baseUser, permissions: [] }));
+    }
+    if (path.endsWith("/workspaces")) {
+      return Promise.resolve(response([{ id: "w1", name: "A" }]));
+    }
+    if (path.endsWith("/workspaces/w1/chats")) {
+      return Promise.resolve(response(options.chats ? options.chats() : [chat]));
+    }
+    const messagesMatch = path.match(/\/workspaces\/w1\/chats\/([^/]+)\/messages$/);
+    if (messagesMatch) {
+      const chatId = messagesMatch[1] ?? "";
+      return Promise.resolve(
+        response(options.messages ? options.messages(chatId) : chatId === "c1" ? messages : []),
+      );
+    }
+    return Promise.resolve(response({}));
+  });
+}
+
 describe("ChatView", () => {
   it("renders server messages for the active chat", async () => {
     mockHappyPath();
@@ -1003,5 +1035,97 @@ describe("ChatView", () => {
     });
     expect(screen.queryByText(i18n.t("pwa.offline.notice"))).toBeNull();
     expect(send().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("restores the composer draft after navigating away and back", async () => {
+    mockDraftPath();
+    const { router } = renderView("c1");
+    await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    const box = screen.getByPlaceholderText("Invia un messaggio...") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Bozza da conservare" } });
+    expect(localStorage.getItem("chatComposer:u1:w1:c1")).toBe("Bozza da conservare");
+
+    await act(async () => {
+      await router.navigate({ to: "/model-compare" });
+    });
+    expect(screen.queryByPlaceholderText("Invia un messaggio...")).toBeNull();
+
+    await act(async () => {
+      await router.navigate({ to: "/chat/$threadId", params: { threadId: "c1" } });
+    });
+    const restored = (await screen.findByPlaceholderText(
+      "Invia un messaggio...",
+    )) as HTMLTextAreaElement;
+    await waitFor(() => expect(restored.value).toBe("Bozza da conservare"));
+  });
+
+  it("clears the stored composer draft after a send", async () => {
+    mockDraftPath();
+    fetchEventSource.mockResolvedValue(undefined);
+    renderView("c1");
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    const box = screen.getByPlaceholderText("Invia un messaggio...") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Ciao" } });
+    expect(localStorage.getItem("chatComposer:u1:w1:c1")).toBe("Ciao");
+
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    expect(box.value).toBe("");
+    expect(localStorage.getItem("chatComposer:u1:w1:c1")).toBeNull();
+  });
+
+  it("adopts a new-chat composer draft to the created chat without duplicating it", async () => {
+    const createdChat = {
+      id: "c9",
+      name: "Domanda",
+      workspaceId: "w1",
+      createdAt: "2026-12-21T10:00:00.000Z",
+      updatedAt: "2026-12-21T10:00:00.000Z",
+    };
+    let serverChats: unknown[] = [];
+    mockDraftPath({ chats: () => serverChats });
+    const stream = installStreamCapture();
+
+    const { router } = renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+    const box = screen.getByPlaceholderText("Invia un messaggio...") as HTMLTextAreaElement;
+
+    fireEvent.change(box, { target: { value: "Domanda" } });
+    expect(localStorage.getItem("chatComposer:u1:w1:new")).toBe("Domanda");
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+    // The sent draft is cleared from the dedicated new-chat slot.
+    expect(localStorage.getItem("chatComposer:u1:w1:new")).toBeNull();
+
+    // While the answer streams, the user starts the next message on the same
+    // not-yet-created scope.
+    fireEvent.change(box, { target: { value: "Bozza successiva" } });
+    expect(localStorage.getItem("chatComposer:u1:w1:new")).toBe("Bozza successiva");
+
+    serverChats = [createdChat];
+    await act(async () => {
+      stream.handlers.onmessage?.({ event: "token", data: "Risposta" });
+      stream.handlers.onmessage?.({
+        event: "done",
+        data: JSON.stringify({ chatId: "c9", messageId: "m2" }),
+      });
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/c9"));
+
+    // The draft moved to the created chat id and nothing stays duplicated.
+    expect(localStorage.getItem("chatComposer:u1:w1:new")).toBeNull();
+    expect(localStorage.getItem("chatComposer:u1:w1:c9")).toBe("Bozza successiva");
+    await waitFor(() => {
+      const restored = screen.getByPlaceholderText(
+        "Invia un messaggio...",
+      ) as HTMLTextAreaElement;
+      expect(restored.value).toBe("Bozza successiva");
+    });
   });
 });

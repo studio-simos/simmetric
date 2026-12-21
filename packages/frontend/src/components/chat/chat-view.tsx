@@ -47,6 +47,7 @@ import { resolveChatModel } from "@/lib/chat-model-chain";
 import { readActiveModel } from "@/lib/model-preference";
 import { isMacPlatform, shortcutLabel } from "@/lib/model-compare";
 import { adoptAttachments } from "@/lib/chat-attachment-storage";
+import { adoptComposerDraft } from "@/lib/chat-composer-storage";
 import { flattenMessagePages } from "@/lib/chat-messages-cache";
 import { compareTimelineEntries, type TimelineEntry } from "@/lib/chat-timeline";
 import {
@@ -347,6 +348,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
         // The drafts attached before the chat existed belong to this chat.
         adoptAttachments(workspaceId, createdId);
         adoptArchiveDraft(workspaceId, createdId);
+        adoptComposerDraft(me.data?.id ?? null, workspaceId, createdId);
       }
       void navigate({ to: "/chat/$threadId", params: { threadId: createdId } });
     },
@@ -816,6 +818,11 @@ export function ChatView({ threadId }: { threadId?: string }) {
             imageWorkspaceId={workspaceId}
             imageChatId={threadId ?? null}
             imageDisabled={!isOnline}
+            draftScope={{
+              userId: me.data?.id ?? null,
+              workspaceId,
+              chatId: threadId ?? null,
+            }}
             modelSlot={
               <ModelSelector
                 models={availableModels}
