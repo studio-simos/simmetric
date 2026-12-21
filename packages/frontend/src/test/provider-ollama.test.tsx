@@ -18,6 +18,7 @@ import {
 } from "@/components/settings/provider-ollama";
 import { setToken } from "@/lib/auth-token";
 import type { ProviderView } from "@/lib/provider-types";
+import { queryKeys } from "@/lib/query-keys";
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
@@ -351,6 +352,70 @@ describe("OllamaCloudLogin", () => {
     expect(toastError).toHaveBeenCalledWith(copy);
     expect(screen.getByRole("alert")).toHaveTextContent("distribuzioni Docker");
     expect(screen.getByRole("button", { name: "Login Cloud" })).toBeInTheDocument();
+  });
+
+  it("un POST già autenticato invalida providers.all e providers.available", async () => {
+    fetchMock.mockResolvedValue(ok({ status: "authenticated" }));
+    const { client } = renderLogin();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+
+    fireEvent.click(screen.getByRole("button", { name: "Login Cloud" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Ollama Cloud autenticato" })).toBeDisabled(),
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.providers.all });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.providers.available });
+  });
+
+  it("il polling autenticato invalida providers.all e providers.available", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/providers/p1/ollama-login") {
+        return ok({ status: "pending", connectUrl: "https://ollama.com/connect" });
+      }
+      if (url === "/api/providers/p1/ollama-login/status") {
+        return ok({ status: "authenticated" });
+      }
+      return ok({});
+    });
+    const { client } = renderLogin();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+
+    fireEvent.click(screen.getByRole("button", { name: "Login Cloud" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(invalidate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OLLAMA_LOGIN_POLL_INTERVAL_MS);
+    });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.providers.all });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.providers.available });
+  });
+
+  it("una risposta solo pending non invalida le query", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/providers/p1/ollama-login") {
+        return ok({ status: "pending", connectUrl: "https://ollama.com/connect" });
+      }
+      return ok({ status: "pending" });
+    });
+    const { client } = renderLogin();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+
+    fireEvent.click(screen.getByRole("button", { name: "Login Cloud" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OLLAMA_LOGIN_POLL_INTERVAL_MS);
+    });
+
+    expect(statusCalls()).toBe(1);
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it("un errore del polling ferma il ciclo e mostra il messaggio", async () => {

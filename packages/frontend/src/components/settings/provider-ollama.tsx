@@ -276,6 +276,7 @@ function validConnectUrl(value: unknown): string | null {
 
 export function OllamaCloudLogin({ providerId }: { providerId: string }) {
   const { t } = useTranslation();
+  const client = useQueryClient();
   const [state, setState] = useState<"idle" | "pending" | "authenticated">("idle");
   const [connectUrl, setConnectUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -296,6 +297,13 @@ export function OllamaCloudLogin({ providerId }: { providerId: string }) {
     }
   };
 
+  const invalidateProviderQueries = () => {
+    // The server already refreshed its model rows after authenticated login;
+    // the client caches are still stale until both keys are invalidated (D-05).
+    void client.invalidateQueries({ queryKey: queryKeys.providers.all });
+    void client.invalidateQueries({ queryKey: queryKeys.providers.available });
+  };
+
   const describeError = (err: unknown): string => {
     if (err instanceof ApiError && err.status === 501) {
       return t("settings.providers.ollamaCloud.notDocker");
@@ -314,6 +322,7 @@ export function OllamaCloudLogin({ providerId }: { providerId: string }) {
         stopPolling();
         attemptsRef.current = 0;
         setState("authenticated");
+        invalidateProviderQueries();
         toast.success(t("settings.providers.ollamaCloud.success"));
         return;
       }
@@ -343,6 +352,7 @@ export function OllamaCloudLogin({ providerId }: { providerId: string }) {
       const answer = await apiPost<OllamaLoginAnswer>(`/providers/${providerId}/ollama-login`, {});
       if (answer.status === "authenticated") {
         setState("authenticated");
+        invalidateProviderQueries();
         toast.success(t("settings.providers.ollamaCloud.success"));
         return;
       }
