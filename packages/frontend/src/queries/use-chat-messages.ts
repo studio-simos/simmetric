@@ -23,6 +23,13 @@ import { queryKeys } from "@/lib/query-keys";
 const TEMP_ASSISTANT_ID = "temp-assistant";
 /** Client-only prefix for the optimistic user bubble until the server row lands. */
 const TEMP_USER_PREFIX = "temp-user-";
+/**
+ * Client-only prefixes for the turn seeded into a freshly adopted chat. They
+ * are distinct from the live optimistic prefixes so reconciliation can never
+ * hide a new optimistic bubble in an existing chat (CR-01).
+ */
+const SEEDED_USER_PREFIX = "seeded-user-";
+const SEEDED_ASSISTANT_PREFIX = "seeded-assistant-";
 
 let runSequence = 0;
 
@@ -30,6 +37,11 @@ let runSequence = 0;
 function nextRunAssistantId(): string {
   runSequence += 1;
   return `${TEMP_ASSISTANT_ID}-${runSequence}`;
+}
+
+function nextSeededAssistantId(): string {
+  runSequence += 1;
+  return `${SEEDED_ASSISTANT_PREFIX}${runSequence}`;
 }
 
 export interface UseSendChatMessageArgs {
@@ -213,14 +225,14 @@ export function seedAdoptedChatMessages(
   if (readMessages(client, workspaceId, chatId).length > 0) return;
 
   const userMessage = buildOptimisticUserMessage(
-    `${TEMP_USER_PREFIX}${Date.now()}`,
+    `${SEEDED_USER_PREFIX}${Date.now()}`,
     input.prompt,
     input.createdAt,
     input.attachments,
   );
   const metadata = buildMetadata(input.state);
   const assistantMessage: ChatMessage = {
-    id: input.state.done?.messageId ?? nextRunAssistantId(),
+    id: input.state.done?.messageId ?? nextSeededAssistantId(),
     role: "assistant",
     content: input.state.content,
     status: assistantStatus(input.state),
@@ -241,26 +253,38 @@ interface ChatsListData {
 }
 
 /**
- * D-01: when a server refetch lands alongside the seeded optimistic turn, drop
- * the seeded temp user bubble when a server user row with the same content is
- * present and the temp assistant bubble when the server assistant row is
- * present. Server rows are never removed, so a turn never renders twice.
+ * D-01 / CR-01: when a server refetch lands alongside the seeded optimistic
+ * turn of a freshly adopted chat, drop the seeded user bubble when a server
+ * user row with the same content is present and the seeded assistant bubble
+ * when the server assistant row is present. Server rows are never removed, so
+ * a turn never renders twice. Only the seeded prefixes are reconciled: the
+ * live optimistic bubbles of an existing chat (`temp-user-*` /
+ * `temp-assistant-*`) are never content-matched against older history, so
+ * repeating a message in the same chat cannot hide the new bubble.
  */
 export function reconcileAdoptedMessages(messages: ChatMessage[]): ChatMessage[] {
   const serverUserContents = new Set<string>();
   const serverAssistantContents = new Set<string>();
   for (const message of messages) {
-    if (message.role === "user" && !message.id.startsWith(TEMP_USER_PREFIX)) {
+    if (
+      message.role === "user" &&
+      !message.id.startsWith(TEMP_USER_PREFIX) &&
+      !message.id.startsWith(SEEDED_USER_PREFIX)
+    ) {
       serverUserContents.add(message.content);
-    } else if (message.role === "assistant" && !message.id.startsWith(TEMP_ASSISTANT_ID)) {
+    } else if (
+      message.role === "assistant" &&
+      !message.id.startsWith(TEMP_ASSISTANT_ID) &&
+      !message.id.startsWith(SEEDED_ASSISTANT_PREFIX)
+    ) {
       serverAssistantContents.add(message.content);
     }
   }
   return messages.filter((message) => {
-    if (message.role === "user" && message.id.startsWith(TEMP_USER_PREFIX)) {
+    if (message.role === "user" && message.id.startsWith(SEEDED_USER_PREFIX)) {
       return !serverUserContents.has(message.content);
     }
-    if (message.role === "assistant" && message.id.startsWith(TEMP_ASSISTANT_ID)) {
+    if (message.role === "assistant" && message.id.startsWith(SEEDED_ASSISTANT_PREFIX)) {
       return !serverAssistantContents.has(message.content);
     }
     return true;

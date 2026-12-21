@@ -256,14 +256,14 @@ it("hands the finished new-chat run to onChatCreated at done", async () => {
 
 it("reconciles server rows over the seeded turn without duplicates", () => {
   const seededUser: ChatMessage = {
-    id: "temp-user-1",
+    id: "seeded-user-1",
     role: "user",
     content: "Domanda",
     createdAt: "2026-12-21T10:00:00.000Z",
     status: "done",
   };
   const seededAssistant: ChatMessage = {
-    id: "temp-assistant-1",
+    id: "seeded-assistant-1",
     role: "assistant",
     content: "Risposta",
     createdAt: "2026-12-21T10:00:00.000Z",
@@ -291,6 +291,42 @@ it("reconciles server rows over the seeded turn without duplicates", () => {
   expect(reconciled.map((message) => message.id)).toEqual(["u9", "m2"]);
   // Server rows alone are left untouched.
   expect(reconcileAdoptedMessages([serverUser, serverAssistant])).toHaveLength(2);
+});
+
+it("keeps a repeated optimistic bubble in an existing chat (CR-01)", () => {
+  const earlierServerUser: ChatMessage = {
+    id: "u1",
+    role: "user",
+    content: "hello",
+    createdAt: "2026-12-21T09:00:00.000Z",
+    status: "done",
+  };
+  const optimisticUser: ChatMessage = {
+    id: "temp-user-2",
+    role: "user",
+    content: "hello",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    status: "done",
+  };
+  const optimisticAssistant: ChatMessage = {
+    id: "temp-assistant-2",
+    role: "assistant",
+    content: "hello",
+    createdAt: "2026-12-21T10:00:01.000Z",
+    status: "streaming",
+  };
+
+  const reconciled = reconcileAdoptedMessages([
+    earlierServerUser,
+    optimisticUser,
+    optimisticAssistant,
+  ]);
+
+  expect(reconciled.map((message) => message.id)).toEqual([
+    "u1",
+    "temp-user-2",
+    "temp-assistant-2",
+  ]);
 });
 
 it("prepends the created chat summary while preserving pages and cursors", () => {

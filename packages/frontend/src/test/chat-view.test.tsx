@@ -949,6 +949,52 @@ describe("ChatView", () => {
     });
   });
 
+  it("keeps a repeated message bubble in an existing chat while the answer streams", async () => {
+    const previousTurn = [
+      { id: "u1", role: "user", content: "hello", createdAt: "2026-11-03T09:00:00.000Z" },
+      { id: "m1", role: "assistant", content: "Ciao", createdAt: "2026-11-03T09:01:00.000Z" },
+    ];
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      const path = url.split("?")[0] ?? url;
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      if (path.endsWith("/workspaces")) {
+        return Promise.resolve(response([{ id: "w1", name: "A" }]));
+      }
+      if (path.endsWith("/workspaces/w1/chats")) {
+        return Promise.resolve(response([chat]));
+      }
+      if (path.endsWith("/workspaces/w1/chats/c1/messages")) {
+        return Promise.resolve(response(previousTurn));
+      }
+      return Promise.resolve(response({}));
+    });
+    const stream = installStreamCapture();
+    renderView("c1");
+    await waitFor(() => expect(screen.getByText("hello")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    const box = screen.getByPlaceholderText("Invia un messaggio...");
+    fireEvent.change(box, { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    // The optimistic bubble repeats an earlier server message: it must stay visible.
+    await waitFor(() => {
+      const bubbles = screen
+        .getAllByText("hello")
+        .filter((node) => node.tagName === "DIV");
+      expect(bubbles).toHaveLength(2);
+    });
+
+    await act(async () => {
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
+  });
+
   it("reconciles a server refetch of the created chat without duplicate bubbles", async () => {
     const createdChat = {
       id: "c9",
