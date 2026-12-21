@@ -297,6 +297,8 @@ export async function importChats(workspaceId: string, userId: string, data: unk
               workspaceId,
               name: parsedChat.title,
               folderId: null,
+              // Phase 274 (D-03): deterministic owner stamp — the importing user.
+              createdBy: userId,
             },
           }),
           ...parsedChat.messages.map((msg) =>

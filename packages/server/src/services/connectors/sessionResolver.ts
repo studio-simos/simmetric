@@ -291,6 +291,8 @@ async function createChat(
       organizationId: workspace?.organizationId ?? undefined,
       titleSource: "user", // skips title generation (Chat model comment)
       name: buildChatName(connector.platform, platformUserId, platformUserName),
+      // Phase 274 (D-03): deterministic owner stamp — the connector service account.
+      createdBy: serviceUserId,
     },
   });
   logger.debug("[connectors] chat created for connector session", {

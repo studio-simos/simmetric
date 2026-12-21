@@ -102,6 +102,8 @@ describe("resolveSession — new (connectorId, platformUserId)", () => {
     expect(chatData.titleSource).toBe("user"); // skips title generation
     expect(chatData.workspaceId).toBe(WORKSPACE_ID);
     expect(chatData.organizationId).toBe(ORG_ID); // resolved from the workspace row
+    // Phase 274 (D-03): creator is the connector service account.
+    expect(chatData.createdBy).toBe(SERVICE_ACCOUNT_ID);
     // Name: "Telegram: <name>" truncated to 80 (100-char input → 80 total).
     expect(chatData.name.startsWith("Telegram: ")).toBe(true);
     expect(chatData.name.length).toBe(80);

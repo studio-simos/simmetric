@@ -279,6 +279,9 @@ describe("importChats", () => {
     const txArgs = mockPrisma.$transaction.mock.calls[0][0];
     expect(Array.isArray(txArgs)).toBe(true);
     expect(txArgs.length).toBe(2); // 1 chat.create + 1 chatMessage.create
+    // Phase 274 (D-03): the imported chat is stamped with the importing user.
+    const chatCreateArg = mockPrisma.chat.create.mock.calls[0][0];
+    expect(chatCreateArg.data.createdBy).toBe("user-1");
   });
 
   it("increments skipped on transaction failure (imported=0, skipped=1)", async () => {
