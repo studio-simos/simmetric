@@ -107,20 +107,24 @@ export async function resolveTurnProviderConfig(
   //    workspace providerId is passed to the resolver (never mutated onto a
   //    config resolved for another provider). An unusable workspace default
   //    logs and falls through to the global tier without throwing (A2).
-  if (!hasExplicitSelection && (wsProviderId || wsModel)) {
-    const wsConfig = await resolveProviderConfig(wsProviderId, wsModel, principalUserId);
-    if (hasUsableConfig(wsConfig)) {
-      return { config: applyTemperature(wsConfig) };
+  if (!hasExplicitSelection) {
+    if (wsProviderId || wsModel) {
+      const wsConfig = await resolveProviderConfig(wsProviderId, wsModel, principalUserId);
+      if (hasUsableConfig(wsConfig)) {
+        return { config: applyTemperature(wsConfig) };
+      }
+      logger.warn(
+        `[model-chain] Workspace default model/provider is unavailable (providerId=${wsProviderId ?? "none"}, model=${wsModel ?? "none"}) — falling back to the global default`,
+      );
     }
-    logger.warn(
-      `[model-chain] Workspace default model/provider is unavailable (providerId=${wsProviderId ?? "none"}, model=${wsModel ?? "none"}) — falling back to the global default`,
-    );
-  }
 
-  // 3. Global default.
-  const globalConfig = await resolveProviderConfig(undefined, undefined, principalUserId);
-  if (hasUsableConfig(globalConfig)) {
-    return { config: applyTemperature(globalConfig) };
+    // 3. Global default — only after the request/workspace tiers yield nothing
+    //    (the resolver already walks its provider tiers internally for an
+    //    explicit request, so an explicit miss goes straight to env fallback).
+    const globalConfig = await resolveProviderConfig(undefined, undefined, principalUserId);
+    if (hasUsableConfig(globalConfig)) {
+      return { config: applyTemperature(globalConfig) };
+    }
   }
 
   // 4. Env fallback — only the explicit requested model is forwarded (never an

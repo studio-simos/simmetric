@@ -264,13 +264,13 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
     it("runAgentStreaming — no quotaPrincipal: the acting user is the key principal (strict and lenient)", async () => {
       armStream();
       mockStrictResolver.mockClear();
-      await runStream({ strictModelResolution: true });
+      await runStream({ strictModelResolution: true, model: "priced-model" });
       expect(mockStrictResolver).toHaveBeenCalledTimes(1);
       expect(mockStrictResolver.mock.calls[0][2]).toBe("u-test");
 
       armStream();
       mockLenientResolver.mockClear();
-      await runStream({ strictModelResolution: false });
+      await runStream({ strictModelResolution: false, model: "priced-model" });
       expect(mockLenientResolver).toHaveBeenCalledTimes(1);
       expect(mockLenientResolver.mock.calls[0][2]).toBe("u-test");
     });
@@ -278,13 +278,13 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
     it("runAgentStreaming — quotaPrincipal present (widget/connector): the key principal is undefined (strict and lenient)", async () => {
       armStream();
       mockStrictResolver.mockClear();
-      await runStream({ strictModelResolution: true, quotaPrincipal: "principal-widget" });
+      await runStream({ strictModelResolution: true, model: "priced-model", quotaPrincipal: "principal-widget" });
       expect(mockStrictResolver).toHaveBeenCalledTimes(1);
       expect(mockStrictResolver.mock.calls[0][2]).toBeUndefined();
 
       armStream();
       mockLenientResolver.mockClear();
-      await runStream({ strictModelResolution: false, quotaPrincipal: "principal-widget" });
+      await runStream({ strictModelResolution: false, model: "priced-model", quotaPrincipal: "principal-widget" });
       expect(mockLenientResolver).toHaveBeenCalledTimes(1);
       expect(mockLenientResolver.mock.calls[0][2]).toBeUndefined();
     });
@@ -292,13 +292,13 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
     it("runAgent — no quotaPrincipal: the acting user is the key principal (strict and lenient)", async () => {
       armStream();
       mockStrictResolver.mockClear();
-      await runPlain({ strictModelResolution: true });
+      await runPlain({ strictModelResolution: true, model: "priced-model" });
       expect(mockStrictResolver).toHaveBeenCalledTimes(1);
       expect(mockStrictResolver.mock.calls[0][2]).toBe("u-test");
 
       armStream();
       mockLenientResolver.mockClear();
-      await runPlain({ strictModelResolution: false });
+      await runPlain({ strictModelResolution: false, model: "priced-model" });
       expect(mockLenientResolver).toHaveBeenCalledTimes(1);
       expect(mockLenientResolver.mock.calls[0][2]).toBe("u-test");
     });
@@ -306,13 +306,13 @@ describe("orchestrator usage-write cost seam (MCC-02, D1/D4)", () => {
     it("runAgent — quotaPrincipal present: the key principal is undefined (strict and lenient)", async () => {
       armStream();
       mockStrictResolver.mockClear();
-      await runPlain({ strictModelResolution: true, quotaPrincipal: "principal-widget" });
+      await runPlain({ strictModelResolution: true, model: "priced-model", quotaPrincipal: "principal-widget" });
       expect(mockStrictResolver).toHaveBeenCalledTimes(1);
       expect(mockStrictResolver.mock.calls[0][2]).toBeUndefined();
 
       armStream();
       mockLenientResolver.mockClear();
-      await runPlain({ strictModelResolution: false, quotaPrincipal: "principal-widget" });
+      await runPlain({ strictModelResolution: false, model: "priced-model", quotaPrincipal: "principal-widget" });
       expect(mockLenientResolver).toHaveBeenCalledTimes(1);
       expect(mockLenientResolver.mock.calls[0][2]).toBeUndefined();
     });
