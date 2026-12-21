@@ -41,6 +41,12 @@ function baseDeps(overrides: Record<string, unknown> = {}): Deps {
     backfillLocalLLMOnlyPropagation: async () => ({ updated: 0, scanned: 0 }),
     renameRawToRawSources: async () => ({ renamed: 0, skipped: 0 }),
     backfillSearchVectorMulti: async () => ({ chunks: 0, pages: 0 }),
+    backfillChatCreatedBy: async () => ({
+      updated: 0,
+      ledgerUpdated: 0,
+      connectorUpdated: 0,
+      remainingNull: 0,
+    }),
     initPostgreSQLFTS: async () => {},
     initFilters: async () => {},
     autoDetectOllama: async () => {},
@@ -108,5 +114,42 @@ describe("bootServer deferred bind (FLOW-02)", () => {
 
     expect(order).toEqual(["listen"]);
     expect(calls.listen).toBe(1);
+  });
+
+  test("backfillChatCreatedBy runs before server.listen (D-02)", async () => {
+    const order: string[] = [];
+    const calls = { listen: 0 };
+    const deps = baseDeps({
+      backfillChatCreatedBy: async () => {
+        order.push("backfillChatCreatedBy");
+        return {
+          updated: 0,
+          ledgerUpdated: 0,
+          connectorUpdated: 0,
+          remainingNull: 0,
+        };
+      },
+    });
+
+    await bootServer(fakeApp(), fakeServer(order, calls), deps);
+
+    expect(order).toEqual(["backfillChatCreatedBy", "listen"]);
+    expect(calls.listen).toBe(1);
+  });
+
+  test("a rejected backfillChatCreatedBy does not prevent the bind (non-fatal)", async () => {
+    const order: string[] = [];
+    const calls = { listen: 0 };
+    const deps = baseDeps({
+      backfillChatCreatedBy: async () => {
+        throw new Error("backfill boom");
+      },
+    });
+
+    await expect(
+      bootServer(fakeApp(), fakeServer(order, calls), deps),
+    ).resolves.toBeUndefined();
+    expect(calls.listen).toBe(1);
+    expect(order).toEqual(["listen"]);
   });
 });
