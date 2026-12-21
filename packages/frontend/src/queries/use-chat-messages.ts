@@ -11,6 +11,7 @@ import type { StoredAttachment } from "@/lib/chat-attachment-storage";
 import { readMessages, writeMessages } from "@/lib/chat-messages-cache";
 import type {
   ChatMessage,
+  ChatSummary,
   MessageMetadata,
   MessageStatus,
   ResolvedWikilink,
@@ -32,7 +33,7 @@ function nextRunAssistantId(): string {
 export interface UseSendChatMessageArgs {
   workspaceId: string | null;
   chatId: string | null;
-  onChatCreated?: (chatId: string) => void;
+  onChatCreated?: (chatId: string, state: StreamState) => void;
 }
 
 export interface UseSendChatMessageReturn {
@@ -68,26 +69,18 @@ function assistantStatus(state: StreamState): MessageStatus {
   return "streaming";
 }
 
-/**
- * Appends the user's message right away so the bubble shows before the first
- * token. A chat that does not exist yet has no cache entry to write to.
- */
-function appendOptimisticUserMessage(
-  client: QueryClient,
-  workspaceId: string,
-  chatId: string | null,
+function buildOptimisticUserMessage(
+  id: string,
   content: string,
+  createdAt: string,
   attachments?: StoredAttachment[],
-): string {
-  const id = `temp-user-${Date.now()}`;
-  if (!chatId) return id;
-  const messages = readMessages(client, workspaceId, chatId);
+): ChatMessage {
   const firstAttachment = attachments?.[0];
-  const message: ChatMessage = {
+  return {
     id,
     role: "user",
     content,
-    createdAt: new Date().toISOString(),
+    createdAt,
     status: "done",
     ...(attachments && attachments.length > 0
       ? {
@@ -106,6 +99,28 @@ function appendOptimisticUserMessage(
         }
       : {}),
   };
+}
+
+/**
+ * Appends the user's message right away so the bubble shows before the first
+ * token. A chat that does not exist yet has no cache entry to write to.
+ */
+function appendOptimisticUserMessage(
+  client: QueryClient,
+  workspaceId: string,
+  chatId: string | null,
+  content: string,
+  attachments?: StoredAttachment[],
+): string {
+  const id = `temp-user-${Date.now()}`;
+  if (!chatId) return id;
+  const messages = readMessages(client, workspaceId, chatId);
+  const message = buildOptimisticUserMessage(
+    id,
+    content,
+    new Date().toISOString(),
+    attachments,
+  );
   writeMessages(client, workspaceId, chatId, [...messages, message]);
   return id;
 }
@@ -170,6 +185,99 @@ function markStopped(
     chatId,
     messages.map((m) => (m.id === assistantId ? { ...m, status: "stopped" } : m)),
   );
+}
+
+export interface SeedAdoptedChatMessagesInput {
+  prompt: string;
+  createdAt: string;
+  attachments?: StoredAttachment[];
+  state: StreamState;
+}
+
+/**
+ * D-01 / T-272-01: before navigating to a brand-new chat, seed the created
+ * chat's messages cache with the sent turn so the remounted view renders it
+ * without a skeleton or a not-found flash. Writes only under the active
+ * workspace and the server-provided chat id; once the cache has entries
+ * (seeded or server rows) a repeat call is a no-op, so no duplicates.
+ */
+export function seedAdoptedChatMessages(
+  client: QueryClient,
+  workspaceId: string | null,
+  chatId: string,
+  input: SeedAdoptedChatMessagesInput,
+): void {
+  if (!workspaceId) return;
+  if (readMessages(client, workspaceId, chatId).length > 0) return;
+
+  const userMessage = buildOptimisticUserMessage(
+    `temp-user-${Date.now()}`,
+    input.prompt,
+    input.createdAt,
+    input.attachments,
+  );
+  const metadata = buildMetadata(input.state);
+  const assistantMessage: ChatMessage = {
+    id: input.state.done?.messageId ?? nextRunAssistantId(),
+    role: "assistant",
+    content: input.state.content,
+    status: assistantStatus(input.state),
+    createdAt: input.createdAt,
+    ...(metadata ? { metadata } : {}),
+  };
+  writeMessages(client, workspaceId, chatId, [userMessage, assistantMessage]);
+}
+
+interface ChatsListPage {
+  items: ChatSummary[];
+  nextCursor: string | null;
+}
+
+interface ChatsListData {
+  pages: ChatsListPage[];
+  pageParams: (string | null)[];
+}
+
+/**
+ * D-01: prepend the created chat summary into the workspace chats list cache
+ * before navigation so the remounted view finds it immediately (no not-found
+ * flash). Preserves existing pages and cursors; an existing id is a no-op.
+ */
+export function prependChatSummary(
+  client: QueryClient,
+  workspaceId: string,
+  summary: ChatSummary,
+): void {
+  const key = queryKeys.chats.list(workspaceId);
+  const current = client.getQueryData<ChatsListData | ChatSummary[]>(key);
+  if (!current) {
+    client.setQueryData<ChatsListData>(key, {
+      pages: [{ items: [summary], nextCursor: null }],
+      pageParams: [null],
+    });
+    return;
+  }
+  if (Array.isArray(current)) {
+    if (current.some((item) => item.id === summary.id)) return;
+    client.setQueryData<ChatSummary[]>(key, [summary, ...current]);
+    return;
+  }
+  if (current.pages.some((page) => page.items.some((item) => item.id === summary.id))) return;
+  const firstPage = current.pages[0];
+  if (!firstPage) {
+    client.setQueryData<ChatsListData>(key, {
+      ...current,
+      pages: [{ items: [summary], nextCursor: null }],
+    });
+    return;
+  }
+  client.setQueryData<ChatsListData>(key, {
+    ...current,
+    pages: [
+      { ...firstPage, items: [summary, ...firstPage.items] },
+      ...current.pages.slice(1),
+    ],
+  });
 }
 
 /**

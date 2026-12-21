@@ -24,7 +24,7 @@ const TOKEN_FLUSH_MS = 60;
 export interface UseChatStreamArgs {
   workspaceId: string | null;
   chatId: string | null;
-  onChatCreated?: (chatId: string) => void;
+  onChatCreated?: (chatId: string, state: StreamState) => void;
 }
 
 export interface SendInput {
@@ -211,7 +211,7 @@ export function useChatStream({
               typeof reduced.done.chatId === "string" &&
               onChatCreatedRef.current
             ) {
-              onChatCreatedRef.current(reduced.done.chatId);
+              onChatCreatedRef.current(reduced.done.chatId, stateRef.current);
             }
           },
           onerror(error) {

@@ -52,7 +52,7 @@ import {
   readArchiveDraft,
   writeArchiveDraft,
 } from "@/lib/chat-archive-storage";
-import type { ChatMessage, MessageStatus } from "@/lib/chat-types";
+import type { ChatMessage, ChatSummary, MessageStatus } from "@/lib/chat-types";
 import { isChatMissing } from "@/lib/chat-view-state";
 import {
   isPrivacyTargetLive,
@@ -62,7 +62,11 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 import { useChatMessages, useChats, useUpdateChatModel } from "@/queries/use-chats";
 import { useRegenerateLast } from "@/queries/use-chat-mutations";
-import { useSendChatMessage } from "@/queries/use-chat-messages";
+import {
+  prependChatSummary,
+  seedAdoptedChatMessages,
+  useSendChatMessage,
+} from "@/queries/use-chat-messages";
 import { useWorkspaces } from "@/queries/use-workspaces";
 import { ChatMessageItem } from "./chat-message";
 import { useChatAttachment, type AttachedDocument } from "./use-chat-attachment";
@@ -272,12 +276,37 @@ export function ChatView({ threadId }: { threadId?: string }) {
       selectedModel.providerId !== persistedSelection.providerId ||
       selectedModel.name !== persistedSelection.model);
 
+  const queryClient = useQueryClient();
+  // Snapshot of the new-chat turn taken at send time, readable synchronously
+  // by `onChatCreated` even if `done` lands before the state re-render.
+  const pendingTurnRef = useRef<{ prompt: string; createdAt: string } | null>(null);
   const sendChat = useSendChatMessage({
     workspaceId,
     chatId: threadId ?? null,
-    onChatCreated: (createdId) => {
-      // The drafts attached before the chat existed belong to this chat.
+    onChatCreated: (createdId, finalState) => {
+      // D-01: seed the created chat's caches before navigating so the
+      // remounted view renders the turn without a skeleton or not-found flash.
       if (workspaceId) {
+        const prompt = pendingTurnRef.current?.prompt ?? pendingPrompt ?? "";
+        const createdAt = pendingTurnRef.current?.createdAt ?? pendingCreatedAt;
+        seedAdoptedChatMessages(queryClient, workspaceId, createdId, {
+          prompt,
+          createdAt,
+          ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+          state: finalState,
+        });
+        const summary: ChatSummary = {
+          id: createdId,
+          name: prompt.trim().slice(0, 50),
+          workspaceId,
+          createdAt,
+          updatedAt: createdAt,
+          ...(selectionForRequest
+            ? { providerId: selectionForRequest.providerId, model: selectionForRequest.model }
+            : {}),
+        };
+        prependChatSummary(queryClient, workspaceId, summary);
+        // The drafts attached before the chat existed belong to this chat.
         adoptAttachments(workspaceId, createdId);
         adoptArchiveDraft(workspaceId, createdId);
       }
@@ -291,7 +320,6 @@ export function ChatView({ threadId }: { threadId?: string }) {
   // would miss the error and stop arms. The ref is assigned unconditionally
   // before the invalidation branch, so a re-render with the same value yields
   // `ended === false` and the initial `false` on mount invalidates nothing.
-  const queryClient = useQueryClient();
   const wasStreamingRef = useRef(false);
   useEffect(() => {
     const ended = wasStreamingRef.current && !sendChat.isStreaming;
@@ -559,8 +587,12 @@ export function ChatView({ threadId }: { threadId?: string }) {
     // PWA-03: every send path (composer, welcome picks) is gated on
     // connectivity, not just the composer's disabled state.
     if (!isOnline) return;
-    setPendingCreatedAt(new Date().toISOString());
-    if (threadId === undefined) setPendingPrompt(text);
+    const createdAt = new Date().toISOString();
+    setPendingCreatedAt(createdAt);
+    if (threadId === undefined) {
+      setPendingPrompt(text);
+      pendingTurnRef.current = { prompt: text, createdAt };
+    }
     void sendChat.send({
       content: text,
       ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),

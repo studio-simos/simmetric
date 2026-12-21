@@ -5,19 +5,26 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  Outlet,
   RouterProvider,
   createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
+  useParams,
 } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { fetchEventSource } = vi.hoisted(() => ({ fetchEventSource: vi.fn() }));
+vi.mock("@microsoft/fetch-event-source", () => ({ fetchEventSource }));
 
 import { i18n } from "@/i18n";
 import { ChatView } from "@/components/chat/chat-view";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { setToken } from "@/lib/auth-token";
+import { readMessages } from "@/lib/chat-messages-cache";
+import { queryKeys } from "@/lib/query-keys";
 import {
   FakeIntersectionObserver,
   installFakeIntersectionObserver,
@@ -60,6 +67,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", NoopResizeObserver);
   Element.prototype.scrollIntoView = () => {};
   fetchMock.mockReset();
+  fetchEventSource.mockReset();
   setToken("jwt");
   localStorage.setItem("lastWorkspaceId", "w1");
 });
@@ -70,24 +78,32 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function renderView(threadId = "c1") {
+/** The real route remounts on `key={threadId}` (`routes/chat.$threadId.tsx`). */
+function ChatRouteComponent() {
+  const { threadId } = useParams({ strict: false }) as { threadId: string };
+  return (
+    <SidebarProvider>
+      <ChatView key={threadId} threadId={threadId} />
+    </SidebarProvider>
+  );
+}
+
+function renderView(threadId: string | null = "c1") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const rootRoute = createRootRoute({
-    component: () => (
-      <SidebarProvider>
-        <ChatView threadId={threadId} />
-      </SidebarProvider>
-    ),
-  });
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
-    component: () => null,
+    component: () => (
+      <SidebarProvider>
+        <ChatView />
+      </SidebarProvider>
+    ),
   });
   const chatRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/chat/$threadId",
-    component: () => null,
+    component: ChatRouteComponent,
   });
   const compareRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -128,7 +144,7 @@ function renderView(threadId = "c1") {
     </QueryClientProvider>,
   );
 
-  return router;
+  return { router, client };
 }
 
 function mockHappyPath() {
@@ -508,7 +524,7 @@ describe("ChatView", () => {
   it("opens the model comparison with Ctrl+Shift+M", async () => {
     mockHappyPath();
 
-    const router = renderView();
+    const { router } = renderView();
     await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
 
     window.dispatchEvent(
@@ -521,7 +537,7 @@ describe("ChatView", () => {
   it("ignores a bare M while typing, and Shift+M without a modifier", async () => {
     mockHappyPath();
 
-    const router = renderView();
+    const { router } = renderView();
     await waitFor(() => expect(screen.getByText("Domanda")).toBeTruthy());
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "m", code: "KeyM" }));
@@ -731,6 +747,88 @@ describe("ChatView", () => {
     expect(text).not.toContain("SECRET_ACCESS_TOKEN_VALUE");
     expect(text).not.toContain("SECRET_REFRESH_TOKEN_VALUE");
     expect(text).not.toContain("SECRET_ENCRYPTED_BLOB_VALUE");
+  });
+
+  it("seeds the created chat messages and list caches before navigating on a new-chat send", async () => {
+    const createdChat = {
+      id: "c9",
+      name: "Domanda",
+      workspaceId: "w1",
+      createdAt: "2026-12-21T10:00:00.000Z",
+      updatedAt: "2026-12-21T10:00:00.000Z",
+    };
+    let serverChats: unknown[] = [];
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      const path = url.split("?")[0] ?? url;
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      if (path.endsWith("/workspaces")) {
+        return Promise.resolve(response([{ id: "w1", name: "A" }]));
+      }
+      if (path.endsWith("/workspaces/w1/chats")) {
+        return Promise.resolve(response(serverChats));
+      }
+      if (path.endsWith("/workspaces/w1/chats/c9/messages")) {
+        return Promise.resolve(response([]));
+      }
+      return Promise.resolve(response({}));
+    });
+
+    let handlers: {
+      onmessage?: (event: { event: string; data: string }) => void;
+      onclose?: () => void;
+    } = {};
+    let finishStream!: () => void;
+    fetchEventSource.mockImplementation(
+      async (_url: string, options: Record<string, unknown>) => {
+        handlers = options as typeof handlers;
+        await new Promise<void>((resolve) => {
+          finishStream = resolve;
+        });
+      },
+    );
+
+    const { router, client } = renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Domanda" } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    serverChats = [createdChat];
+    await act(async () => {
+      handlers.onmessage?.({ event: "token", data: "Risposta" });
+      handlers.onmessage?.({
+        event: "done",
+        data: JSON.stringify({ chatId: "c9", messageId: "m2" }),
+      });
+      handlers.onclose?.();
+      finishStream();
+    });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/c9"));
+
+    const seeded = readMessages(client, "w1", "c9");
+    expect(seeded.map((message) => `${message.role}:${message.content}`)).toEqual([
+      "user:Domanda",
+      "assistant:Risposta",
+    ]);
+    expect(seeded[1]?.id).toBe("m2");
+
+    const chats = client.getQueryData<{
+      pages: { items: { id: string }[]; nextCursor: string | null }[];
+      pageParams: (string | null)[];
+    }>(queryKeys.chats.list("w1"));
+    expect(chats?.pages[0]?.items.some((item) => item.id === "c9")).toBe(true);
+
+    // The remounted view renders from the seeded cache: no skeleton, no not-found.
+    const domandaNodes = await screen.findAllByText("Domanda");
+    expect(domandaNodes.some((node) => node.tagName === "DIV")).toBe(true);
+    expect(screen.getByText("Risposta")).toBeTruthy();
+    expect(screen.queryByText(i18n.t("chat.notFound"))).toBeNull();
+    expect(screen.getByRole("textbox")).toBeTruthy();
   });
 
   it("shows the offline notice and disables send until the connection returns", async () => {

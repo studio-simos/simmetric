@@ -10,8 +10,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "@/lib/query-client";
 import { readMessages } from "@/lib/chat-messages-cache";
+import { createStreamState, reduceStreamEvent } from "@/lib/chat-stream";
+import type { ChatSummary } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
-import { useSendChatMessage } from "@/queries/use-chat-messages";
+import {
+  prependChatSummary,
+  seedAdoptedChatMessages,
+  useSendChatMessage,
+} from "@/queries/use-chat-messages";
 
 const { fetchEventSource } = vi.hoisted(() => ({ fetchEventSource: vi.fn() }));
 vi.mock("@microsoft/fetch-event-source", () => ({ fetchEventSource }));
@@ -151,6 +157,137 @@ it("marks an answer stopped when the stream closes without done", async () => {
   });
   const messages = readMessages(client, "w1", "c1");
   expect(messages.at(-1)).toMatchObject({ content: "Parziale", status: "stopped" });
+});
+
+function finishedState(chatId: string, content: string, messageId: string | null) {
+  const withContent = reduceStreamEvent(createStreamState(null), {
+    event: "token",
+    data: content,
+  });
+  return reduceStreamEvent(withContent, {
+    event: "done",
+    data: JSON.stringify({ chatId, messageId }),
+  });
+}
+
+it("seeds the created chat cache once under the created id", () => {
+  const client = createQueryClient();
+  const state = finishedState("c9", "Risposta", "m2");
+  const input = {
+    prompt: "Domanda",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    attachments: [{ id: "d1", name: "Manuale.pdf" }],
+    state,
+  };
+
+  seedAdoptedChatMessages(client, "w1", "c9", input);
+
+  const seeded = readMessages(client, "w1", "c9");
+  expect(seeded.map((message) => `${message.role}:${message.content}`)).toEqual([
+    "user:Domanda",
+    "assistant:Risposta",
+  ]);
+  expect(seeded[0]?.createdAt).toBe("2026-12-21T10:00:00.000Z");
+  expect(seeded[0]?.metadata?.attachedDocumentIds).toEqual(["d1"]);
+  expect(seeded[1]?.id).toBe("m2");
+  expect(seeded[1]?.status).toBe("done");
+  // Another chat id is untouched (T-272-01 cross-id isolation).
+  expect(readMessages(client, "w1", "other-chat")).toEqual([]);
+
+  // Repeating the seed over the same id must not duplicate the turn.
+  seedAdoptedChatMessages(client, "w1", "c9", input);
+  expect(readMessages(client, "w1", "c9")).toHaveLength(2);
+});
+
+it("does not seed when the workspace is missing", () => {
+  const client = createQueryClient();
+  seedAdoptedChatMessages(client, null, "c9", {
+    prompt: "Domanda",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    state: finishedState("c9", "Risposta", "m2"),
+  });
+  expect(readMessages(client, "w1", "c9")).toEqual([]);
+  expect(readMessages(client, "", "c9")).toEqual([]);
+});
+
+it("hands the finished new-chat run to onChatCreated at done", async () => {
+  let handlers: {
+    onmessage?: (e: { event: string; data: string }) => void;
+    onclose?: () => void;
+  } = {};
+  fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+    handlers = options as typeof handlers;
+  });
+  const client = createQueryClient();
+  const onChatCreated = vi.fn();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(
+    () => useSendChatMessage({ workspaceId: "w1", chatId: null, onChatCreated }),
+    { wrapper },
+  );
+  await act(async () => {
+    await result.current.send({ content: "Domanda" });
+  });
+  act(() => {
+    handlers.onmessage?.({ event: "chat", data: JSON.stringify({ chatId: "c9" }) });
+  });
+  expect(onChatCreated).not.toHaveBeenCalled();
+
+  act(() => {
+    handlers.onmessage?.({ event: "token", data: "Risposta" });
+    handlers.onmessage?.({
+      event: "done",
+      data: JSON.stringify({ chatId: "c9", messageId: "m2" }),
+    });
+    handlers.onclose?.();
+  });
+  expect(onChatCreated).toHaveBeenCalledTimes(1);
+  const [createdId, finalState] = onChatCreated.mock.calls[0] as [
+    string,
+    { content: string; done: { messageId: string } | null },
+  ];
+  expect(createdId).toBe("c9");
+  expect(finalState.content).toBe("Risposta");
+  expect(finalState.done?.messageId).toBe("m2");
+});
+
+it("prepends the created chat summary while preserving pages and cursors", () => {
+  const client = createQueryClient();
+  const key = queryKeys.chats.list("w1");
+  const existing: ChatSummary = {
+    id: "c1",
+    name: "Prova",
+    workspaceId: "w1",
+    createdAt: "2026-12-01T09:00:00.000Z",
+    updatedAt: "2026-12-01T09:00:00.000Z",
+  };
+  client.setQueryData(key, {
+    pages: [{ items: [existing], nextCursor: "older-cursor" }],
+    pageParams: [null],
+  });
+  const summary: ChatSummary = {
+    id: "c9",
+    name: "Domanda",
+    workspaceId: "w1",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    updatedAt: "2026-12-21T10:00:00.000Z",
+    providerId: "p1",
+    model: "claude-sonnet-5",
+  };
+
+  prependChatSummary(client, "w1", summary);
+  prependChatSummary(client, "w1", summary);
+
+  const data = client.getQueryData<{
+    pages: { items: ChatSummary[]; nextCursor: string | null }[];
+    pageParams: (string | null)[];
+  }>(key);
+  expect(data?.pages).toHaveLength(1);
+  expect(data?.pages[0]?.items.map((item) => item.id)).toEqual(["c9", "c1"]);
+  expect(data?.pages[0]?.nextCursor).toBe("older-cursor");
+  expect(data?.pageParams).toEqual([null]);
 });
 
 it("ignores a second send while the first one is streaming", async () => {

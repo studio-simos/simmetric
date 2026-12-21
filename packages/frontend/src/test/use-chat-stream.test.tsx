@@ -148,6 +148,45 @@ describe("useChatStream", () => {
     expect(options["openWhenHidden"]).toBe(true);
   });
 
+  it("delivers the terminal state to onChatCreated only at done", async () => {
+    let handlers: {
+      onmessage?: (e: { event: string; data: string }) => void;
+      onclose?: () => void;
+    } = {};
+    fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+      handlers = options as typeof handlers;
+    });
+    const onChatCreated = vi.fn();
+    const { result } = renderHook(() =>
+      useChatStream({ workspaceId: "w1", chatId: null, onChatCreated }),
+    );
+    await act(async () => {
+      await result.current.send({ content: "ciao" });
+    });
+    act(() => {
+      handlers.onmessage?.({ event: "chat", data: JSON.stringify({ chatId: "c9" }) });
+    });
+    expect(onChatCreated).not.toHaveBeenCalled();
+
+    act(() => {
+      handlers.onmessage?.({ event: "token", data: "Risposta" });
+      handlers.onmessage?.({
+        event: "done",
+        data: JSON.stringify({ chatId: "c9", messageId: "m2" }),
+      });
+      handlers.onclose?.();
+    });
+
+    expect(onChatCreated).toHaveBeenCalledTimes(1);
+    const [chatId, finalState] = onChatCreated.mock.calls[0] as [
+      string,
+      { content: string; done: { chatId: string; messageId: string } | null },
+    ];
+    expect(chatId).toBe("c9");
+    expect(finalState.content).toBe("Risposta");
+    expect(finalState.done).toMatchObject({ chatId: "c9", messageId: "m2" });
+  });
+
   it("clears the status message once the stream closes", async () => {
     let handlers: {
       onmessage?: (e: { event: string; data: string }) => void;
