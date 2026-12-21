@@ -148,6 +148,8 @@ jest.mock("../services/tokenRevocation", () => ({
 }));
 jest.mock("../services/redisService", () => ({ getRedis: jest.fn(() => null) }));
 
+import fs from "node:fs";
+import path from "node:path";
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
@@ -2848,5 +2850,42 @@ describe("matrix — archiveSearch / archiveIndex / archiveGraph / archiveConfig
     const arg = (prisma.archive.findFirst as jest.Mock).mock.calls[0][0];
     expect(arg.where.createdBy).toBeUndefined();
     expect(prisma.userSponsorship.findMany).not.toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
+// SURFACE: Phase 274 (D-10/D-11) — document access source pins. No divergent
+// inline tri-check may remain in the document / chat-attachment decision
+// files; document-id decisions route through the shared accessService
+// predicates. D-11 exclusions (mcpPins, archives, wikilinks tri-checks) are
+// NOT pinned or touched here; uploads.ts keeps its workspace-level
+// assertWorkspaceAccess tri-check (explicit Phase 274 deferral).
+// ===========================================================================
+describe("matrix — Phase 274 document access source pins (D-10/D-11)", () => {
+  const SERVER_SRC = path.resolve(__dirname, "..");
+  const DIVERGENT_TRI_CHECK_RE =
+    /!isProjectOwner\s*&&\s*!hasWorkspaceAccess\s*&&\s*!hasProjectAccess/;
+  const readServerSource = (rel: string) => fs.readFileSync(path.join(SERVER_SRC, rel), "utf8");
+
+  it("(d10-a) documents.ts routes document access through assertDocumentAccess/documentAccessWhere and carries no inline tri-check", () => {
+    const source = readServerSource("routes/documents.ts");
+    expect(source).toMatch(/\bassertDocumentAccess\b/);
+    expect(source).toMatch(/\bdocumentAccessWhere\b/);
+    expect(source).not.toMatch(DIVERGENT_TRI_CHECK_RE);
+    expect(source).not.toMatch(/\bisProjectOwner\b/);
+  });
+
+  it("(d10-b) chatPrivacyLedger.ts routes the document arm through assertDocumentAccess and carries no inline tri-check", () => {
+    const source = readServerSource("routes/chatPrivacyLedger.ts");
+    expect(source).toMatch(/\bassertDocumentAccess\b/);
+    expect(source).not.toMatch(DIVERGENT_TRI_CHECK_RE);
+    expect(source).not.toMatch(/\bisProjectOwner\b/);
+  });
+
+  it("(d10-c) documentAttachmentService.ts filters through documentAccessWhere and carries no inline tri-check", () => {
+    const source = readServerSource("services/documentAttachmentService.ts");
+    expect(source).toMatch(/\bdocumentAccessWhere\b/);
+    expect(source).not.toMatch(DIVERGENT_TRI_CHECK_RE);
+    expect(source).not.toMatch(/\bisProjectOwner\b/);
   });
 });
