@@ -17,7 +17,6 @@ import { fetchDocumentStatus, uploadDocument } from "@/lib/upload-transport";
 import { useKeyedReset } from "@/hooks/use-keyed-reset";
 
 export type ChatAttachmentStatus =
-  | "idle"
   | "uploading"
   | "processing"
   | "ready"
@@ -326,8 +325,7 @@ export function useChatAttachment(
       if (
         entry.status === "ready" ||
         entry.status === "cancelled" ||
-        entry.status === "error" ||
-        entry.status === "idle"
+        entry.status === "error"
       ) {
         abortLocal();
         setDocumentsSynced((previous) => previous.filter((doc) => doc.key !== key));
