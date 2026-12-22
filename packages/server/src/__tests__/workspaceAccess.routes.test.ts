@@ -454,7 +454,7 @@ describe("DELETE /:workspaceId/access/:userId — revoke rewrite (D-16/D-22)", (
 describe("POST /:workspaceId/break-glass — audited admin self-grant (D-01/D-02)", () => {
   const REASON = "incident #42";
 
-  function postBreakGlass(auth: Record<string, string> | null, body: unknown = { reason: REASON }) {
+  function postBreakGlass(auth: Record<string, string> | null, body: Record<string, unknown> = { reason: REASON }) {
     const req = request(app).post(`/api/workspaces/${WS_ID}/break-glass`);
     if (auth) req.set(auth);
     return req.send(body);
