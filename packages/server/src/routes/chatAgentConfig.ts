@@ -14,6 +14,7 @@ import { requireWorkspaceAccess, requireWorkspaceWriteAccess } from "../middlewa
 import prisma from "../utils/prisma";
 import { scopeToOrg } from "../utils/tenantContext";
 import { sendInternalServerError } from "../utils/httpError";
+import { resolveAccessContext, canAccessWorkspace } from "../services/accessService";
 
 const router = Router();
 router.use(authMiddleware);
@@ -27,10 +28,23 @@ router.get("/:workspaceId/agent-config", requireWorkspaceAccess, async (req: Req
   const workspaceId = req.params.workspaceId as string;
 
   try {
+    // Phase 277 (RBAC-03, D-05): handler-level privacy gate — the
+    // requireWorkspaceAccess admin bypass must not be the sole content gate.
+    // explicit/none an ungranted admin gets the same non-enumerating 404 as
+    // an unknown workspace; full keeps legacy global access.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessWorkspace(ctx, workspaceId))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+
     // T-185-10 (Pitfall-2 grep-gate): PK-keyed lookup restructured to a
     // scoped findFirst — cross-org config resolves null (fail-closed 404)
-    // instead of leaking the row. The router-level requireWorkspaceAccess
-    // already proved workspace access; the org filter is defense-in-depth.
+    // instead of leaking the row. The org filter is defense-in-depth.
     const config = await prisma.workspaceAgentConfig.findFirst(
       { where: scopeToOrg(req.organizationId!, { workspaceId }) },
     );

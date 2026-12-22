@@ -76,7 +76,14 @@ jest.mock("../services/systemConfigService", () => ({
   // Phase 189 (D-13): the graded middlewares read WORKSPACE_ROLE_ENFORCEMENT
   // via getSetting — default shadow ("false"); write-grade pins live in
   // workspaceAccess.routes.test.ts, this matrix pins the binary gates.
-  getSetting: jest.fn(() => ({ value: "false" })),
+  // Phase 277 (RBAC-03, plan 06): accessService reads ADMIN_PRIVACY_MODE
+  // through getSetting — a mutable handle defaults to "explicit" (unchanged
+  // fail-closed behavior for every existing pin) and the legacy admin pins
+  // (ws-d, wl-c) flip it to "full".
+  getSetting: jest.fn((key: string) => {
+    if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode.value };
+    return { value: "false" };
+  }),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -163,6 +170,11 @@ import {
   regularUser,
   adminUser,
 } from "./helpers/mockAuth";
+
+// Phase 277 (RBAC-03, plan 06): mutable ADMIN_PRIVACY_MODE handle read by the
+// getSetting mock above; defaults to "explicit" (fail-closed) and is reset in
+// beforeEach. The legacy admin pins (ws-d, wl-c) set it to "full".
+const privacyMode = { value: "explicit" };
 
 // ---------------------------------------------------------------------------
 // Fixtures — 4 roles (RESEARCH §Validation Architecture):
@@ -511,6 +523,7 @@ function authFor(id: string) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  privacyMode.value = "explicit";
 
   (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
     const id = args?.where?.id;
@@ -833,6 +846,9 @@ describe("matrix — GET /api/workspaces/:id (detail)", () => {
   });
 
   it("(ws-d) admin opens any workspace detail → 200 ADMIN ARG PIN — no workspace call carries a visibleSet arm (D-06 byte-invariance)", async () => {
+    // Phase 277 (plan 06): the legacy unfiltered admin branch is `full`-mode
+    // only; explicit/none admins without a grant are 404 (adminPrivacyMatrix).
+    privacyMode.value = "full";
     const res = await request(app).get(`/api/workspaces/${WS_SUB}`).set(authFor(ADMIN_ID)).expect(200);
     expect(res.body.id).toBe(WS_SUB);
 
@@ -894,6 +910,9 @@ describe("matrix — GET /api/workspaces (list)", () => {
   });
 
   it("(wl-c) admin → 200; ADMIN-BRANCH ARG PIN — the findMany arg carries NO OR/visibleSet keys — byte-invariance (D-06/SC-4)", async () => {
+    // Phase 277 (plan 06): `full` is the only mode retaining the unfiltered
+    // legacy admin list (adminPrivacyMatrix covers explicit/none filtering).
+    privacyMode.value = "full";
     const res = await request(app).get("/api/workspaces").set(authFor(ADMIN_ID)).expect(200);
 
     expect(prisma.workspace.findMany).toHaveBeenCalledTimes(1);

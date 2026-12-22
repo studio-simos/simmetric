@@ -24,7 +24,7 @@ import {
 import { requireFeatureLimit } from "../middleware/license";
 import prisma, { withSoftDelete } from "../utils/prisma";
 import { createWorkspaceSchema, updateWorkspaceSchema, createFolderSchema, updateFolderSchema, grantWorkspaceAccessRouteSchema, bulkGrantWorkspaceAccessSchema, permanentDeleteWorkspacesSchema, breakGlassSchema } from "@simmetric-chat/shared";
-import { readAdminPrivacyMode } from "../services/accessService";
+import { readAdminPrivacyMode, resolveAccessContext, canAccessWorkspace } from "../services/accessService";
 import { logEvent } from "../services/eventLogService";
 import { isAdmin } from "../utils/auth";
 // Phase 215 (VIS-06 D-01): the list OR-arm's creator arm widens through the
@@ -57,10 +57,19 @@ router.use(tenantContextMiddleware);
 router.get("/", async (req: Request, res: Response) => {
   try {
     const showDeleted = req.query.deleted === "true";
+    // Phase 277 (RBAC-03, D-05): the list is privacy-mode aware. Only `full`
+    // keeps the legacy unfiltered admin branch (which also leaked agentConfig
+    // of ungranted workspaces); in explicit/none an admin is filtered through
+    // the same OR arms as a non-admin (owned via ctx.scope + own grants).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
 
     let workspaces;
-    if (isAdmin(req.user)) {
-      // scope-gate: allow — admin terminal branch, no per-user arm by design (Phase 215 D-06 byte-invariance; the scope rides getVisibilityScope's null terminal)
+    if (ctx.bypassAdmin) {
+      // scope-gate: allow — full-mode admin terminal branch, no per-user arm by design (Phase 215 D-06 byte-invariance; the scope rides getVisibilityScope's null terminal)
       workspaces = await prisma.workspace.findMany({
         where: withSoftDelete(showDeleted ? { deletedAt: { not: null } } : { deletedAt: null }),
         include: {
@@ -70,7 +79,6 @@ router.get("/", async (req: Request, res: Response) => {
         },
       });
     } else {
-      const scope = await getVisibilityScope(req.userId!, req.user);
       // visibleSet: creator in scope (Phase 215 D-01 — grep-gate site)
       workspaces = await prisma.workspace.findMany({
         where: {
@@ -81,7 +89,7 @@ router.get("/", async (req: Request, res: Response) => {
             // (SC-3); the admin terminal (null) keeps the literal arg
             // byte-invariant via the helper's null-fallback (D-06). The two
             // grant arms below stay caller-scoped literals (no grant rollup).
-            { project: { createdBy: creatorArm(scope, req.userId!) } },
+            { project: { createdBy: creatorArm(ctx.scope, req.userId!) } },
             { accessGrants: { some: { userId: req.userId! } } },
             { project: { accessGrants: { some: { userId: req.userId! } } } },
           ],
@@ -285,9 +293,22 @@ router.post("/", requirePermission("workspace:create"), requireFeatureLimit("max
 // GET /api/workspaces/:workspaceId — get a specific workspace
 router.get("/:workspaceId", requireWorkspaceAccess, async (req: Request, res: Response) => {
   try {
+    const workspaceId = req.params.workspaceId as string;
+    // Phase 277 (RBAC-03, D-05): requireWorkspaceAccess admits admins in every
+    // mode. Re-decide through accessService so explicit/none an ungranted
+    // admin gets the same non-enumerating 404 as an unknown workspace.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessWorkspace(ctx, workspaceId))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
     // scope-gate: allow — data fetch behind the widened requireWorkspaceAccess resolver (Phase 215 D-02 — the resolver owns the visibleSet decision)
     const workspace = await prisma.workspace.findFirst({
-      where: withSoftDelete({ id: req.params.workspaceId as string, deletedAt: null }),
+      where: withSoftDelete({ id: workspaceId, deletedAt: null }),
       include: {
         documents: { where: withSoftDelete({ deletedAt: null }) },
         agentConfig: true,
@@ -948,6 +969,17 @@ router.delete("/:workspaceId/access/:userId", requireWorkspaceAccess, async (req
 router.get("/:workspaceId/folders", requireWorkspaceAccess, async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   try {
+    // Phase 277 (RBAC-03, D-05): handler-level privacy gate (the middleware's
+    // admin bypass is never the sole content gate).
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessWorkspace(ctx, workspaceId))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
     const folders = await prisma.chatFolder.findMany({
       where: { workspaceId, deletedAt: null },
     });
