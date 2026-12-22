@@ -66,6 +66,35 @@ export const documentListQuerySchema = z.object({
 });
 type DocumentListQuery = z.infer<typeof documentListQuerySchema>;
 
+// Phase 278 (RBAC-04, D-12) — per-document ACL contract. Strict object so
+// unknown keys/modes/roles are rejected at the schema boundary; `roles: []`
+// with `mode: "roles"` is a valid explicit fail-closed state (never a
+// validation error). The transform dedupes roles and returns them in canonical
+// order viewer, editor, owner.
+export const documentAclModeSchema = z.enum(["workspace", "roles"]);
+export const documentAclRoleSchema = z.enum(["viewer", "editor", "owner"]);
+
+export type DocumentAclMode = z.infer<typeof documentAclModeSchema>;
+export type DocumentAclRole = z.infer<typeof documentAclRoleSchema>;
+
+const ACL_ROLE_CANONICAL_ORDER: readonly DocumentAclRole[] = [
+  "viewer",
+  "editor",
+  "owner",
+];
+
+export const documentAclSchema = z
+  .strictObject({
+    mode: documentAclModeSchema,
+    roles: z.array(documentAclRoleSchema),
+  })
+  .transform(({ mode, roles }) => ({
+    mode,
+    roles: ACL_ROLE_CANONICAL_ORDER.filter((role) => roles.includes(role)),
+  }));
+
+export type DocumentAclInput = z.infer<typeof documentAclSchema>;
+
 type DocumentType = z.infer<typeof documentTypeSchema>;
 type UploadDocumentInput = z.infer<typeof uploadDocumentSchema>;
 type ProcessDocumentInput = z.infer<typeof processDocumentSchema>;

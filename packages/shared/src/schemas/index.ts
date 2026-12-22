@@ -65,7 +65,8 @@ export type {
   CostEnforcementPosture,
 } from "./pluginManager.schema";
 
-export { bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema } from "./document.schema";
+export { bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema, documentAclSchema, documentAclModeSchema, documentAclRoleSchema } from "./document.schema";
+export type { DocumentAclMode, DocumentAclRole, DocumentAclInput } from "./document.schema";
 
 export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, languagePolicySchema, avatarCapSchema, adminPrivacySettingSchema, adminPrivacyModeSchema } from "./config.schema";
 export type { ConfigKey, SetConfigInput, LanguagePolicyInput, AvatarCapInput, AdminPrivacySettingInput, AdminPrivacyMode } from "./config.schema";
@@ -224,7 +225,7 @@ export type {
 export { synthesisApproveRejectSchema, synthesisTriggerSchema, renameSynthesisRunSchema } from "./synthesis.schema";
 export type { SynthesisPreview, SynthesisConfidence } from "./synthesis.schema";
 
-export { IngestResponseSchema, IngestStatusCallbackSchema, ReembedRequestSchema, WikiPagesIngestSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, archivePageParseCallbackSchema, RagMetadataFilterSchema } from "./ingest.schema";
+export { IngestResponseSchema, IngestStatusCallbackSchema, ReembedRequestSchema, WikiPagesIngestSchema, IngestQueryRequestSchema, IngestDeleteRequestSchema, IngestUploadBodySchema, RerankRequestSchema, archivePageParseRequestSchema, archivePageParseCallbackSchema, RagMetadataFilterSchema, MAX_RAG_DOCUMENT_IDS } from "./ingest.schema";
 export type { HybridSearchFilters } from "./ingest.schema";
 
 export { createUploadDraftSchema, createUploadDraftUrlSchema, assignDraftSchema, cancelDraftLegSchema, renameUploadSchema, DEFAULT_UPLOAD_SIZE_MB, setUploadSizeLimit } from "./uploadDraft.schema";

@@ -1551,10 +1551,121 @@ describe("chatRetentionSchema", () => {
   });
 });
 
+// ─── Phase 278 (RBAC-04, D-12): document ACL schema ───────────────────────
+describe("documentAclSchema", () => {
+  it("accepts workspace mode", () => {
+    const result = documentAclSchema.safeParse({ mode: "workspace", roles: [] });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data).toEqual({ mode: "workspace", roles: [] });
+    }
+  });
+
+  it("accepts roles mode with [] (explicit fail-closed state)", () => {
+    const result = documentAclSchema.safeParse({ mode: "roles", roles: [] });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.roles).toEqual([]);
+    }
+  });
+
+  it("dedupes and canonicalizes roles to viewer, editor, owner", () => {
+    const result = documentAclSchema.safeParse({
+      mode: "roles",
+      roles: ["owner", "viewer", "owner", "editor", "viewer"],
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.roles).toEqual(["viewer", "editor", "owner"]);
+    }
+  });
+
+  it("rejects an unknown role", () => {
+    const result = documentAclSchema.safeParse({ mode: "roles", roles: ["admin"] });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an unknown body key (strict object)", () => {
+    const result = documentAclSchema.safeParse({
+      mode: "roles",
+      roles: ["viewer"],
+      extra: true,
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an invalid mode", () => {
+    const result = documentAclSchema.safeParse({ mode: "private", roles: [] });
+    expect(result.success).toBe(false);
+  });
+
+  it("exports the mode and role enums", () => {
+    expect(documentAclModeSchema.safeParse("workspace").success).toBe(true);
+    expect(documentAclModeSchema.safeParse("roles").success).toBe(true);
+    expect(documentAclRoleSchema.safeParse("viewer").success).toBe(true);
+    expect(documentAclRoleSchema.safeParse("editor").success).toBe(true);
+    expect(documentAclRoleSchema.safeParse("owner").success).toBe(true);
+    expect(documentAclRoleSchema.safeParse("admin").success).toBe(false);
+  });
+});
+
+// ─── Phase 278 (RBAC-04, D-09/D-10): bounded documentIds retrieval filter ──
+describe("RagMetadataFilterSchema.documentIds", () => {
+  it("exports MAX_RAG_DOCUMENT_IDS = 5000", () => {
+    expect(MAX_RAG_DOCUMENT_IDS).toBe(5000);
+  });
+
+  it("accepts an empty documentIds array", () => {
+    const result = RagMetadataFilterSchema.safeParse({ documentIds: [] });
+    expect(result.success).toBe(true);
+  });
+
+  it("accepts valid safe ids", () => {
+    const result = RagMetadataFilterSchema.safeParse({
+      documentIds: ["doc-1", "550e8400-e29b-41d4-a716-446655440000", "archive:a1"],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an id with characters outside A-Za-z0-9_:-", () => {
+    const result = RagMetadataFilterSchema.safeParse({
+      documentIds: ["bad id!"],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("accepts exactly MAX_RAG_DOCUMENT_IDS entries", () => {
+    const ids = Array.from({ length: MAX_RAG_DOCUMENT_IDS }, (_, i) => `doc-${i}`);
+    const result = RagMetadataFilterSchema.safeParse({ documentIds: ids });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects MAX_RAG_DOCUMENT_IDS + 1 entries", () => {
+    const ids = Array.from(
+      { length: MAX_RAG_DOCUMENT_IDS + 1 },
+      (_, i) => `doc-${i}`,
+    );
+    const result = RagMetadataFilterSchema.safeParse({ documentIds: ids });
+    expect(result.success).toBe(false);
+  });
+
+  it("HybridSearchFilters carries documentIds (type contract)", () => {
+    const filters: HybridSearchFilters = { documentIds: ["doc-1"] };
+    expect(filters.documentIds).toEqual(["doc-1"]);
+  });
+});
+
 // ─── SourceCitation seam (TYP-01, Phase 87 D-05a compile-fixture) ──────────
 // Package-pure: imports the type from the shared barrel only (no cross-package
 // fs.readFileSync here — the grep guards live in server/frontend, per D-05b).
-import { type SourceCitation } from "../index";
+import { type SourceCitation, type HybridSearchFilters } from "../index";
+import {
+  documentAclSchema,
+  documentAclModeSchema,
+  documentAclRoleSchema,
+  RagMetadataFilterSchema,
+  MAX_RAG_DOCUMENT_IDS,
+} from "../index";
 
 describe("SourceCitation seam (TYP-01)", () => {
   it("accepts a fully-populated superset citation", () => {

@@ -188,6 +188,11 @@ const isoDateString = z.string().refine(
   "must be an ISO-parseable date string",
 );
 
+// Phase 278 (RBAC-04, D-09/D-10): the single shared bound on the visible
+// document-ID allowlist forwarded to the collector. The server must chunk
+// larger allowlists into requests that each respect this bound.
+export const MAX_RAG_DOCUMENT_IDS = 5000;
+
 export const RagMetadataFilterSchema = z
   .object({
     // max(6) bounds the backstop findMany `in:` list (T-260830-05 DoS bound).
@@ -196,6 +201,9 @@ export const RagMetadataFilterSchema = z
       .optional(),
     dateFrom: isoDateString.optional(),
     dateTo: isoDateString.optional(),
+    // Phase 278 (RBAC-04): visible-document allowlist from the server's access
+    // predicate. Empty array is valid and reaches providers as "zero results".
+    documentIds: z.array(safeIdSchema).max(MAX_RAG_DOCUMENT_IDS).optional(),
   })
   .refine(
     (f) => !(f.dateFrom && f.dateTo) || new Date(f.dateFrom).getTime() <= new Date(f.dateTo).getTime(),
@@ -214,6 +222,8 @@ export interface HybridSearchFilters {
   dateTo?: string;
   dateFromMs?: number;
   dateToMs?: number;
+  // Phase 278 (RBAC-04, D-10): visible-document allowlist for the RAG legs.
+  documentIds?: string[];
 }
 
 // --- Ingest Query Request Schema (WR-06) ---
