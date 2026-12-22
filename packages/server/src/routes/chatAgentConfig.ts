@@ -73,6 +73,21 @@ router.put("/:workspaceId/agent-config", requireWorkspaceWriteAccess(), async (r
   const { systemPrompt, enabledSkills, model, temperature, maxIterations, providerId, planMode } = req.body;
 
   try {
+    // Phase 277 (RBAC-03, D-05): handler-level privacy gate — the
+    // requireWorkspaceWriteAccess admin bypass must not be the sole content
+    // gate. explicit/none an ungranted admin (or a viewer break-glass grant)
+    // gets the same non-enumerating 404 as an unknown workspace; full keeps
+    // legacy global access.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+
     // T-185-10 (Pitfall-2 grep-gate): the upsert's PK-keyed where cannot
     // carry the org filter — the workspace binding is proven by
     // requireWorkspaceWriteAccess upstream (the workspaceId param IS the

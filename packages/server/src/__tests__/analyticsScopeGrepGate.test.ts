@@ -270,7 +270,7 @@ describe("analyticsScopeGrepGate — Part C: scanner self-test (synthetic source
 const EXPECTED_CONTENT_READS: Record<string, number> = {
   rbac: 3, // existence fetches inside the three widened resolvers (allow-marked)
   projectsRoutes: 10, // 1 marked list arm + admin terminal branch + 7 behind requireProjectAccess (allows) + 1 marked manager-arm fetch (Phase 215-07 CR-03)
-  workspacesRoutes: 8, // 1 marked list arm + admin terminal branch + create-gate + 4 grantor arms (marked) + 1 behind requireWorkspaceAccess (allow)
+  workspacesRoutes: 9, // 1 marked list arm + admin terminal branch + create-gate + 4 grantor arms (marked) + 1 behind requireWorkspaceAccess (allow) + 1 break-glass existence fetch (Phase 277 D-02, allow-marked)
   documentsRoutes: 4, // Phase 274 (plan 07): 6 document-access reads moved into accessService.ts; remaining = 1 marked list findMany + upload workspace fetch (marked) + bulk-delete findMany (marked) + the cost-enforcement attribution lookup (allow-marked)
   uploadsRoutes: 2, // assertWorkspaceAccess fetch (marked) + the marked /pending arm
   mcpPinsRoutes: 3, // the three inline-replica workspace fetches (marked)
@@ -312,11 +312,11 @@ describe("analyticsScopeGrepGate — Part B-215: every content-model read in the
     }
   });
 
-  it("the 16 sweep allows are pinned (each carries a same-line justification — the pre-existing recordWidgetEvent allow lives OUTSIDE the 215 set)", () => {
+  it("the 17 sweep allows are pinned (each carries a same-line justification — the pre-existing recordWidgetEvent allow lives OUTSIDE the 215 set)", () => {
     for (const [rel, expected] of Object.entries({
       rbac: 3, // requireProjectAccess / resolveWorkspaceRole / requireWorkspaceAccess existence fetches
       projectsRoutes: 8, // admin terminal branch + 7 reads behind requireProjectAccess
-      workspacesRoutes: 2, // admin terminal branch + the detail read behind requireWorkspaceAccess
+      workspacesRoutes: 3, // admin terminal branch + the detail read behind requireWorkspaceAccess + the break-glass existence fetch
       archiveService: 2, // update/delete existence fetches behind the route's scoped getArchive guard
       archiveImportService: 1, // the post-dispatch job-worker refetch
     })) {

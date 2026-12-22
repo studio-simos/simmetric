@@ -102,6 +102,17 @@ jest.mock("../services/eventLogService", () => ({
 }));
 const mockLogEvent = require("../services/eventLogService").logEvent as jest.Mock;
 
+// --- systemConfigService mock ---------------------------------------------
+// Phase 277 (WR-01): the handler-level privacy gates read ADMIN_PRIVACY_MODE
+// through getSetting. These suites exercise the legacy admin fixture, so
+// "full" preserves the pre-gate admin bypass.
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn((key: string) =>
+    key === "ADMIN_PRIVACY_MODE" ? { value: "full" } : { value: "" },
+  ),
+}));
+
 // --- logger mock ----------------------------------------------------------
 jest.mock("../utils/logger", () => ({
   logger: {
@@ -141,6 +152,10 @@ jest.mock("../middleware/rbac", () => {
   // the mock must export them (shadow no-op) or express throws at load.
   requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
   requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  // Phase 277 (WR-01): accessService imports resolveWorkspaceRole for the
+  // handler-level privacy gates — these suites run as the legacy admin
+  // fixture, which resolves the full-mode bypass tier.
+  resolveWorkspaceRole: jest.fn(async () => "admin"),
 
     // requireWorkspaceAccess is mocked to pass through so it never touches
     // prisma.workspace.findFirst.

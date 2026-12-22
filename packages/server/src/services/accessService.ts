@@ -191,11 +191,17 @@ export async function resolveChatWorkspaceRole(
 export async function canAccessWorkspace(
   ctx: AccessContext,
   workspaceId: string,
-  opts?: { minRole?: "viewer" | "editor" | "owner"; adminBypass?: boolean },
+  opts?: {
+    minRole?: "viewer" | "editor" | "owner";
+    adminBypass?: boolean;
+    /** Resolve grants/ownership on a soft-deleted workspace (restore surface). */
+    includeSoftDeleted?: boolean;
+  },
 ): Promise<boolean> {
   const skipAdminBypass = opts?.adminBypass === false ? true : !ctx.bypassAdmin;
   const role = await resolveWorkspaceRole(ctx.actor.userId, workspaceId, ctx.actor.user, {
     skipAdminBypass,
+    ...(opts?.includeSoftDeleted ? { includeSoftDeleted: true } : {}),
   });
   if (role === null) return false;
 

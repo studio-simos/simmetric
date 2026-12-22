@@ -164,7 +164,7 @@ export async function resolveWorkspaceRole(
   userId: string,
   workspaceId: string,
   user: unknown,
-  opts?: { skipAdminBypass?: boolean },
+  opts?: { skipAdminBypass?: boolean; includeSoftDeleted?: boolean },
 ): Promise<WorkspaceRole | null> {
   // (a) Admin bypass tier — unless explicitly skipped (D-09/D-04)
   if (isAdmin(user) && !opts?.skipAdminBypass) {
@@ -172,9 +172,14 @@ export async function resolveWorkspaceRole(
   }
 
   // (b) Workspace existence — soft-delete scoped; null → caller maps to 404
+  // Phase 277 (WR-01): `includeSoftDeleted` keeps the default soft-delete
+  // scope byte-identical and lets the restore surface resolve the owner/grant
+  // of a tombstoned workspace without re-implementing the precedence chain.
   // scope-gate: allow — existence fetch inside resolveWorkspaceRole; the role decision rides the widened arm (c) isCreatorInScope (Phase 215 D-02)
   const workspace = await prisma.workspace.findFirst({
-    where: withSoftDelete({ id: workspaceId, deletedAt: null }),
+    where: opts?.includeSoftDeleted
+      ? { id: workspaceId }
+      : withSoftDelete({ id: workspaceId, deletedAt: null }),
     include: { project: { select: { id: true, createdBy: true } } },
   });
   if (!workspace) {

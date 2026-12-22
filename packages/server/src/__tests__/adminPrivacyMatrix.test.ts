@@ -1026,6 +1026,252 @@ describe("admin privacy matrix — POST /api/projects/:projectId/access", () => 
 });
 
 // ===========================================================================
+// Workspace write surfaces (Phase 277 WR-01) — handler-level privacy gates
+// ===========================================================================
+describe("admin privacy matrix — workspace write surfaces", () => {
+  type WriteSurface = {
+    name: string;
+    method: "put" | "post" | "delete";
+    path: (wsId: string) => string;
+    body?: Record<string, unknown>;
+    successStatus: number;
+    prepare: () => void;
+    writeDelegate: jest.Mock;
+  };
+
+  const folderFixture = {
+    id: FOLDER_TARGET,
+    workspaceId: WS_TARGET,
+    organizationId: ORG_ID,
+    name: "Target folder",
+    deletedAt: null,
+  };
+
+  const SURFACES: WriteSurface[] = [
+    {
+      name: "PUT /api/workspaces/:workspaceId",
+      method: "put",
+      path: (id) => `/api/workspaces/${id}`,
+      body: { name: "Renamed workspace" },
+      successStatus: 200,
+      prepare: () =>
+        (prisma.workspace.update as jest.Mock).mockResolvedValue({ id: WS_TARGET }),
+      writeDelegate: prisma.workspace.update as jest.Mock,
+    },
+    {
+      name: "DELETE /api/workspaces/:workspaceId",
+      method: "delete",
+      path: (id) => `/api/workspaces/${id}`,
+      successStatus: 200,
+      prepare: () =>
+        (prisma.workspace.update as jest.Mock).mockResolvedValue({ id: WS_TARGET }),
+      writeDelegate: prisma.workspace.update as jest.Mock,
+    },
+    {
+      name: "PUT /api/workspaces/:workspaceId/restore",
+      method: "put",
+      path: (id) => `/api/workspaces/${id}/restore`,
+      successStatus: 200,
+      prepare: () =>
+        (prisma.workspace.update as jest.Mock).mockResolvedValue({ id: WS_TARGET }),
+      writeDelegate: prisma.workspace.update as jest.Mock,
+    },
+    {
+      name: "POST /api/workspaces/:workspaceId/folders",
+      method: "post",
+      path: (id) => `/api/workspaces/${id}/folders`,
+      body: { name: "New folder" },
+      successStatus: 201,
+      prepare: () =>
+        (prisma.chatFolder.create as jest.Mock).mockResolvedValue(folderFixture),
+      writeDelegate: prisma.chatFolder.create as jest.Mock,
+    },
+    {
+      name: "PUT /api/workspaces/:workspaceId/folders/:folderId",
+      method: "put",
+      path: (id) => `/api/workspaces/${id}/folders/${FOLDER_TARGET}`,
+      body: { name: "Renamed folder" },
+      successStatus: 200,
+      prepare: () => {
+        (prisma.chatFolder.findFirst as jest.Mock).mockResolvedValue(folderFixture);
+        (prisma.chatFolder.update as jest.Mock).mockResolvedValue(folderFixture);
+      },
+      writeDelegate: prisma.chatFolder.update as jest.Mock,
+    },
+    {
+      name: "DELETE /api/workspaces/:workspaceId/folders/:folderId",
+      method: "delete",
+      path: (id) => `/api/workspaces/${id}/folders/${FOLDER_TARGET}`,
+      successStatus: 200,
+      prepare: () => {
+        (prisma.chatFolder.findFirst as jest.Mock).mockResolvedValue(folderFixture);
+        (prisma.chatFolder.update as jest.Mock).mockResolvedValue(folderFixture);
+        (prisma.chat.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+        (prisma.$transaction as jest.Mock).mockResolvedValue([]);
+      },
+      writeDelegate: prisma.chatFolder.update as jest.Mock,
+    },
+    {
+      name: "PUT /api/workspaces/:workspaceId/folders/:folderId/restore",
+      method: "put",
+      path: (id) => `/api/workspaces/${id}/folders/${FOLDER_TARGET}/restore`,
+      successStatus: 200,
+      prepare: () => {
+        (prisma.chatFolder.findFirst as jest.Mock).mockResolvedValue({
+          ...folderFixture,
+          deletedAt: new Date("2026-12-01T00:00:00Z"),
+        });
+        (prisma.chatFolder.update as jest.Mock).mockResolvedValue(folderFixture);
+      },
+      writeDelegate: prisma.chatFolder.update as jest.Mock,
+    },
+    {
+      name: "PUT /api/workspaces/:workspaceId/agent-config",
+      method: "put",
+      path: (id) => `/api/workspaces/${id}/agent-config`,
+      body: { systemPrompt: "Updated prompt" },
+      successStatus: 200,
+      prepare: () =>
+        (prisma.workspaceAgentConfig.upsert as jest.Mock).mockResolvedValue(
+          AGENT_CONFIG_TARGET,
+        ),
+      writeDelegate: prisma.workspaceAgentConfig.upsert as jest.Mock,
+    },
+  ];
+
+  function sendSurface(
+    surface: WriteSurface,
+    userId: string,
+    wsId: string = WS_TARGET,
+  ) {
+    const path = surface.path(wsId);
+    const req =
+      surface.method === "put"
+        ? request(app).put(path)
+        : surface.method === "post"
+          ? request(app).post(path)
+          : request(app).delete(path);
+    return req.set(authFor(userId)).send(surface.body ?? {});
+  }
+
+  it.each(SURFACES)(
+    "$name — explicit/none ungranted admin → 404 non-enumerating, no write",
+    async (surface) => {
+      for (const mode of ["explicit", "none"]) {
+        privacyMode.value = mode;
+        surface.prepare();
+        surface.writeDelegate.mockClear();
+        const denied = await sendSurface(surface, ADMIN_ID);
+        const missing = await sendSurface(surface, ADMIN_ID, WS_UNKNOWN);
+
+        expect(denied.status).toBe(404);
+        expect(denied.body).toEqual({ error: "Workspace not found" });
+        expect(denied.body).toEqual(missing.body);
+        expect(surface.writeDelegate).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(SURFACES)(
+    "$name — explicit/none viewer break-glass admin → 404, no write",
+    async (surface) => {
+      adminGrants.add(WS_TARGET);
+      for (const mode of ["explicit", "none"]) {
+        privacyMode.value = mode;
+        surface.prepare();
+        surface.writeDelegate.mockClear();
+        const res = await sendSurface(surface, ADMIN_ID);
+
+        expect(res.status).toBe(404);
+        expect(res.body).toEqual({ error: "Workspace not found" });
+        expect(surface.writeDelegate).not.toHaveBeenCalled();
+      }
+      adminGrants.delete(WS_TARGET);
+    },
+  );
+
+  it.each(SURFACES)(
+    "$name — full admin without grant keeps the legacy bypass",
+    async (surface) => {
+      privacyMode.value = "full";
+      surface.prepare();
+      surface.writeDelegate.mockClear();
+      const res = await sendSurface(surface, ADMIN_ID);
+
+      expect(res.status).toBe(surface.successStatus);
+      expect(surface.writeDelegate).toHaveBeenCalled();
+    },
+  );
+
+  it.each(SURFACES)(
+    "$name — explicit/none editor-granted admin is allowed",
+    async (surface) => {
+      adminGrants.add(WS_TARGET);
+      adminGrantRoles.set(WS_TARGET, "editor");
+      for (const mode of ["explicit", "none"]) {
+        privacyMode.value = mode;
+        surface.prepare();
+        surface.writeDelegate.mockClear();
+        const res = await sendSurface(surface, ADMIN_ID);
+
+        expect(res.status).toBe(surface.successStatus);
+        expect(surface.writeDelegate).toHaveBeenCalled();
+      }
+      adminGrantRoles.delete(WS_TARGET);
+      adminGrants.delete(WS_TARGET);
+    },
+  );
+
+  it.each(SURFACES)(
+    "$name — non-admin owner is allowed in every mode",
+    async (surface) => {
+      for (const mode of ["full", "explicit", "none"]) {
+        privacyMode.value = mode;
+        surface.prepare();
+        surface.writeDelegate.mockClear();
+        const res = await sendSurface(surface, OWNER_ID);
+
+        expect(res.status).toBe(surface.successStatus);
+        expect(surface.writeDelegate).toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("restore resolves ownership on a soft-deleted workspace only via includeSoftDeleted", async () => {
+    const WS_DELETED = "ws2770000-0000-4000-8000-0000000000c3";
+    (prisma.workspace.findFirst as jest.Mock).mockImplementation((args: any) => {
+      const where = args?.where ?? {};
+      if (where.id !== WS_DELETED) return Promise.resolve(null);
+      // Default resolver scope excludes soft-deleted rows; only the restore
+      // gate's includeSoftDeleted path (no deletedAt filter) sees the row.
+      if (where.deletedAt === null) return Promise.resolve(null);
+      return Promise.resolve({
+        id: WS_DELETED,
+        projectId: PROJECT_TARGET,
+        project: { id: PROJECT_TARGET, createdBy: OWNER_ID },
+        deletedAt: new Date("2026-12-01T00:00:00Z"),
+      });
+    });
+    (prisma.workspace.update as jest.Mock).mockResolvedValue({
+      id: WS_DELETED,
+      deletedAt: null,
+    });
+
+    privacyMode.value = "explicit";
+    const adminDenied = await request(app)
+      .put(`/api/workspaces/${WS_DELETED}/restore`)
+      .set(authFor(ADMIN_ID));
+    expect(adminDenied.status).toBe(404);
+    expect(adminDenied.body).toEqual({ error: "Workspace not found" });
+
+    const ownerRes = await request(app)
+      .put(`/api/workspaces/${WS_DELETED}/restore`)
+      .set(authFor(OWNER_ID));
+    expect(ownerRes.status).toBe(200);
+  });
+});
+
+// ===========================================================================
 // Cross-surface parity — explicit === none on every covered surface, and full
 // differs only by allowing the ungranted admin (D-05).
 // ===========================================================================

@@ -44,6 +44,37 @@ router.use(authMiddleware);
 router.use(tenantContextMiddleware);
 
 /**
+ * Phase 277 (RBAC-03, D-05): handler-level privacy-aware write gate for the
+ * workspace write surfaces. The graded `requireWorkspaceWriteAccess`
+ * middleware admits any admin through its bypass tier regardless of
+ * `ADMIN_PRIVACY_MODE`; this re-decides through accessService so explicit/none
+ * an ungranted admin (or a viewer break-glass grant) gets the same
+ * non-enumerating 404 as an unknown workspace, while `full` keeps the legacy
+ * admin bypass and non-admin owner/editor flows are unchanged.
+ */
+async function requirePrivacyWorkspaceWrite(
+  req: Request,
+  res: Response,
+  workspaceId: string,
+  opts?: { minRole?: "editor" | "owner"; includeSoftDeleted?: boolean },
+): Promise<boolean> {
+  const ctx = await resolveAccessContext({
+    userId: req.userId!,
+    user: req.user,
+    organizationId: req.organizationId,
+  });
+  const allowed = await canAccessWorkspace(ctx, workspaceId, {
+    minRole: opts?.minRole ?? "editor",
+    ...(opts?.includeSoftDeleted ? { includeSoftDeleted: true } : {}),
+  });
+  if (!allowed) {
+    res.status(404).json({ error: "Workspace not found" });
+    return false;
+  }
+  return true;
+}
+
+/**
  * @openapi
  * /workspaces:
  *   get:
@@ -329,6 +360,7 @@ router.get("/:workspaceId", requireWorkspaceAccess, async (req: Request, res: Re
 // PUT /api/workspaces/:workspaceId — update a workspace
 router.put("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   try {
+    if (!(await requirePrivacyWorkspaceWrite(req, res, req.params.workspaceId as string))) return;
     const parsed = updateWorkspaceSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -492,6 +524,7 @@ router.delete("/permanent", requireAdmin, async (req: Request, res: Response) =>
 // DELETE /api/workspaces/:workspaceId — soft-delete a workspace
 router.delete("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   try {
+    if (!(await requirePrivacyWorkspaceWrite(req, res, req.params.workspaceId as string))) return;
     await prisma.workspace.update({
       where: { id: req.params.workspaceId as string },
       data: { deletedAt: new Date() },
@@ -519,6 +552,13 @@ router.delete("/:workspaceId", requireWorkspaceWriteAccess(), async (req: Reques
 // PUT /api/workspaces/:workspaceId/restore — restore a soft-deleted workspace
 router.put("/:workspaceId/restore", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   try {
+    if (
+      !(await requirePrivacyWorkspaceWrite(req, res, req.params.workspaceId as string, {
+        includeSoftDeleted: true,
+      }))
+    ) {
+      return;
+    }
     const workspace = await prisma.workspace.update({
       where: { id: req.params.workspaceId as string },
       data: { deletedAt: null },
@@ -749,6 +789,7 @@ router.post("/:workspaceId/break-glass", requireAdmin, async (req: Request, res:
       return;
     }
 
+    // scope-gate: allow — existence fetch inside admin-only break-glass (Phase 277 D-02); the no-downgrade role decision rides resolveWorkspaceRole below
     const workspace = await prisma.workspace.findFirst({
       where: withSoftDelete({ id: workspaceId, deletedAt: null }),
       select: { id: true },
@@ -993,6 +1034,7 @@ router.get("/:workspaceId/folders", requireWorkspaceAccess, async (req: Request,
 router.post("/:workspaceId/folders", requireWorkspaceWriteAccess(), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   try {
+    if (!(await requirePrivacyWorkspaceWrite(req, res, workspaceId))) return;
     const parsed = createFolderSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -1020,6 +1062,7 @@ router.put("/:workspaceId/folders/:folderId", requireWorkspaceWriteAccess(), asy
   const folderId = req.params.folderId as string;
   const workspaceId = req.params.workspaceId as string;
   try {
+    if (!(await requirePrivacyWorkspaceWrite(req, res, workspaceId))) return;
     const parsed = updateFolderSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -1050,6 +1093,7 @@ router.delete("/:workspaceId/folders/:folderId", requireWorkspaceWriteAccess(), 
   const workspaceId = req.params.workspaceId as string;
   const cascade = req.query.cascade === "true";
   try {
+    if (!(await requirePrivacyWorkspaceWrite(req, res, workspaceId))) return;
     // Code review CR-03: the tenant extension filters by organizationId only,
     // so without this the folder of ANOTHER workspace in the same org could be
     // deleted through this path. Every sibling route resolves the pair first.
@@ -1094,6 +1138,7 @@ router.put("/:workspaceId/folders/:folderId/restore", requireWorkspaceWriteAcces
   const folderId = req.params.folderId as string;
   const workspaceId = req.params.workspaceId as string;
   try {
+    if (!(await requirePrivacyWorkspaceWrite(req, res, workspaceId))) return;
     const folder = await prisma.chatFolder.findFirst({
       where: { id: folderId, workspaceId, deletedAt: { not: null } },
     });
