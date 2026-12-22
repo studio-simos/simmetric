@@ -550,6 +550,69 @@ describe("POST /api/internal/widget/chat/stream — SSE happy path", () => {
     const params = (runAgentStreaming as jest.Mock).mock.calls[0][0];
     expect(params.workspaceId).toBe(WORKSPACE_ID);
   });
+
+  // Phase 278 (D-11): the widget turn resolves the owner principal and threads
+  // it as quotaPrincipal; the orchestrator maps it to retrievalPrincipalId +
+  // retrievalWorkspaceBound for skill execution.
+  it("passes the resolved widget owner principal as quotaPrincipal to runAgentStreaming", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+      organizationId: "org-widget-default",
+    });
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+      userId: "widget-org-owner",
+    });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      tokenQuotaLimit: null,
+      tokenQuotaUnlimited: true,
+      storageQuotaGb: null,
+      storageQuotaUnlimited: true,
+    });
+    (prisma.quotaReset as any).findFirst.mockResolvedValue(null);
+    (prisma.workspaceTokenUsage as any).aggregate.mockResolvedValue({ _sum: { totalTokens: 0 } });
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "hi" });
+
+    expect(res.status).toBe(200);
+    const params = (runAgentStreaming as jest.Mock).mock.calls[0][0];
+    expect(params.quotaPrincipal).toBe("widget-org-owner");
+  });
+
+  it("passes a per-widget costAttributionUserId override as quotaPrincipal", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue({
+      ...mockWidget,
+      costAttributionUserId: "override-owner",
+    });
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+      organizationId: "org-widget-default",
+    });
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+      userId: "widget-org-owner",
+    });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      id: "override-owner",
+      tokenQuotaLimit: null,
+      tokenQuotaUnlimited: true,
+      storageQuotaGb: null,
+      storageQuotaUnlimited: true,
+    });
+    (prisma.quotaReset as any).findFirst.mockResolvedValue(null);
+    (prisma.workspaceTokenUsage as any).aggregate.mockResolvedValue({ _sum: { totalTokens: 0 } });
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+
+    const res = await request(app)
+      .post("/api/internal/widget/chat/stream")
+      .set(streamHeaders())
+      .send({ message: "hi" });
+
+    expect(res.status).toBe(200);
+    const params = (runAgentStreaming as jest.Mock).mock.calls[0][0];
+    expect(params.quotaPrincipal).toBe("override-owner");
+  });
 });
 
 // 260809-uxk T3 — archiveId binding (D-08 wiki_query): a widget whose DB row

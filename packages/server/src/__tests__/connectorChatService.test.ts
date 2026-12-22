@@ -187,6 +187,10 @@ describe("runConnectorChatTurn — happy path (D-07)", () => {
     expect(params.chatId).toBe(CHAT_ID);
     // Phase 274 (WR-06): organizationId threads through for per-org privacy mode.
     expect(params.organizationId).toBe(ORG_ID);
+    // Phase 278 (D-11): the connector owner is the retrieval/quota principal;
+    // the orchestrator maps quotaPrincipal → retrievalPrincipalId +
+    // retrievalWorkspaceBound for skill execution.
+    expect(params.quotaPrincipal).toBe(CONNECTOR_OWNER);
     // NO strictModelResolution (the widget-style lenient chain, D-07).
     expect(params.strictModelResolution).toBeUndefined();
   });

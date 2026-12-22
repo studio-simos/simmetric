@@ -67,6 +67,7 @@ jest.mock("../middleware/auth", () => ({
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
+import { logger } from "../utils/logger";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
 import { isFeatureEnabled } from "../services/licenseService";
 
@@ -1019,6 +1020,22 @@ describe("GET /api/internal/widget/:id/config - license-driven creditsVisible (R
 describe("POST /api/internal/widget/search", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Phase 278 (D-11): widget search resolves the owner principal and the
+    // workspace-bound visible-document allowlist. Default seed: resolvable
+    // owner + one visible workspace document.
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+      organizationId: "org-widget-default",
+    });
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+      userId: "widget-org-owner",
+    });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      id: "widget-org-owner",
+      roles: [],
+      permissionOverrides: [],
+    });
+    (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([{ id: "doc-allowed" }]);
   });
 
   it("returns search results for widget linked to single workspace", async () => {
@@ -1051,7 +1068,9 @@ describe("POST /api/internal/widget/search", () => {
     expect(res.body.results[0].chunkId).toBe("chunk-1");
     // Phase 93-02: the wrapper handles single-vs-multi branching internally.
     // The caller passes the full workspaceIds array; the wrapper decides.
-    expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10);
+    expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10, {
+      documentIds: ["doc-allowed"],
+    });
   });
 
   it("returns search results for widget linked to multiple workspaces", async () => {
@@ -1082,7 +1101,8 @@ describe("POST /api/internal/widget/search", () => {
     expect(hybridSearchWithRerank).toHaveBeenCalledWith(
       "test query",
       ["workspace-001", "workspace-002"],
-      10
+      10,
+      { documentIds: ["doc-allowed"] }
     );
   });
 
@@ -1168,7 +1188,8 @@ describe("POST /api/internal/widget/search", () => {
     expect(hybridSearchWithRerank).toHaveBeenCalledWith(
       "test query",
       ["workspace-001", "workspace-002"], // DB-resolved, not client-provided
-      10
+      10,
+      { documentIds: ["doc-allowed"] }
     );
   });
 
@@ -1192,7 +1213,8 @@ describe("POST /api/internal/widget/search", () => {
     expect(hybridSearchWithRerank).toHaveBeenCalledWith(
       "test query",
       ["workspace-001", `archive:${ARCHIVE_ID}`],
-      10
+      10,
+      { documentIds: ["doc-allowed"] }
     );
   });
 
@@ -1209,7 +1231,9 @@ describe("POST /api/internal/widget/search", () => {
       });
 
     expect(res.status).toBe(200);
-    expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10);
+    expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10, {
+      documentIds: ["doc-allowed"],
+    });
   });
 
   // ─── CR-01 regression pin (185-05): search WITHOUT the X-Widget-Id header ───
@@ -1231,7 +1255,9 @@ describe("POST /api/internal/widget/search", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.results).toHaveLength(1);
-    expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10);
+    expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10, {
+      documentIds: ["doc-allowed"],
+    });
   });
 
   // 131-07 (G-131-19) Test 2b — SUPERSEDED by Phase 185 (D-08): an
@@ -1260,6 +1286,199 @@ describe("POST /api/internal/widget/search", () => {
     expect(res.status).toBe(404);
     expect(res.body.error).toBe("Widget has no linked workspaces");
     expect(hybridSearchWithRerank).not.toHaveBeenCalled();
+  });
+
+  // ─── Phase 278 (D-11): document ACL retrieval as the resolved owner principal ───
+
+  it("anonymous/unresolvable principal yields only workspace-mode documents", async () => {
+    const warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => undefined as any) as unknown as jest.Mock;
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation(() => undefined as any) as unknown as jest.Mock;
+    try {
+      (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+      // Principals unresolvable → ctx = null (anonymous workspace-mode only).
+      (prisma.workspace.findUnique as jest.Mock).mockResolvedValue(null);
+      (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          where?.aclMode?.not === "roles"
+            ? [{ id: "ws-mode-doc" }]
+            : [{ id: "roles-mode-doc" }],
+        ),
+      );
+      (hybridSearchWithRerank as jest.Mock).mockResolvedValue([]);
+
+      const res = await request(app)
+        .post("/api/internal/widget/search")
+        .set("X-Api-Key", "sk-test-key")
+        .send({ query: "test query", widgetId: "550e8400-e29b-41d4-a716-446655440000" });
+
+      expect(res.status).toBe(200);
+      const findArg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
+      expect(findArg.where).toEqual({
+        workspaceId: "workspace-001",
+        deletedAt: null,
+        aclMode: { not: "roles" },
+      });
+      expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10, {
+        documentIds: ["ws-mode-doc"],
+      });
+      expect(debugSpy).toHaveBeenCalledWith("Retrieval ACL decision", {
+        surface: "widget_search",
+        actorId: "anonymous",
+        workspaceId: "workspace-001",
+        allowedDocumentCount: 1,
+        reason: "anonymous_workspace_only",
+      });
+      expect(warnSpy).toHaveBeenCalledWith("Retrieval ACL decision", {
+        surface: "widget_search",
+        actorId: "anonymous",
+        workspaceId: "workspace-001",
+        allowedDocumentCount: 0,
+        reason: "resolution_error",
+      });
+    } finally {
+      warnSpy.mockRestore();
+      debugSpy.mockRestore();
+    }
+  });
+
+  it("resolved owner principal sees roles-mode documents allowed to them and none denied", async () => {
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation(() => undefined as any) as unknown as jest.Mock;
+    try {
+      (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+      (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+        organizationId: "org-widget-default",
+        project: { createdBy: "owner-1" },
+      });
+      (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({ userId: "owner-1" });
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+        id: "owner-1",
+        roles: [],
+        permissionOverrides: [],
+      });
+      (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) =>
+        // Simulate the DB predicate returning workspace-mode + the roles-mode
+        // document allowed to the owner, never the denied roles-mode document.
+        Promise.resolve(
+          where?.OR
+            ? [{ id: "ws-mode-doc" }, { id: "roles-allowed-doc" }]
+            : [{ id: "roles-denied-doc" }],
+        ),
+      );
+      (hybridSearchWithRerank as jest.Mock).mockResolvedValue([
+        {
+          chunkId: "c1",
+          documentId: "roles-allowed-doc",
+          documentName: "Allowed",
+          chunkText: "ok",
+          score: 0.9,
+          source: "both",
+          metadata: { sourceWorkspaceId: "workspace-001" },
+        },
+      ]);
+
+      const res = await request(app)
+        .post("/api/internal/widget/search")
+        .set("X-Api-Key", "sk-test-key")
+        .send({ query: "test query", widgetId: "550e8400-e29b-41d4-a716-446655440000" });
+
+      expect(res.status).toBe(200);
+      const findArg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
+      expect(findArg.where.workspaceId).toBe("workspace-001");
+      expect(findArg.where.deletedAt).toBeNull();
+      // Precedence-aware ACL arms are composed for the resolved owner.
+      expect(findArg.where.OR[0]).toEqual({ aclMode: { not: "roles" } });
+      const arms = findArg.where.OR[2].AND[1].OR as any[];
+      expect(arms[0].workspace.OR[0].accessGrants.some.userId).toBe("owner-1");
+      expect(arms[1].workspace.OR[0].accessGrants.some.userId).toBe("owner-1");
+      expect(arms[2].workspace.accessGrants.some.userId).toBe("owner-1");
+
+      expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10, {
+        documentIds: ["ws-mode-doc", "roles-allowed-doc"],
+      });
+      expect(res.body.results).toHaveLength(1);
+      expect(res.body.results[0].documentId).toBe("roles-allowed-doc");
+      expect(debugSpy).toHaveBeenCalledWith("Retrieval ACL decision", {
+        surface: "widget_search",
+        actorId: "owner-1",
+        workspaceId: "workspace-001",
+        allowedDocumentCount: 2,
+        reason: "workspace_bound",
+      });
+    } finally {
+      debugSpy.mockRestore();
+    }
+  });
+
+  it("archive:<id> leg still searches while the workspace leg is ACL-filtered", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidgetWithArchive);
+    (hybridSearchWithRerank as jest.Mock).mockResolvedValue([
+      {
+        chunkId: "arch-1",
+        documentId: "arch-page-1",
+        documentName: "Archive Page",
+        chunkText: "archive content",
+        score: 0.8,
+        source: "archive",
+        metadata: { sourceWorkspaceId: `archive:${ARCHIVE_ID}` },
+      },
+    ]);
+
+    const res = await request(app)
+      .post("/api/internal/widget/search")
+      .set("X-Api-Key", "sk-test-key")
+      .send({ query: "test query", widgetId: "550e8400-e29b-41d4-a716-446655440000" });
+
+    expect(res.status).toBe(200);
+    expect(hybridSearchWithRerank).toHaveBeenCalledWith(
+      "test query",
+      ["workspace-001", `archive:${ARCHIVE_ID}`],
+      10,
+      { documentIds: ["doc-allowed"] },
+    );
+    // Document allowlist resolution only queries the real workspace.
+    const queriedWorkspaces = (prisma.document.findMany as jest.Mock).mock.calls.map(
+      ([arg]: any[]) => arg?.where?.workspaceId ?? arg?.where?.AND?.[0]?.workspaceId,
+    );
+    expect(queriedWorkspaces).toEqual(["workspace-001"]);
+    expect(res.body.results).toHaveLength(1);
+    expect(res.body.results[0].documentId).toBe("arch-page-1");
+  });
+
+  it("resolveRetrievalDocumentIds failure yields an empty workspace allowlist and logs resolution_error (no content fields)", async () => {
+    const warnSpy = jest.spyOn(logger, "warn").mockImplementation(() => undefined as any) as unknown as jest.Mock;
+    try {
+      (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+      (prisma.document.findMany as jest.Mock).mockRejectedValue(new Error("db down"));
+      (hybridSearchWithRerank as jest.Mock).mockResolvedValue([]);
+
+      const res = await request(app)
+        .post("/api/internal/widget/search")
+        .set("X-Api-Key", "sk-test-key")
+        .send({ query: "test query", widgetId: "550e8400-e29b-41d4-a716-446655440000" });
+
+      expect(res.status).toBe(200);
+      expect(hybridSearchWithRerank).toHaveBeenCalledWith("test query", ["workspace-001"], 10, {
+        documentIds: [],
+      });
+      const decision = warnSpy.mock.calls.find(([msg]) => msg === "Retrieval ACL decision");
+      expect(decision).toBeDefined();
+      expect(decision![1]).toEqual({
+        surface: "widget_search",
+        actorId: "widget-org-owner",
+        workspaceId: "workspace-001",
+        allowedDocumentCount: 0,
+        reason: "resolution_error",
+      });
+      expect(Object.keys(decision![1] as Record<string, unknown>).sort()).toEqual([
+        "actorId",
+        "allowedDocumentCount",
+        "reason",
+        "surface",
+        "workspaceId",
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 

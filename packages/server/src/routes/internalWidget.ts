@@ -9,7 +9,7 @@ import { z } from "zod";
 import { apiKeyMiddleware } from "../middleware/auth";
 import { requireFeature } from "../middleware/license";
 import { widgetSessionCreateSchema, widgetSessionIncrementSchema, widgetSearchRequestSchema, widgetLeadSubmitSchema, widgetChatRequestSchema, widgetLinkArchiveBodySchema, WIDGET_LOCALES, normalizeChatMemoryMode, resolveChatMemoryValue } from "@simmetric-chat/shared";
-import type { WidgetConfigResponseInput, WidgetCredits, WidgetSuggestedQuestions, WidgetLocalizedTexts } from "@simmetric-chat/shared";
+import type { WidgetConfigResponseInput, WidgetCredits, WidgetSuggestedQuestions, WidgetLocalizedTexts, HybridSearchFilters } from "@simmetric-chat/shared";
 import { widgetLeadLimiter } from "../middleware/rateLimit";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
 import { sanitizeFreeWidgetHtml, sanitizeApprovedWidgetHtml } from "../services/htmlSanitizeService";
@@ -43,7 +43,8 @@ function sanitizeLocalizedBookingHtml(
   return { localizedTexts: out };
 }
 import { linkArchive } from "../services/chatArchiveService";
-import { resolveAccessContext, canAccessChat } from "../services/accessService";
+import { resolveAccessContext, resolveRetrievalDocumentIds, canAccessChat, type AccessContext } from "../services/accessService";
+import { resolveWidgetQuotaPrincipal } from "../services/quotaService";
 import { isFeatureEnabled } from "../services/licenseService";
 import prisma from "../utils/prisma";
 import { runInTenant } from "../utils/tenantContext";
@@ -580,12 +581,71 @@ router.post("/search", async (req: Request, res: Response) => {
       return;
     }
 
+    // Phase 278 (D-11): document retrieval ACL for widget search. Archive
+    // pseudo-workspaces (`archive:<id>`) have no Document rows and are
+    // excluded from document ACL filtering. For each real workspace resolve
+    // the owner principal (resolveWidgetQuotaPrincipal), build its
+    // AccessContext and union the visible-document allowlist; resolution
+    // failure degrades fail-closed to anonymous workspace-mode-only visibility
+    // (never an unfiltered search).
+    const realWorkspaceIds = searchScope.filter((id) => !id.startsWith("archive:"));
+    let retrievalFilters: HybridSearchFilters | undefined;
+    if (realWorkspaceIds.length > 0) {
+      const allowedIds = new Set<string>();
+      for (const workspaceId of realWorkspaceIds) {
+        let principalId: string | undefined;
+        let ctx: AccessContext | null = null;
+        try {
+          principalId = await resolveWidgetQuotaPrincipal(
+            workspaceId,
+            widget.costAttributionUserId ?? undefined,
+          );
+          ctx = await resolveAccessContext({
+            userId: principalId,
+            organizationId: widget.organizationId,
+          });
+        } catch {
+          logger.warn("Retrieval ACL decision", {
+            surface: "widget_search",
+            actorId: principalId ?? "anonymous",
+            workspaceId,
+            allowedDocumentCount: 0,
+            reason: "resolution_error",
+          });
+          ctx = null;
+        }
+
+        try {
+          const ids = await resolveRetrievalDocumentIds(ctx, workspaceId, {
+            workspaceBound: true,
+            surface: "widget_search",
+          });
+          for (const id of ids) allowedIds.add(id);
+        } catch {
+          logger.warn("Retrieval ACL decision", {
+            surface: "widget_search",
+            actorId: principalId ?? "anonymous",
+            workspaceId,
+            allowedDocumentCount: 0,
+            reason: "resolution_error",
+          });
+          // Fail-closed: contribute an empty allowlist for this workspace.
+        }
+      }
+      retrievalFilters = { documentIds: Array.from(allowedIds) };
+    }
+
     // Phase 93-02: live RAG path now goes through hybridSearchWithRerank,
     // which handles single-WS vs multi-WS branching internally and applies
     // the CrossEncoder rerank post-RRF when rag_reranker_enabled=true (SC1
     // default OFF → byte-identical RRF order; D-03 over-fetch + rerank + trim
     // when enabled; D-07 graceful fallback on collector failure).
-    const results = await hybridSearchWithRerank(query, searchScope, limit);
+    const results = await hybridSearchWithRerank(
+      query,
+      searchScope,
+      limit,
+      ...(retrievalFilters ? [retrievalFilters] : []),
+    );
 
     res.json({ results });
   } catch (err: unknown) {
