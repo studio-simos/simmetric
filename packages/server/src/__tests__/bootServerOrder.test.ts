@@ -18,6 +18,7 @@
 import type { Express } from "express";
 import type { Server } from "node:http";
 import { bootServer } from "../services/bootServer";
+import { logger } from "../utils/logger";
 
 type Deps = Parameters<typeof bootServer>[2];
 
@@ -47,6 +48,7 @@ function baseDeps(overrides: Record<string, unknown> = {}): Deps {
       connectorUpdated: 0,
       remainingNull: 0,
     }),
+    backfillChatSearchVectorMulti: async () => ({ messages: 0 }),
     initPostgreSQLFTS: async () => {},
     initFilters: async () => {},
     autoDetectOllama: async () => {},
@@ -151,5 +153,44 @@ describe("bootServer deferred bind (FLOW-02)", () => {
     ).resolves.toBeUndefined();
     expect(calls.listen).toBe(1);
     expect(order).toEqual(["listen"]);
+  });
+
+  test("backfillChatSearchVectorMulti runs before server.listen (D-03)", async () => {
+    const order: string[] = [];
+    const calls = { listen: 0 };
+    const deps = baseDeps({
+      backfillChatSearchVectorMulti: async () => {
+        order.push("backfillChatSearchVectorMulti");
+        return { messages: 0 };
+      },
+    });
+
+    await bootServer(fakeApp(), fakeServer(order, calls), deps);
+
+    expect(order).toEqual(["backfillChatSearchVectorMulti", "listen"]);
+    expect(calls.listen).toBe(1);
+  });
+
+  test("a rejected backfillChatSearchVectorMulti does not prevent the bind (non-fatal)", async () => {
+    const order: string[] = [];
+    const calls = { listen: 0 };
+    const warnSpy = jest
+      .spyOn(logger, "warn")
+      .mockImplementation(() => undefined as never);
+    const deps = baseDeps({
+      backfillChatSearchVectorMulti: async () => {
+        throw new Error("backfill boom");
+      },
+    });
+
+    await expect(
+      bootServer(fakeApp(), fakeServer(order, calls), deps),
+    ).resolves.toBeUndefined();
+    expect(calls.listen).toBe(1);
+    expect(order).toEqual(["listen"]);
+    expect(warnSpy).toHaveBeenCalledWith(
+      "[server] chatSearchVectorMulti backfill failed (non-fatal): backfill boom",
+    );
+    warnSpy.mockRestore();
   });
 });

@@ -56,6 +56,7 @@ export interface BootDependencies {
   renameRawToRawSources: () => Promise<unknown>;
   backfillSearchVectorMulti: () => Promise<unknown>;
   backfillChatCreatedBy: () => Promise<unknown>;
+  backfillChatSearchVectorMulti: () => Promise<unknown>;
   initPostgreSQLFTS: () => Promise<void>;
   initFilters: () => Promise<void>;
   autoDetectOllama: () => Promise<void>;
@@ -107,6 +108,7 @@ export async function bootServer(
     renameRawToRawSources,
     backfillSearchVectorMulti,
     backfillChatCreatedBy,
+    backfillChatSearchVectorMulti,
     initPostgreSQLFTS,
     initFilters,
     autoDetectOllama,
@@ -277,6 +279,17 @@ export async function bootServer(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       logger.warn(`[server] chatCreatedBy backfill failed (non-fatal): ${message}`);
+    }
+
+    // Phase 276 (D-03): idempotent backfill of ChatMessage.searchVectorMulti
+    // for legacy, restored and imported rows where it is still NULL.
+    // Startup-synchronous (mirrors the searchVectorMulti/chatCreatedBy
+    // backfills); a failure is logged and does NOT crash boot.
+    try {
+      await backfillChatSearchVectorMulti();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn(`[server] chatSearchVectorMulti backfill failed (non-fatal): ${message}`);
     }
 
     // D-02: Initialize PostgreSQL FTS extensions

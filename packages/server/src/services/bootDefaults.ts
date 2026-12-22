@@ -29,6 +29,7 @@ import { backfillLocalLLMOnlyPropagation } from "./archiveLocalLLMOnlyPropagatio
 import { renameRawToRawSources } from "./rawSourcesRenameBackfill";
 import { backfillSearchVectorMulti } from "./searchVectorMultiBackfill";
 import { backfillChatCreatedBy } from "./chatCreatedByBackfill";
+import { backfillChatSearchVectorMulti } from "./chatSearchVectorMultiBackfill";
 import { initPostgreSQLFTS } from "./ftsService";
 import { initFilters } from "../filters/initFilters";
 import { autoDetectOllama } from "./ollamaAutoDetectService";
@@ -99,6 +100,7 @@ export function createBootDependencies({
     renameRawToRawSources,
     backfillSearchVectorMulti,
     backfillChatCreatedBy,
+    backfillChatSearchVectorMulti,
     initPostgreSQLFTS,
     initFilters,
     autoDetectOllama,
