@@ -78,7 +78,7 @@ function queryTokens(query: string): string[] {
 /**
  * D-06/T-276-10: plain-text React highlighting only. The server snippet is
  * rendered as React text; query tokens are split case-insensitively and
- * wrapped in `<mark>`. No HTML parsing and never `dangerouslySetInnerHTML`.
+ * wrapped in `<mark>`. No HTML parsing and no raw HTML injection.
  */
 function highlightText(text: string, query: string): ReactNode {
   const tokens = queryTokens(query);
@@ -121,6 +121,10 @@ export function ChatSearchDialog({
   );
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const wasOpenRef = useRef(open);
+  // Radix only restores focus to a DialogTrigger, and this dialog is opened
+  // programmatically (Enter / affordance / Ctrl+K): capture the control that
+  // had focus before opening and return focus to it on close.
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
   // Seed the query from the sidebar handoff when the dialog opens; drop the
   // query and debounced value when it closes.
@@ -285,17 +289,37 @@ export function ChatSearchDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100vw-2rem)] max-w-xl gap-0 overflow-hidden p-0">
+      <DialogContent
+        className="w-[calc(100vw-2rem)] max-w-xl gap-0 overflow-hidden p-0"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          previouslyFocusedRef.current = active instanceof HTMLElement ? active : null;
+        }}
+        onCloseAutoFocus={(event) => {
+          const previous = previouslyFocusedRef.current;
+          previouslyFocusedRef.current = null;
+          if (previous && previous.isConnected) {
+            event.preventDefault();
+            previous.focus();
+          }
+        }}
+      >
         <DialogTitle className="sr-only">{t("chat.search.title")}</DialogTitle>
         <DialogDescription className="sr-only">{t("chat.search.description")}</DialogDescription>
-        <Command shouldFilter={false} className="max-h-[min(70vh,520px)]">
+        <Command
+          shouldFilter={false}
+          label={t("chat.search.inputLabel")}
+          className="max-h-[min(70vh,520px)]"
+        >
+          {/* Radix FocusScope focuses the first tabbable control (this input)
+              on open; a React `autoFocus` here would focus before FocusScope
+              runs and break capture/restore of the previously focused control. */}
           <CommandInput
             value={query}
             onValueChange={setQuery}
             placeholder={t("chat.search.inputPlaceholder")}
             aria-label={t("chat.search.inputLabel")}
             maxLength={MAX_QUERY_LENGTH}
-            autoFocus
             className="h-12"
           />
           {body}
