@@ -90,8 +90,14 @@ export async function ftsSearch(
   workspaceId: string,
   limit: number = 20,
   filters?: HybridSearchFilters,
+  allowedDocumentIds?: string[],
 ): Promise<FTSResult[]> {
   try {
+    // Phase 278 (D-09/D-10): an explicit empty allowlist is fail-closed —
+    // short-circuit to zero results before any SQL is built or executed.
+    if (allowedDocumentIds !== undefined && allowedDocumentIds.length === 0) {
+      return [];
+    }
     // WR-08: strip the full set of `to_tsquery` metacharacters. The previous
     // set `[&|!():*"']` missed `<`, `>`, `-` (phrasal / distance operators).
     // A user query like `a-b` or `foo<bar>baz` survived sanitization and was
@@ -127,6 +133,13 @@ export async function ftsSearch(
     const dateToClause = dateTo
       ? Prisma.sql`AND d."createdAt" <= ${dateTo}::timestamptz`
       : Prisma.empty;
+    // Phase 278 (D-09): visible-document allowlist as a bound Prisma.sql
+    // predicate on the joined documents row — the array is bound as a
+    // parameter, never string-interpolated into the query text.
+    const allowedIdsClause =
+      allowedDocumentIds !== undefined
+        ? Prisma.sql`AND d."id" = ANY(${allowedDocumentIds}::text[])`
+        : Prisma.empty;
 
     const results: Array<FtsResultRow> = await prisma.$queryRaw<Array<FtsResultRow>>`
       SELECT
@@ -144,6 +157,7 @@ export async function ftsSearch(
         ${typeClause}
         ${dateFromClause}
         ${dateToClause}
+        ${allowedIdsClause}
       ORDER BY rank DESC
       LIMIT ${limit}
     `;

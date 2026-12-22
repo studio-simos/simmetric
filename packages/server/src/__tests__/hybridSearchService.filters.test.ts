@@ -21,7 +21,7 @@
  *  - backstop failure → fail-open warn (results kept)
  *  - multiWorkspaceHybridSearch + hybridSearchWithRerank forward filters
  */
-import type { HybridSearchFilters } from "@simmetric-chat/shared";
+import { IngestQueryRequestSchema, MAX_RAG_DOCUMENT_IDS, type HybridSearchFilters } from "@simmetric-chat/shared";
 
 // Mock ftsService so it returns controlled results.
 // NOTE: mock fns live INSIDE factories to avoid TDZ under @swc/jest.
@@ -324,6 +324,120 @@ describe("hybridSearch — post-retrieval documentIds backstop (260830-ur9)", ()
     expect(Object.keys(body)).not.toContain("filters");
     expect(mockFtsSearch).toHaveBeenCalledWith("hello", "archive:abc-123", 20);
     expect(backstopCalls()).toHaveLength(0);
+  });
+
+  it("documentIds passes through to the collector body and ftsSearch 5th param", async () => {
+    mockAxiosPost.mockResolvedValue({ data: { results: [] } });
+
+    await hybridSearch("hello", "ws-1", 10, { documentIds: ["doc-a", "doc-b"] });
+
+    const [, body] = mockAxiosPost.mock.calls[0];
+    expect(body.filters).toEqual({ documentIds: ["doc-a", "doc-b"] });
+    expect(mockFtsSearch).toHaveBeenCalledWith(
+      "hello",
+      "ws-1",
+      20,
+      { documentIds: ["doc-a", "doc-b"] },
+      ["doc-a", "doc-b"],
+    );
+  });
+
+  it("invalid documentIds (non-string element) throws", async () => {
+    await expect(
+      hybridSearch("hello", "ws-1", 10, { documentIds: ["doc-a", 123 as unknown as string] }),
+    ).rejects.toThrow(/Invalid documentIds/);
+  });
+
+  it("over-bound documentIds are split into bounded collector requests, merged, deduped and sorted", async () => {
+    const total = MAX_RAG_DOCUMENT_IDS + 1;
+    const ids = Array.from({ length: total }, (_, i) => `doc-${i}`);
+    mockFtsSearch.mockResolvedValue([]);
+    mockAxiosPost
+      .mockResolvedValueOnce({
+        data: {
+          results: [
+            { id: "chunk-1", score: 0.4, text: "one", metadata: { documentId: "doc-0", documentName: "Doc 0" } },
+            { id: "chunk-2", score: 0.9, text: "two", metadata: { documentId: "doc-1", documentName: "Doc 1" } },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          results: [
+            { id: "chunk-1", score: 0.8, text: "one", metadata: { documentId: "doc-0", documentName: "Doc 0" } },
+            { id: "chunk-3", score: 0.5, text: "three", metadata: { documentId: "doc-5000", documentName: "Doc 5000" } },
+          ],
+        },
+      });
+
+    const results = await hybridSearch("hello", "ws-1", 10, { documentIds: ids });
+
+    expect(mockAxiosPost).toHaveBeenCalledTimes(2);
+    const chunkLengths = mockAxiosPost.mock.calls.map(([, body]) => body.filters.documentIds.length);
+    expect(chunkLengths).toEqual([MAX_RAG_DOCUMENT_IDS, 1]);
+    for (const [, body] of mockAxiosPost.mock.calls) {
+      expect(body.filters.documentIds.length).toBeLessThanOrEqual(MAX_RAG_DOCUMENT_IDS);
+      // Every chunk request respects the shared collector contract schema.
+      expect(IngestQueryRequestSchema.safeParse(body).success).toBe(true);
+    }
+    // Explicit, non-silent warn names workspace, total count and chunk count.
+    const warnCall = (require("../utils/logger").logger.warn as jest.Mock).mock.calls.find(
+      ([msg]: [string]) => typeof msg === "string" && msg.includes("documentIds allowlist"),
+    );
+    expect(warnCall).toBeDefined();
+    expect(warnCall![0]).toContain("workspaceId=ws-1");
+    expect(warnCall![0]).toContain(`total=${total}`);
+    expect(warnCall![0]).toContain("splitting into 2");
+
+    // Deduped by id keeping the highest score (0.8 for chunk-1 beats 0.4, so
+    // chunk-1 sorts above chunk-3's 0.5), sorted descending.
+    expect(results.map((r) => r.chunkId)).toEqual(["chunk-2", "chunk-1", "chunk-3"]);
+    expect(results[0]!.score).toBeGreaterThan(results[1]!.score);
+    expect(results[1]!.score).toBeGreaterThan(results[2]!.score);
+  });
+
+  it("over-bound merged results are sliced to the requested limit", async () => {
+    const ids = Array.from({ length: MAX_RAG_DOCUMENT_IDS + 1 }, (_, i) => `doc-${i}`);
+    mockFtsSearch.mockResolvedValue([]);
+    mockAxiosPost
+      .mockResolvedValueOnce({
+        data: {
+          results: [
+            { id: "chunk-1", score: 0.4, text: "one", metadata: { documentId: "doc-0", documentName: "Doc 0" } },
+            { id: "chunk-2", score: 0.9, text: "two", metadata: { documentId: "doc-1", documentName: "Doc 1" } },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          results: [
+            { id: "chunk-3", score: 0.5, text: "three", metadata: { documentId: "doc-5000", documentName: "Doc 5000" } },
+          ],
+        },
+      });
+
+    const results = await hybridSearch("hello", "ws-1", 1, { documentIds: ids });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]!.chunkId).toBe("chunk-2");
+  });
+
+  it("a failing chunk fails closed to [] (no partial merged results)", async () => {
+    const ids = Array.from({ length: MAX_RAG_DOCUMENT_IDS + 1 }, (_, i) => `doc-${i}`);
+    mockFtsSearch.mockResolvedValue([]);
+    mockAxiosPost
+      .mockResolvedValueOnce({
+        data: {
+          results: [
+            { id: "chunk-1", score: 0.9, text: "one", metadata: { documentId: "doc-0", documentName: "Doc 0" } },
+          ],
+        },
+      })
+      .mockRejectedValueOnce(new Error("collector down"));
+
+    const results = await hybridSearch("hello", "ws-1", 10, { documentIds: ids });
+
+    expect(results).toEqual([]);
   });
 
   it("backstop failure → fail-open: results kept + one warn", async () => {

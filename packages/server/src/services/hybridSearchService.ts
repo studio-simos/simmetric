@@ -16,7 +16,7 @@ import { getSetting } from "./systemConfigService";
 import { logger } from "../utils/logger";
 import prisma from "../utils/prisma";
 import { rerankCandidates } from "./rerankService";
-import type { HybridSearchFilters } from "@simmetric-chat/shared";
+import { MAX_RAG_DOCUMENT_IDS, type HybridSearchFilters } from "@simmetric-chat/shared";
 
 /**
  * 260830-ur9 — RAG metadata filter support.
@@ -37,11 +37,27 @@ function normalizeInputFilters(
 ): HybridSearchFilters | undefined {
   if (!filters) return undefined;
   const hasTypes = Array.isArray(filters.documentTypes) && filters.documentTypes.length > 0;
-  const hasAny = hasTypes || filters.dateFrom !== undefined || filters.dateTo !== undefined;
+  const hasDocumentIds = filters.documentIds !== undefined;
+  const hasAny =
+    hasTypes ||
+    filters.dateFrom !== undefined ||
+    filters.dateTo !== undefined ||
+    hasDocumentIds;
   if (!hasAny) return undefined;
 
   const normalized: HybridSearchFilters = {};
   if (hasTypes) normalized.documentTypes = filters.documentTypes;
+  if (hasDocumentIds) {
+    // Phase 278 (D-10): preserve the visible-document allowlist, including an
+    // explicit empty array (fail-closed). It must be an array of strings.
+    if (
+      !Array.isArray(filters.documentIds) ||
+      filters.documentIds.some((id) => typeof id !== "string")
+    ) {
+      throw new TypeError("Invalid documentIds filter: must be an array of strings");
+    }
+    normalized.documentIds = filters.documentIds;
+  }
 
   if (filters.dateFrom !== undefined && filters.dateFrom !== null && (filters.dateFrom as unknown) !== "") {
     const d = new Date(filters.dateFrom);
@@ -505,6 +521,14 @@ export async function hybridSearch(
   const isArchiveWorkspace = workspaceId.startsWith("archive:");
   const normalizedFilters = isArchiveWorkspace ? undefined : normalizeInputFilters(filters);
 
+  // Phase 278 (D-10): an explicit empty visible-document allowlist means zero
+  // visible documents — short-circuit before calling the collector or FTS.
+  // Archive pseudo-workspaces are excluded above (normalizedFilters is
+  // undefined) so their pages remain searchable.
+  if (!isArchiveWorkspace && normalizedFilters?.documentIds?.length === 0) {
+    return [];
+  }
+
   // 260721-np3 Task 2 — Query-time embedding-model mismatch guard.
   // If even one non-deleted Document in the workspace has an embeddingModel
   // differing from getSetting("EMBEDDING_MODEL"), the stored vectors are a
@@ -536,7 +560,9 @@ export async function hybridSearch(
   // 260830-ur9: filters spread conditionally — absent filters keep BOTH call
   // signatures byte-identical (ftsSearch stays a 3-arg call).
   const ftsPromise = normalizedFilters
-    ? ftsSearch(query, workspaceId, limit * 2, normalizedFilters)
+    ? normalizedFilters.documentIds !== undefined
+      ? ftsSearch(query, workspaceId, limit * 2, normalizedFilters, normalizedFilters.documentIds)
+      : ftsSearch(query, workspaceId, limit * 2, normalizedFilters)
     : ftsSearch(query, workspaceId, limit * 2);
   const [vectorResults, ftsResults] = await Promise.all([
     skipVector ? Promise.resolve([]) : vectorSearchViaCollector(query, workspaceId, limit * 2, normalizedFilters),
@@ -563,8 +589,15 @@ export async function hybridSearch(
       metadata: r.metadata,
     }));
     // 260830-ur9 backstop also guards the vector-only path.
-    const gated = await applyMetadataBackstop(vectorOnly, workspaceId, normalizedFilters);
-    return enrichDocumentNames(gated);
+    const metadataGated = await applyMetadataBackstop(vectorOnly, workspaceId, normalizedFilters);
+    // Phase 278 (D-10): fail-closed ACL backstop, separate from the fail-open
+    // metadata backstop and applied on the vector-only path too.
+    const aclGated = applyDocumentAclBackstop(
+      metadataGated,
+      workspaceId,
+      normalizedFilters?.documentIds,
+    );
+    return enrichDocumentNames(aclGated);
   }
 
   // Apply Reciprocal Rank Fusion through the native Rust core (WASM RRF plan
@@ -585,7 +618,29 @@ export async function hybridSearch(
 
   // 260830-ur9: post-retrieval metadata backstop BEFORE the final enrich.
   const gated = await applyMetadataBackstop(fused.slice(0, limit), workspaceId, normalizedFilters);
-  return enrichDocumentNames(gated);
+  // Phase 278 (D-10): fail-closed ACL backstop, separate from the fail-open
+  // metadata backstop.
+  const aclGated = applyDocumentAclBackstop(gated, workspaceId, normalizedFilters?.documentIds);
+  return enrichDocumentNames(aclGated);
+}
+
+/**
+ * Phase 278 (D-10): fail-closed retrieval ACL backstop. Given the server-
+ * computed visible-document allowlist, drop any result whose documentId is
+ * outside it. Unchanged when the allowlist is absent or the workspace is an
+ * `archive:*` pseudo-workspace (archive pages have no Document rows and are
+ * excluded from document ACL filtering). Runs independently of the fail-open
+ * metadata backstop so a metadata-backstop error never weakens ACL filtering.
+ */
+function applyDocumentAclBackstop(
+  results: HybridSearchResult[],
+  workspaceId: string,
+  allowedDocumentIds?: string[],
+): HybridSearchResult[] {
+  if (allowedDocumentIds === undefined) return results;
+  if (workspaceId.startsWith("archive:")) return results;
+  const allowed = new Set(allowedDocumentIds);
+  return results.filter((r) => allowed.has(r.documentId));
 }
 
 /**
@@ -789,6 +844,64 @@ async function vectorSearchViaCollector(
     // 260830-ur9: the `filters` key is added ONLY when non-empty — omitting
     // it entirely keeps the no-filter request byte-identical to today's body.
     const normalized = normalizeInputFilters(filters);
+    type CollectorResult = { id?: string; score?: number; text?: string; metadata?: { chunkText?: string } };
+    const mapCollectorResults = (payload: { data?: { results?: CollectorResult[] } }): VectorSearchResult[] =>
+      // IN-03: drop the dead `r.metadata?.chunkId` fallback — the collector's
+      // VectorSearchResult.metadata never sets chunkId (it sets documentId,
+      // workspaceId, documentName, chunkIndex). The `r.id` fallback is the
+      // real path; chunkText is still read from metadata because the collector
+      // does populate that field.
+      ((payload.data?.results || []) as CollectorResult[]).map((r) => ({
+        id: r.id || "",
+        score: r.score || 0,
+        text: r.text || r.metadata?.chunkText || undefined,
+        metadata: r.metadata,
+      }));
+
+    // Phase 278 (D-10): allowlists longer than the shared MAX_RAG_DOCUMENT_IDS
+    // bound are split into explicit bounded collector requests (never a silent
+    // 400 / FTS-only degradation). Each chunk respects the bound, results are
+    // merged by id keeping the highest score, sorted and trimmed to `limit`,
+    // and any chunk failure fails closed to [] via the existing catch.
+    if (
+      normalized?.documentIds !== undefined &&
+      normalized.documentIds.length > MAX_RAG_DOCUMENT_IDS
+    ) {
+      const allIds = normalized.documentIds;
+      const chunks: string[][] = [];
+      for (let i = 0; i < allIds.length; i += MAX_RAG_DOCUMENT_IDS) {
+        chunks.push(allIds.slice(i, i + MAX_RAG_DOCUMENT_IDS));
+      }
+      logger.warn(
+        `[hybrid] documentIds allowlist exceeds MAX_RAG_DOCUMENT_IDS (${MAX_RAG_DOCUMENT_IDS}); splitting into ${chunks.length} bounded requests ` +
+          `(workspaceId=${workspaceId}, total=${allIds.length})`,
+      );
+      const merged = new Map<string, VectorSearchResult>();
+      for (const chunk of chunks) {
+        const response = await axios.post(
+          `${collectorUrl}/api/ingest/query`,
+          {
+            query,
+            workspaceId,
+            workspaceName,
+            limit,
+            embeddingModel,
+            filters: { ...normalized, documentIds: chunk },
+          },
+          { timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } },
+        );
+        for (const mapped of mapCollectorResults(response)) {
+          const existing = merged.get(mapped.id);
+          if (!existing || mapped.score > existing.score) {
+            merged.set(mapped.id, mapped);
+          }
+        }
+      }
+      return Array.from(merged.values())
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit);
+    }
+
     const response = await axios.post(`${collectorUrl}/api/ingest/query`, {
       query,
       workspaceId,
@@ -801,18 +914,7 @@ async function vectorSearchViaCollector(
     // below as `[]` — the FTS-only degradation, never a throw.
     }, { timeout: 30000, headers: { "X-Collector-Secret": env.COLLECTOR_SECRET } });
 
-    // IN-03: drop the dead `r.metadata?.chunkId` fallback — the collector's
-    // VectorSearchResult.metadata never sets chunkId (it sets documentId,
-    // workspaceId, documentName, chunkIndex). The `r.id` fallback is the
-    // real path; chunkText is still read from metadata because the collector
-    // does populate that field.
-    const results = (response.data.results || []) as Array<{ id?: string; score?: number; text?: string; metadata?: { chunkText?: string } }>;
-    return results.map((r) => ({
-      id: r.id || "",
-      score: r.score || 0,
-      text: r.text || r.metadata?.chunkText || undefined,
-      metadata: r.metadata,
-    }));
+    return mapCollectorResults(response);
   } catch (err: unknown) {
     const errorCode = (err as Record<string, unknown>)?.code;
     if (errorCode === "ECONNREFUSED" || errorCode === "ECONNRESET") {

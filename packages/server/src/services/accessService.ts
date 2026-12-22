@@ -476,6 +476,88 @@ export function documentAccessWhere(ctx: AccessContext): Prisma.DocumentWhereInp
 }
 
 /**
+ * Phase 278 (D-09/D-10/D-11): retrieval visibility predicate for a single
+ * workspace. Mirrors `documentAccessWhere` while binding the workspace and
+ * keeping workspace-mode documents visible through the workspace binding:
+ *  - `ctx === null` (anonymous widget/session with no resolvable principal):
+ *    workspace-mode documents only (`aclMode != "roles"`), fail-closed.
+ *  - `ctx.bypassAdmin` (full-mode admin): every non-deleted workspace document.
+ *  - otherwise: workspace-mode documents + the creator arm + roles-mode
+ *    documents matched by the precedence-aware `aclRoleArms` (WorkspaceAccess
+ *    shadows ProjectAccess; soft-deleted workspaces excluded).
+ */
+export function documentRetrievalWhere(
+  ctx: AccessContext | null,
+  workspaceId: string,
+): Prisma.DocumentWhereInput {
+  if (ctx === null) {
+    return { workspaceId, deletedAt: null, aclMode: { not: "roles" } };
+  }
+  if (ctx.bypassAdmin) {
+    return { workspaceId, deletedAt: null };
+  }
+  return {
+    workspaceId,
+    deletedAt: null,
+    OR: [
+      { aclMode: { not: "roles" } },
+      { workspace: { project: { createdBy: creatorArm(ctx.scope, ctx.actor.userId) } } },
+      { AND: [{ aclMode: "roles" }, { OR: aclRoleArms(ctx.actor.userId) }] },
+    ],
+  };
+}
+
+/**
+ * Phase 278 (D-09/D-10/D-11): resolve the visible-document allowlist for a
+ * workspace. Fail-closed for EVERY `ctx`/`workspaceBound` combination and
+ * never issues an unfiltered query:
+ *  - `ctx === null` (anonymous) OR `workspaceBound === true`: uses
+ *    `documentRetrievalWhere(ctx, workspaceId)` (workspace-bound semantics);
+ *  - otherwise (`ctx` non-null, workspaceBound false/omitted): composes
+ *    `{ AND: [{ workspaceId }, documentAccessWhere(ctx)] }`.
+ * Every branch carries an explicit non-optional `where` with the workspace
+ * binding. Logs a content-free structured retrieval ACL decision.
+ */
+export async function resolveRetrievalDocumentIds(
+  ctx: AccessContext | null,
+  workspaceId: string,
+  opts?: { workspaceBound?: boolean; surface?: string },
+): Promise<string[]> {
+  let where: Prisma.DocumentWhereInput;
+  if (ctx === null || opts?.workspaceBound === true) {
+    where = documentRetrievalWhere(ctx, workspaceId);
+  } else {
+    where = { AND: [{ workspaceId }, documentAccessWhere(ctx)] };
+  }
+
+  const rows = await prisma.document.findMany({
+    where,
+    select: { id: true },
+  });
+  const ids = rows.map((row) => row.id);
+
+  const reason = ctx?.bypassAdmin
+    ? "admin_bypass"
+    : ctx === null
+      ? "anonymous_workspace_only"
+      : opts?.workspaceBound === true
+        ? "workspace_bound"
+        : ids.length === 0
+          ? "empty_allowlist"
+          : "role_filtered";
+
+  logger.debug("Retrieval ACL decision", {
+    surface: opts?.surface ?? "retrieval",
+    actorId: ctx?.actor.userId ?? "anonymous",
+    workspaceId,
+    allowedDocumentCount: ids.length,
+    reason,
+  });
+
+  return ids;
+}
+
+/**
  * Phase 278 (D-05): classify a set of document ids into accessible ids and
  * live-but-restricted ids for surfaces that silently omit inaccessible rows
  * (uploads pending, DLP recomposition, etc.). Missing/soft-deleted ids appear
