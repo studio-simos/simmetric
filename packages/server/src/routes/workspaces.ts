@@ -552,6 +552,18 @@ router.post("/:workspaceId/access", requireWorkspaceAccess, async (req: Request,
     }
     const validated = parsed.data;
 
+    // Phase 277 (RBAC-03, D-02): an admin cannot self-grant through the
+    // generic route — every admin self-grant must pass the audited
+    // break-glass path in explicit mode (the legacy full-mode bypass is not
+    // a grant). Reject before the target lookup and the upsert so nothing is
+    // written or audited.
+    if (admin && validated.userId === req.userId) {
+      res.status(403).json({
+        error: "Admins cannot self-grant workspace access; use break-glass in explicit mode",
+      });
+      return;
+    }
+
     // Target-user lookup — prevents dangling grants to deleted users
     // (projects.ts:388 idiom).
     const targetUser = await prisma.user.findUnique({ where: { id: validated.userId } });
@@ -634,6 +646,16 @@ router.post("/:workspaceId/access/bulk", requireWorkspaceAccess, async (req: Req
       return;
     }
     const validated = parsed.data;
+
+    // Phase 277 (RBAC-03, D-02): fail the WHOLE bulk request closed when the
+    // admin caller includes themselves — nothing is written or audited, so
+    // an admin self-grant can only traverse the audited break-glass route.
+    if (admin && validated.userIds.includes(req.userId!)) {
+      res.status(403).json({
+        error: "Admins cannot self-grant workspace access; use break-glass in explicit mode",
+      });
+      return;
+    }
 
     // Target-user existence pre-check — missing ids land in failed[] without
     // attempting the upsert.

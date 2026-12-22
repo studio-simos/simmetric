@@ -712,6 +712,100 @@ describe("DELETE /:workspaceId/break-glass — audited break-glass revoke (D-01/
   });
 });
 
+// ==========================================================================
+// Phase 277 (RBAC-03, D-02): generic single/bulk grant routes reject admin
+// self-grants so every admin self-grant traverses the audited break-glass path.
+// ==========================================================================
+describe("generic grant routes — admin self-grant rejection (D-02)", () => {
+  const ADMIN_UUID = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+  const adminUuidUser = { ...adminUser, id: ADMIN_UUID };
+  const SELF_GRANT_ERROR = "Admins cannot self-grant workspace access; use break-glass in explicit mode";
+
+  function adminUuidAuth() {
+    return { Authorization: `Bearer ${generateTestToken(ADMIN_UUID)}` };
+  }
+
+  beforeEach(() => {
+    (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
+      const id = args?.where?.id;
+      if (id === ADMIN_UUID) return Promise.resolve(adminUuidUser);
+      if (id === adminUser.id) return Promise.resolve(adminUser);
+      if (id === regularUser.id) return Promise.resolve(regularUser);
+      if (id === TARGET_USER_ID) return Promise.resolve({ id: TARGET_USER_ID, username: "target" });
+      return Promise.resolve(null);
+    });
+  });
+
+  it("admin single self-grant → 403 exact error, no upsert and no audit", async () => {
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/access`)
+      .set(adminUuidAuth())
+      .send({ userId: ADMIN_UUID, role: "viewer" });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe(SELF_GRANT_ERROR);
+    expect(prisma.workspaceAccess.upsert).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("admin bulk grant with self id in userIds → 403 exact error, no $transaction, upsert or audit", async () => {
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/access/bulk`)
+      .set(adminUuidAuth())
+      .send({ userIds: [TARGET_USER_ID, ADMIN_UUID], role: "viewer" });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe(SELF_GRANT_ERROR);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.workspaceAccess.upsert).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("admin granting ANOTHER user still succeeds (single + bulk)", async () => {
+    const single = await request(app)
+      .post(`/api/workspaces/${WS_ID}/access`)
+      .set(adminUuidAuth())
+      .send({ userId: TARGET_USER_ID, role: "editor" });
+    expect(single.status).toBe(200);
+    expect(prisma.workspaceAccess.upsert).toHaveBeenCalledTimes(1);
+
+    const bulk = await request(app)
+      .post(`/api/workspaces/${WS_ID}/access/bulk`)
+      .set(adminUuidAuth())
+      .send({ userIds: [TARGET_USER_ID], role: "viewer" });
+    expect(bulk.status).toBe(200);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("non-admin owner grant flow is unchanged (self-grant rejection is admin-only)", async () => {
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      id: WS_ID,
+      projectId: PROJECT_ID,
+      project: { id: PROJECT_ID, createdBy: regularUser.id },
+    });
+
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/access`)
+      .set(userAuth())
+      .send({ userId: TARGET_USER_ID, role: "viewer" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: "Access granted", role: "viewer" });
+    expect(prisma.workspaceAccess.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId_workspaceId: { userId: TARGET_USER_ID, workspaceId: WS_ID } },
+      }),
+    );
+    expect(logEvent).toHaveBeenCalledWith(
+      "workspace",
+      WS_ID,
+      "workspace.access.granted",
+      regularUser.id,
+      expect.objectContaining({ targetUserId: TARGET_USER_ID, role: "viewer" }),
+    );
+  });
+});
+
 describe("upgrade-not-duplicate pin + route-order dispatch (source-level)", () => {
   it("exactly ONE registration per access route (POST /access ×1, POST /access/bulk ×1, GET /access ×1, DELETE /access/:userId ×1)", () => {
     const fs = require("fs");
