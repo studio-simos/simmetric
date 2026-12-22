@@ -621,3 +621,186 @@ describe("EXP-01/EXP-02 server behavior — empty workspace export", () => {
     });
   });
 });
+
+describe("Phase 277 (RBAC-03) — mode x surface matrix: none and granted-admin/owner rows", () => {
+  function stableBody(body: Record<string, unknown>) {
+    const { exportDate: _exportDate, ...rest } = body;
+    return rest;
+  }
+
+  it("workspace export: admin without a grant is creator-scoped identically in explicit and none", async () => {
+    asAdmin();
+    prismaMock.chat.count.mockResolvedValue(1);
+    prismaMock.chat.findMany.mockResolvedValue([
+      chatRow({ id: CHAT_ADMIN_ID, name: "Admin own chat", createdBy: "admin-1" }),
+    ]);
+
+    const responses: Array<{ status: number; body: unknown }> = [];
+    const wheres: unknown[] = [];
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(workspaceExportUrl()));
+      responses.push({ status: res.status, body: res.body });
+      wheres.push(prismaMock.chat.findMany.mock.calls.at(-1)![0].where);
+    }
+
+    expect(responses[0]!.status).toBe(200);
+    expect(responses[1]!.status).toBe(responses[0]!.status);
+    expect(stableBody(responses[1]!.body as Record<string, unknown>)).toEqual(
+      stableBody(responses[0]!.body as Record<string, unknown>),
+    );
+    expect(wheres[0]).toEqual({
+      workspaceId: WS_ID,
+      deletedAt: null,
+      createdBy: "admin-1",
+    });
+    expect(wheres[1]).toEqual(wheres[0]);
+  });
+
+  it("workspace export: admin without a grant gets the same non-enumerating 404 in explicit and none", async () => {
+    asAdmin();
+    prismaMock.chat.count.mockResolvedValue(0);
+
+    privacyMode = "explicit";
+    const explicit = await authed(request(app).get(workspaceExportUrl()));
+    privacyMode = "none";
+    const none = await authed(request(app).get(workspaceExportUrl()));
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(prismaMock.chat.findMany).not.toHaveBeenCalled();
+  });
+
+  it("workspace export: viewer-granted admin sees the workspace set in full, explicit and none (same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    prismaMock.chat.findMany.mockResolvedValue([
+      chatRow({ id: CHAT_A_ID, name: "A chat", createdBy: "user-1" }),
+      chatRow({ id: CHAT_B_ID, name: "B chat", createdBy: "user-2" }),
+    ]);
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(workspaceExportUrl()));
+      expect(res.status).toBe(200);
+      expect(prismaMock.chat.findMany.mock.calls.at(-1)![0].where).toEqual({
+        workspaceId: WS_ID,
+        deletedAt: null,
+      });
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(stableBody(adminBodies[i] as Record<string, unknown>)).toEqual(
+        stableBody(adminBodies[0] as Record<string, unknown>),
+      );
+    }
+    expect(adminBodies[0]).toMatchObject({
+      chats: [{ id: CHAT_A_ID }, { id: CHAT_B_ID }],
+    });
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(request(app).get(workspaceExportUrl()));
+      expect(ownerRes.status).toBe(200);
+      expect(prismaMock.chat.findMany.mock.calls.at(-1)![0].where).toEqual({
+        workspaceId: WS_ID,
+        deletedAt: null,
+      });
+      expect(ownerRes.body.chats.map((chat: { id: string }) => chat.id)).toEqual([
+        CHAT_A_ID,
+        CHAT_B_ID,
+      ]);
+    }
+  });
+
+  it("workspace export: owner non-admin reads the workspace set in full, explicit and none", async () => {
+    asPlain();
+    grants.set(`user-1:${WS_ID}`, "owner");
+    prismaMock.chat.findMany.mockResolvedValue([
+      chatRow({ id: CHAT_A_ID, name: "A chat", createdBy: "user-1" }),
+      chatRow({ id: CHAT_B_ID, name: "B chat", createdBy: "user-2" }),
+    ]);
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(workspaceExportUrl()));
+      expect(res.status).toBe(200);
+      expect(res.body.chats.map((chat: { id: string }) => chat.id)).toEqual([
+        CHAT_A_ID,
+        CHAT_B_ID,
+      ]);
+    }
+  });
+
+  it("single export: admin without a grant returns the same 404 Chat not found as a missing chat in explicit and none", async () => {
+    asAdmin();
+    prismaMock.chat.findFirst.mockResolvedValue(
+      chatRow({ id: CHAT_ID, name: "Secret Title", createdBy: "someone-else", messages: [messageRow()] }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await authed(request(app).get(singleExportUrl()));
+    privacyMode = "none";
+    const none = await authed(request(app).get(singleExportUrl()));
+    prismaMock.chat.findFirst.mockResolvedValue(null);
+    const missing = await authed(request(app).get(singleExportUrl()));
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body.error.code).toBe("chat_not_found");
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(missing.status).toBe(explicit.status);
+    expect(missing.body).toEqual(explicit.body);
+  });
+
+  it("single export: viewer-granted admin exports in full, explicit and none (same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    prismaMock.chat.findFirst.mockResolvedValue(
+      chatRow({ id: CHAT_ID, createdBy: "someone-else", messages: [messageRow()] }),
+    );
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(singleExportUrl()));
+      expect(res.status).toBe(200);
+      expect(res.body.chats[0].id).toBe(CHAT_ID);
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(stableBody(adminBodies[i] as Record<string, unknown>)).toEqual(
+        stableBody(adminBodies[0] as Record<string, unknown>),
+      );
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(request(app).get(singleExportUrl()));
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body.chats[0].id).toBe(CHAT_ID);
+    }
+  });
+
+  it("single export: owner non-admin exports in full, explicit and none", async () => {
+    asPlain();
+    grants.set(`user-1:${WS_ID}`, "owner");
+    prismaMock.chat.findFirst.mockResolvedValue(
+      chatRow({ id: CHAT_ID, createdBy: "someone-else", messages: [messageRow()] }),
+    );
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(singleExportUrl()));
+      expect(res.status).toBe(200);
+      expect(res.body.chats[0].id).toBe(CHAT_ID);
+    }
+  });
+});

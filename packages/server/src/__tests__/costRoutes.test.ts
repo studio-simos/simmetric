@@ -34,17 +34,31 @@ jest.mock("../services/systemConfigService", () => ({
   getSetting: jest.fn(),
 }));
 
+const ADMIN_USER = {
+  id: "u-admin",
+  roles: [
+    { role: { permissions: [{ permissionName: "admin:settings" }] } },
+  ],
+};
+const OWNER_USER = { id: "u-owner", roles: [{ role: { name: "user", permissions: [] } }] };
+let currentActor: { id: string; user: Record<string, unknown> } = {
+  id: "u-admin",
+  user: ADMIN_USER,
+};
+
+function asAdmin() {
+  currentActor = { id: "u-admin", user: ADMIN_USER };
+}
+function asOwner() {
+  currentActor = { id: "u-owner", user: OWNER_USER };
+}
+
 jest.mock("../middleware/auth", () => ({
   authMiddleware: (req: any, _res: any, next: any) => {
-    req.userId = "u-admin";
+    req.userId = currentActor.id;
     // Phase 214: the REAL getVisibilityScope reads req.user — an admin
     // fixture keeps the terminal arm (null scope, no sponsorship query).
-    req.user = {
-      id: "u-admin",
-      roles: [
-        { role: { permissions: [{ permissionName: "admin:settings" }] } },
-      ],
-    };
+    req.user = currentActor.user;
     next();
   },
 }));
@@ -135,6 +149,7 @@ beforeEach(() => {
 
   privacyMode = "explicit";
   grants = new Map([[`u-admin:${COST_WS_ID}`, "editor"]]);
+  asAdmin();
   getSettingMock.mockImplementation(async (key: string) => ({
     value: key === "ADMIN_PRIVACY_MODE" ? privacyMode : "",
   }));
@@ -344,5 +359,135 @@ describe("system analytics cost endpoints (permission-gated, per-currency — D8
     const res = await request(analyticsApp()).get("/api/system/analytics/cost?days=30");
     expect(res.status).toBe(403);
     expect(res.body).toEqual({ error: "Insufficient permissions" });
+  });
+});
+
+describe("Phase 277 (RBAC-03) — mode x surface matrix: none, granted-admin and owner rows", () => {
+  const chatCostRows = [
+    {
+      messageId: "msg-1",
+      promptCost: 0.00015,
+      completionCost: 0.0003,
+      totalCost: 0.00045,
+      billedCost: 0.0006,
+      currency: "USD",
+      currencyTotal: 0.00045,
+      currencyBilled: 0.0006,
+    },
+  ];
+  const todayRows = [
+    { currency: "USD", totalCost: 0.00045, billedCost: 0.00045 },
+  ];
+
+  it("per-chat cost: none-mode admin without a grant mirrors explicit 404 Chat not found", async () => {
+    grants.clear();
+    asAdmin();
+
+    privacyMode = "explicit";
+    const explicit = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+    privacyMode = "none";
+    const none = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Chat not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect((prisma as any).$queryRaw as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it("per-chat cost: viewer-granted admin reaches the owner result in full, explicit and none", async () => {
+    grants = new Map([["u-admin:ws-1", "viewer"]]);
+    asAdmin();
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue(chatCostRows);
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+      expect(res.status).toBe(200);
+      expect(res.body.totalByCurrency.USD).toBeCloseTo(0.00045, 8);
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(adminBodies[i]).toEqual(adminBodies[0]);
+    }
+
+    grants = new Map([["u-owner:ws-1", "owner"]]);
+    asOwner();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body).toEqual(adminBodies[0]);
+    }
+  });
+
+  it("per-chat cost: owner non-admin reads cost in full, explicit and none", async () => {
+    grants = new Map([["u-owner:ws-1", "owner"]]);
+    asOwner();
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue(chatCostRows);
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(costApp()).get("/api/workspaces/ws-1/chats/c-1/cost");
+      expect(res.status).toBe(200);
+      expect(res.body.totalByCurrency.USD).toBeCloseTo(0.00045, 8);
+    }
+  });
+
+  it("workspace /cost/today: none-mode admin without a grant mirrors explicit 404 Workspace not found", async () => {
+    grants.clear();
+    asAdmin();
+
+    privacyMode = "explicit";
+    const explicit = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
+    privacyMode = "none";
+    const none = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect((prisma as any).$queryRaw as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  it("workspace /cost/today: viewer-granted admin reaches the owner result in full, explicit and none", async () => {
+    grants = new Map([["u-admin:ws-1", "viewer"]]);
+    asAdmin();
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue(todayRows);
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
+      expect(res.status).toBe(200);
+      expect(res.body.totalByCurrency.USD).toBeCloseTo(0.00045, 8);
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(adminBodies[i]).toEqual(adminBodies[0]);
+    }
+
+    grants = new Map([["u-owner:ws-1", "owner"]]);
+    asOwner();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body).toEqual(adminBodies[0]);
+    }
+  });
+
+  it("workspace /cost/today: owner non-admin reads cost in full, explicit and none", async () => {
+    grants = new Map([["u-owner:ws-1", "owner"]]);
+    asOwner();
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue(todayRows);
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(costApp()).get("/api/workspaces/ws-1/cost/today");
+      expect(res.status).toBe(200);
+      expect(res.body.totalByCurrency.USD).toBeCloseTo(0.00045, 8);
+    }
   });
 });

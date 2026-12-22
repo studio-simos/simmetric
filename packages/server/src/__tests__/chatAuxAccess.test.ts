@@ -99,6 +99,28 @@ jest.mock("../agent/llmStreaming", () => ({
   }),
 }));
 
+// Phase 277 (RBAC-03): image-request submit reaches createImageRequest; mock
+// its external collaborators so a granted-admin/owner row can assert 202.
+jest.mock("../filters/filterChain", () => ({
+  __esModule: true,
+  runInlet: jest.fn(async (ctx: { message: string }) => ({
+    ...ctx,
+    message: `MASKED:${ctx.message}`,
+  })),
+}));
+jest.mock("../services/costQuotaService", () => ({
+  __esModule: true,
+  reserveCostQuota: jest.fn(),
+  settleCostHold: jest.fn(),
+}));
+jest.mock("../services/jobQueue", () => ({
+  __esModule: true,
+  send: jest.fn(),
+  getBoss: jest.fn(() => null),
+  createQueue: jest.fn(),
+  schedule: jest.fn(),
+}));
+
 const PLAIN_USER = { id: "user-1", roles: [] };
 const ADMIN_USER = {
   id: "admin-1",
@@ -111,6 +133,10 @@ const SERVICE_ACCOUNT = {
 };
 
 let currentActor: { id: string; user: Record<string, unknown> } = { id: "user-1", user: PLAIN_USER };
+let apiKeyActor: { id: string; user: Record<string, unknown> } = {
+  id: SERVICE_ACCOUNT.id,
+  user: SERVICE_ACCOUNT,
+};
 
 jest.mock("../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: () => void) => {
@@ -127,8 +153,8 @@ jest.mock("../middleware/auth", () => ({
       res.status(401).json({ error: "Missing API key" });
       return;
     }
-    req.userId = SERVICE_ACCOUNT.id;
-    req.user = SERVICE_ACCOUNT;
+    req.userId = apiKeyActor.id;
+    req.user = apiKeyActor.user;
     next();
   },
 }));
@@ -163,6 +189,8 @@ import { handleImportUploadError } from "../routes/chatImport";
 import { linkArchive } from "../services/chatArchiveService";
 import { createPage } from "../services/archivePageService";
 import { streamLLM } from "../agent/llmStreaming";
+import { reserveCostQuota } from "../services/costQuotaService";
+import { send } from "../services/jobQueue";
 
 const app = createApp();
 
@@ -174,6 +202,8 @@ const importChatsMock = importChats as jest.Mock;
 const linkArchiveMock = linkArchive as jest.Mock;
 const createPageMock = createPage as jest.Mock;
 const streamLLMMock = streamLLM as jest.Mock;
+const reserveCostQuotaMock = reserveCostQuota as jest.Mock;
+const sendMock = send as jest.Mock;
 
 const WS_ID = "00000000-0000-4000-8000-000000000010";
 const OTHER_WS_ID = "00000000-0000-4000-8000-000000000020";
@@ -264,6 +294,11 @@ beforeEach(() => {
   privacyMode = "explicit";
   grants = new Map();
   asPlain();
+  apiKeyActor = { id: SERVICE_ACCOUNT.id, user: SERVICE_ACCOUNT };
+  reserveCostQuotaMock.mockReset();
+  reserveCostQuotaMock.mockResolvedValue({ holdId: "hold-1", estimateCents: 0 });
+  sendMock.mockReset();
+  sendMock.mockResolvedValue("job-1");
 
   getSettingMock.mockReset();
   getSettingMock.mockImplementation(async (key: string) => {
@@ -322,6 +357,24 @@ beforeEach(() => {
     return owner ? { id: ARCHIVE_ID, createdBy: currentActor.id, deletedAt: null } : null;
   });
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.providerModel.findFirst as jest.Mock).mockResolvedValue({
+    id: "model-1",
+    name: "model-1",
+    isImage: true,
+    isEnabled: true,
+    pricePerImage: null,
+    currency: "USD",
+    provider: {
+      id: "prov-1",
+      kind: "image",
+      imageEngine: "a1111",
+      isEnabled: true,
+      baseUrl: "http://127.0.0.1:7860",
+    },
+  });
+  (prisma.generatedImage.create as jest.Mock).mockImplementation(
+    async (args: { data: Record<string, unknown> }) => ({ id: "img-1", ...args.data }),
+  );
 });
 
 // ─── chatImport confirm — privacy-aware workspace write gate ────────────────
@@ -379,6 +432,44 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
     const res = await confirmImport();
     expect(res.status).toBe(200);
     expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic", { userRoles: [] });
+  });
+
+  it("none-mode admin without a grant mirrors explicit 404 'Workspace not found'", async () => {
+    asAdmin();
+    privacyMode = "explicit";
+    const explicit = await confirmImport();
+    privacyMode = "none";
+    const none = await confirmImport();
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("editor-granted admin reaches the owner import result in full, explicit and none", async () => {
+    grants.set("admin-1:" + WS_ID, "editor");
+    asAdmin();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await confirmImport();
+      expect(res.status).toBe(200);
+      expect(importChatsMock).toHaveBeenLastCalledWith(WS_ID, "admin-1", importPayload, "generic", {
+        userRoles: ["admin"],
+      });
+    }
+
+    grants = new Map([["user-1:" + WS_ID, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await confirmImport();
+      expect(res.status).toBe(200);
+      expect(importChatsMock).toHaveBeenLastCalledWith(WS_ID, "user-1", importPayload, "generic", {
+        userRoles: [],
+      });
+    }
   });
 });
 
@@ -608,6 +699,83 @@ describe("PATCH /api/internal/widget/session/:token/chat/archive — whitelist a
     expect(res.body).toEqual({ error: "Chat not found" });
     expect(linkArchiveMock).not.toHaveBeenCalled();
   });
+
+  it("none-mode admin without a grant mirrors explicit 404 'Chat not found' (no linkArchive)", async () => {
+    apiKeyActor = { id: "admin-1", user: ADMIN_USER };
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await archivePatch();
+    privacyMode = "none";
+    const none = await archivePatch();
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Chat not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+  });
+
+  it("viewer-granted admin archives in full, explicit and none(same as owner)", async () => {
+    grants.set("admin-1:" + WS_ID, "viewer");
+    apiKeyActor = { id: "admin-1", user: ADMIN_USER };
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await archivePatch();
+      expect(res.status).toBe(200);
+      expect(linkArchiveMock).toHaveBeenLastCalledWith({
+        chatId: CHAT_ID,
+        archiveId: ARCHIVE_ID,
+        workspaceId: WS_ID,
+        userId: null,
+      });
+    }
+
+    grants = new Map([["user-1:" + WS_ID, "owner"]]);
+    apiKeyActor = { id: "user-1", user: PLAIN_USER };
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await archivePatch();
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("owner non-admin archives in full, explicit and none", async () => {
+    grants.set("user-1:" + WS_ID, "owner");
+    apiKeyActor = { id: "user-1", user: PLAIN_USER };
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await archivePatch();
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("full-mode admin without a grant retains legacy archive access", async () => {
+    privacyMode = "full";
+    apiKeyActor = { id: "admin-1", user: ADMIN_USER };
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const res = await archivePatch();
+    expect(res.status).toBe(200);
+    expect(linkArchiveMock).toHaveBeenCalledWith({
+      chatId: CHAT_ID,
+      archiveId: ARCHIVE_ID,
+      workspaceId: WS_ID,
+      userId: null,
+    });
+  });
 });
 
 // ─── images — canAccessChat replaces hard-coded workspace bypass ────────────
@@ -642,6 +810,63 @@ describe("POST /api/workspaces/:workspaceId/image-requests — canAccessChat gua
     expect(res.status).toBe(404);
     expect((res.body.error as { code: string } | undefined)?.code).toBe("chat_not_found");
     expect(prisma.generatedImage.create).not.toHaveBeenCalled();
+  });
+
+  it("none-mode admin without a grant mirrors explicit 404 chat_not_found", async () => {
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await imagePost();
+    privacyMode = "none";
+    const none = await imagePost();
+
+    expect(explicit.status).toBe(404);
+    expect((explicit.body.error as { code: string } | undefined)?.code).toBe("chat_not_found");
+    expect(none.status).toBe(explicit.status);
+    const stable = (body: any) => ({
+      ...body,
+      error: { ...body.error, requestId: undefined },
+    });
+    expect(stable(none.body)).toEqual(stable(explicit.body));
+    expect(prisma.generatedImage.create).not.toHaveBeenCalled();
+  });
+
+  it("viewer-granted admin reaches the owner image request result in full, explicit and none", async () => {
+    grants.set("admin-1:" + WS_ID, "viewer");
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await imagePost();
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ requestId: expect.any(String) });
+    }
+
+    grants = new Map([["user-1:" + WS_ID, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await imagePost();
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ requestId: expect.any(String) });
+    }
+  });
+
+  it("full-mode admin without a grant retains legacy image request access", async () => {
+    privacyMode = "full";
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const res = await imagePost();
+    expect(res.status).toBe(202);
   });
 });
 
@@ -713,6 +938,66 @@ describe("POST /api/wiki-write/distill — canAccessChat chat arm", () => {
     const fetchArg = (prisma.chatMessage.findMany as jest.Mock).mock.calls.at(-1)?.[0];
     expect(fetchArg.where.chatId).toBe(CHAT_ID);
     expect(streamLLMMock).toHaveBeenCalled();
+  });
+
+  it("none-mode admin without a grant mirrors explicit 404 'Chat not found'", async () => {
+    asAdmin();
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "user-1" }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await distill();
+    privacyMode = "none";
+    const none = await distill();
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Chat not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(prisma.chatMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("viewer-granted admin distills in full, explicit and none(same as owner)", async () => {
+    grants.set("admin-1:" + WS_ID, "viewer");
+    asAdmin();
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue(messages);
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await distill();
+      expect(res.status).toBe(201);
+      expect(res.body.id).toBe("distill-page-1");
+    }
+
+    grants = new Map([["user-1:" + WS_ID, "owner"]]);
+    asPlain();
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue(messages);
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await distill();
+      expect(res.status).toBe(201);
+      expect(res.body.id).toBe("distill-page-1");
+    }
+  });
+
+  it("full-mode admin without a grant retains legacy distill access", async () => {
+    privacyMode = "full";
+    asAdmin();
+    (prisma.chat.findUnique as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "user-1" }),
+    );
+    (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue(messages);
+
+    const res = await distill();
+    expect(res.status).toBe(201);
+    expect(res.body.id).toBe("distill-page-1");
   });
 });
 

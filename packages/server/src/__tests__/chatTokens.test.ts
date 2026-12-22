@@ -36,10 +36,8 @@ jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  // Phase 274 (plan 05): ADMIN_PRIVACY_MODE explicit for the shared access layer.
-  getSetting: jest.fn(async (key: string) => ({
-    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
-  })),
+  // Phase 274 (plan 05): ADMIN_PRIVACY_MODE for the shared access layer.
+  getSetting: jest.fn(),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 // Phase 276 (SEARCH-01, D-02): mock the shared search helper so chat writes
@@ -49,6 +47,16 @@ jest.mock("../services/chatSearchService", () => ({
 }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 
+const ADMIN_USER = {
+  id: "admin-001",
+  roles: [{ role: { name: "admin", permissions: [{ permissionName: "admin:settings" }] } }],
+};
+const OWNER_USER = { id: "user-owner", roles: [{ role: { name: "user", permissions: [] } }] };
+let currentActor: { id: string; user: Record<string, unknown> } = {
+  id: "admin-001",
+  user: ADMIN_USER,
+};
+
 jest.mock("../middleware/auth", () => ({
   authMiddleware: (req: any, res: any, next: any) => {
     const authHeader = req.headers.authorization;
@@ -56,8 +64,8 @@ jest.mock("../middleware/auth", () => ({
       res.status(401).json({ error: "Authentication required" });
       return;
     }
-    req.userId = "admin-001";
-    req.user = { id: "admin-001", roles: [{ role: { name: "admin", permissions: [] } }] };
+    req.userId = currentActor.id;
+    req.user = currentActor.user;
     next();
   },
   apiKeyMiddleware: (_req: any, res: any) => res.status(401).json({ error: "Missing API key" }),
@@ -86,10 +94,23 @@ import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { resolveWorkspaceRole } from "../middleware/rbac";
+import { getSetting } from "../services/systemConfigService";
 import { generateTestToken } from "./helpers/mockAuth";
 
 const app = createApp();
 const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
+const getSettingMock = getSetting as jest.Mock;
+
+let privacyMode: "full" | "explicit" | "none" = "explicit";
+let grants = new Map<string, "owner" | "editor" | "viewer">();
+
+function hasAdminSettings(user: unknown): boolean {
+  const roles = (user as { roles?: Array<{ role?: { permissions?: Array<{ permissionName?: string }> } }> })
+    ?.roles;
+  return Boolean(
+    roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
+  );
+}
 
 function adminAuth() {
   return { Authorization: `Bearer ${generateTestToken("admin-001")}` };
@@ -101,7 +122,24 @@ const CHAT_ID = "00000000-0000-0000-0000-000000000001";
 describe("Token aggregation endpoints", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    resolveWorkspaceRoleMock.mockResolvedValue("editor");
+    privacyMode = "explicit";
+    currentActor = { id: "admin-001", user: ADMIN_USER };
+    grants = new Map([[`admin-001:${WORKSPACE_ID}`, "editor"]]);
+    getSettingMock.mockImplementation(async (key: string) => ({
+      value: key === "ADMIN_PRIVACY_MODE" ? privacyMode : "false",
+    }));
+    resolveWorkspaceRoleMock.mockReset();
+    resolveWorkspaceRoleMock.mockImplementation(
+      async (
+        userId: string,
+        workspaceId: string,
+        user: unknown,
+        opts?: { skipAdminBypass?: boolean },
+      ) => {
+        if (hasAdminSettings(user) && !opts?.skipAdminBypass) return "admin";
+        return grants.get(`${userId}:${workspaceId}`) ?? null;
+      },
+    );
     (globalThis as any).__notMember = false;
     // Phase 185 (185-01 tracer): workspaceRoutes mounts tenantContextMiddleware
     // for the whole /api/workspaces prefix — seed a live membership so the
@@ -264,6 +302,186 @@ describe("Token aggregation endpoints", () => {
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ error: "Workspace not found" });
       expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Phase 277 (RBAC-03) — mode x surface matrix: none, granted-admin and owner rows", () => {
+    const chatRow = {
+      id: CHAT_ID,
+      workspaceId: WORKSPACE_ID,
+      createdBy: "someone-else",
+      deletedAt: null,
+    };
+    const usageRows = [
+      { id: "usage-1", promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    ];
+
+    it("per-chat tokens: none-mode admin without a grant mirrors explicit 404 Chat not found", async () => {
+      grants.clear();
+      currentActor = { id: "admin-001", user: ADMIN_USER };
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow);
+
+      privacyMode = "explicit";
+      const explicit = await request(app)
+        .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
+        .set(adminAuth());
+      privacyMode = "none";
+      const none = await request(app)
+        .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
+        .set(adminAuth());
+
+      expect(explicit.status).toBe(404);
+      expect(explicit.body).toEqual({ error: "Chat not found" });
+      expect(none.status).toBe(explicit.status);
+      expect(none.body).toEqual(explicit.body);
+      expect(prisma.workspaceTokenUsage.findMany).not.toHaveBeenCalled();
+    });
+
+    it("per-chat tokens: viewer-granted admin reaches the owner result in full, explicit and none", async () => {
+      grants = new Map([[`admin-001:${WORKSPACE_ID}`, "viewer"]]);
+      currentActor = { id: "admin-001", user: ADMIN_USER };
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow);
+      (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue(usageRows);
+
+      const adminBodies: unknown[] = [];
+      for (const mode of ["full", "explicit", "none"] as const) {
+        privacyMode = mode;
+        const res = await request(app)
+          .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
+          .set(adminAuth());
+        expect(res.status).toBe(200);
+        expect(res.body.total).toBe(15);
+        adminBodies.push(res.body);
+      }
+      for (let i = 1; i < adminBodies.length; i++) {
+        expect(adminBodies[i]).toEqual(adminBodies[0]);
+      }
+
+      grants = new Map([[`user-owner:${WORKSPACE_ID}`, "owner"]]);
+      currentActor = { id: "user-owner", user: OWNER_USER };
+      for (const mode of ["full", "explicit", "none"] as const) {
+        privacyMode = mode;
+        const ownerRes = await request(app)
+          .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
+          .set(adminAuth());
+        expect(ownerRes.status).toBe(200);
+        expect(ownerRes.body).toEqual(adminBodies[0]);
+      }
+    });
+
+    it("per-chat tokens: owner non-admin reads tokens in full, explicit and none", async () => {
+      grants = new Map([[`user-owner:${WORKSPACE_ID}`, "owner"]]);
+      currentActor = { id: "user-owner", user: OWNER_USER };
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow);
+      (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue(usageRows);
+
+      for (const mode of ["full", "explicit", "none"] as const) {
+        privacyMode = mode;
+        const res = await request(app)
+          .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
+          .set(adminAuth());
+        expect(res.status).toBe(200);
+        expect(res.body.total).toBe(15);
+      }
+    });
+
+    it("per-chat tokens: full-mode admin without a grant retains legacy access", async () => {
+      grants.clear();
+      currentActor = { id: "admin-001", user: ADMIN_USER };
+      privacyMode = "full";
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chatRow);
+      (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue(usageRows);
+
+      const res = await request(app)
+        .get(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/tokens`)
+        .set(adminAuth());
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(15);
+    });
+
+    it("workspace /tokens/today: none-mode admin without a grant mirrors explicit 404 Workspace not found", async () => {
+      grants.clear();
+      currentActor = { id: "admin-001", user: ADMIN_USER };
+
+      privacyMode = "explicit";
+      const explicit = await request(app)
+        .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
+        .set(adminAuth());
+      privacyMode = "none";
+      const none = await request(app)
+        .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
+        .set(adminAuth());
+
+      expect(explicit.status).toBe(404);
+      expect(explicit.body).toEqual({ error: "Workspace not found" });
+      expect(none.status).toBe(explicit.status);
+      expect(none.body).toEqual(explicit.body);
+      expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
+    });
+
+    it("workspace /tokens/today: viewer-granted admin reaches the owner result in full, explicit and none", async () => {
+      grants = new Map([[`admin-001:${WORKSPACE_ID}`, "viewer"]]);
+      currentActor = { id: "admin-001", user: ADMIN_USER };
+      (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
+        _sum: { promptTokens: 500, completionTokens: 300, totalTokens: 800 },
+      });
+
+      const adminBodies: unknown[] = [];
+      for (const mode of ["full", "explicit", "none"] as const) {
+        privacyMode = mode;
+        const res = await request(app)
+          .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
+          .set(adminAuth());
+        expect(res.status).toBe(200);
+        expect(res.body.total).toBe(800);
+        adminBodies.push(res.body);
+      }
+      for (let i = 1; i < adminBodies.length; i++) {
+        expect(adminBodies[i]).toEqual(adminBodies[0]);
+      }
+
+      grants = new Map([[`user-owner:${WORKSPACE_ID}`, "owner"]]);
+      currentActor = { id: "user-owner", user: OWNER_USER };
+      for (const mode of ["full", "explicit", "none"] as const) {
+        privacyMode = mode;
+        const ownerRes = await request(app)
+          .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
+          .set(adminAuth());
+        expect(ownerRes.status).toBe(200);
+        expect(ownerRes.body).toEqual(adminBodies[0]);
+      }
+    });
+
+    it("workspace /tokens/today: owner non-admin reads tokens in full, explicit and none", async () => {
+      grants = new Map([[`user-owner:${WORKSPACE_ID}`, "owner"]]);
+      currentActor = { id: "user-owner", user: OWNER_USER };
+      (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
+        _sum: { promptTokens: 500, completionTokens: 300, totalTokens: 800 },
+      });
+
+      for (const mode of ["full", "explicit", "none"] as const) {
+        privacyMode = mode;
+        const res = await request(app)
+          .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
+          .set(adminAuth());
+        expect(res.status).toBe(200);
+        expect(res.body.total).toBe(800);
+      }
+    });
+
+    it("workspace /tokens/today: full-mode admin without a grant retains legacy access", async () => {
+      grants.clear();
+      currentActor = { id: "admin-001", user: ADMIN_USER };
+      privacyMode = "full";
+      (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
+        _sum: { promptTokens: 500, completionTokens: 300, totalTokens: 800 },
+      });
+
+      const res = await request(app)
+        .get(`/api/workspaces/${WORKSPACE_ID}/tokens/today`)
+        .set(adminAuth());
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(800);
     });
   });
 });

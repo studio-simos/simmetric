@@ -67,7 +67,12 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 
 const WS_ID = "aaaaaaaa-0000-4000-8000-0000000000aa";
 const USER_ID = "user-276-03";
+const ADMIN_ID = "admin-277-09";
 const PLAIN_USER = { id: USER_ID, roles: [] };
+const ADMIN_USER = {
+  id: ADMIN_ID,
+  roles: [{ role: { name: "admin", permissions: [{ permissionName: "admin:settings" }] } }],
+};
 const RESULT_ROW = {
   chatId: "chat-1",
   chatTitle: "Support chat",
@@ -79,13 +84,26 @@ const RESULT_ROW = {
 };
 
 let workspaceRole: string | null = "editor";
+let privacyMode: "full" | "explicit" | "none" = "explicit";
+let currentActor: { id: string; user: Record<string, unknown> } = {
+  id: USER_ID,
+  user: PLAIN_USER,
+};
+
+function hasAdminSettings(user: unknown): boolean {
+  const roles = (user as { roles?: Array<{ role?: { permissions?: Array<{ permissionName?: string }> } }> })
+    ?.roles;
+  return Boolean(
+    roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
+  );
+}
 
 function buildApp() {
   const app = express();
   app.use(express.json());
   app.use((req: Request, _res: Response, next: NextFunction) => {
-    (req as unknown as { userId: string }).userId = USER_ID;
-    (req as unknown as { user: unknown }).user = PLAIN_USER;
+    (req as unknown as { userId: string }).userId = currentActor.id;
+    (req as unknown as { user: unknown }).user = currentActor.user;
     (req as unknown as { organizationId: string }).organizationId = "org-276";
     next();
   });
@@ -96,11 +114,25 @@ function buildApp() {
 beforeEach(() => {
   jest.clearAllMocks();
   workspaceRole = "editor";
-  mockGetSetting.mockResolvedValue({ value: "explicit" });
+  privacyMode = "explicit";
+  currentActor = { id: USER_ID, user: PLAIN_USER };
+  mockGetSetting.mockImplementation(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? privacyMode : "false",
+  }));
   (mockPrisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
   (mockPrisma.chat.count as jest.Mock).mockResolvedValue(0);
   mockSearchChatMessages.mockResolvedValue([RESULT_ROW]);
-  mockResolveWorkspaceRole.mockImplementation(async () => workspaceRole);
+  mockResolveWorkspaceRole.mockImplementation(
+    async (
+      _userId: string,
+      _workspaceId: string,
+      user: unknown,
+      opts?: { skipAdminBypass?: boolean },
+    ) => {
+      if (hasAdminSettings(user) && !opts?.skipAdminBypass) return "admin";
+      return workspaceRole;
+    },
+  );
 });
 
 describe("GET /api/workspaces/:workspaceId/chats/search — auth and tenant chain", () => {
@@ -228,5 +260,114 @@ describe("GET /api/workspaces/:workspaceId/chats/search — error handling", () 
     expect(res.body.error.code).toBe("internal_error");
     expect(res.body.error.message).toBe("Internal server error");
     expect(JSON.stringify(res.body)).not.toContain("db exploded");
+  });
+});
+
+describe("GET /api/workspaces/:workspaceId/chats/search — Phase 277 (RBAC-03) mode x surface matrix", () => {
+  it("none-mode admin without a grant mirrors explicit 404 'Workspace not found' when role is null and count is 0", async () => {
+    currentActor = { id: ADMIN_ID, user: ADMIN_USER };
+    workspaceRole = null;
+    (mockPrisma.chat.count as jest.Mock).mockResolvedValue(0);
+
+    privacyMode = "explicit";
+    const explicit = await request(buildApp())
+      .get(`/api/workspaces/${WS_ID}/chats/search`)
+      .query({ q: "hello" });
+    privacyMode = "none";
+    const none = await request(buildApp())
+      .get(`/api/workspaces/${WS_ID}/chats/search`)
+      .query({ q: "hello" });
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(mockPrisma.chat.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        workspaceId: WS_ID,
+        deletedAt: null,
+        createdBy: ADMIN_ID,
+      }),
+    });
+    expect(mockSearchChatMessages).not.toHaveBeenCalled();
+  });
+
+  it("granted admin searches in full, explicit and none with the resolved ctx (same as owner)", async () => {
+    currentActor = { id: ADMIN_ID, user: ADMIN_USER };
+    workspaceRole = "viewer";
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      mockSearchChatMessages.mockClear();
+      const res = await request(buildApp())
+        .get(`/api/workspaces/${WS_ID}/chats/search`)
+        .query({ q: "hello" });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ results: [RESULT_ROW] });
+      expect(mockSearchChatMessages).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: WS_ID,
+          organizationId: "org-276",
+          role: mode === "full" ? "admin" : "viewer",
+          query: "hello",
+          ctx: expect.objectContaining({
+            actor: expect.objectContaining({ userId: ADMIN_ID, organizationId: "org-276" }),
+            mode,
+          }),
+        }),
+      );
+    }
+
+    currentActor = { id: USER_ID, user: PLAIN_USER };
+    workspaceRole = "owner";
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      mockSearchChatMessages.mockClear();
+      const ownerRes = await request(buildApp())
+        .get(`/api/workspaces/${WS_ID}/chats/search`)
+        .query({ q: "hello" });
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body).toEqual({ results: [RESULT_ROW] });
+      expect(mockSearchChatMessages).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: "owner",
+          ctx: expect.objectContaining({ mode }),
+        }),
+      );
+    }
+  });
+
+  it("owner non-admin searches in full, explicit and none", async () => {
+    currentActor = { id: USER_ID, user: PLAIN_USER };
+    workspaceRole = "owner";
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(buildApp())
+        .get(`/api/workspaces/${WS_ID}/chats/search`)
+        .query({ q: "hello" });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ results: [RESULT_ROW] });
+    }
+  });
+
+  it("full-mode admin without a grant retains the legacy bypass", async () => {
+    currentActor = { id: ADMIN_ID, user: ADMIN_USER };
+    workspaceRole = null;
+    privacyMode = "full";
+
+    const res = await request(buildApp())
+      .get(`/api/workspaces/${WS_ID}/chats/search`)
+      .query({ q: "hello" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ results: [RESULT_ROW] });
+    expect(mockSearchChatMessages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        role: "admin",
+        ctx: expect.objectContaining({ mode: "full", bypassAdmin: true }),
+      }),
+    );
   });
 });

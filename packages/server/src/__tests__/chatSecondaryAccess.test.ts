@@ -886,3 +886,462 @@ describe("chatTokens and chatCost — shared access on per-chat routes", () => {
     expect(getWorkspaceCostSinceMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Phase 277 (RBAC-03) — mode x surface matrix: none and granted-admin/owner rows", () => {
+  const crudOps: Array<[string, () => request.Test]> = [
+    ["rename", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`)).send({ name: "New" })],
+    ["model", () => authed(request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/model`)).send({ model: "gpt-4o" })],
+    ["move", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/move`)).send({ folderId: null })],
+    ["pin", () => authed(request(app).post(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`))],
+    ["unpin", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/pin`))],
+    ["delete chat", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`))],
+    ["delete message", () => authed(request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`))],
+    ["edit message", () => authed(request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`)).send({ content: "Edited" })],
+  ];
+
+  function exportableChat(overrides: Record<string, unknown> = {}) {
+    return chatRow({
+      folder: null,
+      messages: [
+        { role: "user", content: "Hello", createdAt: new Date("2026-01-01"), metadata: null },
+      ],
+      ...overrides,
+    });
+  }
+
+  function stableBody(body: Record<string, unknown>) {
+    const { exportDate: _exportDate, ...rest } = body;
+    return rest;
+  }
+
+  it.each(crudOps)(
+    "%s: none-mode admin without a grant mirrors explicit 404 Chat not found",
+    async (_label, run) => {
+      asAdmin();
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+        chatRow({ createdBy: "someone-else" }),
+      );
+
+      privacyMode = "explicit";
+      const explicit = await run();
+      privacyMode = "none";
+      const none = await run();
+
+      expect(explicit.status).toBe(404);
+      expect(explicit.body).toEqual({ error: "Chat not found" });
+      expect(none.status).toBe(explicit.status);
+      expect(none.body).toEqual(explicit.body);
+      expect(prisma.chat.update).not.toHaveBeenCalled();
+      expect(prisma.chatMessage.update).not.toHaveBeenCalled();
+      expect(prisma.chatMessage.delete).not.toHaveBeenCalled();
+    },
+  );
+
+  it("archive: none-mode admin without a grant mirrors explicit 404 and never calls linkArchive", async () => {
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+    ).send({ archiveId: ARCHIVE_ID });
+    privacyMode = "none";
+    const none = await authed(
+      request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+    ).send({ archiveId: ARCHIVE_ID });
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Chat not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(linkArchiveMock).not.toHaveBeenCalled();
+  });
+
+  it("viewer-granted admin reaches the owner result on CRUD and archive in full, explicit and none", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    (prisma.chat.update as jest.Mock).mockResolvedValue(chatRow({ name: "Renamed" }));
+    linkArchiveMock.mockResolvedValue({ chat: chatRow({ archiveId: ARCHIVE_ID }) });
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const renameRes = await authed(
+        request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`),
+      ).send({ name: "Renamed" });
+      expect(renameRes.status).toBe(200);
+      expect(renameRes.body.name).toBe("Renamed");
+
+      const archiveRes = await authed(
+        request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+      ).send({ archiveId: ARCHIVE_ID });
+      expect(archiveRes.status).toBe(200);
+      expect(archiveRes.body.archiveId).toBe(ARCHIVE_ID);
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRename = await authed(
+        request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`),
+      ).send({ name: "Renamed" });
+      expect(ownerRename.status).toBe(200);
+      expect(ownerRename.body.name).toBe("Renamed");
+
+      const ownerArchive = await authed(
+        request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+      ).send({ archiveId: ARCHIVE_ID });
+      expect(ownerArchive.status).toBe(200);
+      expect(ownerArchive.body.archiveId).toBe(ARCHIVE_ID);
+    }
+  });
+
+  it("owner non-admin keeps CRUD and archive access in full, explicit and none", async () => {
+    grants.set(`user-1:${WS_ID}`, "owner");
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    (prisma.chat.update as jest.Mock).mockResolvedValue(chatRow({ name: "Renamed" }));
+    linkArchiveMock.mockResolvedValue({ chat: chatRow({ archiveId: ARCHIVE_ID }) });
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const renameRes = await authed(
+        request(app).put(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}`),
+      ).send({ name: "Renamed" });
+      expect(renameRes.status).toBe(200);
+      expect(renameRes.body.name).toBe("Renamed");
+
+      const archiveRes = await authed(
+        request(app).patch(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/archive`),
+      ).send({ archiveId: ARCHIVE_ID });
+      expect(archiveRes.status).toBe(200);
+      expect(archiveRes.body.archiveId).toBe(ARCHIVE_ID);
+    }
+  });
+
+  it("single export: none-mode admin without a grant mirrors explicit 404 Chat not found", async () => {
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      exportableChat({ createdBy: "someone-else" }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+    privacyMode = "none";
+    const none = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+    );
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body.error.code).toBe("chat_not_found");
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+  });
+
+  it("single export: viewer-granted admin exports in full, explicit and none(same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      exportableChat({ createdBy: "someone-else" }),
+    );
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(
+        request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+      );
+      expect(res.status).toBe(200);
+      expect(res.body.chats[0].id).toBe(CHAT_ID);
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(stableBody(adminBodies[i] as Record<string, unknown>)).toEqual(
+        stableBody(adminBodies[0] as Record<string, unknown>),
+      );
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(
+        request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+      );
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body.chats[0].id).toBe(CHAT_ID);
+    }
+  });
+
+  it("single export: owner non-admin exports in full, explicit and none", async () => {
+    grants.set(`user-1:${WS_ID}`, "owner");
+    asPlain();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      exportableChat({ createdBy: "someone-else" }),
+    );
+
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(
+        request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/export`),
+      );
+      expect(res.status).toBe(200);
+      expect(res.body.chats[0].id).toBe(CHAT_ID);
+    }
+  });
+
+  it("workspace export: none-mode admin without a grant mirrors explicit 404 Workspace not found", async () => {
+    asAdmin();
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({ name: "Secret Workspace" });
+    (prisma.chat.count as jest.Mock).mockResolvedValue(0);
+
+    privacyMode = "explicit";
+    const explicit = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+    privacyMode = "none";
+    const none = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(prisma.chat.findMany).not.toHaveBeenCalled();
+  });
+
+  it("workspace export: viewer-granted admin reads the workspace set in full, explicit and none(same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    (prisma.chat.findMany as jest.Mock).mockResolvedValue([
+      exportableChat({ createdBy: "someone-else" }),
+    ]);
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+      expect(res.status).toBe(200);
+      expect(res.body.chats[0].id).toBe(CHAT_ID);
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(stableBody(adminBodies[i] as Record<string, unknown>)).toEqual(
+        stableBody(adminBodies[0] as Record<string, unknown>),
+      );
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(request(app).get(`/api/workspaces/${WS_ID}/chats/export`));
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body.chats[0].id).toBe(CHAT_ID);
+    }
+  });
+
+  it("per-chat tokens: none-mode admin without a grant mirrors explicit 404 Chat not found", async () => {
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+    );
+    privacyMode = "none";
+    const none = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+    );
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Chat not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(prisma.workspaceTokenUsage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("per-chat tokens: viewer-granted admin reads tokens in full, explicit and none(same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+    (prisma.workspaceTokenUsage.findMany as jest.Mock).mockResolvedValue([
+      { id: "usage-1", promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    ]);
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(
+        request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+      );
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(15);
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(adminBodies[i]).toEqual(adminBodies[0]);
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(
+        request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/tokens`),
+      );
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body).toEqual(adminBodies[0]);
+    }
+  });
+
+  it("workspace /tokens/today: none-mode admin without a grant mirrors explicit 404 Workspace not found", async () => {
+    asAdmin();
+
+    privacyMode = "explicit";
+    const explicit = await authed(request(app).get(`/api/workspaces/${WS_ID}/tokens/today`));
+    privacyMode = "none";
+    const none = await authed(request(app).get(`/api/workspaces/${WS_ID}/tokens/today`));
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(prisma.workspaceTokenUsage.aggregate).not.toHaveBeenCalled();
+  });
+
+  it("workspace /tokens/today: viewer-granted admin reads tokens in full, explicit and none(same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
+      _sum: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    });
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(`/api/workspaces/${WS_ID}/tokens/today`));
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(15);
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(adminBodies[i]).toEqual(adminBodies[0]);
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(request(app).get(`/api/workspaces/${WS_ID}/tokens/today`));
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body).toEqual(adminBodies[0]);
+    }
+  });
+
+  it("per-chat cost: none-mode admin without a grant mirrors explicit 404 Chat not found", async () => {
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    privacyMode = "explicit";
+    const explicit = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+    );
+    privacyMode = "none";
+    const none = await authed(
+      request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+    );
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Chat not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(getChatCostMock).not.toHaveBeenCalled();
+  });
+
+  it("per-chat cost: viewer-granted admin reads cost in full, explicit and none(same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(
+      chatRow({ createdBy: "someone-else" }),
+    );
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(
+        request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+      );
+      expect(res.status).toBe(200);
+      expect(res.body.totalByCurrency).toEqual({ USD: 0.1 });
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(adminBodies[i]).toEqual(adminBodies[0]);
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(
+        request(app).get(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/cost`),
+      );
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body).toEqual(adminBodies[0]);
+    }
+  });
+
+  it("workspace /cost/today: none-mode admin without a grant mirrors explicit 404 Workspace not found", async () => {
+    asAdmin();
+
+    privacyMode = "explicit";
+    const explicit = await authed(request(app).get(`/api/workspaces/${WS_ID}/cost/today`));
+    privacyMode = "none";
+    const none = await authed(request(app).get(`/api/workspaces/${WS_ID}/cost/today`));
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(getWorkspaceCostSinceMock).not.toHaveBeenCalled();
+  });
+
+  it("workspace /cost/today: viewer-granted admin reads cost in full, explicit and none(same as owner)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "viewer");
+    asAdmin();
+
+    const adminBodies: unknown[] = [];
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await authed(request(app).get(`/api/workspaces/${WS_ID}/cost/today`));
+      expect(res.status).toBe(200);
+      expect(res.body.totalByCurrency).toEqual({ USD: 0.1 });
+      adminBodies.push(res.body);
+    }
+    for (let i = 1; i < adminBodies.length; i++) {
+      expect(adminBodies[i]).toEqual(adminBodies[0]);
+    }
+
+    grants = new Map([[`user-1:${WS_ID}`, "owner"]]);
+    asPlain();
+    for (const mode of ["full", "explicit", "none"] as const) {
+      privacyMode = mode;
+      const ownerRes = await authed(request(app).get(`/api/workspaces/${WS_ID}/cost/today`));
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body).toEqual(adminBodies[0]);
+    }
+  });
+});
