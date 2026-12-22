@@ -16,6 +16,10 @@ const component = readFileSync(
   fileURLToPath(new URL("../components/chat/app-sidebar.tsx", import.meta.url)),
   "utf8",
 );
+const menuItem = readFileSync(
+  fileURLToPath(new URL("../components/chat/download-chat-menu-item.tsx", import.meta.url)),
+  "utf8",
+);
 
 // Body of ThreadItem only: the alert dialogs reuse the delete copy further
 // down the file and must not decide the ordering assertion.
@@ -34,10 +38,31 @@ describe("app sidebar single-chat download", () => {
     );
   });
 
-  it("renders DownloadChatMenuItem in ThreadItem with the chat", () => {
+  it("renders DownloadChatMenuItem in ThreadItem with lifted state and handler", () => {
     const threadItem = threadItemBlock();
 
-    expect(threadItem).toMatch(/<DownloadChatMenuItem\s+chat=\{chat\}\s*\/>/);
+    expect(threadItem).toMatch(/<DownloadChatMenuItem[\s\S]*?\/>/);
+    expect(threadItem).toContain("downloading={downloading}");
+    expect(threadItem).toContain("onDownload={() => {");
+    expect(threadItem).toContain("void downloadChat();");
+  });
+
+  it("owns the in-flight state and download handler in ThreadItem, not the menu item", () => {
+    const threadItem = threadItemBlock();
+
+    expect(threadItem).toContain("const [downloading, setDownloading] = useState(false);");
+    expect(threadItem).toMatch(/if\s*\(downloading\)\s*return;/);
+    expect(threadItem).toContain("await downloadChatFile(apiDownload, chat);");
+    expect(threadItem).toContain('toast.error(t("sidebar.thread.downloadError"));');
+    expect(threadItem).toContain("setDownloading(false);");
+    expect(threadItem).toContain("void downloadChat();");
+
+    // The presentational item must not keep its own lifecycle: Radix unmounts
+    // menu content on select, which used to destroy component-local state.
+    expect(menuItem).not.toContain("useState");
+    expect(menuItem).not.toContain("apiDownload");
+    expect(menuItem).not.toContain("downloadChatFile");
+    expect(menuItem).not.toContain("toast.error");
   });
 
   it("places the download item after Remove from folder and before Delete", () => {
@@ -49,15 +74,5 @@ describe("app sidebar single-chat download", () => {
     expect(removeFromFolder).toBeGreaterThan(-1);
     expect(download).toBeGreaterThan(removeFromFolder);
     expect(del).toBeGreaterThan(download);
-  });
-
-  it("keeps download logic out of app-sidebar", () => {
-    expect(component).not.toContain("<Download ");
-    expect(component).not.toContain("sidebar.thread.download");
-    expect(component).not.toContain("downloadChatFile");
-    expect(component).not.toContain("exportFilenameFor");
-    expect(component).not.toContain("triggerDownload");
-    expect(component).not.toContain("apiDownload");
-    expect(component).not.toContain("toast.error");
   });
 });

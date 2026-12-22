@@ -6,6 +6,7 @@
 import { createContext, useContext, useMemo, useState, type DragEvent } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import {
   ArrowDownUp,
   ChevronRight,
@@ -67,10 +68,12 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutoLoadOnVisible } from "@/hooks/use-auto-load-on-visible";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import { apiDownload } from "@/lib/api";
 import { APP_VERSION } from "@/lib/app-version";
 import { deleteChatAndLeave } from "@/lib/chat-actions";
 import { carriesChat, chatDragPayload, planChatDrop } from "@/lib/chat-drag";
 import { useChatStore } from "@/lib/chat-store";
+import { downloadChatFile } from "@/lib/chat-transfer";
 import type { ChatFolder, ChatSummary, SortOrder } from "@/lib/chat-types";
 import { filterChats, groupChats, sortChats } from "@/lib/group-threads";
 import { getDisplayName, getInitials } from "@/lib/profile";
@@ -136,6 +139,21 @@ function ThreadItem({
   const { isMobile, setOpenMobile } = useSidebar();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(chat.name);
+  // Radix unmounts the menu content on select, so the in-flight state and the
+  // handler live here (not inside the menu item) to survive close/reopen.
+  const [downloading, setDownloading] = useState(false);
+
+  const downloadChat = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      await downloadChatFile(apiDownload, chat);
+    } catch {
+      toast.error(t("sidebar.thread.downloadError"));
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const startDrag = (event: DragEvent<HTMLAnchorElement>) => {
     event.dataTransfer.effectAllowed = "move";
@@ -258,7 +276,12 @@ function ThreadItem({
               <FolderMinus className="h-4 w-4" /> {t("sidebar.thread.removeFromFolder")}
             </DropdownMenuItem>
           ) : null}
-          <DownloadChatMenuItem chat={chat} />
+          <DownloadChatMenuItem
+            downloading={downloading}
+            onDownload={() => {
+              void downloadChat();
+            }}
+          />
           <DropdownMenuItem
             className="text-destructive focus:text-destructive"
             onSelect={() => onDelete(chat)}
