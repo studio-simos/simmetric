@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setToken } from "@/lib/auth-token";
 import { queryKeys } from "@/lib/query-keys";
+import type { SettingsEntry } from "@/lib/system-settings-types";
 import {
   SYSTEM_SETTINGS_UPDATED_EVENT,
   useSystemSettings,
@@ -279,5 +280,63 @@ describe("useUpdateAdminPrivacy", () => {
       await pending;
     });
     await vi.waitFor(() => expect(result.current.isPending).toBe(false));
+  });
+
+  it("semina l'eco nella voce esistente preservando readOnly ed envOverridden", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, [
+      { key: "ADMIN_PRIVACY_MODE", value: "explicit", readOnly: true, envOverridden: true },
+      { key: "OTHER_KEY", value: "x", readOnly: false, envOverridden: false },
+    ]);
+    fetchMock.mockResolvedValueOnce(ok({ mode: "full" }));
+    const { result } = renderHook(() => useUpdateAdminPrivacy(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({ mode: "full" });
+    });
+
+    expect(client.getQueryData<SettingsEntry[]>(queryKeys.systemSettings.all)).toEqual([
+      { key: "ADMIN_PRIVACY_MODE", value: "full", readOnly: true, envOverridden: true },
+      { key: "OTHER_KEY", value: "x", readOnly: false, envOverridden: false },
+    ]);
+  });
+
+  it("aggiunge la voce quando manca dalla cache", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, []);
+    fetchMock.mockResolvedValueOnce(ok({ mode: "none" }));
+    const { result } = renderHook(() => useUpdateAdminPrivacy(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({ mode: "none" });
+    });
+
+    expect(client.getQueryData<SettingsEntry[]>(queryKeys.systemSettings.all)).toEqual([
+      { key: "ADMIN_PRIVACY_MODE", value: "none", readOnly: false, envOverridden: false },
+    ]);
+  });
+
+  it("scrive l'eco nella cache prima di invalidare", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, [
+      { key: "ADMIN_PRIVACY_MODE", value: "explicit", readOnly: false, envOverridden: false },
+    ]);
+    const seenAtInvalidation: string[] = [];
+    const invalidateSpy = vi
+      .spyOn(client, "invalidateQueries")
+      .mockImplementation(async () => {
+        const cached = client.getQueryData<SettingsEntry[]>(queryKeys.systemSettings.all) ?? [];
+        const entry = cached.find((item) => item.key === "ADMIN_PRIVACY_MODE");
+        if (entry) seenAtInvalidation.push(entry.value);
+      });
+    fetchMock.mockResolvedValueOnce(ok({ mode: "full" }));
+    const { result } = renderHook(() => useUpdateAdminPrivacy(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({ mode: "full" });
+    });
+
+    expect(seenAtInvalidation).toEqual(["full"]);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.systemSettings.all });
   });
 });

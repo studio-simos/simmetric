@@ -168,14 +168,18 @@ export function useUpdateAvatarCap() {
   });
 }
 
+const ADMIN_PRIVACY_KEY = "ADMIN_PRIVACY_MODE";
+
 /**
  * One whole-value write of the instance admin privacy mode (Phase 277, RBAC-03,
  * D-03/D-04) through `PUT /api/system/settings/admin-privacy`. The 200 body is
  * the stored `{ mode }` echo, untrusted input validated with the shared
  * `adminPrivacyModeSchema`: an invalid echo is a failure, so the panel shows
- * `saveError`. The settings read is invalidated and the promise returned, so
- * `isPending` covers the refetch and the panel can disable Save until the
- * baseline has caught up.
+ * `saveError`. The validated echo seeds the cached `ADMIN_PRIVACY_MODE` entry
+ * (preserving `readOnly`/`envOverridden`, upserting when absent) before the
+ * settings read is invalidated, so a failed post-save refetch keeps the saved
+ * mode instead of snapping back to the stale baseline. The invalidation
+ * promise is returned, so `isPending` still covers the refetch (G-277-4).
  */
 export function useUpdateAdminPrivacy() {
   const client = useQueryClient();
@@ -186,6 +190,26 @@ export function useUpdateAdminPrivacy() {
       if (!mode.success) throw new Error("Invalid admin privacy echo");
       return { mode: mode.data };
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.systemSettings.all }),
+    onSuccess: ({ mode }) => {
+      client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, (current) => {
+        const entries = current ?? [];
+        let found = false;
+        const next = entries.map((entry) => {
+          if (entry.key !== ADMIN_PRIVACY_KEY) return entry;
+          found = true;
+          return { ...entry, value: mode };
+        });
+        if (!found) {
+          next.push({
+            key: ADMIN_PRIVACY_KEY,
+            value: mode,
+            readOnly: false,
+            envOverridden: false,
+          });
+        }
+        return next;
+      });
+      return client.invalidateQueries({ queryKey: queryKeys.systemSettings.all });
+    },
   });
 }
