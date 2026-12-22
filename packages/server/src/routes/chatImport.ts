@@ -48,7 +48,8 @@ router.post("/:workspaceId/chats/import/preview", requireWorkspaceWriteAccess(),
       return;
     }
 
-    const preview = generateImportPreview(data);
+    const userRoles = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
+    const preview = await generateImportPreview(data, { userRoles });
     if ("error" in preview) {
       res.status(400).json(preview);
       return;
@@ -103,7 +104,8 @@ router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(),
       return;
     }
 
-    const result = await importChats(workspaceId, userId, data, format);
+    const userRoles = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
+    const result = await importChats(workspaceId, userId, data, format, { userRoles });
     res.json(result);
   } catch (err: unknown) {
     sendInternalServerError(res, err);

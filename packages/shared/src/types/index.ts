@@ -496,7 +496,7 @@ export interface ChatExportMessage {
 }
 
 export interface ChatImportPreview {
-  format: "chatgpt" | "claude" | "openwebui" | "generic";
+  format: "simmetric" | "chatgpt" | "claude" | "openwebui" | "generic";
   chats: { title: string; messageCount: number }[];
   warnings: { type: string; count: number }[];
 }

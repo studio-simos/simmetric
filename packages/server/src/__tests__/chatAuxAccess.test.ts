@@ -355,7 +355,7 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
     privacyMode = "full";
     const res = await confirmImport();
     expect(res.status).toBe(200);
-    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "admin-1", importPayload, "generic");
+    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "admin-1", importPayload, "generic", { userRoles: ["admin"] });
   });
 
   it("granted editor proceeds to importChats", async () => {
@@ -363,7 +363,7 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
     grants.set("user-1:" + WS_ID, "editor");
     const res = await confirmImport();
     expect(res.status).toBe(200);
-    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic");
+    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic", { userRoles: [] });
   });
 });
 

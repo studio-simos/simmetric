@@ -170,7 +170,7 @@ const chatExportQuerySchema = z.object({
 });
 
 const chatImportPreviewSchema = z.object({
-  format: z.enum(["chatgpt", "claude", "openwebui", "generic"]).optional(),
+  format: z.enum(["simmetric", "chatgpt", "claude", "openwebui", "generic"]).optional(),
 });
 
 export const editMessageSchema = z.object({

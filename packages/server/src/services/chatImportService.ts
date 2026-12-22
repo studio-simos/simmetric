@@ -13,11 +13,27 @@ import prisma from "../utils/prisma";
  * Detect the import format based on structural sniffing of the JSON data.
  * Returns the format string or null if unrecognized.
  */
-export function detectImportFormat(data: unknown): "chatgpt" | "claude" | "openwebui" | "generic" | null {
+export function detectImportFormat(data: unknown): "simmetric" | "chatgpt" | "claude" | "openwebui" | "generic" | null {
   if (data === null || data === undefined) return null;
 
-  // Normalize: if single ChatGPT conversation (object with mapping), wrap in array
   if (typeof data === "object" && !Array.isArray(data) && data !== null) {
+    // Simmetric export format (D-03): workspace export or single-chat export
+    // wrapper `{ chats: [...] }`. Each element must carry a `messages` array;
+    // an empty `chats: []` (empty workspace export) is valid with 0 chats.
+    const chats = (data as Record<string, unknown>).chats;
+    if (Array.isArray(chats)) {
+      const firstChat = chats[0];
+      if (
+        chats.length === 0 ||
+        (typeof firstChat === "object" &&
+          firstChat !== null &&
+          Array.isArray((firstChat as Record<string, unknown>).messages))
+      ) {
+        return "simmetric";
+      }
+    }
+
+    // Normalize: if single ChatGPT conversation (object with mapping), wrap in array
     if ("mapping" in (data as Record<string, unknown>)) {
       data = [data];
     }
@@ -58,10 +74,21 @@ export function detectImportFormat(data: unknown): "chatgpt" | "claude" | "openw
 
 // ===== Parsers =====
 
+interface ParsedMessage {
+  role: string;
+  content: string;
+  timestamp?: string;
+  model?: string | null;
+}
+
 interface ParsedChat {
   title: string;
-  messages: { role: string; content: string }[];
+  messages: ParsedMessage[];
   attachmentCount: number;
+  folderName: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  skippedMessageCount: number;
 }
 
 /**
@@ -76,7 +103,7 @@ export function parseChatGPT(data: ImportElement[]): ParsedChat[] {
     const title = (element.title as string) || "Untitled Chat";
     let attachmentCount = 0;
 
-    const messages: { role: string; content: string }[] = [];
+    const messages: ParsedMessage[] = [];
     const mapping = (element.mapping as Record<string, ImportElement>) || {};
 
     for (const node of Object.values(mapping)) {
@@ -105,7 +132,7 @@ export function parseChatGPT(data: ImportElement[]): ParsedChat[] {
       }
     }
 
-    return { title, messages, attachmentCount };
+    return { title, messages, attachmentCount, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
   });
 }
 
@@ -118,7 +145,7 @@ export function parseClaude(data: ImportElement[]): ParsedChat[] {
     const title = (element.name as string) || "Untitled Chat";
     let attachmentCount = 0;
 
-    const messages: { role: string; content: string }[] = [];
+    const messages: ParsedMessage[] = [];
     const chatMessages = (element.chat_messages as Array<{ sender?: string; text?: unknown; attachments?: unknown[] }>) || [];
 
     for (const msg of chatMessages) {
@@ -144,7 +171,7 @@ export function parseClaude(data: ImportElement[]): ParsedChat[] {
       }
     }
 
-    return { title, messages, attachmentCount };
+    return { title, messages, attachmentCount, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
   });
 }
 
@@ -157,7 +184,7 @@ export function parseOpenWebUI(data: ImportElement[]): ParsedChat[] {
     const title = (element.title as string) || "Untitled Chat";
     let attachmentCount = 0;
 
-    const messages: { role: string; content: string }[] = [];
+    const messages: ParsedMessage[] = [];
     const msgs = (element.messages as Array<{ role: string; content: unknown }>) || [];
 
     for (const msg of msgs) {
@@ -175,7 +202,7 @@ export function parseOpenWebUI(data: ImportElement[]): ParsedChat[] {
       }
     }
 
-    return { title, messages, attachmentCount };
+    return { title, messages, attachmentCount, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
   });
 }
 
@@ -186,7 +213,7 @@ export function parseOpenWebUI(data: ImportElement[]): ParsedChat[] {
 export function parseGeneric(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement, index: number) => {
     const title = (element.title as string) || `Imported Chat ${index + 1}`;
-    const messages: { role: string; content: string }[] = [];
+    const messages: ParsedMessage[] = [];
     // D-08: `element.messages` is `unknown` (ImportElement is a string-keyed
     // record). Narrow to the generic-format message array shape — `role` +
     // `content` are both optional at the parse boundary; the guards below
@@ -209,25 +236,104 @@ export function parseGeneric(data: ImportElement[]): ParsedChat[] {
       }
     }
 
-    return { title, messages, attachmentCount: 0 };
+    return { title, messages, attachmentCount: 0, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
+  });
+}
+
+/**
+ * Parse Simmetric export format (D-03).
+ * Each element is a ChatExportItem from the `{ chats: [...] }` export wrapper.
+ * Preserves title, system role, order, timestamps and model while counting
+ * messages that are dropped for unsupported roles or non-string/empty content.
+ */
+export function parseSimmetric(chats: ImportElement[]): ParsedChat[] {
+  return chats.map((element: ImportElement) => {
+    const rawTitle = typeof element.title === "string" ? element.title.trim() : "";
+    const title = rawTitle.slice(0, 200) || "Untitled Chat";
+    const folderName =
+      typeof element.folderName === "string" && element.folderName.length > 0
+        ? element.folderName
+        : null;
+    const createdAt = typeof element.createdAt === "string" ? element.createdAt : null;
+    const updatedAt = typeof element.updatedAt === "string" ? element.updatedAt : null;
+
+    let skippedMessageCount = 0;
+    const messages: ParsedMessage[] = [];
+    const rawMessages = Array.isArray(element.messages) ? element.messages : [];
+
+    for (const raw of rawMessages) {
+      if (typeof raw !== "object" || raw === null) {
+        skippedMessageCount++;
+        continue;
+      }
+      const msg = raw as { role?: unknown; content?: unknown; timestamp?: unknown; model?: unknown };
+      const role = msg.role;
+      const content = msg.content;
+      if (
+        (role !== "user" && role !== "assistant" && role !== "system") ||
+        typeof content !== "string" ||
+        content.trim().length === 0
+      ) {
+        skippedMessageCount++;
+        continue;
+      }
+
+      const parsed: ParsedMessage = {
+        role,
+        content,
+        model: typeof msg.model === "string" && msg.model.length > 0 ? msg.model : null,
+      };
+      if (typeof msg.timestamp === "string") {
+        parsed.timestamp = msg.timestamp;
+      }
+      messages.push(parsed);
+    }
+
+    return {
+      title,
+      messages,
+      attachmentCount: 0,
+      folderName,
+      createdAt,
+      updatedAt,
+      skippedMessageCount,
+    };
   });
 }
 
 // ===== Preview & Import =====
 
+const UNRECOGNIZED_FORMAT_ERROR =
+  "Unrecognized import format. Supported formats: Simmetric export, ChatGPT, Claude, Open WebUI, and generic JSON.";
+
+function resolveImportItems(data: unknown, format: string): ImportElement[] {
+  if (format === "simmetric") {
+    const chats = (data as Record<string, unknown> | null)?.chats;
+    return Array.isArray(chats) ? (chats as ImportElement[]) : [];
+  }
+  return data as ImportElement[];
+}
+
 /**
  * Generate an import preview showing detected format, chat count, message count, and warnings.
  * Returns preview object or error object.
  */
-export function generateImportPreview(data: unknown): { format: string; chats: { title: string; messageCount: number }[]; warnings: { type: string; count: number }[] } | { error: string } {
+export async function generateImportPreview(
+  data: unknown,
+  options?: { userRoles?: string[] },
+): Promise<{ format: string; chats: { title: string; messageCount: number }[]; warnings: { type: string; count: number }[] } | { error: string }> {
+  void options;
   const format = detectImportFormat(data);
   if (!format) {
-    return { error: "Unrecognized import format. Supported formats: ChatGPT, Claude, Open WebUI, and generic JSON." };
+    return { error: UNRECOGNIZED_FORMAT_ERROR };
   }
 
   let parsedChats: ParsedChat[];
-  const dataArray = data as ImportElement[];
+  const dataArray = resolveImportItems(data, format);
   switch (format) {
+    case "simmetric":
+      parsedChats = parseSimmetric(dataArray);
+      break;
     case "chatgpt":
       parsedChats = parseChatGPT(dataArray);
       break;
@@ -241,7 +347,7 @@ export function generateImportPreview(data: unknown): { format: string; chats: {
       parsedChats = parseGeneric(dataArray);
       break;
     default:
-      return { error: "Unrecognized import format. Supported formats: ChatGPT, Claude, Open WebUI, and generic JSON." };
+      return { error: UNRECOGNIZED_FORMAT_ERROR };
   }
 
   const totalAttachmentCount = parsedChats.reduce((sum, c) => sum + c.attachmentCount, 0);
@@ -258,10 +364,20 @@ export function generateImportPreview(data: unknown): { format: string; chats: {
  * Creates new Chat and ChatMessage records with new UUIDs per D-13.
  * Skips chats that fail to import and reports the count.
  */
-export async function importChats(workspaceId: string, userId: string, data: unknown, format: string): Promise<{ imported: number; skipped: number }> {
+export async function importChats(
+  workspaceId: string,
+  userId: string,
+  data: unknown,
+  format: string,
+  options?: { userRoles?: string[] },
+): Promise<{ imported: number; skipped: number }> {
+  void options;
   let parsedChats: ParsedChat[];
-  const dataArray = data as ImportElement[];
+  const dataArray = resolveImportItems(data, format);
   switch (format) {
+    case "simmetric":
+      parsedChats = parseSimmetric(dataArray);
+      break;
     case "chatgpt":
       parsedChats = parseChatGPT(dataArray);
       break;
@@ -289,25 +405,27 @@ export async function importChats(workspaceId: string, userId: string, data: unk
 
     try {
       const chatId = uuidv4();
+      const baseTime = new Date();
       await prisma.$transaction(
         [
           prisma.chat.create({
             data: {
               id: chatId,
               workspaceId,
-              name: parsedChat.title,
+              name: parsedChat.title.slice(0, 200),
               folderId: null,
               // Phase 274 (D-03): deterministic owner stamp — the importing user.
               createdBy: userId,
             },
           }),
-          ...parsedChat.messages.map((msg) =>
+          ...parsedChat.messages.map((msg, index) =>
             prisma.chatMessage.create({
               data: {
                 id: uuidv4(),
                 chatId,
                 role: msg.role,
                 content: msg.content,
+                createdAt: new Date(baseTime.getTime() + index),
               },
             })
           ),

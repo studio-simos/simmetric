@@ -23,10 +23,13 @@ jest.mock("../utils/prisma", () => ({
   },
 }));
 
-jest.mock("uuid", () => ({
-  __esModule: true,
-  v4: jest.fn(() => "test-import-uuid"),
-}));
+jest.mock("uuid", () => {
+  let counter = 0;
+  return {
+    __esModule: true,
+    v4: jest.fn(() => `test-import-uuid-${++counter}`),
+  };
+});
 
 import prisma from "../utils/prisma";
 import {
@@ -35,6 +38,7 @@ import {
   parseClaude,
   parseOpenWebUI,
   parseGeneric,
+  parseSimmetric,
   generateImportPreview,
   importChats,
 } from "../services/chatImportService";
@@ -82,6 +86,32 @@ describe("detectImportFormat", () => {
 
   it("returns null when array[0] is non-object", () => {
     expect(detectImportFormat(["not-an-object"])).toBeNull();
+  });
+
+  it("returns 'simmetric' for a workspace export wrapper", () => {
+    expect(
+      detectImportFormat({ chats: [{ title: "A", messages: [{ role: "user", content: "hi" }] }] }),
+    ).toBe("simmetric");
+  });
+
+  it("returns 'simmetric' for a single-chat export wrapper", () => {
+    expect(
+      detectImportFormat({
+        exportDate: "2026-01-01T00:00:00.000Z",
+        version: "1.0",
+        workspace: { name: "WS" },
+        chats: [{ id: "c1", title: "A", messages: [] }],
+      }),
+    ).toBe("simmetric");
+  });
+
+  it("returns 'simmetric' for { chats: [] }", () => {
+    expect(detectImportFormat({ chats: [] })).toBe("simmetric");
+  });
+
+  it("returns null for { chats: 'x' } and { chats: [{}] }", () => {
+    expect(detectImportFormat({ chats: "x" })).toBeNull();
+    expect(detectImportFormat({ chats: [{}] })).toBeNull();
   });
 });
 
@@ -230,23 +260,110 @@ describe("parseGeneric", () => {
   });
 });
 
-// ===== generateImportPreview (pure) =====
-describe("generateImportPreview", () => {
-  it("returns error for unrecognized format", () => {
-    const result = generateImportPreview([{ unknown: "shape" }]);
-    expect(result).toHaveProperty("error");
-    expect((result as { error: string }).error).toContain("Unrecognized import format");
+// ===== parseSimmetric (pure) =====
+describe("parseSimmetric", () => {
+  it("preserves message order and the system role", () => {
+    const data = [
+      {
+        title: "  Round Trip  ",
+        folderName: "Work",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:05:00.000Z",
+        messages: [
+          { role: "system", content: "You are helpful", timestamp: "2026-01-01T00:00:01.000Z", model: null },
+          { role: "user", content: "Hello", timestamp: "2026-01-01T00:00:02.000Z", model: null },
+          { role: "assistant", content: "Hi there", timestamp: "2026-01-01T00:00:03.000Z", model: "gpt-4o" },
+        ],
+      },
+    ];
+
+    const result = parseSimmetric(data);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].title).toBe("Round Trip");
+    expect(result[0].folderName).toBe("Work");
+    expect(result[0].createdAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(result[0].updatedAt).toBe("2026-01-01T00:05:00.000Z");
+    expect(result[0].messages).toEqual([
+      { role: "system", content: "You are helpful", timestamp: "2026-01-01T00:00:01.000Z", model: null },
+      { role: "user", content: "Hello", timestamp: "2026-01-01T00:00:02.000Z", model: null },
+      { role: "assistant", content: "Hi there", timestamp: "2026-01-01T00:00:03.000Z", model: "gpt-4o" },
+    ]);
+    expect(result[0].skippedMessageCount).toBe(0);
   });
 
-  it("returns format, chats, and warnings for ChatGPT format", () => {
+  it("caps titles at 200 characters and falls back to 'Untitled Chat'", () => {
+    const result = parseSimmetric([
+      { title: "x".repeat(250), messages: [] },
+      { title: "   ", messages: [] },
+    ]);
+
+    expect(result[0].title).toHaveLength(200);
+    expect(result[1].title).toBe("Untitled Chat");
+  });
+
+  it("counts unsupported roles and non-string/empty content in skippedMessageCount", () => {
+    const result = parseSimmetric([
+      {
+        messages: [
+          { role: "tool", content: "nope" },
+          { role: "user", content: 42 },
+          { role: "user", content: "   " },
+          { role: "user", content: "kept" },
+        ],
+      },
+    ]);
+
+    expect(result[0].skippedMessageCount).toBe(3);
+    expect(result[0].messages).toEqual([
+      { role: "user", content: "kept", model: null },
+    ]);
+  });
+});
+
+// ===== generateImportPreview (async) =====
+describe("generateImportPreview", () => {
+  it("returns error for unrecognized format", async () => {
+    const result = await generateImportPreview([{ unknown: "shape" }]);
+    expect(result).toHaveProperty("error");
+    const error = (result as { error: string }).error;
+    expect(error).toContain("Unrecognized import format");
+    expect(error).toContain("Simmetric export");
+    expect(error).toContain("ChatGPT, Claude, Open WebUI, and generic JSON");
+  });
+
+  it("returns format, chats, and warnings for ChatGPT format", async () => {
     const data = [{ mapping: { n1: { message: { author: { role: "user" }, content: { parts: ["hi"] } } } } }];
-    const result = generateImportPreview(data);
+    const result = await generateImportPreview(data);
 
     expect(result).toHaveProperty("format");
     const r = result as { format: string; chats: unknown[]; warnings: { type: string; count: number }[] };
     expect(r.format).toBe("chatgpt");
     expect(r.chats.length).toBe(1);
     expect(r.warnings[0].type).toBe("attachments_skipped");
+  });
+
+  it("returns a simmetric preview (async, accepts options) with 0 chats for { chats: [] }", async () => {
+    const data = {
+      chats: [
+        {
+          title: "Exported",
+          messages: [
+            { role: "user", content: "hi" },
+            { role: "assistant", content: "hello" },
+          ],
+        },
+      ],
+    };
+    const result = await generateImportPreview(data, { userRoles: ["user"] });
+    const r = result as { format: string; chats: { title: string; messageCount: number }[] };
+    expect(r.format).toBe("simmetric");
+    expect(r.chats).toEqual([{ title: "Exported", messageCount: 2 }]);
+
+    const empty = await generateImportPreview({ chats: [] }, { userRoles: [] });
+    const e = empty as { format: string; chats: unknown[] };
+    expect(e.format).toBe("simmetric");
+    expect(e.chats).toEqual([]);
   });
 });
 
@@ -292,5 +409,41 @@ describe("importChats", () => {
 
     expect(result.imported).toBe(0);
     expect(result.skipped).toBe(1);
+  });
+
+  it("imports a simmetric round-trip with fresh ids and ordered message createdAt", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const data = {
+      chats: [
+        {
+          id: "exported-chat-id",
+          title: "Round trip",
+          messages: [
+            { role: "system", content: "sys" },
+            { role: "user", content: "first" },
+            { role: "assistant", content: "second" },
+          ],
+        },
+      ],
+    };
+
+    const result = await importChats("ws-1", "user-1", data, "simmetric", { userRoles: [] });
+
+    expect(result).toEqual({ imported: 1, skipped: 0 });
+    const chatData = mockPrisma.chat.create.mock.calls[0][0].data;
+    expect(chatData.id).not.toBe("exported-chat-id");
+    expect(chatData.createdBy).toBe("user-1");
+    expect(chatData.name).toBe("Round trip");
+
+    const messageData = mockPrisma.chatMessage.create.mock.calls.map(
+      (call: unknown[]) => (call[0] as { data: { id: string; role: string; content: string; createdAt: Date } }).data,
+    );
+    expect(messageData).toHaveLength(3);
+    expect(messageData[0].role).toBe("system");
+    expect(messageData[0].id).not.toBe(messageData[1].id);
+    expect(messageData[1].id).not.toBe(messageData[2].id);
+    expect(messageData[0].createdAt.getTime()).toBeLessThan(messageData[1].createdAt.getTime());
+    expect(messageData[1].createdAt.getTime()).toBeLessThan(messageData[2].createdAt.getTime());
+    expect(messageData.map((m) => m.content)).toEqual(["sys", "first", "second"]);
   });
 });
