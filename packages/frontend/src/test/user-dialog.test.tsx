@@ -153,6 +153,118 @@ describe("UserDialog", () => {
     expect(screen.queryByLabelText("Password")).toBeNull();
   });
 
+  it("in creazione non mostra il campo dei sottoutenti massimi", async () => {
+    renderDialog();
+    expect(await screen.findByLabelText("Nome utente")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Sottoutenti massimi")).toBeNull();
+  });
+
+  it("in modifica precompila il tetto con null come campo vuoto", async () => {
+    renderDialog(bruno);
+    expect(await screen.findByLabelText("Sottoutenti massimi")).toHaveProperty("value", "");
+  });
+
+  it("in modifica precompila il tetto con zero", async () => {
+    renderDialog({ ...bruno, maxSponsoredUsers: 0 });
+    expect(await screen.findByLabelText("Sottoutenti massimi")).toHaveProperty("value", "0");
+  });
+
+  it("in modifica precompila il tetto con un intero positivo", async () => {
+    renderDialog({ ...bruno, maxSponsoredUsers: 5 });
+    expect(await screen.findByLabelText("Sottoutenti massimi")).toHaveProperty("value", "5");
+  });
+
+  it("con il campo vuoto invia null e non zero", async () => {
+    const { onClose } = renderDialog(bruno);
+    await screen.findByLabelText("Sottoutenti massimi");
+    await screen.findByRole("radio", { name: "Amministratore" });
+    fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const [url, init] = postTo("/users/u2")[0] as [string, RequestInit];
+    expect(url).toBe("/api/users/u2");
+    expect(JSON.parse(String(init.body))).toEqual({
+      username: "bruno",
+      email: "bruno@b.it",
+      maxSponsoredUsers: null,
+    });
+  });
+
+  it("invia il numero intero scritto nel campo", async () => {
+    const { onClose } = renderDialog(bruno);
+    fireEvent.change(await screen.findByLabelText("Sottoutenti massimi"), {
+      target: { value: "5" },
+    });
+    await screen.findByRole("radio", { name: "Amministratore" });
+    fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const [, init] = postTo("/users/u2")[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))["maxSponsoredUsers"]).toBe(5);
+  });
+
+  it("accetta zero come tetto esplicito", async () => {
+    const { onClose } = renderDialog(bruno);
+    fireEvent.change(await screen.findByLabelText("Sottoutenti massimi"), {
+      target: { value: "0" },
+    });
+    await screen.findByRole("radio", { name: "Amministratore" });
+    fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const [, init] = postTo("/users/u2")[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))["maxSponsoredUsers"]).toBe(0);
+  });
+
+  it.each(["-1", "3.5", "1e3"])("rifiuta %s e non invia nulla", async (bad) => {
+    const { onClose } = renderDialog(bruno);
+    fireEvent.change(await screen.findByLabelText("Sottoutenti massimi"), {
+      target: { value: bad },
+    });
+    await screen.findByRole("radio", { name: "Amministratore" });
+    fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Inserisci un numero intero maggiore o uguale a 0, oppure lascia vuoto il campo.",
+    );
+    expect(postTo("/users/u2")).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("rifiuta un valore non numerico e non invia nulla", async () => {
+    const { onClose } = renderDialog(bruno);
+    const input = await screen.findByLabelText("Sottoutenti massimi");
+    await screen.findByRole("radio", { name: "Amministratore" });
+    // jsdom sanitizes a number input's invalid value to "", so bypass the
+    // sanitizer the way a programmatic or autofill draft could carry it.
+    Object.defineProperty(input, "value", { configurable: true, get: () => "abc" });
+    fireEvent.change(input);
+    fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Inserisci un numero intero maggiore o uguale a 0, oppure lascia vuoto il campo.",
+    );
+    expect(postTo("/users/u2")).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("durante il salvataggio mantiene il valore e disabilita i pulsanti", async () => {
+    renderDialog(bruno, (url, init) => {
+      if (url === "/api/users/u2" && init.method === "PUT") {
+        return new Promise<Response>(() => {}) as unknown as Response;
+      }
+      return undefined;
+    });
+    const input = await screen.findByLabelText("Sottoutenti massimi");
+    fireEvent.change(input, { target: { value: "5" } });
+    await screen.findByRole("radio", { name: "Amministratore" });
+    fireEvent.click(screen.getByRole("button", { name: "Salva modifiche" }));
+
+    expect(await screen.findByRole("button", { name: "Salvataggio…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Annulla" })).toBeDisabled();
+    expect(input).toHaveProperty("value", "5");
+  });
+
   it("cambia il ruolo revocando il vecchio e assegnando il nuovo", async () => {
     const { onClose } = renderDialog(bruno);
     fireEvent.click(await screen.findByRole("radio", { name: "Editor" }));

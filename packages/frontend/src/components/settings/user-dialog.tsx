@@ -49,6 +49,9 @@ export function UserDialog({ user, onClose }: { user: AdminUser | null; onClose:
 
   const [username, setUsername] = useState(user?.username ?? "");
   const [email, setEmail] = useState(user?.email ?? "");
+  const [maxSponsoredUsers, setMaxSponsoredUsers] = useState(
+    user?.maxSponsoredUsers == null ? "" : String(user.maxSponsoredUsers),
+  );
   const [password, setPassword] = useState("");
   const [roleId, setRoleId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +85,20 @@ export function UserDialog({ user, onClose }: { user: AdminUser | null; onClose:
       return;
     }
 
+    let parsedCeiling: number | null = null;
+    if (user) {
+      const raw = maxSponsoredUsers.trim();
+      if (raw === "") {
+        // Empty clears the ceiling to null; the server treats it as 0 fail-closed.
+        parsedCeiling = null;
+      } else if (/^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))) {
+        parsedCeiling = Number(raw);
+      } else {
+        setError(t("settings.users.dialog.maxSponsoredUsersInvalid"));
+        return;
+      }
+    }
+
     setError(null);
     setSaving(true);
     try {
@@ -90,7 +107,7 @@ export function UserDialog({ user, onClose }: { user: AdminUser | null; onClose:
           id: user.id,
           username: name,
           email: mail,
-          maxSponsoredUsers: user.maxSponsoredUsers,
+          maxSponsoredUsers: parsedCeiling,
         });
         const held = new Set(user.roles.map((role) => role.id));
         const assign = selectedRoleId && !held.has(selectedRoleId) ? [selectedRoleId] : [];
@@ -189,6 +206,28 @@ export function UserDialog({ user, onClose }: { user: AdminUser | null; onClose:
               />
             </div>
           )}
+
+          {user ? (
+            <div className="space-y-2">
+              <Label htmlFor="user-max-sponsored-users">
+                {t("settings.users.dialog.maxSponsoredUsers")}
+              </Label>
+              <Input
+                id="user-max-sponsored-users"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                step={1}
+                value={maxSponsoredUsers}
+                onChange={(event) => setMaxSponsoredUsers(event.target.value)}
+                aria-describedby="user-max-sponsored-users-hint"
+                autoComplete="off"
+              />
+              <p id="user-max-sponsored-users-hint" className="text-xs text-muted-foreground">
+                {t("settings.users.dialog.maxSponsoredUsersHint")}
+              </p>
+            </div>
+          ) : null}
 
           {rolesQuery.isError ? (
             <div className="space-y-2">
