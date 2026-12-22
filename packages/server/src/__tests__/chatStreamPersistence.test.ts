@@ -79,6 +79,11 @@ jest.mock("../filters/plugins/dlp", () => {
   };
 });
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
+// Phase 276 (SEARCH-01, D-02): mock the shared search helper so the streaming
+// chat writes never depend on ftsService constants or $executeRaw.
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("../services/wikiLinkService", () => ({
@@ -121,6 +126,7 @@ import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { runAgentStreaming } from "../agent/orchestrator";
 import { logEvent } from "../services/eventLogService";
+import { indexChatMessageVector } from "../services/chatSearchService";
 import { getAndClearDlpMatches } from "../filters/plugins/dlp";
 import { generateTestToken } from "./helpers/mockAuth";
 
@@ -164,7 +170,11 @@ function seedPrismaForStream() {
     id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
     createdBy: "admin-001", deletedAt: null,
   });
-  (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
+  (prisma.chatMessage.create as jest.Mock).mockImplementation(
+    async ({ data }: { data: { role: string } }) => ({
+      id: data.role === "user" ? "user-msg-1" : "assistant-msg-1",
+    }),
+  );
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
   // Phase 185 (185-01 tracer): workspaceRoutes mounts tenantContextMiddleware
   // for the whole /api/workspaces prefix — seed a live membership so the
@@ -211,6 +221,11 @@ describe("chat/stream — assistant message persistence (truncation regression)"
     // Explicit guard against the regression: content must be longer than the
     // 64-char holdback tail (the bug saved ~64 chars).
     expect(assistantCall!.data.content.length).toBeGreaterThan(64);
+    // Phase 276 (SEARCH-01, D-02): both persisted rows are indexed via the
+    // shared helper with their created ids.
+    const indexMock = indexChatMessageVector as jest.Mock;
+    expect(indexMock).toHaveBeenCalledWith("user-msg-1");
+    expect(indexMock).toHaveBeenCalledWith("assistant-msg-1");
   });
 
   // quick 260829-m6p: dlp.output_match must carry the matches from the WHOLE
