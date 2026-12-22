@@ -83,6 +83,12 @@ jest.mock("../services/chatArchiveService", () => ({
   linkArchive: jest.fn(),
 }));
 
+// Phase 276 (SEARCH-01, D-02): mock the shared search helper so chat writes
+// never depend on ftsService constants or $executeRaw.
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
+
 jest.mock("../services/tokenUsageAggregationService", () => ({
   getChatCost: jest.fn(),
   getWorkspaceCostSince: jest.fn(),
@@ -92,6 +98,7 @@ import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { linkArchive } from "../services/chatArchiveService";
+import { indexChatMessageVector } from "../services/chatSearchService";
 import { getChatCost, getWorkspaceCostSince } from "../services/tokenUsageAggregationService";
 import chatCrudRoutes from "../routes/chatCrud";
 import chatExportRoutes from "../routes/chatExport";
@@ -411,6 +418,9 @@ describe("chatCrud — accessible responses and privacy-mode admin handling", ()
     expect(editRes.status).toBe(200);
     expect(editRes.body.content).toBe("Edited");
     expect(editRes.body.metadata).toBeNull();
+    // Phase 276 (SEARCH-01, D-02): the edited message is re-indexed via the
+    // shared helper with the updated message id.
+    expect(indexChatMessageVector).toHaveBeenCalledWith(MSG_ID);
 
     const deleteRes = await authed(
       request(app).delete(`/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MSG_ID}`),

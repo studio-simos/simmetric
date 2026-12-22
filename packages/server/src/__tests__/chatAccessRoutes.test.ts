@@ -84,6 +84,11 @@ jest.mock("../filters/plugins/dlp", () => {
   };
 });
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
+// Phase 276 (SEARCH-01, D-02): mock the shared search helper so chat writes
+// never depend on ftsService constants or $executeRaw.
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
 jest.mock("../services/wikiLinkService", () => ({
@@ -138,6 +143,7 @@ jest.mock("../middleware/rbac", () => ({
 import prisma from "../utils/prisma";
 import { runAgent, runAgentStreaming } from "../agent/orchestrator";
 import { getSetting } from "../services/systemConfigService";
+import { indexChatMessageVector } from "../services/chatSearchService";
 import chatRoutes, { handleChatStream } from "../routes/chat";
 
 const resolveWorkspaceRole = require("../middleware/rbac").resolveWorkspaceRole as jest.Mock;
@@ -275,7 +281,11 @@ beforeEach(() => {
     archiveId: null,
     ...data,
   }));
-  (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "msg-1" });
+  (prisma.chatMessage.create as jest.Mock).mockImplementation(
+    ({ data }: { data: Record<string, unknown> }) => ({
+      id: `${String(data.role ?? "msg")}-msg-1`,
+    }),
+  );
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.document.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.archive.findMany as jest.Mock).mockResolvedValue([]);
@@ -345,6 +355,10 @@ describe("chat creation/continuation — supplied chatId rule (D-05)", () => {
     expect(prisma.chat.create).toHaveBeenCalledTimes(1);
     const createArg = (prisma.chat.create as jest.Mock).mock.calls[0][0];
     expect(createArg.data.createdBy).toBe("user-1");
+    // Phase 276 (SEARCH-01, D-02): the created user and assistant rows are
+    // indexed via the shared helper with their created ids.
+    expect(indexChatMessageVector).toHaveBeenCalledWith("user-msg-1");
+    expect(indexChatMessageVector).toHaveBeenCalledWith("assistant-msg-1");
   });
 });
 
