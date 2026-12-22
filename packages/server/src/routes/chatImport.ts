@@ -21,7 +21,7 @@ import { resolveAccessContext, resolveChatWorkspaceRole } from "../services/acce
 import multer, { MulterError } from "multer";
 import { sendInternalServerError } from "../utils/httpError";
 
-export const IMPORT_MAX_BYTES = 50 * 1024 * 1024;
+const IMPORT_MAX_BYTES = 50 * 1024 * 1024;
 const IMPORT_MAX_LABEL = "50MB";
 
 // Multer config for chat import uploads (50 MB limit per D-12).

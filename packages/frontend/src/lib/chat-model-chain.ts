@@ -14,7 +14,7 @@ import {
  * (`WorkspaceAgentConfig.providerId` / `.model`). `""` and the literal
  * `"default"` are the D-05 "no pin — follow the chain" sentinels.
  */
-export interface WorkspaceModelSelection {
+interface WorkspaceModelSelection {
   providerId: string | null;
   model: string | null;
 }

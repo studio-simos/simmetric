@@ -53,7 +53,7 @@ const EMPTY_PROVIDER_LIST: readonly string[] = [];
 const EMPTY_ARCHIVE_IDS: string[] = [];
 const NOOP_TOGGLE_ARCHIVE = (): void => {};
 
-export interface ComposerDraftScope {
+interface ComposerDraftScope {
   userId: string | null;
   workspaceId: string | null;
   chatId: string | null;
