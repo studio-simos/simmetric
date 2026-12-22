@@ -88,6 +88,12 @@ jest.mock("../services/systemConfigService", () => ({
   getSetting: jest.fn(),
 }));
 
+// Phase 276 (SEARCH-01, D-02): mock the shared search helper so chat writes
+// never depend on ftsService constants or $executeRaw.
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
+
 const mockScope = { scope: { visibleUserIds: null as string[] | null } };
 jest.mock("../services/visibilityScopeService", () => {
   const actual = jest.requireActual("../services/visibilityScopeService");
