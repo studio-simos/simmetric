@@ -665,3 +665,117 @@ describe("GET /api/documents — list projection and ACL omission", () => {
     expect(arg.where.OR[2].AND[0]).toEqual({ aclMode: "roles" });
   });
 });
+
+describe("Phase 278-05 — non-enumerating ACL parity and permission-only 403", () => {
+  function mockRolesEmptyRestrictedDocument(): void {
+    // Existing roles-mode document with zero ACL rows, the caller holding only
+    // a workspace viewer grant: the base grant passes and only the ACL denies.
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...creatorDocumentFixture,
+      aclMode: "roles",
+      workspace: {
+        ...creatorDocumentFixture.workspace,
+        project: { id: PROJECT_ID, createdBy: "other-user" },
+      },
+    });
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      id: WS_ID,
+      deletedAt: null,
+      project: { id: PROJECT_ID, createdBy: "other-user" },
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: regularUser.id,
+      workspaceId: WS_ID,
+      role: "viewer",
+    });
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
+  }
+
+  function assertByteIdentical404(a: any, b: any): void {
+    expect(a.status).toBe(b.status);
+    expect(a.statusCode).toBe(b.statusCode);
+    expect(Object.keys(a.body).sort()).toEqual(Object.keys(b.body).sort());
+    expect(Object.keys(a.body.error).sort()).toEqual(Object.keys(b.body.error).sort());
+    expect(errorEnvelopeWithoutRequestId(a.body)).toEqual(
+      errorEnvelopeWithoutRequestId(b.body),
+    );
+  }
+
+  it("GET: roles-empty restricted document and unknown id are byte-identical 404s", async () => {
+    const token = generateTestToken(regularUser.id);
+
+    (prisma.document.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const missing = await request(app)
+      .get(`/api/documents/${MISSING_ID}/acl`)
+      .set("Authorization", `Bearer ${token}`);
+
+    mockRolesEmptyRestrictedDocument();
+    const restricted = await request(app)
+      .get(ACL_PATH)
+      .set("Authorization", `Bearer ${token}`);
+
+    assertByteIdentical404(missing, restricted);
+    expect(restricted.body.error.code).toBe("document_not_found");
+    expect(restricted.body.error.message).toBe("Document not found");
+    expect(restricted.status).not.toBe(403);
+  });
+
+  it("PUT: roles-empty restricted document and unknown id are byte-identical 404s", async () => {
+    const token = generateTestToken(regularUser.id);
+    const body = { mode: "roles", roles: [] };
+
+    (prisma.document.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const missing = await request(app)
+      .put(`/api/documents/${MISSING_ID}/acl`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(body);
+
+    mockRolesEmptyRestrictedDocument();
+    const restricted = await request(app)
+      .put(ACL_PATH)
+      .set("Authorization", `Bearer ${token}`)
+      .send(body);
+
+    assertByteIdentical404(missing, restricted);
+    expect(restricted.body.error.code).toBe("document_not_found");
+    expect(restricted.body.error.message).toBe("Document not found");
+    expect(restricted.status).not.toBe(403);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("no 403 branch exists for ACL denial; 403 occurs only when requirePermission rejects", async () => {
+    const readToken = generateTestToken(regularUser.id);
+    const writeToken = generateTestToken(regularUser.id);
+
+    mockRolesEmptyRestrictedDocument();
+    const deniedGet = await request(app)
+      .get(ACL_PATH)
+      .set("Authorization", `Bearer ${readToken}`);
+    expect(deniedGet.status).toBe(404);
+    expect(deniedGet.body.error.code).toBe("document_not_found");
+
+    const deniedPut = await request(app)
+      .put(ACL_PATH)
+      .set("Authorization", `Bearer ${writeToken}`)
+      .send({ mode: "roles", roles: [] });
+    expect(deniedPut.status).toBe(404);
+    expect(deniedPut.body.error.code).toBe("document_not_found");
+
+    // 403 comes exclusively from the permission middleware, before any document
+    // access evaluation.
+    const noRead = await request(app)
+      .get(ACL_PATH)
+      .set("Authorization", `Bearer ${generateTestToken(noDocReadUser.id)}`);
+    expect(noRead.status).toBe(403);
+    expect(noRead.body).toEqual({ error: "Insufficient permissions" });
+
+    const noWrite = await request(app)
+      .put(ACL_PATH)
+      .set("Authorization", `Bearer ${generateTestToken(noDocWriteUser.id)}`)
+      .send({ mode: "roles", roles: [] });
+    expect(noWrite.status).toBe(403);
+    expect(noWrite.body).toEqual({ error: "Insufficient permissions" });
+  });
+});
