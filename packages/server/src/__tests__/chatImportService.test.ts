@@ -32,9 +32,24 @@ jest.mock("uuid", () => {
   };
 });
 
+jest.mock("../services/systemConfigService", () => ({
+  getSetting: jest.fn(),
+}));
+
+jest.mock("../services/dlpFilter", () => ({
+  scanContentAsync: jest.fn(),
+}));
+
+jest.mock("../services/eventLogService", () => ({
+  logEvent: jest.fn().mockResolvedValue(undefined),
+}));
+
 import fs from "node:fs";
 import path from "node:path";
 import prisma from "../utils/prisma";
+import { getSetting } from "../services/systemConfigService";
+import { scanContentAsync } from "../services/dlpFilter";
+import { logEvent } from "../services/eventLogService";
 import {
   detectImportFormat,
   parseChatGPT,
@@ -59,9 +74,27 @@ const createdMessageData = () =>
     (call: unknown[]) => (call[0] as { data: Record<string, unknown> }).data,
   );
 
+const getSettingMock = getSetting as jest.Mock;
+const scanContentAsyncMock = scanContentAsync as jest.Mock;
+const logEventMock = logEvent as jest.Mock;
+
+function configureDlp(opts: { enabled?: boolean; bypassRoles?: string[] } = {}): void {
+  getSettingMock.mockImplementation(async (key: string) => {
+    if (key === "DLP_ENABLED") return { value: opts.enabled ? "true" : "false" };
+    if (key === "DLP_BYPASS_ROLES") return { value: JSON.stringify(opts.bypassRoles ?? []) };
+    return { value: "" };
+  });
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockPrisma.chatFolder.findMany.mockResolvedValue([]);
+  configureDlp({ enabled: false, bypassRoles: [] });
+  scanContentAsyncMock.mockImplementation(async (text: string) => ({
+    hasMatch: false,
+    matches: [],
+    redactedText: text,
+  }));
 });
 
 // ===== detectImportFormat (pure) =====
@@ -677,6 +710,170 @@ describe("generateImportPreview", () => {
     const e = empty as { format: string; chats: unknown[] };
     expect(e.format).toBe("simmetric");
     expect(e.chats).toEqual([]);
+  });
+});
+
+// ===== DLP import gate (D-05) =====
+describe("DLP import gate", () => {
+  const dlpChat = {
+    chats: [
+      {
+        title: "Conversation",
+        messages: [
+          { role: "user", content: "email me at secret@example.com" },
+          { role: "assistant", content: "card 4111-1111-1111-1111" },
+        ],
+      },
+    ],
+  };
+
+  const mockScan = (): void => {
+    scanContentAsyncMock.mockImplementation(async (text: string) => {
+      let redactedText = text;
+      const matches: { type: string }[] = [];
+      if (text.includes("secret@example.com")) {
+        matches.push({ type: "email" }, { type: "email" });
+        redactedText = redactedText.replace("secret@example.com", "[REDACTED]");
+      }
+      if (text.includes("4111-1111-1111-1111")) {
+        matches.push({ type: "credit_card" });
+        redactedText = redactedText.replace("4111-1111-1111-1111", "[REDACTED]");
+      }
+      return { hasMatch: matches.length > 0, matches, redactedText };
+    });
+  };
+
+  it("enabled + no bypass: preview emits one aggregate dlp_redacted warning", async () => {
+    configureDlp({ enabled: true });
+    mockScan();
+
+    const result = await generateImportPreview(dlpChat, { userRoles: ["user"] });
+    const r = result as { warnings: { type: string; count: number }[] };
+
+    expect(r.warnings).toEqual([{ type: "dlp_redacted", count: 3 }]);
+    expect(scanContentAsyncMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("preview warning carries no matched text, content or DLP type names", async () => {
+    configureDlp({ enabled: true });
+    mockScan();
+
+    const result = await generateImportPreview(dlpChat, { userRoles: ["user"] });
+    const json = JSON.stringify(result);
+
+    expect(json).not.toContain("secret@example.com");
+    expect(json).not.toContain("4111-1111-1111-1111");
+    expect(json).not.toContain("email");
+    expect(json).not.toContain("credit_card");
+    expect(json).toContain("dlp_redacted");
+  });
+
+  it("confirm redacts stored content and logs sorted counts-only matchCounts", async () => {
+    configureDlp({ enabled: true });
+    mockScan();
+    mockPrisma.$transaction.mockResolvedValue([]);
+
+    const result = await importChats("ws-9", "user-9", dlpChat, "simmetric", { userRoles: ["user"] });
+
+    expect(result).toEqual({ imported: 1, skipped: 0 });
+    const msgs = createdMessageData();
+    expect(msgs[0].content).toBe("email me at [REDACTED]");
+    expect(msgs[1].content).toBe("card [REDACTED]");
+
+    expect(logEventMock).toHaveBeenCalledTimes(1);
+    expect(logEventMock).toHaveBeenCalledWith("dlp", "ws-9", "dlp.import_redacted", "user-9", {
+      matchCounts: [
+        { type: "credit_card", count: 1 },
+        { type: "email", count: 2 },
+      ],
+    });
+    const metadata = logEventMock.mock.calls[0][4];
+    expect(JSON.stringify(metadata)).not.toContain("secret@example.com");
+  });
+
+  it("bypass role stores verbatim with no warning and no audit", async () => {
+    configureDlp({ enabled: true, bypassRoles: ["dlp-bypass"] });
+    mockScan();
+
+    const preview = await generateImportPreview(dlpChat, { userRoles: ["dlp-bypass"] });
+    expect((preview as { warnings: unknown[] }).warnings).toEqual([]);
+    expect(scanContentAsyncMock).not.toHaveBeenCalled();
+
+    mockPrisma.$transaction.mockResolvedValue([]);
+    await importChats("ws-9", "user-9", dlpChat, "simmetric", { userRoles: ["dlp-bypass"] });
+
+    expect(createdMessageData()[0].content).toBe("email me at secret@example.com");
+    expect(logEventMock).not.toHaveBeenCalled();
+  });
+
+  it("DLP disabled stores verbatim with no warning and no audit", async () => {
+    configureDlp({ enabled: false });
+    mockScan();
+
+    const preview = await generateImportPreview(dlpChat, { userRoles: ["user"] });
+    expect((preview as { warnings: unknown[] }).warnings).toEqual([]);
+    expect(scanContentAsyncMock).not.toHaveBeenCalled();
+
+    mockPrisma.$transaction.mockResolvedValue([]);
+    await importChats("ws-9", "user-9", dlpChat, "simmetric", { userRoles: ["user"] });
+
+    expect(createdMessageData()[0].content).toBe("email me at secret@example.com");
+    expect(logEventMock).not.toHaveBeenCalled();
+  });
+
+  it("no matches emits no warning and no audit", async () => {
+    configureDlp({ enabled: true });
+
+    const preview = await generateImportPreview(dlpChat, { userRoles: ["user"] });
+    expect((preview as { warnings: unknown[] }).warnings).toEqual([]);
+    expect(scanContentAsyncMock).toHaveBeenCalledTimes(2);
+
+    mockPrisma.$transaction.mockResolvedValue([]);
+    await importChats("ws-9", "user-9", dlpChat, "simmetric", { userRoles: ["user"] });
+
+    expect(createdMessageData()[0].content).toBe("email me at secret@example.com");
+    expect(logEventMock).not.toHaveBeenCalled();
+  });
+
+  it("preview and confirm produce identical redaction counts", async () => {
+    configureDlp({ enabled: true });
+    mockScan();
+
+    const preview = await generateImportPreview(dlpChat, { userRoles: ["user"] });
+    const previewTotal = (preview as { warnings: { type: string; count: number }[] }).warnings.find(
+      (w) => w.type === "dlp_redacted",
+    )?.count;
+    expect(previewTotal).toBe(3);
+
+    mockPrisma.$transaction.mockResolvedValue([]);
+    await importChats("ws-9", "user-9", dlpChat, "simmetric", { userRoles: ["user"] });
+
+    const matchCounts = logEventMock.mock.calls[0][4].matchCounts as { type: string; count: number }[];
+    const confirmTotal = matchCounts.reduce((sum, entry) => sum + entry.count, 0);
+    expect(confirmTotal).toBe(previewTotal);
+    expect(scanContentAsyncMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("logs counts only for chats whose transaction succeeds", async () => {
+    configureDlp({ enabled: true });
+    mockScan();
+    mockPrisma.$transaction
+      .mockRejectedValueOnce(new Error("DB error"))
+      .mockResolvedValueOnce([]);
+
+    const data = {
+      chats: [
+        { title: "Fails", messages: [{ role: "user", content: "secret@example.com" }] },
+        { title: "Succeeds", messages: [{ role: "user", content: "4111-1111-1111-1111" }] },
+      ],
+    };
+
+    const result = await importChats("ws-9", "user-9", data, "simmetric", { userRoles: ["user"] });
+
+    expect(result).toEqual({ imported: 1, skipped: 1 });
+    expect(logEventMock).toHaveBeenCalledWith("dlp", "ws-9", "dlp.import_redacted", "user-9", {
+      matchCounts: [{ type: "credit_card", count: 1 }],
+    });
   });
 });
 

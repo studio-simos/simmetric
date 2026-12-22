@@ -6,6 +6,10 @@
 import { v4 as uuidv4 } from "uuid";
 import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
+import { getSetting } from "./systemConfigService";
+import { countByType, getDlpBypassRoles, type DlpMatchCount } from "../filters/plugins/dlp";
+import { scanContentAsync } from "./dlpFilter";
+import { logEvent } from "./eventLogService";
 
 // ===== Format Detection =====
 
@@ -501,6 +505,79 @@ export function parseSimmetric(chats: ImportElement[]): ParsedChat[] {
   });
 }
 
+// ===== DLP import gate (D-05) =====
+
+interface DlpGateResult {
+  active: boolean;
+  perChatCounts: DlpMatchCount[][];
+  totalMatches: number;
+}
+
+/**
+ * Deterministic DLP step shared by preview and confirm. Mirrors the chat
+ * inlet gate: active only when DLP_ENABLED is "true" and the caller holds no
+ * bypass role. Scans every message of each non-empty parsed chat, replaces
+ * matched content with `redactedText`, and aggregates `{ type, count }`
+ * counts sorted by type. Never carries matched text or content out.
+ */
+async function applyDlpImportGate(
+  parsedChats: ParsedChat[],
+  userRoles?: string[],
+): Promise<DlpGateResult> {
+  const perChatCounts: DlpMatchCount[][] = parsedChats.map(() => []);
+
+  let dlpEnabled = false;
+  try {
+    const setting = await getSetting("DLP_ENABLED");
+    dlpEnabled = setting?.value === "true";
+  } catch {
+    dlpEnabled = false;
+  }
+  if (!dlpEnabled) {
+    return { active: false, perChatCounts, totalMatches: 0 };
+  }
+
+  let bypassRoles: string[] = [];
+  try {
+    bypassRoles = await getDlpBypassRoles(userRoles ?? []);
+  } catch {
+    bypassRoles = [];
+  }
+  if (bypassRoles.length > 0) {
+    return { active: false, perChatCounts, totalMatches: 0 };
+  }
+
+  let totalMatches = 0;
+  for (let i = 0; i < parsedChats.length; i++) {
+    const chat = parsedChats[i]!;
+    if (chat.messages.length === 0) continue;
+
+    const aggregated = new Map<string, number>();
+    for (const message of chat.messages) {
+      const scan = await scanContentAsync(message.content);
+      if (!scan.hasMatch) continue;
+      message.content = scan.redactedText;
+      for (const entry of countByType(scan.matches)) {
+        aggregated.set(entry.type, (aggregated.get(entry.type) ?? 0) + entry.count);
+      }
+    }
+
+    const matchCounts = [...aggregated.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([type, count]) => ({ type, count }));
+    perChatCounts[i] = matchCounts;
+    totalMatches += matchCounts.reduce((sum, entry) => sum + entry.count, 0);
+  }
+
+  return { active: true, perChatCounts, totalMatches };
+}
+
+function mergeDlpCounts(target: Map<string, number>, counts: DlpMatchCount[]): void {
+  for (const entry of counts) {
+    target.set(entry.type, (target.get(entry.type) ?? 0) + entry.count);
+  }
+}
+
 // ===== Preview & Import =====
 
 const UNRECOGNIZED_FORMAT_ERROR =
@@ -528,7 +605,6 @@ export async function generateImportPreview(
   data: unknown,
   options?: { userRoles?: string[] },
 ): Promise<{ format: string; chats: { title: string; messageCount: number }[]; warnings: { type: string; count: number }[] } | { error: string }> {
-  void options;
   const format = detectImportFormat(data);
   if (!format) {
     return { error: UNRECOGNIZED_FORMAT_ERROR };
@@ -561,8 +637,14 @@ export async function generateImportPreview(
   const nonEmptyChats = parsedChats.filter(c => c.messages.length > 0);
   const chatsSkipped = parsedChats.length - nonEmptyChats.length;
 
-  // D-04: deterministic count-only warnings, non-zero entries only, in fixed
-  // order attachments_skipped, messages_skipped, chats_skipped.
+  // D-05: preview scans the same non-empty chats confirm would import. The
+  // warning carries only the aggregate total, never a per-type breakdown,
+  // matched text, content or category names.
+  const dlp = await applyDlpImportGate(nonEmptyChats, options?.userRoles);
+
+  // D-04/D-05: deterministic count-only warnings, non-zero entries only, in
+  // fixed order attachments_skipped, messages_skipped, chats_skipped,
+  // dlp_redacted.
   const warnings: { type: string; count: number }[] = [];
   if (totalAttachmentCount > 0) {
     warnings.push({ type: "attachments_skipped", count: totalAttachmentCount });
@@ -572,6 +654,9 @@ export async function generateImportPreview(
   }
   if (chatsSkipped > 0) {
     warnings.push({ type: "chats_skipped", count: chatsSkipped });
+  }
+  if (dlp.totalMatches > 0) {
+    warnings.push({ type: "dlp_redacted", count: dlp.totalMatches });
   }
 
   return {
@@ -593,7 +678,6 @@ export async function importChats(
   format: string,
   options?: { userRoles?: string[] },
 ): Promise<{ imported: number; skipped: number }> {
-  void options;
   let parsedChats: ParsedChat[];
   const dataArray = resolveImportItems(data, format);
   switch (format) {
@@ -616,6 +700,12 @@ export async function importChats(
       throw new Error(`Unsupported import format: ${format}`);
   }
 
+  // D-05: confirm re-parses and re-scans the uploaded file (never trusting
+  // preview output) before building the Prisma writes, so stored content is
+  // redacted deterministically.
+  const dlp = await applyDlpImportGate(parsedChats, options?.userRoles);
+  const dlpAggregate = new Map<string, number>();
+
   // D-03: map folderName to an existing live folder inside the target
   // workspace only; first row by (createdAt, id) wins. Never create folders.
   const folders = await prisma.chatFolder.findMany({
@@ -633,7 +723,8 @@ export async function importChats(
   let imported = 0;
   let skipped = 0;
 
-  for (const parsedChat of parsedChats) {
+  for (let chatIndex = 0; chatIndex < parsedChats.length; chatIndex++) {
+    const parsedChat = parsedChats[chatIndex]!;
     if (parsedChat.messages.length === 0) {
       skipped++;
       continue;
@@ -694,9 +785,20 @@ export async function importChats(
         ] as unknown as Array<Prisma.PrismaPromise<unknown>>
       );
       imported++;
+      // D-05: track DLP counts only for chats whose transaction succeeded.
+      mergeDlpCounts(dlpAggregate, dlp.perChatCounts[chatIndex] ?? []);
     } catch {
       skipped++;
     }
+  }
+
+  const matchCounts = [...dlpAggregate.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([type, count]) => ({ type, count }));
+  const totalMatches = matchCounts.reduce((sum, entry) => sum + entry.count, 0);
+  if (totalMatches > 0) {
+    // D-05: counts-only audit event; never content, titles or matched text.
+    await logEvent("dlp", workspaceId, "dlp.import_redacted", userId, { matchCounts });
   }
 
   return { imported, skipped };
