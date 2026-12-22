@@ -645,6 +645,8 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         organizationId: req.organizationId!,
       },
     });
+    // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
+    await indexChatMessageVector(assistantMessage.id);
 
     await logEvent("chat", chat.id, "message", req.userId!, { iterations: result.iterations });
 
@@ -1051,7 +1053,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
 
     // Save user message (skip for regeneration flows where the message already exists)
     if (!isRegeneration) {
-      await prisma.chatMessage.create({
+      const userMessage = await prisma.chatMessage.create({
         data: {
           chatId: chat.id,
           role: "user",
@@ -1066,6 +1068,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           organizationId: req.organizationId!,
         },
       });
+      // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
+      await indexChatMessageVector(userMessage.id);
     }
 
     // Load chat history
@@ -1525,6 +1529,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
             organizationId: req.organizationId!,
           },
         });
+        // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
+        await indexChatMessageVector(assistantMessage.id);
       } catch (err: unknown) {
         logger.warn("[agent/stream] Failed to save assistant message: " + (err instanceof Error ? err.message : String(err)));
       }

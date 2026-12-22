@@ -16,6 +16,7 @@ import { z } from "zod";
 import type { Chat } from "@prisma/client";
 import { linkArchive } from "../services/chatArchiveService";
 import { resolveAccessContext, canAccessChat } from "../services/accessService";
+import { indexChatMessageVector } from "../services/chatSearchService";
 import { parseMetadata } from "../utils/parseMetadata";
 import { sendInternalServerError } from "../utils/httpError";
 
@@ -262,6 +263,8 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
         updatedAt: new Date(),
       },
     });
+    // Phase 276 (SEARCH-01, D-02): the only content-changing update reindexes.
+    await indexChatMessageVector(updated.id);
 
     res.json({
       ...updated,
