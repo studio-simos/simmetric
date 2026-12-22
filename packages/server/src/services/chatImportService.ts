@@ -115,6 +115,12 @@ function isRecord(value: unknown): value is ImportElement {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Same title rule for every parser (preview and confirm): trim, cap 200, fallback. */
+function normalizeTitle(value: unknown, fallback: string): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  return raw.slice(0, 200) || fallback;
+}
+
 /** Shape-safe skip: a malformed chat entry becomes an empty (skipped) chat. */
 function emptyParsedChat(title: string): ParsedChat {
   return {
@@ -218,7 +224,7 @@ function collectChatGPTNodes(mapping: Record<string, ImportElement>, currentNode
 export function parseChatGPT(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
     if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
-    const title = (element.title as string) || "Untitled Chat";
+    const title = normalizeTitle(element.title, "Untitled Chat");
     const counters: ParseCounters = { attachmentCount: 0, skippedMessageCount: 0 };
     const messages: ParsedMessage[] = [];
     const mapping = isRecord(element.mapping)
@@ -251,7 +257,7 @@ export function parseChatGPT(data: ImportElement[]): ParsedChat[] {
 export function parseClaude(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
     if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
-    const title = (element.name as string) || "Untitled Chat";
+    const title = normalizeTitle(element.name, "Untitled Chat");
     let attachmentCount = 0;
     let skippedMessageCount = 0;
 
@@ -409,7 +415,7 @@ function collectOpenWebUiMessages(element: ImportElement): unknown[] {
 export function parseOpenWebUI(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
     if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
-    const title = (element.title as string) || "Untitled Chat";
+    const title = normalizeTitle(element.title, "Untitled Chat");
     const counters: ParseCounters = { attachmentCount: 0, skippedMessageCount: 0 };
     const messages: ParsedMessage[] = [];
 
@@ -440,7 +446,7 @@ export function parseGeneric(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement, index: number) => {
     const fallbackTitle = `Imported Chat ${index + 1}`;
     if (!isRecord(element)) return emptyParsedChat(fallbackTitle);
-    const title = (element.title as string) || fallbackTitle;
+    const title = normalizeTitle(element.title, fallbackTitle);
     let skippedMessageCount = 0;
     const messages: ParsedMessage[] = [];
     // D-08: `element.messages` is `unknown` (ImportElement is a string-keyed
@@ -490,8 +496,7 @@ export function parseGeneric(data: ImportElement[]): ParsedChat[] {
 export function parseSimmetric(chats: ImportElement[]): ParsedChat[] {
   return chats.map((element: ImportElement) => {
     if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
-    const rawTitle = typeof element.title === "string" ? element.title.trim() : "";
-    const title = rawTitle.slice(0, 200) || "Untitled Chat";
+    const title = normalizeTitle(element.title, "Untitled Chat");
     const folderName =
       typeof element.folderName === "string" && element.folderName.length > 0
         ? element.folderName

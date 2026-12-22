@@ -325,6 +325,18 @@ describe("parseChatGPT", () => {
     expect(malformed.every((chat) => chat.title === "Untitled Chat")).toBe(true);
   });
 
+  it("coerces non-string titles to the default string title (WR-03)", () => {
+    const result = parseChatGPT([
+      { title: 42, mapping: {} },
+      { title: { nested: true }, mapping: {} },
+      { title: "  Trimmed  ", mapping: {} },
+    ]);
+
+    expect(result[0].title).toBe("Untitled Chat");
+    expect(result[1].title).toBe("Untitled Chat");
+    expect(result[2].title).toBe("Trimmed");
+  });
+
   it("keeps insertion order when mapping nodes carry no link metadata", () => {
     const data = [
       {
@@ -421,6 +433,11 @@ describe("parseClaude", () => {
     expect(malformed[2].skippedMessageCount).toBe(1);
   });
 
+  it("coerces non-string names to the default string title (WR-03)", () => {
+    const result = parseClaude([{ name: 42, chat_messages: [] }]);
+    expect(result[0].title).toBe("Untitled Chat");
+  });
+
   it("counts unsupported senders and blank content as skipped messages", () => {
     const data = [
       {
@@ -501,6 +518,11 @@ describe("parseOpenWebUI", () => {
     expect(result[0].messages.map((m) => m.content)).toEqual(["B", "A", "C"]);
   });
 
+  it("coerces non-string titles to the default string title (WR-03)", () => {
+    const result = parseOpenWebUI([{ title: 42, messages: [] }]);
+    expect(result[0].title).toBe("Untitled Chat");
+  });
+
   it("skips non-user/assistant roles and blank content in array mode", () => {
     const data = [
       {
@@ -541,6 +563,18 @@ describe("parseGeneric", () => {
     expect(malformed[1].messages).toEqual([]);
     expect(malformed[2].messages).toEqual([{ role: "user", content: "kept" }]);
     expect(malformed[2].skippedMessageCount).toBe(1);
+  });
+
+  it("coerces non-string titles, trims and caps at 200 characters (WR-03)", () => {
+    const result = parseGeneric([
+      { title: 42, messages: [] },
+      { title: { nested: true }, messages: [] },
+      { title: "z".repeat(250), messages: [] },
+    ]);
+
+    expect(result[0].title).toBe("Imported Chat 1");
+    expect(result[1].title).toBe("Imported Chat 2");
+    expect(result[2].title).toHaveLength(200);
   });
 
   it("falls back to 'user' role when role is non-string (WR-04 tolerance)", () => {
@@ -752,6 +786,20 @@ describe("generateImportPreview", () => {
     const result = await generateImportPreview(data);
     const r = result as { warnings: { type: string; count: number }[] };
     expect(r.warnings).toEqual([{ type: "attachments_skipped", count: 1 }]);
+  });
+
+  it("normalizes non-string titles consistently in preview and confirm (WR-03)", async () => {
+    const data = [{ title: 42, messages: [{ role: "user", content: "hi" }] }];
+
+    const preview = await generateImportPreview(data);
+    expect((preview as { chats: { title: string }[] }).chats).toEqual([
+      { title: "Imported Chat 1", messageCount: 1 },
+    ]);
+
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const imported = await importChats("ws-1", "user-1", data, "generic");
+    expect(imported).toEqual({ imported: 1, skipped: 0 });
+    expect(createdChatData().name).toBe("Imported Chat 1");
   });
 
   it("previews malformed chat elements without throwing and counts them as skipped (WR-02)", async () => {
