@@ -83,6 +83,9 @@ import { Welcome } from "./welcome";
  */
 const subscribeNever = () => () => {};
 
+/** How long the transient deep-link ring stays on screen. */
+const DEEP_LINK_HIGHLIGHT_MS = 2000;
+
 /**
  * The chord as this platform writes it. `navigator` does not exist during the
  * server render, so the server snapshot says Ctrl and hydration corrects it —
@@ -153,7 +156,13 @@ function LoadingState() {
   );
 }
 
-export function ChatView({ threadId }: { threadId?: string }) {
+export function ChatView({
+  threadId,
+  messageId,
+}: {
+  threadId?: string;
+  messageId?: string | undefined;
+}) {
   const { t } = useTranslation();
   const appName = useAppName();
   // PWA-03: offline disables the send; reconnection re-enables it.
@@ -519,6 +528,21 @@ export function ChatView({ threadId }: { threadId?: string }) {
   const hasVisibleTurn =
     displayMessages.length > 0 || pendingPrompt !== null || sendChat.isStreaming;
 
+  // D-08 (SEARCH-03): best-effort deep-link to one message. The target is
+  // "pending" until the search finds it or stops silently (no next page, error
+  // or page cap); the auto-scroll-to-bottom effect is suppressed while pending
+  // so it cannot fight the target scroll. A missing/deleted/out-of-cap target
+  // never shows an error, retry prompt or not-found notice.
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [settledMessageId, setSettledMessageId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handledMessageIdRef = useRef<string | null>(null);
+  const deepLinkPendingRef = useRef(false);
+  const deepLinkPending = messageId !== undefined && settledMessageId !== messageId;
+  useEffect(() => {
+    deepLinkPendingRef.current = deepLinkPending;
+  }, [deepLinkPending]);
+
   // IMG-04 (D-04/D-07) — one chronological timeline: messages and the synthetic
   // image request cards share it, ordered by each side's earliest timestamp.
   // The cards are NOT ChatMessage rows; the merge is client-side only.
@@ -547,7 +571,7 @@ export function ChatView({ threadId }: { threadId?: string }) {
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el && atBottom) el.scrollTop = el.scrollHeight;
+    if (el && atBottom && !deepLinkPendingRef.current) el.scrollTop = el.scrollHeight;
   }, [displayMessages.length, lastContent, atBottom]);
 
   const onScroll = () => {
@@ -602,6 +626,66 @@ export function ChatView({ threadId }: { threadId?: string }) {
     if (!el) return;
     el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
   }, [messagesQuery.data, messagesQuery.isError]);
+
+  // Reset the deep-link state whenever the requested target changes (including
+  // a new `?message=` on the same chat) and clear any pending highlight timer.
+  useEffect(() => {
+    handledMessageIdRef.current = null;
+    setSettledMessageId(null);
+    setHighlightedMessageId(null);
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, [messageId]);
+
+  // Clear a still-running highlight timer on unmount.
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (messageId === undefined) return;
+    if (handledMessageIdRef.current === messageId) return;
+    // Wait for the first page (or its error) before acting: while the query is
+    // still pending there is nothing to search yet.
+    if (messagesQuery.data === undefined && !messagesQuery.isError) return;
+
+    const target = displayMessages.find((message) => message.id === messageId);
+    if (target) {
+      handledMessageIdRef.current = messageId;
+      setSettledMessageId(messageId);
+      const node = document.getElementById(`chat-message-${messageId}`);
+      if (node) {
+        const reduceMotion =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        node.scrollIntoView({
+          block: "center",
+          behavior: reduceMotion ? "auto" : "smooth",
+        });
+      }
+      setHighlightedMessageId(messageId);
+      if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        highlightTimerRef.current = null;
+        setHighlightedMessageId((current) => (current === messageId ? null : current));
+      }, DEEP_LINK_HIGHLIGHT_MS);
+      return;
+    }
+
+    handledMessageIdRef.current = messageId;
+    setSettledMessageId(messageId);
+    const el = scrollRef.current;
+    if (el && atBottom) el.scrollTop = el.scrollHeight;
+  }, [messageId, displayMessages, messagesQuery, atBottom]);
 
   // Scroll-triggered loading: reaching the top of the history pulls the next
   // older page without a click. The button stays for keyboard users and as the
@@ -790,6 +874,9 @@ export function ChatView({ threadId }: { threadId?: string }) {
                     <ChatMessageItem
                       message={entry.message}
                       onSelectPrivacy={openPrivacyFor}
+                      {...(highlightedMessageId === entry.message.id
+                        ? { highlighted: true }
+                        : {})}
                       {...(threadId !== undefined &&
                       entry.index === displayMessages.length - 1 &&
                       entry.message.role === "assistant" &&

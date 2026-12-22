@@ -54,6 +54,13 @@ function ActionButton({
   );
 }
 
+/**
+ * Deep-link highlight (D-08): a transient presentation-only ring applied to the
+ * existing outer wrapper. It changes no width, wrapping or markdown layout.
+ */
+const DEEP_LINK_HIGHLIGHT_CLASS =
+  "rounded-2xl ring-2 ring-brand/70 ring-offset-2 ring-offset-background transition-shadow duration-500";
+
 function formatTime(iso: string, locale: string): string | null {
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return null;
@@ -64,10 +71,12 @@ export function ChatMessageItem({
   message,
   onRetry,
   onSelectPrivacy,
+  highlighted,
 }: {
   message: ChatMessage;
   onRetry?: () => void;
   onSelectPrivacy?: (message: ChatMessage) => void;
+  highlighted?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -80,7 +89,14 @@ export function ChatMessageItem({
     const attachedNames = message.metadata?.attachedDocumentNames;
     const hasAttachedArray = Array.isArray(attachedIds) && attachedIds.length > 0;
     return (
-      <div className="flex flex-col items-end gap-1 animate-in fade-in slide-in-from-bottom-2 duration-300">
+      <div
+        id={`chat-message-${message.id}`}
+        data-message-id={message.id}
+        className={cn(
+          "flex flex-col items-end gap-1 animate-in fade-in slide-in-from-bottom-2 duration-300",
+          highlighted && DEEP_LINK_HIGHLIGHT_CLASS,
+        )}
+      >
         <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-5 py-2.5 text-bubble-foreground">
           {message.content}
         </div>
@@ -118,7 +134,14 @@ export function ChatMessageItem({
   const time = formatTime(message.createdAt, i18n.resolvedLanguage ?? i18n.language);
 
   return (
-    <div className="group flex gap-4 animate-in fade-in duration-300">
+    <div
+      id={`chat-message-${message.id}`}
+      data-message-id={message.id}
+      className={cn(
+        "group flex gap-4 animate-in fade-in duration-300",
+        highlighted && DEEP_LINK_HIGHLIGHT_CLASS,
+      )}
+    >
       <SimmetricLogo className="mt-0.5 h-8 w-8" />
       <div className="min-w-0 flex-1">
         {streaming && !message.content ? <TypingIndicator /> : null}

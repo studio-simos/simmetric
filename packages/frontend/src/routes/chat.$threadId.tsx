@@ -25,10 +25,26 @@ export const Route = createFileRoute("/chat/$threadId")({
       ],
     };
   },
+  // D-08 (SEARCH-03): optional deep-link target `?message=<messageId>`. An
+  // empty or non-string value collapses to `undefined` so existing
+  // `/chat/$threadId` links open the chat exactly as before.
+  validateSearch: (search: Record<string, unknown>): { message?: string | undefined } => {
+    const message = search["message"];
+    return {
+      message: typeof message === "string" && message.length > 0 ? message : undefined,
+    };
+  },
   component: ChatRoute,
 });
 
 function ChatRoute() {
   const { threadId } = Route.useParams();
-  return <ChatView key={threadId} threadId={threadId} />;
+  const { message } = Route.useSearch();
+  return (
+    <ChatView
+      key={threadId}
+      threadId={threadId}
+      {...(message !== undefined ? { messageId: message } : {})}
+    />
+  );
 }
