@@ -767,6 +767,22 @@ async function updateSettingsInner(
       continue;
     }
 
+    // Phase 277 (RBAC-03, D-03, T-277-01): the admin privacy mode has a
+    // DEDICATED write surface (PUT /api/system/settings/admin-privacy) whose
+    // strict global-only schema owns its contract. bulkSetConfigSchema already
+    // rejects the key at the route boundary; this branch is DEFENCE IN DEPTH
+    // for any service caller that bypasses the route schema, so the dedicated
+    // route stays the sole write path (the image / avatar-cap / UI-language
+    // precedent).
+    if (config.key === "ADMIN_PRIVACY_MODE") {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected the admin privacy mode outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/admin-privacy",
+      });
+      continue;
+    }
+
     if (configValueRejected(config.key, config.value)) {
       rejected.push(config.key);
       logger.warn("[config] Config value rejected", { key: config.key });

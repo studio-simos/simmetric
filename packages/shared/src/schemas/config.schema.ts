@@ -374,6 +374,22 @@ export const avatarCapSchema = z.strictObject({
 
 export type AvatarCapInput = z.infer<typeof avatarCapSchema>;
 
+/**
+ * Phase 277 (RBAC-03, D-03) — the whole instance admin-privacy mode body of the
+ * dedicated admin route PUT /api/system/settings/admin-privacy.
+ *
+ * `strictObject` rejects unknown keys instead of silently stripping them, so an
+ * `organizationId` in the body is an explicit 400 (the key is global-only and
+ * the dedicated route is the sole write path). The mode enum is the entire
+ * validation: the read-path resolver keeps mapping ""/missing/unknown to
+ * "explicit" fail-closed.
+ */
+export const adminPrivacySettingSchema = z.strictObject({
+  mode: adminPrivacyModeSchema,
+});
+
+export type AdminPrivacySettingInput = z.infer<typeof adminPrivacySettingSchema>;
+
 export const setConfigSchema = z.object({
   key: configKeySchema,
   value: z.string(),
@@ -442,6 +458,20 @@ export const bulkSetConfigSchema = z
           path: ["configs", index, "key"],
           message:
             "Image retention and quota are written only through PUT /api/system/settings/images",
+        });
+      }
+      // Phase 277 (RBAC-03, D-03) — the admin privacy mode has a DEDICATED
+      // write surface (PUT /api/system/settings/admin-privacy) whose strict
+      // global-only schema owns its contract. The generic bulk path must reject
+      // the key at the schema boundary, so an org-targeted or malformed write
+      // can never become a second write path (the image / avatar-cap /
+      // UI-language precedent).
+      if (config.key === "ADMIN_PRIVACY_MODE") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index, "key"],
+          message:
+            "ADMIN_PRIVACY_MODE is written only through PUT /api/system/settings/admin-privacy",
         });
       }
       if (seen.has(config.key)) {

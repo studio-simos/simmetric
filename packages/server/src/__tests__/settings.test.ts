@@ -1097,3 +1097,154 @@ describe("Phase 259 avatar cap route (PROF-01)", () => {
     expect(prisma.systemConfig.update).not.toHaveBeenCalled();
   });
 });
+
+// ─── Phase 277 (RBAC-03, D-03): dedicated admin-privacy write route ───
+//
+// PUT /api/system/settings/admin-privacy is the SOLE write path for the
+// global-only ADMIN_PRIVACY_MODE key. The body is strict { mode }, the 200
+// echoes { mode }, organizationId (body key or query) is an explicit 400, and
+// the generic bulk route + updateSettings service call both reject the key.
+
+describe("Phase 277 admin privacy route (RBAC-03, D-03)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Install the fake Redis so invalidateGlobalConfigCache's DEL is observable
+    // (bootstrap keeps getRedis() null — other suites see the real degrade).
+    redisTest.set(mockRedis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    // No existing global row → the write helper takes the create arm.
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: "row-privacy", ...data }),
+    );
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  afterAll(() => {
+    redisTest.reset();
+  });
+
+  it("admin PUT { mode: explicit } stores the global row and echoes { mode }", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "explicit" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ mode: "explicit" });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "ADMIN_PRIVACY_MODE", value: "explicit", organizationId: null },
+    });
+  });
+
+  it("PUT { mode: none } echoes none and a repeated write is idempotent", async () => {
+    const token = generateTestToken(adminUser.id);
+    const first = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "none" });
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ mode: "none" });
+
+    const second = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "none" });
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual({ mode: "none" });
+
+    // Both writes persist the same value (create arm under the null findFirst mock).
+    const writes = (prisma.systemConfig.create as jest.Mock).mock.calls;
+    expect(writes).toHaveLength(2);
+    expect(writes[0][0]).toEqual({
+      data: { key: "ADMIN_PRIVACY_MODE", value: "none", organizationId: null },
+    });
+    expect(writes[1][0]).toEqual({
+      data: { key: "ADMIN_PRIVACY_MODE", value: "none", organizationId: null },
+    });
+  });
+
+  it("invalid mode { mode: partial } gets 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "partial" });
+
+    expect(res.status).toBe(400);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying organizationId gets 400 and writes nothing (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "full", organizationId: ORG_A });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a query ?organizationId= gets 400 (the key is global-only)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put(`/api/system/settings/admin-privacy?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "full" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("non-admin gets 403 and nothing is written", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "full" });
+
+    expect(res.status).toBe(403);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("no token gets 401", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .send({ mode: "full" });
+
+    expect(res.status).toBe(401);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("the generic bulk PUT rejects ADMIN_PRIVACY_MODE with 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "ADMIN_PRIVACY_MODE", value: "full" }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBeDefined();
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("updateSettings (service caller bypassing the route schema) rejects the key, writes nothing", async () => {
+    const result = await updateSettings([
+      { key: "ADMIN_PRIVACY_MODE", value: "full" },
+    ]);
+
+    expect(result.rejected).toContain("ADMIN_PRIVACY_MODE");
+    expect(result.updated).toHaveLength(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+});

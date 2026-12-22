@@ -25,6 +25,7 @@ import {
   mailTestSchema,
   languagePolicySchema,
   avatarCapSchema,
+  adminPrivacySettingSchema,
   imageSettingsSchema,
   NON_ADMIN_SETTINGS_READ_KEYS,
   orgIdQuerySchema,
@@ -527,6 +528,52 @@ router.put("/images", requireAdmin, async (req: Request, res: Response) => {
       retentionDays: retentionStored === "" ? null : Number(retentionStored),
       quotaMb: quotaEffective,
     });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// PUT /api/system/settings/admin-privacy — dedicated admin write surface for
+// the instance admin-privacy mode (Phase 277, RBAC-03, D-03). The body is the
+// WHOLE setting ({ mode: "full" | "explicit" | "none" }); the key is
+// global-only, so an organizationId body key (rejected by the strict schema)
+// or an organizationId query param is an explicit 400. The write persists the
+// global row (organizationId null), invalidates the config cache, emits a
+// key-name-only config.updated audit row (never the value), and the 200 is the
+// resolved echo { mode }. The generic bulk PUT is NOT a second write path:
+// bulkSetConfigSchema rejects the key and updateSettings rejects it again for
+// any service caller (defence in depth — T-277-01).
+router.put("/admin-privacy", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract: an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the admin privacy mode",
+      });
+      return;
+    }
+    const parsed = adminPrivacySettingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid admin privacy mode",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    await upsertSystemConfigRow(prisma, {
+      key: "ADMIN_PRIVACY_MODE",
+      value: parsed.data.mode,
+    });
+    await invalidateGlobalConfigCache("ADMIN_PRIVACY_MODE");
+    await logEvent("system_config", "ADMIN_PRIVACY_MODE", "config.updated", req.userId ?? null, {
+      key: "ADMIN_PRIVACY_MODE",
+      organizationId: null,
+    });
+    res.json({ mode: parsed.data.mode });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
