@@ -128,13 +128,25 @@ describe("detectImportFormat", () => {
 
 // ===== parseChatGPT (pure) =====
 describe("parseChatGPT", () => {
-  it("extracts user/assistant messages from mapping nodes, joins text parts", () => {
+  it("extracts user/assistant messages from a realistic mapping tree, joins text parts", () => {
     const data = [
       {
         title: "My Chat",
+        current_node: "n2",
         mapping: {
-          n1: { message: { author: { role: "user" }, content: { parts: ["Hello"] } } },
-          n2: { message: { author: { role: "assistant" }, content: { parts: ["Hi", "there"] } } },
+          root: { id: "root", parent: null, children: ["n1"] },
+          n1: {
+            id: "n1",
+            parent: "root",
+            children: ["n2"],
+            message: { author: { role: "user" }, content: { parts: ["Hello"] } },
+          },
+          n2: {
+            id: "n2",
+            parent: "n1",
+            children: [],
+            message: { author: { role: "assistant" }, content: { parts: ["Hi", "there"] } },
+          },
         },
       },
     ];
@@ -148,6 +160,7 @@ describe("parseChatGPT", () => {
       { role: "assistant", content: "Hi\nthere" },
     ]);
     expect(result[0].attachmentCount).toBe(0);
+    expect(result[0].skippedMessageCount).toBe(0);
   });
 
   it("counts non-string parts as attachments, excludes them from messages", () => {
@@ -155,6 +168,8 @@ describe("parseChatGPT", () => {
       {
         mapping: {
           n1: {
+            parent: null,
+            children: [],
             message: {
               author: { role: "user" },
               content: { parts: ["text", { image_url: "http://..." }, "more"] },
@@ -170,12 +185,12 @@ describe("parseChatGPT", () => {
     expect(result[0].messages).toEqual([{ role: "user", content: "text\nmore" }]);
   });
 
-  it("skips mapping nodes with role 'system'", () => {
+  it("skips non-user/assistant roles and counts them as skipped messages", () => {
     const data = [
       {
         mapping: {
-          n1: { message: { author: { role: "system" }, content: { parts: ["sys"] } } },
-          n2: { message: { author: { role: "user" }, content: { parts: ["hi"] } } },
+          n1: { parent: null, children: ["n2"], message: { author: { role: "system" }, content: { parts: ["sys"] } } },
+          n2: { parent: "n1", children: [], message: { author: { role: "user" }, content: { parts: ["hi"] } } },
         },
       },
     ];
@@ -183,6 +198,105 @@ describe("parseChatGPT", () => {
     const result = parseChatGPT(data);
 
     expect(result[0].messages).toEqual([{ role: "user", content: "hi" }]);
+    expect(result[0].skippedMessageCount).toBe(1);
+  });
+
+  it("walks root→current_node order even when mapping insertion order differs", () => {
+    const data = [
+      {
+        title: "Branched",
+        current_node: "leaf",
+        mapping: {
+          leaf: {
+            id: "leaf",
+            parent: "b",
+            children: [],
+            message: { author: { role: "assistant" }, content: { parts: ["Second"] } },
+          },
+          a: {
+            id: "a",
+            parent: "root",
+            children: ["b", "sibling"],
+            message: { author: { role: "user" }, content: { parts: ["First"] } },
+          },
+          sibling: {
+            id: "sibling",
+            parent: "a",
+            children: [],
+            message: { author: { role: "assistant" }, content: { parts: ["Off branch"] } },
+          },
+          b: {
+            id: "b",
+            parent: "a",
+            children: ["leaf"],
+            message: { author: { role: "assistant" }, content: { parts: ["Middle"] } },
+          },
+          root: { id: "root", parent: null, children: ["a"] },
+        },
+      },
+    ];
+
+    const result = parseChatGPT(data);
+
+    expect(result[0].messages).toEqual([
+      { role: "user", content: "First" },
+      { role: "assistant", content: "Middle" },
+      { role: "assistant", content: "Second" },
+    ]);
+  });
+
+  it("DFS-walks roots in value order and children array order without current_node", () => {
+    const data = [
+      {
+        mapping: {
+          r1: { parent: null, children: ["c2", "c1"] },
+          c1: { parent: "r1", children: [], message: { author: { role: "user" }, content: { parts: ["c1"] } } },
+          c2: { parent: "r1", children: [], message: { author: { role: "assistant" }, content: { parts: ["c2"] } } },
+          r2: { parent: null, children: ["c3"] },
+          c3: { parent: "r2", children: [], message: { author: { role: "user" }, content: { parts: ["c3"] } } },
+        },
+      },
+    ];
+
+    const result = parseChatGPT(data);
+    expect(result[0].messages.map((m) => m.content)).toEqual(["c2", "c1", "c3"]);
+  });
+
+  it("terminates on a cyclic mapping and emits each node once", () => {
+    const data = [
+      {
+        mapping: {
+          a: {
+            parent: "b",
+            children: ["b"],
+            message: { author: { role: "user" }, content: { parts: ["A"] } },
+          },
+          b: {
+            parent: "a",
+            children: ["a"],
+            message: { author: { role: "assistant" }, content: { parts: ["B"] } },
+          },
+        },
+      },
+    ];
+
+    const result = parseChatGPT(data);
+    expect(result[0].messages.map((m) => m.content).sort()).toEqual(["A", "B"]);
+    expect(result[0].messages).toHaveLength(2);
+  });
+
+  it("keeps insertion order when mapping nodes carry no link metadata", () => {
+    const data = [
+      {
+        mapping: {
+          firstInserted: { message: { author: { role: "assistant" }, content: { parts: ["second"] } } },
+          secondInserted: { message: { author: { role: "user" }, content: { parts: ["first"] } } },
+        },
+      },
+    ];
+
+    const result = parseChatGPT(data);
+    expect(result[0].messages.map((m) => m.content)).toEqual(["second", "first"]);
   });
 });
 
@@ -206,9 +320,10 @@ describe("parseClaude", () => {
       { role: "user", content: "Hi" },
       { role: "assistant", content: "Hello" },
     ]);
+    expect(result[0].skippedMessageCount).toBe(0);
   });
 
-  it("counts non-string text as attachments and skips other senders", () => {
+  it("counts non-string text as attachments and other senders as skipped messages", () => {
     const data = [
       {
         chat_messages: [
@@ -222,13 +337,57 @@ describe("parseClaude", () => {
     const result = parseClaude(data);
 
     expect(result[0].attachmentCount).toBe(1);
+    expect(result[0].skippedMessageCount).toBe(1);
     expect(result[0].messages).toEqual([{ role: "assistant", content: "ok" }]);
+  });
+
+  it("joins text blocks from array text and counts non-text blocks as attachments", () => {
+    const data = [
+      {
+        chat_messages: [
+          {
+            sender: "human",
+            text: [
+              { type: "text", text: "Hello" },
+              { type: "image", source: { type: "base64" } },
+              { type: "text", text: "world" },
+            ],
+          },
+          { sender: "assistant", text: [{ type: "text", text: "Reply" }] },
+        ],
+      },
+    ];
+
+    const result = parseClaude(data);
+
+    expect(result[0].attachmentCount).toBe(1);
+    expect(result[0].messages).toEqual([
+      { role: "user", content: "Hello\nworld" },
+      { role: "assistant", content: "Reply" },
+    ]);
+  });
+
+  it("counts unsupported senders and blank content as skipped messages", () => {
+    const data = [
+      {
+        chat_messages: [
+          { sender: "system", text: "sys" },
+          { sender: "human", text: "   " },
+          { sender: "assistant", text: [] },
+        ],
+      },
+    ];
+
+    const result = parseClaude(data);
+
+    expect(result[0].skippedMessageCount).toBe(3);
+    expect(result[0].messages).toEqual([]);
   });
 });
 
 // ===== parseOpenWebUI (pure) =====
 describe("parseOpenWebUI", () => {
-  it("extracts role+content, skips non-string content as attachments", () => {
+  it("extracts role+content from messages array, skips non-string content as attachments", () => {
     const data = [
       {
         title: "OWUI Chat",
@@ -249,6 +408,60 @@ describe("parseOpenWebUI", () => {
       { role: "assistant", content: "Answer" },
     ]);
   });
+
+  it("walks history.messages tree by parentId/childrenIds from currentId", () => {
+    const data = [
+      {
+        title: "OWUI Tree",
+        messages: [{ role: "user", content: "ignored" }],
+        history: {
+          currentId: "m3",
+          messages: {
+            m3: { id: "m3", parentId: "m2", childrenIds: [], role: "assistant", content: "Third" },
+            m1: { id: "m1", parentId: null, childrenIds: ["m2"], role: "user", content: "First" },
+            m2: { id: "m2", parentId: "m1", childrenIds: ["m3"], role: "assistant", content: "Second" },
+            branch: { id: "branch", parentId: "m1", childrenIds: [], role: "assistant", content: "Off branch" },
+          },
+        },
+      },
+    ];
+
+    const result = parseOpenWebUI(data);
+    expect(result[0].messages.map((m) => m.content)).toEqual(["First", "Second", "Third"]);
+  });
+
+  it("walks history.messages from root nodes in value order when currentId is absent", () => {
+    const data = [
+      {
+        history: {
+          messages: {
+            b: { parentId: null, childrenIds: [], role: "assistant", content: "B" },
+            a: { parentId: null, childrenIds: ["c"], role: "user", content: "A" },
+            c: { parentId: "a", childrenIds: [], role: "assistant", content: "C" },
+          },
+        },
+      },
+    ];
+
+    const result = parseOpenWebUI(data);
+    expect(result[0].messages.map((m) => m.content)).toEqual(["B", "A", "C"]);
+  });
+
+  it("skips non-user/assistant roles and blank content in array mode", () => {
+    const data = [
+      {
+        messages: [
+          { role: "system", content: "sys" },
+          { role: "user", content: "   " },
+          { role: "assistant", content: "kept" },
+        ],
+      },
+    ];
+
+    const result = parseOpenWebUI(data);
+    expect(result[0].skippedMessageCount).toBe(2);
+    expect(result[0].messages).toEqual([{ role: "assistant", content: "kept" }]);
+  });
 });
 
 // ===== parseGeneric (pure) =====
@@ -268,6 +481,29 @@ describe("parseGeneric", () => {
     const result = parseGeneric(data);
 
     expect(result[0].messages).toEqual([{ role: "user", content: "No role" }]);
+  });
+
+  it("keeps array order, skips other roles and non-string content with counts", () => {
+    const data = [
+      {
+        messages: [
+          { role: "assistant", content: "first" },
+          { role: "tool", content: "dropped-role" },
+          { content: "second" },
+          { role: "user", content: 42 },
+          { role: "user", content: "third" },
+        ],
+      },
+    ];
+
+    const result = parseGeneric(data);
+
+    expect(result[0].messages).toEqual([
+      { role: "assistant", content: "first" },
+      { role: "user", content: "second" },
+      { role: "user", content: "third" },
+    ]);
+    expect(result[0].skippedMessageCount).toBe(2);
   });
 });
 
@@ -343,15 +579,81 @@ describe("generateImportPreview", () => {
     expect(error).toContain("ChatGPT, Claude, Open WebUI, and generic JSON");
   });
 
-  it("returns format, chats, and warnings for ChatGPT format", async () => {
-    const data = [{ mapping: { n1: { message: { author: { role: "user" }, content: { parts: ["hi"] } } } } }];
+  it("returns format, chats and no warnings for a clean ChatGPT import", async () => {
+    const data = [
+      {
+        mapping: {
+          n1: {
+            parent: null,
+            children: [],
+            message: { author: { role: "user" }, content: { parts: ["hi"] } },
+          },
+        },
+      },
+    ];
     const result = await generateImportPreview(data);
 
     expect(result).toHaveProperty("format");
-    const r = result as { format: string; chats: unknown[]; warnings: { type: string; count: number }[] };
+    const r = result as { format: string; chats: { title: string; messageCount: number }[]; warnings: { type: string; count: number }[] };
     expect(r.format).toBe("chatgpt");
     expect(r.chats.length).toBe(1);
-    expect(r.warnings[0].type).toBe("attachments_skipped");
+    expect(r.warnings).toEqual([]);
+  });
+
+  it("lists only non-empty chats and emits non-zero warnings in deterministic order", async () => {
+    const data = [
+      {
+        title: "Kept",
+        mapping: {
+          n1: {
+            parent: null,
+            children: ["n2"],
+            message: { author: { role: "user" }, content: { parts: ["text", { image_url: "http://..." }] } },
+          },
+          n2: {
+            parent: "n1",
+            children: [],
+            message: { author: { role: "system" }, content: { parts: ["sys"] } },
+          },
+        },
+      },
+      {
+        title: "Empty",
+        mapping: {
+          e1: {
+            parent: null,
+            children: [],
+            message: { author: { role: "system" }, content: { parts: ["only system"] } },
+          },
+        },
+      },
+    ];
+    const result = await generateImportPreview(data);
+    const r = result as { format: string; chats: { title: string; messageCount: number }[]; warnings: { type: string; count: number }[] };
+
+    expect(r.chats).toEqual([{ title: "Kept", messageCount: 1 }]);
+    expect(r.warnings).toEqual([
+      { type: "attachments_skipped", count: 1 },
+      { type: "messages_skipped", count: 2 },
+      { type: "chats_skipped", count: 1 },
+    ]);
+  });
+
+  it("omits zero-count warning entries", async () => {
+    const data = [
+      {
+        mapping: {
+          n1: {
+            parent: null,
+            children: [],
+            message: { author: { role: "user" }, content: { parts: ["text", { image_url: "http://..." }] } },
+          },
+        },
+      },
+    ];
+    const result = await generateImportPreview(data);
+    const r = result as { warnings: { type: string; count: number }[] };
+    expect(r.warnings).toEqual([{ type: "attachments_skipped", count: 1 }]);
   });
 
   it("returns a simmetric preview (async, accepts options) with 0 chats for { chats: [] }", async () => {

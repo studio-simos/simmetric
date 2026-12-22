@@ -92,127 +92,320 @@ interface ParsedChat {
 }
 
 /**
- * Parse ChatGPT export format.
+ * Parse ChatGPT export format (D-04).
  * Each element has a "mapping" object mapping UUIDs to message nodes,
- * and an optional "title" field.
+ * and an optional "title" field. When the mapping carries parent/children
+ * links the real tree is walked (toward `current_node` when present, else
+ * from root nodes) with a visited Set against cycles; a mapping with no link
+ * metadata keeps insertion order.
  */
 type ImportElement = Record<string, unknown>;
+
+interface ParseCounters {
+  attachmentCount: number;
+  skippedMessageCount: number;
+}
+
+function chatGptNodeMessage(node: unknown, counters: ParseCounters): ParsedMessage | null {
+  if (!node || typeof node !== "object") return null;
+  const n = node as { message?: { author?: { role?: unknown }; content?: { parts?: unknown } } };
+  if (!n.message) return null;
+
+  const role = n.message.author?.role;
+  if (role !== "user" && role !== "assistant") {
+    counters.skippedMessageCount++;
+    return null;
+  }
+
+  const contentParts = n.message.content?.parts;
+  if (!Array.isArray(contentParts)) {
+    counters.skippedMessageCount++;
+    return null;
+  }
+
+  // Join text parts, count non-text parts as attachments (D-04).
+  const textParts: string[] = [];
+  for (const part of contentParts) {
+    if (typeof part === "string") {
+      textParts.push(part);
+    } else {
+      counters.attachmentCount++;
+    }
+  }
+
+  const content = textParts.join("\n");
+  if (!content.trim()) {
+    counters.skippedMessageCount++;
+    return null;
+  }
+  return { role, content };
+}
+
+function collectChatGPTNodes(mapping: Record<string, ImportElement>, currentNode: unknown): unknown[] {
+  const entries = Object.entries(mapping);
+  const hasLinks = entries.some(
+    ([, node]) => node && typeof node === "object" && ("parent" in node || "children" in node),
+  );
+  if (!hasLinks) {
+    return entries.map(([, node]) => node);
+  }
+
+  const visited = new Set<string>();
+  const ordered: unknown[] = [];
+  const inMapping = (id: string) => Object.prototype.hasOwnProperty.call(mapping, id);
+
+  if (typeof currentNode === "string" && inMapping(currentNode)) {
+    // Walk parent pointers from current_node back to the root, then reverse.
+    const chain: string[] = [];
+    let current: string | null = currentNode;
+    while (current !== null && !visited.has(current) && inMapping(current)) {
+      visited.add(current);
+      chain.push(current);
+      const node = mapping[current] as { parent?: unknown };
+      current = typeof node?.parent === "string" ? node.parent : null;
+    }
+    for (const id of chain.reverse()) ordered.push(mapping[id]);
+    return ordered;
+  }
+
+  const dfs = (id: string): void => {
+    if (visited.has(id) || !inMapping(id)) return;
+    visited.add(id);
+    ordered.push(mapping[id]);
+    const node = mapping[id] as { children?: unknown };
+    if (Array.isArray(node?.children)) {
+      for (const child of node.children) {
+        if (typeof child === "string") dfs(child);
+      }
+    }
+  };
+
+  for (const [id, node] of entries) {
+    const parent = (node as { parent?: unknown })?.parent;
+    if (parent === null || parent === undefined) dfs(id);
+  }
+  // Cycle / disconnected safety: emit any remaining nodes once, in value order.
+  for (const [id] of entries) {
+    if (!visited.has(id)) dfs(id);
+  }
+  return ordered;
+}
 
 export function parseChatGPT(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
     const title = (element.title as string) || "Untitled Chat";
-    let attachmentCount = 0;
-
+    const counters: ParseCounters = { attachmentCount: 0, skippedMessageCount: 0 };
     const messages: ParsedMessage[] = [];
     const mapping = (element.mapping as Record<string, ImportElement>) || {};
 
-    for (const node of Object.values(mapping)) {
-      const n = node as { message?: { author?: { role?: string }; content?: { parts?: unknown[] } } };
-      if (!n.message) continue;
-
-      const role = n.message.author?.role;
-      if (role !== "user" && role !== "assistant") continue;
-
-      const contentParts = n.message.content?.parts;
-      if (!Array.isArray(contentParts)) continue;
-
-      // Join text parts, skip non-text parts (attachments per D-12)
-      const textParts: string[] = [];
-      for (const part of contentParts) {
-        if (typeof part === "string") {
-          textParts.push(part);
-        } else {
-          attachmentCount++;
-        }
-      }
-
-      const content = textParts.join("\n");
-      if (content.trim()) {
-        messages.push({ role, content });
-      }
+    for (const node of collectChatGPTNodes(mapping, element.current_node)) {
+      const parsed = chatGptNodeMessage(node, counters);
+      if (parsed) messages.push(parsed);
     }
 
-    return { title, messages, attachmentCount, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
+    return {
+      title,
+      messages,
+      attachmentCount: counters.attachmentCount,
+      folderName: null,
+      createdAt: null,
+      updatedAt: null,
+      skippedMessageCount: counters.skippedMessageCount,
+    };
   });
 }
 
 /**
- * Parse Claude export format.
+ * Parse Claude export format (D-04).
  * Each element has "chat_messages" array and optional "name" field.
+ * Keeps chat_messages order; accepts text as a string or an array of blocks
+ * ({ type: "text", text } joined with "\n", every other block an attachment).
  */
 export function parseClaude(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
     const title = (element.name as string) || "Untitled Chat";
     let attachmentCount = 0;
+    let skippedMessageCount = 0;
 
     const messages: ParsedMessage[] = [];
     const chatMessages = (element.chat_messages as Array<{ sender?: string; text?: unknown; attachments?: unknown[] }>) || [];
 
     for (const msg of chatMessages) {
-      // Map sender to role ("human" -> "user", "assistant" -> "assistant")
+      // Map sender to role ("human" -> "user", "assistant" -> "assistant").
       let role: string;
       if (msg.sender === "human") {
         role = "user";
       } else if (msg.sender === "assistant") {
         role = "assistant";
       } else {
+        skippedMessageCount++;
         continue;
       }
 
-      const content = msg.text;
-      if (typeof content !== "string") {
-        // Skip non-text content (attachments per D-12)
+      let content: string;
+      if (typeof msg.text === "string") {
+        content = msg.text;
+      } else if (Array.isArray(msg.text)) {
+        const textParts: string[] = [];
+        for (const block of msg.text) {
+          if (
+            block &&
+            typeof block === "object" &&
+            (block as { type?: unknown }).type === "text" &&
+            typeof (block as { text?: unknown }).text === "string"
+          ) {
+            textParts.push((block as { text: string }).text);
+          } else {
+            attachmentCount++;
+          }
+        }
+        content = textParts.join("\n");
+      } else {
+        // Non-string, non-array text keeps counting as an attachment.
         attachmentCount++;
         continue;
       }
 
-      if (content.trim()) {
-        messages.push({ role, content });
+      if (!content.trim()) {
+        skippedMessageCount++;
+        continue;
       }
+      messages.push({ role, content });
     }
 
-    return { title, messages, attachmentCount, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
+    return {
+      title,
+      messages,
+      attachmentCount,
+      folderName: null,
+      createdAt: null,
+      updatedAt: null,
+      skippedMessageCount,
+    };
   });
 }
 
+function openWebUiMessage(node: unknown, counters: ParseCounters): ParsedMessage | null {
+  if (!node || typeof node !== "object") {
+    counters.skippedMessageCount++;
+    return null;
+  }
+  const msg = node as { role?: unknown; content?: unknown };
+  if (msg.role !== "user" && msg.role !== "assistant") {
+    counters.skippedMessageCount++;
+    return null;
+  }
+  if (typeof msg.content !== "string") {
+    // Skip non-text content (attachments per D-12).
+    counters.attachmentCount++;
+    return null;
+  }
+  if (!msg.content.trim()) {
+    counters.skippedMessageCount++;
+    return null;
+  }
+  return { role: msg.role, content: msg.content };
+}
+
+function collectOpenWebUiMessages(element: ImportElement): unknown[] {
+  const history = element.history;
+  if (history && typeof history === "object" && !Array.isArray(history)) {
+    const h = history as { messages?: unknown; currentId?: unknown };
+    if (h.messages && typeof h.messages === "object" && !Array.isArray(h.messages)) {
+      const record = h.messages as Record<string, unknown>;
+      const entries = Object.entries(record);
+      const hasLinks = entries.some(
+        ([, node]) => node && typeof node === "object" && ("parentId" in node || "childrenIds" in node),
+      );
+      if (!hasLinks) {
+        return entries.map(([, node]) => node);
+      }
+
+      const visited = new Set<string>();
+      const ordered: unknown[] = [];
+      const inRecord = (id: string) => Object.prototype.hasOwnProperty.call(record, id);
+
+      const currentId = typeof h.currentId === "string" ? h.currentId : undefined;
+      if (currentId && inRecord(currentId)) {
+        const chain: string[] = [];
+        let current: string | null = currentId;
+        while (current !== null && !visited.has(current) && inRecord(current)) {
+          visited.add(current);
+          chain.push(current);
+          const node = record[current] as { parentId?: unknown };
+          current = typeof node?.parentId === "string" ? node.parentId : null;
+        }
+        for (const id of chain.reverse()) ordered.push(record[id]);
+        return ordered;
+      }
+
+      const dfs = (id: string): void => {
+        if (visited.has(id) || !inRecord(id)) return;
+        visited.add(id);
+        ordered.push(record[id]);
+        const node = record[id] as { childrenIds?: unknown };
+        if (Array.isArray(node?.childrenIds)) {
+          for (const child of node.childrenIds) {
+            if (typeof child === "string") dfs(child);
+          }
+        }
+      };
+
+      for (const [id, node] of entries) {
+        const parentId = (node as { parentId?: unknown })?.parentId;
+        if (parentId === null || parentId === undefined) dfs(id);
+      }
+      for (const [id] of entries) {
+        if (!visited.has(id)) dfs(id);
+      }
+      return ordered;
+    }
+  }
+
+  const msgs = element.messages;
+  return Array.isArray(msgs) ? msgs : [];
+}
+
 /**
- * Parse Open WebUI export format.
- * Each element has "messages" array and optional "title".
+ * Parse Open WebUI export format (D-04).
+ * Each element has "messages" array and optional "title". When
+ * `history.messages` is present it is walked as a parentId/childrenIds tree
+ * (starting from `history.currentId` when present, else from roots);
+ * otherwise the `messages` array order is kept.
  */
 export function parseOpenWebUI(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
     const title = (element.title as string) || "Untitled Chat";
-    let attachmentCount = 0;
-
+    const counters: ParseCounters = { attachmentCount: 0, skippedMessageCount: 0 };
     const messages: ParsedMessage[] = [];
-    const msgs = (element.messages as Array<{ role: string; content: unknown }>) || [];
 
-    for (const msg of msgs) {
-      const role = msg.role;
-      const content = msg.content;
-
-      if (typeof content !== "string") {
-        // Skip non-text content (attachments per D-12)
-        attachmentCount++;
-        continue;
-      }
-
-      if (content.trim()) {
-        messages.push({ role, content });
-      }
+    for (const node of collectOpenWebUiMessages(element)) {
+      const parsed = openWebUiMessage(node, counters);
+      if (parsed) messages.push(parsed);
     }
 
-    return { title, messages, attachmentCount, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
+    return {
+      title,
+      messages,
+      attachmentCount: counters.attachmentCount,
+      folderName: null,
+      createdAt: null,
+      updatedAt: null,
+      skippedMessageCount: counters.skippedMessageCount,
+    };
   });
 }
 
 /**
- * Parse generic JSON export format.
+ * Parse generic JSON export format (D-04).
  * Each element has "messages" array with "role" and "content" string fields.
+ * Keeps array order; a missing/non-string role defaults to "user"; other
+ * roles and non-string content are skipped and counted.
  */
 export function parseGeneric(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement, index: number) => {
     const title = (element.title as string) || `Imported Chat ${index + 1}`;
+    let skippedMessageCount = 0;
     const messages: ParsedMessage[] = [];
     // D-08: `element.messages` is `unknown` (ImportElement is a string-keyed
     // record). Narrow to the generic-format message array shape — `role` +
@@ -221,22 +414,29 @@ export function parseGeneric(data: ImportElement[]): ParsedChat[] {
     const msgs = (element.messages as Array<{ role?: string; content?: string }> | undefined) || [];
 
     for (const msg of msgs) {
-      // WR-04: preserve pre-refactor import tolerance. The previous `as any`
-      // guard was `typeof msg.content === "string"` — it pushed the message
-      // even when `role` was missing/non-string (stored as `undefined`/null on
-      // the ChatMessage row). Tightening the guard to also require a string
-      // `role` silently dropped those messages with no skipped counter. To
-      // keep this phase type-only (no behavior change), restore the looser
-      // content-only guard and fall back to `"user"` when `role` is not a
-      // string (the `messages` array is typed `{ role: string; content: string }`,
-      // so a non-string role must be coerced to a string to compile — `"user"`
-      // is the closest sane default and matches the guidance).
-      if (typeof msg.content === "string") {
-        messages.push({ role: typeof msg.role === "string" ? msg.role : "user", content: msg.content });
+      // WR-04 tolerance: string content is required; a missing/non-string
+      // role defaults to "user".
+      if (typeof msg.content !== "string") {
+        skippedMessageCount++;
+        continue;
       }
+      const role = typeof msg.role === "string" ? msg.role : "user";
+      if (role !== "user" && role !== "assistant") {
+        skippedMessageCount++;
+        continue;
+      }
+      messages.push({ role, content: msg.content });
     }
 
-    return { title, messages, attachmentCount: 0, folderName: null, createdAt: null, updatedAt: null, skippedMessageCount: 0 };
+    return {
+      title,
+      messages,
+      attachmentCount: 0,
+      folderName: null,
+      createdAt: null,
+      updatedAt: null,
+      skippedMessageCount,
+    };
   });
 }
 
@@ -357,11 +557,27 @@ export async function generateImportPreview(
   }
 
   const totalAttachmentCount = parsedChats.reduce((sum, c) => sum + c.attachmentCount, 0);
+  const totalSkippedMessages = parsedChats.reduce((sum, c) => sum + c.skippedMessageCount, 0);
+  const nonEmptyChats = parsedChats.filter(c => c.messages.length > 0);
+  const chatsSkipped = parsedChats.length - nonEmptyChats.length;
+
+  // D-04: deterministic count-only warnings, non-zero entries only, in fixed
+  // order attachments_skipped, messages_skipped, chats_skipped.
+  const warnings: { type: string; count: number }[] = [];
+  if (totalAttachmentCount > 0) {
+    warnings.push({ type: "attachments_skipped", count: totalAttachmentCount });
+  }
+  if (totalSkippedMessages > 0) {
+    warnings.push({ type: "messages_skipped", count: totalSkippedMessages });
+  }
+  if (chatsSkipped > 0) {
+    warnings.push({ type: "chats_skipped", count: chatsSkipped });
+  }
 
   return {
     format,
-    chats: parsedChats.map(c => ({ title: c.title, messageCount: c.messages.length })),
-    warnings: [{ type: "attachments_skipped", count: totalAttachmentCount }],
+    chats: nonEmptyChats.map(c => ({ title: c.title, messageCount: c.messages.length })),
+    warnings,
   };
 }
 
