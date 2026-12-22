@@ -60,6 +60,11 @@ jest.mock("../services/systemConfigService", () => ({
 }));
 
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
+// Phase 276 (SEARCH-01, D-02): mock the shared search helper so chat writes
+// never depend on ftsService constants or $executeRaw.
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 
 // Mutable current user (mocked JWT auth tier — the probe flips per test)
