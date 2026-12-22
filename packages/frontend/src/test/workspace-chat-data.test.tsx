@@ -90,15 +90,58 @@ describe("WorkspaceChatDataTab — export", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock");
   });
 
-  it("un errore del server si legge e non scarica nulla", async () => {
+  it("un 404 mostra il messaggio localizzato dedicato e non scarica nulla", async () => {
     fetchMock.mockResolvedValue(json({ error: "Workspace non trovato" }, 404));
 
     renderTab();
     fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Workspace non trovato");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Questo workspace non è stato trovato o non è più disponibile.",
+    );
+    expect(alert).toHaveClass("text-sm", "text-destructive");
+    expect(alert).not.toHaveTextContent("Workspace non trovato");
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(downloadedNames).toEqual([]);
+  });
+
+  it("un 403 mostra il messaggio di permesso negato", async () => {
+    fetchMock.mockResolvedValue(json({ error: "Forbidden" }, 403));
+
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Non hai il permesso di esportare le chat di questo workspace.",
+    );
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("un 500 mostra il messaggio di connessione e non quello del server", async () => {
+    fetchMock.mockResolvedValue(json({ error: "boom interno" }, 500));
+
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Non è stato possibile esportare le chat. Controlla la connessione e riprova.",
+    );
+    expect(alert).not.toHaveTextContent("boom interno");
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("un errore di rete mostra il messaggio di connessione", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Non è stato possibile esportare le chat. Controlla la connessione e riprova.",
+    );
+    expect(createObjectURL).not.toHaveBeenCalled();
   });
 
   it("un 401 invalida la sessione e non scarica nulla", async () => {
@@ -112,6 +155,31 @@ describe("WorkspaceChatDataTab — export", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("scaduto");
     expect(getToken()).toBeNull();
     expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("l'errore di export si cancella quando parte un nuovo export", async () => {
+    fetchMock.mockResolvedValueOnce(json({ error: "Forbidden" }, 403));
+
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Non hai il permesso di esportare le chat di questo workspace.",
+    );
+
+    let resolveSecond!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveSecond = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Esporta chat" }));
+
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+
+    const blob = new Blob(['{"chats":[]}'], { type: "application/json" });
+    resolveSecond(fileResponse(blob, 'attachment; filename="export.json"'));
+    await waitFor(() => expect(downloadedNames).toEqual(["export.json"]));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

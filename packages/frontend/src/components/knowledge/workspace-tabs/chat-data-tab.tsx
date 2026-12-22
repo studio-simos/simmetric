@@ -44,13 +44,14 @@ export function WorkspaceChatDataTab({
   const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<ChatImportPreview | null>(null);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [importing, setImporting] = useState(false);
 
   const exportChats = async () => {
-    setError(null);
+    setExportError(null);
     setExporting(true);
     try {
       const result = await apiDownload(`/workspaces/${workspaceId}/chats/export`);
@@ -60,13 +61,18 @@ export function WorkspaceChatDataTab({
       );
       triggerDownload(result.blob, filename);
     } catch (failure) {
-      // A refusal (403/404) carries the server's own explanation; anything
-      // else (a network fault) gets the generic copy.
-      setError(
-        failure instanceof ApiError && failure.message
-          ? failure.message
-          : t("knowledge.workspaces.chatData.exportError"),
-      );
+      // Status-aware copy: 401 keeps the server's session-expired message,
+      // 403/404 have dedicated copy, and anything else reads as a connection
+      // or server fault rather than leaking server prose.
+      if (failure instanceof ApiError && failure.status === 401 && failure.message) {
+        setExportError(failure.message);
+      } else if (failure instanceof ApiError && failure.status === 403) {
+        setExportError(t("knowledge.workspaces.chatData.exportForbidden"));
+      } else if (failure instanceof ApiError && failure.status === 404) {
+        setExportError(t("knowledge.workspaces.chatData.exportNotFound"));
+      } else {
+        setExportError(t("knowledge.workspaces.chatData.exportNetworkError"));
+      }
     } finally {
       setExporting(false);
     }
@@ -175,6 +181,12 @@ export function WorkspaceChatDataTab({
           ? t("knowledge.workspaces.chatData.exporting")
           : t("knowledge.workspaces.chatData.exportAction")}
       </Button>
+
+      {exportError !== null ? (
+        <p role="alert" className="text-sm text-destructive">
+          {exportError}
+        </p>
+      ) : null}
 
       {canImport ? (
         <div className="space-y-1">
