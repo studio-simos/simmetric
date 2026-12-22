@@ -26,6 +26,7 @@ import "./helpers/setupEnv";
 import fs from "node:fs";
 import path from "node:path";
 import request from "supertest";
+import { MulterError } from "multer";
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
@@ -150,7 +151,8 @@ import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
-import { importChats } from "../services/chatImportService";
+import { generateImportPreview, importChats } from "../services/chatImportService";
+import { handleImportUploadError } from "../routes/chatImport";
 import { linkArchive } from "../services/chatArchiveService";
 import { createPage } from "../services/archivePageService";
 import { streamLLM } from "../agent/llmStreaming";
@@ -159,6 +161,7 @@ const app = createApp();
 
 const getSettingMock = getSetting as jest.Mock;
 const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
+const generateImportPreviewMock = generateImportPreview as jest.Mock;
 const importChatsMock = importChats as jest.Mock;
 const linkArchiveMock = linkArchive as jest.Mock;
 const createPageMock = createPage as jest.Mock;
@@ -274,6 +277,8 @@ beforeEach(() => {
     },
   );
 
+  generateImportPreviewMock.mockReset();
+  generateImportPreviewMock.mockResolvedValue({ format: "generic", chats: [], warnings: [] });
   importChatsMock.mockReset();
   importChatsMock.mockResolvedValue({ imported: 1, skipped: 0 });
   linkArchiveMock.mockReset();
@@ -364,6 +369,116 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
     const res = await confirmImport();
     expect(res.status).toBe(200);
     expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic", { userRoles: [] });
+  });
+});
+
+// ─── import upload boundary (EXP-03) ────────────────────────────────────────
+
+describe("import upload boundary — 413/400 mapping", () => {
+  function fakeRes() {
+    return {
+      statusCode: 200,
+      body: undefined as unknown,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body: unknown) {
+        this.body = body;
+        return this;
+      },
+    };
+  }
+
+  it("handleImportUploadError maps LIMIT_FILE_SIZE to 413 { error, limit }", () => {
+    const res = fakeRes();
+    const err = new MulterError("LIMIT_FILE_SIZE", "file");
+
+    const handled = handleImportUploadError(err, res as unknown as import("express").Response);
+
+    expect(handled).toBe(true);
+    expect(res.statusCode).toBe(413);
+    expect(res.body).toEqual({ error: "File too large", limit: "50MB" });
+  });
+
+  it("handleImportUploadError maps a generic error to 400", () => {
+    const res = fakeRes();
+
+    const handled = handleImportUploadError(
+      new Error("Unexpected field"),
+      res as unknown as import("express").Response,
+    );
+
+    expect(handled).toBe(true);
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({ error: "Unexpected field" });
+  });
+
+  it("handleImportUploadError returns false for no error (next() should run)", () => {
+    const res = fakeRes();
+
+    const handled = handleImportUploadError(undefined, res as unknown as import("express").Response);
+
+    expect(handled).toBe(false);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toBeUndefined();
+  });
+
+  it("preview and confirm with no file return 400 { error: 'No file uploaded' }", async () => {
+    asPlain();
+    grants.set("user-1:" + WS_ID, "editor");
+
+    const previewRes = await request(app)
+      .post(`/api/workspaces/${WS_ID}/chats/import/preview`)
+      .set(auth());
+    expect(previewRes.status).toBe(400);
+    expect(previewRes.body).toEqual({ error: "No file uploaded" });
+
+    const confirmRes = await request(app)
+      .post(`/api/workspaces/${WS_ID}/chats/import/confirm`)
+      .set(auth())
+      .field("format", "generic");
+    expect(confirmRes.status).toBe(400);
+    expect(confirmRes.body).toEqual({ error: "No file uploaded" });
+  });
+
+  it("preview and confirm with invalid JSON return 400 { error: 'Invalid JSON file' }", async () => {
+    asPlain();
+    grants.set("user-1:" + WS_ID, "editor");
+
+    const previewRes = await request(app)
+      .post(`/api/workspaces/${WS_ID}/chats/import/preview`)
+      .set(auth())
+      .attach("file", Buffer.from("not-json"), "import.json");
+    expect(previewRes.status).toBe(400);
+    expect(previewRes.body).toEqual({ error: "Invalid JSON file" });
+
+    const confirmRes = await request(app)
+      .post(`/api/workspaces/${WS_ID}/chats/import/confirm`)
+      .set(auth())
+      .field("format", "generic")
+      .attach("file", Buffer.from("not-json"), "import.json");
+    expect(confirmRes.status).toBe(400);
+    expect(confirmRes.body).toEqual({ error: "Invalid JSON file" });
+  });
+
+  it("unrecognized-format preview error returns 400 naming every supported format", async () => {
+    const message =
+      "Unrecognized import format. Supported formats: Simmetric export, ChatGPT, Claude, Open WebUI, and generic JSON.";
+    generateImportPreviewMock.mockResolvedValue({ error: message });
+
+    const res = await request(app)
+      .post(`/api/workspaces/${WS_ID}/chats/import/preview`)
+      .set(auth())
+      .attach("file", Buffer.from(JSON.stringify([{ unknown: "shape" }])), "import.json");
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Unrecognized import format");
+    expect(res.body.error).toContain("Simmetric export");
+    expect(res.body.error).toContain("ChatGPT");
+    expect(res.body.error).toContain("Claude");
+    expect(res.body.error).toContain("Open WebUI");
+    expect(res.body.error).toContain("generic JSON");
   });
 });
 
@@ -541,6 +656,13 @@ describe("route source pins — shared access adoption", () => {
     expect(src).toMatch(/resolveChatWorkspaceRole\(ctx, workspaceId\)/);
     expect(src).toMatch(/Workspace not found/);
     expect(src).toMatch(/Access denied to this workspace/);
+  });
+
+  it("chatImport routes preview and confirm through the upload wrapper with a 50 MB limit", () => {
+    const src = readRoute("chatImport.ts");
+    expect(src).toMatch(/IMPORT_MAX_BYTES = 50 \* 1024 \* 1024/);
+    expect(src).toMatch(/import\/preview"[\s\S]*?importSingle\("file"\)/);
+    expect(src).toMatch(/import\/confirm"[\s\S]*?importSingle\("file"\)/);
   });
 
   it("internalWidget archive calls canAccessChat before linkArchive", () => {

@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 // Phase 189 (D-13, Plan 04 gate swap): requireWorkspaceWriteAccess is the SOLE
@@ -12,16 +12,44 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireWorkspaceWriteAccess } from "../middleware/rbac";
 import { generateImportPreview, importChats } from "../services/chatImportService";
 import { resolveAccessContext, resolveChatWorkspaceRole } from "../services/accessService";
-import multer from "multer";
+import multer, { MulterError } from "multer";
 import { sendInternalServerError } from "../utils/httpError";
+
+export const IMPORT_MAX_BYTES = 50 * 1024 * 1024;
+const IMPORT_MAX_LABEL = "50MB";
 
 // Multer config for chat import uploads (50 MB limit per D-12).
 // In-memory storage keeps PII chat history in RAM (req.file.buffer) instead of
 // writing it to disk, eliminating data-residue risk on crash/kill (SEC-03).
 const importUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: IMPORT_MAX_BYTES },
 });
+
+/**
+ * EXP-03 upload boundary (mirrors routes/plugins.ts uploadSingle):
+ * LIMIT_FILE_SIZE answers 413 with { error, limit }, any other multer error
+ * answers 400. Returns true when it handled the error, false when next()
+ * should run.
+ */
+export function handleImportUploadError(err: unknown, res: Response): boolean {
+  if (!err) return false;
+  if (err instanceof MulterError && err.code === "LIMIT_FILE_SIZE") {
+    res.status(413).json({ error: "File too large", limit: IMPORT_MAX_LABEL });
+    return true;
+  }
+  res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  return true;
+}
+
+function importSingle(field: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    importUpload.single(field)(req, res, (err: unknown) => {
+      if (handleImportUploadError(err, res)) return;
+      next();
+    });
+  };
+}
 
 const router = Router();
 router.use(authMiddleware);
@@ -31,7 +59,7 @@ router.use(authMiddleware);
 router.use(tenantContextMiddleware);
 
 // POST /:workspaceId/chats/import/preview — preview import before confirming (per D-14)
-router.post("/:workspaceId/chats/import/preview", requireWorkspaceWriteAccess(), importUpload.single("file"), async (req: Request, res: Response) => {
+router.post("/:workspaceId/chats/import/preview", requireWorkspaceWriteAccess(), importSingle("file"), async (req: Request, res: Response) => {
 
   try {
     if (!req.file) {
@@ -61,7 +89,7 @@ router.post("/:workspaceId/chats/import/preview", requireWorkspaceWriteAccess(),
 });
 
 // POST /:workspaceId/chats/import/confirm — confirm and create imported chats (per D-13)
-router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(), importUpload.single("file"), async (req: Request, res: Response) => {
+router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(), importSingle("file"), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   const userId = req.userId!;
   const format = req.body.format;
