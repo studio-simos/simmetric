@@ -25,19 +25,18 @@
  * ArchiveImportJob is flipped to FAILED and no page is created.
  *
  * RBAC (T-64-18 IDOR fix, D-04): the route enforces `archive:write` on the
- * destination archive via requirePermission, AND `document:read` on the source
- * document via assertDocumentReadAccess — a server-side helper mirroring the
- * Phase 61 DOC-01 pattern (documents.ts:380-393). Applies to ALL users including
- * admins (semantic variation of requireWorkspaceAccess). The batch path fails
- * closed: if ANY documentId is inaccessible, the whole batch is 403'd with no
- * partial dispatch.
+ * destination archive via requirePermission, AND document read access on the
+ * source document via the shared ACL predicate (`assertDocumentAccess`,
+ * Phase 278 D-07) — the single server-side access module. The batch path
+ * fails closed: if ANY documentId is inaccessible, the whole batch answers
+ * the non-enumerating 404 "Document not found: <id>" with no partial
+ * dispatch.
  */
 
 import axios from "axios";
 import matter from "gray-matter";
 import { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
-import { isCreatorInScope } from "./visibilityScopeService";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { createPage } from "./archivePageService";
@@ -112,7 +111,7 @@ export async function dispatchCopyDocToArchive(params: {
     try {
       // findFirst — findUnique cannot apply the `deletedAt: null` soft-delete
       // filter to a non-unique compound (per server CLAUDE.md).
-      // scope-gate: allow — post-dispatch job-worker refetch; access was enforced pre-dispatch via assertDocumentReadAccess (Phase 215 D-05 mapping at the caller)
+      // scope-gate: allow — post-dispatch job-worker refetch; access was enforced pre-dispatch via assertDocumentAccess with the shared ACL predicate (Phase 278 D-07; caller maps denial to the non-enumerating 404)
       const document = await prisma.document.findFirst({
         where: { id: params.documentId, deletedAt: null },
         include: { chunks: true },
@@ -396,58 +395,4 @@ export async function handleArchiveImportCallback(
       ).catch(() => {}),
     )
     .catch(() => {});
-}
-
-/**
- * B1 IDOR fix (D-04, T-64-18). Mirrors the Phase 61 DOC-01 access check from
- * `packages/server/src/routes/documents.ts:380-393`. Verifies the user has
- * document:read on the source document BEFORE the route dispatches the
- * copy-from-doc job. Applies to ALL users including admins (semantic
- * variation of requireWorkspaceAccess — admin requires workspace access here,
- * mirroring the existing documents.ts gate).
- *
- * Throws:
- *   - "Document not found: <id>"    → caller maps to 404
- *   - "Access denied to this document" → caller maps to 403
- *
- * Phase 215 (VIS-06, D-01/D-02): the owner arm widens to creator ∈ visibleSet
- * through a REQUIRED third parameter `visibleUserIds` — the caller resolves
- * the scope (the service never resolves per call: zero double-resolution,
- * Pitfall-4) and threads it; the admin terminal (null) keeps today's literal
- * comparison via the helper's null-fallback (D-06). The throw bodies are
- * UNCHANGED — the caller's access-denied → 403 mapping is plan 06's flip
- * (D-05); the service contract stays string-stable.
- *
- * Exported so the route can call it for both single and batch paths.
- */
-export async function assertDocumentReadAccess(
-  documentId: string,
-  userId: string,
-  visibleUserIds: string[] | null,
-): Promise<void> {
-  // visibleSet: owner arm widened via isCreatorInScope (Phase 215 D-02 — grep-gate site)
-  const document = await prisma.document.findFirst({
-    where: { id: documentId, deletedAt: null },
-    include: { workspace: { include: { project: true } } },
-  });
-
-  if (!document) {
-    throw new Error("Document not found: " + documentId);
-  }
-
-  const isProjectOwner = isCreatorInScope(
-    { visibleUserIds },
-    userId,
-    document.workspace?.project?.createdBy,
-  );
-  const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
-    where: { userId, workspaceId: document.workspaceId },
-  });
-  const hasProjectAccess = await prisma.projectAccess.findFirst({
-    where: { userId, projectId: document.workspace?.projectId },
-  });
-
-  if (!isProjectOwner && !hasWorkspaceAccess && !hasProjectAccess) {
-    throw new Error("Access denied to this document");
-  }
 }

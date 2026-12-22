@@ -30,7 +30,12 @@ import "./helpers/setupEnv";
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
-  return { __esModule: true, default: createMockPrisma().prisma };
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    // Phase 278: accessService (assertDocumentAccess) composes withSoftDelete.
+    withSoftDelete: (where: Record<string, unknown>) => ({ ...where, deletedAt: null }),
+  };
 });
 
 jest.mock("../config/env", () => ({
@@ -55,7 +60,12 @@ jest.mock("../services/licenseService", () => ({
 
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
-jest.mock("../services/systemConfigService", () => ({ seedConfigDefaults: jest.fn() }));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  // Phase 278: resolveAccessContext reads ADMIN_PRIVACY_MODE through getSetting
+  // — default explicit (fail-closed) keeps every pre-278 assertion unchanged.
+  getSetting: jest.fn(async () => ({ value: "explicit" })),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 jest.mock("../services/archiveIndexService", () => ({ generateIndexFile: jest.fn().mockResolvedValue(undefined) }));
@@ -340,7 +350,7 @@ describe("KB-05 copy-from-doc", () => {
   });
 
   test("5. missing source document → job FAILED, no page (260723-k0d)", async () => {
-    // assertDocumentReadAccess passes on the first findFirst (access check),
+    // assertDocumentAccess passes on the first findFirst (access check),
     // then the service's own findFirst returns null → the service flips the
     // job to FAILED with "Source document not found". No page, no collector.
     let docCall = 0;

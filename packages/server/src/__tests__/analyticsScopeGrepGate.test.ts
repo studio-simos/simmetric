@@ -286,7 +286,7 @@ const EXPECTED_CONTENT_READS: Record<string, number> = {
   archiveGraphRoutes: 1, // the D-04b scoped resolve (marked)
   archiveConfigRoutes: 3, // GET/PUT/DELETE scoped resolves (marked)
   archiveSchemaTemplatesRoutes: 1, // the apply route's D-04b resolve (marked; catalog GETs un-scoped)
-  archiveImportService: 2, // assertDocumentReadAccess (marked) + the post-dispatch worker refetch (allow)
+  archiveImportService: 1, // the post-dispatch worker refetch (allow) — the legacy source-document helper retired in Phase 278
 };
 
 describe("analyticsScopeGrepGate — Part A-215: content-model inventory drift (Phase 215 call-site counts are pinned)", () => {

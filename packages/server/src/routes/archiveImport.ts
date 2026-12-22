@@ -22,8 +22,11 @@ import { isLockCoordinationError } from "../services/distributedLock";
 import {
   dispatchCopyDocToArchive,
   handleArchiveImportCallback,
-  assertDocumentReadAccess,
 } from "../services/archiveImportService";
+import {
+  resolveAccessContext,
+  assertDocumentAccess,
+} from "../services/accessService";
 
 const router = Router();
 
@@ -50,11 +53,12 @@ function secretEquals(a: string, b: string): boolean {
  *
  * Body is either `{ documentId }` (single) or `{ documentIds: [] }` (batch,
  * D-04b). Both paths enforce `archive:write` via requirePermission AND
- * `document:read` on each source document via assertDocumentReadAccess
- * (B1 IDOR fix, T-64-18) — server-side check, do not trust client claims.
- * Batch fails closed: if ANY documentId is inaccessible, the whole batch is
- * 403'd with no partial dispatch (prevents an attacker probing which docIds
- * in a batch are readable).
+ * document read access on each source document via the shared ACL predicate
+ * (`assertDocumentAccess`, B1 IDOR fix, T-64-18; Phase 278 D-07) — server-side
+ * check, do not trust client claims. Batch fails closed: if ANY documentId is
+ * inaccessible, the whole batch answers the non-enumerating 404
+ * `"Document not found: <id>"` with no partial dispatch (prevents an attacker
+ * probing which docIds in a batch are readable).
  */
 router.post(
   "/:archiveId/copy-from-doc",
@@ -70,15 +74,23 @@ router.post(
         return;
       }
 
+      // Phase 278 (D-07): resolve the actor's access context ONCE per request
+      // (Pitfall-4 — never inside the per-document loop) and drive both the
+      // archive scope and every per-document ACL check through the single
+      // shared access module.
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      const scope = ctx.scope;
+
       // Phase 215 (VIS-06, D-04b): the start route's archive arm — the route
       // had NO archive resolve before 215 (the archiveId was UUID-validated
       // then used directly). A foreign (or missing/tombstoned) archiveId is
       // 404 "Archive not found" (non-enumerating) BEFORE any per-document
-      // access check runs. The scope is resolved ONCE here and reused for
-      // the per-document assertDocumentReadAccess threading below
-      // (Pitfall-4 — one resolution per request).
+      // access check runs.
       // visibleSet: creator in scope (Phase 215 D-04 — grep-gate site)
-      const scope = await getVisibilityScope(req.userId!, req.user);
       const archive = await prisma.archive.findFirst({
         where: {
           id: archiveId,
@@ -119,33 +131,24 @@ router.post(
         documentIds = [parsed.data.documentId];
       }
 
-      // B1 IDOR fix (D-04, T-64-18): verify document:read on EVERY source
-      // document BEFORE any dispatch. Fail-closed — if ANY documentId is
-      // inaccessible, the whole request is denied with no partial dispatch. This
-      // mirrors the Phase 61 DOC-01 pattern (documents.ts:380-393) and
-      // applies to ALL users including admins.
-      // Phase 215 (D-01/D-02 threading): the visibleSet is resolved ONCE
-      // above the per-document loop (Pitfall-4 — never resolve inside a
-      // loop) and threaded as assertDocumentReadAccess's third argument.
-      // Phase 215 (D-05): the catch mapping below now flips the access-denied
-      // arms to 404 non-enumerating with the file's own not-found body shape
-      // ("Document not found: <id>") — foreign/missing indistinguishable;
-      // the pre-215 403 mapped the denial for admins and non-admins alike
-      // (the check applies to ALL users — role-blind, mcpPins posture).
+      // B1 IDOR fix (D-04, T-64-18): verify document read access on EVERY
+      // source document BEFORE any dispatch. Fail-closed — if ANY documentId
+      // is inaccessible, the whole request is denied with no partial dispatch.
+      // Phase 278 (D-07): access is decided by the single shared ACL predicate
+      // (`assertDocumentAccess`) — absent and ACL-denied documents both yield
+      // the non-enumerating 404 "Document not found: <id>", never a 403.
+      // Applies to ALL users (privacy mode governs admin bypass inside ctx).
       for (const docId of documentIds) {
         try {
-          await assertDocumentReadAccess(docId, req.userId!, scope.visibleUserIds);
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          if (message.startsWith("Document not found")) {
-            res.status(404).json({ error: message });
+          const document = await assertDocumentAccess(ctx, docId);
+          if (!document) {
+            res.status(404).json({ error: "Document not found: " + docId });
             return;
           }
-          // Phase 215 (D-05): access-denied re-anchors to the missing-document
-          // 404 shape — never a 403 that confirms the foreign doc exists.
-          res
-            .status(404)
-            .json({ error: "Document not found: " + docId });
+        } catch {
+          // Phase 215 (D-05): access-denied/error re-anchors to the
+          // missing-document 404 shape — never a 403 that confirms existence.
+          res.status(404).json({ error: "Document not found: " + docId });
           return;
         }
       }

@@ -163,9 +163,9 @@ type UpdateArchiveConfigInput = z.infer<typeof updateArchiveConfigSchema>;
 // D-04b / KB-05: copy document(s) into an archive via the async import pipeline.
 // Single-doc path: POST /api/archives/:archiveId/copy-from-doc { documentId }.
 // Batch path: POST /api/archives/:archiveId/copy-from-doc { documentIds[] } —
-// fail-closed: if ANY documentId is inaccessible (assertDocumentReadAccess),
-// the whole batch is rejected with 403 (no partial dispatch). The max(50) cap
-// prevents runaway batch DoS (T-64-24).
+// fail-closed: if ANY documentId is inaccessible (shared assertDocumentAccess
+// ACL predicate), the whole batch is rejected with a non-enumerating 404
+// (no partial dispatch). The max(50) cap prevents runaway batch DoS (T-64-24).
 export const copyToArchiveRequestSchema = z.object({
   documentId: z.string().uuid("Invalid document ID"),
 });
