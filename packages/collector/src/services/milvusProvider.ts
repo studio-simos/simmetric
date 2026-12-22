@@ -154,6 +154,12 @@ function buildFilterTemplate(filter?: Record<string, any>): {
     clauses.push('documentId == {docId}');
   }
 
+  // Phase 278 (RBAC-04, D-10): documentId allowlist via parameterized IN arm.
+  if (Array.isArray(filter?.documentIds) && filter.documentIds.length > 0) {
+    values.docIds = filter.documentIds.map((id: unknown) => String(id));
+    clauses.push("documentId IN {docIds}");
+  }
+
   if (Array.isArray(filter?.documentTypes) && filter.documentTypes.length > 0) {
     values.docTypes = filter.documentTypes.map((t: unknown) => String(t));
     clauses.push("documentType IN {docTypes}");
@@ -447,6 +453,21 @@ export class MilvusProvider implements VectorStoreProvider {
     limit: number = 5,
     filter?: Record<string, any>,
   ): Promise<VectorSearchResult[]> {
+    const startedAt = Date.now();
+    const rawDocumentIds = filter?.documentIds;
+    const documentIds: string[] | undefined =
+      rawDocumentIds === undefined
+        ? undefined
+        : Array.isArray(rawDocumentIds)
+          ? rawDocumentIds.map((id: unknown) => String(id))
+          : [];
+    // Phase 278 (RBAC-04, D-10): an explicit empty allowlist is fail-closed —
+    // zero results before calling Milvus.
+    if (documentIds !== undefined && documentIds.length === 0) {
+      this.logRetrievalFilter(true, 0, startedAt);
+      return [];
+    }
+
     const collectionName = collectionNameOrThrow(table);
     await this.initialize();
     // Ghost-collection arm: hasCollection pre-check — the SDK search on a
@@ -456,6 +477,7 @@ export class MilvusProvider implements VectorStoreProvider {
       logger.warn(
         `[vector-store] Milvus collection "${collectionName}" not found for search — nothing to read`,
       );
+      if (documentIds !== undefined) this.logRetrievalFilter(false, 0, startedAt);
       return [];
     }
     await this.ensureLoaded(collectionName);
@@ -484,20 +506,43 @@ export class MilvusProvider implements VectorStoreProvider {
           logger.warn(
             `[vector-store] Milvus collection "${collectionName}" not found for search — nothing to read`,
           );
+          if (documentIds !== undefined) this.logRetrievalFilter(false, 0, startedAt);
           return [];
         }
         throw new Error(`Milvus search failed on "${collectionName}": ${status.reason}`);
       }
-      return response.results.map(rowToSearchResult);
+      const mapped = response.results.map(rowToSearchResult);
+      if (documentIds !== undefined) {
+        const allowed = new Set(documentIds);
+        const filtered = mapped
+          .filter((r) => allowed.has(String(r.metadata?.documentId ?? "")))
+          .slice(0, limit);
+        this.logRetrievalFilter(false, filtered.length, startedAt);
+        return filtered;
+      }
+      return mapped;
     } catch (err: any) {
       if (isCollectionNotExists(err)) {
         logger.warn(
           `[vector-store] Milvus collection "${collectionName}" not found for search — nothing to read`,
         );
+        if (documentIds !== undefined) this.logRetrievalFilter(false, 0, startedAt);
         return [];
       }
       throw err;
     }
+  }
+
+  /** Structured, content-free retrieval filter outcome log (AI-SPEC §7). */
+  private logRetrievalFilter(filterEmpty: boolean, resultCount: number, startedAt: number): void {
+    logger.debug("Collector retrieval filter", {
+      provider: "milvus",
+      filterPresent: true,
+      filterEmpty,
+      fallbackUsed: false,
+      resultCount,
+      durationMs: Date.now() - startedAt,
+    });
   }
 
   async deleteByDocumentId(table: string, documentId: string): Promise<void> {

@@ -289,6 +289,105 @@ describe("PgVectorProvider.search — cosine SQL + score math", () => {
     expect(sqlStr).toContain("LIMIT $4");
     expect(params[3]).toBe(10);
   });
+
+  // ─── Phase 278 (RBAC-04, D-10): documentIds allowlist ─────────────────────
+
+  test("278-a. documentIds non-empty -> bound document_id = ANY($n::text[]) before LIMIT + post-filter drops denied rows", async () => {
+    const { logger } = await import("../utils/logger");
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+    const p = await makeProvider();
+    poolInstance.query.mockClear();
+    poolInstance.query.mockResolvedValue({
+      rows: [
+        {
+          chunk_id: "doc-a-0",
+          score: 0.9,
+          workspace_id: "ws1",
+          document_id: "doc-a",
+          document_name: "a.pdf",
+          chunk_index: 0,
+          chunk_text: "alpha",
+          metadata: {},
+        },
+        {
+          chunk_id: "doc-denied-0",
+          score: 0.8,
+          workspace_id: "ws1",
+          document_id: "doc-denied",
+          document_name: "b.pdf",
+          chunk_index: 0,
+          chunk_text: "SECRET_CHUNK",
+          metadata: {},
+        },
+      ],
+    });
+
+    const results = await p.search("ws_test", [0.1, 0.2, 0.3], 5, {
+      workspaceId: "ws1",
+      documentIds: ["doc-a", "doc-b"],
+    });
+
+    const [sql, params] = poolInstance.query.mock.calls[0]!;
+    const sqlStr = String(sql);
+    expect(sqlStr).toContain("document_id = ANY($4::text[])");
+    expect(sqlStr).toContain("LIMIT $5");
+    expect(params[2]).toBeNull();
+    expect(params[3]).toEqual(["doc-a", "doc-b"]);
+    expect(params[4]).toBe(5);
+    expect(results.map((r) => r.id)).toEqual(["doc-a-0"]);
+    expect(results[0]!.metadata.documentId).toBe("doc-a");
+
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
+    expect(logCall).toBeDefined();
+    expect(logCall![1]).toMatchObject({
+      provider: "pgvector",
+      filterPresent: true,
+      filterEmpty: false,
+      fallbackUsed: false,
+      resultCount: 1,
+    });
+    expect(JSON.stringify(logCall)).not.toContain("SECRET_CHUNK");
+    debugSpy.mockRestore();
+  });
+
+  test("278-b. empty documentIds returns [] with zero pool.query calls", async () => {
+    const { logger } = await import("../utils/logger");
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+    const p = await makeProvider();
+    poolInstance.query.mockClear();
+
+    const results = await p.search("ws_test", [0.1, 0.2, 0.3], 5, {
+      workspaceId: "ws1",
+      documentIds: [],
+    });
+    expect(results).toEqual([]);
+    expect(poolInstance.query).not.toHaveBeenCalled();
+
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
+    expect(logCall).toBeDefined();
+    expect(logCall![1]).toMatchObject({
+      provider: "pgvector",
+      filterPresent: true,
+      filterEmpty: true,
+      fallbackUsed: false,
+      resultCount: 0,
+    });
+    debugSpy.mockRestore();
+  });
+
+  test("278-c. absent documentIds keeps the previous SQL/params (no ANY clause)", async () => {
+    const p = await makeProvider();
+    poolInstance.query.mockClear();
+    poolInstance.query.mockResolvedValue({ rows: [] });
+
+    await p.search("ws_test", [0.1, 0.2, 0.3], 10, { workspaceId: "ws1" });
+
+    const [sql, params] = poolInstance.query.mock.calls[0]!;
+    expect(String(sql)).not.toContain("document_id = ANY");
+    expect(String(sql)).toContain("LIMIT $4");
+    expect(params).toHaveLength(4);
+    expect(params[3]).toBe(10);
+  });
 });
 
 describe("PgVectorProvider delete + getByDocumentId", () => {

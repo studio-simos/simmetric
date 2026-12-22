@@ -512,7 +512,7 @@ describe("metadata stamping + query filters (260830-ur9)", () => {
     expect(filter.workspaceId).toBe("ws-1");
     expect(filter.documentIds).toEqual(["doc-a", "doc-b"]);
 
-    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
     expect(logCall).toBeDefined();
     const meta = logCall![1] as any;
     expect(typeof meta.provider).toBe("string");
@@ -548,7 +548,7 @@ describe("metadata stamping + query filters (260830-ur9)", () => {
     expect(mockEmbed).not.toHaveBeenCalled();
     expect(mockSearch).not.toHaveBeenCalled();
 
-    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
     expect(logCall).toBeDefined();
     const meta = logCall![1] as any;
     expect(typeof meta.provider).toBe("string");

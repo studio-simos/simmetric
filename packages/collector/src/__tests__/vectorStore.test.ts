@@ -468,7 +468,7 @@ describe("QdrantProvider search metadata pre-filters (260830-ur9)", () => {
     expect(body.filter.must).toContainEqual({ key: "documentId", match: { any: ["doc-a", "doc-b"] } });
     expect(results.map((r: any) => r.id)).toEqual(["c1", "c3"]);
 
-    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
     expect(logCall).toBeDefined();
     expect(logCall![1]).toMatchObject({
       provider: "qdrant",
@@ -648,7 +648,7 @@ describe("LanceDBProvider documentIds allowlist (Phase 278, D-10)", () => {
     expect(clauses).toContain("documentId IN ('doc-a','doc''b','doc-b')");
     expect(results.map((r: any) => r.id)).toEqual(["c1", "c3"]);
 
-    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
     expect(logCall).toBeDefined();
     expect(logCall![1]).toMatchObject({
       provider: "lancedb",

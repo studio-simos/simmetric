@@ -342,6 +342,27 @@ export class PgVectorProvider implements VectorStoreProvider {
     // table param is the LanceDB convention (ws_<id>); pgvector uses per-dim
     // tables derived from getDimension() (D-03).
     void table;
+    const startedAt = Date.now();
+    const rawDocumentIds = filter?.documentIds;
+    const documentIds: string[] | undefined =
+      rawDocumentIds === undefined
+        ? undefined
+        : Array.isArray(rawDocumentIds)
+          ? rawDocumentIds.map((id: unknown) => String(id))
+          : [];
+    // Phase 278 (RBAC-04, D-10): an explicit empty allowlist is fail-closed —
+    // zero results before touching the DB.
+    if (documentIds !== undefined && documentIds.length === 0) {
+      logger.debug("Collector retrieval filter", {
+        provider: "pgvector",
+        filterPresent: true,
+        filterEmpty: true,
+        fallbackUsed: false,
+        resultCount: 0,
+        durationMs: Date.now() - startedAt,
+      });
+      return [];
+    }
     const workspaceId: string = filter?.workspaceId;
     const documentId: string | null = filter?.documentId ?? null;
     const documentTypes: string[] | undefined = Array.isArray(filter?.documentTypes) && filter.documentTypes.length > 0
@@ -350,12 +371,13 @@ export class PgVectorProvider implements VectorStoreProvider {
     const dateFrom: string | undefined = typeof filter?.dateFrom === "string" ? filter.dateFrom : undefined;
     const dateTo: string | undefined = typeof filter?.dateTo === "string" ? filter.dateTo : undefined;
 
-    if (documentTypes || dateFrom || dateTo) {
+    if (documentTypes || dateFrom || dateTo || documentIds) {
       logger.debug(
         `[pgvector] metadata pre-filter active` +
           `${documentTypes ? ` documentTypes=[${documentTypes.join(",")}]` : ""}` +
           `${dateFrom ? ` dateFrom=${dateFrom}` : ""}` +
-          `${dateTo ? ` dateTo=${dateTo}` : ""} — legacy rows lacking stamps are excluded`,
+          `${dateTo ? ` dateTo=${dateTo}` : ""}` +
+          `${documentIds ? ` documentIds=[${documentIds.join(",")}]` : ""} — legacy rows lacking stamps are excluded`,
       );
     }
 
@@ -371,6 +393,7 @@ export class PgVectorProvider implements VectorStoreProvider {
     let typesIdx: number | undefined;
     let fromIdx: number | undefined;
     let toIdx: number | undefined;
+    let docIdsIdx: number | undefined;
     if (documentTypes) {
       typesIdx = nextIdx++;
       params.splice(params.length - 1, 0, documentTypes);
@@ -383,6 +406,11 @@ export class PgVectorProvider implements VectorStoreProvider {
       toIdx = nextIdx++;
       params.splice(params.length - 1, 0, dateTo);
     }
+    // Phase 278 (D-10): bound documentId allowlist parameter before LIMIT.
+    if (documentIds) {
+      docIdsIdx = nextIdx++;
+      params.splice(params.length - 1, 0, documentIds);
+    }
 
     if (typesIdx !== undefined) {
       whereClauses.push(`metadata->>'documentType' = ANY($${typesIdx}::text[])`);
@@ -392,6 +420,9 @@ export class PgVectorProvider implements VectorStoreProvider {
     }
     if (toIdx !== undefined) {
       whereClauses.push(`metadata->>'documentCreatedAt' <= $${toIdx}`);
+    }
+    if (docIdsIdx !== undefined) {
+      whereClauses.push(`document_id = ANY($${docIdsIdx}::text[])`);
     }
 
     const limitIdx = params.length; // limit is always the LAST param
@@ -414,7 +445,7 @@ export class PgVectorProvider implements VectorStoreProvider {
       () => this.pool.query(sql, params),
       { maxRetries: 3, baseDelayMs: 500 },
     );
-    return result.rows.map((row: any) => ({
+    const mapped = result.rows.map((row: any) => ({
       id: row.chunk_id,
       score: Number(row.score),
       text: row.chunk_text ?? undefined,
@@ -426,6 +457,22 @@ export class PgVectorProvider implements VectorStoreProvider {
         ...(row.metadata ?? {}),
       },
     }));
+    if (documentIds !== undefined) {
+      const allowed = new Set(documentIds);
+      const filtered = mapped
+        .filter((r) => allowed.has(String(r.metadata?.documentId ?? "")))
+        .slice(0, limit);
+      logger.debug("Collector retrieval filter", {
+        provider: "pgvector",
+        filterPresent: true,
+        filterEmpty: false,
+        fallbackUsed: false,
+        resultCount: filtered.length,
+        durationMs: Date.now() - startedAt,
+      });
+      return filtered;
+    }
+    return mapped;
   }
 
   /**

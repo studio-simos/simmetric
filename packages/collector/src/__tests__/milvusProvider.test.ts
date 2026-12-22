@@ -67,6 +67,7 @@ jest.mock("../utils/logger", () => ({
 
 import { MilvusProvider } from "../services/milvusProvider";
 import type { VectorDocument } from "../services/vectorStore";
+import { logger } from "../utils/logger";
 
 const OK_STATUS = { error_code: "Success", reason: "" };
 const NOT_OK = (reason: string) => ({ error_code: "UnexpectedError", reason });
@@ -302,6 +303,79 @@ describe("MilvusProvider search (Strong + mandatory workspace arm — D-06/D-07)
     expect(mockClient.loadCollectionSync).toHaveBeenCalledTimes(1);
     await p.search("ws-1", [0.1], 5, { workspaceId: "ws-1" });
     expect(mockClient.loadCollectionSync).toHaveBeenCalledTimes(1); // memoized
+  });
+
+  // ─── Phase 278 (RBAC-04, D-10): documentIds allowlist ─────────────────────
+
+  it("documentIds -> documentId IN {docIds} template arm and post-filter drops denied rows", async () => {
+    (logger.debug as jest.Mock).mockClear();
+    mockClient.hasCollection.mockResolvedValue({ ...OK_STATUS, value: true });
+    mockClient.getLoadState.mockResolvedValue({ ...OK_STATUS, state: "LoadStateLoaded" });
+    mockClient.search.mockResolvedValue({
+      ...OK_STATUS,
+      results: [
+        { id: "doc-1-0", score: 0.9, metadata: { chunkId: "doc-1-0", documentId: "doc-1", chunkText: "alpha" } },
+        { id: "doc-denied-0", score: 0.8, metadata: { chunkId: "doc-denied-0", documentId: "doc-denied", chunkText: "SECRET_CHUNK" } },
+        { id: "doc-2-0", score: 0.7, metadata: { chunkId: "doc-2-0", documentId: "doc-2", chunkText: "beta" } },
+      ],
+    });
+    const p = provider();
+    const res = await p.search("ws-1", [0.1], 2, {
+      workspaceId: "ws-1",
+      documentIds: ["doc-1", "doc-2"],
+    });
+
+    const call = mockClient.search.mock.calls[0][0];
+    expect(call.filter).toContain("documentId IN {docIds}");
+    expect(call.exprValues.docIds).toEqual(["doc-1", "doc-2"]);
+    expect(call.filter).not.toContain("doc-1"); // values live in exprValues only
+    expect(res.map((r) => r.id)).toEqual(["doc-1-0", "doc-2-0"]);
+
+    const logCall = (logger.debug as jest.Mock).mock.calls.find(
+      (c: any[]) => c[0] === "Collector retrieval filter",
+    );
+    expect(logCall).toBeDefined();
+    expect(logCall![1]).toMatchObject({
+      provider: "milvus",
+      filterPresent: true,
+      filterEmpty: false,
+      fallbackUsed: false,
+      resultCount: 2,
+    });
+    expect(JSON.stringify((logger.debug as jest.Mock).mock.calls)).not.toContain("SECRET_CHUNK");
+  });
+
+  it("empty documentIds returns [] with zero Milvus calls", async () => {
+    (logger.debug as jest.Mock).mockClear();
+    const p = provider();
+    const res = await p.search("ws-1", [0.1], 5, {
+      workspaceId: "ws-1",
+      documentIds: [],
+    });
+    expect(res).toEqual([]);
+    expect(mockClient.hasCollection).not.toHaveBeenCalled();
+    expect(mockClient.search).not.toHaveBeenCalled();
+
+    const logCall = (logger.debug as jest.Mock).mock.calls.find(
+      (c: any[]) => c[0] === "Collector retrieval filter",
+    );
+    expect(logCall).toBeDefined();
+    expect(logCall![1]).toMatchObject({
+      provider: "milvus",
+      filterPresent: true,
+      filterEmpty: true,
+      fallbackUsed: false,
+      resultCount: 0,
+    });
+  });
+
+  it("absent documentIds keeps the old filter template (no documentId IN arm)", async () => {
+    setupLoaded();
+    const p = provider();
+    await p.search("ws-1", [0.1], 5, { workspaceId: "ws-1" });
+    const call = mockClient.search.mock.calls[0][0];
+    expect(call.filter).not.toContain("documentId IN");
+    expect(call.exprValues.docIds).toBeUndefined();
   });
 });
 

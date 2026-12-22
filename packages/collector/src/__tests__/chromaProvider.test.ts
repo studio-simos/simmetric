@@ -243,7 +243,7 @@ describe("ChromaProvider", () => {
       expect(call.nResults).toBe(10); // limit (2) * over-fetch factor (5)
       expect(results.map((r: any) => r.id)).toEqual(["c1", "c3"]);
 
-      const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+      const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
       expect(logCall).toBeDefined();
       expect(logCall![1]).toMatchObject({
         provider: "chroma",
@@ -297,7 +297,7 @@ describe("ChromaProvider", () => {
       expect(retry.nResults).toBe(25);
       expect(results.map((r: any) => r.id)).toEqual(["c1"]);
 
-      const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+      const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter") as any[] | undefined;
       expect(logCall).toBeDefined();
       expect(logCall![1]).toMatchObject({
         provider: "chroma",
