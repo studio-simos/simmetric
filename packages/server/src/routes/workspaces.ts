@@ -19,10 +19,12 @@ import {
   requirePermission,
   requireAdmin,
   requireWorkspaceWriteAccess,
+  resolveWorkspaceRole,
 } from "../middleware/rbac";
 import { requireFeatureLimit } from "../middleware/license";
 import prisma, { withSoftDelete } from "../utils/prisma";
-import { createWorkspaceSchema, updateWorkspaceSchema, createFolderSchema, updateFolderSchema, grantWorkspaceAccessRouteSchema, bulkGrantWorkspaceAccessSchema, permanentDeleteWorkspacesSchema } from "@simmetric-chat/shared";
+import { createWorkspaceSchema, updateWorkspaceSchema, createFolderSchema, updateFolderSchema, grantWorkspaceAccessRouteSchema, bulkGrantWorkspaceAccessSchema, permanentDeleteWorkspacesSchema, breakGlassSchema } from "@simmetric-chat/shared";
+import { readAdminPrivacyMode } from "../services/accessService";
 import { logEvent } from "../services/eventLogService";
 import { isAdmin } from "../utils/auth";
 // Phase 215 (VIS-06 D-01): the list OR-arm's creator arm widens through the
@@ -674,6 +676,82 @@ router.post("/:workspaceId/access/bulk", requireWorkspaceAccess, async (req: Req
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });
+  }
+});
+
+// POST /api/workspaces/:workspaceId/break-glass — audited admin self-grant
+// Phase 277 (RBAC-03, D-01/D-02): dedicated admin-only path, active ONLY in
+// the `explicit` privacy mode. `none` is a server-side hard block (no
+// elevation is possible — a pre-existing grant stays valid per D-01); `full`
+// refuses because the legacy admin bypass is already active. Reuses
+// WorkspaceAccess (role "viewer", grantedBy = caller, explicit org stamp) —
+// no migration — and never downgrades existing owner/editor/viewer or
+// project-level access (409 fail-closed).
+router.post("/:workspaceId/break-glass", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const workspaceId = req.params.workspaceId as string;
+    const mode = await readAdminPrivacyMode(req.organizationId);
+    if (mode === "none") {
+      res.status(403).json({ error: "Break-glass is disabled" });
+      return;
+    }
+    if (mode === "full") {
+      res.status(400).json({ error: "Admin bypass is already active" });
+      return;
+    }
+
+    const parsed = breakGlassSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+      return;
+    }
+
+    const workspace = await prisma.workspace.findFirst({
+      where: withSoftDelete({ id: workspaceId, deletedAt: null }),
+      select: { id: true },
+    });
+    if (!workspace) {
+      res.status(404).json({ error: "Workspace not found" });
+      return;
+    }
+
+    // No-downgrade check: resolve the caller's real role with the admin
+    // bypass skipped — an owner, ProjectAccess-implied editor or existing
+    // WorkspaceAccess row of ANY role means the caller already has access.
+    const existingRole = await resolveWorkspaceRole(req.userId!, workspaceId, req.user, {
+      skipAdminBypass: true,
+    });
+    if (existingRole !== null) {
+      res.status(409).json({ error: "Access already exists" });
+      return;
+    }
+
+    await prisma.workspaceAccess.create({
+      data: {
+        userId: req.userId!,
+        workspaceId,
+        role: "viewer",
+        grantedBy: req.userId!,
+        organizationId: req.organizationId!,
+      },
+    });
+
+    await logEvent("workspace", workspaceId, "break_glass.granted", req.userId!, {
+      reason: parsed.data.reason,
+      role: "viewer",
+      mode,
+    });
+
+    res.json({ message: "Break-glass granted", role: "viewer" });
+  } catch (err: unknown) {
+    // Composite-key race: a concurrent POST for the same admin+workspace
+    // lands on the userId_workspaceId PK — the loser maps to the same 409
+    // and emits no audit event.
+    if ((err as { code?: string }).code === "P2002") {
+      res.status(409).json({ error: "Access already exists" });
+      return;
+    }
+    sendInternalServerError(res, err);
   }
 });
 

@@ -61,9 +61,13 @@ jest.mock("../services/systemConfigService", () => ({
   // Phase 189 (Task 2): the graded middlewares read WORKSPACE_ROLE_ENFORCEMENT
   // via getSetting — the mock defaults to "false" (shadow, D-13) and the
   // enforcement-matrix suite flips it per-test via the mock handle.
-  getSetting: jest.fn((key: string) =>
-    key === "WORKSPACE_ROLE_ENFORCEMENT" ? { value: enforcementFlag.value } : { value: "" },
-  ),
+  // Phase 277 (Plan 04): accessService.readAdminPrivacyMode reads
+  // ADMIN_PRIVACY_MODE through getSetting too — defaults to "explicit".
+  getSetting: jest.fn((key: string) => {
+    if (key === "WORKSPACE_ROLE_ENFORCEMENT") return { value: enforcementFlag.value };
+    if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode.value };
+    return { value: "" };
+  }),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -79,12 +83,25 @@ import { getSetting } from "../services/systemConfigService";
 // Phase 189 (Task 2): mutable enforcement-flag state read by the getSetting
 // mock (hoisted above imports via the closure). "false" = shadow (D-13).
 const enforcementFlag = { value: "false" };
+// Phase 277 (Plan 04): mutable ADMIN_PRIVACY_MODE state for break-glass tests.
+const privacyMode = { value: "explicit" };
 
 function setEnforcementFlag(value: string) {
   enforcementFlag.value = value;
-  (getSetting as jest.Mock).mockImplementation((key: string) =>
-    key === "WORKSPACE_ROLE_ENFORCEMENT" ? { value: enforcementFlag.value } : { value: "" },
-  );
+  (getSetting as jest.Mock).mockImplementation((key: string) => {
+    if (key === "WORKSPACE_ROLE_ENFORCEMENT") return { value: enforcementFlag.value };
+    if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode.value };
+    return { value: "" };
+  });
+}
+
+function setPrivacyMode(value: string) {
+  privacyMode.value = value;
+  (getSetting as jest.Mock).mockImplementation((key: string) => {
+    if (key === "WORKSPACE_ROLE_ENFORCEMENT") return { value: enforcementFlag.value };
+    if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode.value };
+    return { value: "" };
+  });
 }
 const WS_ID = "aaaaaaaa-0000-4000-8000-0000000000aa";
 const PROJECT_ID = "bbbbbbbb-0000-4000-8000-0000000000bb";
@@ -112,6 +129,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   // D-13 default: shadow. Each matrix test sets its own flag explicitly.
   setEnforcementFlag("false");
+  // Phase 277 (Plan 04): default privacy mode is explicit (fail-closed).
+  setPrivacyMode("explicit");
 
   (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
     const id = args?.where?.id;
@@ -124,8 +143,11 @@ beforeEach(() => {
   // Default: the workspace exists with a NON-requester owner (admin arm
   // passes the gate; the plain-grantee arm fails it).
   (prisma.workspace.findFirst as jest.Mock).mockResolvedValue(workspaceFixture);
+  (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
   (prisma.workspaceAccess.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.workspaceAccess.upsert as jest.Mock).mockResolvedValue({});
+  (prisma.workspaceAccess.create as jest.Mock).mockResolvedValue({});
   (prisma.workspaceAccess.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
   // Real contract: the array form resolves ONE result per op — mirror it so
   // `granted` counts derive from the op list, not a fixed fixture.
@@ -426,6 +448,184 @@ describe("DELETE /:workspaceId/access/:userId — revoke rewrite (D-16/D-22)", (
   });
 });
 
+// ==========================================================================
+// Phase 277 (RBAC-03, D-01/D-02): audited break-glass grant route.
+// ==========================================================================
+describe("POST /:workspaceId/break-glass — audited admin self-grant (D-01/D-02)", () => {
+  const REASON = "incident #42";
+
+  function postBreakGlass(auth: Record<string, string> | null, body: unknown = { reason: REASON }) {
+    const req = request(app).post(`/api/workspaces/${WS_ID}/break-glass`);
+    if (auth) req.set(auth);
+    return req.send(body);
+  }
+
+  it("non-admin token → 403, no create and no audit", async () => {
+    const res = await postBreakGlass(userAuth());
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("Admin access required");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("no token → 401, no create and no audit", async () => {
+    const res = await postBreakGlass(null);
+    expect(res.status).toBe(401);
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("explicit + valid reason → 200 viewer grant with grantedBy + org stamp and break_glass.granted audit", async () => {
+    const res = await postBreakGlass(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: "Break-glass granted", role: "viewer" });
+    expect(prisma.workspaceAccess.create).toHaveBeenCalledWith({
+      data: {
+        userId: adminUser.id,
+        workspaceId: WS_ID,
+        role: "viewer",
+        grantedBy: adminUser.id,
+        organizationId: "org-default",
+      },
+    });
+    expect(logEvent).toHaveBeenCalledWith(
+      "workspace",
+      WS_ID,
+      "break_glass.granted",
+      adminUser.id,
+      { reason: REASON, role: "viewer", mode: "explicit" },
+    );
+    expect(prisma.workspaceAccess.upsert).not.toHaveBeenCalled();
+  });
+
+  it("whitespace-only reason → 400, no create and no audit", async () => {
+    const res = await postBreakGlass(adminAuth(), { reason: "   " });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid request body");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("reason over 500 chars → 400, no create and no audit", async () => {
+    const res = await postBreakGlass(adminAuth(), { reason: "x".repeat(501) });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid request body");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("unknown workspace in explicit → 404, no create and no audit", async () => {
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const res = await postBreakGlass(adminAuth());
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Workspace not found");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("existing WorkspaceAccess row (any role) → 409 'Access already exists', no create/update/audit", async () => {
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: adminUser.id,
+      workspaceId: WS_ID,
+      role: "editor",
+    });
+
+    const res = await postBreakGlass(adminAuth());
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Access already exists");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(prisma.workspaceAccess.upsert).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("project ownership → 409 'Access already exists', no create/update/audit (never downgrade)", async () => {
+    (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+      id: WS_ID,
+      projectId: PROJECT_ID,
+      project: { id: PROJECT_ID, createdBy: adminUser.id },
+    });
+
+    const res = await postBreakGlass(adminAuth());
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Access already exists");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(prisma.workspaceAccess.upsert).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("ProjectAccess-implied access → 409 'Access already exists', no create/update/audit", async () => {
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: adminUser.id,
+      projectId: PROJECT_ID,
+    });
+
+    const res = await postBreakGlass(adminAuth());
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Access already exists");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("P2002 unique-constraint race on create → 409, no audit", async () => {
+    (prisma.workspaceAccess.create as jest.Mock).mockRejectedValue({ code: "P2002" });
+
+    const res = await postBreakGlass(adminAuth());
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Access already exists");
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("none mode → 403 'Break-glass is disabled', no create and no audit", async () => {
+    setPrivacyMode("none");
+
+    const res = await postBreakGlass(adminAuth());
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("Break-glass is disabled");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("full mode → 400 'Admin bypass is already active', no create and no audit", async () => {
+    setPrivacyMode("full");
+
+    const res = await postBreakGlass(adminAuth());
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Admin bypass is already active");
+    expect(prisma.workspaceAccess.create).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("empty and unknown mode values resolve fail-closed to explicit (grant + audit with mode explicit)", async () => {
+    setPrivacyMode("");
+    const empty = await postBreakGlass(adminAuth());
+    expect(empty.status).toBe(200);
+
+    setPrivacyMode("bogus");
+    const unknown = await postBreakGlass(adminAuth());
+    expect(unknown.status).toBe(200);
+
+    expect(logEvent).toHaveBeenCalledTimes(2);
+    expect(logEvent).toHaveBeenNthCalledWith(
+      1,
+      "workspace",
+      WS_ID,
+      "break_glass.granted",
+      adminUser.id,
+      { reason: REASON, role: "viewer", mode: "explicit" },
+    );
+    expect(logEvent).toHaveBeenNthCalledWith(
+      2,
+      "workspace",
+      WS_ID,
+      "break_glass.granted",
+      adminUser.id,
+      { reason: REASON, role: "viewer", mode: "explicit" },
+    );
+  });
+});
+
 describe("upgrade-not-duplicate pin + route-order dispatch (source-level)", () => {
   it("exactly ONE registration per access route (POST /access ×1, POST /access/bulk ×1, GET /access ×1, DELETE /access/:userId ×1)", () => {
     const fs = require("fs");
@@ -435,6 +635,8 @@ describe("upgrade-not-duplicate pin + route-order dispatch (source-level)", () =
     expect((src.match(/router\.post\("\/:workspaceId\/access\/bulk"/g) || []).length).toBe(1);
     expect((src.match(/router\.get\("\/:workspaceId\/access"/g) || []).length).toBe(1);
     expect((src.match(/router\.delete\("\/:workspaceId\/access\/:userId"/g) || []).length).toBe(1);
+    // Phase 277 (Plan 04): one dedicated break-glass POST registration.
+    expect((src.match(/router\.post\("\/:workspaceId\/break-glass"/g) || []).length).toBe(1);
   });
 
   it("(a-source) bulk registered ADJACENT to grant — no intervening param route between them", () => {
