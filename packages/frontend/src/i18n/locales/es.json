@@ -2742,7 +2742,6 @@
   "knowledge.workspaces.chatData.exportDesc": "Descarga todas las conversaciones de este espacio de trabajo como un archivo JSON.",
   "knowledge.workspaces.chatData.exportAction": "Exportar conversaciones",
   "knowledge.workspaces.chatData.exporting": "Exportando…",
-  "knowledge.workspaces.chatData.exportError": "No se pudieron exportar las conversaciones. Inténtalo de nuevo.",
   "knowledge.workspaces.chatData.exportForbidden": "No tienes permiso para exportar las conversaciones de este espacio de trabajo.",
   "knowledge.workspaces.chatData.exportNotFound": "No se encontró este espacio de trabajo o ya no está disponible.",
   "knowledge.workspaces.chatData.exportNetworkError": "No se pudieron exportar las conversaciones. Comprueba la conexión e inténtalo de nuevo.",

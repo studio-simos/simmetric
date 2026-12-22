@@ -2708,7 +2708,6 @@
   "knowledge.workspaces.chatData.exportDesc": "将此工作区的所有聊天下载为 JSON 文件。",
   "knowledge.workspaces.chatData.exportAction": "导出聊天",
   "knowledge.workspaces.chatData.exporting": "正在导出…",
-  "knowledge.workspaces.chatData.exportError": "无法导出聊天。请重试。",
   "knowledge.workspaces.chatData.exportForbidden": "你没有权限导出此工作区的聊天。",
   "knowledge.workspaces.chatData.exportNotFound": "未找到此工作区，或它已不可用。",
   "knowledge.workspaces.chatData.exportNetworkError": "无法导出聊天。请检查网络连接后重试。",

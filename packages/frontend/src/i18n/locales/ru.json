@@ -2776,7 +2776,6 @@
   "knowledge.workspaces.chatData.exportDesc": "Скачайте все чаты этого рабочего пространства в виде файла JSON.",
   "knowledge.workspaces.chatData.exportAction": "Экспортировать чаты",
   "knowledge.workspaces.chatData.exporting": "Экспорт…",
-  "knowledge.workspaces.chatData.exportError": "Не удалось экспортировать чаты. Повторите попытку.",
   "knowledge.workspaces.chatData.exportForbidden": "У вас нет прав на экспорт чатов из этого рабочего пространства.",
   "knowledge.workspaces.chatData.exportNotFound": "Это рабочее пространство не найдено или больше недоступно.",
   "knowledge.workspaces.chatData.exportNetworkError": "Не удалось экспортировать чаты. Проверьте соединение и повторите попытку.",

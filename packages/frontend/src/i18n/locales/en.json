@@ -2708,7 +2708,6 @@
   "knowledge.workspaces.chatData.exportDesc": "Download all chats from this workspace as a JSON file.",
   "knowledge.workspaces.chatData.exportAction": "Export chats",
   "knowledge.workspaces.chatData.exporting": "Exporting…",
-  "knowledge.workspaces.chatData.exportError": "Failed to export chats. Please try again.",
   "knowledge.workspaces.chatData.exportForbidden": "You do not have permission to export chats from this workspace.",
   "knowledge.workspaces.chatData.exportNotFound": "This workspace was not found or is no longer available.",
   "knowledge.workspaces.chatData.exportNetworkError": "Could not export chats. Check your connection and try again.",
