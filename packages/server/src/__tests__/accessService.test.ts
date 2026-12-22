@@ -187,6 +187,19 @@ describe("resolveAccessContext", () => {
     expect(ctx.scope).toEqual({ visibleUserIds: null });
   });
 
+  it("disableAdminBypass suppresses the full-mode admin bypass (WR-01)", async () => {
+    setMode("full");
+    const ctx = await resolveAccessContext({
+      userId: ADMIN_ID,
+      user: adminUser,
+      organizationId: "org-1",
+      disableAdminBypass: true,
+    });
+    expect(ctx.mode).toBe("full");
+    expect(ctx.isAdmin).toBe(true);
+    expect(ctx.bypassAdmin).toBe(false);
+  });
+
   it.each<AdminPrivacyMode>(["explicit", "none"])(
     "%s-mode admin does not bypass grants",
     async (mode) => {

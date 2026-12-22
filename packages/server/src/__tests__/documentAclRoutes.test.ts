@@ -299,6 +299,36 @@ describe("PUT /api/documents/:documentId/acl — write contract", () => {
     expect(logEvent).not.toHaveBeenCalled();
   });
 
+  it("CR-01: a workspace viewer holding document:write cannot rewrite the ACL (404 non-enumerating)", async () => {
+    const token = generateTestToken(regularUser.id);
+    // Not the creator: the document belongs to another project owner, and the
+    // caller has only a viewer WorkspaceAccess grant.
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...creatorDocumentFixture,
+      workspace: {
+        ...creatorDocumentFixture.workspace,
+        project: { id: PROJECT_ID, createdBy: "other-creator-user" },
+      },
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) =>
+      Promise.resolve(args?.where?.role ? null : { userId: regularUser.id, workspaceId: WS_ID, role: "viewer" }),
+    );
+
+    const res = await request(app)
+      .put(ACL_PATH)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "workspace", roles: [] });
+
+    expect(res.status).toBe(404);
+    expect(errorEnvelopeWithoutRequestId(res.body)).toEqual({
+      code: "document_not_found",
+      message: "Document not found",
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.document.update).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
   it("workspace mode: updates aclMode, clears rows, ignores supplied roles and echoes roles []", async () => {
     const token = generateTestToken(regularUser.id);
     const res = await request(app)

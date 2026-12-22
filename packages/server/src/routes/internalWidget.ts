@@ -603,6 +603,8 @@ router.post("/search", async (req: Request, res: Response) => {
           ctx = await resolveAccessContext({
             userId: principalId,
             organizationId: widget.organizationId,
+            // WR-01: anonymous public search never inherits an admin bypass.
+            disableAdminBypass: true,
           });
         } catch {
           logger.warn("Retrieval ACL decision", {

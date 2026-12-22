@@ -1332,7 +1332,12 @@ router.put("/:documentId/acl", requirePermission("document:write"), async (req: 
       user: req.user,
       organizationId: req.organizationId,
     });
-    const document = await assertDocumentAccess(ctx, req.params.documentId as string);
+    // CR-01 (code review): the default `user` role holds document:write, so a
+    // workspace viewer (or a reader admitted by a viewer ACL row) must not be
+    // able to rewrite the ACL. Mirror PUT /:documentId/text's editor floor.
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string, {
+      minWorkspaceRole: "editor",
+    });
     if (!document) {
       sendError(res, 404, "document_not_found", "Document not found");
       return;

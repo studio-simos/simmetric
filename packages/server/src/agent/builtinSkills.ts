@@ -148,6 +148,7 @@ registerSkill({
         const ctx = await resolveAccessContext({
           userId: retrievalPrincipalId,
           organizationId: params.organizationId,
+          disableAdminBypass: params.retrievalWorkspaceBound === true,
         });
         allowedIds = await resolveRetrievalDocumentIds(ctx, workspaceId, {
           workspaceBound: params.retrievalWorkspaceBound === true,
@@ -505,6 +506,7 @@ registerSkill({
             const ctx = await resolveAccessContext({
               userId: retrievalPrincipalId,
               organizationId: params.organizationId,
+              disableAdminBypass: params.retrievalWorkspaceBound === true,
             });
             allowedIds = await resolveRetrievalDocumentIds(ctx, workspaceId, {
               workspaceBound: params.retrievalWorkspaceBound === true,
@@ -722,6 +724,7 @@ registerSkill({
       const ctx = await resolveAccessContext({
         userId: retrievalPrincipalId,
         organizationId,
+        disableAdminBypass: params.retrievalWorkspaceBound === true,
       });
       const accessWhere =
         params.retrievalWorkspaceBound === true

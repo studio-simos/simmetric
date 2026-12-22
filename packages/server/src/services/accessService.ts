@@ -40,6 +40,13 @@ export interface AccessActor {
   /** JWT/API-key `req.user` payload. Omitted for service-account surfaces. */
   user?: unknown;
   organizationId?: string;
+  /**
+   * Phase 278 WR-01: public widget/connector retrieval evaluates the owner
+   * principal WITHOUT an implicit admin bypass — even the resolved principal
+   * being an admin (ADMIN_PRIVACY_MODE=full) must never expose roles-restricted
+   * documents to an anonymous session.
+   */
+  disableAdminBypass?: boolean;
 }
 
 export interface AccessContext {
@@ -198,7 +205,7 @@ export async function resolveAccessContext(actor: AccessActor): Promise<AccessCo
     actor: { ...actor, user: resolvedUser },
     mode,
     isAdmin: actorIsAdmin,
-    bypassAdmin: mode === "full" && actorIsAdmin,
+    bypassAdmin: mode === "full" && actorIsAdmin && actor.disableAdminBypass !== true,
     scope,
     isServiceAccount: isServiceAccountUser(resolvedUser),
   };

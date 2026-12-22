@@ -86,10 +86,11 @@ beforeAll(async () => {
   await prisma.$connect();
 
   const salt = await bcrypt.genSalt(10);
+  const runId = crypto.randomUUID().slice(0, 8);
   creator = await prisma.user.create({
     data: {
-      username: "acl_it_creator",
-      email: "acl_it_creator@test.com",
+      username: `acl_it_creator_${runId}`,
+      email: `acl_it_creator_${runId}@test.com`,
       passwordHash: await bcrypt.hash("password123", salt),
       salt,
     },
@@ -97,8 +98,8 @@ beforeAll(async () => {
   });
   viewer = await prisma.user.create({
     data: {
-      username: "acl_it_viewer",
-      email: "acl_it_viewer@test.com",
+      username: `acl_it_viewer_${runId}`,
+      email: `acl_it_viewer_${runId}@test.com`,
       passwordHash: await bcrypt.hash("password123", salt),
       salt,
     },
