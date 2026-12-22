@@ -49,6 +49,10 @@ import {
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
 import { logger } from "../utils/logger";
+import {
+  partitionDocumentIdsByAccess,
+  resolveAccessContext,
+} from "./accessService";
 
 // Plan-03 public surface kept: dlpRecompose.test.ts (and any consumer) can
 // keep importing buildPlaceholderRegex from THIS module — the single
@@ -243,10 +247,11 @@ async function runRecompositionLadder(
     }
 
     // Gate 3 — workspace DLP toggle (D-08): one read, only for chat
-    // requests that cite documents.
+    // requests that cite documents. The organizationId feeds the per-request
+    // access context below (Phase 278 D-08).
     const workspace = await prisma.workspace.findUnique({
       where: { id: opts.workspaceId },
-      select: { dlpDocumentScanEnabled: true },
+      select: { dlpDocumentScanEnabled: true, organizationId: true },
     });
     if (!workspace?.dlpDocumentScanEnabled) {
       return { text, report: null };
@@ -257,8 +262,25 @@ async function runRecompositionLadder(
       return { text, report: null };
     }
 
-    // Gate 5 — entity map over the deduped cited∪attached union.
-    const map = await buildRecompositionMap(documentIds);
+    // Gate 4b — document ACL (Phase 278 D-08): filter the deduped
+    // cited∪attached union through the shared predicate BEFORE the entity
+    // map load, so placeholders from a restricted document are never
+    // recomposed. Missing/forged ids fall out of `accessible` and an empty
+    // allowlist short-circuits to the unchanged masked text (never a map
+    // load). Widget requests returned at Gate 1 before any of this runs.
+    const ctx = await resolveAccessContext({
+      userId: opts.userId,
+      user: opts.user,
+      organizationId: workspace.organizationId,
+    });
+    const { accessible } = await partitionDocumentIdsByAccess(ctx, documentIds);
+    const allowedDocumentIds = documentIds.filter((id) => accessible.has(id));
+    if (allowedDocumentIds.length === 0) {
+      return { text, report: null };
+    }
+
+    // Gate 5 — entity map over the ACL-accessible cited∪attached union.
+    const map = await buildRecompositionMap(allowedDocumentIds);
     if (map.size === 0) {
       return { text, report: null };
     }
@@ -271,7 +293,7 @@ async function runRecompositionLadder(
     }
 
     const report: UnmaskReport = {
-      documentIds,
+      documentIds: allowedDocumentIds,
       placeholders: substitution.placeholders,
       entityClasses: entityClassesOf(substitution.placeholders),
       distinctCount: substitution.placeholders.length,
@@ -281,7 +303,7 @@ async function runRecompositionLadder(
 
     logger.info("[dlp-recompose] stream-end re-composition applied", {
       workspaceId: opts.workspaceId,
-      documentCount: documentIds.length,
+      documentCount: allowedDocumentIds.length,
       distinctCount: report.distinctCount,
       occurrences: report.occurrences,
       // Counts/classes only — NEVER the decrypted values (V7 no-PII).

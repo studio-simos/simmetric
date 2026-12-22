@@ -1124,6 +1124,9 @@ const DOCUMENT_DB = [
 
 function matchesDocumentWorkspace(ws: any, where: any): boolean {
   if (!where) return true;
+  if (where.AND && !where.AND.every((m: any) => matchesDocumentWorkspace(ws, m))) {
+    return false;
+  }
   if (where.deletedAt === null && ws.deletedAt !== null && ws.deletedAt !== undefined) {
     return false;
   }
@@ -2974,5 +2977,341 @@ describe("matrix — Phase 274 document access source pins (D-10/D-11)", () => {
     expect(source).toMatch(/\bdocumentAccessWhere\b/);
     expect(source).not.toMatch(DIVERGENT_TRI_CHECK_RE);
     expect(source).not.toMatch(/\bisProjectOwner\b/);
+  });
+});
+
+// ===========================================================================
+// SURFACE: Phase 278 (D-06/D-07) — per-role document ACL parity matrix.
+//
+// Pins the shared ACL predicate across list/detail/text/attachment-status/
+// unmask: restricted rows are omitted from lists and denied with the exact
+// missing-document 404 document_not_found envelope (never 403), creator and
+// full-mode admin arms stay allowed, explicit/none admins are filtered, and
+// WorkspaceAccess-over-ProjectAccess precedence + soft-deleted-workspace
+// denial hold in BOTH detail and list.
+// ===========================================================================
+const ACL_WS_RESTRICTED = "a2780001-0000-4000-8000-000000000001";
+const ACL_WS_CREATOR = "a2780002-0000-4000-8000-000000000002";
+const ACL_WS_ADMIN = "a2780003-0000-4000-8000-000000000003";
+const ACL_WS_PREC_VIEWER = "a2780004-0000-4000-8000-000000000004";
+const ACL_WS_PREC_EDITOR = "a2780005-0000-4000-8000-000000000005";
+const ACL_WS_SOFT = "a2780006-0000-4000-8000-000000000006";
+
+const ACL_PROJ_RESTRICTED = "b2780001-0000-4000-8000-000000000001";
+const ACL_PROJ_CREATOR = "b2780002-0000-4000-8000-000000000002";
+const ACL_PROJ_ADMIN = "b2780003-0000-4000-8000-000000000003";
+const ACL_PROJ_PREC_VIEWER = "b2780004-0000-4000-8000-000000000004";
+const ACL_PROJ_PREC_EDITOR = "b2780005-0000-4000-8000-000000000005";
+const ACL_PROJ_SOFT = "b2780006-0000-4000-8000-000000000006";
+
+const ACL_DOC_RESTRICTED = "c2780001-0000-4000-8000-000000000001";
+const ACL_DOC_CREATOR = "c2780002-0000-4000-8000-000000000002";
+const ACL_DOC_ADMIN = "c2780003-0000-4000-8000-000000000003";
+const ACL_DOC_PREC_VIEWER = "c2780004-0000-4000-8000-000000000004";
+const ACL_DOC_PREC_EDITOR = "c2780005-0000-4000-8000-000000000005";
+const ACL_DOC_SOFT = "c2780006-0000-4000-8000-000000000006";
+const ACL_DOC_OPEN = "c2780007-0000-4000-8000-000000000007";
+const ACL_DOC_MISSING = "c2780009-0000-4000-8000-000000000009";
+
+type AclDocRow = {
+  id: string;
+  workspaceId: string;
+  organizationId: string;
+  name: string;
+  type: string;
+  status: string;
+  deletedAt: null;
+  aclMode: string;
+  roleAccess: Array<{ role: string }>;
+  createdAt: Date;
+  updatedAt: Date;
+  workspace: {
+    id: string;
+    projectId: string;
+    organizationId: string;
+    deletedAt: Date | null;
+    project: { id: string; createdBy: string; accessGrants?: Array<{ userId: string }> };
+    accessGrants?: Array<{ userId: string; role?: string }>;
+  };
+  chunks: Array<{ id: string; chunkText: string; metadata: string }>;
+  _count: { dlpEntities: number };
+};
+
+function aclDocRow(
+  id: string,
+  wsId: string,
+  projId: string,
+  createdBy: string,
+  opts: {
+    aclMode?: string;
+    roles?: string[];
+    wsGrants?: Array<{ userId: string; role?: string }>;
+    projectGrants?: Array<{ userId: string }>;
+    wsDeletedAt?: Date | null;
+  } = {},
+): AclDocRow {
+  return {
+    id,
+    workspaceId: wsId,
+    organizationId: ORG_ID,
+    name: `acl-${id}.md`,
+    type: "md",
+    status: "completed",
+    deletedAt: null,
+    aclMode: opts.aclMode ?? "workspace",
+    roleAccess: (opts.roles ?? []).map((role) => ({ role })),
+    createdAt: new Date("2026-02-10T00:00:00.000Z"),
+    updatedAt: new Date("2026-02-10T00:00:00.000Z"),
+    workspace: {
+      id: wsId,
+      projectId: projId,
+      organizationId: ORG_ID,
+      deletedAt: opts.wsDeletedAt ?? null,
+      project: {
+        id: projId,
+        createdBy,
+        ...(opts.projectGrants ? { accessGrants: opts.projectGrants } : {}),
+      },
+      ...(opts.wsGrants ? { accessGrants: opts.wsGrants } : {}),
+    },
+    chunks: [{ id: `${id}-0`, chunkText: `text-${id}`, metadata: "{}" }],
+    _count: { dlpEntities: 0 },
+  };
+}
+
+const ACL_DOCUMENT_DB: AclDocRow[] = [
+  aclDocRow(ACL_DOC_RESTRICTED, ACL_WS_RESTRICTED, ACL_PROJ_RESTRICTED, FOREIGN_ID, {
+    aclMode: "roles",
+    roles: [],
+    wsGrants: [{ userId: SUB_ID, role: "viewer" }],
+  }),
+  aclDocRow(ACL_DOC_OPEN, ACL_WS_RESTRICTED, ACL_PROJ_RESTRICTED, FOREIGN_ID, {
+    aclMode: "workspace",
+    wsGrants: [{ userId: SUB_ID, role: "viewer" }],
+  }),
+  aclDocRow(ACL_DOC_CREATOR, ACL_WS_CREATOR, ACL_PROJ_CREATOR, AGENCY_ID, {
+    aclMode: "roles",
+    roles: [],
+  }),
+  aclDocRow(ACL_DOC_ADMIN, ACL_WS_ADMIN, ACL_PROJ_ADMIN, FOREIGN_ID, {
+    aclMode: "roles",
+    roles: [],
+    wsGrants: [{ userId: ADMIN_ID, role: "viewer" }],
+  }),
+  aclDocRow(ACL_DOC_PREC_VIEWER, ACL_WS_PREC_VIEWER, ACL_PROJ_PREC_VIEWER, FOREIGN_ID, {
+    aclMode: "roles",
+    roles: ["editor"],
+    wsGrants: [{ userId: SUB_ID, role: "viewer" }],
+    projectGrants: [{ userId: SUB_ID }],
+  }),
+  aclDocRow(ACL_DOC_PREC_EDITOR, ACL_WS_PREC_EDITOR, ACL_PROJ_PREC_EDITOR, FOREIGN_ID, {
+    aclMode: "roles",
+    roles: ["editor"],
+    wsGrants: [{ userId: SUB_ID, role: "editor" }],
+    projectGrants: [{ userId: SUB_ID }],
+  }),
+  aclDocRow(ACL_DOC_SOFT, ACL_WS_SOFT, ACL_PROJ_SOFT, FOREIGN_ID, {
+    aclMode: "roles",
+    roles: ["viewer"],
+    wsGrants: [{ userId: SUB_ID, role: "viewer" }],
+    wsDeletedAt: new Date("2026-01-01T00:00:00.000Z"),
+  }),
+];
+
+const ACL_WORKSPACE_ROWS = [
+  { id: ACL_WS_RESTRICTED, projectId: ACL_PROJ_RESTRICTED, createdBy: FOREIGN_ID, deletedAt: null },
+  { id: ACL_WS_CREATOR, projectId: ACL_PROJ_CREATOR, createdBy: AGENCY_ID, deletedAt: null },
+  { id: ACL_WS_ADMIN, projectId: ACL_PROJ_ADMIN, createdBy: FOREIGN_ID, deletedAt: null },
+  { id: ACL_WS_PREC_VIEWER, projectId: ACL_PROJ_PREC_VIEWER, createdBy: FOREIGN_ID, deletedAt: null },
+  { id: ACL_WS_PREC_EDITOR, projectId: ACL_PROJ_PREC_EDITOR, createdBy: FOREIGN_ID, deletedAt: null },
+  { id: ACL_WS_SOFT, projectId: ACL_PROJ_SOFT, createdBy: FOREIGN_ID, deletedAt: new Date("2026-01-01T00:00:00.000Z") },
+];
+
+const ACL_WORKSPACE_ACCESS_ROWS = [
+  { userId: SUB_ID, workspaceId: ACL_WS_RESTRICTED, role: "viewer" },
+  { userId: ADMIN_ID, workspaceId: ACL_WS_ADMIN, role: "viewer" },
+  { userId: SUB_ID, workspaceId: ACL_WS_PREC_VIEWER, role: "viewer" },
+  { userId: SUB_ID, workspaceId: ACL_WS_PREC_EDITOR, role: "editor" },
+  { userId: SUB_ID, workspaceId: ACL_WS_SOFT, role: "viewer" },
+];
+
+const ACL_PROJECT_ACCESS_ROWS = [
+  { userId: SUB_ID, projectId: ACL_PROJ_PREC_VIEWER },
+  { userId: SUB_ID, projectId: ACL_PROJ_PREC_EDITOR },
+];
+
+function aclMatchesRoleFilter(
+  grantRole: string | undefined,
+  whereRole: string | { in?: string[] } | undefined,
+): boolean {
+  if (whereRole === undefined) return true;
+  if (typeof whereRole === "string") return grantRole === whereRole;
+  if (Array.isArray(whereRole.in)) return grantRole !== undefined && whereRole.in.includes(grantRole);
+  return false;
+}
+
+describe("matrix — Phase 278 document ACL parity (list, detail, text, attachment-status, unmask)", () => {
+  const errorEnvelopeWithoutRequestId = (body: any) => {
+    const { requestId, ...rest } = body?.error ?? {};
+    return rest;
+  };
+
+  beforeEach(() => {
+    (getSetting as jest.Mock).mockImplementation((key: string) => {
+      if (key === "ADMIN_PRIVACY_MODE") return { value: privacyMode.value };
+      if (key === "ALLOW_NON_ADMIN_UPLOAD") return { value: "true" };
+      return { value: "false" };
+    });
+    (prisma.document.findMany as jest.Mock).mockImplementation((args: any) => {
+      const where = args?.where ?? {};
+      const rows = ACL_DOCUMENT_DB.filter((row) => matchesDocumentWhere(row, where)).sort(
+        (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+      );
+      return Promise.resolve(args?.take ? rows.slice(0, args.take) : rows);
+    });
+    (prisma.document.findFirst as jest.Mock).mockImplementation((args: any) => {
+      const where = args?.where ?? {};
+      return Promise.resolve(ACL_DOCUMENT_DB.find((row) => matchesDocumentWhere(row, where)) ?? null);
+    });
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockImplementation((args: any) => {
+      const row = ACL_DOCUMENT_DB.find((d) => d.id === args?.where?.documentId);
+      return Promise.resolve(row ? row.roleAccess.map((r) => ({ role: r.role })) : []);
+    });
+    (prisma.workspace.findFirst as jest.Mock).mockImplementation((args: any) => {
+      const where = args?.where ?? {};
+      const row = ACL_WORKSPACE_ROWS.find((w) => {
+        if (where.id !== undefined && w.id !== where.id) return false;
+        if (where.deletedAt === null && w.deletedAt !== null) return false;
+        return true;
+      });
+      return Promise.resolve(
+        row
+          ? { id: row.id, deletedAt: row.deletedAt, project: { id: row.projectId, createdBy: row.createdBy } }
+          : null,
+      );
+    });
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      const where = args?.where ?? {};
+      const row = ACL_WORKSPACE_ACCESS_ROWS.find(
+        (g) =>
+          g.userId === where.userId &&
+          g.workspaceId === where.workspaceId &&
+          aclMatchesRoleFilter(g.role, where.role),
+      );
+      return Promise.resolve(row ?? null);
+    });
+    (prisma.projectAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
+      const where = args?.where ?? {};
+      const row = ACL_PROJECT_ACCESS_ROWS.find(
+        (g) => g.userId === where.userId && g.projectId === where.projectId,
+      );
+      return Promise.resolve(row ?? null);
+    });
+  });
+
+  it("(acl-list) list omits roles-empty restricted documents for a non-creator while keeping workspace-mode and editor-granted rows", async () => {
+    const res = await request(app).get("/api/documents").set(authFor(SUB_ID)).expect(200);
+    const ids = res.body.map((d: any) => d.id);
+
+    expect(ids).toContain(ACL_DOC_OPEN);
+    expect(ids).toContain(ACL_DOC_PREC_EDITOR);
+    expect(ids).not.toContain(ACL_DOC_RESTRICTED);
+    expect(ids).not.toContain(ACL_DOC_PREC_VIEWER);
+    expect(ids).not.toContain(ACL_DOC_SOFT);
+    expect(ids).not.toContain(ACL_DOC_CREATOR);
+    expect(ids).not.toContain(ACL_DOC_ADMIN);
+  });
+
+  it("(acl-404) detail, text, attachment-status and unmask?unmask=true return the byte-identical 404 document_not_found for restricted vs missing with no 403", async () => {
+    const endpoints = [
+      (id: string) => `/api/documents/${id}`,
+      (id: string) => `/api/documents/${id}/text`,
+      (id: string) => `/api/documents/${id}/attachment-status`,
+      (id: string) => `/api/documents/${id}/text?unmask=true`,
+    ];
+
+    for (const buildPath of endpoints) {
+      const restricted = await request(app)
+        .get(buildPath(ACL_DOC_RESTRICTED))
+        .set(authFor(SUB_ID));
+      const missing = await request(app)
+        .get(buildPath(ACL_DOC_MISSING))
+        .set(authFor(SUB_ID));
+
+      expect(restricted.status).toBe(404);
+      expect(missing.status).toBe(404);
+      expect(restricted.body.error.code).toBe("document_not_found");
+      expect(restricted.body.error.message).toBe("Document not found");
+      expect(errorEnvelopeWithoutRequestId(restricted.body)).toEqual(
+        errorEnvelopeWithoutRequestId(missing.body),
+      );
+    }
+  });
+
+  it("(acl-creator) the project creator keeps access to a roles-mode empty-ACL document in detail and list", async () => {
+    const detail = await request(app)
+      .get(`/api/documents/${ACL_DOC_CREATOR}`)
+      .set(authFor(AGENCY_ID))
+      .expect(200);
+    expect(detail.body.id).toBe(ACL_DOC_CREATOR);
+
+    const list = await request(app).get("/api/documents").set(authFor(AGENCY_ID)).expect(200);
+    expect(list.body.map((d: any) => d.id)).toContain(ACL_DOC_CREATOR);
+  });
+
+  it("(acl-admin) full-mode admin keeps access while explicit/none admins are filtered out of detail and list", async () => {
+    privacyMode.value = "full";
+    const fullDetail = await request(app)
+      .get(`/api/documents/${ACL_DOC_ADMIN}`)
+      .set(authFor(ADMIN_ID))
+      .expect(200);
+    expect(fullDetail.body.id).toBe(ACL_DOC_ADMIN);
+    const fullList = await request(app).get("/api/documents").set(authFor(ADMIN_ID)).expect(200);
+    expect(fullList.body.map((d: any) => d.id)).toEqual(
+      expect.arrayContaining([ACL_DOC_ADMIN, ACL_DOC_RESTRICTED]),
+    );
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode.value = mode;
+      await request(app)
+        .get(`/api/documents/${ACL_DOC_ADMIN}`)
+        .set(authFor(ADMIN_ID))
+        .expect(404);
+      const list = await request(app).get("/api/documents").set(authFor(ADMIN_ID)).expect(200);
+      expect(list.body.map((d: any) => d.id)).not.toContain(ACL_DOC_ADMIN);
+    }
+  });
+
+  it("(acl-precedence-deny) WorkspaceAccess viewer shadows ProjectAccess and an editor ACL row is denied in both detail and list", async () => {
+    const detail = await request(app)
+      .get(`/api/documents/${ACL_DOC_PREC_VIEWER}`)
+      .set(authFor(SUB_ID))
+      .expect(404);
+    expect(detail.body.error.code).toBe("document_not_found");
+
+    const list = await request(app).get("/api/documents").set(authFor(SUB_ID)).expect(200);
+    expect(list.body.map((d: any) => d.id)).not.toContain(ACL_DOC_PREC_VIEWER);
+  });
+
+  it("(acl-precedence-allow) WorkspaceAccess editor satisfies an editor ACL row in both detail and list", async () => {
+    const detail = await request(app)
+      .get(`/api/documents/${ACL_DOC_PREC_EDITOR}`)
+      .set(authFor(SUB_ID))
+      .expect(200);
+    expect(detail.body.id).toBe(ACL_DOC_PREC_EDITOR);
+
+    const list = await request(app).get("/api/documents").set(authFor(SUB_ID)).expect(200);
+    expect(list.body.map((d: any) => d.id)).toContain(ACL_DOC_PREC_EDITOR);
+  });
+
+  it("(acl-soft-deleted-workspace) a grant and matching viewer ACL row in a soft-deleted workspace are denied in both detail and list", async () => {
+    const detail = await request(app)
+      .get(`/api/documents/${ACL_DOC_SOFT}`)
+      .set(authFor(SUB_ID))
+      .expect(404);
+    expect(detail.body.error.code).toBe("document_not_found");
+
+    const list = await request(app).get("/api/documents").set(authFor(SUB_ID)).expect(200);
+    expect(list.body.map((d: any) => d.id)).not.toContain(ACL_DOC_SOFT);
   });
 });

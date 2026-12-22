@@ -39,15 +39,25 @@ jest.mock("../utils/logger", () => ({
 // initializers; the factory must not dereference the holder eagerly).
 interface MockPrismaShape {
   workspace: { findUnique: jest.Mock };
+  userSponsorship: { findMany: jest.Mock };
+  document: { findMany: jest.Mock };
+  documentRoleAccess: { findMany: jest.Mock };
 }
 const prismaHolder: { prisma?: MockPrismaShape } = {};
 function buildMockPrisma(): MockPrismaShape {
   return {
     workspace: { findUnique: jest.fn() },
+    userSponsorship: { findMany: jest.fn() },
+    document: { findMany: jest.fn() },
+    documentRoleAccess: { findMany: jest.fn() },
   };
 }
 prismaHolder.prisma = buildMockPrisma();
 const mockPrisma = prismaHolder.prisma!;
+
+jest.mock("../services/systemConfigService", () => ({
+  getSetting: jest.fn(async () => ({ value: "explicit" })),
+}));
 
 jest.mock("../utils/prisma", () => ({
   __esModule: true,
@@ -127,7 +137,10 @@ const maskedReader = {
 };
 
 function gateOn() {
-  mockPrisma.workspace.findUnique.mockResolvedValue({ dlpDocumentScanEnabled: true });
+  mockPrisma.workspace.findUnique.mockResolvedValue({
+    dlpDocumentScanEnabled: true,
+    organizationId: "org-test",
+  });
 }
 function gateOff() {
   mockPrisma.workspace.findUnique.mockResolvedValue({ dlpDocumentScanEnabled: false });
@@ -136,8 +149,35 @@ function gateMissing() {
   mockPrisma.workspace.findUnique.mockResolvedValue(null);
 }
 
+// Phase 278 (D-08): per-test ACL classification for partitionDocumentIdsByAccess.
+const restrictedDocIds = new Set<string>();
+const missingDocIds = new Set<string>();
+
+function docIdsFromWhere(where: any): string[] {
+  if (Array.isArray(where?.id?.in)) return where.id.in;
+  if (Array.isArray(where?.AND)) {
+    const idArm = where.AND.find((m: any) => Array.isArray(m?.id?.in));
+    if (idArm) return idArm.id.in;
+  }
+  return [];
+}
+
+mockPrisma.userSponsorship.findMany.mockResolvedValue([]);
+mockPrisma.documentRoleAccess.findMany.mockResolvedValue([]);
+mockPrisma.document.findMany.mockImplementation((args: any) => {
+  const ids = docIdsFromWhere(args?.where);
+  const isAllowedQuery = Array.isArray(args?.where?.AND);
+  const result = ids.filter(
+    (id) =>
+      !missingDocIds.has(id) && (!isAllowedQuery || !restrictedDocIds.has(id)),
+  );
+  return Promise.resolve(result.map((id) => ({ id })));
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
+  restrictedDocIds.clear();
+  missingDocIds.clear();
   mockResolveWorkspaceRole.mockResolvedValue("editor");
   mockBuildRecompositionMap.mockResolvedValue(maskedReader.map);
   gateOn();
@@ -252,6 +292,61 @@ describe("recomposeForUser — widget hard-never (T-192-12, D-08)", () => {
     expect(out).toBe(maskedReader.text);
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
     expect(mockPrisma.workspace.findUnique).not.toHaveBeenCalled();
+    // Phase 278 (D-08): widget hard-never stays FIRST — no ACL query either.
+    expect(mockPrisma.document.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("Phase 278 (D-08) — ACL filtering before the recomposition map", () => {
+  const baseOpts = {
+    citedDocumentIds: [DOC_A],
+    attachedDocumentIds: [] as string[],
+    userId: USER_ID,
+    workspaceId: WS_ID,
+    user: unmaskUser,
+    isWidgetSource: false,
+  };
+
+  it("drops a restricted cited document while an allowed cited document still substitutes", async () => {
+    restrictedDocIds.add(DOC_A);
+    mockBuildRecompositionMap.mockImplementation(async (ids: string[]) => {
+      expect(ids).toEqual([DOC_B]);
+      return new Map([["[PERSON_1]", "Mario Rossi"]]);
+    });
+
+    const out = await recomposeForUserWithReport("[PERSON_1] e [ADDRESS_1]", {
+      ...baseOpts,
+      citedDocumentIds: [DOC_A, DOC_B],
+    });
+
+    expect(out.text).toBe("Mario Rossi e [ADDRESS_1]");
+    expect(out.report?.documentIds).toEqual([DOC_B]);
+  });
+
+  it("drops a restricted attached document id while the allowed attached document still substitutes", async () => {
+    restrictedDocIds.add(DOC_A);
+    mockBuildRecompositionMap.mockImplementation(async (ids: string[]) => {
+      expect(ids).toEqual([DOC_B]);
+      return new Map([["[ADDRESS_1]", "Via Roma 1"]]);
+    });
+
+    const out = await recomposeForUserWithReport("[PERSON_1] e [ADDRESS_1]", {
+      ...baseOpts,
+      citedDocumentIds: [DOC_B],
+      attachedDocumentIds: [DOC_A],
+    });
+
+    expect(out.text).toBe("[PERSON_1] e Via Roma 1");
+  });
+
+  it("a missing/forged document id yields an empty allowlist and never loads the map", async () => {
+    missingDocIds.add(DOC_A);
+
+    const out = await recomposeForUserWithReport(maskedReader.text, baseOpts);
+
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
   });
 });
 

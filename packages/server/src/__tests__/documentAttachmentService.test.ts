@@ -126,6 +126,77 @@ function row(id: string, chunks: string[], overrides: Record<string, unknown> = 
   };
 }
 
+function matchWorkspaceWhere(ws: any, where: any): boolean {
+  if (!where) return true;
+  if (where.AND && !where.AND.every((m: any) => matchWorkspaceWhere(ws, m))) return false;
+  if (where.deletedAt === null && ws.deletedAt !== null) return false;
+  if (where.accessGrants?.some) {
+    const some = where.accessGrants.some;
+    const ok = (ws.accessGrants ?? []).some((g: any) => {
+      if (g.userId !== some.userId) return false;
+      if (some.role === undefined) return true;
+      if (typeof some.role === "string") return g.role === some.role;
+      if (Array.isArray(some.role.in)) return some.role.in.includes(g.role);
+      return false;
+    });
+    if (!ok) return false;
+  }
+  if (where.accessGrants?.none) {
+    if ((ws.accessGrants ?? []).some((g: any) => g.userId === where.accessGrants.none.userId)) {
+      return false;
+    }
+  }
+  if (where.project?.createdBy !== undefined) {
+    const cb = where.project.createdBy;
+    if (typeof cb === "string") {
+      if (ws.project.createdBy !== cb) return false;
+    } else if (cb && Array.isArray(cb.in)) {
+      if (!cb.in.includes(ws.project.createdBy)) return false;
+    } else {
+      return false;
+    }
+  }
+  if (where.project?.accessGrants?.some) {
+    const some = where.project.accessGrants.some;
+    if (!(ws.project.accessGrants ?? []).some((g: any) => g.userId === some.userId)) {
+      return false;
+    }
+  }
+  if (where.OR && !where.OR.some((arm: any) => matchWorkspaceWhere(ws, arm))) return false;
+  return true;
+}
+
+function matchDocumentAccessWhere(row: any, where: any): boolean {
+  if (!where) return true;
+  if (where.AND && !where.AND.every((m: any) => matchDocumentAccessWhere(row, m))) return false;
+  if (where.deletedAt === null && row.deletedAt !== null) return false;
+  if (where.workspaceId !== undefined && row.workspaceId !== where.workspaceId) return false;
+  if (where.id !== undefined) {
+    if (typeof where.id === "string") {
+      if (row.id !== where.id) return false;
+    } else if (Array.isArray(where.id.in)) {
+      if (!where.id.in.includes(row.id)) return false;
+    }
+  }
+  if (where.aclMode !== undefined) {
+    if (typeof where.aclMode === "string") {
+      if (row.aclMode !== where.aclMode) return false;
+    } else if (where.aclMode.not !== undefined && row.aclMode === where.aclMode.not) {
+      return false;
+    }
+  }
+  if (where.roleAccess?.some?.role !== undefined) {
+    if (!(row.roleAccess ?? []).some((r: any) => r.role === where.roleAccess.some.role)) {
+      return false;
+    }
+  }
+  if (where.workspace !== undefined && !matchWorkspaceWhere(row.workspace, where.workspace)) {
+    return false;
+  }
+  if (where.OR && !where.OR.some((arm: any) => matchDocumentAccessWhere(row, arm))) return false;
+  return true;
+}
+
 describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -204,6 +275,36 @@ describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () =>
     mockFindMany.mockResolvedValue([]);
     const result = await resolveAttachedDocuments([D1], WORKSPACE, ctx);
     expect(result).toEqual([]);
+  });
+
+  it("silently drops ACL-restricted documents while keeping accessible ones (Phase 278 D-07)", async () => {
+    const base = {
+      deletedAt: null,
+      workspaceId: WORKSPACE,
+      workspace: {
+        deletedAt: null,
+        project: { createdBy: "someone-else" },
+        accessGrants: [{ userId: ACTOR, role: "viewer" }],
+      },
+    };
+    const accessible = row(D1, ["ok"], {
+      ...base,
+      aclMode: "workspace",
+      roleAccess: [],
+    });
+    const restricted = row(D2, ["secret"], {
+      ...base,
+      aclMode: "roles",
+      roleAccess: [],
+    });
+    mockFindMany.mockImplementation(async ({ where }: any) =>
+      [accessible, restricted].filter((r) => matchDocumentAccessWhere(r, where)),
+    );
+
+    const result = await resolveAttachedDocuments([D1, D2], WORKSPACE, ctx);
+
+    expect(result.map((doc) => doc.id)).toEqual([D1]);
+    expect(result[0]?.chunks).toBe("ok");
   });
 
   it("preserves the caller's order in the resolved subset", async () => {

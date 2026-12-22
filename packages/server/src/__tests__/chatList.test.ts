@@ -162,6 +162,77 @@ function documentAccessWhereLiteral(
   };
 }
 
+function matchChatListWorkspaceWhere(ws: any, where: any): boolean {
+  if (!where) return true;
+  if (where.AND && !where.AND.every((m: any) => matchChatListWorkspaceWhere(ws, m))) return false;
+  if (where.deletedAt === null && ws.deletedAt !== null) return false;
+  if (where.accessGrants?.some) {
+    const some = where.accessGrants.some;
+    const ok = (ws.accessGrants ?? []).some((g: any) => {
+      if (g.userId !== some.userId) return false;
+      if (some.role === undefined) return true;
+      if (typeof some.role === "string") return g.role === some.role;
+      if (Array.isArray(some.role.in)) return some.role.in.includes(g.role);
+      return false;
+    });
+    if (!ok) return false;
+  }
+  if (where.accessGrants?.none) {
+    if ((ws.accessGrants ?? []).some((g: any) => g.userId === where.accessGrants.none.userId)) {
+      return false;
+    }
+  }
+  if (where.project?.createdBy !== undefined) {
+    const cb = where.project.createdBy;
+    if (typeof cb === "string") {
+      if (ws.project.createdBy !== cb) return false;
+    } else if (cb && Array.isArray(cb.in)) {
+      if (!cb.in.includes(ws.project.createdBy)) return false;
+    } else {
+      return false;
+    }
+  }
+  if (where.project?.accessGrants?.some) {
+    const some = where.project.accessGrants.some;
+    if (!(ws.project.accessGrants ?? []).some((g: any) => g.userId === some.userId)) {
+      return false;
+    }
+  }
+  if (where.OR && !where.OR.some((arm: any) => matchChatListWorkspaceWhere(ws, arm))) return false;
+  return true;
+}
+
+function matchChatListDocumentWhere(row: any, where: any): boolean {
+  if (!where) return true;
+  if (where.AND && !where.AND.every((m: any) => matchChatListDocumentWhere(row, m))) return false;
+  if (where.deletedAt === null && row.deletedAt !== null) return false;
+  if (where.workspaceId !== undefined && row.workspaceId !== where.workspaceId) return false;
+  if (where.id !== undefined) {
+    if (typeof where.id === "string") {
+      if (row.id !== where.id) return false;
+    } else if (Array.isArray(where.id.in)) {
+      if (!where.id.in.includes(row.id)) return false;
+    }
+  }
+  if (where.aclMode !== undefined) {
+    if (typeof where.aclMode === "string") {
+      if (row.aclMode !== where.aclMode) return false;
+    } else if (where.aclMode.not !== undefined && row.aclMode === where.aclMode.not) {
+      return false;
+    }
+  }
+  if (where.roleAccess?.some?.role !== undefined) {
+    if (!(row.roleAccess ?? []).some((r: any) => r.role === where.roleAccess.some.role)) {
+      return false;
+    }
+  }
+  if (where.workspace !== undefined && !matchChatListWorkspaceWhere(row.workspace, where.workspace)) {
+    return false;
+  }
+  if (where.OR && !where.OR.some((arm: any) => matchChatListDocumentWhere(row, arm))) return false;
+  return true;
+}
+
 import chatListRoutes from "../routes/chatList";
 import { decodeCursor, encodeCursor } from "../utils/httpError";
 
@@ -554,6 +625,50 @@ describe("GET /messages — shared chat access gate and document filter (D-04, D
       id: { in: ["d1"] },
       workspaceId: WS_ID,
     });
+  });
+
+  it("silently drops ACL-restricted attached ids from the names while accessible ids remain (Phase 278 D-07)", async () => {
+    workspaceRole = "editor";
+    const base = {
+      deletedAt: null,
+      workspaceId: WS_ID,
+      roleAccess: [],
+      workspace: {
+        deletedAt: null,
+        project: { createdBy: "someone-else" },
+        accessGrants: [{ userId: USER_ID, role: "viewer" }],
+      },
+    };
+    const accessible = {
+      ...base,
+      id: "d1",
+      name: "Accessible.pdf",
+      aclMode: "workspace",
+    };
+    const restricted = {
+      ...base,
+      id: "d2",
+      name: "Restricted.pdf",
+      aclMode: "roles",
+    };
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: "m1",
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        attachedDocumentId: null,
+        metadata: JSON.stringify({ attachedDocumentIds: ["d1", "d2"] }),
+      },
+    ]);
+    (mockPrisma.document.findMany as jest.Mock).mockImplementation(async ({ where }: any) =>
+      [accessible, restricted].filter((row) => matchChatListDocumentWhere(row, where)),
+    );
+
+    const res = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-1/messages`);
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].attachedDocumentIds).toEqual(["d1", "d2"]);
+    expect(res.body[0].attachedDocumentNames).toEqual(["Accessible.pdf", null]);
+    expect(res.body[0].attachedDocumentName).toBe("Accessible.pdf");
   });
 
   it("explicit and none-mode admins without a grant get the same 404 chat_not_found", async () => {
