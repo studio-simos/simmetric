@@ -39,7 +39,6 @@ import {
   requireWorkspaceWriteAccess,
 } from "../middleware/rbac";
 import { requireFeature } from "../middleware/license";
-import { isAdmin } from "../utils/auth";
 import { decodeCursor, sendError, sendInternalServerError } from "../utils/httpError";
 import { logger } from "../utils/logger";
 import { send } from "../services/jobQueue";
@@ -52,7 +51,11 @@ import {
 } from "../services/images/imageService";
 import { resolveImageQuota } from "../services/images/imageQuotaService";
 import { IMAGE_BYTE_PURGE_QUEUE } from "../services/images/imageBytePurgeJob";
-import { resolveAccessContext, canAccessWorkspace } from "../services/accessService";
+import {
+  resolveAccessContext,
+  canAccessWorkspace,
+  resolveChatWorkspaceRole,
+} from "../services/accessService";
 
 const router = Router();
 
@@ -289,9 +292,27 @@ router.delete(
     const workspaceId = req.params.workspaceId as string;
     const imageId = req.params.imageId as string;
     try {
-      // D-21 ownership: a member deletes only their own image; an admin or the
-      // workspace owner may delete any row (the write gate above sets the role).
-      const canDeleteAny = isAdmin(req.user) || req.workspaceRole === "owner";
+      // Phase 277 (RBAC-03, D-05): handler-level privacy gate (the
+      // requireWorkspaceAccess / requireWorkspaceWriteAccess admin bypass is
+      // never the sole gate on a content surface). explicit/none an admin
+      // without an editor+ grant — including a viewer break-glass grant —
+      // gets the same non-enumerating 404 as an unknown workspace; full keeps
+      // the legacy admin access.
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      if (!(await canAccessWorkspace(ctx, workspaceId, { minRole: "editor" }))) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
+
+      // D-21 ownership: a member deletes only their own image; an admin
+      // (privacy-mode-aware resolution — a viewer break-glass grant is not an
+      // admin for this purpose) or the workspace owner may delete any row.
+      const effectiveRole = await resolveChatWorkspaceRole(ctx, workspaceId);
+      const canDeleteAny = effectiveRole === "owner" || effectiveRole === "admin";
       const deleted = await softDeleteWorkspaceImage(imageId, workspaceId, {
         ...(canDeleteAny ? {} : { userId: req.userId! }),
       });

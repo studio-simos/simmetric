@@ -18,8 +18,16 @@
  *   - GET /api/workspaces/:workspaceId/images (gallery list)
  *   - GET /api/workspaces/:workspaceId/images/:imageId/content
  *
+ * Phase 277 fix round (CR-01 / CR-02 / WR-01) extends the matrix with:
+ *   - DELETE /api/workspaces/:workspaceId/images/:imageId (privacy-aware
+ *     delete role-grading: viewer break-glass must not delete)
+ *   - the workspace write surfaces (PUT/DELETE workspace, restore, folder
+ *     create/update/delete/restore, PUT agent-config)
+ *   - POST /api/projects/:projectId/access admin self-grant refusal
+ *
  * Actor matrix: admin without grant, the same admin with a WorkspaceAccess
- * viewer grant, and a non-admin project owner. Mode matrix: full (legacy
+ * viewer grant (and editor grant on write surfaces), and a non-admin project
+ * owner. Mode matrix: full (legacy
  * admin bypass), explicit and none (identical content visibility; only
  * break-glass availability differs — D-01).
  *
@@ -130,7 +138,32 @@ const ownerUser = {
   ],
 };
 
-const USER_DB = [adminUser, ownerUser];
+// UUID-shaped identities for routes that validate uuid bodies (e.g. the
+// project access grant route's projectAccessBodySchema).
+const ADMIN_UUID_ID = "11111111-2222-4333-8444-5555555555a1";
+const PROJECT_OWNER_UUID_ID = "22222222-3333-4444-8555-6666666666b2";
+const GRANTEE_UUID_ID = "33333333-4444-4555-8666-7777777777c3";
+
+const adminUuidUser = {
+  ...adminUser,
+  id: ADMIN_UUID_ID,
+  username: "admin-277",
+  email: "admin-277@test.com",
+};
+const projectOwnerUser = {
+  ...regularUser,
+  id: PROJECT_OWNER_UUID_ID,
+  username: "project-owner-277",
+  email: "project-owner-277@test.com",
+};
+const granteeUser = {
+  ...regularUser,
+  id: GRANTEE_UUID_ID,
+  username: "grantee-277",
+  email: "grantee-277@test.com",
+};
+
+const USER_DB = [adminUser, ownerUser, adminUuidUser, projectOwnerUser, granteeUser];
 
 const AGENT_CONFIG_TARGET = {
   id: "agc277000-0000-4000-8000-0000000000e1",
@@ -227,8 +260,11 @@ const GENERATED_IMAGE_DB = [
   imageRow({ id: IMG_OWNER, requestId: REQ_OWNER, userId: OWNER_ID }),
 ];
 
-// Mutable WorkspaceAccess grant for the admin (viewer) — flipped per test.
+// Mutable WorkspaceAccess grant for the admin (default viewer) — flipped per
+// test. `adminGrantRoles` overrides the row role when a test needs an editor+
+// grant (write surfaces).
 let adminGrants: Set<string>;
+let adminGrantRoles: Map<string, "viewer" | "editor" | "owner">;
 
 function workspaceRows(): any[] {
   return WORKSPACE_DB.map((row) => ({
@@ -281,6 +317,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   privacyMode.value = "explicit";
   adminGrants = new Set<string>();
+  adminGrantRoles = new Map();
 
   (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) =>
     Promise.resolve(USER_DB.find((u) => u.id === args?.where?.id) ?? null),
@@ -300,7 +337,11 @@ beforeEach(() => {
   (prisma.workspaceAccess.findFirst as jest.Mock).mockImplementation((args: any) => {
     const { userId, workspaceId } = args?.where ?? {};
     if (userId === ADMIN_ID && adminGrants.has(workspaceId)) {
-      return Promise.resolve({ userId, workspaceId, role: "viewer" });
+      return Promise.resolve({
+        userId,
+        workspaceId,
+        role: adminGrantRoles.get(workspaceId) ?? "viewer",
+      });
     }
     return Promise.resolve(null);
   });
@@ -351,6 +392,7 @@ beforeEach(() => {
   (prisma.generatedImage.aggregate as jest.Mock).mockResolvedValue({
     _sum: { sizeBytes: 0 },
   });
+  (prisma.generatedImage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
 
   mockProviderGetReadStream.mockImplementation(() =>
     Readable.from([Buffer.from("image-bytes")]),
@@ -839,6 +881,87 @@ describe("admin privacy matrix — GET /api/workspaces/:workspaceId/images/:imag
       expect(denied.body).toEqual(missing.body);
       expect(prisma.generatedImage.findFirst).not.toHaveBeenCalled();
       expect(mockGetStorageProvider).not.toHaveBeenCalled();
+    }
+  });
+});
+
+// ===========================================================================
+// DELETE /api/workspaces/:workspaceId/images/:imageId (Phase 277 CR-01)
+// ===========================================================================
+describe("admin privacy matrix — DELETE /api/workspaces/:workspaceId/images/:imageId", () => {
+  function deleteImage(
+    userId: string,
+    wsId: string = WS_TARGET,
+    imageId: string = IMG_OWNER,
+  ) {
+    return request(app)
+      .delete(`/api/workspaces/${wsId}/images/${imageId}`)
+      .set(authFor(userId));
+  }
+
+  it("full admin without grant deletes any image unscoped (legacy bypass)", async () => {
+    privacyMode.value = "full";
+    const res = await deleteImage(ADMIN_ID);
+
+    expect(res.status).toBe(204);
+    expect(prisma.generatedImage.updateMany).toHaveBeenCalledTimes(1);
+    const where = (prisma.generatedImage.updateMany as jest.Mock).mock.calls[0][0].where;
+    expect(where.userId).toBeUndefined();
+  });
+
+  it("explicit/none admin without grant → 404 identical to unknown workspace, before any delete", async () => {
+    for (const mode of ["explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.updateMany as jest.Mock).mockClear();
+      const denied = await deleteImage(ADMIN_ID);
+      const missing = await deleteImage(ADMIN_ID, WS_UNKNOWN);
+
+      expect(denied.status).toBe(404);
+      expect(denied.body).toEqual({ error: "Workspace not found" });
+      expect(denied.body).toEqual(missing.body);
+      expect(prisma.generatedImage.updateMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it("explicit/none admin holding only a viewer break-glass grant → 404, no delete", async () => {
+    adminGrants.add(WS_TARGET);
+    for (const mode of ["explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.updateMany as jest.Mock).mockClear();
+      const res = await deleteImage(ADMIN_ID);
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: "Workspace not found" });
+      expect(prisma.generatedImage.updateMany).not.toHaveBeenCalled();
+    }
+    adminGrants.delete(WS_TARGET);
+  });
+
+  it("explicit/none admin with an editor grant passes the gate but deletes only its own rows", async () => {
+    adminGrants.add(WS_TARGET);
+    adminGrantRoles.set(WS_TARGET, "editor");
+    for (const mode of ["explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.updateMany as jest.Mock).mockClear();
+      const res = await deleteImage(ADMIN_ID);
+
+      expect(res.status).toBe(204);
+      const where = (prisma.generatedImage.updateMany as jest.Mock).mock.calls[0][0].where;
+      expect(where.userId).toBe(ADMIN_ID);
+    }
+    adminGrantRoles.delete(WS_TARGET);
+    adminGrants.delete(WS_TARGET);
+  });
+
+  it("owner non-admin deletes any image unscoped in every mode", async () => {
+    for (const mode of ["full", "explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.updateMany as jest.Mock).mockClear();
+      const res = await deleteImage(OWNER_ID);
+
+      expect(res.status).toBe(204);
+      const where = (prisma.generatedImage.updateMany as jest.Mock).mock.calls[0][0].where;
+      expect(where.userId).toBeUndefined();
     }
   });
 });
