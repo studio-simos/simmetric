@@ -70,6 +70,14 @@ export interface SkillParams {
   // overrides (getSetting("ADMIN_PRIVACY_MODE", organizationId)). Additive-
   // optional: existing callers compile and read the global/default setting.
   organizationId?: string;
+  // Phase 278 (D-11): owner principal whose AccessContext evaluates document
+  // retrieval ACL. Absent means the acting `userId` (JWT chat: acting-user
+  // strict visibility). Widget/connector runs pass the resolved owner
+  // principal with retrievalWorkspaceBound=true. Additive-optional.
+  retrievalPrincipalId?: string;
+  // Phase 278 (D-11): true for widget/connector owner-principal runs, where
+  // workspace-mode documents stay visible through the workspace binding.
+  retrievalWorkspaceBound?: boolean;
   query?: string;
   content?: string;
   filePath?: string;

@@ -161,6 +161,10 @@ beforeEach(() => {
   mockedArchivePageFindFirst.mockResolvedValue(null);
   // Default: $queryRaw returns empty array (no FTS matches)
   mockedQueryRaw.mockResolvedValue([]);
+  // Phase 278 (D-10/D-11): rag_search resolves the visible-document allowlist
+  // through prisma.document.findMany — return the workspace doc id used by
+  // the invariant test.
+  (prisma.document.findMany as jest.Mock).mockResolvedValue([{ id: "doc-1" }]);
   // Default: hybridSearchWithRerank returns empty
   mockedHybridSearch.mockResolvedValue([]);
   // Default: getPage returns null (page not found)
@@ -540,14 +544,16 @@ describe("KB-01 / D-07: rag_search is INVARIANT (workspace-doc scope, NOT archiv
     } as any);
 
     expect(result.success).toBe(true);
-    // hybridSearchWithRerank must be called with (query, workspaceId, 5) — NOT with archiveId
+    // hybridSearchWithRerank must be called with (query, workspaceId, 5, filters) — NOT with archiveId
     expect(mockedHybridSearch).toHaveBeenCalledTimes(1);
     const callArgs = mockedHybridSearch.mock.calls[0]!;
     expect(callArgs[0]).toBe("search query"); // query
     expect(callArgs[1]).toBe(WORKSPACE_ID); // workspaceId
     expect(callArgs[2]).toBe(5); // limit
-    // There must be no 4th argument (archiveId must NOT be threaded)
-    expect(callArgs.length).toBe(3);
+    // Phase 278: the 4th arg carries only the server-computed allowlist; the
+    // LLM-supplied archiveId is never threaded.
+    expect(callArgs[3]).toEqual({ documentIds: ["doc-1"] });
+    expect(callArgs[3]).not.toHaveProperty("archiveId");
   });
 });
 

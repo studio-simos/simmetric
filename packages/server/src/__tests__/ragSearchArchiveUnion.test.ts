@@ -114,17 +114,17 @@ function baseParams(overrides: Partial<SkillParams> = {}): SkillParams {
   };
 }
 
+const ALLOWED_WORKSPACE_DOC_IDS = ["doc-ws-1", "doc-ws-top"];
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockedHybridSearch.mockResolvedValue([]);
-  // Phase 274 (D-05/D-10): rag_search verifies workspace document ids
-  // through prisma.document.findMany — echo every requested id so these
-  // union-shape pins stay access-neutral (the access filter is pinned by
-  // ragAccess.test.ts).
-  (prisma.document.findMany as jest.Mock).mockImplementation((args: any) => {
-    const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
-    return Promise.resolve(ids.map((id) => ({ id })));
-  });
+  // Phase 278 (D-10/D-11): rag_search resolves the visible-document allowlist
+  // through prisma.document.findMany — return the workspace doc ids used by
+  // this union-shape suite (the ACL decision matrix lives in ftsAcl/ragAccess).
+  (prisma.document.findMany as jest.Mock).mockImplementation(() =>
+    Promise.resolve(ALLOWED_WORKSPACE_DOC_IDS.map((id) => ({ id }))),
+  );
 });
 
 describe("Phase 191 rag_search retrieval union (D-04)", () => {
@@ -137,7 +137,9 @@ describe("Phase 191 rag_search retrieval union (D-04)", () => {
 
     expect(result.success).toBe(true);
     expect(mockedHybridSearch).toHaveBeenCalledTimes(1);
-    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5);
+    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
     expect(result.sources![0]!.documentName).toBe("Workspace Doc ws-1");
   });
 
@@ -154,6 +156,7 @@ describe("Phase 191 rag_search retrieval union (D-04)", () => {
       "test query",
       [WORKSPACE_ID, `archive:${ARCHIVE_ID}`],
       5,
+      { documentIds: ALLOWED_WORKSPACE_DOC_IDS },
     );
   });
 
@@ -187,6 +190,7 @@ describe("Phase 191 rag_search retrieval union (D-04)", () => {
       "test query",
       [WORKSPACE_ID, `archive:${ARCHIVE_ID}`, `archive:${A2}`],
       5,
+      { documentIds: ALLOWED_WORKSPACE_DOC_IDS },
     );
   });
 
@@ -206,6 +210,7 @@ describe("Phase 191 rag_search retrieval union (D-04)", () => {
       "test query",
       [WORKSPACE_ID, `archive:${ARCHIVE_ID}`],
       5,
+      { documentIds: ALLOWED_WORKSPACE_DOC_IDS },
     );
     expect(result.sources).toHaveLength(1);
   });
@@ -225,7 +230,9 @@ describe("Phase 191 rag_search retrieval union (D-04)", () => {
 
     expect(result.success).toBe(true);
     expect(mockedHybridSearch).toHaveBeenCalledTimes(2);
-    expect(mockedHybridSearch).toHaveBeenNthCalledWith(1, "test query", WORKSPACE_ID, 5);
+    expect(mockedHybridSearch).toHaveBeenNthCalledWith(1, "test query", WORKSPACE_ID, 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
     expect(mockedHybridSearch).toHaveBeenNthCalledWith(2, "test query", "archive:bound-arch", 5);
     expect(result.sources).toHaveLength(1);
     // Fallback results keep the "archive-fallback" label (not the union label).
@@ -239,7 +246,9 @@ describe("Phase 191 rag_search retrieval union (D-04)", () => {
     if (!skill) throw new Error("rag_search skill not registered");
     await skill.execute(baseParams({ attachedArchiveIds: [] })) as SkillResult;
 
-    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5);
+    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
   });
 
   it("score cutoff (260815-i4s) applies AFTER the union merge — low-scoring archive legs are dropped like workspace hits", async () => {

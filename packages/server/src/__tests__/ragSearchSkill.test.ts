@@ -45,14 +45,16 @@ jest.mock("../utils/prisma", () => ({
   __esModule: true,
   default: {
     workspace: { findUnique: jest.fn() },
-    // Phase 274 (D-05/D-10): rag_search resolves actor access and verifies
-    // workspace document ids through prisma.document.findMany — echo every
-    // requested id so these retrieval suites stay access-neutral.
+    // Phase 278 (D-10/D-11): rag_search resolves the visible-document
+    // allowlist through prisma.document.findMany — return the workspace doc
+    // ids used by this suite so existing retrieval pins stay access-neutral
+    // (the ACL decision matrix is pinned by ftsAcl.test.ts / ragAccess.test.ts).
     document: {
-      findMany: jest.fn().mockImplementation((args: any) => {
-        const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
-        return Promise.resolve(ids.map((id) => ({ id })));
-      }),
+      findMany: jest
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(["doc-1", "d1", "d2", "d3"].map((id) => ({ id }))),
+        ),
     },
     // 183-02: find-first surface (keyed upsert/findUnique dropped from the inventory)
     systemConfig: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
@@ -81,10 +83,14 @@ jest.mock("../utils/logger", () => ({
 // module's skill registry, then import getSkill from skills to retrieve it.
 import "../agent/builtinSkills";
 import { getSkill } from "../agent/skills";
+import { logger } from "../utils/logger";
+import prisma from "../utils/prisma";
 import type { SkillParams, SkillResult } from "../agent/skills";
 import type { HybridSearchResult } from "../services/hybridSearchService";
 
 const ragSearch = getSkill("rag_search");
+const ragMemory = getSkill("workspace_memory");
+const ALLOWED_WORKSPACE_DOC_IDS = ["doc-1", "d1", "d2", "d3"];
 
 function makeWorkspaceResult(chunkId: string, documentId: string, documentName: string): HybridSearchResult {
   return {
@@ -140,7 +146,9 @@ describe("rag_search skill — archive fallback (260721-np3 Task 3)", () => {
     // Only the first hybridSearchWithRerank call fired (workspace). The archive
     // fallback MUST NOT fire when the workspace yields results.
     expect(mockHybridSearch).toHaveBeenCalledTimes(1);
-    expect(mockHybridSearch).toHaveBeenCalledWith("test query", "ws-1", 5);
+    expect(mockHybridSearch).toHaveBeenCalledWith("test query", "ws-1", 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
   });
 
   it("falls back to hybridSearchWithRerank(query, 'archive:'+archiveId, 5) when workspace yields 0 results AND archiveId is present", async () => {
@@ -158,7 +166,9 @@ describe("rag_search skill — archive fallback (260721-np3 Task 3)", () => {
     expect(result.success).toBe(true);
     // Both hybridSearchWithRerank calls fired.
     expect(mockHybridSearch).toHaveBeenCalledTimes(2);
-    expect(mockHybridSearch).toHaveBeenNthCalledWith(1, "test query", "ws-1", 5);
+    expect(mockHybridSearch).toHaveBeenNthCalledWith(1, "test query", "ws-1", 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
     expect(mockHybridSearch).toHaveBeenNthCalledWith(2, "test query", "archive:arch-1", 5);
     // Archive-fallback results are returned as sources.
     expect(result.sources).toHaveLength(2);
@@ -188,7 +198,9 @@ describe("rag_search skill — archive fallback (260721-np3 Task 3)", () => {
 
     expect(result.success).toBe(true);
     expect(mockHybridSearch).toHaveBeenCalledTimes(1);
-    expect(mockHybridSearch).toHaveBeenCalledWith("test query", "ws-1", 5);
+    expect(mockHybridSearch).toHaveBeenCalledWith("test query", "ws-1", 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
     // The existing "No relevant documents found" message fires when both
     // workspace AND archive fallback (absent archiveId) yield 0.
     expect(result.sources).toEqual([]);
@@ -296,5 +308,156 @@ describe("rag_search skill — relative score cutoff (260815-i4s)", () => {
     expect(result.success).toBe(true);
     expect(result.sources).toHaveLength(1);
     expect(result.sources![0]!.documentName).toBe("Arch Doc 1");
+  });
+});
+
+// Phase 278 (D-10/D-11): owner-principal document allowlist threading,
+// fail-closed post-filter, content-free retrieval decision logs, and the
+// memory RAG fallback symmetry.
+describe("Phase 278 — rag_search/memory documentIds allowlist", () => {
+  beforeEach(() => {
+    mockHybridSearch.mockReset();
+    (logger.debug as jest.Mock).mockClear();
+    (logger.warn as jest.Mock).mockClear();
+  });
+
+  it("passes the resolved allowlist as documentIds and filters workspace results fail-closed", async () => {
+    mockHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("ws-allowed", "doc-1", "Workspace Doc 1"),
+      makeWorkspaceResult("ws-denied", "doc-denied", "Denied Doc"),
+    ]);
+
+    const result = (await ragSearch!.execute(baseParams())) as SkillResult;
+
+    expect(mockHybridSearch).toHaveBeenCalledWith("test query", "ws-1", 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
+    expect(result.sources).toHaveLength(1);
+    expect(result.sources![0]!.documentId).toBe("doc-1");
+    expect(result.data as string).not.toContain("Denied Doc");
+
+    const logged = (logger.debug as jest.Mock).mock.calls.find(
+      ([msg]) => msg === "Retrieval ACL decision",
+    );
+    expect(logged).toBeDefined();
+    expect(logged![1]).toEqual({
+      surface: "rag_search",
+      actorId: "user-1",
+      workspaceId: "ws-1",
+      allowedDocumentCount: 4,
+      reason: "role_filtered",
+    });
+    expect(Object.keys(logged![1]).sort()).toEqual([
+      "actorId",
+      "allowedDocumentCount",
+      "reason",
+      "surface",
+      "workspaceId",
+    ]);
+  });
+
+  it("resolution failure passes documentIds [] and keeps only archive results", async () => {
+    (prisma.document.findMany as jest.Mock).mockRejectedValueOnce(new Error("db down"));
+    const archiveResult: HybridSearchResult = {
+      chunkId: "arch-1",
+      documentId: "arch-doc-1",
+      documentName: "Archive Doc",
+      chunkText: "archive content",
+      score: 0.6,
+      source: "both",
+      chunkIndex: 0,
+      metadata: { sourceWorkspaceId: "archive:arch-1", pageSlug: "guide" },
+    };
+    mockHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("ws-allowed", "doc-1", "Workspace Doc 1"),
+      archiveResult,
+    ]);
+
+    const result = (await ragSearch!.execute(
+      baseParams({ attachedArchiveIds: ["arch-1"] }),
+    )) as SkillResult;
+
+    expect(mockHybridSearch).toHaveBeenCalledWith(
+      "test query",
+      ["ws-1", "archive:arch-1"],
+      5,
+      { documentIds: [] },
+    );
+    expect(result.sources).toHaveLength(1);
+    expect(result.sources![0]!.documentId).toBe("arch-doc-1");
+    expect(result.data as string).not.toContain("Workspace Doc 1");
+    expect(logger.warn).toHaveBeenCalledWith("Retrieval ACL decision", {
+      surface: "rag_search",
+      actorId: "user-1",
+      workspaceId: "ws-1",
+      allowedDocumentCount: 0,
+      reason: "resolution_error",
+    });
+  });
+
+  it("ignores LLM-supplied documentIds in tool metadata", async () => {
+    mockHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("ws-allowed", "doc-1", "Workspace Doc 1"),
+    ]);
+
+    await ragSearch!.execute(
+      baseParams({ metadata: { documentIds: ["doc-llm-controlled"] } }),
+    );
+
+    const calledWith = mockHybridSearch.mock.calls[0][3];
+    expect(calledWith).toEqual({ documentIds: ALLOWED_WORKSPACE_DOC_IDS });
+    expect(calledWith.documentIds).not.toContain("doc-llm-controlled");
+  });
+
+  it("workspace_memory RAG fallback receives the allowlist and filters denied results", async () => {
+    mockHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("mem-allowed", "doc-1", "Memory Doc"),
+      makeWorkspaceResult("mem-denied", "doc-denied", "Denied Memory"),
+    ]);
+
+    const result = (await ragMemory!.execute(
+      baseParams({ query: "memory query", metadata: { action: "read", key: "general" } }),
+    )) as SkillResult;
+
+    expect(mockHybridSearch).toHaveBeenCalledWith("memory query", "ws-1", 5, {
+      documentIds: ALLOWED_WORKSPACE_DOC_IDS,
+    });
+    expect(result.sources).toHaveLength(1);
+    expect(result.sources![0]!.documentId).toBe("doc-1");
+    expect(result.data as string).not.toContain("Denied Memory");
+    expect(logger.debug).toHaveBeenCalledWith(
+      "Retrieval ACL decision",
+      expect.objectContaining({
+        surface: "memory",
+        actorId: "user-1",
+        workspaceId: "ws-1",
+        allowedDocumentCount: 4,
+        reason: "role_filtered",
+      }),
+    );
+  });
+
+  it("workspace_memory resolution failure passes documentIds [] and drops results", async () => {
+    (prisma.document.findMany as jest.Mock).mockRejectedValueOnce(new Error("db down"));
+    mockHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("mem-allowed", "doc-1", "Memory Doc"),
+    ]);
+
+    const result = (await ragMemory!.execute(
+      baseParams({ query: "memory query", metadata: { action: "read", key: "general" } }),
+    )) as SkillResult;
+
+    expect(mockHybridSearch).toHaveBeenCalledWith("memory query", "ws-1", 5, {
+      documentIds: [],
+    });
+    expect(result.sources ?? []).toEqual([]);
+    expect(result.data as string).not.toContain("Memory Doc");
+    expect(logger.warn).toHaveBeenCalledWith("Retrieval ACL decision", {
+      surface: "memory",
+      actorId: "user-1",
+      workspaceId: "ws-1",
+      allowedDocumentCount: 0,
+      reason: "resolution_error",
+    });
   });
 });

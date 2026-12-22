@@ -82,10 +82,95 @@ import "../agent/builtinSkills";
 
 const WORKSPACE_ID = "ws-1";
 const USER_ID = "user-1";
+const SERVICE_ACCOUNT_ID = "service-account-278";
+const OWNER_ID = "owner-278";
 const ORGANIZATION_ID = "org-1";
 const DOCUMENT_ID = "doc-1";
 const GENERIC_ERROR = "Unable to process the requested document";
 const MAX_BYTES = 1 * 1024 * 1024;
+
+function aclRoleArms(userId: string) {
+  return [
+    {
+      roleAccess: { some: { role: "viewer" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: {
+              some: { userId, role: { in: ["owner", "editor", "viewer"] } },
+            },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "editor" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: { some: { userId, role: { in: ["owner", "editor"] } } },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "owner" } },
+      workspace: {
+        deletedAt: null,
+        accessGrants: { some: { userId, role: "owner" } },
+      },
+    },
+  ];
+}
+
+function documentAccessWhereLiteral(
+  userId: string,
+  creator: string | { in: string[] },
+) {
+  return {
+    deletedAt: null,
+    OR: [
+      { workspace: { project: { createdBy: creator } } },
+      {
+        AND: [
+          { aclMode: { not: "roles" } },
+          {
+            OR: [
+              { workspace: { accessGrants: { some: { userId } } } },
+              { workspace: { project: { accessGrants: { some: { userId } } } } },
+            ],
+          },
+        ],
+      },
+      { AND: [{ aclMode: "roles" }, { OR: aclRoleArms(userId) }] },
+    ],
+  };
+}
+
+function documentRetrievalWhereLiteral(
+  userId: string,
+  creator: string | { in: string[] },
+) {
+  return {
+    workspaceId: WORKSPACE_ID,
+    deletedAt: null,
+    OR: [
+      { aclMode: { not: "roles" } },
+      { workspace: { project: { createdBy: creator } } },
+      { AND: [{ aclMode: "roles" }, { OR: aclRoleArms(userId) }] },
+    ],
+  };
+}
 
 const uploadsDir = path.resolve("storage/uploads");
 const createdPaths: string[] = [];
@@ -249,10 +334,15 @@ describe("document_temp_process — CLEAN-01 server-side document resolution", (
     });
     expect(prisma.document.findFirst).toHaveBeenCalledWith({
       where: {
-        id: DOCUMENT_ID,
-        workspaceId: WORKSPACE_ID,
-        organizationId: ORGANIZATION_ID,
-        deletedAt: null,
+        AND: [
+          {
+            id: DOCUMENT_ID,
+            workspaceId: WORKSPACE_ID,
+            organizationId: ORGANIZATION_ID,
+            deletedAt: null,
+          },
+          documentAccessWhereLiteral(USER_ID, { in: [USER_ID] }),
+        ],
       },
       select: {
         id: true,
@@ -301,10 +391,15 @@ describe("document_temp_process — CLEAN-01 server-side document resolution", (
     expect(prisma.document.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          id: DOCUMENT_ID,
-          workspaceId: WORKSPACE_ID,
-          organizationId: ORGANIZATION_ID,
-          deletedAt: null,
+          AND: [
+            {
+              id: DOCUMENT_ID,
+              workspaceId: WORKSPACE_ID,
+              organizationId: ORGANIZATION_ID,
+              deletedAt: null,
+            },
+            documentAccessWhereLiteral(USER_ID, { in: [USER_ID] }),
+          ],
         },
       }),
     );
@@ -490,5 +585,98 @@ describe("document_temp_process — CLEAN-01 server-side document resolution", (
     } finally {
       readFileSyncSpy.mockRestore();
     }
+  });
+});
+
+describe("Phase 278 — document_temp_process ACL retrieval", () => {
+  it("denies a document excluded by the composed predicate: generic error, zero fetch/storage/fs reads, acl_denied log", async () => {
+    (prisma.document.findFirst as jest.Mock).mockImplementationOnce(async () => null);
+    const realpathSpy = jest.spyOn(fs, "realpath");
+    try {
+      const result = await runDocumentTempProcess();
+
+      expect(result).toEqual({ success: false, error: GENERIC_ERROR });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getStorageProvider).not.toHaveBeenCalled();
+      expect(realpathSpy).not.toHaveBeenCalled();
+
+      const arg = (prisma.document.findFirst as jest.Mock).mock.calls[0][0];
+      expect(arg.where.AND[0]).toEqual({
+        id: DOCUMENT_ID,
+        workspaceId: WORKSPACE_ID,
+        organizationId: ORGANIZATION_ID,
+        deletedAt: null,
+      });
+      expect(arg.where.AND[1]).toEqual(
+        documentAccessWhereLiteral(USER_ID, { in: [USER_ID] }),
+      );
+
+      const decision = (logger.warn as jest.Mock).mock.calls.find(
+        ([msg]: [string]) => msg === "Retrieval ACL decision",
+      );
+      expect(decision).toBeDefined();
+      expect(decision![1]).toEqual({
+        surface: "document_temp_process",
+        actorId: USER_ID,
+        workspaceId: WORKSPACE_ID,
+        allowedDocumentCount: 0,
+        reason: "acl_denied",
+      });
+      expect(Object.keys(decision![1]).sort()).toEqual([
+        "actorId",
+        "allowedDocumentCount",
+        "reason",
+        "surface",
+        "workspaceId",
+      ]);
+      expect(JSON.stringify(decision)).not.toContain("report.txt");
+    } finally {
+      realpathSpy.mockRestore();
+    }
+  });
+
+  it("keeps workspace-mode and creator documents allowed (predicate carries both arms)", async () => {
+    const result = await runDocumentTempProcess();
+
+    expect(result.success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const arg = (prisma.document.findFirst as jest.Mock).mock.calls[0][0];
+    expect(arg.where.AND[1]).toEqual(
+      documentAccessWhereLiteral(USER_ID, { in: [USER_ID] }),
+    );
+    // Creator arm (OR[0]) and workspace-mode arm (OR[1].AND[0]) are both present.
+    expect(arg.where.AND[1].OR[0]).toEqual({
+      workspace: { project: { createdBy: { in: [USER_ID] } } },
+    });
+    expect(arg.where.AND[1].OR[1].AND[0]).toEqual({ aclMode: { not: "roles" } });
+  });
+
+  it("explicit retrievalPrincipalId builds the owner AccessContext + organizationId and uses documentRetrievalWhere when workspace-bound", async () => {
+    const result = await runDocumentTempProcess({
+      userId: SERVICE_ACCOUNT_ID,
+      retrievalPrincipalId: OWNER_ID,
+      retrievalWorkspaceBound: true,
+    });
+
+    expect(result.success).toBe(true);
+    expect(prisma.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: OWNER_ID } }),
+    );
+    expect(getSetting).toHaveBeenCalledWith("ADMIN_PRIVACY_MODE", ORGANIZATION_ID);
+    const arg = (prisma.document.findFirst as jest.Mock).mock.calls[0][0];
+    expect(arg.where.AND[1]).toEqual(
+      documentRetrievalWhereLiteral(OWNER_ID, { in: [OWNER_ID] }),
+    );
+    const decision = (logger.debug as jest.Mock).mock.calls.find(
+      ([msg]: [string]) => msg === "Retrieval ACL decision",
+    );
+    expect(decision).toBeDefined();
+    expect(decision![1]).toEqual({
+      surface: "document_temp_process",
+      actorId: OWNER_ID,
+      workspaceId: WORKSPACE_ID,
+      allowedDocumentCount: 1,
+      reason: "workspace_bound",
+    });
   });
 });

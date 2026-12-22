@@ -347,3 +347,91 @@ describe("WR-06: orchestrator forwards organizationId into skill.execute (both l
     );
   });
 });
+
+describe("Phase 278 (D-11): orchestrator threads quotaPrincipal as retrievalPrincipalId + retrievalWorkspaceBound (both loops)", () => {
+  beforeEach(() => {
+    streamLLMMock.mockClear();
+    skillExecute.mockClear();
+    streamLLMQueue.length = 0;
+    streamLLMQueue.push(
+      {
+        content: "",
+        toolCall: { toolName: "custom_translate", toolInput: { input: "hello" } },
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      },
+      {
+        content: "done",
+        toolCall: null,
+        usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 },
+      },
+    );
+  });
+
+  it("runAgent passes the resolved quota principal with workspace-bound retrieval semantics", async () => {
+    await runAgent({
+      workspaceId: "ws-test",
+      userId: "u-test",
+      quotaPrincipal: "owner-278",
+      message: "invoke translate",
+      chatId: "c-test",
+    });
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        retrievalPrincipalId: "owner-278",
+        retrievalWorkspaceBound: true,
+      }),
+    );
+  });
+
+  it("runAgentStreaming passes the resolved quota principal with workspace-bound retrieval semantics", async () => {
+    await runAgentStreaming(
+      {
+        workspaceId: "ws-test",
+        userId: "u-test",
+        quotaPrincipal: "owner-278",
+        message: "invoke translate",
+        chatId: "c-test",
+      },
+      jest.fn(),
+      jest.fn(),
+    );
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    expect(skillExecute.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        retrievalPrincipalId: "owner-278",
+        retrievalWorkspaceBound: true,
+      }),
+    );
+  });
+
+  it("runAgent JWT caller (no quotaPrincipal) passes neither retrieval field", async () => {
+    await runAgent({
+      workspaceId: "ws-test",
+      userId: "u-test",
+      message: "invoke translate",
+      chatId: "c-test",
+    });
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    const params = skillExecute.mock.calls[0][0] as Record<string, unknown>;
+    expect(params).not.toHaveProperty("retrievalPrincipalId");
+    expect(params).not.toHaveProperty("retrievalWorkspaceBound");
+  });
+
+  it("runAgentStreaming JWT caller (no quotaPrincipal) passes neither retrieval field", async () => {
+    await runAgentStreaming(
+      {
+        workspaceId: "ws-test",
+        userId: "u-test",
+        message: "invoke translate",
+        chatId: "c-test",
+      },
+      jest.fn(),
+      jest.fn(),
+    );
+    expect(skillExecute).toHaveBeenCalledTimes(1);
+    const params = skillExecute.mock.calls[0][0] as Record<string, unknown>;
+    expect(params).not.toHaveProperty("retrievalPrincipalId");
+    expect(params).not.toHaveProperty("retrievalWorkspaceBound");
+  });
+});

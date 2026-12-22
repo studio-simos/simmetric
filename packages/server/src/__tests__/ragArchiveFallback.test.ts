@@ -134,13 +134,12 @@ beforeEach(() => {
     const ids: string[] = where?.id?.in ?? [];
     return Promise.resolve(ids.map((id) => ({ id })));
   });
-  // Phase 274 (D-05/D-10): rag_search verifies workspace document ids through
-  // prisma.document.findMany — echo every requested id so these fallback pins
-  // stay access-neutral (the access filter is pinned by ragAccess.test.ts).
-  (prisma.document.findMany as jest.Mock).mockImplementation((args: any) => {
-    const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
-    return Promise.resolve(ids.map((id) => ({ id })));
-  });
+  // Phase 278 (D-10/D-11): rag_search resolves the visible-document allowlist
+  // through prisma.document.findMany — return the workspace doc id used by
+  // this fallback suite (the ACL decision matrix lives in ftsAcl/ragAccess).
+  (prisma.document.findMany as jest.Mock).mockImplementation(() =>
+    Promise.resolve([{ id: "doc-1" }]),
+  );
   // Default: $queryRaw returns empty array (no FTS matches).
   mockedQueryRaw.mockResolvedValue([]);
   // Default: hybridSearchWithRerank returns empty.
@@ -165,7 +164,9 @@ describe("ARCH-LINK-03: rag_search archive fallback (workspace=0 → archive:<id
     expect(result.success).toBe(true);
     // Both calls fired: workspace first, archive fallback second.
     expect(mockedHybridSearch).toHaveBeenCalledTimes(2);
-    expect(mockedHybridSearch).toHaveBeenNthCalledWith(1, "test query", WORKSPACE_ID, 5);
+    expect(mockedHybridSearch).toHaveBeenNthCalledWith(1, "test query", WORKSPACE_ID, 5, {
+      documentIds: ["doc-1"],
+    });
     expect(mockedHybridSearch).toHaveBeenNthCalledWith(2, "test query", "archive:arch-1", 5);
     // Archive-fallback sources MUST carry `source: "archive"` (D-14 — the
     // mapper must thread it through to the SSE citations event).
@@ -186,7 +187,9 @@ describe("ARCH-LINK-03: rag_search archive fallback (workspace=0 → archive:<id
     expect(result.success).toBe(true);
     // Only the workspace hybridSearchWithRerank call fired — archive collection NOT queried.
     expect(mockedHybridSearch).toHaveBeenCalledTimes(1);
-    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5);
+    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5, {
+      documentIds: ["doc-1"],
+    });
     // Workspace sources have NO `source: "archive"` tag (the re-tag only fires
     // on archive-fallback results at builtinSkills.ts:50).
     expect(result.sources).toHaveLength(1);
@@ -204,7 +207,9 @@ describe("ARCH-LINK-03: rag_search archive fallback (workspace=0 → archive:<id
     expect(result.success).toBe(true);
     // Only the workspace hybridSearchWithRerank call fired — no archive fallback.
     expect(mockedHybridSearch).toHaveBeenCalledTimes(1);
-    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5);
+    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5, {
+      documentIds: ["doc-1"],
+    });
     // Sources empty (workspace=0, no archive fallback).
     expect(result.sources).toEqual([]);
   });

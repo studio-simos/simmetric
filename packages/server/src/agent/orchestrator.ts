@@ -790,6 +790,12 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
             ...(params.attachedArchiveIds?.length ? { attachedArchiveIds: params.attachedArchiveIds } : {}),
             // CR-01 (D-04): caller's visibility scope enforced by wiki skills.
             visibleUserIds: params.visibleUserIds,
+            // Phase 278 (D-11): widget/connector owner-principal runs evaluate
+            // retrieval ACL as the resolved quota principal with workspace-bound
+            // semantics; JWT chats pass neither field (acting-user strict).
+            ...(params.quotaPrincipal
+              ? { retrievalPrincipalId: params.quotaPrincipal, retrievalWorkspaceBound: true }
+              : {}),
           }),
           toolName
         );
@@ -1634,6 +1640,12 @@ export async function runAgentStreaming(
             ...(params.attachedArchiveIds?.length ? { attachedArchiveIds: params.attachedArchiveIds } : {}),
             // CR-01 (D-04): caller's visibility scope enforced by wiki skills.
             visibleUserIds: params.visibleUserIds,
+            // Phase 278 (D-11): widget/connector owner-principal runs evaluate
+            // retrieval ACL as the resolved quota principal with workspace-bound
+            // semantics; JWT chats pass neither field (acting-user strict).
+            ...(params.quotaPrincipal
+              ? { retrievalPrincipalId: params.quotaPrincipal, retrievalWorkspaceBound: true }
+              : {}),
           }),
           toolName
         );

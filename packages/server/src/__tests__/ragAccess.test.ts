@@ -4,21 +4,25 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 274 (RBAC-02, D-05/D-10, T-274-11/T-274-12) — rag_search access
- * filter over workspace-sourced retrieval results.
+ * Phase 274 / 278 (RBAC-02/RBAC-04, D-05/D-09/D-10/D-11) — rag_search
+ * retrieval access evaluated through the shared document allowlist.
  *
  * Pins:
- *  - both workspace FTS and vector hits whose documentId fails
- *    `documentAccessWhere` are dropped from `sources` AND `data`;
- *  - an allowed workspace hit survives;
- *  - archive pseudo-workspace results (source "archive" or an `archive:<id>`
- *    metadata.sourceWorkspaceId) pass through untouched and are never part of
- *    the document access query;
- *  - when the document access query throws, workspace results are dropped
- *    fail-closed with a warn while archive results survive.
+ *  - rag_search resolves the visible-document allowlist before retrieval
+ *    (documentAccessWhere for acting-user runs, documentRetrievalWhere for
+ *    workspace-bound widget/connector runs) and passes documentIds to
+ *    hybridSearchWithRerank;
+ *  - workspace results outside the allowlist are dropped fail-closed while
+ *    archive pseudo-workspace results pass through untouched;
+ *  - a service-account actor with retrievalPrincipalId resolves the OWNER
+ *    AccessContext; no isServiceAccount fail-open branch remains;
+ *  - an anonymous retrieval (ctx null) sees workspace-mode documents only;
+ *  - resolution failures log a content-free resolution_error decision and
+ *    fall back to [] (workspace fail-closed, archive survives);
+ *  - admin privacy-mode semantics (explicit/none filtered, full bypass).
  *
- * Uses the REAL accessService over mocked prisma (real `documentAccessWhere`
- * arms, real visibility scope) and mocked hybridSearchService.
+ * Uses the REAL accessService over mocked prisma (real predicates) and
+ * mocked hybridSearchService.
  */
 import "./helpers/setupEnv";
 
@@ -70,6 +74,7 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getSetting } from "../services/systemConfigService";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
+import { resolveRetrievalDocumentIds } from "../services/accessService";
 import { getSkill } from "../agent/skills";
 // Importing builtinSkills triggers registerSkill() side effects for all skills.
 import "../agent/builtinSkills";
@@ -80,6 +85,8 @@ const mockedHybridSearch = hybridSearchWithRerank as unknown as jest.Mock;
 
 const WORKSPACE_ID = "ws-1";
 const USER_ID = "actor-274-09";
+const SERVICE_ACCOUNT_ID = "service-account-274";
+const OWNER_ID = "owner-278";
 const ADMIN_USER_ID = "admin-rag-274";
 const ADMIN_ACTOR_USER = {
   id: ADMIN_USER_ID,
@@ -101,7 +108,7 @@ const DENIED_VEC_DOC = "doc-denied-vec-274";
 const ARCHIVE_DOC = "arch-doc-274";
 const ARCHIVE_ID = "a1a1a1a1-1111-1111-1111-111111111111";
 
-const ALLOWED_DOC_IDS = new Set([ALLOWED_DOC]);
+let visibleWorkspaceDocIds: string[] = [ALLOWED_DOC];
 
 function makeResult(overrides: Partial<HybridSearchResult> & { chunkId: string }): HybridSearchResult {
   return {
@@ -206,6 +213,21 @@ function documentAccessWhereLiteral(
   };
 }
 
+function documentRetrievalWhereLiteral(
+  userId: string,
+  creator: string | { in: string[] },
+) {
+  return {
+    workspaceId: WORKSPACE_ID,
+    deletedAt: null,
+    OR: [
+      { aclMode: { not: "roles" } },
+      { workspace: { project: { createdBy: creator } } },
+      { AND: [{ aclMode: "roles" }, { OR: aclRoleArms(userId) }] },
+    ],
+  };
+}
+
 function baseParams(overrides: Partial<SkillParams> = {}): SkillParams {
   return {
     workspaceId: WORKSPACE_ID,
@@ -215,17 +237,15 @@ function baseParams(overrides: Partial<SkillParams> = {}): SkillParams {
   };
 }
 
-/** Document access mock: only ALLOWED_DOC passes the predicate. */
-function allowOnlyAllowedDoc() {
-  return ({ where }: any) => {
-    const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
-    return Promise.resolve(requested.filter((id) => ALLOWED_DOC_IDS.has(id)).map((id) => ({ id })));
-  };
+/** Document allowlist mock returning the current visibleWorkspaceDocIds. */
+function allowVisibleDocs() {
+  return () => Promise.resolve(visibleWorkspaceDocIds.map((id) => ({ id })));
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
   privacyMode = "explicit";
+  visibleWorkspaceDocIds = [ALLOWED_DOC];
   (getSetting as jest.Mock).mockImplementation((key: string) => {
     if (key === "ADMIN_PRIVACY_MODE") return Promise.resolve({ key, value: privacyMode });
     if (key === "rag_min_score_ratio") return Promise.resolve({ key, value: "0" });
@@ -237,11 +257,11 @@ beforeEach(() => {
     permissionOverrides: [],
   });
   (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
-  (prisma.document.findMany as jest.Mock).mockImplementation(allowOnlyAllowedDoc());
+  (prisma.document.findMany as jest.Mock).mockImplementation(allowVisibleDocs());
   mockedHybridSearch.mockResolvedValue([]);
 });
 
-describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", () => {
+describe("Phase 278 rag_search workspace document allowlist (D-05/D-09/D-10/D-11)", () => {
   it("drops inaccessible workspace FTS and vector hits from sources and data; keeps the allowed hit", async () => {
     mockedHybridSearch.mockResolvedValueOnce([
       makeWorkspaceResult("fts-denied", DENIED_FTS_DOC, "fts", "SECRET-FTS-CONTENT"),
@@ -261,33 +281,84 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(result.data as string).not.toContain("SECRET-FTS-CONTENT");
     expect(result.data as string).not.toContain("SECRET-VECTOR-CONTENT");
 
-    // The predicate was queried once with the shared documentAccessWhere arms.
+    // Allowlist resolved once with the shared predicate (acting-user strict).
     expect(prisma.document.findMany).toHaveBeenCalledTimes(1);
     const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
-    expect(arg.where.AND[0]).toEqual({
-      id: { in: [DENIED_FTS_DOC, DENIED_VEC_DOC, ALLOWED_DOC] },
+    expect(arg.where).toEqual({
+      AND: [{ workspaceId: WORKSPACE_ID }, documentAccessWhereLiteral(USER_ID, { in: [USER_ID] })],
     });
-    expect(arg.where.AND[1]).toEqual(
-      documentAccessWhereLiteral(USER_ID, { in: [USER_ID] }),
-    );
     expect(arg.select).toEqual({ id: true });
+
+    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5, {
+      documentIds: [ALLOWED_DOC],
+    });
+    expect(logger.debug).toHaveBeenCalledWith("Retrieval ACL decision", {
+      surface: "rag_search",
+      actorId: USER_ID,
+      workspaceId: WORKSPACE_ID,
+      allowedDocumentCount: 1,
+      reason: "role_filtered",
+    });
   });
 
-  it("keeps workspace-scoped grounding for the service-account actor (connector/widget runs)", async () => {
-    const SERVICE_ACCOUNT_ID = "service-account-274";
+  it("service-account actor with retrievalPrincipalId resolves the owner AccessContext (workspace-bound); allowed roles doc survives, denied dropped", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+      id: OWNER_ID,
+      roles: [],
+      permissionOverrides: [],
+    });
+    visibleWorkspaceDocIds = [ALLOWED_DOC];
+    mockedHybridSearch.mockResolvedValueOnce([
+      makeWorkspaceResult("owner-allowed", ALLOWED_DOC, "both", "OWNER-ALLOWED-CONTENT"),
+      makeWorkspaceResult("owner-denied", DENIED_FTS_DOC, "fts", "SECRET-OWNER-DENIED"),
+    ]);
+
+    const skill = getSkill("rag_search");
+    if (!skill) throw new Error("rag_search skill not registered");
+    const result = (await skill.execute(
+      baseParams({
+        userId: SERVICE_ACCOUNT_ID,
+        retrievalPrincipalId: OWNER_ID,
+        retrievalWorkspaceBound: true,
+      }),
+    )) as SkillResult;
+
+    expect(result.success).toBe(true);
+    expect(result.sources).toHaveLength(1);
+    expect(result.sources![0]!.documentId).toBe(ALLOWED_DOC);
+    expect(result.data as string).toContain("OWNER-ALLOWED-CONTENT");
+    expect(result.data as string).not.toContain("SECRET-OWNER-DENIED");
+
+    // The owner principal's AccessContext was loaded (not the service account).
+    expect(prisma.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: OWNER_ID } }),
+    );
+    const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual(
+      documentRetrievalWhereLiteral(OWNER_ID, { in: [OWNER_ID] }),
+    );
+    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5, {
+      documentIds: [ALLOWED_DOC],
+    });
+    expect(logger.debug).toHaveBeenCalledWith("Retrieval ACL decision", {
+      surface: "rag_search",
+      actorId: OWNER_ID,
+      workspaceId: WORKSPACE_ID,
+      allowedDocumentCount: 1,
+      reason: "workspace_bound",
+    });
+  });
+
+  it("service account without retrievalPrincipalId has no fail-open branch (strict documentAccessWhere)", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue({
       id: SERVICE_ACCOUNT_ID,
       username: "widget-service",
       roles: [],
       permissionOverrides: [],
     });
-    (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
-      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
-      return Promise.resolve(requested.map((id) => ({ id })));
-    });
+    visibleWorkspaceDocIds = [];
     mockedHybridSearch.mockResolvedValueOnce([
       makeWorkspaceResult("conn-1", ALLOWED_DOC, "both", "CONNECTOR-CONTENT"),
-      makeWorkspaceResult("conn-2", DENIED_FTS_DOC, "fts", "CONNECTOR-CONTENT-2"),
     ]);
 
     const skill = getSkill("rag_search");
@@ -297,17 +368,46 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     )) as SkillResult;
 
     expect(result.success).toBe(true);
-    expect(result.sources).toHaveLength(2);
-    expect(result.data as string).toContain("CONNECTOR-CONTENT");
-    // The service account has no role/grant/ownership: the filter is the
-    // workspace scope (never the empty per-user OR arms).
+    expect(result.sources).toHaveLength(0);
     const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
-    expect(arg.where.AND[0]).toEqual({
-      id: { in: [ALLOWED_DOC, DENIED_FTS_DOC] },
+    // No `{ deletedAt: null, workspaceId }` service-account shortcut: the
+    // normal user-scoped predicate is composed.
+    expect(arg.where).toEqual({
+      AND: [
+        { workspaceId: WORKSPACE_ID },
+        documentAccessWhereLiteral(SERVICE_ACCOUNT_ID, { in: [SERVICE_ACCOUNT_ID] }),
+      ],
     });
-    expect(arg.where.AND[1]).toEqual({
-      deletedAt: null,
+    expect(mockedHybridSearch).toHaveBeenCalledWith("test query", WORKSPACE_ID, 5, {
+      documentIds: [],
+    });
+  });
+
+  it("anonymous retrieval (ctx null, no principal) sees only workspace-mode documents", async () => {
+    (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) =>
+      Promise.resolve(
+        where?.aclMode?.not === "roles" ? [{ id: "ws-mode-doc" }] : [{ id: "roles-doc" }],
+      ),
+    );
+
+    const ids = await resolveRetrievalDocumentIds(null, WORKSPACE_ID, {
+      surface: "widget_search",
+      workspaceBound: false,
+    });
+
+    expect(ids).toEqual(["ws-mode-doc"]);
+    const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where).toEqual({
       workspaceId: WORKSPACE_ID,
+      deletedAt: null,
+      aclMode: { not: "roles" },
+    });
+    expect(logger.debug).toHaveBeenCalledWith("Retrieval ACL decision", {
+      surface: "widget_search",
+      actorId: "anonymous",
+      workspaceId: WORKSPACE_ID,
+      allowedDocumentCount: 1,
+      reason: "anonymous_workspace_only",
     });
   });
 
@@ -326,7 +426,7 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(getSetting).toHaveBeenCalledWith("ADMIN_PRIVACY_MODE", "org-42");
   });
 
-  it("archive union results pass through untouched and are never sent through the document filter", async () => {
+  it("archive union results pass through untouched while workspace results are filtered", async () => {
     mockedHybridSearch.mockResolvedValueOnce([
       makeWorkspaceResult("allowed", ALLOWED_DOC, "both", "ALLOWED-CONTENT"),
       makeArchiveUnionResult("arch-1", DENIED_FTS_DOC),
@@ -344,14 +444,20 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(archiveSource).toBeDefined();
     expect((archiveSource as { source?: string }).source).toBe("archive");
 
-    // The archive document id is NOT part of the access query.
+    expect(mockedHybridSearch).toHaveBeenCalledWith(
+      "test query",
+      [WORKSPACE_ID, `archive:${ARCHIVE_ID}`],
+      5,
+      { documentIds: [ALLOWED_DOC] },
+    );
+    // The allowlist query is scoped to the workspace (no per-id query).
     const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
-    expect(arg.where.AND[0]).toEqual({ id: { in: [ALLOWED_DOC] } });
+    expect(arg.where.AND[0]).toEqual({ workspaceId: WORKSPACE_ID });
   });
 
-  it("archive fallback results (source archive) survive with no workspace results and no document query", async () => {
+  it("archive fallback results survive with no workspace results; fallback call stays unfiltered", async () => {
     mockedHybridSearch
-      .mockResolvedValueOnce([]) // workspace call
+      .mockResolvedValueOnce([]) // workspace/union call
       .mockResolvedValueOnce([
         makeResult({
           chunkId: "fallback-1",
@@ -371,12 +477,15 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(result.sources).toHaveLength(1);
     expect(result.sources![0]!.documentId).toBe(ARCHIVE_DOC);
     expect(result.data as string).toContain("FALLBACK-ARCHIVE-CONTENT");
-    expect(prisma.document.findMany).not.toHaveBeenCalled();
+    // Allowlist resolution still ran once before retrieval.
+    expect(prisma.document.findMany).toHaveBeenCalledTimes(1);
+    // Archive fallback call keeps its 3-arg form (filters never forwarded).
+    expect(mockedHybridSearch).toHaveBeenNthCalledWith(2, "test query", `archive:${ARCHIVE_ID}`, 5);
   });
 
   it("explicit and none-mode admins without a grant drop ungranted workspace hits identically", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(ADMIN_ACTOR_USER);
-    (prisma.document.findMany as jest.Mock).mockResolvedValue([]);
+    visibleWorkspaceDocIds = [];
     mockedHybridSearch.mockResolvedValue([
       makeWorkspaceResult("admin-denied", ALLOWED_DOC, "fts", "SECRET-ADMIN-CONTENT"),
     ]);
@@ -411,13 +520,10 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
   it("a granted admin includes the document in explicit and none", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(ADMIN_ACTOR_USER);
     (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
-      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
       const accessArm = where?.AND?.[1];
-      // Default-mode arm: OR[1].AND[1].OR[0] is the WorkspaceAccess grant leg.
-      const grantArm =
-        accessArm?.OR?.[1]?.AND?.[1]?.OR?.[0]?.workspace?.accessGrants?.some;
+      const grantArm = accessArm?.OR?.[1]?.AND?.[1]?.OR?.[0]?.workspace?.accessGrants?.some;
       if (grantArm?.userId !== ADMIN_USER_ID) return Promise.resolve([]);
-      return Promise.resolve(requested.map((id) => ({ id })));
+      return Promise.resolve([{ id: ALLOWED_DOC }]);
     });
     mockedHybridSearch.mockResolvedValue([
       makeWorkspaceResult("admin-granted", ALLOWED_DOC, "both", "GRANTED-CONTENT"),
@@ -440,11 +546,10 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
 
   it("an owner non-admin keeps the document in explicit and none", async () => {
     (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
-      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
       const accessArm = where?.AND?.[1];
       const ownerArm = accessArm?.OR?.[0]?.workspace?.project?.createdBy?.in ?? [];
       if (!ownerArm.includes(USER_ID)) return Promise.resolve([]);
-      return Promise.resolve(requested.map((id) => ({ id })));
+      return Promise.resolve([{ id: ALLOWED_DOC }]);
     });
     mockedHybridSearch.mockResolvedValue([
       makeWorkspaceResult("owner-doc", ALLOWED_DOC, "both", "OWNER-CONTENT"),
@@ -465,10 +570,7 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
   it("full-mode admin bypasses the document access arms (legacy)", async () => {
     privacyMode = "full";
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(ADMIN_ACTOR_USER);
-    (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
-      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
-      return Promise.resolve(requested.map((id) => ({ id })));
-    });
+    visibleWorkspaceDocIds = [ALLOWED_DOC];
     mockedHybridSearch.mockResolvedValue([
       makeWorkspaceResult("admin-full", ALLOWED_DOC, "both", "FULL-CONTENT"),
     ]);
@@ -486,7 +588,7 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(arg.where.AND[1]).toEqual({ deletedAt: null });
   });
 
-  it("fails closed when the document access query throws: workspace results dropped, archive results kept, warn logged", async () => {
+  it("fails closed when the allowlist query throws: workspace results dropped, archive results kept, resolution_error logged", async () => {
     (prisma.document.findMany as jest.Mock).mockRejectedValueOnce(new Error("db down"));
     mockedHybridSearch.mockResolvedValueOnce([
       makeWorkspaceResult("allowed", ALLOWED_DOC, "both", "ALLOWED-CONTENT"),
@@ -504,8 +606,18 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(result.sources![0]!.documentId).toBe(ARCHIVE_DOC);
     expect(result.data as string).toContain("archive content arch-1");
     expect(result.data as string).not.toContain("ALLOWED-CONTENT");
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("[rag_search] document access filter failed"),
+    expect(mockedHybridSearch).toHaveBeenCalledWith(
+      "test query",
+      [WORKSPACE_ID, `archive:${ARCHIVE_ID}`],
+      5,
+      { documentIds: [] },
     );
+    expect(logger.warn).toHaveBeenCalledWith("Retrieval ACL decision", {
+      surface: "rag_search",
+      actorId: USER_ID,
+      workspaceId: WORKSPACE_ID,
+      allowedDocumentCount: 0,
+      reason: "resolution_error",
+    });
   });
 });

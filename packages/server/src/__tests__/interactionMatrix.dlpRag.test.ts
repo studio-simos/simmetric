@@ -87,6 +87,8 @@ const MASKED_CHUNK = "Il firmatario è [PERSON_1] residente in [ADDRESS_1].";
 /** Archive-leg content is a WIKI PAGE — outside document-DLP scope (192 boundary). */
 const ARCHIVE_PAGE_TEXT = "Setup guide: the integration wizard provisions the workspace.";
 
+const MASKED_DOC_ID = "d0d0d0d0-0000-4000-8000-000000000001";
+
 /**
  * Workspace-leg fixture: a DLP-masked workspace document chunk (the
  * multiWorkspaceHybridSearch contract stamps sourceWorkspaceId per leg —
@@ -94,8 +96,8 @@ const ARCHIVE_PAGE_TEXT = "Setup guide: the integration wizard provisions the wo
  */
 function makeMaskedWorkspaceResult(): HybridSearchResult {
   return {
-    chunkId: `${"d0d0d0d0-0000-4000-8000-000000000001"}-0`,
-    documentId: "d0d0d0d0-0000-4000-8000-000000000001",
+    chunkId: `${MASKED_DOC_ID}-0`,
+    documentId: MASKED_DOC_ID,
     documentName: "contratto",
     chunkText: MASKED_CHUNK,
     score: 0.9,
@@ -125,13 +127,12 @@ function makeArchiveLegResult(): HybridSearchResult {
 
 describe("Phase 194 interaction matrix — DLP × RAG (masked serving through the 191 retrieval union)", () => {
   beforeEach(() => {
-    // Phase 274 (D-05/D-10): rag_search resolves workspace document ids through
-    // prisma.document.findMany — echo every requested id so this DLP×RAG pin
-    // stays access-neutral (access filtering is pinned by ragAccess.test.ts).
-    (prisma.document.findMany as jest.Mock).mockImplementation((args: any) => {
-      const ids: string[] = args?.where?.AND?.[0]?.id?.in ?? [];
-      return Promise.resolve(ids.map((id) => ({ id })));
-    });
+    // Phase 278 (D-10/D-11): rag_search resolves the visible-document allowlist
+    // through prisma.document.findMany — return the masked workspace doc id so
+    // this DLP×RAG pin stays access-neutral (ACL matrix in ftsAcl/ragAccess).
+    (prisma.document.findMany as jest.Mock).mockImplementation(() =>
+      Promise.resolve([{ id: MASKED_DOC_ID }]),
+    );
   });
 
   it("masked workspace chunks + attached archive: the union serves MASKED workspace-leg chunkText, keeps the archive leg untouched with source:'archive' provenance, and preserves the union shape", async () => {
@@ -155,6 +156,7 @@ describe("Phase 194 interaction matrix — DLP × RAG (masked serving through th
       "firmatario",
       [WORKSPACE_ID, `archive:${ARCHIVE_ID}`],
       5,
+      { documentIds: [MASKED_DOC_ID] },
     );
     expect(result.success).toBe(true);
 

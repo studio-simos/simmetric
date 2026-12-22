@@ -25,7 +25,12 @@ import "./connectors/skills";
 import prisma from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
-import { resolveAccessContext, documentAccessWhere } from "../services/accessService";
+import {
+  resolveAccessContext,
+  documentAccessWhere,
+  documentRetrievalWhere,
+  resolveRetrievalDocumentIds,
+} from "../services/accessService";
 import { hybridSearchWithRerank, type HybridSearchResult } from "../services/hybridSearchService";
 import type { HybridSearchFilters } from "@simmetric-chat/shared";
 import { DEFAULT_UPLOAD_SIZE_MB, RagMetadataFilterSchema, SLUG_MESSAGE, SLUG_PATTERN } from "@simmetric-chat/shared";
@@ -132,6 +137,40 @@ registerSkill({
     }
 
     try {
+      // Phase 278 (D-09/D-10/D-11): evaluate retrieval as the resolved owner
+      // principal (`retrievalPrincipalId` ?? acting `userId`) and compute the
+      // visible-document allowlist BEFORE retrieval. An empty allowlist is
+      // fail-closed; resolution failures log a content-free decision and fall
+      // back to [] (workspace results fail-closed, archive results survive).
+      const retrievalPrincipalId = params.retrievalPrincipalId ?? params.userId;
+      let allowedIds: string[] = [];
+      try {
+        const ctx = await resolveAccessContext({
+          userId: retrievalPrincipalId,
+          organizationId: params.organizationId,
+        });
+        allowedIds = await resolveRetrievalDocumentIds(ctx, workspaceId, {
+          workspaceBound: params.retrievalWorkspaceBound === true,
+          surface: "rag_search",
+        });
+      } catch {
+        logger.warn("Retrieval ACL decision", {
+          surface: "rag_search",
+          actorId: retrievalPrincipalId,
+          workspaceId,
+          allowedDocumentCount: 0,
+          reason: "resolution_error",
+        });
+        allowedIds = [];
+      }
+
+      // Server-computed documentIds only — LLM tool input never sets it. The
+      // archive pseudo-workspace legs ignore filters inside the service.
+      const retrievalFilters: HybridSearchFilters = {
+        ...(filters ?? {}),
+        documentIds: allowedIds,
+      };
+
       // Phase 191 (KNOW-01 D-04): chat-attached archives — the retrieval
       // UNION. When archives are attached, the workspace call becomes the
       // ARRAY form: hybridSearchWithRerank(query, [workspaceId, ...archive:<id>],
@@ -139,14 +178,14 @@ registerSkill({
       // prefix branch already skips filters for pseudo-workspaces and
       // preserves pageSlug metadata. multiWorkspaceHybridSearch stamps
       // metadata.sourceWorkspaceId per leg ("archive:<id>" for archive legs).
-      // When empty, the EXISTING single-workspace string call stays
-      // byte-identical (the 260830-ur9 4th-arg conditional spread holds).
+      // When empty, the EXISTING single-workspace string form is preserved
+      // (the 4th arg now always carries the server-computed documentIds).
       const attachedIds = params.attachedArchiveIds ?? [];
       let results = await hybridSearchWithRerank(
         query,
         attachedIds.length > 0 ? [workspaceId, ...attachedIds.map((id) => `archive:${id}`)] : workspaceId,
         5,
-        ...(filters ? [filters] : []),
+        retrievalFilters,
       );
 
       // Phase 191 (D-09): archive provenance re-tag for UNION results —
@@ -205,58 +244,20 @@ registerSkill({
         }
       }
 
-      // Phase 274 (D-05/D-10): filter workspace-sourced results through the
-      // authoritative Document table and the shared document access predicate
-      // (both FTS and vector legs arrive fused in `results`). Archive
-      // pseudo-workspace legs — `source === "archive"` or an
-      // `archive:<id>` sourceWorkspaceId — have no Document rows and pass
-      // through untouched. The service-account actor (widget/connector agent
-      // runs) carries no workspace role/grant/ownership, so its grounding is
-      // scoped to the workspace instead of an empty per-user predicate
-      // (fail-open *within* the resolved workspace only). If the filter query
-      // throws, drop workspace results fail-closed and keep archive results
-      // (T-274-11).
+      // Phase 278 (D-10/D-11): fail-closed post-retrieval ACL check against
+      // the server-computed allowlist. Archive pseudo-workspace legs —
+      // `source === "archive"` or an `archive:<id>` sourceWorkspaceId — have no
+      // Document rows and pass through untouched; workspace results keep only
+      // allowed ids. No service-account fail-open branch remains.
       if (results.length > 0) {
+        const allowedIdSet = new Set(allowedIds);
         const isArchiveResult = (r: HybridSearchResult) =>
           r.source === "archive" ||
           (typeof r.metadata?.sourceWorkspaceId === "string" &&
             r.metadata.sourceWorkspaceId.startsWith("archive:"));
-        const workspaceResults = results.filter((r) => !isArchiveResult(r));
-        if (workspaceResults.length > 0) {
-          const docIds = Array.from(
-            new Set(
-              workspaceResults
-                .map((r) => r.documentId)
-                .filter((id): id is string => typeof id === "string" && id.length > 0),
-            ),
-          );
-          const allowedIds = new Set<string>();
-          if (docIds.length > 0) {
-            try {
-              const ctx = await resolveAccessContext({
-                userId: params.userId,
-                organizationId: params.organizationId,
-              });
-              const accessFilter: Prisma.DocumentWhereInput = ctx.isServiceAccount
-                ? { deletedAt: null, workspaceId }
-                : documentAccessWhere(ctx);
-              const allowedDocs = await prisma.document.findMany({
-                where: { AND: [{ id: { in: docIds } }, accessFilter] },
-                select: { id: true },
-              });
-              for (const doc of allowedDocs ?? []) allowedIds.add(doc.id);
-            } catch (err: unknown) {
-              logger.warn(
-                `[rag_search] document access filter failed — dropping workspace results (fail-closed): ${
-                  err instanceof Error ? err.message : String(err)
-                }`,
-              );
-            }
-          }
-          results = results.filter(
-            (r) => isArchiveResult(r) || allowedIds.has(r.documentId ?? ""),
-          );
-        }
+        results = results.filter(
+          (r) => isArchiveResult(r) || allowedIdSet.has(r.documentId ?? ""),
+        );
       }
 
       if (results.length === 0) {
@@ -496,7 +497,35 @@ registerSkill({
       try {
         const ragQuery = key !== "general" ? key : (query || "");
         if (ragQuery) {
-          const ragResults = await hybridSearchWithRerank(ragQuery, workspaceId, 5);
+          // Phase 278 (D-10/D-11): same owner-principal allowlist as
+          // rag_search, surface "memory". Resolution failures fail closed.
+          const retrievalPrincipalId = params.retrievalPrincipalId ?? params.userId;
+          let allowedIds: string[] = [];
+          try {
+            const ctx = await resolveAccessContext({
+              userId: retrievalPrincipalId,
+              organizationId: params.organizationId,
+            });
+            allowedIds = await resolveRetrievalDocumentIds(ctx, workspaceId, {
+              workspaceBound: params.retrievalWorkspaceBound === true,
+              surface: "memory",
+            });
+          } catch {
+            logger.warn("Retrieval ACL decision", {
+              surface: "memory",
+              actorId: retrievalPrincipalId,
+              workspaceId,
+              allowedDocumentCount: 0,
+              reason: "resolution_error",
+            });
+            allowedIds = [];
+          }
+          const allowedIdSet = new Set(allowedIds);
+          const ragResults = (
+            await hybridSearchWithRerank(ragQuery, workspaceId, 5, {
+              documentIds: allowedIds,
+            })
+          ).filter((r) => allowedIdSet.has(r.documentId ?? ""));
           if (ragResults.length > 0) {
             const textChunks = ragResults.map((r) => {
               const sourceTag = r.documentName || "Unknown";
@@ -684,12 +713,26 @@ registerSkill({
         throw new Error("Workspace not found");
       }
 
+      // Phase 278 (D-05/D-07/D-11): resolve the retrieval principal's
+      // AccessContext and compose the shared document ACL predicate into the
+      // workspace/org-scoped lookup BEFORE reading bytes or dispatching to the
+      // collector. Denied rows are indistinguishable from absent ones (generic
+      // DOCUMENT_PROCESS_ERROR, zero storage reads, zero fetches).
+      const retrievalPrincipalId = params.retrievalPrincipalId ?? params.userId;
+      const ctx = await resolveAccessContext({
+        userId: retrievalPrincipalId,
+        organizationId,
+      });
+      const accessWhere =
+        params.retrievalWorkspaceBound === true
+          ? documentRetrievalWhere(ctx, workspaceId)
+          : documentAccessWhere(ctx);
       const doc = await prisma.document.findFirst({
         where: {
-          id: documentId,
-          workspaceId,
-          organizationId,
-          deletedAt: null,
+          AND: [
+            { id: documentId, workspaceId, organizationId, deletedAt: null },
+            accessWhere,
+          ],
         },
         select: {
           id: true,
@@ -701,8 +744,23 @@ registerSkill({
         },
       });
       if (!doc) {
+        logger.warn("Retrieval ACL decision", {
+          surface: "document_temp_process",
+          actorId: retrievalPrincipalId,
+          workspaceId,
+          allowedDocumentCount: 0,
+          reason: "acl_denied",
+        });
         throw new Error("Document not found for workspace");
       }
+      logger.debug("Retrieval ACL decision", {
+        surface: "document_temp_process",
+        actorId: retrievalPrincipalId,
+        workspaceId,
+        allowedDocumentCount: 1,
+        reason:
+          params.retrievalWorkspaceBound === true ? "workspace_bound" : "role_filtered",
+      });
 
       const env = getEnv();
       const maxBytes =

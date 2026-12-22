@@ -582,6 +582,8 @@ describe("Row 9 — rag_search skill (agent/builtinSkills.ts textChunks + source
       __esModule: true,
       resolveAccessContext: jest.fn().mockResolvedValue({ actor: { userId: "u" } }),
       documentAccessWhere: jest.fn().mockReturnValue({ workspaceId: WS_ID }),
+      documentRetrievalWhere: jest.fn().mockReturnValue({ workspaceId: WS_ID }),
+      resolveRetrievalDocumentIds: jest.fn().mockResolvedValue([DOC_ID]),
     }));
     jest.resetModules();
     jest.doMock("../services/hybridSearchService", () => ({
