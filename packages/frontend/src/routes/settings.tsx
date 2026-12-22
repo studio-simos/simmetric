@@ -79,13 +79,18 @@ export function SettingsLayout() {
                 aria-label={t("settings.nav.open")}
                 className="w-full justify-between"
               >
-                <span className="flex items-center gap-2">
+                <span className="flex shrink-0 items-center gap-2">
                   <Menu className="h-4 w-4" />
                   {t("settings.nav.menu")}
                 </span>
-                <span className="flex items-center gap-1 text-sm text-muted-foreground">
-                  {currentLabel ?? t("settings.nav.select")}
-                  <ChevronRight className="h-4 w-4" />
+                <span
+                  className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground"
+                  title={currentLabel}
+                >
+                  <span className="min-w-0 truncate">
+                    {currentLabel ?? t("settings.nav.select")}
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0" />
                 </span>
               </Button>
             </SheetTrigger>

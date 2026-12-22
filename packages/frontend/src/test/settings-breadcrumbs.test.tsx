@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { createElement } from "react";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FrontendModuleEntry } from "@simmetric-chat/shared";
@@ -101,5 +101,25 @@ describe("breadcrumb delle impostazioni", () => {
 
     // The root crumb is the only trail item, so it becomes the heading.
     expect(await screen.findByRole("heading", { name: "Impostazioni" })).toBeInTheDocument();
+  });
+});
+
+describe("trigger mobile del menu sezioni", () => {
+  it("constrains and truncates the current-section label inside the trigger", async () => {
+    renderSettings("privacy-admin");
+
+    const trigger = await screen.findByRole("button", { name: i18n.t("settings.nav.open") });
+    expect(trigger).toHaveClass("w-full", "justify-between");
+
+    const label = within(trigger).getByText("Privacy admin");
+    expect(label).toHaveClass("min-w-0", "truncate");
+
+    const rightSpan = label.parentElement;
+    expect(rightSpan).not.toBeNull();
+    expect(rightSpan).toHaveClass("min-w-0");
+    expect(rightSpan?.querySelector("svg")).toHaveClass("shrink-0");
+
+    const menuSpan = within(trigger).getByText("Menu sezioni");
+    expect(menuSpan).toHaveClass("shrink-0");
   });
 });
