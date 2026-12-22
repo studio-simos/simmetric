@@ -37,6 +37,7 @@ interface Scenario {
   entries?: Entry[];
   settingsStatus?: number;
   settingsFailOnce?: number;
+  settingsFailFromCall?: number;
   putStatus?: number;
   putEcho?: unknown;
   deferPut?: boolean;
@@ -109,6 +110,12 @@ function stubFetch(overrides: Scenario = {}) {
     }
     if (url.includes("/system/settings") && method === "GET") {
       settingsCalls += 1;
+      if (
+        overrides.settingsFailFromCall !== undefined &&
+        settingsCalls >= overrides.settingsFailFromCall
+      ) {
+        return Promise.resolve(json({ error: "boom" }, 500));
+      }
       if (overrides.settingsFailOnce !== undefined && settingsCalls === 1) {
         return Promise.resolve(json({ error: "boom" }, overrides.settingsFailOnce));
       }
@@ -364,6 +371,35 @@ describe("PrivacyAdminPanel", () => {
     expect(
       screen.getByRole("radio", { name: "Accesso esplicito senza break-glass" }),
     ).toBeChecked();
+  });
+
+  it("un refetch fallito dopo il salvataggio mantiene la modalità appena salvata", async () => {
+    stubFetch({ settingsFailFromCall: 2 });
+    renderPanel();
+    await screen.findByRole("radio", { name: "Accesso esplicito con break-glass" });
+
+    fireEvent.click(screen.getByRole("radio", { name: "Bypass completo (legacy)" }));
+    fireEvent.click(saveButton());
+
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith("Modalità privacy admin salvata."),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: "Bypass completo (legacy)" })).toBeChecked(),
+    );
+    expect(
+      screen.getByRole("radio", { name: "Accesso esplicito con break-glass" }),
+    ).not.toBeChecked();
+    expect(saveButton()).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes("/system/settings") &&
+          (init as RequestInit | undefined)?.method === "GET",
+      ),
+    ).toHaveLength(2);
   });
 
   it("un 400 spiega che la modalità non è valida e conserva la selezione", async () => {
