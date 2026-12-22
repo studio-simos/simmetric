@@ -48,12 +48,17 @@ jest.mock("../utils/logger", () => ({
   logger: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
+
 import fs from "node:fs";
 import path from "node:path";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { scanContentAsync } from "../services/dlpFilter";
 import { logEvent } from "../services/eventLogService";
+import { indexChatMessageVector } from "../services/chatSearchService";
 import { logger } from "../utils/logger";
 import {
   detectImportFormat,
@@ -82,6 +87,7 @@ const createdMessageData = () =>
 const getSettingMock = getSetting as jest.Mock;
 const scanContentAsyncMock = scanContentAsync as jest.Mock;
 const logEventMock = logEvent as jest.Mock;
+const indexChatMessageVectorMock = indexChatMessageVector as jest.Mock;
 const loggerWarnMock = logger.warn as jest.Mock;
 
 function configureDlp(opts: { enabled?: boolean; bypassRoles?: string[] } = {}): void {
@@ -1387,6 +1393,55 @@ describe("importChats", () => {
     const emptyExport = await importChats("ws-1", "user-1", { chats: [] }, "simmetric");
     expect(emptyExport).toEqual({ imported: 0, skipped: 0 });
     expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("indexes every committed imported message id through the shared helper", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const data = {
+      chats: [
+        {
+          title: "Indexed",
+          messages: [
+            { role: "user", content: "first imported" },
+            { role: "assistant", content: "second imported" },
+          ],
+        },
+      ],
+    };
+
+    const result = await importChats("ws-1", "user-1", data, "simmetric");
+    expect(result).toEqual({ imported: 1, skipped: 0 });
+
+    const messageIds = mockPrisma.chatMessage.create.mock.calls.map(
+      (call: unknown[]) => (call[0] as { data: { id: string } }).data.id,
+    );
+    expect(messageIds).toHaveLength(2);
+    expect(indexChatMessageVectorMock).toHaveBeenCalledTimes(2);
+    expect(indexChatMessageVectorMock.mock.calls).toEqual(messageIds.map((id) => [id]));
+  });
+
+  it("does not index messages when the chat transaction rejects", async () => {
+    mockPrisma.$transaction.mockRejectedValueOnce(new Error("DB error"));
+    const rejected = await importChats(
+      "ws-1",
+      "user-1",
+      { chats: [{ title: "Rejected", messages: [{ role: "user", content: "x" }] }] },
+      "simmetric",
+    );
+    expect(rejected).toEqual({ imported: 0, skipped: 1 });
+    expect(indexChatMessageVectorMock).not.toHaveBeenCalled();
+  });
+
+  it("does not index messages for a skipped empty chat", async () => {
+    const skipped = await importChats(
+      "ws-1",
+      "user-1",
+      { chats: [{ title: "Empty", messages: [] }] },
+      "simmetric",
+    );
+    expect(skipped).toEqual({ imported: 0, skipped: 1 });
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(indexChatMessageVectorMock).not.toHaveBeenCalled();
   });
 
   it("drops unsupported role and invalid content messages at import", async () => {

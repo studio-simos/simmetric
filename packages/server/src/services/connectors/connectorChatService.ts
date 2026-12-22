@@ -35,6 +35,9 @@ import { getDlpBypassRoles } from "../../filters/plugins/dlp";
 import { resolveWidgetSystemPrompt } from "../../services/widgetChatPrompt";
 import { loadVisibilityScope } from "../visibilityScopeService";
 import { seedServiceAccount } from "../seedService";
+// Phase 276 (SEARCH-01, D-02): every content write indexes the multi-config
+// tsvector through the single shared helper (after create, never inline).
+import { indexChatMessageVector } from "../chatSearchService";
 import type { ConnectorPipelineRow } from "@simmetric-chat/shared";
 
 /** History window: NEWEST 20 rows (desc+reverse) → chronological last-10 pairs (D-08, WR-01). */
@@ -211,7 +214,7 @@ export async function runConnectorChatTurn(
     select: { organizationId: true },
   });
   const organizationId = workspaceOrg?.organizationId ?? connector.organizationId;
-  await prisma.chatMessage.create({
+  const userMessage = await prisma.chatMessage.create({
     data: {
       chatId: session.chatId,
       role: "user",
@@ -221,6 +224,8 @@ export async function runConnectorChatTurn(
       organizationId,
     },
   });
+  // Phase 276 (SEARCH-01, D-02): index the persisted canonical user content.
+  await indexChatMessageVector(userMessage.id);
 
   // (e) runAgent NON-streaming — identity from the CONNECTOR ROW only
   // (T-198-06): workspace/archive/locale are row columns, the pin falls
@@ -269,7 +274,7 @@ export async function runConnectorChatTurn(
 
   // (g) Assistant row with result metadata + explicit org stamp (CR-03,
   // chat.ts:511-527 pattern).
-  await prisma.chatMessage.create({
+  const assistantMessage = await prisma.chatMessage.create({
     data: {
       chatId: session.chatId,
       role: "assistant",
@@ -294,6 +299,8 @@ export async function runConnectorChatTurn(
       organizationId,
     },
   });
+  // Phase 276 (SEARCH-01, D-02): index the persisted canonical assistant content.
+  await indexChatMessageVector(assistantMessage.id);
 
   logger.debug("[connectors] chat turn completed", {
     connectorId: connector.id,

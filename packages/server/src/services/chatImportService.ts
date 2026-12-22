@@ -11,6 +11,8 @@ import { countByType, getDlpBypassRoles, type DlpMatchCount } from "../filters/p
 import { scanContentAsync } from "./dlpFilter";
 import { logEvent } from "./eventLogService";
 import { logger } from "../utils/logger";
+// Phase 276 (SEARCH-01, D-02): index imported messages after their transaction commits.
+import { indexChatMessageVector } from "./chatSearchService";
 
 // ===== Format Detection =====
 
@@ -791,6 +793,7 @@ export async function importChats(
         : null;
 
       let previousTimestamp = chatCreatedAt;
+      const importedMessageIds: string[] = [];
       const messageCreates = parsedChat.messages.map((msg, index) => {
         const candidate = parseIsoDate(msg.timestamp);
         const messageCreatedAt =
@@ -803,9 +806,11 @@ export async function importChats(
                 ),
               );
         previousTimestamp = messageCreatedAt;
+        const messageId = uuidv4();
+        importedMessageIds.push(messageId);
         return prisma.chatMessage.create({
           data: {
-            id: uuidv4(),
+            id: messageId,
             chatId,
             role: msg.role,
             content: msg.content,
@@ -836,6 +841,11 @@ export async function importChats(
           ...messageCreates,
         ] as unknown as Array<Prisma.PrismaPromise<unknown>>
       );
+      // Phase 276 (SEARCH-01, D-02): index only after the transaction commits,
+      // so a rejected/skipped chat never triggers helper calls.
+      for (const messageId of importedMessageIds) {
+        await indexChatMessageVector(messageId);
+      }
       imported++;
       // D-05: track DLP counts only for chats whose transaction succeeded.
       mergeDlpCounts(dlpAggregate, dlp.perChatCounts[chatIndex] ?? []);

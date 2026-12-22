@@ -37,6 +37,27 @@ describe("chat search write sites (source pin)", () => {
     expect(source).toContain("prisma.chatMessage.update(");
   });
 
+  it("connectorChatService.ts indexes both created rows (user + assistant)", () => {
+    const source = read("services/connectors/connectorChatService.ts");
+    expect(countOccurrences(source, "prisma.chatMessage.create(")).toBe(2);
+    expect(countOccurrences(source, "indexChatMessageVector(")).toBe(2);
+    expect(source).toMatch(
+      /import\s*\{[^}]*\bindexChatMessageVector\b[^}]*\}\s*from\s*["']\.\.\/chatSearchService["']/,
+    );
+  });
+
+  it("chatImportService.ts imports the helper and indexes after $transaction", () => {
+    const source = read("services/chatImportService.ts");
+    expect(source).toMatch(
+      /import\s*\{[^}]*\bindexChatMessageVector\b[^}]*\}\s*from\s*["']\.\/chatSearchService["']/,
+    );
+    const txIndex = source.indexOf("prisma.$transaction(");
+    const indexCallIndex = source.indexOf("indexChatMessageVector(");
+    expect(txIndex).toBeGreaterThan(-1);
+    expect(indexCallIndex).toBeGreaterThan(txIndex);
+    expect(source).toContain("for (const messageId of importedMessageIds)");
+  });
+
   it("metadata-only updates do not touch the search vector", () => {
     expect(read("services/postProcessingService.ts")).not.toContain("indexChatMessageVector");
     expect(read("services/privacyLedgerService.ts")).not.toContain("indexChatMessageVector");

@@ -53,6 +53,9 @@ jest.mock("../services/widgetChatPrompt", () => ({
   ),
 }));
 jest.mock("../services/seedService", () => ({ seedServiceAccount: jest.fn() }));
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
 
 import prisma from "../utils/prisma";
 import { runAgent } from "../agent/orchestrator";
@@ -64,6 +67,7 @@ import {
   runConnectorChatTurn,
   resetServiceAccountIdCache,
 } from "../services/connectors/connectorChatService";
+import { indexChatMessageVector } from "../services/chatSearchService";
 
 const CONNECTOR_ID = "550e8400-e29b-41d4-a716-4466554400c1";
 const WORKSPACE_ID = "550e8400-e29b-41d4-a716-4466554400c2";
@@ -330,6 +334,20 @@ describe("runConnectorChatTurn — happy path (D-07)", () => {
     // must carry IT, not the connector's (stale) creator org.
     expect(userRow.organizationId).toBe("org-workspace-real");
     expect(assistantRow.organizationId).toBe("org-workspace-real");
+  });
+
+  it("indexes both created rows (user + assistant) through the shared helper after each create", async () => {
+    (prisma.chatMessage.create as jest.Mock)
+      .mockResolvedValueOnce({ id: "msg-user-276" })
+      .mockResolvedValueOnce({ id: "msg-assistant-276" });
+
+    await runConnectorChatTurn(connectorRow(), sessionRow(), "hi");
+
+    expect(indexChatMessageVector).toHaveBeenCalledTimes(2);
+    expect((indexChatMessageVector as jest.Mock).mock.calls).toEqual([
+      ["msg-user-276"],
+      ["msg-assistant-276"],
+    ]);
   });
 
   it("the user row persists AFTER the inlet and BEFORE the agent (chat.ts sequence parity)", async () => {
