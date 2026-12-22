@@ -29,6 +29,19 @@ export const bulkGrantWorkspaceAccessSchema = z.object({
   role: z.enum(["owner", "editor", "viewer"]).default("viewer"),
 });
 
+/**
+ * Phase 277 (RBAC-03, D-02) — break-glass body contract consumed by the
+ * dedicated admin break-glass route in plan 277-04. `strictObject` rejects
+ * unknown keys (e.g. a stray `organizationId` — the grant is stamped from the
+ * resolved tenant context, never from the request body), and the reason is
+ * trimmed, non-empty and capped at 500 characters so a whitespace-only reason
+ * is an explicit 400.
+ */
+export const breakGlassSchema = z.strictObject({
+  reason: z.string().trim().min(1, "A reason is required").max(500),
+});
+export type BreakGlassInput = z.infer<typeof breakGlassSchema>;
+
 // ===== Project Access Route Schemas (Phase 215 gap closure, CR-03) =====
 
 /**

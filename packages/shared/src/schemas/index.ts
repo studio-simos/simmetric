@@ -91,7 +91,8 @@ export type { CreateSubUserInput } from "./agency.schema";
 // (GrantWorkspaceAccessInput, knip sweep quick-260921-o5z). The
 // workspaceAccess.* helper schemas/types are similarly single-file — only
 // the two route schemas + their route Input types cross the barrel.
-export { grantWorkspaceAccessRouteSchema, bulkGrantWorkspaceAccessSchema, projectAccessBodySchema } from "./workspaceAccess.schema";
+export { grantWorkspaceAccessRouteSchema, bulkGrantWorkspaceAccessSchema, projectAccessBodySchema, breakGlassSchema } from "./workspaceAccess.schema";
+export type { BreakGlassInput } from "./workspaceAccess.schema";
 
 // Phase 189 (WSIS-01, D-05): personal-workspace creation body.
 export { createPersonalWorkspaceSchema } from "./personalWorkspace.schema";

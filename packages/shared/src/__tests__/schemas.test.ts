@@ -31,6 +31,7 @@ import {
   configKeySchema,
   setConfigSchema,
   bulkSetConfigSchema,
+  adminPrivacySettingSchema,
 } from "../schemas/config.schema";
 import { CONFIG_DEFAULTS } from "../constants/permissions";
 import { chatRetentionSchema } from "../schemas/chatRetention.schema";
@@ -42,6 +43,7 @@ import {
 import {
   grantWorkspaceAccessRouteSchema,
   bulkGrantWorkspaceAccessSchema,
+  breakGlassSchema,
 } from "../schemas/workspaceAccess.schema";
 import { createPersonalWorkspaceSchema } from "../schemas/personalWorkspace.schema";
 import { createProjectSchema } from "../schemas/project.schema";
@@ -674,6 +676,66 @@ describe("bulkGrantWorkspaceAccessSchema", () => {
   it("rejects a non-uuid member", () => {
     const result = bulkGrantWorkspaceAccessSchema.safeParse({
       userIds: [UUID, "not-a-uuid"],
+    });
+    expect(result.success).toBe(false);
+  });
+});
+
+// Phase 277 (RBAC-03, D-02): break-glass reason contract for plan 277-04.
+describe("breakGlassSchema", () => {
+  it("accepts and trims a valid reason", () => {
+    const result = breakGlassSchema.safeParse({ reason: "  incident #42  " });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.reason).toBe("incident #42");
+    }
+  });
+
+  it("rejects an empty reason", () => {
+    const result = breakGlassSchema.safeParse({ reason: "" });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects a whitespace-only reason", () => {
+    const result = breakGlassSchema.safeParse({ reason: "   " });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects a 501-character reason", () => {
+    const result = breakGlassSchema.safeParse({ reason: "x".repeat(501) });
+    expect(result.success).toBe(false);
+  });
+
+  it("accepts a reason of exactly 500 characters", () => {
+    const result = breakGlassSchema.safeParse({ reason: "x".repeat(500) });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an extra organizationId key (strict object)", () => {
+    const result = breakGlassSchema.safeParse({
+      reason: "incident #42",
+      organizationId: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(result.success).toBe(false);
+  });
+});
+
+// Phase 277 (RBAC-03, D-03): strict admin-privacy body contract.
+describe("adminPrivacySettingSchema", () => {
+  it.each(["full", "explicit", "none"])("accepts mode %s", (mode) => {
+    const result = adminPrivacySettingSchema.safeParse({ mode });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an unknown mode outside full/explicit/none", () => {
+    const result = adminPrivacySettingSchema.safeParse({ mode: "partial" });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an extra organizationId key (strict object)", () => {
+    const result = adminPrivacySettingSchema.safeParse({
+      mode: "explicit",
+      organizationId: "11111111-1111-4111-8111-111111111111",
     });
     expect(result.success).toBe(false);
   });
