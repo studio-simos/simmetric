@@ -526,14 +526,10 @@ async function applyDlpImportGate(
 ): Promise<DlpGateResult> {
   const perChatCounts: DlpMatchCount[][] = parsedChats.map(() => []);
 
-  let dlpEnabled = false;
-  try {
-    const setting = await getSetting("DLP_ENABLED");
-    dlpEnabled = setting?.value === "true";
-  } catch {
-    dlpEnabled = false;
-  }
-  if (!dlpEnabled) {
+  // Fail closed (mirrors the chat inlet): a config read error must abort the
+  // preview/confirm request instead of silently disabling DLP scanning.
+  const setting = await getSetting("DLP_ENABLED");
+  if (setting?.value !== "true") {
     return { active: false, perChatCounts, totalMatches: 0 };
   }
 

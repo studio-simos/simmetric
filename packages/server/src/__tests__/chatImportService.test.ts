@@ -828,6 +828,22 @@ describe("DLP import gate", () => {
     expect(logEventMock).not.toHaveBeenCalled();
   });
 
+  it("fails closed when DLP_ENABLED cannot be read (preview and confirm reject)", async () => {
+    configureDlp({ enabled: true });
+    getSettingMock.mockRejectedValueOnce(new Error("config read failed"));
+    await expect(generateImportPreview(dlpChat, { userRoles: ["user"] })).rejects.toThrow(
+      "config read failed",
+    );
+    expect(scanContentAsyncMock).not.toHaveBeenCalled();
+
+    configureDlp({ enabled: true });
+    getSettingMock.mockRejectedValueOnce(new Error("config read failed"));
+    await expect(
+      importChats("ws-9", "user-9", dlpChat, "simmetric", { userRoles: ["user"] }),
+    ).rejects.toThrow("config read failed");
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it("DLP disabled stores verbatim with no warning and no audit", async () => {
     configureDlp({ enabled: false });
     mockScan();
