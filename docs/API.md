@@ -319,7 +319,7 @@ Phase 264 adds the composer's model catalog and the `/images` gallery. All galle
 
 ### Chat
 
-All chat routes are mounted under `/api/workspaces` (the chat routers and the workspace router share the prefix) and require workspace access (`requireWorkspaceAccess` / `requireWorkspaceWriteAccess()`) except where noted. Source: `chat.ts`, `chatList.ts`, `chatCrud.ts`, `chatAgentConfig.ts`, `chatExport.ts`, `chatImport.ts`, `chatTokens.ts`, `chatCost.ts`, `chatPrivacyLedger.ts`.
+All chat routes are mounted under `/api/workspaces` (the chat routers and the workspace router share the prefix) and require workspace access (`requireWorkspaceAccess` / `requireWorkspaceWriteAccess()`) except where noted. Source: `chat.ts`, `chatList.ts`, `chatSearch.ts`, `chatCrud.ts`, `chatAgentConfig.ts`, `chatExport.ts`, `chatImport.ts`, `chatTokens.ts`, `chatCost.ts`, `chatPrivacyLedger.ts`.
 
 | Method | Path | Description |
 |---|---|---|
@@ -328,6 +328,7 @@ All chat routes are mounted under `/api/workspaces` (the chat routers and the wo
 | POST | `/api/workspaces/:workspaceId/chat/:chatId/stop` | Stop an in-flight generation (owner only; aborts the run, relaying over the Redis pub/sub bus in multi-instance deployments; `404` when no reachable run exists) |
 | GET | `/api/workspaces/:workspaceId/chats` | List chats (with pin + message counts) |
 | GET | `/api/workspaces/:workspaceId/chats/:chatId/messages` | List messages of a chat |
+| GET | `/api/workspaces/:workspaceId/chats/search` | Workspace-scoped full-text chat search over titles and message content. Query: `q` (trimmed string, 2..500 chars) and `limit` (1..50, default 20). Returns `{ results: [{ chatId, chatTitle, messageId, role, snippet, createdAt, match }] }` with content matches first (`ts_rank` DESC, deterministic tiebreaker) followed by title-only matches; an inaccessible or missing workspace answers a non-enumerating `404 { "error": "Workspace not found" }`. Access, privacy, workspace, organization and soft-delete predicates (chat and message) are applied in SQL before ranking and `ts_headline`. Snippets are plain text (no HTML), capped at ~200 characters. Source: `chatSearch.ts` |
 | PUT | `/api/workspaces/:workspaceId/chats/:chatId` | Rename chat |
 | PATCH | `/api/workspaces/:workspaceId/chats/:chatId/model` | Change chat model |
 | PATCH | `/api/workspaces/:workspaceId/chats/:chatId/archive` | Link/unlink an archive (adds `chat:write` permission; a foreign archive hides as `404 { "error": "Archive not found" }`) |
@@ -348,6 +349,8 @@ All chat routes are mounted under `/api/workspaces` (the chat routers and the wo
 | GET | `/api/connectors/:id/sessions` | `connector:manage`; the connector's platform sessions list (the message-test dialog's recipient picker reads it; lazy per-card with `canManage`) |
 | POST | `/api/connectors/:id/test` | `connector:manage`. Adapter/platform failures return **`502 { error }`** — the single `error` field embeds the upstream message (`"Platform message failed: <upstream message>"`), e.g. Telegram `400 Bad Request: chat not found` — bots can only write to chats that already messaged them); never the opaque 500 `Internal server error` |
 | GET | `/api/workspaces/:workspaceId/chats/:chatId/privacy-ledger` | Scoped ledger rows for the request panel (chat arm): the SAME workspace-membership arm as the chat reads (byte-identical `Chat not found` 404) — NOT the admin `privacy:ledger:read` gate. Query `from`/`to`/`limit` (validated); rows served as stored (canonical DLP-masked). Source: `chatPrivacyLedger.ts` |
+
+**Chat search locale limitation.** Chat full-text search reuses the shared 7-config FTS vocabulary (`english, italian, german, french, spanish, russian, simple`) from `ftsService.ts`. Portuguese (`pt`) is not a configured dictionary, so it falls back to `simple` with no Portuguese stemming (token matching is stemless). Chinese (`zh`) is not segmented by Postgres `simple` without spaces: spaceless CJK runs are treated as a single token, so substring searches may not match. No FTS extension (`zhparser`, `pg_trgm`) or additional dependency is added for chat search.
 
 ### Archives (wiki), OCR, and synthesis
 
