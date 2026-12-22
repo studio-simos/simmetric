@@ -10,9 +10,12 @@ import {
   normalizeUiLanguagePolicy,
   type ResolvedUiLanguagePolicy,
 } from "@simmetric-chat/shared/constants/uiLanguages";
-import type {
-  AvatarCapInput,
-  LanguagePolicyInput,
+import {
+  adminPrivacyModeSchema,
+  type AdminPrivacyMode,
+  type AdminPrivacySettingInput,
+  type AvatarCapInput,
+  type LanguagePolicyInput,
 } from "@simmetric-chat/shared/schemas/config.schema";
 
 import { apiGet, apiPut, type ApiError } from "@/lib/api";
@@ -162,5 +165,27 @@ export function useUpdateAvatarCap() {
         client.invalidateQueries({ queryKey: queryKeys.authLifecycle.authConfig }),
       ]);
     },
+  });
+}
+
+/**
+ * One whole-value write of the instance admin privacy mode (Phase 277, RBAC-03,
+ * D-03/D-04) through `PUT /api/system/settings/admin-privacy`. The 200 body is
+ * the stored `{ mode }` echo, untrusted input validated with the shared
+ * `adminPrivacyModeSchema`: an invalid echo is a failure, so the panel shows
+ * `saveError`. The settings read is invalidated and the promise returned, so
+ * `isPending` covers the refetch and the panel can disable Save until the
+ * baseline has caught up.
+ */
+export function useUpdateAdminPrivacy() {
+  const client = useQueryClient();
+  return useMutation<{ mode: AdminPrivacyMode }, ApiError, AdminPrivacySettingInput>({
+    mutationFn: async (input) => {
+      const raw = await apiPut<Record<string, unknown>>("/system/settings/admin-privacy", input);
+      const mode = adminPrivacyModeSchema.safeParse(raw["mode"]);
+      if (!mode.success) throw new Error("Invalid admin privacy echo");
+      return { mode: mode.data };
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.systemSettings.all }),
   });
 }

@@ -13,6 +13,7 @@ import { queryKeys } from "@/lib/query-keys";
 import {
   SYSTEM_SETTINGS_UPDATED_EVENT,
   useSystemSettings,
+  useUpdateAdminPrivacy,
   useUpdateAvatarCap,
   useUpdateSystemSettings,
 } from "@/queries/use-system-settings";
@@ -204,5 +205,79 @@ describe("useUpdateAvatarCap", () => {
         "Invalid avatar cap echo",
       );
     });
+  });
+});
+
+describe("useUpdateAdminPrivacy", () => {
+  it("manda solo { mode } alla route dedicata e riporta l'eco", async () => {
+    const { wrapper } = setup();
+    fetchMock.mockResolvedValueOnce(ok({ mode: "none" }));
+    const { result } = renderHook(() => useUpdateAdminPrivacy(), { wrapper });
+
+    let echo: { mode: string } | undefined;
+    await act(async () => {
+      echo = await result.current.mutateAsync({ mode: "none" });
+    });
+
+    const [url, init] = calls()[0] as [string, RequestInit];
+    expect(url).toBe("/api/system/settings/admin-privacy");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(String(init.body))).toEqual({ mode: "none" });
+    expect(echo).toEqual({ mode: "none" });
+  });
+
+  it.each([{}, { mode: "bogus" }, { mode: "" }, { mode: null }])(
+    "rifiuta un eco non valido (%j)",
+    async (body) => {
+      const { wrapper } = setup();
+      fetchMock.mockResolvedValueOnce(ok(body));
+      const { result } = renderHook(() => useUpdateAdminPrivacy(), { wrapper });
+
+      await act(async () => {
+        await expect(result.current.mutateAsync({ mode: "explicit" })).rejects.toThrow(
+          "Invalid admin privacy echo",
+        );
+      });
+    },
+  );
+
+  it("invalida le impostazioni dopo il salvataggio", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData(queryKeys.systemSettings.all, []);
+    fetchMock.mockResolvedValueOnce(ok({ mode: "explicit" }));
+    const { result } = renderHook(() => useUpdateAdminPrivacy(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({ mode: "explicit" });
+    });
+
+    expect(client.getQueryState(queryKeys.systemSettings.all)?.isInvalidated).toBe(true);
+  });
+
+  it("resta pending finché l'invalidazione delle impostazioni non si risolve", async () => {
+    const { client, wrapper } = setup();
+    fetchMock.mockResolvedValueOnce(ok({ mode: "none" }));
+    let resolveInvalidation: (() => void) | undefined;
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInvalidation = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useUpdateAdminPrivacy(), { wrapper });
+
+    let pending: Promise<{ mode: string }> | undefined;
+    act(() => {
+      pending = result.current.mutateAsync({ mode: "none" });
+    });
+
+    await vi.waitFor(() => expect(invalidateSpy).toHaveBeenCalled());
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      resolveInvalidation?.();
+      await pending;
+    });
+    await vi.waitFor(() => expect(result.current.isPending).toBe(false));
   });
 });

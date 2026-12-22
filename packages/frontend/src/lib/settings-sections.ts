@@ -57,6 +57,7 @@ export const settingsGroups: SettingsGroup[] = [
       item("ruoli-permessi"),
       item("utenti"),
       item("accesso-workspace"),
+      item("privacy-admin"),
       item("licenza"),
       item("caricamenti-non-admin"),
       item("notifiche-push"),

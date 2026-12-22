@@ -33,6 +33,7 @@ import { OcrPanel } from "./ocr-panel";
 import { ProfilePanel } from "./profile-panel";
 import { ProviderKeysPanel } from "./provider-keys-panel";
 import { ProvidersPanel } from "./providers-panel";
+import { PrivacyAdminSettingsPanel } from "./privacy-admin-settings-panel";
 import { PrivacyLedgerPanel } from "./privacy-ledger-panel";
 import { PushTestPanel } from "./push-test-panel";
 import { QuotaPanel } from "./quota-panel";
@@ -91,6 +92,7 @@ const PANELS: Record<string, (props: SettingsPanelProps) => ReactNode> = {
   team: TeamPanel,
   licenza: LicensePanel,
   "accesso-workspace": WorkspaceAccessPanel,
+  "privacy-admin": PrivacyAdminSettingsPanel,
   aspetto: AppearancePanel,
   "watchdog-agente": AgentWatchdogPanel,
 };
