@@ -5,7 +5,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, Copy, Pencil, ShieldAlert } from "lucide-react";
+import { ArrowLeft, Copy, Lock, Pencil, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -17,7 +17,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
 import { hasDlpPlaceholders, isTerminalStatus, type DocumentText } from "@/lib/document-types";
 import { useMe } from "@/queries/use-auth";
-import { useDocumentText, useUpdateDocumentText } from "@/queries/use-documents";
+import { useDocumentAcl, useDocumentText, useUpdateDocumentText } from "@/queries/use-documents";
+import { DocumentAclDialog } from "./document-acl-dialog";
+import { DocumentRestrictedBadge } from "./document-restricted-badge";
 
 /** The page frame shared by every state: the back affordance never disappears. */
 function ViewerShell({ children }: { children: ReactNode }) {
@@ -63,6 +65,8 @@ function ViewerContent({
   const [showOriginal, setShowOriginal] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [aclOpen, setAclOpen] = useState(false);
+  const aclQuery = useDocumentAcl(documentId);
   // `documentId: null` keeps the privileged query disabled until the reader
   // asks for it, so the originals are not downloaded by default.
   const unmaskQuery = useDocumentText(showOriginal ? documentId : null, true);
@@ -131,12 +135,24 @@ function ViewerContent({
   return (
     <ViewerShell>
       <div className="flex flex-wrap items-center gap-2 pt-2">
-        <h1 className="text-xl font-semibold">{document.name || documentId}</h1>
+        <h1 className="text-xl font-semibold break-words">{document.name || documentId}</h1>
+        {aclQuery.data?.mode === "roles" ? <DocumentRestrictedBadge /> : null}
         <div className="ml-auto flex items-center gap-1">
           <Button type="button" variant="ghost" size="sm" onClick={() => void copyText()}>
             <Copy className="mr-1 h-4 w-4" />
             {t("knowledge.document.copyText")}
           </Button>
+          {canWrite && !editing ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setAclOpen(true)}
+            >
+              <Lock className="mr-1 h-4 w-4" aria-hidden="true" />
+              {t("knowledge.document.acl.button")}
+            </Button>
+          ) : null}
           {canWrite && !editing ? (
             <Button
               type="button"
@@ -219,6 +235,14 @@ function ViewerContent({
           {displayText}
         </div>
       )}
+
+      {aclOpen ? (
+        <DocumentAclDialog
+          documentId={documentId}
+          documentName={document.name}
+          onClose={() => setAclOpen(false)}
+        />
+      ) : null}
     </ViewerShell>
   );
 }

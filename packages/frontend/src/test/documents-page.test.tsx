@@ -82,6 +82,7 @@ interface RenderOptions {
   archives?: unknown[] | "error";
   bulkDeleteResult?: unknown;
   documentsStatus?: number;
+  acl?: unknown;
   noRetry?: boolean;
 }
 
@@ -94,6 +95,7 @@ function renderPage({
   archives = [archiveRow],
   bulkDeleteResult = { deleted: ["d1"], failed: [] },
   documentsStatus,
+  acl = { mode: "workspace", roles: [] },
   noRetry = false,
 }: RenderOptions = {}) {
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
@@ -165,6 +167,7 @@ function renderPage({
       }
       return Promise.resolve(ok(archives));
     }
+    if (url.endsWith("/api/documents/d1/acl")) return Promise.resolve(ok(acl));
     if (url.includes("/documents/d1")) return Promise.resolve(ok({}));
     return Promise.resolve(ok({}));
   });
@@ -393,6 +396,47 @@ describe("DocumentsPage", () => {
     expect(await screen.findByText("Impossibile caricare gli archivi.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: /seleziona tutto/i }));
     expect(screen.getByRole("button", { name: /copia in archivio/i })).toBeDisabled();
+  });
+
+  it("mostra il badge Ristretto solo per i documenti in modalità ruoli", async () => {
+    renderPage({
+      body: [
+        { ...rows[0], aclMode: "roles" },
+        { ...rows[0], id: "d2", name: "Pubblico.pdf", aclMode: "workspace" },
+      ],
+    });
+    await screen.findByText("Manuale.pdf");
+
+    const restrictedRow = screen.getByText("Manuale.pdf").closest("tr");
+    const openRow = screen.getByText("Pubblico.pdf").closest("tr");
+    expect(within(restrictedRow as HTMLElement).getByText("Ristretto")).toBeInTheDocument();
+    expect(within(openRow as HTMLElement).queryByText("Ristretto")).toBeNull();
+    expect(screen.getAllByText("Ristretto")).toHaveLength(1);
+  });
+
+  it("mostra il trigger Accesso solo con document:write e apre il dialog", async () => {
+    renderPage();
+
+    const access = await screen.findByRole("button", {
+      name: "Apri le impostazioni di accesso per Manuale.pdf",
+    });
+    fireEvent.click(access);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Accesso al documento")).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("radio", { name: "Predefinito del workspace" }),
+    ).toBeChecked();
+  });
+
+  it("senza document:write non mostra il trigger Accesso", async () => {
+    renderPage({ permissions: ["document:read"] });
+    await screen.findByText("Manuale.pdf");
+
+    expect(
+      screen.queryByRole("button", { name: "Apri le impostazioni di accesso per Manuale.pdf" }),
+    ).toBeNull();
+    expect(screen.queryByText("Accesso")).toBeNull();
   });
 
   it("apre il dialogo di copia quando c'è un archivio scrivibile", async () => {

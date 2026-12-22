@@ -12,7 +12,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -79,6 +79,7 @@ interface RenderOptions {
   unmaskText?: string;
   unmaskFails?: boolean;
   putFails?: boolean;
+  acl?: unknown;
 }
 
 function mockApi({
@@ -90,6 +91,7 @@ function mockApi({
   unmaskText = UNMASKED_TEXT,
   unmaskFails = false,
   putFails = false,
+  acl = { mode: "workspace", roles: [] },
 }: RenderOptions = {}) {
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -111,6 +113,9 @@ function mockApi({
           permissions,
         }),
       );
+    }
+    if (url.endsWith("/api/documents/d1/acl")) {
+      return Promise.resolve(ok(acl));
     }
     if (url.endsWith("/api/documents/d1/text?unmask=true")) {
       return Promise.resolve(
@@ -401,6 +406,65 @@ describe("DocumentViewerPage", () => {
     const routeIds = router.state.matches.map((match) => match.routeId);
     expect(routeIds).toContain("/documents_/$documentId");
     expect(routeIds).not.toContain("/documents");
+  });
+
+  it("con document:write mostra Accesso e apre il dialog", async () => {
+    renderViewer({
+      permissions: ["document:read", "document:write"],
+      text: documentText({ text: CLEAN_TEXT }),
+    });
+    expect(await screen.findByText(CLEAN_TEXT)).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Accesso" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Accesso al documento")).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("radio", { name: "Predefinito del workspace" }),
+    ).toBeChecked();
+  });
+
+  it("senza document:write il trigger Accesso non esiste", async () => {
+    renderViewer({ permissions: ["document:read"], text: documentText({ text: CLEAN_TEXT }) });
+    expect(await screen.findByText(CLEAN_TEXT)).toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: "Accesso" })).toBeNull();
+  });
+
+  it("durante la modifica il trigger Accesso è nascosto", async () => {
+    renderViewer({
+      permissions: ["document:read", "document:write"],
+      text: documentText({ text: CLEAN_TEXT }),
+    });
+    expect(await screen.findByText(CLEAN_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accesso" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /modifica/i }));
+    expect(await screen.findByRole("textbox", { name: /modifica/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accesso" })).toBeNull();
+  });
+
+  it("mostra il badge Ristretto quando la modalità ACL è ruoli", async () => {
+    renderViewer({
+      permissions: ["document:read"],
+      text: documentText({ text: CLEAN_TEXT }),
+      acl: { mode: "roles", roles: ["viewer"] },
+    });
+    expect(await screen.findByText(CLEAN_TEXT)).toBeInTheDocument();
+
+    expect(await screen.findByText("Ristretto")).toBeInTheDocument();
+  });
+
+  it("in modalità workspace non mostra il badge Ristretto", async () => {
+    renderViewer({ permissions: ["document:read"], text: documentText({ text: CLEAN_TEXT }) });
+    expect(await screen.findByText(CLEAN_TEXT)).toBeInTheDocument();
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/documents/d1/acl")),
+      ).toBe(true),
+    );
+    expect(screen.queryByText("Ristretto")).toBeNull();
   });
 
   it("il link indietro torna all'elenco dei documenti", async () => {

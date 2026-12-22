@@ -53,7 +53,7 @@ export function DocumentsPage() {
 
   const isAdmin = permissions.includes("admin:settings");
   const canDelete = permissions.includes("document:delete");
-  const canCancel = permissions.includes("document:write");
+  const canWrite = permissions.includes("document:write");
   const canWriteArchives = permissions.includes("archive:write");
   // Only writers can copy, so only they need the archive list at all.
   const archivesQuery = useArchives(canWriteArchives);
@@ -276,7 +276,7 @@ export function DocumentsPage() {
               onDelete={(document) => deleteDocument.mutate(document.id)}
               canRead={canRead}
               canDelete={canDelete}
-              canCancel={canCancel}
+              canWrite={canWrite}
               showWorkspace={showWorkspace}
               workspaceNames={workspaceNames}
             />

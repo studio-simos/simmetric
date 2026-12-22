@@ -29,7 +29,9 @@ import {
 } from "@/components/ui/table";
 import type { DocumentSummary } from "@/lib/document-types";
 import { formatBytes } from "@/lib/format-bytes";
+import { DocumentAclDialog } from "./document-acl-dialog";
 import { DocumentDlpChip } from "./document-dlp-chip";
+import { DocumentRestrictedBadge } from "./document-restricted-badge";
 import { DocumentStatusBadge } from "./document-status-badge";
 
 function formatDate(value: string, locale: string): string {
@@ -52,7 +54,7 @@ export function DocumentsTable({
   onDelete,
   canRead,
   canDelete,
-  canCancel,
+  canWrite,
   showWorkspace,
   workspaceNames,
 }: {
@@ -65,13 +67,14 @@ export function DocumentsTable({
   onDelete: (document: DocumentSummary) => void;
   canRead: boolean;
   canDelete: boolean;
-  canCancel: boolean;
+  canWrite: boolean;
   showWorkspace: boolean;
   workspaceNames: Record<string, string>;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const [pending, setPending] = useState<DocumentSummary | null>(null);
+  const [aclDocument, setAclDocument] = useState<DocumentSummary | null>(null);
 
   const allSelected =
     documents.length > 0 && documents.every((document) => selectedIds.has(document.id));
@@ -112,7 +115,10 @@ export function DocumentsTable({
                 />
               </TableCell>
               <TableCell>
-                <span className="block font-medium">{document.name}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 break-words font-medium">{document.name}</span>
+                  {document.aclMode === "roles" ? <DocumentRestrictedBadge /> : null}
+                </div>
               </TableCell>
               {showWorkspace ? (
                 <TableCell className="text-muted-foreground">
@@ -142,7 +148,7 @@ export function DocumentsTable({
               </TableCell>
               <TableCell className="text-right">
                 <div className="flex items-center justify-end gap-1">
-                  {canCancel && isActive(document) ? (
+                  {canWrite && isActive(document) ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -160,6 +166,17 @@ export function DocumentsTable({
                       <Link to="/documents/$documentId" params={{ documentId: document.id }}>
                         {t("knowledge.documents.view")}
                       </Link>
+                    </Button>
+                  ) : null}
+                  {canWrite ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t("knowledge.document.acl.buttonFor", { name: document.name })}
+                      onClick={() => setAclDocument(document)}
+                    >
+                      {t("knowledge.document.acl.button")}
                     </Button>
                   ) : null}
                   {canDelete ? (
@@ -198,6 +215,14 @@ export function DocumentsTable({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {aclDocument ? (
+        <DocumentAclDialog
+          documentId={aclDocument.id}
+          documentName={aclDocument.name}
+          onClose={() => setAclDocument(null)}
+        />
+      ) : null}
     </>
   );
 }
