@@ -30,6 +30,7 @@ import { getSetting } from "./systemConfigService";
 import { attributionHorizonExpiry } from "./quotaService"; // storage gap-close (2026-10-06): durable attribution horizon
 import { getStorageProvider } from "./storageProvider";
 import { isDraftsPath } from "../utils/fileUtils";
+import { partitionDocumentIdsByAccess, type AccessContext } from "./accessService";
 // Phase 210 (FILEORG-01, D-03): the OCR persistent copy resolves per-user at
 // write time — the folder resolver is the Plan 210-01 fail-soft seam.
 import { resolveUserFolder } from "./storage/userStorageKeys";
@@ -664,6 +665,37 @@ export const RAG_TERMINAL = new Set(["completed", "failed", "cancelled"]);
 const RAG_SUCCESS = new Set(["completed"]);
 export const KB_TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 const KB_SUCCESS = new Set(["COMPLETED"]);
+
+/**
+ * Phase 278 (D-07): silently omit pending drafts whose referenced document
+ * (`ragJobId` soft FK) exists but fails the shared document ACL predicate.
+ *
+ * `partitionDocumentIdsByAccess` classifies referenced ids into accessible
+ * and live-but-restricted; only drafts whose `ragJobId` is in
+ * `restrictedExisting` are dropped. Null/empty ids, ids pointing to a missing
+ * or soft-deleted document, and accessible ids keep today's behavior (the
+ * caller's `enrichDraftWithLegStatus` still resolves missing references to
+ * `ragStatus: null`). No DB query fires when no draft references a document.
+ */
+export async function filterPendingDraftsByDocumentAccess<
+  T extends { ragJobId: string | null },
+>(drafts: T[], ctx: AccessContext): Promise<T[]> {
+  const ragJobIds = [
+    ...new Set(
+      drafts
+        .map((draft) => draft.ragJobId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  ];
+  if (ragJobIds.length === 0) return drafts;
+
+  const { restrictedExisting } = await partitionDocumentIdsByAccess(ctx, ragJobIds);
+  if (restrictedExisting.size === 0) return drafts;
+
+  return drafts.filter(
+    (draft) => !draft.ragJobId || !restrictedExisting.has(draft.ragJobId),
+  );
+}
 
 /**
  * Per-leg status derivation — manual `findUnique` lookup (D-69-03

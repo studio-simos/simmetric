@@ -82,6 +82,9 @@ jest.mock("../utils/prisma", () => ({
     document: {
       create: jest.fn(),
       findUnique: jest.fn(),
+      // Phase 278 (D-07): the pending-list ACL filter partitions ragJobIds
+      // through partitionDocumentIdsByAccess (document.findMany).
+      findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn(),
       // Phase 207 (D-13): storage accounting aggregate.
       aggregate: jest.fn(),

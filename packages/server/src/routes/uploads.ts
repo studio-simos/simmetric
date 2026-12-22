@@ -55,6 +55,7 @@ import { assertArchiveAccess } from "../middleware/archiveAccess";
 // gates widen to creator ∈ visibleSet and their binary no-access denials
 // collapse onto the surfaces' 404 not-found shapes (non-enumerating).
 import { getVisibilityScope, isCreatorInScope, creatorArm } from "../services/visibilityScopeService";
+import { resolveAccessContext } from "../services/accessService";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 // Phase 207 (CLOUD-04, D-15): storage quota gates on the upload path —
@@ -73,6 +74,7 @@ import {
   dispatchUploadDraft,
   dispatchKbLegUrl,
   enrichDraftWithLegStatus,
+  filterPendingDraftsByDocumentAccess,
   tryRestoreDraftFromOcrCopy,
   cancelOcrJob,
   RAG_TERMINAL,
@@ -1149,7 +1151,15 @@ router.get(
       // (Phase 215 D-01 — the agency sees its sub-users' drafts, SC-3;
       // the admin terminal keeps the literal self-id filter byte-invariant,
       // D-06).
-      const scope = await getVisibilityScope(req.userId!, req.user);
+      // Phase 278 (D-07): resolve the AccessContext once per request and omit
+      // pending drafts whose referenced document exists but is ACL-restricted
+      // (silent omission — never a 403).
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      const scope = ctx.scope;
       // visibleSet: creator in scope (Phase 215 D-01 — grep-gate site)
       const drafts = await prisma.uploadDraft.findMany({
         where: {
@@ -1160,7 +1170,8 @@ router.get(
         orderBy: { createdAt: "desc" },
       });
 
-      const enriched = await Promise.all(drafts.map((d) => enrichDraftWithLegStatus(d)));
+      const visibleDrafts = await filterPendingDraftsByDocumentAccess(drafts, ctx);
+      const enriched = await Promise.all(visibleDrafts.map((d) => enrichDraftWithLegStatus(d)));
 
       // D-06 / T-69-e: omit filePath from every response object.
       // Phase 71-06 WR-03/WR-05: include ragEnabled/kbEnabled/assignedArchiveId
