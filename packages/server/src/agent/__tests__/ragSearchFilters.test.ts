@@ -23,6 +23,16 @@ jest.mock("../../services/hybridSearchService", () => ({
   hybridSearchWithRerank: jest.fn(),
 }));
 
+const mockResolveAccessContext = jest.fn();
+const mockResolveRetrievalDocumentIds = jest.fn();
+jest.mock("../../services/accessService", () => ({
+  __esModule: true,
+  resolveAccessContext: (...a: unknown[]) => mockResolveAccessContext(...a),
+  resolveRetrievalDocumentIds: (...a: unknown[]) => mockResolveRetrievalDocumentIds(...a),
+  documentAccessWhere: () => ({}),
+  documentRetrievalWhere: () => ({}),
+}));
+
 jest.mock("../../config/env", () => ({
   getEnv: jest.fn(() => ({
     JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
@@ -95,6 +105,10 @@ const WORKSPACE_RESULT = [
 beforeEach(() => {
   mockHybrid.mockReset();
   mockHybrid.mockResolvedValue([]);
+  mockResolveAccessContext.mockReset();
+  mockResolveRetrievalDocumentIds.mockReset();
+  mockResolveAccessContext.mockResolvedValue({ actor: { userId: "user-1" } });
+  mockResolveRetrievalDocumentIds.mockResolvedValue(["doc-1"]);
 });
 
 describe("rag_search inputSchema (260830-ur9)", () => {
@@ -140,6 +154,7 @@ describe("rag_search execute — filter forwarding (260830-ur9)", () => {
       documentTypes: ["pdf", "md"],
       dateFrom: "2025-01-15",
       dateTo: "2025-06-01",
+      documentIds: ["doc-1"],
     });
   });
 
@@ -148,14 +163,16 @@ describe("rag_search execute — filter forwarding (260830-ur9)", () => {
     expect(true).toBe(true);
   });
 
-  it("no filter params → hybridSearchWithRerank called with the exact current 3-arg form (byte-identity)", async () => {
+  it("no filter params → hybridSearchWithRerank receives only the server-computed documentIds allowlist", async () => {
     mockHybrid.mockResolvedValue([]);
 
     await skill!.execute(skillParams());
 
-    // The call is literally (query, wsId, 5) — no 4th argument at all.
-    expect(mockHybrid).toHaveBeenCalledWith("quarterly revenue", "ws-1", 5);
-    expect(mockHybrid.mock.calls[0].length).toBe(3);
+    // Phase 278 (D-10): the 4th arg always carries the server-computed allowlist.
+    expect(mockHybrid).toHaveBeenCalledWith("quarterly revenue", "ws-1", 5, {
+      documentIds: ["doc-1"],
+    });
+    expect(mockHybrid.mock.calls[0].length).toBe(4);
   });
 
   it("archive fallback call does NOT receive filters (no filters into archive pseudo-workspace)", async () => {
@@ -184,7 +201,11 @@ describe("rag_search execute — filter forwarding (260830-ur9)", () => {
     expect(result.success).toBe(true);
     expect(mockHybrid).toHaveBeenCalledTimes(2);
     // First call (workspace) carries filters; archive fallback call does NOT.
-    expect(mockHybrid.mock.calls[0][3]).toEqual({ documentTypes: ["pdf"], dateFrom: "2025-01-15" });
+    expect(mockHybrid.mock.calls[0][3]).toEqual({
+      documentTypes: ["pdf"],
+      dateFrom: "2025-01-15",
+      documentIds: ["doc-1"],
+    });
     expect(mockHybrid.mock.calls[1][1]).toBe("archive:arch-1");
     // 3-arg form — no 4th filters argument on the fallback call.
     expect(mockHybrid.mock.calls[1].length).toBe(3);

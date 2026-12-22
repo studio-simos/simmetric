@@ -44,10 +44,18 @@ jest.mock("../utils/logger", () => ({
 // Prisma mock — lazy holder (jest.mock factories hoist above const init).
 interface MockPrismaShape {
   workspace: { findUnique: jest.Mock };
+  userSponsorship: { findMany: jest.Mock };
+  document: { findMany: jest.Mock };
+  documentRoleAccess: { findMany: jest.Mock };
 }
 const prismaHolder: { prisma?: MockPrismaShape } = {};
 function buildMockPrisma(): MockPrismaShape {
-  return { workspace: { findUnique: jest.fn() } };
+  return {
+    workspace: { findUnique: jest.fn() },
+    userSponsorship: { findMany: jest.fn() },
+    document: { findMany: jest.fn() },
+    documentRoleAccess: { findMany: jest.fn() },
+  };
 }
 prismaHolder.prisma = buildMockPrisma();
 
@@ -122,7 +130,20 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockResolveWorkspaceRole.mockResolvedValue("editor");
   mockBuildRecompositionMap.mockResolvedValue(entityMap);
-  prisma.workspace.findUnique.mockResolvedValue({ dlpDocumentScanEnabled: true });
+  (prisma as any).userSponsorship.findMany.mockResolvedValue([]);
+  (prisma as any).documentRoleAccess.findMany.mockResolvedValue([]);
+  (prisma as any).document.findMany.mockImplementation((args: any) => {
+    const ids = Array.isArray(args?.where?.id?.in)
+      ? args.where.id.in
+      : Array.isArray(args?.where?.AND)
+        ? (args.where.AND.find((m: any) => Array.isArray(m?.id?.in))?.id.in ?? [])
+        : [];
+    return Promise.resolve(ids.map((id: string) => ({ id })));
+  });
+  prisma.workspace.findUnique.mockResolvedValue({
+    dlpDocumentScanEnabled: true,
+    organizationId: "org-test",
+  });
 });
 
 describe("Phase 194 interaction matrix — widget × DLP (the hard-never contrast, one test, both arms)", () => {

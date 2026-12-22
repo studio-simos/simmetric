@@ -34,10 +34,18 @@ jest.mock("../utils/logger", () => ({
 // initializers; the factory must not dereference the holder eagerly).
 interface MockPrismaShape {
   workspace: { findUnique: jest.Mock };
+  userSponsorship: { findMany: jest.Mock };
+  document: { findMany: jest.Mock };
+  documentRoleAccess: { findMany: jest.Mock };
 }
 const prismaHolder: { prisma?: MockPrismaShape } = {};
 function buildMockPrisma(): MockPrismaShape {
-  return { workspace: { findUnique: jest.fn() } };
+  return {
+    workspace: { findUnique: jest.fn() },
+    userSponsorship: { findMany: jest.fn() },
+    document: { findMany: jest.fn() },
+    documentRoleAccess: { findMany: jest.fn() },
+  };
 }
 prismaHolder.prisma = buildMockPrisma();
 const mockPrisma = prismaHolder.prisma!;
@@ -111,12 +119,26 @@ function baseOpts(overrides: Partial<RecomposeOptions> = {}): RecomposeOptions {
 }
 
 function gateOn() {
-  mockPrisma.workspace.findUnique.mockResolvedValue({ dlpDocumentScanEnabled: true });
+  mockPrisma.workspace.findUnique.mockResolvedValue({
+    dlpDocumentScanEnabled: true,
+    organizationId: "org-test",
+  });
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockResolveWorkspaceRole.mockResolvedValue("editor");
+  mockPrisma.userSponsorship.findMany.mockResolvedValue([]);
+  mockPrisma.documentRoleAccess.findMany.mockResolvedValue([]);
+  // Phase 278 (D-08): every cited/attached id is ACL-accessible by default.
+  mockPrisma.document.findMany.mockImplementation((args: any) => {
+    const ids = Array.isArray(args?.where?.id?.in)
+      ? args.where.id.in
+      : Array.isArray(args?.where?.AND)
+        ? (args.where.AND.find((m: any) => Array.isArray(m?.id?.in))?.id.in ?? [])
+        : [];
+    return Promise.resolve(ids.map((id: string) => ({ id })));
+  });
   mockBuildRecompositionMap.mockResolvedValue(new Map([["[PERSON_1]", "Mario Rossi"]]));
   gateOn();
 });
