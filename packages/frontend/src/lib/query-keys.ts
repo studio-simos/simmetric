@@ -225,6 +225,8 @@ export const queryKeys = {
     list: (workspaceId: string) => ["documents", "list", workspaceId] as const,
     text: (documentId: string, unmask: boolean) =>
       ["documents", "text", documentId, unmask] as const,
+    /** Phase 278 (D-13): one document's effective ACL (`GET/PUT /documents/:id/acl`). */
+    acl: (documentId: string) => ["documents", "acl", documentId] as const,
   },
   synthesis: {
     /** Prefix of every run list; invalidate it to cover all archive filters. */

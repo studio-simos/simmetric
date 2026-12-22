@@ -8,8 +8,19 @@ import { toast } from "sonner";
 
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { hasToken } from "@/lib/auth-token";
-import { hasActiveDocuments, normalizeDocuments } from "@/lib/document-normalize";
-import type { BulkDeleteResult, DocumentSummary, DocumentText } from "@/lib/document-types";
+import {
+  hasActiveDocuments,
+  normalizeDocumentAclPayload,
+  normalizeDocuments,
+} from "@/lib/document-normalize";
+import type {
+  BulkDeleteResult,
+  DocumentAcl,
+  DocumentAclMode,
+  DocumentAclRole,
+  DocumentSummary,
+  DocumentText,
+} from "@/lib/document-types";
 import { isDocumentStatus } from "@/lib/document-types";
 import { mutationErrorMessage } from "@/lib/mutation-error";
 import { queryKeys } from "@/lib/query-keys";
@@ -135,6 +146,59 @@ export function useDocumentText(documentId: string | null, unmask = false) {
     enabled: Boolean(documentId) && hasToken(),
     staleTime: 30_000,
     retry: retryUnlessUnreadable,
+  });
+}
+
+/**
+ * Phase 278 (D-13): one document's effective ACL. A 2xx body that does not
+ * validate is unreadable (`invalid_response`), never a guessed baseline.
+ */
+export function useDocumentAcl(documentId: string | null) {
+  return useQuery<DocumentAcl, ApiError>({
+    queryKey: queryKeys.documents.acl(documentId ?? ""),
+    queryFn: async () => {
+      const acl = normalizeDocumentAclPayload(
+        await apiGet<unknown>(`/documents/${documentId}/acl`),
+      );
+      if (acl === null) throw invalidResponse();
+      return acl;
+    },
+    enabled: Boolean(documentId) && hasToken(),
+    staleTime: 0,
+    retry: retryUnlessUnreadable,
+  });
+}
+
+export interface UpdateDocumentAclInput {
+  documentId: string;
+  mode: DocumentAclMode;
+  roles: DocumentAclRole[];
+}
+
+/**
+ * `PUT /documents/:id/acl` replaces the mode and the role rows. The 200 echo
+ * seeds the ACL cache before the invalidation refetches, and the returned
+ * invalidation promises keep the mutation pending until the cache refresh
+ * lands. No `onError` toast: the dialog owns the status-mapped inline error.
+ */
+export function useUpdateDocumentAcl() {
+  const client = useQueryClient();
+
+  return useMutation<DocumentAcl, ApiError, UpdateDocumentAclInput>({
+    mutationFn: async ({ documentId, mode, roles }) => {
+      const parsed = normalizeDocumentAclPayload(
+        await apiPut<unknown>(`/documents/${documentId}/acl`, { mode, roles }),
+      );
+      if (parsed === null) throw invalidResponse();
+      return parsed;
+    },
+    onSuccess: (parsed, { documentId }) => {
+      client.setQueryData(queryKeys.documents.acl(documentId), parsed);
+      return Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.documents.acl(documentId) }),
+        client.invalidateQueries({ queryKey: queryKeys.documents.lists }),
+      ]);
+    },
   });
 }
 

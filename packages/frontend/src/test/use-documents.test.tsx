@@ -8,7 +8,9 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setToken } from "@/lib/auth-token";
+import { toast } from "sonner";
+
+import { clearToken, setToken } from "@/lib/auth-token";
 import { createQueryClient } from "@/lib/query-client";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -16,8 +18,10 @@ import {
   useCancelDocument,
   useCopyDocumentsToArchive,
   useDeleteDocument,
+  useDocumentAcl,
   useDocumentText,
   useDocuments,
+  useUpdateDocumentAcl,
   useUpdateDocumentText,
 } from "@/queries/use-documents";
 
@@ -180,6 +184,83 @@ describe("document operations", () => {
       wrapper: wrapper(createQueryClient()),
     });
     await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+});
+
+describe("useDocumentAcl / useUpdateDocumentAcl", () => {
+  it("does not fetch without a document id or a token", () => {
+    renderHook(() => useDocumentAcl(null), { wrapper: wrapper(createQueryClient()) });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    clearToken();
+    renderHook(() => useDocumentAcl("d1"), { wrapper: wrapper(createQueryClient()) });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads the ACL and treats an unreadable body as invalid_response", async () => {
+    fetchMock.mockResolvedValueOnce(ok({ mode: "roles", roles: ["owner", "viewer", "viewer"] }));
+    const okHook = renderHook(() => useDocumentAcl("d1"), {
+      wrapper: wrapper(createQueryClient()),
+    });
+    await waitFor(() => expect(okHook.result.current.isSuccess).toBe(true));
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/documents/d1/acl");
+    expect(okHook.result.current.data).toEqual({ mode: "roles", roles: ["viewer", "owner"] });
+
+    fetchMock.mockResolvedValueOnce(ok({ nope: true }));
+    const badHook = renderHook(() => useDocumentAcl("d1"), {
+      wrapper: wrapper(createQueryClient()),
+    });
+    await waitFor(() => expect(badHook.result.current.isError).toBe(true));
+    expect(badHook.result.current.error).toMatchObject({ status: 200, code: "invalid_response" });
+  });
+
+  it("seeds the acl cache with the PUT echo and invalidates acl + lists only", async () => {
+    const client = createQueryClient();
+    const setQueryData = vi.spyOn(client, "setQueryData");
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const errorToast = vi.spyOn(toast, "error");
+    fetchMock.mockResolvedValueOnce(ok({ mode: "roles", roles: ["editor"] }));
+
+    const { result } = renderHook(() => useUpdateDocumentAcl(), { wrapper: wrapper(client) });
+    await act(async () => {
+      await result.current.mutateAsync({
+        documentId: "d1",
+        mode: "roles",
+        roles: ["editor"],
+      });
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/documents/d1/acl",
+      expect.objectContaining({ method: "PUT" }),
+    );
+    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual({
+      mode: "roles",
+      roles: ["editor"],
+    });
+    expect(setQueryData).toHaveBeenCalledWith(queryKeys.documents.acl("d1"), {
+      mode: "roles",
+      roles: ["editor"],
+    });
+    expect(client.getQueryData(queryKeys.documents.acl("d1"))).toEqual({
+      mode: "roles",
+      roles: ["editor"],
+    });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.documents.acl("d1") });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.documents.lists });
+    const invalidatedKeys = invalidate.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(invalidatedKeys.some((key) => Array.isArray(key) && key[1] === "text")).toBe(false);
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it("treats an unreadable PUT echo as invalid_response", async () => {
+    fetchMock.mockResolvedValueOnce(ok({ nope: true }));
+    const { result } = renderHook(() => useUpdateDocumentAcl(), {
+      wrapper: wrapper(createQueryClient()),
+    });
+    await expect(
+      result.current.mutateAsync({ documentId: "d1", mode: "workspace", roles: [] }),
+    ).rejects.toMatchObject({ status: 200, code: "invalid_response" });
   });
 });
 

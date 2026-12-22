@@ -3,8 +3,8 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import type { DocumentSummary } from "./document-types";
-import { isDocumentStatus } from "./document-types";
+import type { DocumentAcl, DocumentAclMode, DocumentSummary } from "./document-types";
+import { DOCUMENT_ACL_ROLES, isDocumentStatus } from "./document-types";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
@@ -25,6 +25,43 @@ function asStringOrNull(value: unknown): string | null {
 
 function asNumberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Phase 278 (D-13): only the exact `"roles"` marker restricts; missing, empty,
+ * non-string or unknown values resolve to the workspace default (badge absent),
+ * while the server remains authoritative for enforcement.
+ */
+export function normalizeAclMode(value: unknown): DocumentAclMode {
+  return value === "roles" ? "roles" : "workspace";
+}
+
+/**
+ * Validates an untrusted `{ mode, roles }` ACL body. Any other shape, unknown
+ * mode/role or non-array `roles` returns `null` so the caller raises
+ * `invalid_response` instead of guessing a baseline. Duplicates collapse into
+ * the canonical `viewer, editor, owner` order.
+ */
+export function normalizeDocumentAclPayload(raw: unknown): DocumentAcl | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+
+  const mode = record["mode"];
+  if (mode !== "workspace" && mode !== "roles") return null;
+
+  const rawRoles = record["roles"];
+  if (!Array.isArray(rawRoles)) return null;
+
+  const present = new Set<string>();
+  for (const role of rawRoles) {
+    if (typeof role !== "string" || !(DOCUMENT_ACL_ROLES as readonly string[]).includes(role)) {
+      return null;
+    }
+    present.add(role);
+  }
+
+  const roles = DOCUMENT_ACL_ROLES.filter((role) => present.has(role));
+  return { mode, roles };
 }
 
 /**
@@ -57,6 +94,7 @@ export function normalizeDocument(raw: unknown): DocumentSummary | null {
     dlpScanState: asStringOrNull(row["dlpScanState"]),
     dlpScannedAt: asStringOrNull(row["dlpScannedAt"]),
     dlpEntityCount: asNumberOrNull(row["dlpEntityCount"]),
+    aclMode: normalizeAclMode(row["aclMode"]),
   };
 }
 

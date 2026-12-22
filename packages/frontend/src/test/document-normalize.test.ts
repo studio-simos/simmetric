@@ -7,7 +7,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   hasActiveDocuments,
+  normalizeAclMode,
   normalizeDocument,
+  normalizeDocumentAclPayload,
   normalizeDocuments,
 } from "@/lib/document-normalize";
 import { hasDlpPlaceholders, type DocumentSummary } from "@/lib/document-types";
@@ -94,6 +96,70 @@ describe("normalizeDocuments", () => {
   });
 });
 
+describe("normalizeAclMode", () => {
+  it("restricts only on the exact roles marker", () => {
+    expect(normalizeAclMode("roles")).toBe("roles");
+  });
+
+  it("normalizes missing, empty, non-string and unknown values to workspace", () => {
+    expect(normalizeAclMode(undefined)).toBe("workspace");
+    expect(normalizeAclMode("")).toBe("workspace");
+    expect(normalizeAclMode(null)).toBe("workspace");
+    expect(normalizeAclMode(42)).toBe("workspace");
+    expect(normalizeAclMode("admin")).toBe("workspace");
+    expect(normalizeAclMode("ROLES")).toBe("workspace");
+    expect(normalizeAclMode(["roles"])).toBe("workspace");
+  });
+
+  it("maps the document row aclMode safely", () => {
+    expect(normalizeDocument({ ...row, aclMode: "roles" })).toMatchObject({ aclMode: "roles" });
+    expect(normalizeDocument({ ...row, aclMode: "boh" })).toMatchObject({ aclMode: "workspace" });
+    expect(normalizeDocument(row)).toMatchObject({ aclMode: "workspace" });
+  });
+});
+
+describe("normalizeDocumentAclPayload", () => {
+  it("accepts both modes with canonical, deduped roles", () => {
+    expect(normalizeDocumentAclPayload({ mode: "workspace", roles: [] })).toEqual({
+      mode: "workspace",
+      roles: [],
+    });
+    expect(
+      normalizeDocumentAclPayload({
+        mode: "roles",
+        roles: ["owner", "viewer", "owner", "editor"],
+      }),
+    ).toEqual({ mode: "roles", roles: ["viewer", "editor", "owner"] });
+  });
+
+  it("keeps the explicit fail-closed empty roles list", () => {
+    expect(normalizeDocumentAclPayload({ mode: "roles", roles: [] })).toEqual({
+      mode: "roles",
+      roles: [],
+    });
+  });
+
+  it("returns null for any unreadable shape", () => {
+    expect(normalizeDocumentAclPayload(null)).toBeNull();
+    expect(normalizeDocumentAclPayload([])).toBeNull();
+    expect(normalizeDocumentAclPayload("roles")).toBeNull();
+    expect(normalizeDocumentAclPayload({ mode: "roles" })).toBeNull();
+    expect(normalizeDocumentAclPayload({ mode: "admin", roles: [] })).toBeNull();
+    expect(normalizeDocumentAclPayload({ mode: "roles", roles: "viewer" })).toBeNull();
+    expect(normalizeDocumentAclPayload({ mode: "roles", roles: ["admin"] })).toBeNull();
+    expect(normalizeDocumentAclPayload({ mode: "roles", roles: ["viewer", 1] })).toBeNull();
+    expect(normalizeDocumentAclPayload({ nope: true })).toBeNull();
+  });
+
+  it("validates roles even when the mode is workspace", () => {
+    expect(normalizeDocumentAclPayload({ mode: "workspace", roles: ["viewer"] })).toEqual({
+      mode: "workspace",
+      roles: ["viewer"],
+    });
+    expect(normalizeDocumentAclPayload({ mode: "workspace", roles: ["admin"] })).toBeNull();
+  });
+});
+
 describe("hasDlpPlaceholders", () => {
   it("riconosce un token segnaposto", () => {
     expect(hasDlpPlaceholders("[PERSON_1] ha firmato")).toBe(true);
@@ -122,6 +188,7 @@ describe("hasActiveDocuments", () => {
     dlpScanState: null,
     dlpScannedAt: null,
     dlpEntityCount: null,
+    aclMode: "workspace",
   });
 
   it("is true only while a document is pending or processing", () => {

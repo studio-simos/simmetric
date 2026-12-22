@@ -5,6 +5,18 @@
 
 export type DocumentStatus = "pending" | "processing" | "completed" | "failed" | "cancelled";
 
+/** Phase 278 (D-12): per-document ACL mode. */
+export type DocumentAclMode = "workspace" | "roles";
+/** Workspace roles that can be granted document access; `admin` is never one. */
+export type DocumentAclRole = "viewer" | "editor" | "owner";
+export const DOCUMENT_ACL_ROLES: readonly DocumentAclRole[] = ["viewer", "editor", "owner"];
+
+/** Effective ACL of one document (`GET/PUT /documents/:id/acl`). */
+export interface DocumentAcl {
+  mode: DocumentAclMode;
+  roles: DocumentAclRole[];
+}
+
 /** One document row as returned by `GET /documents` (fields normalized). */
 export interface DocumentSummary {
   id: string;
@@ -22,6 +34,8 @@ export interface DocumentSummary {
   dlpScanState: string | null;
   dlpScannedAt: string | null;
   dlpEntityCount: number | null;
+  /** Additive ACL mode; anything unknown normalizes to `"workspace"`. */
+  aclMode: DocumentAclMode;
 }
 
 /** Response of `GET /documents/:id/attachment-status`. */
