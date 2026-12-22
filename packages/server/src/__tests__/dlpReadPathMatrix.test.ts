@@ -755,9 +755,24 @@ describe("Row 13 — Chat export (services/chatExportService.ts)", () => {
     }));
     jest.resetModules();
     const { exportWorkspaceChats } = await import("../services/chatExportService");
+    // The module-level eventLogService mock stays active after resetModules
+    // (Pitfall 9): re-import the mocked module so the assertion sees the same
+    // logEvent the service awaits.
+    const { logEvent } = await import("../services/eventLogService");
     const data = await exportWorkspaceChats("ws-1", { actor: { userId: "user-1" } } as any);
     const exported = JSON.stringify(data);
     expectMaskedArtifact(exported);
+    // D-06: export logs counts only — no title, content or mask placeholder.
+    expect(logEvent).toHaveBeenCalledWith("chat", "ws-1", "chat.exported", "user-1", {
+      chatCount: 1,
+      messageCount: 1,
+    });
+    const metadata = (logEvent as jest.Mock).mock.calls[0][4];
+    expect(Object.keys(metadata).sort()).toEqual(["chatCount", "messageCount"]);
+    const serializedMetadata = JSON.stringify(metadata);
+    expect(serializedMetadata).not.toContain("[PERSON_1]");
+    expect(serializedMetadata).not.toContain("[ADDRESS_1]");
+    expect(serializedMetadata).not.toContain("Il firmatario");
     // Structural negatives: the export service has no decrypt/recompose arm.
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
     jest.dontMock("../services/accessService");

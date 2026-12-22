@@ -12,6 +12,17 @@ import {
   resolveChatWorkspaceRole,
   type AccessContext,
 } from "./accessService";
+import { logEvent } from "./eventLogService";
+
+/**
+ * Deterministic message include shared by both export paths (D-06):
+ * soft-deleted messages are excluded at read time and `createdAt` ties break
+ * on `id` so repeated exports of unchanged data keep a stable order.
+ */
+const exportMessagesInclude = {
+  where: { deletedAt: null },
+  orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
+};
 
 /**
  * Sanitize a string for use as a filename.
@@ -55,7 +66,7 @@ export async function exportWorkspaceChats(
   const chats = await prisma.chat.findMany({
     where: accessWhere,
     include: {
-      messages: { orderBy: { createdAt: "asc" as const } },
+      messages: exportMessagesInclude,
       folder: { select: { name: true } },
     },
     orderBy: { createdAt: "asc" as const },
@@ -79,6 +90,12 @@ export async function exportWorkspaceChats(
       };
     }),
   }));
+
+  // D-06: counts-only audit on success — never titles, content or DLP matches.
+  await logEvent("chat", workspaceId, "chat.exported", ctx.actor.userId, {
+    chatCount: exportChats.length,
+    messageCount: exportChats.reduce((sum, chat) => sum + chat.messages.length, 0),
+  });
 
   return {
     exportDate: new Date().toISOString(),
@@ -113,7 +130,7 @@ export async function exportSingleChat(
   const chat = await prisma.chat.findFirst({
     where: withSoftDelete({ id: chatId, workspaceId, deletedAt: null }),
     include: {
-      messages: { orderBy: { createdAt: "asc" as const } },
+      messages: exportMessagesInclude,
       folder: { select: { name: true } },
     },
   });
@@ -148,6 +165,12 @@ export async function exportSingleChat(
     updatedAt: chat.updatedAt.toISOString(),
     messages: exportMessages,
   };
+
+  // D-06: counts-only audit on success — never titles, content or DLP matches.
+  await logEvent("chat", chat.id, "chat.exported", ctx.actor.userId, {
+    chatCount: 1,
+    messageCount: exportMessages.length,
+  });
 
   return {
     exportDate: new Date().toISOString(),
