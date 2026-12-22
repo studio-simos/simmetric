@@ -89,6 +89,7 @@ import {
 } from "@/queries/use-chats";
 import { useWorkspaces } from "@/queries/use-workspaces";
 import { BrandWordmark } from "./brand-wordmark";
+import { DownloadChatMenuItem } from "./download-chat-menu-item";
 import { ToolsIcon } from "@/lib/tools";
 import { WorkspaceSwitcher } from "./workspace-switcher";
 
@@ -257,6 +258,7 @@ function ThreadItem({
               <FolderMinus className="h-4 w-4" /> {t("sidebar.thread.removeFromFolder")}
             </DropdownMenuItem>
           ) : null}
+          <DownloadChatMenuItem chat={chat} />
           <DropdownMenuItem
             className="text-destructive focus:text-destructive"
             onSelect={() => onDelete(chat)}

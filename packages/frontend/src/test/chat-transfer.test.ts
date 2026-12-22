@@ -3,10 +3,12 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildImportForm,
+  downloadChatFile,
+  exportFilenameFor,
   filenameFromContentDisposition,
   normalizeChatImportPreview,
   normalizeChatImportResult,
@@ -61,6 +63,103 @@ describe("filenameFromContentDisposition", () => {
     expect(filenameFromContentDisposition('attachment; filename=""', "fallback.json")).toBe(
       "fallback.json",
     );
+  });
+});
+
+describe("exportFilenameFor", () => {
+  it("sostituisce i caratteri non ammessi con underscore", () => {
+    expect(exportFilenameFor("Ops 2026/11")).toBe("Ops_2026_11.json");
+  });
+
+  it("tronca la base a 50 caratteri", () => {
+    expect(exportFilenameFor("a".repeat(60))).toBe(`${"a".repeat(50)}.json`);
+  });
+
+  it("usa chat.json quando il titolo è vuoto", () => {
+    expect(exportFilenameFor("")).toBe("chat.json");
+  });
+
+  it("un titolo di sola punteggiatura diventa underscore", () => {
+    expect(exportFilenameFor("!!!")).toBe("___.json");
+  });
+
+  it("non emette separatori di percorso, caratteri di controllo né virgolette", () => {
+    const name = exportFilenameFor('a\\b/c:d"e\nf');
+
+    expect(name).toBe("a_b_c_d_e_f.json");
+    expect(name).not.toMatch(/[\\/"\u0000-\u001f\u007f]/);
+  });
+});
+
+describe("downloadChatFile", () => {
+  const createObjectURL = vi.fn(() => "blob:mock");
+  const revokeObjectURL = vi.fn();
+  const downloadedNames: string[] = [];
+
+  beforeEach(() => {
+    createObjectURL.mockClear();
+    revokeObjectURL.mockClear();
+    downloadedNames.length = 0;
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURL,
+      configurable: true,
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloadedNames.push(this.download);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const CHAT = { id: "c1", workspaceId: "w1", name: "My chat" };
+
+  function mockDownload(filename: string | null, blob = new Blob(["{}"])) {
+    return vi.fn(async (_path: string) => ({ blob, filename }));
+  }
+
+  it("chiama il downloader con il percorso di export della chat", async () => {
+    const download = mockDownload(null);
+
+    await downloadChatFile(download, CHAT);
+
+    expect(download).toHaveBeenCalledWith("/workspaces/w1/chats/c1/export");
+  });
+
+  it("preferisce il filename del Content-Disposition e avvia il download", async () => {
+    const blob = new Blob(["{}"], { type: "application/json" });
+    const download = mockDownload('attachment; filename="export.json"', blob);
+
+    await downloadChatFile(download, CHAT);
+
+    expect(createObjectURL).toHaveBeenCalledWith(blob);
+    expect(downloadedNames).toEqual(["export.json"]);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock");
+  });
+
+  it("senza Content-Disposition usa il titolo sanificato", async () => {
+    const download = mockDownload(null);
+
+    await downloadChatFile(download, CHAT);
+
+    expect(downloadedNames).toEqual(["My_chat.json"]);
+  });
+
+  it("propaga un download rifiutato senza scaricare nulla", async () => {
+    const download = vi.fn(async (): Promise<{ blob: Blob; filename: string | null }> => {
+      throw new Error("network");
+    });
+
+    await expect(downloadChatFile(download, CHAT)).rejects.toThrow("network");
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(downloadedNames).toEqual([]);
   });
 });
 

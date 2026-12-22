@@ -70,6 +70,33 @@ export function filenameFromContentDisposition(
 }
 
 /**
+ * Client-side mirror of the server's `sanitizeFilename`: the fallback name for
+ * a single-chat download when the server omits `Content-Disposition`. Never
+ * emits path separators, control characters or quotes; caps the base at 50
+ * characters and falls back to `"chat"` when nothing usable remains.
+ */
+export function exportFilenameFor(title: string): string {
+  const base = title.replace(/[^a-zA-Z0-9_-]/g, "_").substring(0, 50);
+  return `${base.length > 0 ? base : "chat"}.json`;
+}
+
+type ChatDownload = (path: string) => Promise<{ blob: Blob; filename: string | null }>;
+
+/**
+ * Request one chat's export through the injected downloader (the shared
+ * authenticated `apiDownload`) and save it with the server filename, falling
+ * back to the sanitized chat title.
+ */
+export async function downloadChatFile(
+  download: ChatDownload,
+  chat: { id: string; workspaceId: string; name: string },
+): Promise<void> {
+  const result = await download(`/workspaces/${chat.workspaceId}/chats/${chat.id}/export`);
+  const filename = filenameFromContentDisposition(result.filename, exportFilenameFor(chat.name));
+  triggerDownload(result.blob, filename);
+}
+
+/**
  * `POST …/chats/import/preview` answers
  * `{ format, chats: [{ title, messageCount }], warnings: [{ type, count }] }`.
  * A reply that is not that shape is `null` — returning zeros would turn "I
