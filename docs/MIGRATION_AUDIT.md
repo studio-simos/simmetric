@@ -1,6 +1,6 @@
 ## Migration Audit Report
 
-**Total:** 67 migrations · **Additive:** 67 · **Destructive:** 0
+**Total:** 68 migrations · **Additive:** 68 · **Destructive:** 0
 
 | Migration | Date | Type | Operations |
 |-----------|------|------|------------|
@@ -71,3 +71,4 @@
 | 20261208140000_generated_images_user_fk | 2026-12-08 | additive | none |
 | 20261216120000_quota_hold_dispatch_id | 2026-12-16 | additive | none |
 | 20261221120000_chat_created_by | 2026-12-21 | additive | none |
+| 20261222120000_chat_search_vector_multi | 2026-12-22 | additive | none |
