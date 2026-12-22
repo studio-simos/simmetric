@@ -205,3 +205,29 @@ export const messagesQuerySchema = z.object({
   // stay byte-identical for paramless requests).
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
+
+// Phase 276 (SEARCH-02, D-05/D-06) — workspace-scoped full-text chat search
+// contract. `q` is trimmed and bounded 2..500; `limit` is capped at 50 and its
+// default (20) is applied in the route handler (no `.default()` here, matching
+// chatListQuerySchema).
+export const chatSearchQuerySchema = z.object({
+  q: z.string().trim().min(2).max(500),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+});
+
+export const chatSearchResultSchema = z.object({
+  chatId: z.string(),
+  chatTitle: z.string(),
+  messageId: z.string().nullable(),
+  role: z.enum(["user", "assistant", "system"]).nullable(),
+  snippet: z.string().nullable(),
+  createdAt: z.string(),
+  match: z.enum(["content", "title"]),
+});
+
+export const chatSearchResponseSchema = z.object({
+  results: z.array(chatSearchResultSchema),
+});
+
+export type ChatSearchResult = z.infer<typeof chatSearchResultSchema>;
+export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
