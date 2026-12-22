@@ -153,8 +153,8 @@ beforeEach(() => {
   // bypass applies only when skipAdminBypass is not set.
   mockResolveWorkspaceRole.mockImplementation(
     async (
-      _userId: string,
-      _workspaceId: string,
+      userId: string,
+      workspaceId: string,
       user: unknown,
       opts?: { skipAdminBypass?: boolean },
     ) => {
@@ -163,10 +163,18 @@ beforeEach(() => {
       const isAdminUser = Boolean(
         roles?.some((ur) => ur.role?.permissions?.some((p) => p.permissionName === "admin:settings")),
       );
-      if (isAdminUser && !opts?.skipAdminBypass) return "admin";
+      if (isAdminUser) {
+        if (!opts?.skipAdminBypass) return "admin";
+        // explicit/none: the admin needs a real workspace grant.
+        const grant = await mockPrisma.workspaceAccess.findFirst({
+          where: { userId, workspaceId },
+        });
+        return grant?.role ?? null;
+      }
       return workspaceRole;
     },
   );
+  (mockPrisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
   mockGetSetting.mockResolvedValue({ value: "explicit" });
   (mockPrisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([]);
   (mockPrisma.chat.count as jest.Mock).mockResolvedValue(0);
@@ -353,6 +361,64 @@ describe("GET /chats — shared access filter and non-enumerating workspace 404 
     });
     expect(mockPrisma.chat.findMany).not.toHaveBeenCalled();
   });
+
+  it("none-mode admin without a grant mirrors explicit: 404 and identical body", async () => {
+    workspaceRole = null;
+    (mockPrisma.chat.count as jest.Mock).mockResolvedValue(0);
+
+    mockGetSetting.mockResolvedValue({ value: "explicit" });
+    const explicit = await request(buildApp(ADMIN_USER)).get(`/api/workspaces/${WS_ID}/chats`);
+    mockGetSetting.mockResolvedValue({ value: "none" });
+    const none = await request(buildApp(ADMIN_USER)).get(`/api/workspaces/${WS_ID}/chats`);
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Workspace not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(mockPrisma.chat.findMany).not.toHaveBeenCalled();
+    // Both modes run the same admin creator-arm count probe.
+    expect((mockPrisma.chat.count as jest.Mock).mock.calls[1][0]).toEqual({
+      where: {
+        workspaceId: WS_ID,
+        deletedAt: null,
+        createdBy: USER_ID,
+      },
+    });
+  });
+
+  it("owner non-admin and viewer-granted admin see the same workspace-wide list in explicit and none", async () => {
+    (mockPrisma.chat.findMany as jest.Mock).mockResolvedValue([
+      { ...baseChat, connectorSessions: [] },
+    ]);
+
+    workspaceRole = "owner";
+    const owner = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats`);
+    expect(owner.status).toBe(200);
+    expect(mockPrisma.chat.findMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ where: { workspaceId: WS_ID, deletedAt: null } }),
+    );
+
+    workspaceRole = null;
+    (mockPrisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      role: "viewer",
+    });
+    let callIndex = 1;
+    for (const mode of ["explicit", "none"] as const) {
+      mockGetSetting.mockResolvedValue({ value: mode });
+      const granted = await request(buildApp(ADMIN_USER)).get(`/api/workspaces/${WS_ID}/chats`);
+      expect(granted.status).toBe(200);
+      expect(granted.body).toEqual(owner.body);
+      callIndex += 1;
+      expect(mockPrisma.chat.findMany).toHaveBeenNthCalledWith(
+        callIndex,
+        expect.objectContaining({ where: { workspaceId: WS_ID, deletedAt: null } }),
+      );
+    }
+    expect(mockPrisma.chat.count).not.toHaveBeenCalled();
+  });
 });
 
 describe("GET /messages — shared chat access gate and document filter (D-04, D-05, D-10)", () => {
@@ -425,6 +491,63 @@ describe("GET /messages — shared chat access gate and document filter (D-04, D
       id: { in: ["d1"] },
       workspaceId: WS_ID,
     });
+  });
+
+  it("explicit and none-mode admins without a grant get the same 404 chat_not_found", async () => {
+    workspaceRole = null;
+    (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-foreign",
+      workspaceId: WS_ID,
+      createdBy: "someone-else",
+      deletedAt: null,
+    });
+
+    mockGetSetting.mockResolvedValue({ value: "explicit" });
+    const explicit = await request(buildApp(ADMIN_USER)).get(
+      `/api/workspaces/${WS_ID}/chats/chat-foreign/messages`,
+    );
+    mockGetSetting.mockResolvedValue({ value: "none" });
+    const none = await request(buildApp(ADMIN_USER)).get(
+      `/api/workspaces/${WS_ID}/chats/chat-foreign/messages`,
+    );
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body.error.code).toBe("chat_not_found");
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(mockPrisma.chatMessage.findMany).not.toHaveBeenCalled();
+  });
+
+  it("owner non-admin and viewer-granted admin read messages in explicit and none", async () => {
+    (mockPrisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: WS_ID,
+      createdBy: "someone-else",
+      deletedAt: null,
+    });
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      { id: "m1", createdAt: new Date("2026-01-01T00:00:00Z"), attachedDocumentId: null, metadata: null },
+    ]);
+    (mockPrisma.document.findMany as jest.Mock).mockResolvedValue([]);
+
+    workspaceRole = "owner";
+    const owner = await request(buildApp()).get(`/api/workspaces/${WS_ID}/chats/chat-1/messages`);
+    expect(owner.status).toBe(200);
+
+    workspaceRole = null;
+    (mockPrisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: USER_ID,
+      workspaceId: WS_ID,
+      role: "viewer",
+    });
+    for (const mode of ["explicit", "none"] as const) {
+      mockGetSetting.mockResolvedValue({ value: mode });
+      const granted = await request(buildApp(ADMIN_USER)).get(
+        `/api/workspaces/${WS_ID}/chats/chat-1/messages`,
+      );
+      expect(granted.status).toBe(200);
+      expect(granted.body).toEqual(owner.body);
+    }
   });
 });
 

@@ -1212,3 +1212,103 @@ describe("chat stream — session-thread reuse (261020-jaf)", () => {
     expect(prisma.chat.create).toHaveBeenCalledTimes(1);
   });
 });
+
+// Phase 277 (277-07, RBAC-03, D-01/D-05): the service-account widget path is
+// scoped to the resolved workspace and must be unaffected by the admin privacy
+// mode rows (explicit legacy row + none/full parity).
+describe("POST /api/internal/widget/chat/stream — ADMIN_PRIVACY_MODE matrix (D-01, D-05)", () => {
+  let privacyMode: "full" | "explicit" | "none" = "explicit";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    privacyMode = "explicit";
+    seedPrismaForStream();
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+    (runAgentStreaming as jest.Mock).mockImplementation(async () => mockAgentResult());
+    (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
+      value: key === "ADMIN_PRIVACY_MODE" ? privacyMode : "false",
+    }));
+  });
+
+  afterEach(() => {
+    (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
+      value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+    }));
+  });
+
+  it.each(["explicit", "none", "full"] as const)(
+    "%s mode: service account creates a widget chat (path unaffected)",
+    async (mode) => {
+      privacyMode = mode;
+      const res = await request(app)
+        .post("/api/internal/widget/chat/stream")
+        .set(streamHeaders())
+        .send({ message: "hi" });
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+      expect(prisma.chat.create).toHaveBeenCalledTimes(1);
+      expect((prisma.chat.create as jest.Mock).mock.calls[0][0].data).toMatchObject({
+        workspaceId: WORKSPACE_ID,
+        createdBy: "service-account-001",
+      });
+    },
+  );
+
+  it.each(["explicit", "none", "full"] as const)(
+    "%s mode: service account continues its own chat (path unaffected)",
+    async (mode) => {
+      privacyMode = mode;
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+        id: CHAT_ID,
+        workspaceId: WORKSPACE_ID,
+        createdBy: "service-account-001",
+        deletedAt: null,
+        providerId: null,
+        model: null,
+        widgetSessionId: SESSION_ID,
+      });
+
+      const res = await request(app)
+        .post("/api/internal/widget/chat/stream")
+        .set(streamHeaders())
+        .send({ message: "continue", chatId: CHAT_ID });
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+      expect(prisma.chat.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["explicit", "none", "full"] as const)(
+    "%s mode: widget-session continuation selects only the matching session chat",
+    async (mode) => {
+      privacyMode = mode;
+      (prisma.chat.findFirst as jest.Mock).mockReset();
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+        id: CHAT_ID,
+        workspaceId: WORKSPACE_ID,
+        createdBy: "service-account-001",
+        deletedAt: null,
+        providerId: null,
+        model: null,
+        widgetSessionId: SESSION_ID,
+      });
+
+      const res = await request(app)
+        .post("/api/internal/widget/chat/stream")
+        .set(streamHeaders())
+        .send({ message: "second question" });
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+      expect(prisma.chat.create).not.toHaveBeenCalled();
+      const findFirstCalls = (prisma.chat.findFirst as jest.Mock).mock.calls;
+      expect(findFirstCalls).toHaveLength(1);
+      expect(findFirstCalls[0][0]).toEqual({
+        where: { widgetSessionId: SESSION_ID, workspaceId: WORKSPACE_ID, deletedAt: null },
+        orderBy: { updatedAt: "desc" },
+      });
+    },
+  );
+});

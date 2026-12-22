@@ -267,6 +267,60 @@ describe("GET /:workspaceId/chats/:chatId/privacy-ledger (PRIVIND-03 D-06/D-07)"
     expect(res.body).toEqual({ error: "Chat not found" });
   });
 
+  it("none-mode admin without a grant mirrors explicit: 404 'Chat not found' with identical body", async () => {
+    asAdmin();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "user-001",
+      deletedAt: null,
+    });
+
+    privacyMode = "explicit";
+    const explicit = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+    privacyMode = "none";
+    const none = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body).toEqual({ error: "Chat not found" });
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+  });
+
+  it("viewer-granted admin reads the chat ledger in explicit and none", async () => {
+    asAdmin();
+    grants.set("admin-001:ws-1", "viewer");
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "user-001",
+      deletedAt: null,
+    });
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(1);
+    }
+  });
+
+  it("owner non-admin reads the chat ledger in explicit and none", async () => {
+    grants.set("user-001:ws-1", "owner");
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: "chat-1",
+      workspaceId: "ws-1",
+      createdBy: "someone-else",
+      deletedAt: null,
+    });
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(buildChatApp()).get("/api/workspaces/ws-1/chats/chat-1/privacy-ledger");
+      expect(res.status).toBe(200);
+    }
+  });
+
   it("full-mode admin bypasses the workspace grant and reads the chat", async () => {
     asAdmin();
     privacyMode = "full";
@@ -356,6 +410,46 @@ describe("GET /api/documents/:documentId/privacy-ledger (222-01-02 D-09)", () =>
     const res = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
     expect(res.status).toBe(404);
     expect((res.body.error as { code: string; message: string } | undefined)?.message).toBe("Document not found");
+  });
+
+  it("none-mode admin without a grant mirrors explicit: identical 404 document_not_found", async () => {
+    asAdmin();
+
+    privacyMode = "explicit";
+    const explicit = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
+    privacyMode = "none";
+    const none = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
+
+    expect(explicit.status).toBe(404);
+    expect((explicit.body.error as { code: string }).code).toBe("document_not_found");
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+  });
+
+  it("viewer-granted admin reads the document ledger in explicit and none", async () => {
+    asAdmin();
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: "admin-001",
+      workspaceId: "ws-1",
+      role: "viewer",
+    });
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(1);
+    }
+  });
+
+  it("owner non-admin reads the document ledger in explicit and none", async () => {
+    mockScope.scope = { visibleUserIds: ["user-001"] };
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(buildDocApp()).get("/api/documents/doc-1/privacy-ledger");
+      expect(res.status).toBe(200);
+    }
   });
 
   it("full-mode admin bypasses the grant checks and reads the document", async () => {

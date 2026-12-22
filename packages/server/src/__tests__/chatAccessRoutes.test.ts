@@ -387,6 +387,59 @@ describe("privacy-aware workspace write gate on the two JWT entry points (D-07)"
     expect(runAgentStreaming).not.toHaveBeenCalled();
   });
 
+  it("none-mode admin without a grant mirrors explicit on POST /chat and POST /chat/stream (404 Workspace not found)", async () => {
+    const admin = asUser("admin-1", ADMIN_USER);
+
+    privacyMode = "explicit";
+    const explicitChat = await postChat({ message: "hello" }, admin);
+    const explicitStream = await postChatStream({ message: "hello" }, admin);
+    privacyMode = "none";
+    const noneChat = await postChat({ message: "hello" }, admin);
+    const noneStream = await postChatStream({ message: "hello" }, admin);
+
+    expect(explicitChat.status).toBe(404);
+    expect(explicitChat.body).toEqual({ error: "Workspace not found" });
+    expect(noneChat.status).toBe(explicitChat.status);
+    expect(noneChat.body).toEqual(explicitChat.body);
+    expect(explicitStream.status).toBe(404);
+    expect(explicitStream.body).toEqual({ error: "Workspace not found" });
+    expect(noneStream.status).toBe(explicitStream.status);
+    expect(noneStream.body).toEqual(explicitStream.body);
+    expect(prisma.chat.create).not.toHaveBeenCalled();
+    expect(runAgent).not.toHaveBeenCalled();
+    expect(runAgentStreaming).not.toHaveBeenCalled();
+  });
+
+  it("an editor-granted admin is allowed in explicit and none (and streams in none)", async () => {
+    grants.set(`admin-1:${WS_ID}`, "editor");
+    const admin = asUser("admin-1", ADMIN_USER);
+
+    privacyMode = "explicit";
+    const explicit = await postChat({ message: "hello" }, admin);
+    privacyMode = "none";
+    const none = await postChat({ message: "hello" }, admin);
+    const noneStream = await postChatStream({ message: "hello" }, admin);
+
+    expect(explicit.status).toBe(200);
+    expect(none.status).toBe(200);
+    expect(noneStream.status).toBe(200);
+    expect(prisma.chat.create).toHaveBeenCalledTimes(3);
+  });
+
+  it("an owner non-admin is allowed in explicit and none", async () => {
+    grants.set(`user-1:${WS_ID}`, "owner");
+    const actor = asUser("user-1", PLAIN_USER);
+
+    privacyMode = "explicit";
+    const explicit = await postChat({ message: "hello" }, actor);
+    privacyMode = "none";
+    const none = await postChat({ message: "hello" }, actor);
+
+    expect(explicit.status).toBe(200);
+    expect(none.status).toBe(200);
+    expect(prisma.chat.create).toHaveBeenCalledTimes(2);
+  });
+
   it("full-mode admin is allowed to create without a workspace grant", async () => {
     privacyMode = "full";
     const admin = asUser("admin-1", ADMIN_USER);
@@ -546,6 +599,86 @@ describe("internalWidget delegate path — no workspace write gate (D-06)", () =
     });
 
     const res = await postDelegate({ message: "legacy" }, { "X-Widget-Session-Id": "sess-1" });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("chat_not_found");
+    expect(prisma.chat.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["explicit", "none"] as const)(
+    "%s-mode service account creates a widget chat through handleChatStream",
+    async (mode) => {
+      privacyMode = mode;
+      const res = await postDelegate({ message: "hi" });
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+      expect(prisma.chat.create).toHaveBeenCalledTimes(1);
+      expect((prisma.chat.create as jest.Mock).mock.calls[0][0].data.createdBy).toBe("service-account-001");
+    },
+  );
+
+  it.each(["explicit", "none"] as const)(
+    "%s-mode service account continues its own chat through handleChatStream",
+    async (mode) => {
+      privacyMode = mode;
+      (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+        id: CHAT_ID,
+        workspaceId: WS_ID,
+        createdBy: "service-account-001",
+        deletedAt: null,
+        providerId: null,
+        model: null,
+        widgetSessionId: null,
+      });
+
+      const res = await postDelegate({ message: "continue", chatId: CHAT_ID });
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+      expect(prisma.chat.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("none-mode widget-session continuation selects only the matching session chat", async () => {
+    privacyMode = "none";
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: CHAT_ID,
+      workspaceId: WS_ID,
+      createdBy: "service-account-001",
+      deletedAt: null,
+      providerId: null,
+      model: null,
+      widgetSessionId: "sess-1",
+    });
+
+    const res = await postDelegate({ message: "second" }, { "X-Widget-Session-Id": "sess-1" });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`"chatId":"${CHAT_ID}"`);
+    expect(prisma.chat.create).not.toHaveBeenCalled();
+    expect((prisma.chat.findFirst as jest.Mock).mock.calls[0][0]).toEqual({
+      where: { widgetSessionId: "sess-1", workspaceId: WS_ID, deletedAt: null },
+      orderBy: { updatedAt: "desc" },
+    });
+  });
+
+  it("none-mode widget-session continuation rejects a chatId of another session with 404 chat_not_found", async () => {
+    privacyMode = "none";
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: CHAT_ID,
+      workspaceId: WS_ID,
+      createdBy: "service-account-001",
+      deletedAt: null,
+      providerId: null,
+      model: null,
+      widgetSessionId: "sess-2",
+    });
+
+    const res = await postDelegate(
+      { message: "hijack", chatId: CHAT_ID },
+      { "X-Widget-Session-Id": "sess-1" },
+    );
 
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("chat_not_found");
