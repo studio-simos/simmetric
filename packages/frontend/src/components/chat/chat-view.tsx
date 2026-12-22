@@ -83,6 +83,8 @@ import { Welcome } from "./welcome";
  */
 const subscribeNever = () => () => {};
 
+/** Deep-link best-effort bound (D-08): at most 10 pages × 50 messages. */
+const DEEP_LINK_PAGE_CAP = 10;
 /** How long the transient deep-link ring stays on screen. */
 const DEEP_LINK_HIGHLIGHT_MS = 2000;
 
@@ -537,6 +539,7 @@ export function ChatView({
   const [settledMessageId, setSettledMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handledMessageIdRef = useRef<string | null>(null);
+  const deepLinkFetchPageCountRef = useRef<number | null>(null);
   const deepLinkPendingRef = useRef(false);
   const deepLinkPending = messageId !== undefined && settledMessageId !== messageId;
   useEffect(() => {
@@ -631,6 +634,7 @@ export function ChatView({
   // a new `?message=` on the same chat) and clear any pending highlight timer.
   useEffect(() => {
     handledMessageIdRef.current = null;
+    deepLinkFetchPageCountRef.current = null;
     setSettledMessageId(null);
     setHighlightedMessageId(null);
     if (highlightTimerRef.current !== null) {
@@ -653,8 +657,9 @@ export function ChatView({
   useEffect(() => {
     if (messageId === undefined) return;
     if (handledMessageIdRef.current === messageId) return;
-    // Wait for the first page (or its error) before acting: while the query is
-    // still pending there is nothing to search yet.
+    // Wait for the first page (or its error) before reading `hasNextPage`: while
+    // the query is still pending that flag is false, and reading it early would
+    // wrongly end the search before the history arrives.
     if (messagesQuery.data === undefined && !messagesQuery.isError) return;
 
     const target = displayMessages.find((message) => message.id === messageId);
@@ -681,11 +686,46 @@ export function ChatView({
       return;
     }
 
-    handledMessageIdRef.current = messageId;
-    setSettledMessageId(messageId);
-    const el = scrollRef.current;
-    if (el && atBottom) el.scrollTop = el.scrollHeight;
-  }, [messageId, displayMessages, messagesQuery, atBottom]);
+    // Stop silently on a page-load error, when no older page exists, or at the
+    // page cap. Marking the target handled keeps a missing message from looping.
+    const stopWithoutTarget = () => {
+      handledMessageIdRef.current = messageId;
+      setSettledMessageId(messageId);
+      // Restore the normal opening position (newest messages) that the pending
+      // guard suppressed, since no highlight will land.
+      const el = scrollRef.current;
+      if (el && atBottom) el.scrollTop = el.scrollHeight;
+    };
+    const pageCount = messagesQuery.data?.pages.length ?? 0;
+    if (
+      messagesQuery.isError ||
+      !messagesQuery.hasNextPage ||
+      pageCount >= DEEP_LINK_PAGE_CAP
+    ) {
+      stopWithoutTarget();
+      return;
+    }
+
+    // Re-evaluated on every page; the ref keeps a re-render at the same page
+    // count from issuing a second fetch for the same next page.
+    if (
+      !messagesQuery.isFetchingNextPage &&
+      deepLinkFetchPageCountRef.current !== pageCount
+    ) {
+      deepLinkFetchPageCountRef.current = pageCount;
+      void messagesQuery.fetchNextPage();
+    }
+  }, [
+    messageId,
+    displayMessages,
+    messagesQuery,
+    messagesQuery.data,
+    messagesQuery.hasNextPage,
+    messagesQuery.isFetchingNextPage,
+    messagesQuery.isError,
+    messagesQuery.fetchNextPage,
+    atBottom,
+  ]);
 
   // Scroll-triggered loading: reaching the top of the history pulls the next
   // older page without a click. The button stays for keyboard users and as the
