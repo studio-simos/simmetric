@@ -110,18 +110,38 @@ interface ParseCounters {
   skippedMessageCount: number;
 }
 
-function chatGptNodeMessage(node: unknown, counters: ParseCounters): ParsedMessage | null {
-  if (!node || typeof node !== "object") return null;
-  const n = node as { message?: { author?: { role?: unknown }; content?: { parts?: unknown } } };
-  if (!n.message) return null;
+/** Untrusted import elements must be plain JSON objects, never arrays/null/primitives. */
+function isRecord(value: unknown): value is ImportElement {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-  const role = n.message.author?.role;
+/** Shape-safe skip: a malformed chat entry becomes an empty (skipped) chat. */
+function emptyParsedChat(title: string): ParsedChat {
+  return {
+    title,
+    messages: [],
+    attachmentCount: 0,
+    folderName: null,
+    createdAt: null,
+    updatedAt: null,
+    skippedMessageCount: 0,
+  };
+}
+
+function chatGptNodeMessage(node: unknown, counters: ParseCounters): ParsedMessage | null {
+  if (!isRecord(node)) return null;
+  const message = node.message;
+  if (!isRecord(message)) return null;
+  const author = isRecord(message.author) ? message.author : null;
+
+  const role = author?.role;
   if (role !== "user" && role !== "assistant") {
     counters.skippedMessageCount++;
     return null;
   }
 
-  const contentParts = n.message.content?.parts;
+  const messageContent = isRecord(message.content) ? message.content : null;
+  const contentParts = messageContent?.parts;
   if (!Array.isArray(contentParts)) {
     counters.skippedMessageCount++;
     return null;
@@ -197,10 +217,13 @@ function collectChatGPTNodes(mapping: Record<string, ImportElement>, currentNode
 
 export function parseChatGPT(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
+    if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
     const title = (element.title as string) || "Untitled Chat";
     const counters: ParseCounters = { attachmentCount: 0, skippedMessageCount: 0 };
     const messages: ParsedMessage[] = [];
-    const mapping = (element.mapping as Record<string, ImportElement>) || {};
+    const mapping = isRecord(element.mapping)
+      ? (element.mapping as Record<string, ImportElement>)
+      : {};
 
     for (const node of collectChatGPTNodes(mapping, element.current_node)) {
       const parsed = chatGptNodeMessage(node, counters);
@@ -227,14 +250,20 @@ export function parseChatGPT(data: ImportElement[]): ParsedChat[] {
  */
 export function parseClaude(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
+    if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
     const title = (element.name as string) || "Untitled Chat";
     let attachmentCount = 0;
     let skippedMessageCount = 0;
 
     const messages: ParsedMessage[] = [];
-    const chatMessages = (element.chat_messages as Array<{ sender?: string; text?: unknown; attachments?: unknown[] }>) || [];
+    const chatMessages = Array.isArray(element.chat_messages) ? element.chat_messages : [];
 
-    for (const msg of chatMessages) {
+    for (const rawMsg of chatMessages) {
+      if (!isRecord(rawMsg)) {
+        skippedMessageCount++;
+        continue;
+      }
+      const msg = rawMsg as { sender?: string; text?: unknown };
       // Map sender to role ("human" -> "user", "assistant" -> "assistant").
       let role: string;
       if (msg.sender === "human") {
@@ -379,6 +408,7 @@ function collectOpenWebUiMessages(element: ImportElement): unknown[] {
  */
 export function parseOpenWebUI(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement) => {
+    if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
     const title = (element.title as string) || "Untitled Chat";
     const counters: ParseCounters = { attachmentCount: 0, skippedMessageCount: 0 };
     const messages: ParsedMessage[] = [];
@@ -408,16 +438,23 @@ export function parseOpenWebUI(data: ImportElement[]): ParsedChat[] {
  */
 export function parseGeneric(data: ImportElement[]): ParsedChat[] {
   return data.map((element: ImportElement, index: number) => {
-    const title = (element.title as string) || `Imported Chat ${index + 1}`;
+    const fallbackTitle = `Imported Chat ${index + 1}`;
+    if (!isRecord(element)) return emptyParsedChat(fallbackTitle);
+    const title = (element.title as string) || fallbackTitle;
     let skippedMessageCount = 0;
     const messages: ParsedMessage[] = [];
     // D-08: `element.messages` is `unknown` (ImportElement is a string-keyed
     // record). Narrow to the generic-format message array shape — `role` +
     // `content` are both optional at the parse boundary; the guards below
     // narrow before pushing.
-    const msgs = (element.messages as Array<{ role?: string; content?: string }> | undefined) || [];
+    const msgs = Array.isArray(element.messages) ? element.messages : [];
 
-    for (const msg of msgs) {
+    for (const rawMsg of msgs) {
+      if (!isRecord(rawMsg)) {
+        skippedMessageCount++;
+        continue;
+      }
+      const msg = rawMsg as { role?: unknown; content?: unknown };
       // WR-04 tolerance: string content is required; a missing/non-string
       // role defaults to "user".
       if (typeof msg.content !== "string") {
@@ -452,6 +489,7 @@ export function parseGeneric(data: ImportElement[]): ParsedChat[] {
  */
 export function parseSimmetric(chats: ImportElement[]): ParsedChat[] {
   return chats.map((element: ImportElement) => {
+    if (!isRecord(element)) return emptyParsedChat("Untitled Chat");
     const rawTitle = typeof element.title === "string" ? element.title.trim() : "";
     const title = rawTitle.slice(0, 200) || "Untitled Chat";
     const folderName =

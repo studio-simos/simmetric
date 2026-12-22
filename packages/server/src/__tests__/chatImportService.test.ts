@@ -318,6 +318,13 @@ describe("parseChatGPT", () => {
     expect(result[0].messages).toHaveLength(2);
   });
 
+  it("skips non-object elements and malformed mapping shapes instead of throwing (WR-02)", () => {
+    const malformed = parseChatGPT([null, "x", 42, { mapping: "not-an-object" }]);
+    expect(malformed).toHaveLength(4);
+    expect(malformed.every((chat) => chat.messages.length === 0)).toBe(true);
+    expect(malformed.every((chat) => chat.title === "Untitled Chat")).toBe(true);
+  });
+
   it("keeps insertion order when mapping nodes carry no link metadata", () => {
     const data = [
       {
@@ -398,6 +405,20 @@ describe("parseClaude", () => {
       { role: "user", content: "Hello\nworld" },
       { role: "assistant", content: "Reply" },
     ]);
+  });
+
+  it("skips non-object elements and malformed chat_messages shapes instead of throwing (WR-02)", () => {
+    const malformed = parseClaude([
+      null,
+      { chat_messages: "not-an-array" },
+      { chat_messages: [null, { sender: "human", text: "kept" }] },
+    ]);
+
+    expect(malformed).toHaveLength(3);
+    expect(malformed[0].messages).toEqual([]);
+    expect(malformed[1].messages).toEqual([]);
+    expect(malformed[2].messages).toEqual([{ role: "user", content: "kept" }]);
+    expect(malformed[2].skippedMessageCount).toBe(1);
   });
 
   it("counts unsupported senders and blank content as skipped messages", () => {
@@ -508,6 +529,20 @@ describe("parseGeneric", () => {
     expect(result[0].messages).toEqual([{ role: "user", content: "Test" }]);
   });
 
+  it("skips non-object elements and malformed messages shapes instead of throwing (WR-02)", () => {
+    const malformed = parseGeneric([
+      null,
+      { messages: {} },
+      { messages: [null, { role: "user", content: "kept" }] },
+    ]);
+
+    expect(malformed).toHaveLength(3);
+    expect(malformed[0].messages).toEqual([]);
+    expect(malformed[1].messages).toEqual([]);
+    expect(malformed[2].messages).toEqual([{ role: "user", content: "kept" }]);
+    expect(malformed[2].skippedMessageCount).toBe(1);
+  });
+
   it("falls back to 'user' role when role is non-string (WR-04 tolerance)", () => {
     const data = [{ messages: [{ content: "No role" }] }];
 
@@ -580,6 +615,14 @@ describe("parseSimmetric", () => {
 
     expect(result[0].title).toHaveLength(200);
     expect(result[1].title).toBe("Untitled Chat");
+  });
+
+  it("skips non-object chat elements and malformed messages shapes instead of throwing (WR-02)", () => {
+    const malformed = parseSimmetric([null, { messages: {} }, { messages: [null] }]);
+
+    expect(malformed).toHaveLength(3);
+    expect(malformed.every((chat) => chat.messages.length === 0)).toBe(true);
+    expect(malformed[2].skippedMessageCount).toBe(1);
   });
 
   it("counts unsupported roles and non-string/empty content in skippedMessageCount", () => {
@@ -709,6 +752,27 @@ describe("generateImportPreview", () => {
     const result = await generateImportPreview(data);
     const r = result as { warnings: { type: string; count: number }[] };
     expect(r.warnings).toEqual([{ type: "attachments_skipped", count: 1 }]);
+  });
+
+  it("previews malformed chat elements without throwing and counts them as skipped (WR-02)", async () => {
+    const data = {
+      chats: [
+        { title: "Good", messages: [{ role: "user", content: "hi" }] },
+        null,
+        { title: "Bad", messages: {} },
+      ],
+    };
+
+    const result = await generateImportPreview(data);
+    const r = result as {
+      format: string;
+      chats: { title: string; messageCount: number }[];
+      warnings: { type: string; count: number }[];
+    };
+
+    expect(r.format).toBe("simmetric");
+    expect(r.chats).toEqual([{ title: "Good", messageCount: 1 }]);
+    expect(r.warnings).toEqual([{ type: "chats_skipped", count: 2 }]);
   });
 
   it("returns a simmetric preview (async, accepts options) with 0 chats for { chats: [] }", async () => {
