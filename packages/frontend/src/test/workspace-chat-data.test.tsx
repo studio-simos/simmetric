@@ -288,6 +288,127 @@ describe("WorkspaceChatDataTab — import", () => {
     expect(toastSuccess).not.toHaveBeenCalled();
   });
 
+  it("mostra i warning DLP e di salto del formato simmetric con soli conteggi", async () => {
+    const file = new File(["{}"], "export.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({
+        format: "simmetric",
+        chats: [{ title: "a", messageCount: 3 }],
+        warnings: [
+          { type: "dlp_redacted", count: 3 },
+          { type: "messages_skipped", count: 2 },
+          { type: "chats_skipped", count: 1 },
+        ],
+      }),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    expect(await screen.findByText("Formato rilevato: simmetric")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "3 elementi sensibili saranno mascherati dal DLP prima dell'importazione",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("2 messaggi saranno saltati (ruolo o contenuto non supportato)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1 chat vuote saranno saltate")).toBeInTheDocument();
+    expect(screen.queryByText(/struttura non valida/i)).not.toBeInTheDocument();
+  });
+
+  it("un tipo di warning sconosciuto usa il warning generico, non la struttura non valida", async () => {
+    const file = new File(["{}"], "export.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({
+        format: "simmetric",
+        chats: [{ title: "a", messageCount: 1 }],
+        warnings: [{ type: "future_warning", count: 4 }],
+      }),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    expect(await screen.findByText("4 elementi saranno saltati")).toBeInTheDocument();
+    expect(screen.queryByText(/struttura non valida/i)).not.toBeInTheDocument();
+  });
+
+  it("non renderizza i warning con conteggio zero", async () => {
+    const file = new File(["{}"], "export.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({
+        format: "simmetric",
+        chats: [{ title: "a", messageCount: 1 }],
+        warnings: [
+          { type: "dlp_redacted", count: 0 },
+          { type: "chats_skipped", count: 0 },
+        ],
+      }),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    expect(await screen.findByText("Formato rilevato: simmetric")).toBeInTheDocument();
+    expect(screen.queryByText(/mascherati dal DLP/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/chat vuote saranno saltate/i)).not.toBeInTheDocument();
+  });
+
+  it("attachments_skipped interpola il conteggio allegati", async () => {
+    const file = new File(["{}"], "export.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({
+        format: "chatgpt",
+        chats: [{ title: "a", messageCount: 1 }],
+        warnings: [{ type: "attachments_skipped", count: 2 }],
+      }),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    expect(
+      await screen.findByText("2 allegati saranno saltati (importazione solo testo)"),
+    ).toBeInTheDocument();
+  });
+
+  it("invalid_structure continua a usare il warning di struttura non valida", async () => {
+    const file = new File(["{}"], "export.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({
+        format: "simmetric",
+        chats: [{ title: "a", messageCount: 1 }],
+        warnings: [{ type: "invalid_structure", count: 5 }],
+      }),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    expect(
+      await screen.findByText("5 chat hanno una struttura non valida e saranno saltate"),
+    ).toBeInTheDocument();
+  });
+
+  it("un export simmetric vuoto mostra il badge, zeri e conferma disabilitata", async () => {
+    const file = new File(["{}"], "empty.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({ format: "simmetric", chats: [], warnings: [] }),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    expect(await screen.findByText("Formato rilevato: simmetric")).toBeInTheDocument();
+    expect(
+      screen.getByText("0 chat trovate con 0 messaggi in totale"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Importa 0 chat" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Annulla" })).toBeEnabled();
+  });
+
   it("senza workspace:write mostra solo l'esportazione e nessun controllo di import", () => {
     renderTab(false);
 

@@ -10,6 +10,7 @@ import {
   downloadChatFile,
   exportFilenameFor,
   filenameFromContentDisposition,
+  importWarningKey,
   normalizeChatImportPreview,
   normalizeChatImportResult,
 } from "@/lib/chat-transfer";
@@ -160,6 +161,33 @@ describe("downloadChatFile", () => {
     await expect(downloadChatFile(download, CHAT)).rejects.toThrow("network");
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(downloadedNames).toEqual([]);
+  });
+});
+
+describe("importWarningKey", () => {
+  it("mappa ogni tipo noto alla propria chiave", () => {
+    expect(importWarningKey("attachments_skipped")).toBe(
+      "knowledge.workspaces.chatData.importWarningAttachments",
+    );
+    expect(importWarningKey("messages_skipped")).toBe(
+      "knowledge.workspaces.chatData.importWarningMessagesSkipped",
+    );
+    expect(importWarningKey("chats_skipped")).toBe(
+      "knowledge.workspaces.chatData.importWarningChatsSkipped",
+    );
+    expect(importWarningKey("dlp_redacted")).toBe(
+      "knowledge.workspaces.chatData.importWarningDlp",
+    );
+    expect(importWarningKey("invalid_structure")).toBe(
+      "knowledge.workspaces.chatData.importInvalidWarning",
+    );
+  });
+
+  it("un tipo sconosciuto ricade sul warning generico", () => {
+    expect(importWarningKey("some_future_warning")).toBe(
+      "knowledge.workspaces.chatData.importWarningOther",
+    );
+    expect(importWarningKey("")).toBe("knowledge.workspaces.chatData.importWarningOther");
   });
 });
 

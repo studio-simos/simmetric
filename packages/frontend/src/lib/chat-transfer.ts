@@ -97,6 +97,28 @@ export async function downloadChatFile(
 }
 
 /**
+ * Map a server warning `type` to its localized count-only sentence key.
+ * Unknown types forward-compatibly fall back to the generic warning; only
+ * `invalid_structure` maps to the invalid-structure copy.
+ */
+export function importWarningKey(type: string): string {
+  switch (type) {
+    case "attachments_skipped":
+      return "knowledge.workspaces.chatData.importWarningAttachments";
+    case "messages_skipped":
+      return "knowledge.workspaces.chatData.importWarningMessagesSkipped";
+    case "chats_skipped":
+      return "knowledge.workspaces.chatData.importWarningChatsSkipped";
+    case "dlp_redacted":
+      return "knowledge.workspaces.chatData.importWarningDlp";
+    case "invalid_structure":
+      return "knowledge.workspaces.chatData.importInvalidWarning";
+    default:
+      return "knowledge.workspaces.chatData.importWarningOther";
+  }
+}
+
+/**
  * `POST …/chats/import/preview` answers
  * `{ format, chats: [{ title, messageCount }], warnings: [{ type, count }] }`.
  * A reply that is not that shape is `null` — returning zeros would turn "I

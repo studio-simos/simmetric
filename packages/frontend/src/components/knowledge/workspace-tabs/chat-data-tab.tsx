@@ -20,6 +20,7 @@ import { ApiError, apiDownload, apiUpload } from "@/lib/api";
 import {
   buildImportForm,
   filenameFromContentDisposition,
+  importWarningKey,
   normalizeChatImportPreview,
   normalizeChatImportResult,
   triggerDownload,
@@ -247,17 +248,24 @@ export function WorkspaceChatDataTab({
                     messages: preview.messages,
                   })}
                 </p>
-                {preview.warnings.map((warning, index) => (
-                  <p key={`${warning.type}-${index}`} className="text-xs text-amber-500">
-                    {warning.type === "attachments_skipped"
-                      ? t("knowledge.workspaces.chatData.importWarningAttachments", {
-                          attachments: warning.count,
-                        })
-                      : t("knowledge.workspaces.chatData.importInvalidWarning", {
-                          chats: warning.count,
-                        })}
-                  </p>
-                ))}
+                {preview.warnings
+                  .filter((warning) => warning.count > 0)
+                  .map((warning, index) => {
+                    const values =
+                      warning.type === "attachments_skipped"
+                        ? { attachments: warning.count }
+                        : warning.type === "invalid_structure"
+                          ? { chats: warning.count }
+                          : { count: warning.count };
+                    return (
+                      <p
+                        key={`${warning.type}-${index}`}
+                        className="text-xs text-amber-500"
+                      >
+                        {t(importWarningKey(warning.type), values)}
+                      </p>
+                    );
+                  })}
               </div>
 
               {errorNotice}
@@ -270,8 +278,8 @@ export function WorkspaceChatDataTab({
                   type="button"
                   size="sm"
                   onClick={() => void confirmImport()}
-                  disabled={importing}
-                  autoFocus
+                  disabled={importing || preview.chats === 0}
+                  autoFocus={preview.chats > 0}
                 >
                   {t("knowledge.workspaces.chatData.importConfirm", {
                     chats: preview.chats,
