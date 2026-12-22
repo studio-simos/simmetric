@@ -57,14 +57,7 @@ jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  getSetting: jest.fn((key: string) => ({
-    value:
-      key === "ADMIN_PRIVACY_MODE"
-        ? "explicit"
-        : key === "WORKSPACE_ROLE_ENFORCEMENT"
-          ? "false"
-          : "",
-  })),
+  getSetting: jest.fn(),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -84,8 +77,11 @@ import {
   noDocReadUser,
 } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
+import { getSetting } from "../services/systemConfigService";
 
 const app = createApp();
+
+let privacyMode = "explicit";
 
 const DOC_ID = "doc-read-001";
 const WS_ID = "ws-1";
@@ -115,6 +111,15 @@ const errorEnvelopeWithoutRequestId = (body: any) => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  privacyMode = "explicit";
+  (getSetting as jest.Mock).mockImplementation((key: string) => ({
+    value:
+      key === "ADMIN_PRIVACY_MODE"
+        ? privacyMode
+        : key === "WORKSPACE_ROLE_ENFORCEMENT"
+          ? "false"
+          : "",
+  }));
 
   (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
     const id = args?.where?.id;
@@ -208,6 +213,124 @@ describe("RBAC-01 — document:read gate on the four document GET routes", () =>
       .set("Authorization", `Bearer ${adminToken}`);
     expect(allowed.status).toBe(200);
     expect(allowed.body.id).toBe(DOC_ID);
+  });
+
+  it("explicit and none-mode admin denials are byte-identical to an unknown-document 404", async () => {
+    const token = generateTestToken(adminUser.id);
+
+    (prisma.document.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const unknown = await request(app)
+      .get(`/api/documents/${DOC_ID}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(unknown.status).toBe(404);
+
+    privacyMode = "explicit";
+    const explicit = await request(app)
+      .get(`/api/documents/${DOC_ID}`)
+      .set("Authorization", `Bearer ${token}`);
+    privacyMode = "none";
+    const none = await request(app)
+      .get(`/api/documents/${DOC_ID}`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body.error.code).toBe("document_not_found");
+    expect(none.status).toBe(explicit.status);
+    expect(errorEnvelopeWithoutRequestId(none.body)).toEqual(
+      errorEnvelopeWithoutRequestId(explicit.body),
+    );
+    expect(errorEnvelopeWithoutRequestId(explicit.body)).toEqual(
+      errorEnvelopeWithoutRequestId(unknown.body),
+    );
+  });
+
+  it("granted admin reads document detail in explicit and none", async () => {
+    const token = generateTestToken(adminUser.id);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: adminUser.id,
+      workspaceId: WS_ID,
+      role: "viewer",
+    });
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(app)
+        .get(`/api/documents/${DOC_ID}`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(DOC_ID);
+    }
+  });
+
+  it("owner non-admin reads document detail in explicit and none", async () => {
+    const token = generateTestToken(regularUser.id);
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...documentFixture,
+      workspace: {
+        ...documentFixture.workspace,
+        project: { id: PROJECT_ID, createdBy: regularUser.id },
+      },
+    });
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(app)
+        .get(`/api/documents/${DOC_ID}`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(DOC_ID);
+    }
+  });
+
+  it("full-mode admin bypasses the grant checks on document detail (legacy)", async () => {
+    const token = generateTestToken(adminUser.id);
+    privacyMode = "full";
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(DOC_ID);
+  });
+
+  it("explicit and none list filters are identical (three access OR arms), granted admin included", async () => {
+    privacyMode = "explicit";
+    await request(app)
+      .get("/api/documents")
+      .set("Authorization", `Bearer ${generateTestToken(regularUser.id)}`)
+      .expect(200);
+    const explicitArg = (prisma.document.findMany as jest.Mock).mock.calls[0][0] as any;
+
+    privacyMode = "none";
+    await request(app)
+      .get("/api/documents")
+      .set("Authorization", `Bearer ${generateTestToken(regularUser.id)}`)
+      .expect(200);
+    const noneArg = (prisma.document.findMany as jest.Mock).mock.calls[1][0] as any;
+    expect(noneArg.where).toEqual(explicitArg.where);
+
+    await request(app)
+      .get("/api/documents")
+      .set("Authorization", `Bearer ${generateTestToken(adminUser.id)}`)
+      .expect(200);
+    const adminNoneArg = (prisma.document.findMany as jest.Mock).mock.calls[2][0] as any;
+    expect(adminNoneArg.where).toEqual({
+      deletedAt: null,
+      OR: [
+        { workspace: { project: { createdBy: adminUser.id } } },
+        { workspace: { accessGrants: { some: { userId: adminUser.id } } } },
+        { workspace: { project: { accessGrants: { some: { userId: adminUser.id } } } } },
+      ],
+    });
+  });
+
+  it("full-mode admin list filter bypasses the grant arms (legacy)", async () => {
+    privacyMode = "full";
+    await request(app)
+      .get("/api/documents")
+      .set("Authorization", `Bearer ${generateTestToken(adminUser.id)}`)
+      .expect(200);
+    const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0] as any;
+    expect(arg.where).toEqual({ deletedAt: null });
   });
 
   it("builds the list filter with the documentAccessWhere OR arms and composes workspaceId", async () => {

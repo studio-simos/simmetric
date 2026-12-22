@@ -80,6 +80,21 @@ const mockedHybridSearch = hybridSearchWithRerank as unknown as jest.Mock;
 
 const WORKSPACE_ID = "ws-1";
 const USER_ID = "actor-274-09";
+const ADMIN_USER_ID = "admin-rag-274";
+const ADMIN_ACTOR_USER = {
+  id: ADMIN_USER_ID,
+  username: "admin",
+  roles: [
+    {
+      role: {
+        name: "admin",
+        permissions: [{ permissionName: "admin:settings" }],
+      },
+    },
+  ],
+  permissionOverrides: [],
+};
+let privacyMode: "full" | "explicit" | "none" = "explicit";
 const ALLOWED_DOC = "doc-allowed-274";
 const DENIED_FTS_DOC = "doc-denied-fts-274";
 const DENIED_VEC_DOC = "doc-denied-vec-274";
@@ -142,8 +157,9 @@ function allowOnlyAllowedDoc() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  privacyMode = "explicit";
   (getSetting as jest.Mock).mockImplementation((key: string) => {
-    if (key === "ADMIN_PRIVACY_MODE") return Promise.resolve({ key, value: "explicit" });
+    if (key === "ADMIN_PRIVACY_MODE") return Promise.resolve({ key, value: privacyMode });
     if (key === "rag_min_score_ratio") return Promise.resolve({ key, value: "0" });
     return Promise.resolve({ key, value: "" });
   });
@@ -293,6 +309,121 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(result.sources![0]!.documentId).toBe(ARCHIVE_DOC);
     expect(result.data as string).toContain("FALLBACK-ARCHIVE-CONTENT");
     expect(prisma.document.findMany).not.toHaveBeenCalled();
+  });
+
+  it("explicit and none-mode admins without a grant drop ungranted workspace hits identically", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(ADMIN_ACTOR_USER);
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([]);
+    mockedHybridSearch.mockResolvedValue([
+      makeWorkspaceResult("admin-denied", ALLOWED_DOC, "fts", "SECRET-ADMIN-CONTENT"),
+    ]);
+
+    const skill = getSkill("rag_search");
+    if (!skill) throw new Error("rag_search skill not registered");
+
+    privacyMode = "explicit";
+    const explicit = (await skill.execute(
+      baseParams({ userId: ADMIN_USER_ID }),
+    )) as SkillResult;
+    privacyMode = "none";
+    const none = (await skill.execute(
+      baseParams({ userId: ADMIN_USER_ID }),
+    )) as SkillResult;
+
+    expect(explicit.success).toBe(true);
+    expect(none.success).toBe(true);
+    expect(explicit.sources).toHaveLength(0);
+    expect(none.sources).toHaveLength(0);
+    expect(none.data).toEqual(explicit.data);
+
+    const explicitArg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
+    const noneArg = (prisma.document.findMany as jest.Mock).mock.calls[1][0];
+    expect(noneArg.where).toEqual(explicitArg.where);
+    // Admin terminal scope → literal self id in the creator arm, plus grant arms.
+    expect(explicitArg.where.AND[1]).toEqual({
+      deletedAt: null,
+      OR: [
+        { workspace: { project: { createdBy: ADMIN_USER_ID } } },
+        { workspace: { accessGrants: { some: { userId: ADMIN_USER_ID } } } },
+        { workspace: { project: { accessGrants: { some: { userId: ADMIN_USER_ID } } } } },
+      ],
+    });
+  });
+
+  it("a granted admin includes the document in explicit and none", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(ADMIN_ACTOR_USER);
+    (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
+      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
+      const accessArm = where?.AND?.[1];
+      const grantArm = accessArm?.OR?.[1]?.workspace?.accessGrants?.some;
+      if (grantArm?.userId !== ADMIN_USER_ID) return Promise.resolve([]);
+      return Promise.resolve(requested.map((id) => ({ id })));
+    });
+    mockedHybridSearch.mockResolvedValue([
+      makeWorkspaceResult("admin-granted", ALLOWED_DOC, "both", "GRANTED-CONTENT"),
+    ]);
+
+    const skill = getSkill("rag_search");
+    if (!skill) throw new Error("rag_search skill not registered");
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const result = (await skill.execute(
+        baseParams({ userId: ADMIN_USER_ID }),
+      )) as SkillResult;
+      expect(result.success).toBe(true);
+      expect(result.sources).toHaveLength(1);
+      expect(result.sources![0]!.documentId).toBe(ALLOWED_DOC);
+      expect(result.data as string).toContain("GRANTED-CONTENT");
+    }
+  });
+
+  it("an owner non-admin keeps the document in explicit and none", async () => {
+    (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
+      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
+      const accessArm = where?.AND?.[1];
+      const ownerArm = accessArm?.OR?.[0]?.workspace?.project?.createdBy?.in ?? [];
+      if (!ownerArm.includes(USER_ID)) return Promise.resolve([]);
+      return Promise.resolve(requested.map((id) => ({ id })));
+    });
+    mockedHybridSearch.mockResolvedValue([
+      makeWorkspaceResult("owner-doc", ALLOWED_DOC, "both", "OWNER-CONTENT"),
+    ]);
+
+    const skill = getSkill("rag_search");
+    if (!skill) throw new Error("rag_search skill not registered");
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const result = (await skill.execute(baseParams())) as SkillResult;
+      expect(result.success).toBe(true);
+      expect(result.sources).toHaveLength(1);
+      expect(result.data as string).toContain("OWNER-CONTENT");
+    }
+  });
+
+  it("full-mode admin bypasses the document access arms (legacy)", async () => {
+    privacyMode = "full";
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(ADMIN_ACTOR_USER);
+    (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
+      const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
+      return Promise.resolve(requested.map((id) => ({ id })));
+    });
+    mockedHybridSearch.mockResolvedValue([
+      makeWorkspaceResult("admin-full", ALLOWED_DOC, "both", "FULL-CONTENT"),
+    ]);
+
+    const skill = getSkill("rag_search");
+    if (!skill) throw new Error("rag_search skill not registered");
+    const result = (await skill.execute(
+      baseParams({ userId: ADMIN_USER_ID }),
+    )) as SkillResult;
+
+    expect(result.success).toBe(true);
+    expect(result.sources).toHaveLength(1);
+    expect(result.data as string).toContain("FULL-CONTENT");
+    const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
+    expect(arg.where.AND[1]).toEqual({ deletedAt: null });
   });
 
   it("fails closed when the document access query throws: workspace results dropped, archive results kept, warn logged", async () => {

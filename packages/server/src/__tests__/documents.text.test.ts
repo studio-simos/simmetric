@@ -36,10 +36,7 @@ jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/systemConfigService", () => ({
   seedConfigDefaults: jest.fn(),
-  // Phase 274 (D-07): ADMIN_PRIVACY_MODE explicit for the shared access layer.
-  getSetting: jest.fn((key: string) => ({
-    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "",
-  })),
+  getSetting: jest.fn(),
 }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
@@ -51,10 +48,14 @@ import {
   regularUser,
   regularUserWithWorkspaceAccess,
   regularUserWithoutWorkspaceAccess,
+  adminUser,
 } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
+import { getSetting } from "../services/systemConfigService";
 
 const app = createApp();
+
+let privacyMode = "explicit";
 
 const DOC_ID = "doc-text-001";
 const WS_ID = "ws-1";
@@ -81,12 +82,17 @@ const documentWithChunks = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  privacyMode = "explicit";
+  (getSetting as jest.Mock).mockImplementation((key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? privacyMode : "",
+  }));
 
   (prisma.user.findUnique as jest.Mock).mockImplementation((args: any) => {
     const id = args?.where?.id;
     if (id === regularUser.id) return Promise.resolve(regularUser);
     if (id === regularUserWithWorkspaceAccess.id) return Promise.resolve(regularUserWithWorkspaceAccess);
     if (id === regularUserWithoutWorkspaceAccess.id) return Promise.resolve(regularUserWithoutWorkspaceAccess);
+    if (id === adminUser.id) return Promise.resolve(adminUser);
     return Promise.resolve(null);
   });
 
@@ -164,6 +170,78 @@ describe("GET /api/documents/:documentId/text — document text endpoint (DOC-01
 
     expect(res.status).toBe(200);
     expect(res.body.text).toBe("first chunk\n\nmiddle chunk\n\nsecond chunk");
+  });
+
+  it("explicit and none-mode admins without a grant match the unknown-id 404 document_not_found", async () => {
+    const token = generateTestToken(adminUser.id);
+    const strip = (body: any) => {
+      const { requestId, ...rest } = body?.error ?? {};
+      return rest;
+    };
+
+    (prisma.document.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    const unknown = await request(app)
+      .get(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(unknown.status).toBe(404);
+
+    privacyMode = "explicit";
+    const explicit = await request(app)
+      .get(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`);
+    privacyMode = "none";
+    const none = await request(app)
+      .get(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(explicit.status).toBe(404);
+    expect(explicit.body.error.code).toBe("document_not_found");
+    expect(none.status).toBe(explicit.status);
+    expect(strip(none.body)).toEqual(strip(explicit.body));
+    expect(strip(explicit.body)).toEqual(strip(unknown.body));
+  });
+
+  it("granted admin reads document text in explicit and none", async () => {
+    const token = generateTestToken(adminUser.id);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: adminUser.id,
+      workspaceId: WS_ID,
+      role: "viewer",
+    });
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(app)
+        .get(`/api/documents/${DOC_ID}/text`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(res.status).toBe(200);
+      expect(res.body.text).toBe("first chunk\n\nmiddle chunk\n\nsecond chunk");
+    }
+  });
+
+  it("owner non-admin reads document text in explicit and none", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...documentWithChunks,
+      workspace: { ...documentWithChunks.workspace, project: { id: PROJECT_ID, createdBy: regularUser.id } },
+    });
+
+    for (const mode of ["explicit", "none"] as const) {
+      privacyMode = mode;
+      const res = await request(app)
+        .get(`/api/documents/${DOC_ID}/text`)
+        .set("Authorization", `Bearer ${generateTestToken(regularUser.id)}`);
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("full-mode admin bypasses the workspace grant on document text (legacy)", async () => {
+    privacyMode = "full";
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    const res = await request(app)
+      .get(`/api/documents/${DOC_ID}/text`)
+      .set("Authorization", `Bearer ${generateTestToken(adminUser.id)}`);
+    expect(res.status).toBe(200);
   });
 });
 
