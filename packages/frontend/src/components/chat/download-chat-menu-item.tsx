@@ -23,8 +23,12 @@ export function DownloadChatMenuItem({
   const { t } = useTranslation();
 
   return (
-    <DropdownMenuItem disabled={downloading} onSelect={onDownload}>
-      <Download className="h-4 w-4" />
+    <DropdownMenuItem
+      className="whitespace-nowrap"
+      disabled={downloading}
+      onSelect={onDownload}
+    >
+      <Download className="h-4 w-4" aria-hidden="true" />
       {downloading ? t("sidebar.thread.downloading") : t("sidebar.thread.download")}
     </DropdownMenuItem>
   );

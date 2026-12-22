@@ -95,11 +95,14 @@ afterEach(() => {
 });
 
 describe("DownloadChatMenuItem", () => {
-  it("renders the idle Italian label with a decorative icon and no link", async () => {
+  it("renders the idle Italian label on one line with a decorative icon and no link", async () => {
     renderItem();
 
     const item = await screen.findByRole("menuitem", { name: "Scarica chat" });
-    expect(item.querySelector("svg")).not.toBeNull();
+    const icon = item.querySelector("svg");
+    expect(icon).not.toBeNull();
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+    expect(item).toHaveClass("whitespace-nowrap");
     expect(item.closest("a")).toBeNull();
     expect(item.tagName).not.toBe("A");
     expect(item).not.toHaveAttribute("aria-disabled", "true");
@@ -127,6 +130,7 @@ describe("DownloadChatMenuItem", () => {
     const busy = await screen.findByRole("menuitem", { name: "Download in corso…" });
     expect(busy).toHaveAttribute("aria-disabled", "true");
     expect(busy).toHaveAttribute("data-disabled");
+    expect(busy).toHaveClass("whitespace-nowrap");
 
     await act(async () => {
       fireEvent.click(busy);

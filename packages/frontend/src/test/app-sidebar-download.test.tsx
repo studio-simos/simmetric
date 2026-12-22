@@ -63,6 +63,8 @@ describe("app sidebar single-chat download", () => {
     expect(menuItem).not.toContain("apiDownload");
     expect(menuItem).not.toContain("downloadChatFile");
     expect(menuItem).not.toContain("toast.error");
+    expect(menuItem).toContain("whitespace-nowrap");
+    expect(menuItem).toContain('aria-hidden="true"');
   });
 
   it("places the download item after Remove from folder and before Delete", () => {
