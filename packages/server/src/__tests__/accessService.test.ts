@@ -135,6 +135,7 @@ beforeEach(() => {
   (prisma.document.findFirst as jest.Mock).mockResolvedValue(undefined);
   (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
   (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
   mockedResolveRole.mockResolvedValue(null);
 });
 
@@ -645,6 +646,214 @@ describe("assertDocumentAccess", () => {
       },
     };
     (prisma.document.findFirst as jest.Mock).mockResolvedValue(foreignDoc);
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+  });
+});
+
+describe("Phase 278 — document role ACL (assertDocumentAccess)", () => {
+  const foreignDoc = {
+    id: "doc-1",
+    workspaceId: WORKSPACE_ID,
+    name: "doc",
+    deletedAt: null,
+    aclMode: "workspace",
+    workspace: {
+      id: WORKSPACE_ID,
+      projectId: PROJECT_ID,
+      project: { id: PROJECT_ID, createdBy: "someone-else" },
+    },
+  };
+  const rolesDoc = { ...foreignDoc, aclMode: "roles" };
+
+  async function grantWorkspace() {
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: USER_ID,
+      workspaceId: WORKSPACE_ID,
+      role: "viewer",
+    });
+  }
+
+  it("workspace mode ignores ACL rows and allows an existing grant", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(foreignDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "owner" }]);
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toEqual(foreignDoc);
+    expect(prisma.documentRoleAccess.findMany).not.toHaveBeenCalled();
+  });
+
+  it("roles mode with zero ACL rows fails closed for a granted non-creator", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
+    mockedResolveRole.mockResolvedValue("owner");
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+  });
+
+  it("roles + viewer row admits viewer, editor and owner", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "viewer" }]);
+
+    for (const role of ["viewer", "editor", "owner"] as const) {
+      const ctx = await regularCtx();
+      mockedResolveRole.mockResolvedValue(role);
+      await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toEqual(rolesDoc);
+    }
+  });
+
+  it("roles + editor row admits editor/owner and denies viewer", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "editor" }]);
+
+    const ctx = await regularCtx();
+    mockedResolveRole.mockResolvedValue("viewer");
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+
+    for (const role of ["editor", "owner"] as const) {
+      mockedResolveRole.mockResolvedValue(role);
+      await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toEqual(rolesDoc);
+    }
+  });
+
+  it("roles + owner row admits owner only", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "owner" }]);
+
+    const ctx = await regularCtx();
+    for (const role of ["viewer", "editor"] as const) {
+      mockedResolveRole.mockResolvedValue(role);
+      await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+    }
+    mockedResolveRole.mockResolvedValue("owner");
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toEqual(rolesDoc);
+  });
+
+  it("ProjectAccess behaves as editor for ACL rank matching", async () => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue({ projectId: PROJECT_ID });
+    mockedResolveRole.mockResolvedValue("editor");
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "editor" }]);
+
+    const ctx = await regularCtx();
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toEqual(rolesDoc);
+
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "owner" }]);
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+  });
+
+  it("creator is allowed even with an empty roles ACL", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...rolesDoc,
+      workspace: {
+        ...rolesDoc.workspace,
+        project: { id: PROJECT_ID, createdBy: USER_ID },
+      },
+    });
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeTruthy();
+    expect(mockedResolveRole).not.toHaveBeenCalled();
+  });
+
+  it("full-mode admin bypasses the ACL even with empty roles", async () => {
+    const ctx = await adminCtx("full");
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toEqual(rolesDoc);
+    expect(prisma.workspaceAccess.findFirst).not.toHaveBeenCalled();
+    expect(prisma.documentRoleAccess.findMany).not.toHaveBeenCalled();
+  });
+
+  it("explicit-mode admin with a workspace viewer grant is filtered by the ACL like any grantee", async () => {
+    const ctx = await adminCtx("explicit");
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: ADMIN_ID,
+      workspaceId: WORKSPACE_ID,
+      role: "viewer",
+    });
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "editor" }]);
+    mockedResolveRole.mockResolvedValue("viewer");
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+    expect(mockedResolveRole).toHaveBeenCalledWith(ADMIN_ID, WORKSPACE_ID, ctx.actor.user, {
+      skipAdminBypass: true,
+    });
+  });
+
+  it("a null effective role denies even when a matching ACL row exists", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "viewer" }]);
+    mockedResolveRole.mockResolvedValue(null);
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+  });
+
+  it.each(["admin", "bogus", "Viewer"])(
+    "ignores an unknown persisted ACL row role (%s)",
+    async (role) => {
+      const ctx = await regularCtx();
+      (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+      await grantWorkspace();
+      (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role }]);
+      mockedResolveRole.mockResolvedValue("owner");
+
+      await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+    },
+  );
+
+  it("denies an admin-typed effective role in the ACL check (admin is not an ACL role)", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "viewer" }]);
+    mockedResolveRole.mockResolvedValue("admin");
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+  });
+
+  it("dual-grant WorkspaceAccess viewer + ProjectAccess is denied an editor-row ACL document", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({ role: "viewer" });
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue({ projectId: PROJECT_ID });
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "editor" }]);
+    // resolveWorkspaceRole: WorkspaceAccess row shadows ProjectAccess → viewer.
+    mockedResolveRole.mockResolvedValue("viewer");
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
+  });
+
+  it("dual-grant WorkspaceAccess editor + ProjectAccess is allowed an editor-row ACL document", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({ role: "editor" });
+    (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue({ projectId: PROJECT_ID });
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "editor" }]);
+    mockedResolveRole.mockResolvedValue("editor");
+
+    await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toEqual(rolesDoc);
+  });
+
+  it("soft-deleted workspace denies even with a present grant and viewer ACL row", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue(rolesDoc);
+    await grantWorkspace();
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "viewer" }]);
+    // resolveWorkspaceRole scopes soft-deleted workspaces out → null.
+    mockedResolveRole.mockResolvedValue(null);
+
     await expect(assertDocumentAccess(ctx, "doc-1")).resolves.toBeNull();
   });
 });

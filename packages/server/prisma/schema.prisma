@@ -865,6 +865,11 @@ model Document {
   /// first scan is enqueued ("clean" = completed with zero entities; the
   /// marker column above is the idempotency truth, this string is UX state).
   dlpScanState String?
+  /// Phase 278 (D-01/D-02): per-document ACL mode marker — "workspace" (default,
+  /// visible to existing workspace/project grants, ACL rows ignored) | "roles"
+  /// (visible only to actors matching a DocumentRoleAccess row; empty rows is
+  /// fail-closed, never a fallback to workspace).
+  aclMode        String    @default("workspace")
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -875,6 +880,8 @@ model Document {
   // Phase 192 (D-04): entity mapping rows — onDelete: Cascade via DlpEntity
   // FK (document purge removes its encrypted entity rows; no orphan PII).
   dlpEntities DlpEntity[]
+  // Phase 278 (D-01): per-role ACL rows — cascade on document deletion.
+  roleAccess DocumentRoleAccess[]
 
   // Phase 182 (SAAS-01b): org-lookup index on the M2 column (drift-locked, see
   // the project_access note).
@@ -884,6 +891,22 @@ model Document {
   // Composite index so the history does not degrade to a larger scan as it grows.
   @@index([workspaceId, dlpScannedAt])
   @@map("documents")
+}
+
+// Phase 278 (D-01/D-03): per-document, per-role ACL grant. `role` is
+// enum-as-string "viewer" | "editor" | "owner" (never "admin" — admin is
+// governed by ADMIN_PRIVACY_MODE / bypassAdmin, D-04). Additive table; no
+// backfill: existing documents stay aclMode="workspace" with zero rows.
+model DocumentRoleAccess {
+  documentId String
+  role       String   // "viewer" | "editor" | "owner" — NOT "admin"
+  createdAt  DateTime @default(now())
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, role])
+  @@index([documentId])
+  @@map("document_role_access")
 }
 
 model DocumentChunk {

@@ -137,6 +137,7 @@ beforeEach(() => {
   });
   (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
   (prisma.projectAccess.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
 });
 
 describe("RBAC-01 — document:read gate on the four document GET routes", () => {
@@ -382,6 +383,95 @@ describe("RBAC-01 — document:read gate on the four document GET routes", () =>
       );
     },
   );
+});
+
+describe("Phase 278 — document role ACL route parity (detail + text)", () => {
+  const detailPath = `/api/documents/${DOC_ID}`;
+  const textPath = `/api/documents/${DOC_ID}/text`;
+
+  it.each([detailPath, textPath])(
+    "returns the canonical 404 envelope for a roles-empty document, byte-identical to a missing id on %s",
+    async (path) => {
+      const token = generateTestToken(regularUser.id);
+      const missingId = "00000000-0000-4000-8000-000000000999";
+
+      // Missing document baseline.
+      (prisma.document.findFirst as jest.Mock).mockResolvedValueOnce(null);
+      const missing = await request(app)
+        .get(path.replace(DOC_ID, missingId))
+        .set("Authorization", `Bearer ${token}`)
+        .expect(404);
+
+      // Existing document in roles mode with zero ACL rows; the actor holds a
+      // workspace viewer grant so the base grant passes and only the ACL denies.
+      (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+        userId: regularUser.id,
+        workspaceId: WS_ID,
+        role: "viewer",
+      });
+      (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
+      (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+        ...documentFixture,
+        aclMode: "roles",
+      });
+      const denied = await request(app)
+        .get(path)
+        .set("Authorization", `Bearer ${token}`)
+        .expect(404);
+
+      expect(denied.body.error.code).toBe("document_not_found");
+      expect(denied.body.error.message).toBe("Document not found");
+      expect(errorEnvelopeWithoutRequestId(denied.body)).toEqual(
+        errorEnvelopeWithoutRequestId(missing.body),
+      );
+    },
+  );
+
+  it("creator still gets 200 on a roles-empty document (detail and text)", async () => {
+    const token = generateTestToken(regularUser.id);
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...documentFixture,
+      aclMode: "roles",
+      workspace: {
+        ...documentFixture.workspace,
+        project: { id: PROJECT_ID, createdBy: regularUser.id },
+      },
+    });
+
+    const detail = await request(app)
+      .get(detailPath)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(detail.body.id).toBe(DOC_ID);
+
+    const text = await request(app)
+      .get(textPath)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(text.body.name).toBe("readable.md");
+  });
+
+  it("workspace-mode document access is unchanged (rows ignored, grant allows)", async () => {
+    const token = generateTestToken(regularUser.id);
+    (prisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue({
+      userId: regularUser.id,
+      workspaceId: WS_ID,
+      role: "viewer",
+    });
+    (prisma.documentRoleAccess.findMany as jest.Mock).mockResolvedValue([{ role: "owner" }]);
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      ...documentFixture,
+      aclMode: "workspace",
+    });
+
+    const detail = await request(app)
+      .get(detailPath)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(detail.body.id).toBe(DOC_ID);
+    expect(prisma.documentRoleAccess.findMany).not.toHaveBeenCalled();
+  });
 });
 
 describe("collector-secret GET /api/documents/:documentId/status — unchanged pre-auth contract", () => {

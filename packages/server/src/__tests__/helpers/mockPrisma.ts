@@ -515,6 +515,17 @@ export function createMockPrisma() {
       delete: jest.fn(),
       deleteMany: jest.fn(),
     },
+    // Phase 278 (D-01): the per-role document ACL delegate — accessService's
+    // assertDocumentAccess reads rows in `roles` mode; the ACL route replaces
+    // rows transactionally.
+    documentRoleAccess: {
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      createMany: jest.fn(async () => ({ count: 0 })),
+      deleteMany: jest.fn(async () => ({ count: 0 })),
+    },
     uploadDraft: {
       // Phase 211 (DOCS-01, D-02): draft-arm pins — dispatchRagLeg persists
       // the soft FK via uploadDraft.update; stage/rename suites mock deeper.

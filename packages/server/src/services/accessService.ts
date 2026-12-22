@@ -85,6 +85,41 @@ export type DocumentAccessResult = DocumentWithWorkspace & {
 };
 
 /**
+ * Phase 278 (D-03): role hierarchy ranks for per-document ACL rows —
+ * viewer ⊂ editor ⊂ owner. `admin` is deliberately absent: admin access is
+ * governed by ADMIN_PRIVACY_MODE (`ctx.bypassAdmin` in `full` mode), never by
+ * an ACL row.
+ */
+const ACL_ROLE_RANK = { viewer: 1, editor: 2, owner: 3 } as const;
+type AclRole = keyof typeof ACL_ROLE_RANK;
+
+function isAclRole(value: string): value is AclRole {
+  return Object.prototype.hasOwnProperty.call(ACL_ROLE_RANK, value);
+}
+
+/**
+ * Phase 278 (D-01/D-02/D-03): evaluate per-document ACL rows against the
+ * actor's effective workspace role. Fail-closed: empty rows (the explicit
+ * `roles` + `[]` state), a null effective role (no workspace/project grant or
+ * a soft-deleted workspace) and an admin/unrecognised effective role all deny.
+ * Otherwise a row of rank R admits an actor whose effective role rank is >= R
+ * (viewer admits any role, editor admits editor/owner, owner admits owner).
+ * Unknown persisted row roles are ignored.
+ */
+function aclAllows(
+  effectiveRole: WorkspaceRole | null,
+  rows: Array<{ role: string }>,
+): boolean {
+  if (rows.length === 0) return false;
+  if (effectiveRole === null || effectiveRole === "admin") return false;
+  if (!isAclRole(effectiveRole)) return false;
+  const effectiveRank = ACL_ROLE_RANK[effectiveRole];
+  return rows.some(
+    (row) => isAclRole(row.role) && ACL_ROLE_RANK[row.role] <= effectiveRank,
+  );
+}
+
+/**
  * Read `ADMIN_PRIVACY_MODE` per request (no new caching; `getSetting` already
  * resolves DB > ENV > default). The seeded empty-string sentinel
  * (`CONFIG_DEFAULTS.ADMIN_PRIVACY_MODE = ""`) is the unconfigured default and
@@ -311,17 +346,36 @@ export async function assertDocumentAccess(
   const hasWorkspaceAccess = await prisma.workspaceAccess.findFirst({
     where: workspaceAccessWhere,
   });
-  if (hasWorkspaceAccess) return document;
 
-  const projectId = document.workspace?.projectId;
-  if (projectId) {
-    const hasProjectAccess = await prisma.projectAccess.findFirst({
-      where: { userId: ctx.actor.userId, projectId },
-    });
-    if (hasProjectAccess) return document;
+  let hasGrant = Boolean(hasWorkspaceAccess);
+  if (!hasGrant) {
+    const projectId = document.workspace?.projectId;
+    if (projectId) {
+      const hasProjectAccess = await prisma.projectAccess.findFirst({
+        where: { userId: ctx.actor.userId, projectId },
+      });
+      hasGrant = Boolean(hasProjectAccess);
+    }
   }
 
-  return null;
+  // No underlying workspace/project grant → deny before ACL evaluation.
+  if (!hasGrant) return null;
+
+  // Phase 278 (D-02): ACL rows are ignored unless the persisted marker is
+  // `roles`; workspace mode is byte-identical to the pre-278 grant semantics.
+  if (document.aclMode !== "roles") return document;
+
+  // Phase 278 (D-02/D-03/D-04): `roles` mode requires a compatible
+  // DocumentRoleAccess row. `resolveChatWorkspaceRole` delegates to
+  // `resolveWorkspaceRole` with `skipAdminBypass: !ctx.bypassAdmin`, so a
+  // WorkspaceAccess row shadows ProjectAccess and a soft-deleted workspace
+  // resolves null (deny). Empty rows fail closed (never workspace fallback).
+  const effectiveRole = await resolveChatWorkspaceRole(ctx, document.workspaceId);
+  const rows = await prisma.documentRoleAccess.findMany({
+    where: { documentId: document.id },
+    select: { role: true },
+  });
+  return aclAllows(effectiveRole, rows) ? document : null;
 }
 
 /**
