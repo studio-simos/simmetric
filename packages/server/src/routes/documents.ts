@@ -72,7 +72,7 @@ import { getStorageProvider } from "../services/storageProvider";
 // Phase 210 (FILEORG-01, D-05): central user-scoped key builder — the single
 // chokepoint for layout-v2 keys; direct-upload and replace mint via it.
 import { buildUserStorageKey } from "../services/storage/userStorageKeys";
-import { IngestStatusCallbackSchema, sanitizeFileName, bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
+import { IngestStatusCallbackSchema, sanitizeFileName, bulkDeleteDocumentsSchema, updateDocumentTextSchema, documentListQuerySchema, deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB, documentAclSchema } from "@simmetric-chat/shared";
 // Phase 192 (D-10): preview unmask query contract + entity-map re-composition.
 import { dlpUnmaskQuerySchema } from "@simmetric-chat/shared";
 import { buildRecompositionMap, entityClassesOf, hasResidualPlaceholder, deleteEntityMap } from "../services/dlpEntityService";
@@ -1240,6 +1240,137 @@ router.get("/:documentId/text", requirePermission("document:read"), async (req: 
       type: document.type,
       status: document.status,
     });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+/**
+ * @openapi
+ * /documents/:documentId/acl:
+ *   get:
+ *     tags: [Documents]
+ *     summary: Read a document's ACL mode and allowed workspace roles
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { name: documentId, in: path, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: "{ mode: 'workspace' | 'roles', roles: Array<'viewer' | 'editor' | 'owner'> }" }
+ *       401: { description: Authentication required }
+ *       403: { description: Missing document:read permission }
+ *       404: { description: Document not found (missing, soft-deleted, or inaccessible — non-enumerating) }
+ *   put:
+ *     tags: [Documents]
+ *     summary: Replace a document's ACL mode and allowed workspace roles transactionally
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { name: documentId, in: path, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [mode, roles]
+ *             additionalProperties: false
+ *             properties:
+ *               mode: { type: string, enum: [workspace, roles] }
+ *               roles: { type: array, items: { type: string, enum: [viewer, editor, owner] } }
+ *     responses:
+ *       200: { description: "Persisted ACL echo { mode, roles }" }
+ *       400: { description: Invalid request body }
+ *       401: { description: Authentication required }
+ *       403: { description: Missing document:write permission }
+ *       404: { description: Document not found (missing, soft-deleted, or inaccessible — non-enumerating) }
+ */
+// Phase 278 (D-12): per-document ACL administration. Canonical role order
+// mirrors the shared documentAclSchema transform (dedupe, viewer/editor/owner);
+// unknown persisted rows are ignored.
+const DOCUMENT_ACL_ROLE_ORDER = ["viewer", "editor", "owner"] as const;
+function canonicalizeDocumentAclRoles(
+  rows: Array<{ role: string }>,
+): Array<(typeof DOCUMENT_ACL_ROLE_ORDER)[number]> {
+  const present = new Set(rows.map((row) => row.role));
+  return DOCUMENT_ACL_ROLE_ORDER.filter((role) => present.has(role));
+}
+
+// GET /api/documents/:documentId/acl — read effective mode + roles
+router.get("/:documentId/acl", requirePermission("document:read"), async (req: Request, res: Response) => {
+  try {
+    // Phase 278 (D-12, D-05): same shared predicate as detail/text — an
+    // inaccessible document answers the identical non-enumerating 404.
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string);
+    if (!document) {
+      sendError(res, 404, "document_not_found", "Document not found");
+      return;
+    }
+
+    const row = await prisma.document.findUnique({
+      where: { id: document.id },
+      select: { aclMode: true, roleAccess: { select: { role: true } } },
+    });
+    const mode = row?.aclMode === "roles" ? "roles" : "workspace";
+    // D-12: in workspace mode the stored rows are ignored — never echo stale
+    // roles back to the caller.
+    const roles = mode === "roles" ? canonicalizeDocumentAclRoles(row?.roleAccess ?? []) : [];
+    res.json({ mode, roles });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+// PUT /api/documents/:documentId/acl — replace mode + rows transactionally
+router.put("/:documentId/acl", requirePermission("document:write"), async (req: Request, res: Response) => {
+  try {
+    const ctx = await resolveAccessContext({
+      userId: req.userId!,
+      user: req.user,
+      organizationId: req.organizationId,
+    });
+    const document = await assertDocumentAccess(ctx, req.params.documentId as string);
+    if (!document) {
+      sendError(res, 404, "document_not_found", "Document not found");
+      return;
+    }
+
+    const parsed = documentAclSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(res, 400, "invalid_body", "Invalid request body", parsed.error.flatten().fieldErrors);
+      return;
+    }
+
+    const effectiveMode = parsed.data.mode;
+    // Workspace mode ignores and clears any stored rows; roles mode persists
+    // the (canonicalized, deduped) list — including the explicit fail-closed [].
+    const effectiveRoles = effectiveMode === "roles" ? parsed.data.roles : [];
+
+    await prisma.$transaction(async (tx) => {
+      await tx.document.update({
+        where: { id: document.id },
+        data: { aclMode: effectiveMode },
+      });
+      await tx.documentRoleAccess.deleteMany({ where: { documentId: document.id } });
+      if (effectiveRoles.length > 0) {
+        await tx.documentRoleAccess.createMany({
+          data: effectiveRoles.map((role) => ({ documentId: document.id, role })),
+        });
+      }
+    });
+
+    // D-12 audit: only mode + role names — never document content or name.
+    // Awaited after the commit (AI-SPEC §6 disposition; eventLogService's
+    // never-throw contract keeps the PUT response independent of audit failure).
+    await logEvent("document", document.id, "document.acl_updated", req.userId!, {
+      mode: effectiveMode,
+      roles: effectiveRoles,
+    });
+
+    res.json({ mode: effectiveMode, roles: effectiveRoles });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
