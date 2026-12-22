@@ -442,6 +442,34 @@ describe("WorkspaceChatDataTab — import", () => {
     expect(screen.queryByText(/struttura non valida/i)).not.toBeInTheDocument();
   });
 
+  it("i warning di import sono paragrafi che vanno a capo dentro DialogContent (nessun nowrap)", async () => {
+    const file = new File(["{}"], "export.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({
+        format: "simmetric",
+        chats: [{ title: "a", messageCount: 3 }],
+        warnings: [{ type: "dlp_redacted", count: 3 }],
+      }),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    const warning = await screen.findByText(
+      "3 elementi sensibili saranno mascherati dal DLP prima dell'importazione",
+    );
+    expect(warning.tagName).toBe("P");
+    expect(warning).toHaveClass("text-xs", "text-amber-500");
+    expect(warning).not.toHaveClass("whitespace-nowrap");
+    expect(warning).not.toHaveClass("truncate");
+    expect(warning.parentElement).toHaveClass("space-y-2");
+
+    const dialog = warning.closest('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog).not.toHaveClass("whitespace-nowrap");
+    expect(dialog).not.toHaveClass("overflow-x-auto");
+  });
+
   it("un tipo di warning sconosciuto usa il warning generico, non la struttura non valida", async () => {
     const file = new File(["{}"], "export.json", { type: "application/json" });
     fetchMock.mockResolvedValue(
