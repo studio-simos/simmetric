@@ -37,6 +37,7 @@ const bruno: AdminUser = {
   createdAt: null,
   roles: [],
   permissions: [],
+  maxSponsoredUsers: null,
 };
 
 function renderDialog(handler: (url: string) => Response | undefined = () => undefined) {

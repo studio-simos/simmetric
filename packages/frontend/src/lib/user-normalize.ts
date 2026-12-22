@@ -38,6 +38,18 @@ function asStringList(value: unknown): string[] {
   return value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
 }
 
+/**
+ * Sponsorship ceiling: only a finite integer >= 0 survives. Null, absent,
+ * negative, fractional, non-numeric or non-finite stored values collapse to
+ * null — the client never invents a number (the fail-closed 0 lives on the
+ * server).
+ */
+function asCeiling(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
 export function normalizeAdminUser(raw: unknown): AdminUser | null {
   const record = asRecord(raw);
   if (!record) return null;
@@ -59,6 +71,7 @@ export function normalizeAdminUser(raw: unknown): AdminUser | null {
     createdAt: asTimestamp(record["createdAt"]),
     roles,
     permissions: asStringList(record["permissions"]),
+    maxSponsoredUsers: asCeiling(record["maxSponsoredUsers"]),
   };
 }
 

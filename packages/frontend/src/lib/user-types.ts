@@ -23,6 +23,8 @@ export interface AdminUser {
   createdAt: string | null;
   roles: UserRoleRef[];
   permissions: string[];
+  /** Maximum active sub-users this person can sponsor; null = fail-closed 0. */
+  maxSponsoredUsers: number | null;
 }
 
 export interface CreateUserInput {
@@ -37,6 +39,7 @@ export interface UpdateUserInput {
   id: string;
   username: string;
   email: string;
+  maxSponsoredUsers: number | null;
 }
 
 export interface UpdateUserRolesInput {

@@ -64,6 +64,7 @@ const bruno: AdminUser = {
   createdAt: "2026-02-11T10:00:00.000Z",
   roles: [{ id: "r1", name: "Amministratore", isDefault: true }],
   permissions: ["admin:settings"],
+  maxSponsoredUsers: null,
 };
 
 type Handler = (url: string, init: RequestInit) => Response | undefined;

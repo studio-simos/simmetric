@@ -54,6 +54,7 @@ router.get("/", authMiddleware, tenantContextMiddleware, async (req, res) => {
         lastName: true,
         avatar: true,
         customInstructions: true,
+        maxSponsoredUsers: true,
         createdAt: true,
         updatedAt: true,
         roles: {
@@ -82,6 +83,7 @@ router.get("/", authMiddleware, tenantContextMiddleware, async (req, res) => {
       lastName: u.lastName,
       avatar: u.avatar,
       customInstructions: u.customInstructions,
+      maxSponsoredUsers: u.maxSponsoredUsers ?? null,
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
       roles: u.roles.map((ur) => ({
@@ -339,6 +341,7 @@ router.get("/:id", authMiddleware, tenantContextMiddleware, async (req, res) => 
       avatar: user.avatar,
       customInstructions: user.customInstructions,
       textSize: user.textSize,
+      maxSponsoredUsers: user.maxSponsoredUsers ?? null,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       roles: user.roles.map((ur) => ({
@@ -480,6 +483,7 @@ async function updateUserHandler(req: Request, res: Response) {
       avatar: user.avatar,
       customInstructions: user.customInstructions,
       textSize: user.textSize,
+      maxSponsoredUsers: user.maxSponsoredUsers ?? null,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       roles: user.roles.map((ur) => ({

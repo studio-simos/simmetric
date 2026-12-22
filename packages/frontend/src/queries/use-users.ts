@@ -77,8 +77,8 @@ export function useUpdateUser() {
   const refresh = useRefreshUsers();
 
   return useMutation<unknown, ApiError, UpdateUserInput>({
-    mutationFn: async ({ id, username, email }) =>
-      apiPut<unknown>(`/users/${id}`, { username, email }),
+    mutationFn: async ({ id, username, email, maxSponsoredUsers }) =>
+      apiPut<unknown>(`/users/${id}`, { username, email, maxSponsoredUsers }),
     onSuccess: () => {
       refresh();
       // An administrator may be editing their own row: the sidebar and the

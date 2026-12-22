@@ -38,6 +38,7 @@ const anna = {
   createdAt: "2026-01-05T10:00:00.000Z",
   roles: [{ id: "r1", name: "Amministratore", isDefault: true }],
   permissions: ["admin:settings"],
+  maxSponsoredUsers: null,
 };
 
 function setup(seed = true) {
@@ -100,19 +101,50 @@ describe("user mutations", () => {
     });
   });
 
-  it("aggiorna nome utente ed email", async () => {
+  it("aggiorna nome utente, email e tetto sottoutenti", async () => {
     const { wrapper } = setup();
     fetchMock.mockResolvedValueOnce(ok(anna));
     const { result } = renderHook(() => useUpdateUser(), { wrapper });
 
     await act(async () => {
-      await result.current.mutateAsync({ id: "u1", username: "anna2", email: "a2@b.it" });
+      await result.current.mutateAsync({
+        id: "u1",
+        username: "anna2",
+        email: "a2@b.it",
+        maxSponsoredUsers: 5,
+      });
     });
 
     const [url, init] = calls()[0] as [string, RequestInit];
     expect(url).toBe("/api/users/u1");
     expect(init.method).toBe("PUT");
-    expect(JSON.parse(String(init.body))).toEqual({ username: "anna2", email: "a2@b.it" });
+    expect(JSON.parse(String(init.body))).toEqual({
+      username: "anna2",
+      email: "a2@b.it",
+      maxSponsoredUsers: 5,
+    });
+  });
+
+  it("invia null per cancellare il tetto", async () => {
+    const { wrapper } = setup();
+    fetchMock.mockResolvedValueOnce(ok(anna));
+    const { result } = renderHook(() => useUpdateUser(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        id: "u1",
+        username: "anna",
+        email: "anna@b.it",
+        maxSponsoredUsers: null,
+      });
+    });
+
+    const [, init] = calls()[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      username: "anna",
+      email: "anna@b.it",
+      maxSponsoredUsers: null,
+    });
   });
 
   it("invalida il profilo corrente quando si modifica sé stessi", async () => {
@@ -121,7 +153,12 @@ describe("user mutations", () => {
     const { result } = renderHook(() => useUpdateUser(), { wrapper });
 
     await act(async () => {
-      await result.current.mutateAsync({ id: "u1", username: "anna2", email: "a2@b.it" });
+      await result.current.mutateAsync({
+        id: "u1",
+        username: "anna2",
+        email: "a2@b.it",
+        maxSponsoredUsers: null,
+      });
     });
 
     // The same datum is shown by the sidebar and the profile panel, which both

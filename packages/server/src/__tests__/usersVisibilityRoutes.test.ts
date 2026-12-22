@@ -204,6 +204,7 @@ function mockUserRow(id: string) {
     avatar: null,
     customInstructions: null,
     textSize: null,
+    maxSponsoredUsers: null,
     createdAt: new Date("2026-01-01T00:00:00Z"),
     updatedAt: new Date("2026-01-01T00:00:00Z"),
     roles: [
@@ -373,6 +374,7 @@ describe("GET /api/users + GET /api/auth/users (Phase 213 D-10 — scoped list r
     lastName: null,
     avatar: id === SPONSOR_ID ? "avatar-key-1" : null,
     customInstructions: id === SPONSOR_ID ? "ci-text" : null,
+    maxSponsoredUsers: null,
     createdAt: new Date("2026-01-01T00:00:00Z"),
     updatedAt: new Date("2026-01-01T00:00:00Z"),
     roles: [
@@ -547,5 +549,204 @@ describe("GET /api/users + GET /api/auth/users (Phase 213 D-10 — scoped list r
     expect(authRes.body[0]).toHaveProperty("permissions");
     expect(authRes.body[0].permissions).toEqual(expect.arrayContaining(["chat:write"]));
     expect(authRes.body[0]).not.toHaveProperty("avatar");
+  });
+});
+
+describe("maxSponsoredUsers — RBAC-05 D-06 (response shape, validation, admin-only, cache invalidation)", () => {
+  const TARGET_ID = "user-target-ceiling";
+
+  it("GET /api/users/:id includes maxSponsoredUsers as null default and preserves a stored integer", async () => {
+    mockActorUser(adminRolesPayload);
+    const token = generateToken("user-admin-1");
+    const app = makeApp("/api/users", userRoutes);
+
+    (p.user.findUnique as jest.Mock).mockResolvedValueOnce(mockUserRow(TARGET_ID));
+    const defaultRes = await request(app)
+      .get(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(defaultRes.status).toBe(200);
+    expect(defaultRes.body).toHaveProperty("maxSponsoredUsers", null);
+
+    (p.user.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...mockUserRow(TARGET_ID),
+      maxSponsoredUsers: 7,
+    });
+    const storedRes = await request(app)
+      .get(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(storedRes.status).toBe(200);
+    expect(storedRes.body).toHaveProperty("maxSponsoredUsers", 7);
+  });
+
+  it("GET /api/users selects and emits maxSponsoredUsers (null default, stored integer preserved)", async () => {
+    mockActorUser(adminRolesPayload);
+    (p.user.findMany as jest.Mock).mockResolvedValue([
+      { ...mockUserRow(SPONSOR_ID), maxSponsoredUsers: 5 },
+      { ...mockUserRow(SELF_ID), maxSponsoredUsers: null },
+    ]);
+
+    const token = generateToken("user-admin-1");
+    const res = await request(makeApp("/api/users", userRoutes))
+      .get("/api/users")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body[0]).toHaveProperty("maxSponsoredUsers", 5);
+    expect(res.body[1]).toHaveProperty("maxSponsoredUsers", null);
+    const callArg = (p.user.findMany as jest.Mock).mock.calls[0][0];
+    expect(callArg.select.maxSponsoredUsers).toBe(true);
+  });
+
+  it("admin PUT { maxSponsoredUsers: 5 } echoes and persists the stored ceiling and invalidates the auth cache", async () => {
+    mockActorUser(adminRolesPayload);
+    (p.user.update as jest.Mock).mockImplementation(async (args: { data: { maxSponsoredUsers?: number | null } }) => ({
+      ...mockUserRow(TARGET_ID),
+      maxSponsoredUsers: args.data.maxSponsoredUsers,
+    }));
+
+    const token = generateToken("user-admin-1");
+    const res = await request(makeApp("/api/users", userRoutes))
+      .put(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: 5 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveProperty("maxSponsoredUsers", 5);
+    expect(p.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: TARGET_ID },
+        data: expect.objectContaining({ maxSponsoredUsers: 5 }),
+      }),
+    );
+    expect(authService.invalidateAuthCache).toHaveBeenCalledWith(TARGET_ID);
+  });
+
+  it("admin PATCH { maxSponsoredUsers: null } clears the ceiling and echoes null", async () => {
+    mockActorUser(adminRolesPayload);
+    (p.user.update as jest.Mock).mockImplementation(async (args: { data: { maxSponsoredUsers?: number | null } }) => ({
+      ...mockUserRow(TARGET_ID),
+      maxSponsoredUsers: args.data.maxSponsoredUsers,
+    }));
+
+    const token = generateToken("user-admin-1");
+    const res = await request(makeApp("/api/users", userRoutes))
+      .patch(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: null });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveProperty("maxSponsoredUsers", null);
+    expect(p.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ maxSponsoredUsers: null }),
+      }),
+    );
+    expect(authService.invalidateAuthCache).toHaveBeenCalledWith(TARGET_ID);
+  });
+
+  it("rejects a negative ceiling with 400 and performs no update", async () => {
+    mockActorUser(adminRolesPayload);
+    const token = generateToken("user-admin-1");
+    const res = await request(makeApp("/api/users", userRoutes))
+      .put(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: -1 });
+
+    expect(res.status).toBe(400);
+    expect(p.user.update).not.toHaveBeenCalled();
+    expect(authService.invalidateAuthCache).not.toHaveBeenCalled();
+  });
+
+  it("rejects a fractional ceiling with 400 and performs no update", async () => {
+    mockActorUser(adminRolesPayload);
+    const token = generateToken("user-admin-1");
+    const res = await request(makeApp("/api/users", userRoutes))
+      .put(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: 1.5 });
+
+    expect(res.status).toBe(400);
+    expect(p.user.update).not.toHaveBeenCalled();
+    expect(authService.invalidateAuthCache).not.toHaveBeenCalled();
+  });
+
+  it("non-admin attempting to write maxSponsoredUsers receives 403 and no update", async () => {
+    mockActorUser(plainUserRolesPayload);
+    const token = generateToken(SELF_ID);
+    const res = await request(makeApp("/api/users", userRoutes))
+      .put(`/api/users/${SELF_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: 99 });
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: "Ceiling is admin-only" });
+    expect(p.user.update).not.toHaveBeenCalled();
+  });
+
+  it("repeating the same ceiling and clearing twice are idempotent", async () => {
+    mockActorUser(adminRolesPayload);
+    let storedCeiling: number | null = null;
+    (p.user.update as jest.Mock).mockImplementation(async (args: { data: { maxSponsoredUsers?: number | null } }) => {
+      storedCeiling = args.data.maxSponsoredUsers ?? null;
+      return { ...mockUserRow(TARGET_ID), maxSponsoredUsers: storedCeiling };
+    });
+
+    const token = generateToken("user-admin-1");
+    const app = makeApp("/api/users", userRoutes);
+
+    const firstSet = await request(app)
+      .put(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: 5 });
+    const repeatSet = await request(app)
+      .put(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: 5 });
+    expect(firstSet.body.maxSponsoredUsers).toBe(5);
+    expect(repeatSet.body.maxSponsoredUsers).toBe(5);
+    expect(storedCeiling).toBe(5);
+
+    const firstClear = await request(app)
+      .put(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: null });
+    const secondClear = await request(app)
+      .put(`/api/users/${TARGET_ID}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ maxSponsoredUsers: null });
+    expect(firstClear.body.maxSponsoredUsers).toBeNull();
+    expect(secondClear.body.maxSponsoredUsers).toBeNull();
+    expect(storedCeiling).toBeNull();
+  });
+
+  it("concurrent ceiling updates end in a single last-write-wins value and invalidate the cache per write", async () => {
+    mockActorUser(adminRolesPayload);
+    let storedCeiling: number | null = null;
+    const writes: Array<number | null> = [];
+    (p.user.update as jest.Mock).mockImplementation(async (args: { data: { maxSponsoredUsers?: number | null } }) => {
+      const value = args.data.maxSponsoredUsers ?? null;
+      writes.push(value);
+      storedCeiling = value;
+      return { ...mockUserRow(TARGET_ID), maxSponsoredUsers: value };
+    });
+
+    const token = generateToken("user-admin-1");
+    const app = makeApp("/api/users", userRoutes);
+    const [resA, resB] = await Promise.all([
+      request(app)
+        .put(`/api/users/${TARGET_ID}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ maxSponsoredUsers: 3 }),
+      request(app)
+        .put(`/api/users/${TARGET_ID}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ maxSponsoredUsers: 1 }),
+    ]);
+
+    expect([resA.status, resB.status]).toEqual([200, 200]);
+    expect(writes).toHaveLength(2);
+    // Last write wins deterministically on the single stored value.
+    expect(storedCeiling).toBe(writes[writes.length - 1]);
+    expect(authService.invalidateAuthCache).toHaveBeenCalledTimes(2);
   });
 });

@@ -55,6 +55,7 @@ const bruno: AdminUser = {
   createdAt: "2026-02-11T10:00:00.000Z",
   roles: [{ id: "r2", name: "Editor", isDefault: false }],
   permissions: ["chat:write"],
+  maxSponsoredUsers: null,
 };
 
 const quota = {

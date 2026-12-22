@@ -86,7 +86,12 @@ export function UserDialog({ user, onClose }: { user: AdminUser | null; onClose:
     setSaving(true);
     try {
       if (user) {
-        await update.mutateAsync({ id: user.id, username: name, email: mail });
+        await update.mutateAsync({
+          id: user.id,
+          username: name,
+          email: mail,
+          maxSponsoredUsers: user.maxSponsoredUsers,
+        });
         const held = new Set(user.roles.map((role) => role.id));
         const assign = selectedRoleId && !held.has(selectedRoleId) ? [selectedRoleId] : [];
         // Only the role the radio was showing may be revoked: the others were

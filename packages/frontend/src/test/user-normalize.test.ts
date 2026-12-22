@@ -26,7 +26,24 @@ describe("normalizeAdminUser", () => {
       createdAt: "2026-01-05T10:00:00.000Z",
       roles: [{ id: "r1", name: "Amministratore", isDefault: true }],
       permissions: ["admin:settings", "chat:read"],
+      maxSponsoredUsers: null,
     });
+  });
+
+  it("accetta un tetto intero non negativo, incluso 0", () => {
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: 5 })?.maxSponsoredUsers).toBe(5);
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: 0 })?.maxSponsoredUsers).toBe(0);
+  });
+
+  it("collassa a null ogni tetto non valido", () => {
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: null })?.maxSponsoredUsers).toBeNull();
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: -1 })?.maxSponsoredUsers).toBeNull();
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: 1.5 })?.maxSponsoredUsers).toBeNull();
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: "5" })?.maxSponsoredUsers).toBeNull();
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: Number.POSITIVE_INFINITY })?.maxSponsoredUsers).toBeNull();
+    expect(normalizeAdminUser({ ...anna, maxSponsoredUsers: Number.NaN })?.maxSponsoredUsers).toBeNull();
+    const { maxSponsoredUsers: _absent, ...withoutCeiling } = anna;
+    expect(normalizeAdminUser(withoutCeiling)?.maxSponsoredUsers).toBeNull();
   });
 
   it("scarta gli utenti senza id o senza username", () => {
