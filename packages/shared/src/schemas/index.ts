@@ -31,7 +31,7 @@ export { forgotPasswordSchema, resetPasswordSchema, mailTestSchema } from "./aut
 
 export { createWorkspaceSchema, updateWorkspaceSchema, permanentDeleteWorkspacesSchema } from "./workspace.schema";
 
-export { chatRequestSchema, renameChatSchema, updateChatModelSchema, linkArchiveSchema, widgetLinkArchiveBodySchema, createFolderSchema, updateFolderSchema, moveChatSchema, editMessageSchema, chatListQuerySchema, messagesQuerySchema } from "./chat.schema";
+export { chatRequestSchema, renameChatSchema, updateChatModelSchema, linkArchiveSchema, widgetLinkArchiveBodySchema, createFolderSchema, updateFolderSchema, moveChatSchema, editMessageSchema, chatImportPreviewSchema, chatListQuerySchema, messagesQuerySchema } from "./chat.schema";
 export type { AgentPlan } from "./chat.schema";
 
 // Phase 190 (SKIL-01..05) — custom prompt-template skill contracts +

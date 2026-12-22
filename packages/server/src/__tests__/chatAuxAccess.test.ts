@@ -77,6 +77,9 @@ jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 jest.mock("../services/chatImportService", () => ({
   generateImportPreview: jest.fn(),
   importChats: jest.fn(),
+  detectImportFormat: jest.fn(),
+  UNRECOGNIZED_FORMAT_ERROR:
+    "Unrecognized import format. Supported formats: Simmetric export, ChatGPT, Claude, Open WebUI, and generic JSON.",
 }));
 jest.mock("../services/chatArchiveService", () => ({
   linkArchive: jest.fn(),
@@ -151,7 +154,11 @@ import { createApp } from "../index";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
-import { generateImportPreview, importChats } from "../services/chatImportService";
+import {
+  detectImportFormat,
+  generateImportPreview,
+  importChats,
+} from "../services/chatImportService";
 import { handleImportUploadError } from "../routes/chatImport";
 import { linkArchive } from "../services/chatArchiveService";
 import { createPage } from "../services/archivePageService";
@@ -161,6 +168,7 @@ const app = createApp();
 
 const getSettingMock = getSetting as jest.Mock;
 const resolveWorkspaceRoleMock = resolveWorkspaceRole as jest.Mock;
+const detectImportFormatMock = detectImportFormat as jest.Mock;
 const generateImportPreviewMock = generateImportPreview as jest.Mock;
 const importChatsMock = importChats as jest.Mock;
 const linkArchiveMock = linkArchive as jest.Mock;
@@ -277,6 +285,8 @@ beforeEach(() => {
     },
   );
 
+  detectImportFormatMock.mockReset();
+  detectImportFormatMock.mockReturnValue("generic");
   generateImportPreviewMock.mockReset();
   generateImportPreviewMock.mockResolvedValue({ format: "generic", chats: [], warnings: [] });
   importChatsMock.mockReset();
@@ -369,6 +379,68 @@ describe("POST /api/workspaces/:workspaceId/chats/import/confirm — privacy-awa
     const res = await confirmImport();
     expect(res.status).toBe(200);
     expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "generic", { userRoles: [] });
+  });
+});
+
+// ─── chatImport confirm — server-side format validation (WR-04) ─────────────
+
+describe("POST /api/workspaces/:workspaceId/chats/import/confirm — format validation", () => {
+  const importPayload = [
+    { title: "Imported", messages: [{ role: "user", content: "hello" }] },
+  ];
+
+  function confirmWithFormat(format?: string) {
+    let req = request(app)
+      .post(`/api/workspaces/${WS_ID}/chats/import/confirm`)
+      .set(auth())
+      .attach("file", Buffer.from(JSON.stringify(importPayload)), "import.json");
+    if (format !== undefined) req = req.field("format", format);
+    return req;
+  }
+
+  beforeEach(() => {
+    asPlain();
+    grants.set("user-1:" + WS_ID, "editor");
+  });
+
+  it("missing format → 400 and no import", async () => {
+    const res = await confirmWithFormat();
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Format is required");
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("unknown format → 400 and no import", async () => {
+    const res = await confirmWithFormat("SIMETRIC");
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Format is required");
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("declared format mismatching the uploaded file → 400 and no import", async () => {
+    detectImportFormatMock.mockReturnValue("chatgpt");
+    const res = await confirmWithFormat("generic");
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Format mismatch");
+    expect(res.body.error).toContain("chatgpt");
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("unrecognized uploaded file → 400 with the canonical format error", async () => {
+    detectImportFormatMock.mockReturnValue(null);
+    const res = await confirmWithFormat("generic");
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Unrecognized import format");
+    expect(importChatsMock).not.toHaveBeenCalled();
+  });
+
+  it("valid detected format matching declaration proceeds to importChats", async () => {
+    detectImportFormatMock.mockReturnValue("chatgpt");
+    const res = await confirmWithFormat("chatgpt");
+    expect(res.status).toBe(200);
+    expect(importChatsMock).toHaveBeenCalledWith(WS_ID, "user-1", importPayload, "chatgpt", {
+      userRoles: [],
+    });
   });
 });
 

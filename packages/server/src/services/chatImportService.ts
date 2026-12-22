@@ -620,7 +620,7 @@ function mergeDlpCounts(target: Map<string, number>, counts: DlpMatchCount[]): v
 
 // ===== Preview & Import =====
 
-const UNRECOGNIZED_FORMAT_ERROR =
+export const UNRECOGNIZED_FORMAT_ERROR =
   "Unrecognized import format. Supported formats: Simmetric export, ChatGPT, Claude, Open WebUI, and generic JSON.";
 
 function resolveImportItems(data: unknown, format: string): ImportElement[] {

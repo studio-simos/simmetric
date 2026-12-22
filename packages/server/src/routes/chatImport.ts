@@ -10,7 +10,13 @@ import { tenantContextMiddleware } from "../middleware/tenantContext";
 // enforcement gate on the import routes (the binary gate retired at the flip —
 // flag persisted "true").
 import { requireWorkspaceWriteAccess } from "../middleware/rbac";
-import { generateImportPreview, importChats } from "../services/chatImportService";
+import { chatImportPreviewSchema } from "@simmetric-chat/shared";
+import {
+  UNRECOGNIZED_FORMAT_ERROR,
+  detectImportFormat,
+  generateImportPreview,
+  importChats,
+} from "../services/chatImportService";
 import { resolveAccessContext, resolveChatWorkspaceRole } from "../services/accessService";
 import multer, { MulterError } from "multer";
 import { sendInternalServerError } from "../utils/httpError";
@@ -92,7 +98,6 @@ router.post("/:workspaceId/chats/import/preview", requireWorkspaceWriteAccess(),
 router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(), importSingle("file"), async (req: Request, res: Response) => {
   const workspaceId = req.params.workspaceId as string;
   const userId = req.userId!;
-  const format = req.body.format;
 
   try {
     // Phase 274 (D-07): privacy-aware workspace write gate. The shared role
@@ -118,10 +123,15 @@ router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(),
       return;
     }
 
-    if (!format) {
+    // WR-04: never trust the client-supplied format. Validate the enum with
+    // the shared schema and re-detect the file server-side; reject unknown or
+    // mismatched values with 400 instead of passing them to importChats.
+    const parsedFormat = chatImportPreviewSchema.shape.format.safeParse(req.body?.format);
+    if (!parsedFormat.success || !parsedFormat.data) {
       res.status(400).json({ error: "Format is required. Use the preview endpoint to detect format." });
       return;
     }
+    const format = parsedFormat.data;
 
     const fileContent = req.file!.buffer.toString("utf-8");
     let data: unknown;
@@ -129,6 +139,18 @@ router.post("/:workspaceId/chats/import/confirm", requireWorkspaceWriteAccess(),
       data = JSON.parse(fileContent);
     } catch {
       res.status(400).json({ error: "Invalid JSON file" });
+      return;
+    }
+
+    const detectedFormat = detectImportFormat(data);
+    if (!detectedFormat) {
+      res.status(400).json({ error: UNRECOGNIZED_FORMAT_ERROR });
+      return;
+    }
+    if (detectedFormat !== format) {
+      res.status(400).json({
+        error: `Format mismatch: uploaded file is detected as ${detectedFormat}, not ${format}. Use the preview endpoint to detect format.`,
+      });
       return;
     }
 
