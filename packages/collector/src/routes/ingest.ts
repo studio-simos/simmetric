@@ -628,15 +628,35 @@ router.post("/ingest/query", requireCollectorSecret, jsonBodySmall, async (req, 
       });
     }
     const { query, workspaceId, workspaceName, limit, embeddingModel, filters } = parsed.data;
+    const startedAt = Date.now();
 
     // Use the explicit embedding model if provided (ensures query uses the
     // same model as document ingestion), otherwise fall back to provider config.
     const embeddingProvider = await getEmbeddingProvider(embeddingModel || undefined);
+    const vectorStore = await getVectorStore();
+    const documentIds = filters?.documentIds;
+    const filterPresent = documentIds !== undefined;
+    const filterEmpty = documentIds?.length === 0;
+
+    // Phase 278 (RBAC-04, D-10): an explicit empty allowlist is fail-closed —
+    // return zero results immediately, without embedding the query or querying
+    // the vector store, so an empty ACL never reaches an unfiltered search.
+    if (filterEmpty) {
+      logger.debug("Collector retrieval filter", {
+        provider: vectorStore.constructor?.name ?? "unknown",
+        filterPresent: true,
+        filterEmpty: true,
+        fallbackUsed: false,
+        resultCount: 0,
+        durationMs: Date.now() - startedAt,
+      });
+      return res.json({ results: [], dimension: embeddingProvider.getDimension() });
+    }
+
     const queryEmbeds = await embeddingProvider.embed([query]);
     const queryVector = queryEmbeds.embeddings[0];
     if (!queryVector) throw new Error("Embedding returned empty result for query");
 
-    const vectorStore = await getVectorStore();
     const tableName = buildCollectionName(workspaceId, workspaceName);
     // 260830-ur9: merge optional metadata filters into the provider filter
     // object. Absent/empty filters → the object remains exactly { workspaceId }
@@ -644,12 +664,30 @@ router.post("/ingest/query", requireCollectorSecret, jsonBodySmall, async (req, 
     // mandatory (T-260830-03 — filters may only narrow, never widen scoping);
     // the new keys are spread ONLY when present so the no-filter shape is
     // unchanged for every provider.
-    const hasFilters = !!filters && (filters.documentTypes !== undefined || filters.dateFrom !== undefined || filters.dateTo !== undefined);
+    const hasFilters = !!filters && (
+      filters.documentTypes !== undefined ||
+      filters.dateFrom !== undefined ||
+      filters.dateTo !== undefined ||
+      filters.documentIds !== undefined
+    );
     const results = await vectorStore.search(tableName, queryVector, limit, {
       workspaceId,
+      ...(hasFilters && filters.documentIds !== undefined ? { documentIds: filters.documentIds } : {}),
       ...(hasFilters && filters.documentTypes ? { documentTypes: filters.documentTypes } : {}),
       ...(hasFilters && filters.dateFrom ? { dateFrom: filters.dateFrom } : {}),
       ...(hasFilters && filters.dateTo ? { dateTo: filters.dateTo } : {}),
+    });
+
+    // Phase 278 (AI-SPEC §7): structured, content-free filter outcome log —
+    // provider name, filter presence/emptiness, fallback flag, result count and
+    // duration only. Never log query text or chunk text.
+    logger.debug("Collector retrieval filter", {
+      provider: vectorStore.constructor?.name ?? "unknown",
+      filterPresent,
+      filterEmpty,
+      fallbackUsed: false,
+      resultCount: results.length,
+      durationMs: Date.now() - startedAt,
     });
 
     // Expose `dimension` derived from the embedding provider (source of truth).

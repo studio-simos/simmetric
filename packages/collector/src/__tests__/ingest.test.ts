@@ -92,6 +92,7 @@ import ingestRoutes from "../routes/ingest";
 import { getEmbeddingProvider } from "../services/embeddings";
 import { parseYoutubeUrl } from "../services/parser";
 import { getVectorStore } from "../services/vectorStore";
+import { logger } from "../utils/logger";
 
 const mockedGetEmbeddingProvider = getEmbeddingProvider as unknown as jest.Mock;
 const mockedGetVectorStore = getVectorStore as unknown as jest.Mock;
@@ -479,6 +480,113 @@ describe("metadata stamping + query filters (260830-ur9)", () => {
     const filter = mockSearch.mock.calls[0][3];
     expect(filter).toEqual({ workspaceId: "ws-1" });
     expect(Object.keys(filter)).toEqual(["workspaceId"]);
+    expect(filter).not.toHaveProperty("documentIds");
+  });
+
+  // ─── Phase 278 (RBAC-04, D-10): documentIds allowlist forwarding ─────────
+
+  it("/ingest/query forwards a non-empty documentIds allowlist into the provider filter and logs a content-free outcome", async () => {
+    setupStampingMocks();
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+    mockSearch.mockResolvedValue([
+      {
+        id: "chunk-1",
+        score: 0.9,
+        metadata: { documentId: "doc-a", workspaceId: "ws-1" },
+        text: "TOP_SECRET_CHUNK_TEXT",
+      },
+    ]);
+
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
+      body: JSON.stringify({
+        query: "TOP_SECRET_QUERY_TEXT",
+        workspaceId: "ws-1",
+        filters: { documentIds: ["doc-a", "doc-b"] },
+      }),
+    });
+    expect(res.status).toBe(200);
+
+    const filter = mockSearch.mock.calls[0][3];
+    expect(filter.workspaceId).toBe("ws-1");
+    expect(filter.documentIds).toEqual(["doc-a", "doc-b"]);
+
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    expect(logCall).toBeDefined();
+    const meta = logCall![1] as any;
+    expect(typeof meta.provider).toBe("string");
+    expect(meta.filterPresent).toBe(true);
+    expect(meta.filterEmpty).toBe(false);
+    expect(meta.fallbackUsed).toBe(false);
+    expect(meta.resultCount).toBe(1);
+    expect(typeof meta.durationMs).toBe("number");
+    // Never logs query text or chunk text.
+    const serialized = JSON.stringify(logCall);
+    expect(serialized).not.toContain("TOP_SECRET_CHUNK_TEXT");
+    expect(serialized).not.toContain("TOP_SECRET_QUERY_TEXT");
+    debugSpy.mockRestore();
+  });
+
+  it("/ingest/query with documentIds [] returns zero results with zero embed and zero search calls (fail-closed)", async () => {
+    setupStampingMocks();
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+    mockEmbed.mockClear();
+
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
+      body: JSON.stringify({
+        query: "hello",
+        workspaceId: "ws-1",
+        filters: { documentIds: [] },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body).toEqual({ results: [], dimension: 384 });
+    expect(mockEmbed).not.toHaveBeenCalled();
+    expect(mockSearch).not.toHaveBeenCalled();
+
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    expect(logCall).toBeDefined();
+    const meta = logCall![1] as any;
+    expect(typeof meta.provider).toBe("string");
+    expect(meta.filterPresent).toBe(true);
+    expect(meta.filterEmpty).toBe(true);
+    expect(meta.fallbackUsed).toBe(false);
+    expect(meta.resultCount).toBe(0);
+    expect(typeof meta.durationMs).toBe("number");
+    debugSpy.mockRestore();
+  });
+
+  it("/ingest/query rejects an invalid documentIds element with 400", async () => {
+    setupStampingMocks();
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
+      body: JSON.stringify({
+        query: "hello",
+        workspaceId: "ws-1",
+        filters: { documentIds: ["not a valid id!"] },
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(mockSearch).not.toHaveBeenCalled();
+  });
+
+  it("/ingest/query still requires workspaceId when documentIds is supplied", async () => {
+    setupStampingMocks();
+    const res = await fetch(`${base}/api/ingest/query`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Collector-Secret": TEST_SECRET },
+      body: JSON.stringify({
+        query: "hello",
+        filters: { documentIds: ["doc-a"] },
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(mockSearch).not.toHaveBeenCalled();
   });
 
   it("/reembed re-stamps documentType/documentCreatedAt(+Ms) when the body provides them; omits fields when absent", async () => {
