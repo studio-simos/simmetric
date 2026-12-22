@@ -94,6 +94,74 @@ jest.mock("../services/systemConfigService", () => ({
 }));
 const mockGetSetting = require("../services/systemConfigService").getSetting as jest.Mock;
 
+function aclRoleArms(userId: string) {
+  return [
+    {
+      roleAccess: { some: { role: "viewer" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: {
+              some: { userId, role: { in: ["owner", "editor", "viewer"] } },
+            },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "editor" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: { some: { userId, role: { in: ["owner", "editor"] } } },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "owner" } },
+      workspace: {
+        deletedAt: null,
+        accessGrants: { some: { userId, role: "owner" } },
+      },
+    },
+  ];
+}
+
+function documentAccessWhereLiteral(
+  userId: string,
+  creator: string | { in: string[] },
+) {
+  return {
+    deletedAt: null,
+    OR: [
+      { workspace: { project: { createdBy: creator } } },
+      {
+        AND: [
+          { aclMode: { not: "roles" } },
+          {
+            OR: [
+              { workspace: { accessGrants: { some: { userId } } } },
+              { workspace: { project: { accessGrants: { some: { userId } } } } },
+            ],
+          },
+        ],
+      },
+      { AND: [{ aclMode: "roles" }, { OR: aclRoleArms(userId) }] },
+    ],
+  };
+}
+
 import chatListRoutes from "../routes/chatList";
 import { decodeCursor, encodeCursor } from "../utils/httpError";
 
@@ -482,12 +550,7 @@ describe("GET /messages — shared chat access gate and document filter (D-04, D
     expect(res.body[0].attachedDocumentName).toBe("Manual.pdf");
     const arg = (mockPrisma.document.findMany as jest.Mock).mock.calls[0][0];
     expect(arg.where).toEqual({
-      deletedAt: null,
-      OR: [
-        { workspace: { project: { createdBy: { in: [USER_ID] } } } },
-        { workspace: { accessGrants: { some: { userId: USER_ID } } } },
-        { workspace: { project: { accessGrants: { some: { userId: USER_ID } } } } },
-      ],
+      ...documentAccessWhereLiteral(USER_ID, { in: [USER_ID] }),
       id: { in: ["d1"] },
       workspaceId: WS_ID,
     });

@@ -1098,6 +1098,8 @@ function documentRow(id: string, workspaceShape: Record<string, unknown>, create
     storageKey: `${ORG_ID}/uploads/${id}-doc.md`,
     filePath: `storage/uploads/${ORG_ID}/uploads/${id}-doc.md`,
     deletedAt: null,
+    aclMode: "workspace",
+    roleAccess: [],
     createdAt: new Date(createdAtISO),
     updatedAt: new Date(createdAtISO),
     workspace: workspaceShape,
@@ -1120,34 +1122,60 @@ const DOCUMENT_DB = [
   documentRow("d0c215a7-0000-4000-8000-0000000000e7", { id: WS_FILTER_FOREIGN, projectId: PROJ_FOREIGN, organizationId: ORG_ID, deletedAt: null, project: { id: PROJ_FOREIGN, createdBy: FOREIGN_ID } }, "2026-02-06T00:00:00.000Z"),
 ];
 
-function matchesDocumentOrArm(row: any, arm: any): boolean {
-  const ws = arm.workspace ?? {};
-  if (ws.project?.createdBy !== undefined) {
-    const createdBy = ws.project.createdBy;
-    if (typeof createdBy === "string") {
-      return row.workspace.project.createdBy === createdBy;
-    }
-    if (createdBy && Array.isArray(createdBy.in)) {
-      return createdBy.in.includes(row.workspace.project.createdBy);
-    }
+function matchesDocumentWorkspace(ws: any, where: any): boolean {
+  if (!where) return true;
+  if (where.deletedAt === null && ws.deletedAt !== null && ws.deletedAt !== undefined) {
     return false;
   }
-  if (ws.accessGrants?.some?.userId !== undefined) {
-    return (row.workspace.accessGrants ?? []).some(
-      (g: any) => g.userId === ws.accessGrants.some.userId,
-    );
+  if (where.accessGrants?.some) {
+    const some = where.accessGrants.some;
+    const ok = (ws.accessGrants ?? []).some((g: any) => {
+      if (g.userId !== some.userId) return false;
+      if (some.role === undefined) return true;
+      if (typeof some.role === "string") return g.role === some.role;
+      if (Array.isArray(some.role.in)) return some.role.in.includes(g.role);
+      return false;
+    });
+    if (!ok) return false;
   }
-  if (ws.project?.accessGrants?.some?.userId !== undefined) {
-    return (row.workspace.project.accessGrants ?? []).some(
-      (g: any) => g.userId === ws.project.accessGrants.some.userId,
-    );
+  if (where.accessGrants?.none) {
+    if (
+      (ws.accessGrants ?? []).some(
+        (g: any) => g.userId === where.accessGrants.none.userId,
+      )
+    ) {
+      return false;
+    }
   }
-  return false;
+  if (where.project?.createdBy !== undefined) {
+    const cb = where.project.createdBy;
+    if (typeof cb === "string") {
+      if (ws.project.createdBy !== cb) return false;
+    } else if (cb && Array.isArray(cb.in)) {
+      if (!cb.in.includes(ws.project.createdBy)) return false;
+    } else {
+      return false;
+    }
+  }
+  if (where.project?.accessGrants?.some) {
+    const some = where.project.accessGrants.some;
+    if (
+      !(ws.project.accessGrants ?? []).some((g: any) => g.userId === some.userId)
+    ) {
+      return false;
+    }
+  }
+  if (where.OR && !where.OR.some((m: any) => matchesDocumentWorkspace(ws, m))) {
+    return false;
+  }
+  return true;
 }
 
 function matchesDocumentWhere(row: any, where: any): boolean {
   if (!where) return true;
-  if (where.AND) return where.AND.every((m: any) => matchesDocumentWhere(row, m));
+  if (where.AND && !where.AND.every((m: any) => matchesDocumentWhere(row, m))) {
+    return false;
+  }
   // The object's own keys AND together (Prisma semantics) — the scalar legs
   // must be evaluated even when an OR key is present.
   if (where.deletedAt === null && row.deletedAt !== null) return false;
@@ -1168,12 +1196,30 @@ function matchesDocumentWhere(row: any, where: any): boolean {
       return false;
     }
   }
-  if (where.OR) {
-    // Both the widened access arms and the keyset predicate use OR —
-    // disambiguate by member shape (arm members carry `workspace`).
-    return where.OR.some((m: any) =>
-      m.workspace !== undefined ? matchesDocumentOrArm(row, m) : matchesDocumentWhere(row, m),
-    );
+  if (where.aclMode !== undefined) {
+    if (typeof where.aclMode === "string") {
+      if (row.aclMode !== where.aclMode) return false;
+    } else if (
+      where.aclMode.not !== undefined &&
+      row.aclMode === where.aclMode.not
+    ) {
+      return false;
+    }
+  }
+  if (where.roleAccess?.some?.role !== undefined) {
+    if (
+      !(row.roleAccess ?? []).some(
+        (r: any) => r.role === where.roleAccess.some.role,
+      )
+    ) {
+      return false;
+    }
+  }
+  if (where.workspace !== undefined && !matchesDocumentWorkspace(row.workspace, where.workspace)) {
+    return false;
+  }
+  if (where.OR && !where.OR.some((m: any) => matchesDocumentWhere(row, m))) {
+    return false;
   }
   return true;
 }
@@ -1202,8 +1248,19 @@ describe("matrix — GET /api/documents (list)", () => {
     expect(prisma.document.findMany).toHaveBeenCalledTimes(1);
     const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
     expect(arg.where.OR[0]).toEqual({ workspace: { project: { createdBy: { in: [AGENCY_ID, SUB_ID] } } } });
-    expect(arg.where.OR[1]).toEqual({ workspace: { accessGrants: { some: { userId: AGENCY_ID } } } });
-    expect(arg.where.OR[2]).toEqual({ workspace: { project: { accessGrants: { some: { userId: AGENCY_ID } } } } });
+    expect(arg.where.OR[1]).toEqual({
+      AND: [
+        { aclMode: { not: "roles" } },
+        {
+          OR: [
+            { workspace: { accessGrants: { some: { userId: AGENCY_ID } } } },
+            { workspace: { project: { accessGrants: { some: { userId: AGENCY_ID } } } } },
+          ],
+        },
+      ],
+    });
+    expect(arg.where.OR[2].AND[0]).toEqual({ aclMode: "roles" });
+    expect(arg.where.OR[2].AND[1].OR).toHaveLength(3);
     expect(res.body.map((d: any) => d.id)).toEqual(expect.arrayContaining([DOC_AGENCY, DOC_SUB]));
     expect(res.body).toHaveLength(2);
   });
@@ -1223,8 +1280,19 @@ describe("matrix — GET /api/documents (list)", () => {
     expect(prisma.document.findMany).toHaveBeenCalledTimes(1);
     const arg = (prisma.document.findMany as jest.Mock).mock.calls[0][0];
     expect(arg.where.OR[0]).toEqual({ workspace: { project: { createdBy: ADMIN_ID } } });
-    expect(arg.where.OR[1]).toEqual({ workspace: { accessGrants: { some: { userId: ADMIN_ID } } } });
-    expect(arg.where.OR[2]).toEqual({ workspace: { project: { accessGrants: { some: { userId: ADMIN_ID } } } } });
+    expect(arg.where.OR[1]).toEqual({
+      AND: [
+        { aclMode: { not: "roles" } },
+        {
+          OR: [
+            { workspace: { accessGrants: { some: { userId: ADMIN_ID } } } },
+            { workspace: { project: { accessGrants: { some: { userId: ADMIN_ID } } } } },
+          ],
+        },
+      ],
+    });
+    expect(arg.where.OR[2].AND[0]).toEqual({ aclMode: "roles" });
+    expect(arg.where.OR[2].AND[1].OR).toHaveLength(3);
     // WR-04 keeps the admin's list workspace-ACL-gated (only the
     // admin-created workspace's doc) — byte-invariance, not un-filtering.
     expect(res.body.map((d: any) => d.id)).toEqual([DOC_ADMIN]);

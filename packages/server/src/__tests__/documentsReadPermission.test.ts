@@ -109,6 +109,79 @@ const errorEnvelopeWithoutRequestId = (body: any) => {
   return rest;
 };
 
+function expectedDocumentAccessWhere(
+  userId: string,
+  creator: string | { in: string[] },
+) {
+  return {
+    deletedAt: null,
+    OR: [
+      { workspace: { project: { createdBy: creator } } },
+      {
+        AND: [
+          { aclMode: { not: "roles" } },
+          {
+            OR: [
+              { workspace: { accessGrants: { some: { userId } } } },
+              { workspace: { project: { accessGrants: { some: { userId } } } } },
+            ],
+          },
+        ],
+      },
+      {
+        AND: [
+          { aclMode: "roles" },
+          {
+            OR: [
+              {
+                roleAccess: { some: { role: "viewer" } },
+                workspace: {
+                  deletedAt: null,
+                  OR: [
+                    {
+                      accessGrants: {
+                        some: { userId, role: { in: ["owner", "editor", "viewer"] } },
+                      },
+                    },
+                    {
+                      accessGrants: { none: { userId } },
+                      project: { accessGrants: { some: { userId } } },
+                    },
+                  ],
+                },
+              },
+              {
+                roleAccess: { some: { role: "editor" } },
+                workspace: {
+                  deletedAt: null,
+                  OR: [
+                    {
+                      accessGrants: {
+                        some: { userId, role: { in: ["owner", "editor"] } },
+                      },
+                    },
+                    {
+                      accessGrants: { none: { userId } },
+                      project: { accessGrants: { some: { userId } } },
+                    },
+                  ],
+                },
+              },
+              {
+                roleAccess: { some: { role: "owner" } },
+                workspace: {
+                  deletedAt: null,
+                  accessGrants: { some: { userId, role: "owner" } },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   privacyMode = "explicit";
@@ -314,14 +387,9 @@ describe("RBAC-01 — document:read gate on the four document GET routes", () =>
       .set("Authorization", `Bearer ${generateTestToken(adminUser.id)}`)
       .expect(200);
     const adminNoneArg = (prisma.document.findMany as jest.Mock).mock.calls[2][0] as any;
-    expect(adminNoneArg.where).toEqual({
-      deletedAt: null,
-      OR: [
-        { workspace: { project: { createdBy: adminUser.id } } },
-        { workspace: { accessGrants: { some: { userId: adminUser.id } } } },
-        { workspace: { project: { accessGrants: { some: { userId: adminUser.id } } } } },
-      ],
-    });
+    expect(adminNoneArg.where).toEqual(
+      expectedDocumentAccessWhere(adminUser.id, adminUser.id),
+    );
   });
 
   it("full-mode admin list filter bypasses the grant arms (legacy)", async () => {
@@ -341,11 +409,9 @@ describe("RBAC-01 — document:read gate on the four document GET routes", () =>
 
     const firstArg = (prisma.document.findMany as jest.Mock).mock.calls[0][0] as any;
     expect(firstArg.where.deletedAt).toBeNull();
-    expect(firstArg.where.OR).toEqual([
-      { workspace: { project: { createdBy: { in: [regularUser.id] } } } },
-      { workspace: { accessGrants: { some: { userId: regularUser.id } } } },
-      { workspace: { project: { accessGrants: { some: { userId: regularUser.id } } } } },
-    ]);
+    expect(firstArg.where.OR).toEqual(
+      expectedDocumentAccessWhere(regularUser.id, { in: [regularUser.id] }).OR,
+    );
 
     await request(app)
       .get(`/api/documents?workspaceId=${WS_FILTER_ID}`)

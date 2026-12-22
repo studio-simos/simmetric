@@ -138,6 +138,74 @@ function makeArchiveUnionResult(chunkId: string, documentId = ARCHIVE_DOC): Hybr
   });
 }
 
+function aclRoleArms(userId: string) {
+  return [
+    {
+      roleAccess: { some: { role: "viewer" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: {
+              some: { userId, role: { in: ["owner", "editor", "viewer"] } },
+            },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "editor" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: { some: { userId, role: { in: ["owner", "editor"] } } },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "owner" } },
+      workspace: {
+        deletedAt: null,
+        accessGrants: { some: { userId, role: "owner" } },
+      },
+    },
+  ];
+}
+
+function documentAccessWhereLiteral(
+  userId: string,
+  creator: string | { in: string[] },
+) {
+  return {
+    deletedAt: null,
+    OR: [
+      { workspace: { project: { createdBy: creator } } },
+      {
+        AND: [
+          { aclMode: { not: "roles" } },
+          {
+            OR: [
+              { workspace: { accessGrants: { some: { userId } } } },
+              { workspace: { project: { accessGrants: { some: { userId } } } } },
+            ],
+          },
+        ],
+      },
+      { AND: [{ aclMode: "roles" }, { OR: aclRoleArms(userId) }] },
+    ],
+  };
+}
+
 function baseParams(overrides: Partial<SkillParams> = {}): SkillParams {
   return {
     workspaceId: WORKSPACE_ID,
@@ -199,14 +267,9 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     expect(arg.where.AND[0]).toEqual({
       id: { in: [DENIED_FTS_DOC, DENIED_VEC_DOC, ALLOWED_DOC] },
     });
-    expect(arg.where.AND[1]).toEqual({
-      deletedAt: null,
-      OR: [
-        { workspace: { project: { createdBy: { in: [USER_ID] } } } },
-        { workspace: { accessGrants: { some: { userId: USER_ID } } } },
-        { workspace: { project: { accessGrants: { some: { userId: USER_ID } } } } },
-      ],
-    });
+    expect(arg.where.AND[1]).toEqual(
+      documentAccessWhereLiteral(USER_ID, { in: [USER_ID] }),
+    );
     expect(arg.select).toEqual({ id: true });
   });
 
@@ -340,14 +403,9 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     const noneArg = (prisma.document.findMany as jest.Mock).mock.calls[1][0];
     expect(noneArg.where).toEqual(explicitArg.where);
     // Admin terminal scope → literal self id in the creator arm, plus grant arms.
-    expect(explicitArg.where.AND[1]).toEqual({
-      deletedAt: null,
-      OR: [
-        { workspace: { project: { createdBy: ADMIN_USER_ID } } },
-        { workspace: { accessGrants: { some: { userId: ADMIN_USER_ID } } } },
-        { workspace: { project: { accessGrants: { some: { userId: ADMIN_USER_ID } } } } },
-      ],
-    });
+    expect(explicitArg.where.AND[1]).toEqual(
+      documentAccessWhereLiteral(ADMIN_USER_ID, ADMIN_USER_ID),
+    );
   });
 
   it("a granted admin includes the document in explicit and none", async () => {
@@ -355,7 +413,9 @@ describe("Phase 274 rag_search workspace document access filter (D-05/D-10)", ()
     (prisma.document.findMany as jest.Mock).mockImplementation(({ where }: any) => {
       const requested: string[] = where?.AND?.[0]?.id?.in ?? [];
       const accessArm = where?.AND?.[1];
-      const grantArm = accessArm?.OR?.[1]?.workspace?.accessGrants?.some;
+      // Default-mode arm: OR[1].AND[1].OR[0] is the WorkspaceAccess grant leg.
+      const grantArm =
+        accessArm?.OR?.[1]?.AND?.[1]?.OR?.[0]?.workspace?.accessGrants?.some;
       if (grantArm?.userId !== ADMIN_USER_ID) return Promise.resolve([]);
       return Promise.resolve(requested.map((id) => ({ id })));
     });

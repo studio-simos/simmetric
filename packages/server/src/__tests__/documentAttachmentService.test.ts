@@ -47,6 +47,74 @@ const ctx: AccessContext = {
   scope: { visibleUserIds: [ACTOR] },
 };
 
+function aclRoleArms(userId: string) {
+  return [
+    {
+      roleAccess: { some: { role: "viewer" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: {
+              some: { userId, role: { in: ["owner", "editor", "viewer"] } },
+            },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "editor" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: { some: { userId, role: { in: ["owner", "editor"] } } },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "owner" } },
+      workspace: {
+        deletedAt: null,
+        accessGrants: { some: { userId, role: "owner" } },
+      },
+    },
+  ];
+}
+
+function documentAccessWhereLiteral(
+  userId: string,
+  creator: string | { in: string[] },
+) {
+  return {
+    deletedAt: null,
+    OR: [
+      { workspace: { project: { createdBy: creator } } },
+      {
+        AND: [
+          { aclMode: { not: "roles" } },
+          {
+            OR: [
+              { workspace: { accessGrants: { some: { userId } } } },
+              { workspace: { project: { accessGrants: { some: { userId } } } } },
+            ],
+          },
+        ],
+      },
+      { AND: [{ aclMode: "roles" }, { OR: aclRoleArms(userId) }] },
+    ],
+  };
+}
+
 function row(id: string, chunks: string[], overrides: Record<string, unknown> = {}) {
   return {
     id,
@@ -75,12 +143,7 @@ describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () =>
     const result = await resolveAttachedDocuments([D1], WORKSPACE, ctx);
     expect(mockFindMany).toHaveBeenCalledWith({
       where: {
-        deletedAt: null,
-        OR: [
-          { workspace: { project: { createdBy: { in: [ACTOR] } } } },
-          { workspace: { accessGrants: { some: { userId: ACTOR } } } },
-          { workspace: { project: { accessGrants: { some: { userId: ACTOR } } } } },
-        ],
+        ...documentAccessWhereLiteral(ACTOR, { in: [ACTOR] }),
         id: { in: [D1] },
         workspaceId: WORKSPACE,
       },
@@ -131,11 +194,10 @@ describe("resolveAttachedDocuments (D-06 workspace-scoped silent filter)", () =>
     const arg = mockFindMany.mock.calls[0][0];
     expect(arg.where.deletedAt).toBeNull();
     expect(arg.where.OR).toHaveLength(3);
-    expect(arg.where.OR[0]).toEqual({ workspace: { project: { createdBy: { in: [ACTOR] } } } });
-    expect(arg.where.OR[1]).toEqual({ workspace: { accessGrants: { some: { userId: ACTOR } } } });
-    expect(arg.where.OR[2]).toEqual({
-      workspace: { project: { accessGrants: { some: { userId: ACTOR } } } },
-    });
+    const expected = documentAccessWhereLiteral(ACTOR, { in: [ACTOR] });
+    expect(arg.where.OR[0]).toEqual(expected.OR[0]);
+    expect(arg.where.OR[1]).toEqual(expected.OR[1]);
+    expect(arg.where.OR[2]).toEqual(expected.OR[2]);
   });
 
   it("silently drops soft-deleted documents", async () => {

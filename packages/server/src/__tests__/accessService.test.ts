@@ -60,6 +60,7 @@ import {
   chatAccessWhere,
   assertDocumentAccess,
   documentAccessWhere,
+  partitionDocumentIdsByAccess,
   type AccessContext,
 } from "../services/accessService";
 
@@ -859,35 +860,420 @@ describe("Phase 278 — document role ACL (assertDocumentAccess)", () => {
 });
 
 describe("documentAccessWhere", () => {
+  function expectedAclRoleArms(userId: string) {
+    return [
+      {
+        roleAccess: { some: { role: "viewer" } },
+        workspace: {
+          deletedAt: null,
+          OR: [
+            {
+              accessGrants: {
+                some: { userId, role: { in: ["owner", "editor", "viewer"] } },
+              },
+            },
+            {
+              accessGrants: { none: { userId } },
+              project: { accessGrants: { some: { userId } } },
+            },
+          ],
+        },
+      },
+      {
+        roleAccess: { some: { role: "editor" } },
+        workspace: {
+          deletedAt: null,
+          OR: [
+            {
+              accessGrants: {
+                some: { userId, role: { in: ["owner", "editor"] } },
+              },
+            },
+            {
+              accessGrants: { none: { userId } },
+              project: { accessGrants: { some: { userId } } },
+            },
+          ],
+        },
+      },
+      {
+        roleAccess: { some: { role: "owner" } },
+        workspace: {
+          deletedAt: null,
+          accessGrants: { some: { userId, role: "owner" } },
+        },
+      },
+    ];
+  }
+
+  function expectedDocumentAccessWhere(
+    userId: string,
+    creator: string | { in: string[] },
+  ) {
+    return {
+      deletedAt: null,
+      OR: [
+        { workspace: { project: { createdBy: creator } } },
+        {
+          AND: [
+            { aclMode: { not: "roles" } },
+            {
+              OR: [
+                { workspace: { accessGrants: { some: { userId } } } },
+                { workspace: { project: { accessGrants: { some: { userId } } } } },
+              ],
+            },
+          ],
+        },
+        {
+          AND: [
+            { aclMode: "roles" },
+            { OR: expectedAclRoleArms(userId) },
+          ],
+        },
+      ],
+    };
+  }
+
   it("full-mode admin bypasses the OR arms", async () => {
     const ctx = await adminCtx("full");
     expect(documentAccessWhere(ctx)).toEqual({ deletedAt: null });
   });
 
-  it("non-admin gets the three OR arms with the visibleSet creator arm", async () => {
+  it("non-admin gets the creator, workspace-default and roles OR arms", async () => {
     (prisma.userSponsorship.findMany as jest.Mock).mockResolvedValue([
       { subUserId: SUB_USER_ID },
     ]);
     const ctx = await regularCtx();
-    expect(documentAccessWhere(ctx)).toEqual({
-      deletedAt: null,
-      OR: [
-        { workspace: { project: { createdBy: { in: [USER_ID, SUB_USER_ID] } } } },
-        { workspace: { accessGrants: { some: { userId: USER_ID } } } },
-        { workspace: { project: { accessGrants: { some: { userId: USER_ID } } } } },
-      ],
-    });
+    expect(documentAccessWhere(ctx)).toEqual(
+      expectedDocumentAccessWhere(USER_ID, { in: [USER_ID, SUB_USER_ID] }),
+    );
   });
 
   it("explicit-mode admin gets the OR arms with the terminal literal creator arm", async () => {
     const ctx = await adminCtx("explicit");
-    expect(documentAccessWhere(ctx)).toEqual({
-      deletedAt: null,
-      OR: [
-        { workspace: { project: { createdBy: ADMIN_ID } } },
-        { workspace: { accessGrants: { some: { userId: ADMIN_ID } } } },
-        { workspace: { project: { accessGrants: { some: { userId: ADMIN_ID } } } } },
+    expect(documentAccessWhere(ctx)).toEqual(
+      expectedDocumentAccessWhere(ADMIN_ID, ADMIN_ID),
+    );
+  });
+
+  it("creator arm is first and never ACL-filtered", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx) as any;
+    expect(where.OR[0]).toEqual({
+      workspace: { project: { createdBy: { in: [USER_ID] } } },
+    });
+    expect(where.OR[0].aclMode).toBeUndefined();
+    expect(where.OR[0].roleAccess).toBeUndefined();
+  });
+
+  it("workspace-default arm requires aclMode != roles so ACL rows are ignored there", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx) as any;
+    expect(where.OR[1]).toEqual({
+      AND: [
+        { aclMode: { not: "roles" } },
+        {
+          OR: [
+            { workspace: { accessGrants: { some: { userId: USER_ID } } } },
+            { workspace: { project: { accessGrants: { some: { userId: USER_ID } } } } },
+          ],
+        },
       ],
     });
+  });
+
+  it("roles-mode arm requires an ACL row arm (empty roles fail closed)", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx) as any;
+    expect(where.OR[2].AND[0]).toEqual({ aclMode: "roles" });
+    const arms = where.OR[2].AND[1].OR;
+    expect(arms).toHaveLength(3);
+    expect(arms.every((arm: any) => arm.roleAccess?.some?.role)).toBe(true);
+  });
+
+  it("encodes viewer/editor/owner rank arms with WorkspaceAccess role lists", async () => {
+    const ctx = await regularCtx();
+    const arms = (documentAccessWhere(ctx) as any).OR[2].AND[1].OR;
+    expect(arms[0].roleAccess).toEqual({ some: { role: "viewer" } });
+    expect(arms[0].workspace.OR[0]).toEqual({
+      accessGrants: {
+        some: { userId: USER_ID, role: { in: ["owner", "editor", "viewer"] } },
+      },
+    });
+    expect(arms[1].roleAccess).toEqual({ some: { role: "editor" } });
+    expect(arms[1].workspace.OR[0]).toEqual({
+      accessGrants: {
+        some: { userId: USER_ID, role: { in: ["owner", "editor"] } },
+      },
+    });
+    expect(arms[2].roleAccess).toEqual({ some: { role: "owner" } });
+    expect(arms[2].workspace.accessGrants).toEqual({
+      some: { userId: USER_ID, role: "owner" },
+    });
+  });
+
+  it("ProjectAccess grants editor only behind the accessGrants none guard and never owner", async () => {
+    const ctx = await regularCtx();
+    const arms = (documentAccessWhere(ctx) as any).OR[2].AND[1].OR;
+    expect(arms[0].workspace.OR[1]).toEqual({
+      accessGrants: { none: { userId: USER_ID } },
+      project: { accessGrants: { some: { userId: USER_ID } } },
+    });
+    expect(arms[1].workspace.OR[1]).toEqual({
+      accessGrants: { none: { userId: USER_ID } },
+      project: { accessGrants: { some: { userId: USER_ID } } },
+    });
+    expect(arms[2].workspace.project).toBeUndefined();
+  });
+
+  // Minimal Prisma-where evaluator pinning list-predicate behavior (D-03/D-05).
+  type TestRow = {
+    aclMode: string;
+    roleAccess: string[];
+    workspace: {
+      deletedAt: Date | null;
+      accessGrants: Array<{ userId: string; role: string }>;
+      project: { createdBy: string; accessGrants: string[] };
+    };
+  };
+
+  function matchWorkspace(ws: TestRow["workspace"], where: any): boolean {
+    if (!where) return true;
+    if (where.deletedAt === null && ws.deletedAt !== null) return false;
+    if (where.accessGrants?.some) {
+      const some = where.accessGrants.some;
+      const matches = ws.accessGrants.some((g) => {
+        if (g.userId !== some.userId) return false;
+        if (some.role === undefined) return true;
+        if (typeof some.role === "string") return g.role === some.role;
+        if (Array.isArray(some.role.in)) return some.role.in.includes(g.role);
+        return false;
+      });
+      if (!matches) return false;
+    }
+    if (where.accessGrants?.none) {
+      if (ws.accessGrants.some((g) => g.userId === where.accessGrants.none.userId)) {
+        return false;
+      }
+    }
+    if (where.project) {
+      if (where.project.createdBy !== undefined) {
+        const cb = where.project.createdBy;
+        if (typeof cb === "string") {
+          if (ws.project.createdBy !== cb) return false;
+        } else if (!cb.in.includes(ws.project.createdBy)) {
+          return false;
+        }
+      }
+      if (where.project.accessGrants?.some) {
+        if (!ws.project.accessGrants.includes(where.project.accessGrants.some.userId)) {
+          return false;
+        }
+      }
+    }
+    if (where.OR && !where.OR.some((m: any) => matchWorkspace(ws, m))) return false;
+    return true;
+  }
+
+  function matchDocument(row: TestRow, where: any): boolean {
+    if (!where) return true;
+    if (where.AND && !where.AND.every((m: any) => matchDocument(row, m))) return false;
+    if (where.aclMode !== undefined) {
+      if (typeof where.aclMode === "string") {
+        if (row.aclMode !== where.aclMode) return false;
+      } else if (where.aclMode.not !== undefined) {
+        if (row.aclMode === where.aclMode.not) return false;
+      }
+    }
+    if (where.roleAccess?.some?.role !== undefined) {
+      if (!row.roleAccess.includes(where.roleAccess.some.role)) return false;
+    }
+    if (where.workspace && !matchWorkspace(row.workspace, where.workspace)) {
+      return false;
+    }
+    if (where.OR && !where.OR.some((m: any) => matchDocument(row, m))) return false;
+    return true;
+  }
+
+  function row(overrides: {
+    aclMode?: string;
+    roleAccess?: string[];
+    workspaceGrants?: Array<{ userId: string; role: string }>;
+    projectCreatedBy?: string;
+    projectGrants?: string[];
+    workspaceDeletedAt?: Date | null;
+  }): TestRow {
+    return {
+      aclMode: overrides.aclMode ?? "workspace",
+      roleAccess: overrides.roleAccess ?? [],
+      workspace: {
+        deletedAt: overrides.workspaceDeletedAt ?? null,
+        accessGrants: overrides.workspaceGrants ?? [],
+        project: {
+          createdBy: overrides.projectCreatedBy ?? "someone-else",
+          accessGrants: overrides.projectGrants ?? [],
+        },
+      },
+    };
+  }
+
+  it("workspace mode ignores ACL rows: a grant admits regardless of roleAccess", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    const granted = row({
+      workspaceGrants: [{ userId: USER_ID, role: "viewer" }],
+      roleAccess: ["owner"],
+    });
+    expect(matchDocument(granted, where)).toBe(true);
+    expect(matchDocument(row({ roleAccess: ["owner"] }), where)).toBe(false);
+  });
+
+  it("roles + empty rows fail closed in the list predicate", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    expect(
+      matchDocument(
+        row({
+          aclMode: "roles",
+          roleAccess: [],
+          workspaceGrants: [{ userId: USER_ID, role: "owner" }],
+        }),
+        where,
+      ),
+    ).toBe(false);
+  });
+
+  it("roles hierarchy matches viewer ⊂ editor ⊂ owner with WorkspaceAccess roles", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    const doc = (aclRole: string, wsRole: string) =>
+      row({
+        aclMode: "roles",
+        roleAccess: [aclRole],
+        workspaceGrants: [{ userId: USER_ID, role: wsRole }],
+      });
+
+    expect(matchDocument(doc("viewer", "viewer"), where)).toBe(true);
+    expect(matchDocument(doc("viewer", "editor"), where)).toBe(true);
+    expect(matchDocument(doc("viewer", "owner"), where)).toBe(true);
+    expect(matchDocument(doc("editor", "viewer"), where)).toBe(false);
+    expect(matchDocument(doc("editor", "editor"), where)).toBe(true);
+    expect(matchDocument(doc("editor", "owner"), where)).toBe(true);
+    expect(matchDocument(doc("owner", "viewer"), where)).toBe(false);
+    expect(matchDocument(doc("owner", "editor"), where)).toBe(false);
+    expect(matchDocument(doc("owner", "owner"), where)).toBe(true);
+  });
+
+  it("ProjectAccess acts as editor in roles mode and never as owner", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    const projectOnly = (aclRole: string) =>
+      row({
+        aclMode: "roles",
+        roleAccess: [aclRole],
+        projectGrants: [USER_ID],
+      });
+    expect(matchDocument(projectOnly("viewer"), where)).toBe(true);
+    expect(matchDocument(projectOnly("editor"), where)).toBe(true);
+    expect(matchDocument(projectOnly("owner"), where)).toBe(false);
+  });
+
+  it("creator is admitted in roles mode even with an empty ACL (list arm)", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    expect(
+      matchDocument(
+        row({
+          aclMode: "roles",
+          roleAccess: [],
+          projectCreatedBy: USER_ID,
+        }),
+        where,
+      ),
+    ).toBe(true);
+  });
+
+  it("precedence: WorkspaceAccess viewer + ProjectAccess is denied an editor-row document", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    const dualGrantViewer = row({
+      aclMode: "roles",
+      roleAccess: ["editor"],
+      workspaceGrants: [{ userId: USER_ID, role: "viewer" }],
+      projectGrants: [USER_ID],
+    });
+    expect(matchDocument(dualGrantViewer, where)).toBe(false);
+  });
+
+  it("precedence: WorkspaceAccess editor + ProjectAccess is allowed an editor-row document", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    const dualGrantEditor = row({
+      aclMode: "roles",
+      roleAccess: ["editor"],
+      workspaceGrants: [{ userId: USER_ID, role: "editor" }],
+      projectGrants: [USER_ID],
+    });
+    expect(matchDocument(dualGrantEditor, where)).toBe(true);
+  });
+
+  it("precedence: a soft-deleted workspace matches no roles ACL arm", async () => {
+    const ctx = await regularCtx();
+    const where = documentAccessWhere(ctx);
+    const softDeleted = row({
+      aclMode: "roles",
+      roleAccess: ["viewer"],
+      workspaceGrants: [{ userId: USER_ID, role: "owner" }],
+      projectGrants: [USER_ID],
+      workspaceDeletedAt: new Date("2026-01-01T00:00:00Z"),
+    });
+    expect(matchDocument(softDeleted, where)).toBe(false);
+  });
+});
+
+describe("partitionDocumentIdsByAccess", () => {
+  it("short-circuits empty input to empty sets with no DB query", async () => {
+    const ctx = await regularCtx();
+    const result = await partitionDocumentIdsByAccess(ctx, []);
+    expect(result).toEqual({
+      accessible: new Set<string>(),
+      restrictedExisting: new Set<string>(),
+    });
+    expect(prisma.document.findMany).not.toHaveBeenCalled();
+  });
+
+  it("classifies accessible, restricted-existing and missing ids", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findMany as jest.Mock)
+      .mockResolvedValueOnce([{ id: "d1" }, { id: "d2" }])
+      .mockResolvedValueOnce([{ id: "d1" }]);
+
+    const result = await partitionDocumentIdsByAccess(ctx, ["d1", "d2", "missing"]);
+
+    expect(result.accessible).toEqual(new Set(["d1"]));
+    expect(result.restrictedExisting).toEqual(new Set(["d2"]));
+    expect(prisma.document.findMany).toHaveBeenCalledTimes(2);
+    expect(prisma.document.findMany).toHaveBeenNthCalledWith(1, {
+      where: { id: { in: ["d1", "d2", "missing"] }, deletedAt: null },
+      select: { id: true },
+    });
+    expect(prisma.document.findMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        AND: [{ id: { in: ["d1", "d2", "missing"] } }, documentAccessWhere(ctx)],
+      },
+      select: { id: true },
+    });
+  });
+
+  it("returns all existing ids as restricted when none are accessible", async () => {
+    const ctx = await regularCtx();
+    (prisma.document.findMany as jest.Mock)
+      .mockResolvedValueOnce([{ id: "d1" }])
+      .mockResolvedValueOnce([]);
+
+    const result = await partitionDocumentIdsByAccess(ctx, ["d1"]);
+    expect(result.accessible.size).toBe(0);
+    expect(result.restrictedExisting).toEqual(new Set(["d1"]));
   });
 });

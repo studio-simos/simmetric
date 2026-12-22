@@ -379,10 +379,72 @@ export async function assertDocumentAccess(
 }
 
 /**
+ * Phase 278 (D-03/D-05): pure Prisma encoding of `resolveWorkspaceRole`'s
+ * precedence for `roles`-mode ACL matching in list queries.
+ *
+ *   1. A WorkspaceAccess row's role shadows any ProjectAccess row (rbac.ts:
+ *      the row is read before ProjectAccess). The `accessGrants: { none:
+ *      { userId } }` guard on the ProjectAccess branch guarantees a lower
+ *      WorkspaceAccess row cannot be outranked by a ProjectAccess row.
+ *   2. ProjectAccess grants editor only when no WorkspaceAccess row exists
+ *      and never upgrades to owner.
+ *   3. A soft-deleted workspace yields effectiveRole null → every arm is
+ *      scoped to `workspace.deletedAt: null`.
+ *   4. Role lists exclude unknown persisted roles, mirroring aclAllows.
+ */
+function aclRoleArms(userId: string): Prisma.DocumentWhereInput[] {
+  return [
+    {
+      roleAccess: { some: { role: "viewer" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: {
+              some: { userId, role: { in: ["owner", "editor", "viewer"] } },
+            },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "editor" } },
+      workspace: {
+        deletedAt: null,
+        OR: [
+          {
+            accessGrants: {
+              some: { userId, role: { in: ["owner", "editor"] } },
+            },
+          },
+          {
+            accessGrants: { none: { userId } },
+            project: { accessGrants: { some: { userId } } },
+          },
+        ],
+      },
+    },
+    {
+      roleAccess: { some: { role: "owner" } },
+      workspace: {
+        deletedAt: null,
+        accessGrants: { some: { userId, role: "owner" } },
+      },
+    },
+  ];
+}
+
+/**
  * Prisma where-clause mirroring `assertDocumentAccess` for document list
  * surfaces. In `full` mode an admin bypasses the grant arms; otherwise the
- * three OR arms match the existing inline tri-check (creator scope,
- * WorkspaceAccess grant, ProjectAccess grant).
+ * top-level OR has three arms: the creator arm (always allowed, never
+ * ACL-filtered), the workspace-default arm (`aclMode != "roles"`, existing
+ * grants; ACL rows ignored) and the roles-mode arm (`aclMode == "roles"`,
+ * compatible DocumentRoleAccess row via `aclRoleArms`; empty rows fail closed).
  */
 export function documentAccessWhere(ctx: AccessContext): Prisma.DocumentWhereInput {
   if (ctx.bypassAdmin) {
@@ -392,8 +454,53 @@ export function documentAccessWhere(ctx: AccessContext): Prisma.DocumentWhereInp
     deletedAt: null,
     OR: [
       { workspace: { project: { createdBy: creatorArm(ctx.scope, ctx.actor.userId) } } },
-      { workspace: { accessGrants: { some: { userId: ctx.actor.userId } } } },
-      { workspace: { project: { accessGrants: { some: { userId: ctx.actor.userId } } } } },
+      {
+        AND: [
+          { aclMode: { not: "roles" } },
+          {
+            OR: [
+              { workspace: { accessGrants: { some: { userId: ctx.actor.userId } } } },
+              { workspace: { project: { accessGrants: { some: { userId: ctx.actor.userId } } } } },
+            ],
+          },
+        ],
+      },
+      {
+        AND: [
+          { aclMode: "roles" },
+          { OR: aclRoleArms(ctx.actor.userId) },
+        ],
+      },
     ],
   };
+}
+
+/**
+ * Phase 278 (D-05): classify a set of document ids into accessible ids and
+ * live-but-restricted ids for surfaces that silently omit inaccessible rows
+ * (uploads pending, DLP recomposition, etc.). Missing/soft-deleted ids appear
+ * in neither set. Empty input short-circuits to empty sets with no DB query.
+ */
+export async function partitionDocumentIdsByAccess(
+  ctx: AccessContext,
+  documentIds: string[],
+): Promise<{ accessible: Set<string>; restrictedExisting: Set<string> }> {
+  const accessible = new Set<string>();
+  const restrictedExisting = new Set<string>();
+  if (documentIds.length === 0) return { accessible, restrictedExisting };
+
+  const existing = await prisma.document.findMany({
+    where: { id: { in: documentIds }, deletedAt: null },
+    select: { id: true },
+  });
+  const allowed = await prisma.document.findMany({
+    where: { AND: [{ id: { in: documentIds } }, documentAccessWhere(ctx)] },
+    select: { id: true },
+  });
+
+  for (const row of allowed) accessible.add(row.id);
+  for (const row of existing) {
+    if (!accessible.has(row.id)) restrictedExisting.add(row.id);
+  }
+  return { accessible, restrictedExisting };
 }
