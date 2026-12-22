@@ -967,6 +967,65 @@ describe("admin privacy matrix — DELETE /api/workspaces/:workspaceId/images/:i
 });
 
 // ===========================================================================
+// POST /api/projects/:projectId/access — admin self-grant refusal
+// (Phase 277 CR-02)
+// ===========================================================================
+describe("admin privacy matrix — POST /api/projects/:projectId/access", () => {
+  const PROJECT_ACCESS = "prj277000-0000-4000-8000-0000000000b3";
+  const PROJECT_ACCESS_ROW = {
+    id: PROJECT_ACCESS,
+    createdBy: PROJECT_OWNER_UUID_ID,
+    deletedAt: null,
+  };
+
+  beforeEach(() => {
+    (prisma.project.findFirst as jest.Mock).mockResolvedValue(PROJECT_ACCESS_ROW);
+    (prisma.projectAccess.upsert as jest.Mock).mockResolvedValue({});
+  });
+
+  it("admin self-grant → 403 exact error in full, explicit and none, with no upsert", async () => {
+    for (const mode of ["full", "explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.projectAccess.upsert as jest.Mock).mockClear();
+      const res = await request(app)
+        .post(`/api/projects/${PROJECT_ACCESS}/access`)
+        .set(authFor(ADMIN_UUID_ID))
+        .send({ userId: ADMIN_UUID_ID });
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({
+        error: "Admins cannot self-grant project access; use break-glass in explicit mode",
+      });
+      expect(prisma.projectAccess.upsert).not.toHaveBeenCalled();
+    }
+  });
+
+  it("admin granting another user still succeeds in every mode", async () => {
+    for (const mode of ["full", "explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.projectAccess.upsert as jest.Mock).mockClear();
+      const res = await request(app)
+        .post(`/api/projects/${PROJECT_ACCESS}/access`)
+        .set(authFor(ADMIN_UUID_ID))
+        .send({ userId: GRANTEE_UUID_ID });
+
+      expect(res.status).toBe(200);
+      expect(prisma.projectAccess.upsert).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("non-admin project owner self-grant is not affected by the admin-only refusal", async () => {
+    const res = await request(app)
+      .post(`/api/projects/${PROJECT_ACCESS}/access`)
+      .set(authFor(PROJECT_OWNER_UUID_ID))
+      .send({ userId: PROJECT_OWNER_UUID_ID });
+
+    expect(res.status).toBe(200);
+    expect(prisma.projectAccess.upsert).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ===========================================================================
 // Cross-surface parity — explicit === none on every covered surface, and full
 // differs only by allowing the ungranted admin (D-05).
 // ===========================================================================

@@ -448,6 +448,17 @@ router.post("/:projectId/access", requireProjectAccess, async (req: Request, res
     }
     const { userId } = parsed.data;
 
+    // Phase 277 (RBAC-03, D-02): an admin cannot self-grant project access —
+    // every admin self-grant must pass the audited break-glass path in
+    // explicit mode (in none mode no elevation is possible). Same refusal as
+    // the generic workspace grant routes; reject before any lookup or write.
+    if (isAdmin(req.user) && userId === req.userId) {
+      res.status(403).json({
+        error: "Admins cannot self-grant project access; use break-glass in explicit mode",
+      });
+      return;
+    }
+
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
       res.status(404).json({ error: "User not found" });
