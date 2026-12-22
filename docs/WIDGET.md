@@ -246,7 +246,7 @@ Widgets support visual customization via branding fields:
 | `position` | `bottom-right` | Widget position: `bottom-right` or `bottom-left` |
 
 **Community tier**: no branding writes — every non-GET `/api/widgets` route (including the branding update on `PUT /api/widgets/:id`) returns `402` (`widget_enabled`), so stored branding stays read-only and defaults are applied when values are empty/null.
-**Enterprise tier**: Branding writes ride the same `widget_enabled` non-GET gate, not `white_label`; `white_label` is read only in `internalWidget.ts` to compute the config's `whiteLabel` boolean, which the widget client uses to hide the attribution links.
+**Enterprise tier**: Branding writes ride the same `widget_enabled` non-GET gate, not `white_label`; `white_label` is read only in `internalWidget.ts` to compute the config's `whiteLabel` boolean, which the widget client uses to hide the attribution links, and to compute `creditsVisible` (see below).
 
 Branding is rendered via CSS custom properties in the Preact widget client (`--widget-primary`, `--widget-bot-name`). The `widgetConfigResponseSchema` in `@simmetric-chat/shared` defines the config shape delivered to the client.
 
@@ -270,6 +270,16 @@ The widget footer renders two product attribution links above the credits row (`
 - `https://www.simmetricchat.com` (label `Simmetric Chat`, right)
 
 Both are **product constants baked into the component** — never admin-supplied (no XSS surface). Visibility is a single predicate, `shouldShowLinks(whiteLabel)` in `useWidgetConfig.ts`, mirroring the Phase 130 `shouldShowCredits` pattern: the **Community build shows the links; enterprise white-label (`isFeatureEnabled("white_label")`, server-derived at `internalWidget.ts`) removes them — no new flag, no Widget field** (D-12). The anchors keep `href` for semantics but open through the existing `simmetric:creditsOpen` postMessage relay (the sandboxed iframe cannot `window.open` itself — no `allow-popups`).
+
+### Credits visibility (Phase 277, RBAC-06)
+
+Credits footer visibility is a single **server-side** decision derived from the existing `white_label` license capability and the stored `credits` blob, via the pure resolver `resolveWidgetCreditsVisible({ whiteLabel, credits })` in `packages/server/src/services/widgetCreditsService.ts`. `internalWidget.ts` exposes the result as `creditsVisible` in the widget config alongside the server-derived `whiteLabel` flag.
+
+- **Community** (`white_label=false`): credits are **always visible** (`creditsVisible: true`), regardless of `credits.enabled`.
+- **Enterprise** (`white_label=true`): credits are hidden (`creditsVisible: false`) **only** when `credits.enabled === false`; null, absent or malformed credits stay visible.
+- The widget loader (`packages/widget/src/routes/loader.ts`) and client (`useWidgetConfig.ts`, `ChatPanel.tsx`) consume `creditsVisible` verbatim — no client heuristic recomputes it, and the client never supplies it.
+- Editing the `credits` blob stays gated by admin plus the `widget_credits_editing` license flag (the write gate in `packages/server/src/routes/widgets.ts`).
+- **No new feature flag** is added to `FEATURE_FLAGS` or the license payload: the existing `white_label` (visibility) and `widget_credits_editing` (editing) flags are reused as documented.
 
 ---
 
