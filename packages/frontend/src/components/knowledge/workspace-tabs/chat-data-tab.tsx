@@ -53,6 +53,13 @@ export function WorkspaceChatDataTab({
   const [previewing, setPreviewing] = useState(false);
   const [importing, setImporting] = useState(false);
 
+  // WR-07: non-401 import failures use localized copy (like export); only a
+  // 401 keeps the server's session-expired message.
+  const importErrorMessage = (failure: unknown): string =>
+    failure instanceof ApiError && failure.status === 401 && failure.message
+      ? failure.message
+      : t("knowledge.workspaces.chatData.importError");
+
   const exportChats = async () => {
     setExportError(null);
     setExporting(true);
@@ -109,11 +116,7 @@ export function WorkspaceChatDataTab({
       setPreview(normalized);
     } catch (failure) {
       if (seq !== previewSeq.current) return;
-      setError(
-        failure instanceof ApiError && failure.message
-          ? failure.message
-          : t("knowledge.workspaces.chatData.importError"),
-      );
+      setError(importErrorMessage(failure));
       setPendingFile(null);
     } finally {
       if (seq === previewSeq.current) setPreviewing(false);
@@ -144,11 +147,7 @@ export function WorkspaceChatDataTab({
       setPreview(null);
       setPendingFile(null);
     } catch (failure) {
-      setError(
-        failure instanceof ApiError && failure.message
-          ? failure.message
-          : t("knowledge.workspaces.chatData.importError"),
-      );
+      setError(importErrorMessage(failure));
     } finally {
       setImporting(false);
     }

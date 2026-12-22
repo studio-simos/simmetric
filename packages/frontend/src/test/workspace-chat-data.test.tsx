@@ -337,15 +337,58 @@ describe("WorkspaceChatDataTab — import", () => {
     expect(toastSuccess).not.toHaveBeenCalled();
   });
 
-  it("un formato non riconosciuto è un errore, non un'anteprima", async () => {
+  it("un formato non riconosciuto mostra il testo localizzato, non la prosa del server (WR-07)", async () => {
     const file = new File(["{}"], "chats.json", { type: "application/json" });
-    fetchMock.mockResolvedValue(json({ error: "Formato non riconosciuto" }, 400));
+    fetchMock.mockResolvedValue(json({ error: "Unrecognized import format (server prose)" }, 400));
 
     renderTab();
     chooseFile(file);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Formato non riconosciuto");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Formato di importazione non riconosciuto. Formati supportati: export Simmetric, ChatGPT, Claude, Open WebUI e JSON generico.",
+    );
+    expect(alert).not.toHaveTextContent("Unrecognized import format (server prose)");
     expect(screen.queryByText("Anteprima di importazione")).not.toBeInTheDocument();
+  });
+
+  it("un 401 in anteprima mantiene il messaggio di sessione del server (WR-07)", async () => {
+    const file = new File(["{}"], "chats.json", { type: "application/json" });
+    fetchMock.mockResolvedValue(
+      json({ error: { code: "UNAUTHORIZED", message: "sessione scaduta" } }, 401),
+    );
+
+    renderTab();
+    chooseFile(file);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("sessione scaduta");
+    expect(getToken()).toBeNull();
+  });
+
+  it("un errore server in conferma mostra il testo localizzato, non la prosa inglese (WR-07)", async () => {
+    const file = new File(["{}"], "chats.json", { type: "application/json" });
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/chats/import/preview")) {
+        return Promise.resolve(
+          json({ format: "chatgpt", chats: [{ title: "a", messageCount: 1 }], warnings: [] }),
+        );
+      }
+      return Promise.resolve(json({ error: "Internal server exploded" }, 500));
+    });
+
+    renderTab();
+    chooseFile(file);
+    await screen.findByText("Formato rilevato: chatgpt");
+
+    fireEvent.click(screen.getByRole("button", { name: "Importa 1 chat" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Formato di importazione non riconosciuto. Formati supportati: export Simmetric, ChatGPT, Claude, Open WebUI e JSON generico.",
+    );
+    expect(alert).not.toHaveTextContent("Internal server exploded");
+    expect(screen.getByText("Anteprima di importazione")).toBeInTheDocument();
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it("una conferma illeggibile non è un'importazione riuscita", async () => {
