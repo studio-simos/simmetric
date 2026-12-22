@@ -212,6 +212,116 @@ describe("ChromaProvider", () => {
       expect(warnSpy).toHaveBeenCalledTimes(1);
       warnSpy.mockRestore();
     });
+
+    // ─── Phase 278 (RBAC-04, D-10): documentIds allowlist ───────────────────
+
+    it("documentIds -> documentId $in where with over-fetch and post-filter drops non-allowed rows", async () => {
+      const { logger } = await import("../utils/logger");
+      const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+      mockCollection.query.mockResolvedValueOnce({
+        ids: [["c1", "c2", "c3"]],
+        distances: [[0.1, 0.2, 0.3]],
+        metadatas: [[
+          { documentId: "doc-a", workspaceId: "ws1", documentName: "a.pdf", chunkIndex: 0 },
+          { documentId: "doc-denied", workspaceId: "ws1", documentName: "b.pdf", chunkIndex: 0 },
+          { documentId: "doc-b", workspaceId: "ws1", documentName: "c.pdf", chunkIndex: 0 },
+        ]],
+        documents: [["alpha", "SECRET_CHUNK", "beta"]],
+      });
+
+      const provider = new ChromaProvider("http://chroma:8000");
+      const results = await provider.search("test-collection", [0.1, 0.2, 0.3], 2, {
+        workspaceId: "ws1",
+        documentIds: ["doc-a", "doc-b"],
+      });
+
+      const call = mockCollection.query.mock.calls[0][0];
+      expect(call.where).toEqual({
+        workspaceId: "ws1",
+        documentId: { $in: ["doc-a", "doc-b"] },
+      });
+      expect(call.nResults).toBe(10); // limit (2) * over-fetch factor (5)
+      expect(results.map((r: any) => r.id)).toEqual(["c1", "c3"]);
+
+      const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+      expect(logCall).toBeDefined();
+      expect(logCall![1]).toMatchObject({
+        provider: "chroma",
+        filterPresent: true,
+        filterEmpty: false,
+        fallbackUsed: false,
+        resultCount: 2,
+      });
+      expect(JSON.stringify(logCall)).not.toContain("SECRET_CHUNK");
+      debugSpy.mockRestore();
+    });
+
+    it("empty documentIds returns [] without querying Chroma", async () => {
+      const provider = new ChromaProvider("http://chroma:8000");
+      const results = await provider.search("test-collection", [0.1, 0.2, 0.3], 5, {
+        workspaceId: "ws1",
+        documentIds: [],
+      });
+      expect(results).toEqual([]);
+      expect(mockGetOrCreateCollection).not.toHaveBeenCalled();
+      expect(mockCollection.query).not.toHaveBeenCalled();
+    });
+
+    it("falls back to over-fetch + post-filter when $in is rejected (fallbackUsed true, restricted ids dropped)", async () => {
+      const { logger } = await import("../utils/logger");
+      const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+      mockCollection.query
+        .mockRejectedValueOnce(new Error("unsupported where operator $in"))
+        .mockResolvedValueOnce({
+          ids: [["c1", "c2"]],
+          distances: [[0.1, 0.2]],
+          metadatas: [[
+            { documentId: "doc-a", workspaceId: "ws1", documentName: "a.pdf", chunkIndex: 0 },
+            { documentId: "doc-denied", workspaceId: "ws1", documentName: "b.pdf", chunkIndex: 0 },
+          ]],
+          documents: [["alpha", "SECRET_CHUNK"]],
+        });
+
+      const provider = new ChromaProvider("http://chroma:8000");
+      const results = await provider.search("test-collection", [0.1, 0.2, 0.3], 5, {
+        workspaceId: "ws1",
+        documentIds: ["doc-a"],
+      });
+
+      expect(mockCollection.query).toHaveBeenCalledTimes(2);
+      const first = mockCollection.query.mock.calls[0][0];
+      const retry = mockCollection.query.mock.calls[1][0];
+      expect(first.where).toEqual({ workspaceId: "ws1", documentId: { $in: ["doc-a"] } });
+      expect(first.nResults).toBe(25);
+      expect(retry.where).toEqual({ workspaceId: "ws1" });
+      expect(retry.nResults).toBe(25);
+      expect(results.map((r: any) => r.id)).toEqual(["c1"]);
+
+      const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+      expect(logCall).toBeDefined();
+      expect(logCall![1]).toMatchObject({
+        provider: "chroma",
+        filterPresent: true,
+        filterEmpty: false,
+        fallbackUsed: true,
+        resultCount: 1,
+      });
+      expect(JSON.stringify(logCall)).not.toContain("SECRET_CHUNK");
+      debugSpy.mockRestore();
+    });
+
+    it("returns [] when both the $in query and the fallback query fail", async () => {
+      mockCollection.query
+        .mockRejectedValueOnce(new Error("bad where"))
+        .mockRejectedValueOnce(new Error("still bad"));
+      const provider = new ChromaProvider("http://chroma:8000");
+      const results = await provider.search("test-collection", [0.1, 0.2, 0.3], 5, {
+        workspaceId: "ws1",
+        documentIds: ["doc-a"],
+      });
+      expect(results).toEqual([]);
+      expect(mockCollection.query).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe("deleteByDocumentId", () => {

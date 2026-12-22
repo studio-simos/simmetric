@@ -427,6 +427,70 @@ describe("QdrantProvider search metadata pre-filters (260830-ur9)", () => {
 
     const body = mockAxiosPost.mock.calls[0][1];
     expect(body.filter.must).toEqual([{ key: "workspaceId", match: { value: "ws_x" } }]);
+    expect(body.filter.must.some((c: any) => c.key === "documentId")).toBe(false);
+  });
+
+  // ─── Phase 278 (RBAC-04, D-10): documentIds allowlist ─────────────────────
+
+  it("documentIds -> documentId match.any clause + post-filter drops non-allowed results", async () => {
+    const { logger } = await import("../utils/logger");
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+    mockAxiosPost.mockResolvedValue({
+      data: {
+        result: [
+          {
+            id: "p1",
+            score: 0.9,
+            payload: { chunkId: "c1", documentId: "doc-a", workspaceId: "ws_x", documentName: "a", chunkIndex: 0, chunkText: "alpha" },
+          },
+          {
+            id: "p2",
+            score: 0.8,
+            payload: { chunkId: "c2", documentId: "doc-denied", workspaceId: "ws_x", documentName: "b", chunkIndex: 0, chunkText: "SECRET_CHUNK" },
+          },
+          {
+            id: "p3",
+            score: 0.7,
+            payload: { chunkId: "c3", documentId: "doc-b", workspaceId: "ws_x", documentName: "c", chunkIndex: 0, chunkText: "beta" },
+          },
+        ],
+      },
+    });
+
+    const store = await importQdrantStore();
+    const results = await store.search("ws_x", [0.1, 0.2, 0.3], 2, {
+      workspaceId: "ws_x",
+      documentIds: ["doc-a", "doc-b"],
+    });
+
+    const body = mockAxiosPost.mock.calls[0][1];
+    expect(body.filter.must).toContainEqual({ key: "workspaceId", match: { value: "ws_x" } });
+    expect(body.filter.must).toContainEqual({ key: "documentId", match: { any: ["doc-a", "doc-b"] } });
+    expect(results.map((r: any) => r.id)).toEqual(["c1", "c3"]);
+
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    expect(logCall).toBeDefined();
+    expect(logCall![1]).toMatchObject({
+      provider: "qdrant",
+      filterPresent: true,
+      filterEmpty: false,
+      fallbackUsed: false,
+      resultCount: 2,
+    });
+    expect(typeof (logCall![1] as any).durationMs).toBe("number");
+    expect(JSON.stringify(logCall)).not.toContain("SECRET_CHUNK");
+    debugSpy.mockRestore();
+  });
+
+  it("empty documentIds returns [] without calling Qdrant", async () => {
+    mockAxiosPost.mockResolvedValue({ data: { result: [] } });
+    const store = await importQdrantStore();
+    const results = await store.search("ws_x", [0.1, 0.2, 0.3], 5, {
+      workspaceId: "ws_x",
+      documentIds: [],
+    });
+    expect(results).toEqual([]);
+    expect(mockAxiosPost).not.toHaveBeenCalled();
   });
 });
 
@@ -506,6 +570,113 @@ describe("LanceDBProvider metadata-filter degrade (260830-ur9)", () => {
     );
     expect(degradeWarns).toHaveLength(1);
     warnSpy.mockRestore();
+  });
+});
+
+describe("LanceDBProvider documentIds allowlist (Phase 278, D-10)", () => {
+  let mockWhere: jest.Mock;
+  let mockSearchCall: jest.Mock;
+  let mockOpenTable: jest.Mock;
+  let toArray: jest.Mock;
+
+  beforeEach(() => {
+    jest.resetModules();
+    mockWhere = jest.fn().mockImplementation(function (this: any) { return this; });
+    toArray = jest.fn().mockResolvedValue([]);
+    mockSearchCall = jest.fn();
+    const makeChain = () => ({
+      limit: jest.fn().mockReturnThis(),
+      where: mockWhere,
+      toArray,
+    });
+    const mockTbl = { search: (v: any) => { mockSearchCall(v); return makeChain(); } };
+    mockOpenTable = jest.fn().mockResolvedValue(mockTbl);
+
+    jest.doMock("@lancedb/lancedb", () => ({
+      connect: jest.fn().mockResolvedValue({
+        openTable: mockOpenTable,
+        createTable: jest.fn(),
+      }),
+    }));
+
+    jest.doMock("../config/env", () => ({
+      getEnv: jest.fn(() => ({
+        COLLECTOR_PORT: 3210,
+        COLLECTOR_URL: "http://localhost:3210",
+        SERVER_URL: "http://localhost:3000",
+        VECTOR_DB_PROVIDER: "lancedb",
+        VECTOR_DB_URL: "",
+        VECTOR_DB_API_KEY: "",
+        EMBEDDING_PROVIDER: "local",
+        EMBEDDING_MODEL: "Xenova/all-MiniLM-L6-v2",
+        OLLAMA_BASE_URL: "http://localhost:11434",
+        STORAGE_PATH: "./storage",
+        COLLECTOR_SECRET: "test-secret-for-unit-tests",
+      })),
+      clearEnvCache: jest.fn(),
+    }));
+
+    jest.doMock("axios", () => ({
+      get: jest.fn().mockRejectedValue(new Error("test: no server available")),
+      post: jest.fn(),
+      put: jest.fn(),
+    }));
+  });
+
+  const importStore = async () => {
+    const { getVectorStore } = await import("../services/vectorStore");
+    return getVectorStore();
+  };
+
+  it("documentIds non-empty -> escaped documentId IN SQL + post-filter drops non-allowed rows", async () => {
+    const { logger } = await import("../utils/logger");
+    const debugSpy = jest.spyOn(logger, "debug").mockImplementation((() => logger) as never);
+    toArray.mockResolvedValue([
+      { id: "c1", _distance: 0.1, documentId: "doc-a", workspaceId: "ws_x", documentName: "a", chunkIndex: 0, chunkText: "alpha" },
+      { id: "c2", _distance: 0.2, documentId: "doc-denied", workspaceId: "ws_x", documentName: "b", chunkIndex: 0, chunkText: "SECRET_CHUNK" },
+      { id: "c3", _distance: 0.3, documentId: "doc-b", workspaceId: "ws_x", documentName: "c", chunkIndex: 0, chunkText: "beta" },
+    ]);
+
+    const store = await importStore();
+    const results = await store.search("ws_x", [0.1, 0.2, 0.3], 2, {
+      workspaceId: "ws_x",
+      documentIds: ["doc-a", "doc'b", "doc-b"],
+    });
+
+    const clauses = mockWhere.mock.calls.map((c: any[]) => String(c[0]));
+    expect(clauses).toContain("workspaceId = 'ws_x'");
+    expect(clauses).toContain("documentId IN ('doc-a','doc''b','doc-b')");
+    expect(results.map((r: any) => r.id)).toEqual(["c1", "c3"]);
+
+    const logCall = debugSpy.mock.calls.find((c: any[]) => c[0] === "Collector retrieval filter");
+    expect(logCall).toBeDefined();
+    expect(logCall![1]).toMatchObject({
+      provider: "lancedb",
+      filterPresent: true,
+      filterEmpty: false,
+      fallbackUsed: false,
+      resultCount: 2,
+    });
+    expect(JSON.stringify(logCall)).not.toContain("SECRET_CHUNK");
+    debugSpy.mockRestore();
+  });
+
+  it("empty documentIds returns [] without opening or querying the table", async () => {
+    const store = await importStore();
+    const results = await store.search("ws_x", [0.1], 5, {
+      workspaceId: "ws_x",
+      documentIds: [],
+    });
+    expect(results).toEqual([]);
+    expect(mockOpenTable).not.toHaveBeenCalled();
+    expect(mockSearchCall).not.toHaveBeenCalled();
+  });
+
+  it("absent documentIds keeps the previous where shape (workspaceId only)", async () => {
+    const store = await importStore();
+    await store.search("ws_x", [0.1], 5, { workspaceId: "ws_x" });
+    const clauses = mockWhere.mock.calls.map((c: any[]) => String(c[0]));
+    expect(clauses).toEqual(["workspaceId = 'ws_x'"]);
   });
 });
 

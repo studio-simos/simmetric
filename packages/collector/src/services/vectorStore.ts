@@ -101,6 +101,55 @@ function escapeSqlLiteral(value: string): string {
   return String(value).replace(/'/g, "''");
 }
 
+/**
+ * Phase 278 (RBAC-04, D-10): read the optional `documentIds` allowlist from a
+ * provider filter.
+ *
+ * - key absent (`undefined`) → `undefined` (no ACL filter; legacy shape)
+ * - array (including empty) → exact lowercased string list as provided
+ * - malformed non-array value → empty list (fail-closed, never "no filter")
+ */
+function readDocumentIdsFilter(filter?: Record<string, any>): string[] | undefined {
+  if (!filter || filter.documentIds === undefined) return undefined;
+  if (!Array.isArray(filter.documentIds)) return [];
+  return filter.documentIds.map((id: unknown) => String(id));
+}
+
+/**
+ * Post-filter mapped results by the documentId allowlist, then trim to the
+ * requested limit (phase 278, D-10). Used as defense-in-depth after a native
+ * filter and as the primary gate for providers using over-fetch + post-filter.
+ */
+function filterByDocumentIds(
+  results: VectorSearchResult[],
+  documentIds: string[],
+  limit: number,
+): VectorSearchResult[] {
+  const allowed = new Set(documentIds);
+  return results
+    .filter((r) => allowed.has(String(r.metadata?.documentId ?? "")))
+    .slice(0, limit);
+}
+
+/** Structured, content-free retrieval filter outcome log (AI-SPEC §7). */
+function logCollectorRetrievalFilter(
+  provider: "lancedb" | "qdrant" | "chroma",
+  filterPresent: boolean,
+  filterEmpty: boolean,
+  fallbackUsed: boolean,
+  resultCount: number,
+  startedAt: number,
+): void {
+  logger.debug("Collector retrieval filter", {
+    provider,
+    filterPresent,
+    filterEmpty,
+    fallbackUsed,
+    resultCount,
+    durationMs: Date.now() - startedAt,
+  });
+}
+
 export interface VectorDocument {
   id: string;
   values: number[];
@@ -383,6 +432,15 @@ class LanceDBProvider implements VectorStoreProvider {
     limit: number = 5,
     filter?: Record<string, any>,
   ): Promise<VectorSearchResult[]> {
+    const startedAt = Date.now();
+    const documentIds = readDocumentIdsFilter(filter);
+    // Phase 278 (D-10): an explicit empty allowlist is fail-closed — zero
+    // results before opening/querying the table.
+    if (documentIds !== undefined && documentIds.length === 0) {
+      logCollectorRetrievalFilter("lancedb", true, true, false, 0, startedAt);
+      return [];
+    }
+
     await this.initialize();
 
     let tbl;
@@ -413,6 +471,12 @@ class LanceDBProvider implements VectorStoreProvider {
     if (filter?.documentId) {
       query = query.where(`documentId = '${escapeSqlLiteral(filter.documentId)}'`);
     }
+    // Phase 278 (D-10): native documentId IN filter with escaped literals.
+    if (documentIds !== undefined && documentIds.length > 0) {
+      query = query.where(
+        `documentId IN (${documentIds.map((id) => `'${escapeSqlLiteral(id)}'`).join(",")})`,
+      );
+    }
 
     const results = await query.toArray().catch(async (err: any) => {
       // A dimension mismatch means the table's vectors were built with another
@@ -426,7 +490,7 @@ class LanceDBProvider implements VectorStoreProvider {
       throw this.dimensionMismatchError(table, expected, queryVector.length);
     });
 
-    return results.map((r: any) => ({
+    const mapped = results.map((r: any) => ({
       id: r.id,
       score: r._distance || 0,
       text: r.chunkText ?? undefined,
@@ -444,6 +508,13 @@ class LanceDBProvider implements VectorStoreProvider {
         chunkText: r.chunkText ?? undefined,
       },
     }));
+
+    if (documentIds !== undefined) {
+      const allowed = filterByDocumentIds(mapped, documentIds, limit);
+      logCollectorRetrievalFilter("lancedb", true, false, false, allowed.length, startedAt);
+      return allowed;
+    }
+    return mapped;
   }
 
   async deleteByDocumentId(table: string, documentId: string): Promise<void> {
@@ -614,6 +685,14 @@ class QdrantProvider implements VectorStoreProvider {
     limit: number = 5,
     filter?: Record<string, any>,
   ): Promise<VectorSearchResult[]> {
+    const startedAt = Date.now();
+    const documentIds = readDocumentIdsFilter(filter);
+    // Phase 278 (D-10): an explicit empty allowlist is fail-closed.
+    if (documentIds !== undefined && documentIds.length === 0) {
+      logCollectorRetrievalFilter("qdrant", true, true, false, 0, startedAt);
+      return [];
+    }
+
     const body: any = {
       vector: queryVector,
       limit,
@@ -628,13 +707,17 @@ class QdrantProvider implements VectorStoreProvider {
     // strings — Qdrant's range DSL is version-safe on numeric payload).
     // Range clauses are added only when the corresponding *Ms is a finite
     // number. Existing no-filter body shape is unchanged.
-    if (filter?.workspaceId || filter?.documentId) {
+    if (filter && (filter.workspaceId || filter.documentId || documentIds !== undefined)) {
       body.filter = { must: [] };
       if (filter.workspaceId) {
         body.filter.must.push({ key: "workspaceId", match: { value: filter.workspaceId } });
       }
       if (filter.documentId) {
         body.filter.must.push({ key: "documentId", match: { value: filter.documentId } });
+      }
+      // Phase 278 (D-10): native documentId allowlist using match.any.
+      if (documentIds !== undefined) {
+        body.filter.must.push({ key: "documentId", match: { any: documentIds } });
       }
       if (Array.isArray(filter.documentTypes) && filter.documentTypes.length > 0) {
         body.filter.must.push({ key: "documentType", match: { any: filter.documentTypes } });
@@ -676,11 +759,14 @@ class QdrantProvider implements VectorStoreProvider {
 
     if (notFound) {
       logger.warn(`[vector-store] Qdrant collection "${table}" not found`);
+      if (documentIds !== undefined) {
+        logCollectorRetrievalFilter("qdrant", true, false, false, 0, startedAt);
+      }
       return [];
     }
 
     const results = response!.data.result || [];
-    return results.map((r: any) => ({
+    const mapped = results.map((r: any) => ({
       id: r.payload?.chunkId ?? String(r.id),
       score: r.score || 0,
       text: r.payload?.chunkText ?? undefined,
@@ -698,6 +784,13 @@ class QdrantProvider implements VectorStoreProvider {
         chunkText: r.payload?.chunkText ?? undefined,
       },
     }));
+
+    if (documentIds !== undefined) {
+      const allowed = filterByDocumentIds(mapped, documentIds, limit);
+      logCollectorRetrievalFilter("qdrant", true, false, false, allowed.length, startedAt);
+      return allowed;
+    }
+    return mapped;
   }
 
   async deleteByDocumentId(table: string, documentId: string): Promise<void> {
@@ -894,6 +987,15 @@ export class ChromaProvider implements VectorStoreProvider {
     limit: number = 5,
     filter?: Record<string, any>,
   ): Promise<VectorSearchResult[]> {
+    const startedAt = Date.now();
+    const documentIds = readDocumentIdsFilter(filter);
+    // Phase 278 (D-10): an explicit empty allowlist is fail-closed — zero
+    // results without touching Chroma.
+    if (documentIds !== undefined && documentIds.length === 0) {
+      logCollectorRetrievalFilter("chroma", true, true, false, 0, startedAt);
+      return [];
+    }
+
     let collection: any;
     try {
       collection = await this.ensureCollection(table);
@@ -913,20 +1015,46 @@ export class ChromaProvider implements VectorStoreProvider {
       // anything was stripped. An empty where object degrades to undefined
       // (identical to today's no-filter call). Correctness is enforced by
       // the server-side post-retrieval documentIds backstop.
-      const where: Record<string, any> = {};
-      if (filter?.workspaceId !== undefined) where.workspaceId = filter.workspaceId;
-      if (filter?.documentId !== undefined) where.documentId = filter.documentId;
+      //
+      // Phase 278 (D-10): documentIds is an ACL allowlist and is NEVER
+      // stripped — it is applied natively via `$in` (with over-fetch) and
+      // always backed by a post-filter. If the backend rejects the `$in`
+      // clause, retry once without it using over-fetch + post-filter; any
+      // failure returns zero results (never unfiltered hits).
+      const scalarWhere: Record<string, any> = {};
+      if (filter?.workspaceId !== undefined) scalarWhere.workspaceId = filter.workspaceId;
+      if (filter?.documentId !== undefined) scalarWhere.documentId = filter.documentId;
+      const where: Record<string, any> = { ...scalarWhere };
+      if (documentIds !== undefined && documentIds.length > 0) {
+        where.documentId = { $in: documentIds };
+      }
       const strippedKeys = METADATA_FILTER_KEYS.filter((k) => filter?.[k] !== undefined);
       if (strippedKeys.length > 0) {
         logger.warn(
           "[vector-store] Chroma does not support metadata filters (documentTypes/date range); server-side backstop enforces correctness",
         );
       }
-      const result = await collection.query({
-        queryEmbeddings: [queryVector],
-        nResults: limit,
-        where: Object.keys(where).length > 0 ? where : undefined,
-      });
+
+      const overFetchLimit = documentIds !== undefined ? limit * 5 : limit;
+      let fallbackUsed = false;
+      let result: any;
+      try {
+        result = await collection.query({
+          queryEmbeddings: [queryVector],
+          nResults: overFetchLimit,
+          where: Object.keys(where).length > 0 ? where : undefined,
+        });
+      } catch (err: any) {
+        if (documentIds === undefined) throw err;
+        // `$in` where clause rejected (or any query error): retry once with the
+        // scalar narrowing keys only, same over-fetch, then post-filter.
+        fallbackUsed = true;
+        result = await collection.query({
+          queryEmbeddings: [queryVector],
+          nResults: overFetchLimit,
+          where: Object.keys(scalarWhere).length > 0 ? scalarWhere : undefined,
+        });
+      }
 
       // Chroma returns nested arrays — unpack the first (and only) query result
       const ids: string[] = result.ids?.[0] ?? [];
@@ -934,7 +1062,7 @@ export class ChromaProvider implements VectorStoreProvider {
       const metadatas: Record<string, any>[] = result.metadatas?.[0] ?? [];
       const documents: (string | null)[] = result.documents?.[0] ?? [];
 
-      return ids.map((id: string, i: number) => {
+      const mapped = ids.map((id: string, i: number) => {
         const distance = distances[i] ?? 0;
         // Chroma returns cosine distance (1 - cosine_similarity) by default.
         // Convert to a score where higher = better: 1 - distance = cosine_similarity.
@@ -959,9 +1087,19 @@ export class ChromaProvider implements VectorStoreProvider {
           },
         };
       });
+
+      if (documentIds !== undefined) {
+        const allowed = filterByDocumentIds(mapped, documentIds, limit);
+        logCollectorRetrievalFilter("chroma", true, false, fallbackUsed, allowed.length, startedAt);
+        return allowed;
+      }
+      return mapped;
     } catch (err: any) {
       // 404-as-empty: if the collection doesn't exist, return []
       logger.warn(`[vector-store] Chroma query error on "${table}": ${err?.message ?? err}`);
+      if (documentIds !== undefined) {
+        logCollectorRetrievalFilter("chroma", true, false, true, 0, startedAt);
+      }
       return [];
     }
   }
