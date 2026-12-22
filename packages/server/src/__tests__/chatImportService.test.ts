@@ -633,6 +633,28 @@ describe("generateImportPreview", () => {
     expect(r.warnings).toEqual([]);
   });
 
+  it("previews a single ChatGPT conversation object (CR-01: wrapped once)", async () => {
+    const single = {
+      title: "Lone Chat",
+      current_node: "n1",
+      mapping: {
+        n1: {
+          id: "n1",
+          parent: null,
+          children: [],
+          message: { author: { role: "user" }, content: { parts: ["Hello"] } },
+        },
+      },
+    };
+
+    const result = await generateImportPreview(single);
+    const r = result as { format: string; chats: { title: string; messageCount: number }[]; warnings: unknown[] };
+
+    expect(r.format).toBe("chatgpt");
+    expect(r.chats).toEqual([{ title: "Lone Chat", messageCount: 1 }]);
+    expect(r.warnings).toEqual([]);
+  });
+
   it("lists only non-empty chats and emits non-zero warnings in deterministic order", async () => {
     const data = [
       {
@@ -909,6 +931,28 @@ describe("importChats", () => {
     // Phase 274 (D-03): the imported chat is stamped with the importing user.
     const chatCreateArg = mockPrisma.chat.create.mock.calls[0][0];
     expect(chatCreateArg.data.createdBy).toBe("user-1");
+  });
+
+  it("imports a single ChatGPT conversation object (CR-01: wrapped once)", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const single = {
+      title: "Lone Chat",
+      current_node: "n1",
+      mapping: {
+        n1: {
+          id: "n1",
+          parent: null,
+          children: [],
+          message: { author: { role: "user" }, content: { parts: ["Hello"] } },
+        },
+      },
+    };
+
+    const result = await importChats("ws-1", "user-1", single, "chatgpt");
+
+    expect(result).toEqual({ imported: 1, skipped: 0 });
+    expect(createdChatData().name).toBe("Lone Chat");
+    expect(createdMessageData()[0].content).toBe("Hello");
   });
 
   it("increments skipped on transaction failure (imported=0, skipped=1)", async () => {

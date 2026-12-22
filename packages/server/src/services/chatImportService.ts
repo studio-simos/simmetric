@@ -588,7 +588,19 @@ function resolveImportItems(data: unknown, format: string): ImportElement[] {
     const chats = (data as Record<string, unknown> | null)?.chats;
     return Array.isArray(chats) ? (chats as ImportElement[]) : [];
   }
-  return data as ImportElement[];
+  // Mirror detectImportFormat's single-conversation normalization: a lone
+  // ChatGPT object `{ mapping: ... }` must be wrapped once here too, otherwise
+  // parseChatGPT receives a non-array and crashes both preview and confirm.
+  if (
+    format === "chatgpt" &&
+    data !== null &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    "mapping" in data
+  ) {
+    return [data as ImportElement];
+  }
+  return Array.isArray(data) ? (data as ImportElement[]) : [];
 }
 
 function parseIsoDate(value: unknown): Date | null {
