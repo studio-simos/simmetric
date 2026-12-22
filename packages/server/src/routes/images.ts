@@ -56,7 +56,7 @@ import {
   type ImageActor,
 } from "../services/images/imageService";
 import { ImageEngineError } from "../services/images/types";
-import { resolveAccessContext, canAccessChat } from "../services/accessService";
+import { resolveAccessContext, canAccessChat, canAccessWorkspace } from "../services/accessService";
 
 const router = Router();
 
@@ -162,7 +162,22 @@ router.get(
   requireFeature("image_generation"),
   async (req: Request, res: Response) => {
     const requestId = req.params.requestId as string;
+    const workspaceId = req.params.workspaceId as string;
     try {
+      // Phase 277 (RBAC-03, D-05): requireWorkspaceRead resolves admins
+      // without skipAdminBypass, so the handler must re-decide through
+      // accessService — explicit/none an ungranted admin gets the same
+      // non-enumerating 404 as an unknown workspace; full keeps access.
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      if (!(await canAccessWorkspace(ctx, workspaceId))) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
+
       const rows = await getImageRequest(requestId, actorFor(req));
       if (rows.length === 0) {
         sendError(res, 404, "image.request_not_found", "Image request not found");
@@ -205,7 +220,21 @@ router.get(
   requireFeature("image_generation"),
   async (req: Request, res: Response) => {
     const imageId = req.params.imageId as string;
+    const workspaceId = req.params.workspaceId as string;
     try {
+      // Phase 277 (RBAC-03, D-05): handler-level privacy gate before any
+      // image row or storage read (requireWorkspaceRead's admin resolution is
+      // never the sole content gate).
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      if (!(await canAccessWorkspace(ctx, workspaceId))) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
+
       const row = await getImageForServing(imageId, actorFor(req));
       if (
         !row ||

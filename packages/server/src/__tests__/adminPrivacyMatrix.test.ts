@@ -84,9 +84,14 @@ jest.mock("../services/tokenRevocation", () => ({
 }));
 jest.mock("../services/redisService", () => ({ getRedis: jest.fn(() => null) }));
 
+import { Readable } from "node:stream";
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
+import {
+  mockGetStorageProvider,
+  mockProviderGetReadStream,
+} from "./helpers/mockStorageProvider";
 import { generateTestToken, regularUser, adminUser } from "./helpers/mockAuth";
 
 // Mutable ADMIN_PRIVACY_MODE handle read by the getSetting mock above.
@@ -177,6 +182,49 @@ const FOLDER_DB = [
     name: "Target folder",
     deletedAt: null,
   },
+];
+
+// Image fixtures: uuid-shaped ids (response schemas validate uuid fields).
+const REQ_ADMIN = "bbbbbbbb-0000-4000-8000-0000000000b1";
+const REQ_OWNER = "bbbbbbbb-0000-4000-8000-0000000000b2";
+const IMG_ADMIN = "cccccccc-0000-4000-8000-0000000000c1";
+const IMG_OWNER = "cccccccc-0000-4000-8000-0000000000c2";
+
+function imageRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: IMG_ADMIN,
+    organizationId: ORG_ID,
+    workspaceId: WS_TARGET,
+    chatId: null,
+    userId: ADMIN_ID,
+    requestId: REQ_ADMIN,
+    providerId: "prov-1",
+    model: "sd15",
+    engine: "a1111",
+    status: "succeeded",
+    progress: 100,
+    prompt: "MASKED:draw a cat",
+    negativePrompt: null,
+    params: {},
+    storageKey: "org-default/images/img.png",
+    mimeType: "image/png",
+    sizeBytes: 11,
+    width: 512,
+    height: 512,
+    costCents: 2,
+    currency: "USD",
+    errorCode: null,
+    cancelRequestedAt: null,
+    deletedAt: null,
+    createdAt: new Date("2026-12-08T08:00:00Z"),
+    updatedAt: new Date("2026-12-08T08:00:00Z"),
+    ...overrides,
+  };
+}
+
+const GENERATED_IMAGE_DB = [
+  imageRow(),
+  imageRow({ id: IMG_OWNER, requestId: REQ_OWNER, userId: OWNER_ID }),
 ];
 
 // Mutable WorkspaceAccess grant for the admin (viewer) — flipped per test.
@@ -272,6 +320,41 @@ beforeEach(() => {
       ),
     );
   });
+
+  (prisma.generatedImage.findMany as jest.Mock).mockImplementation((args: any) => {
+    const where = args?.where ?? {};
+    return Promise.resolve(
+      GENERATED_IMAGE_DB.filter(
+        (r) =>
+          (where.requestId === undefined || r.requestId === where.requestId) &&
+          (where.workspaceId === undefined || r.workspaceId === where.workspaceId) &&
+          (where.userId === undefined || r.userId === where.userId) &&
+          (where.chatId === undefined || r.chatId === where.chatId) &&
+          (where.status === undefined || r.status === where.status) &&
+          (where.deletedAt !== null || r.deletedAt === null),
+      ),
+    );
+  });
+  (prisma.generatedImage.findFirst as jest.Mock).mockImplementation((args: any) => {
+    const where = args?.where ?? {};
+    return Promise.resolve(
+      GENERATED_IMAGE_DB.find(
+        (r) =>
+          (where.id === undefined || r.id === where.id) &&
+          (where.workspaceId === undefined || r.workspaceId === where.workspaceId) &&
+          (where.userId === undefined || r.userId === where.userId) &&
+          (where.status === undefined || r.status === where.status) &&
+          (where.deletedAt !== null || r.deletedAt === null),
+      ) ?? null,
+    );
+  });
+  (prisma.generatedImage.aggregate as jest.Mock).mockResolvedValue({
+    _sum: { sizeBytes: 0 },
+  });
+
+  mockProviderGetReadStream.mockImplementation(() =>
+    Readable.from([Buffer.from("image-bytes")]),
+  );
 });
 
 // ===========================================================================
@@ -518,5 +601,298 @@ describe("admin privacy matrix — GET /api/workspaces/:workspaceId/agent-config
       .set(authFor(ADMIN_ID))
       .expect(404);
     expect(res.body).toEqual({ error: "Workspace not found" });
+  });
+});
+
+// ===========================================================================
+// GET /api/workspaces/:workspaceId/image-requests/:requestId
+// ===========================================================================
+describe("admin privacy matrix — GET /api/workspaces/:workspaceId/image-requests/:requestId", () => {
+  it("full admin reaches its own request status (200)", async () => {
+    privacyMode.value = "full";
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_TARGET}/image-requests/${REQ_ADMIN}`)
+      .set(authFor(ADMIN_ID))
+      .expect(200);
+
+    expect(res.body.requestId).toBe(REQ_ADMIN);
+    expect(res.body.images.map((i: any) => i.imageId)).toEqual([IMG_ADMIN]);
+  });
+
+  it("admin with grant and owner reach the route's existing contract in every mode", async () => {
+    for (const mode of ["full", "explicit", "none"]) {
+      privacyMode.value = mode;
+      adminGrants.add(WS_TARGET);
+      const granted = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/image-requests/${REQ_ADMIN}`)
+        .set(authFor(ADMIN_ID))
+        .expect(200);
+      expect(granted.body.images[0].imageId).toBe(IMG_ADMIN);
+      // The existing actor-scoped contract: another actor's request rows 404.
+      const grantedForeign = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/image-requests/${REQ_OWNER}`)
+        .set(authFor(ADMIN_ID))
+        .expect(404);
+      expect(grantedForeign.body.error.code).toBe("image.request_not_found");
+      adminGrants.delete(WS_TARGET);
+
+      const owner = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/image-requests/${REQ_OWNER}`)
+        .set(authFor(OWNER_ID))
+        .expect(200);
+      expect(owner.body.images[0].imageId).toBe(IMG_OWNER);
+    }
+  });
+
+  it("explicit/none admin without grant → 404 Workspace not found identical to unknown, before the image query", async () => {
+    for (const mode of ["explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.findMany as jest.Mock).mockClear();
+      const denied = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/image-requests/${REQ_ADMIN}`)
+        .set(authFor(ADMIN_ID));
+      const missing = await unknownWorkspaceBody(
+        (id) => `/api/workspaces/${id}/image-requests/${REQ_ADMIN}`,
+        ADMIN_ID,
+      );
+
+      expect(denied.status).toBe(404);
+      expect(denied.body).toEqual({ error: "Workspace not found" });
+      expect(denied.body).toEqual(missing.body);
+      expect(prisma.generatedImage.findMany).not.toHaveBeenCalled();
+    }
+  });
+});
+
+// ===========================================================================
+// GET /api/workspaces/:workspaceId/images/:imageId/file
+// ===========================================================================
+describe("admin privacy matrix — GET /api/workspaces/:workspaceId/images/:imageId/file", () => {
+  it("full admin streams its own image (200)", async () => {
+    privacyMode.value = "full";
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_TARGET}/images/${IMG_ADMIN}/file`)
+      .set(authFor(ADMIN_ID))
+      .expect(200);
+
+    expect(res.headers["content-type"]).toContain("image/png");
+    expect(res.body.toString()).toBe("image-bytes");
+  });
+
+  it("admin with grant and owner reach their existing image contract in every mode", async () => {
+    for (const mode of ["full", "explicit", "none"]) {
+      privacyMode.value = mode;
+      adminGrants.add(WS_TARGET);
+      const granted = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images/${IMG_ADMIN}/file`)
+        .set(authFor(ADMIN_ID))
+        .expect(200);
+      expect(granted.body.toString()).toBe("image-bytes");
+      adminGrants.delete(WS_TARGET);
+
+      const owner = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images/${IMG_OWNER}/file`)
+        .set(authFor(OWNER_ID))
+        .expect(200);
+      expect(owner.body.toString()).toBe("image-bytes");
+    }
+  });
+
+  it("explicit/none admin without grant → 404 Workspace not found identical to unknown, before any row or storage read", async () => {
+    for (const mode of ["explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.findFirst as jest.Mock).mockClear();
+      mockGetStorageProvider.mockClear();
+      const denied = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images/${IMG_ADMIN}/file`)
+        .set(authFor(ADMIN_ID));
+      const missing = await unknownWorkspaceBody(
+        (id) => `/api/workspaces/${id}/images/${IMG_ADMIN}/file`,
+        ADMIN_ID,
+      );
+
+      expect(denied.status).toBe(404);
+      expect(denied.body).toEqual({ error: "Workspace not found" });
+      expect(denied.body).toEqual(missing.body);
+      expect(prisma.generatedImage.findFirst).not.toHaveBeenCalled();
+      expect(mockGetStorageProvider).not.toHaveBeenCalled();
+    }
+  });
+});
+
+// ===========================================================================
+// GET /api/workspaces/:workspaceId/images (gallery list)
+// ===========================================================================
+describe("admin privacy matrix — GET /api/workspaces/:workspaceId/images (gallery list)", () => {
+  it("full admin reaches the workspace gallery (200, whole-workspace rows)", async () => {
+    privacyMode.value = "full";
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_TARGET}/images`)
+      .set(authFor(ADMIN_ID))
+      .expect(200);
+
+    expect(res.body.items.map((i: any) => i.imageId)).toEqual(
+      expect.arrayContaining([IMG_ADMIN, IMG_OWNER]),
+    );
+  });
+
+  it("admin with grant and owner reach the gallery in every mode", async () => {
+    for (const mode of ["full", "explicit", "none"]) {
+      privacyMode.value = mode;
+      adminGrants.add(WS_TARGET);
+      const granted = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images`)
+        .set(authFor(ADMIN_ID))
+        .expect(200);
+      expect(granted.body.items).toHaveLength(GENERATED_IMAGE_DB.length);
+      adminGrants.delete(WS_TARGET);
+
+      const owner = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images`)
+        .set(authFor(OWNER_ID))
+        .expect(200);
+      expect(owner.body.items).toHaveLength(GENERATED_IMAGE_DB.length);
+    }
+  });
+
+  it("explicit/none admin without grant → 404 Workspace not found identical to unknown, before the image query", async () => {
+    for (const mode of ["explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.findMany as jest.Mock).mockClear();
+      const denied = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images`)
+        .set(authFor(ADMIN_ID));
+      const missing = await unknownWorkspaceBody(
+        (id) => `/api/workspaces/${id}/images`,
+        ADMIN_ID,
+      );
+
+      expect(denied.status).toBe(404);
+      expect(denied.body).toEqual({ error: "Workspace not found" });
+      expect(denied.body).toEqual(missing.body);
+      expect(prisma.generatedImage.findMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it("empty edge — an allowed workspace with no images returns the empty gallery shape", async () => {
+    privacyMode.value = "explicit";
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_ADMIN_OWNED}/images`)
+      .set(authFor(ADMIN_ID))
+      .expect(200);
+
+    expect(res.body.items).toEqual([]);
+    expect(res.body.nextCursor).toBeNull();
+    expect(res.body.quota).toEqual({ usedBytes: 0, capBytes: null });
+  });
+});
+
+// ===========================================================================
+// GET /api/workspaces/:workspaceId/images/:imageId/content
+// ===========================================================================
+describe("admin privacy matrix — GET /api/workspaces/:workspaceId/images/:imageId/content", () => {
+  it("full admin streams workspace content (200)", async () => {
+    privacyMode.value = "full";
+    const res = await request(app)
+      .get(`/api/workspaces/${WS_TARGET}/images/${IMG_OWNER}/content`)
+      .set(authFor(ADMIN_ID))
+      .expect(200);
+
+    expect(res.headers["content-type"]).toContain("image/png");
+    expect(res.body.toString()).toBe("image-bytes");
+  });
+
+  it("admin with grant and owner reach the content stream in every mode", async () => {
+    for (const mode of ["full", "explicit", "none"]) {
+      privacyMode.value = mode;
+      adminGrants.add(WS_TARGET);
+      const granted = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images/${IMG_OWNER}/content`)
+        .set(authFor(ADMIN_ID))
+        .expect(200);
+      expect(granted.body.toString()).toBe("image-bytes");
+      adminGrants.delete(WS_TARGET);
+
+      const owner = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images/${IMG_OWNER}/content`)
+        .set(authFor(OWNER_ID))
+        .expect(200);
+      expect(owner.body.toString()).toBe("image-bytes");
+    }
+  });
+
+  it("explicit/none admin without grant → 404 Workspace not found identical to unknown, before any row or storage read", async () => {
+    for (const mode of ["explicit", "none"]) {
+      privacyMode.value = mode;
+      (prisma.generatedImage.findFirst as jest.Mock).mockClear();
+      mockGetStorageProvider.mockClear();
+      const denied = await request(app)
+        .get(`/api/workspaces/${WS_TARGET}/images/${IMG_OWNER}/content`)
+        .set(authFor(ADMIN_ID));
+      const missing = await unknownWorkspaceBody(
+        (id) => `/api/workspaces/${id}/images/${IMG_OWNER}/content`,
+        ADMIN_ID,
+      );
+
+      expect(denied.status).toBe(404);
+      expect(denied.body).toEqual({ error: "Workspace not found" });
+      expect(denied.body).toEqual(missing.body);
+      expect(prisma.generatedImage.findFirst).not.toHaveBeenCalled();
+      expect(mockGetStorageProvider).not.toHaveBeenCalled();
+    }
+  });
+});
+
+// ===========================================================================
+// Cross-surface parity — explicit === none on every covered surface, and full
+// differs only by allowing the ungranted admin (D-05).
+// ===========================================================================
+describe("admin privacy matrix — cross-surface mode parity", () => {
+  const CONTENT_SURFACES: Array<{ name: string; path: (wsId: string) => string }> = [
+    { name: "workspace detail", path: (id) => `/api/workspaces/${id}` },
+    { name: "workspace folders", path: (id) => `/api/workspaces/${id}/folders` },
+    { name: "workspace agent-config", path: (id) => `/api/workspaces/${id}/agent-config` },
+    { name: "image request status", path: (id) => `/api/workspaces/${id}/image-requests/${REQ_ADMIN}` },
+    { name: "image file", path: (id) => `/api/workspaces/${id}/images/${IMG_ADMIN}/file` },
+    { name: "image gallery list", path: (id) => `/api/workspaces/${id}/images` },
+    { name: "image gallery content", path: (id) => `/api/workspaces/${id}/images/${IMG_OWNER}/content` },
+  ];
+
+  it.each(CONTENT_SURFACES)(
+    "$name — explicit === none (404) and full allows the ungranted admin",
+    async ({ path }) => {
+      privacyMode.value = "explicit";
+      const explicit = await request(app).get(path(WS_TARGET)).set(authFor(ADMIN_ID));
+      privacyMode.value = "none";
+      const none = await request(app).get(path(WS_TARGET)).set(authFor(ADMIN_ID));
+      const unknown = await request(app).get(path(WS_UNKNOWN)).set(authFor(ADMIN_ID));
+
+      expect(explicit.status).toBe(404);
+      expect(none.status).toBe(explicit.status);
+      expect(none.body).toEqual(explicit.body);
+      expect(explicit.body).toEqual({ error: "Workspace not found" });
+      expect(explicit.body).toEqual(unknown.body);
+
+      privacyMode.value = "full";
+      const full = await request(app).get(path(WS_TARGET)).set(authFor(ADMIN_ID));
+      expect(full.status).toBe(200);
+      expect(full.body).not.toEqual(explicit.body);
+    },
+  );
+
+  it("GET /api/workspaces list — explicit === none and full includes the ungranted workspace", async () => {
+    privacyMode.value = "explicit";
+    const explicit = await request(app).get("/api/workspaces").set(authFor(ADMIN_ID)).expect(200);
+    privacyMode.value = "none";
+    const none = await request(app).get("/api/workspaces").set(authFor(ADMIN_ID)).expect(200);
+
+    expect(none.status).toBe(explicit.status);
+    expect(none.body).toEqual(explicit.body);
+    expect(explicit.body.map((w: any) => w.id)).not.toContain(WS_TARGET);
+
+    privacyMode.value = "full";
+    const full = await request(app).get("/api/workspaces").set(authFor(ADMIN_ID)).expect(200);
+    expect(full.body.map((w: any) => w.id)).toContain(WS_TARGET);
+    expect(full.body).not.toEqual(explicit.body);
   });
 });

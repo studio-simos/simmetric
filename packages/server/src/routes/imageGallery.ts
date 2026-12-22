@@ -52,6 +52,7 @@ import {
 } from "../services/images/imageService";
 import { resolveImageQuota } from "../services/images/imageQuotaService";
 import { IMAGE_BYTE_PURGE_QUEUE } from "../services/images/imageBytePurgeJob";
+import { resolveAccessContext, canAccessWorkspace } from "../services/accessService";
 
 const router = Router();
 
@@ -129,6 +130,20 @@ router.get(
     const chatId = typeof rawChatId === "string" ? rawChatId.trim() : "";
 
     try {
+      // Phase 277 (RBAC-03, D-05): handler-level privacy gate (both the
+      // chat-scoped card and the workspace gallery). Explicit/none an
+      // ungranted admin gets the same non-enumerating 404 as an unknown
+      // workspace; full keeps the legacy admin access.
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      if (!(await canAccessWorkspace(ctx, workspaceId))) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
+
       // Chat mode: the card hydration read (D-07/D-22), actor-scoped.
       if (chatId !== "") {
         const [rows, quota] = await Promise.all([
@@ -210,6 +225,18 @@ router.get(
     const workspaceId = req.params.workspaceId as string;
     const imageId = req.params.imageId as string;
     try {
+      // Phase 277 (RBAC-03, D-05): handler-level privacy gate before the
+      // image row or storage provider is touched.
+      const ctx = await resolveAccessContext({
+        userId: req.userId!,
+        user: req.user,
+        organizationId: req.organizationId,
+      });
+      if (!(await canAccessWorkspace(ctx, workspaceId))) {
+        res.status(404).json({ error: "Workspace not found" });
+        return;
+      }
+
       const row = await getImageForGalleryServing(imageId, workspaceId);
       if (!row || !row.storageKey || !row.mimeType) {
         sendError(res, 404, "image.not_found", "Image not found");
