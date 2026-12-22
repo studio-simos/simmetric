@@ -800,6 +800,11 @@ model ChatMessage {
   createdAt DateTime @default(now())
   updatedAt DateTime?
   deletedAt DateTime?
+  // Phase 276 (SEARCH-01, D-01): 7-config concatenated tsvector
+  // (english||italian||german||french||spanish||russian||simple), populated
+  // by the write helper (chatSearchService.indexChatMessageVector) and the
+  // startup backfill. No English-only searchVector column (D-01).
+  searchVectorMulti Unsupported("tsvector")?
 
   // Relations
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
@@ -813,6 +818,7 @@ model ChatMessage {
   // Phase 182 (SAAS-01b): org-lookup index on the M2 column (drift-locked, see
   // the project_access note).
   @@index([organizationId])
+  @@index([searchVectorMulti], type: Gin)
   @@map("chat_messages")
 }
 

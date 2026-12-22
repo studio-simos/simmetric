@@ -47,6 +47,8 @@ import { getAndClearDlpMatches, getDlpBypassRoles, countByType, type DlpMatchCou
 import { getAndClearPrivacyRunSummary, mergePrivacyIntoLatestUserMessage } from "../services/privacyLedgerService";
 import { getSetting } from "../services/systemConfigService";
 import { runInlet, runOutlet } from "../filters/filterChain";
+// Phase 276 (SEARCH-01, D-02): single write-side helper for ChatMessage.searchVectorMulti.
+import { indexChatMessageVector } from "../services/chatSearchService";
 
 import { sendPushNotification } from "../routes/push";
 import { logger } from "../utils/logger";
@@ -451,7 +453,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const firstEffectiveDocumentId = effectiveDocumentIds[0];
 
     // Save user message
-    await prisma.chatMessage.create({
+    const userMessage = await prisma.chatMessage.create({
       data: {
         chatId: chat.id,
         role: "user",
@@ -466,6 +468,8 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         organizationId: req.organizationId!,
       },
     });
+    // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
+    await indexChatMessageVector(userMessage.id);
 
     // Load chat history
     // Code review WR-02: "asc + take 20" returned the OLDEST 20 messages and
