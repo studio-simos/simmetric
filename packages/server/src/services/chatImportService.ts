@@ -10,6 +10,7 @@ import { getSetting } from "./systemConfigService";
 import { countByType, getDlpBypassRoles, type DlpMatchCount } from "../filters/plugins/dlp";
 import { scanContentAsync } from "./dlpFilter";
 import { logEvent } from "./eventLogService";
+import { logger } from "../utils/logger";
 
 // ===== Format Detection =====
 
@@ -838,7 +839,12 @@ export async function importChats(
       imported++;
       // D-05: track DLP counts only for chats whose transaction succeeded.
       mergeDlpCounts(dlpAggregate, dlp.perChatCounts[chatIndex] ?? []);
-    } catch {
+    } catch (err: unknown) {
+      // T-275-02: operational diagnostics only — never chat titles or content.
+      logger.warn("[chat-import] chat failed to import", {
+        chatIndex,
+        error: err instanceof Error ? err.name : "unknown",
+      });
       skipped++;
     }
   }

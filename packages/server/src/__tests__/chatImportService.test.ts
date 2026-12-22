@@ -44,12 +44,17 @@ jest.mock("../services/eventLogService", () => ({
   logEvent: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock("../utils/logger", () => ({
+  logger: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() },
+}));
+
 import fs from "node:fs";
 import path from "node:path";
 import prisma from "../utils/prisma";
 import { getSetting } from "../services/systemConfigService";
 import { scanContentAsync } from "../services/dlpFilter";
 import { logEvent } from "../services/eventLogService";
+import { logger } from "../utils/logger";
 import {
   detectImportFormat,
   parseChatGPT,
@@ -77,6 +82,7 @@ const createdMessageData = () =>
 const getSettingMock = getSetting as jest.Mock;
 const scanContentAsyncMock = scanContentAsync as jest.Mock;
 const logEventMock = logEvent as jest.Mock;
+const loggerWarnMock = logger.warn as jest.Mock;
 
 function configureDlp(opts: { enabled?: boolean; bypassRoles?: string[] } = {}): void {
   getSettingMock.mockImplementation(async (key: string) => {
@@ -1091,6 +1097,25 @@ describe("importChats", () => {
 
     expect(result.imported).toBe(0);
     expect(result.skipped).toBe(1);
+  });
+
+  it("logs per-chat failures with index and error name only, never title/content (WR-05)", async () => {
+    mockPrisma.$transaction.mockRejectedValue(new Error("DB error"));
+    const data = [
+      { title: "Secret title", messages: [{ role: "user", content: "secret body" }] },
+    ];
+
+    const result = await importChats("ws-1", "user-1", data, "generic");
+
+    expect(result).toEqual({ imported: 0, skipped: 1 });
+    expect(loggerWarnMock).toHaveBeenCalledTimes(1);
+    expect(loggerWarnMock).toHaveBeenCalledWith("[chat-import] chat failed to import", {
+      chatIndex: 0,
+      error: "Error",
+    });
+    const serialized = JSON.stringify(loggerWarnMock.mock.calls);
+    expect(serialized).not.toContain("Secret title");
+    expect(serialized).not.toContain("secret body");
   });
 
   it("imports a simmetric round-trip with fresh ids and ordered message createdAt", async () => {
