@@ -199,6 +199,9 @@ export const queryKeys = {
     folders: (workspaceId: string) => ["chats", "folders", workspaceId] as const,
     messages: (workspaceId: string, chatId: string) =>
       ["chats", "messages", workspaceId, chatId] as const,
+    /** Phase 276 (D-07): full-text search keyed on workspace and query. */
+    search: (workspaceId: string, query: string) =>
+      ["chats", "search", workspaceId, query] as const,
   },
   /**
    * The chat Console's token reads (`/workspaces/:id/tokens/today` and
