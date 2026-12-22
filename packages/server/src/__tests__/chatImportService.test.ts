@@ -19,6 +19,7 @@ jest.mock("../utils/prisma", () => ({
   default: {
     chat: { create: jest.fn() },
     chatMessage: { create: jest.fn() },
+    chatFolder: { findMany: jest.fn() },
     $transaction: jest.fn(),
   },
 }));
@@ -31,6 +32,8 @@ jest.mock("uuid", () => {
   };
 });
 
+import fs from "node:fs";
+import path from "node:path";
 import prisma from "../utils/prisma";
 import {
   detectImportFormat,
@@ -46,11 +49,19 @@ import {
 const mockPrisma = prisma as unknown as {
   chat: { create: jest.Mock };
   chatMessage: { create: jest.Mock };
+  chatFolder: { findMany: jest.Mock };
   $transaction: jest.Mock;
 };
 
+const createdChatData = () => mockPrisma.chat.create.mock.calls[0][0].data;
+const createdMessageData = () =>
+  mockPrisma.chatMessage.create.mock.calls.map(
+    (call: unknown[]) => (call[0] as { data: Record<string, unknown> }).data,
+  );
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockPrisma.chatFolder.findMany.mockResolvedValue([]);
 });
 
 // ===== detectImportFormat (pure) =====
@@ -445,5 +456,276 @@ describe("importChats", () => {
     expect(messageData[0].createdAt.getTime()).toBeLessThan(messageData[1].createdAt.getTime());
     expect(messageData[1].createdAt.getTime()).toBeLessThan(messageData[2].createdAt.getTime());
     expect(messageData.map((m) => m.content)).toEqual(["sys", "first", "second"]);
+  });
+
+  it("maps folderName to an existing live folder in the target workspace (exact, case-sensitive, first wins)", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    mockPrisma.chatFolder.findMany.mockResolvedValue([
+      { id: "folder-1", name: "Work" },
+      { id: "folder-2", name: "Work" },
+      { id: "folder-3", name: "work" },
+    ]);
+    const data = {
+      chats: [{ title: "In folder", folderName: "Work", messages: [{ role: "user", content: "x" }] }],
+    };
+
+    await importChats("ws-1", "user-1", data, "simmetric", { userRoles: [] });
+
+    expect(mockPrisma.chatFolder.findMany).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-1", deletedAt: null },
+      select: { id: true, name: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    expect(createdChatData().folderId).toBe("folder-1");
+  });
+
+  it("maps unknown and wrongly-cased folderName to null", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    mockPrisma.chatFolder.findMany.mockResolvedValue([{ id: "folder-1", name: "Work" }]);
+
+    await importChats(
+      "ws-1",
+      "user-1",
+      { chats: [{ title: "A", folderName: "work", messages: [{ role: "user", content: "x" }] }] },
+      "simmetric",
+    );
+
+    expect(createdChatData().folderId).toBeNull();
+  });
+
+  it("maps a folderName absent from the target workspace to null", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    mockPrisma.chatFolder.findMany.mockResolvedValue([{ id: "folder-1", name: "Other" }]);
+
+    await importChats(
+      "ws-1",
+      "user-1",
+      { chats: [{ title: "A", folderName: "Home", messages: [{ role: "user", content: "x" }] }] },
+      "simmetric",
+    );
+
+    expect(createdChatData().folderId).toBeNull();
+  });
+
+  it("writes metadata.model when model is a non-empty string and null otherwise", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const data = {
+      chats: [
+        {
+          title: "Models",
+          messages: [
+            { role: "assistant", content: "a", model: "gpt-4o" },
+            { role: "assistant", content: "b", model: "" },
+            { role: "assistant", content: "c" },
+          ],
+        },
+      ],
+    };
+
+    await importChats("ws-1", "user-1", data, "simmetric");
+
+    const msgs = createdMessageData();
+    expect(JSON.parse(msgs[0].metadata as string)).toEqual({ model: "gpt-4o" });
+    expect(msgs[1].metadata).toBeNull();
+    expect(msgs[2].metadata).toBeNull();
+  });
+
+  it("yields strictly increasing createdAt for equal, missing, invalid and out-of-order timestamps", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const data = {
+      chats: [
+        {
+          title: "Ordered",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          messages: [
+            { role: "user", content: "valid-first", timestamp: "2026-01-01T00:00:10.000Z" },
+            { role: "assistant", content: "backward", timestamp: "2026-01-01T00:00:02.000Z" },
+            { role: "user", content: "equal", timestamp: "2026-01-01T00:00:10.000Z" },
+            { role: "assistant", content: "invalid", timestamp: "not-a-date" },
+            { role: "user", content: "missing" },
+          ],
+        },
+      ],
+    };
+
+    await importChats("ws-1", "user-1", data, "simmetric");
+
+    const times = createdMessageData().map((m) => (m.createdAt as Date).getTime());
+    expect(times[0]).toBe(Date.parse("2026-01-01T00:00:10.000Z"));
+    for (let i = 1; i < times.length; i++) {
+      expect(times[i]).toBeGreaterThan(times[i - 1]);
+    }
+    expect(times.every((t) => Number.isFinite(t))).toBe(true);
+  });
+
+  it("preserves valid strictly increasing message timestamps", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const data = {
+      chats: [
+        {
+          title: "Preserve",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          messages: [
+            { role: "user", content: "a", timestamp: "2026-01-01T00:00:01.000Z" },
+            { role: "assistant", content: "b", timestamp: "2026-01-01T00:00:02.000Z" },
+          ],
+        },
+      ],
+    };
+
+    await importChats("ws-1", "user-1", data, "simmetric");
+
+    const times = createdMessageData().map((m) => (m.createdAt as Date).toISOString());
+    expect(times).toEqual(["2026-01-01T00:00:01.000Z", "2026-01-01T00:00:02.000Z"]);
+  });
+
+  it("preserves valid chat createdAt/updatedAt and falls back deterministically otherwise", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    await importChats(
+      "ws-1",
+      "user-1",
+      {
+        chats: [
+          {
+            title: "Dated",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T01:00:00.000Z",
+            messages: [{ role: "user", content: "x" }],
+          },
+        ],
+      },
+      "simmetric",
+    );
+
+    const chat = createdChatData();
+    expect((chat.createdAt as Date).toISOString()).toBe("2026-01-01T00:00:00.000Z");
+    expect((chat.updatedAt as Date).toISOString()).toBe("2026-01-01T01:00:00.000Z");
+
+    mockPrisma.chat.create.mockClear();
+    mockPrisma.chatMessage.create.mockClear();
+    const before = Date.now();
+    await importChats(
+      "ws-1",
+      "user-1",
+      {
+        chats: [
+          {
+            title: "Invalid",
+            createdAt: "not-a-date",
+            updatedAt: "also-bad",
+            messages: [{ role: "user", content: "x" }],
+          },
+        ],
+      },
+      "simmetric",
+    );
+
+    const chat2 = createdChatData();
+    expect((chat2.createdAt as Date).getTime()).toBeGreaterThanOrEqual(before);
+    expect((chat2.updatedAt as Date).getTime()).toBe((chat2.createdAt as Date).getTime());
+  });
+
+  it("never reuses exported ids and re-imports as distinct chats", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    const data = {
+      chats: [
+        {
+          id: "exported-chat-id",
+          title: "Repeat",
+          messages: [
+            { id: "exported-message-id", role: "user", content: "hello" },
+            { id: "exported-message-id-2", role: "assistant", content: "hi" },
+          ],
+        },
+      ],
+    };
+
+    const first = await importChats("ws-1", "user-1", data, "simmetric");
+    const firstChatId = mockPrisma.chat.create.mock.calls[0][0].data.id;
+    const firstMessageIds = mockPrisma.chatMessage.create.mock.calls.map(
+      (call: unknown[]) => (call[0] as { data: { id: string } }).data.id,
+    );
+
+    mockPrisma.chat.create.mockClear();
+    mockPrisma.chatMessage.create.mockClear();
+
+    const second = await importChats("ws-1", "user-1", data, "simmetric");
+    const secondChatId = mockPrisma.chat.create.mock.calls[0][0].data.id;
+    const secondMessageIds = mockPrisma.chatMessage.create.mock.calls.map(
+      (call: unknown[]) => (call[0] as { data: { id: string } }).data.id,
+    );
+
+    expect(first).toEqual({ imported: 1, skipped: 0 });
+    expect(second).toEqual({ imported: 1, skipped: 0 });
+    expect(firstChatId).not.toBe("exported-chat-id");
+    expect(secondChatId).not.toBe("exported-chat-id");
+    expect(firstChatId).not.toBe(secondChatId);
+    expect([...firstMessageIds, ...secondMessageIds]).not.toContain("exported-message-id");
+    expect(new Set([...firstMessageIds, ...secondMessageIds]).size).toBe(4);
+  });
+
+  it("caps titles at 200 characters for any format", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    await importChats(
+      "ws-1",
+      "user-1",
+      [{ title: "y".repeat(300), messages: [{ role: "user", content: "x" }] }],
+      "generic",
+    );
+
+    expect((createdChatData().name as string).length).toBeLessThanOrEqual(200);
+  });
+
+  it("skips empty simmetric chats and returns zeros for chats: []", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+
+    const withEmpty = await importChats(
+      "ws-1",
+      "user-1",
+      { chats: [{ title: "Empty", messages: [] }] },
+      "simmetric",
+    );
+    expect(withEmpty).toEqual({ imported: 0, skipped: 1 });
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+
+    const emptyExport = await importChats("ws-1", "user-1", { chats: [] }, "simmetric");
+    expect(emptyExport).toEqual({ imported: 0, skipped: 0 });
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("drops unsupported role and invalid content messages at import", async () => {
+    mockPrisma.$transaction.mockResolvedValue([]);
+    await importChats(
+      "ws-1",
+      "user-1",
+      {
+        chats: [
+          {
+            title: "Mixed",
+            messages: [
+              { role: "tool", content: "dropped" },
+              { role: "user", content: "   " },
+              { role: "assistant", content: "kept" },
+            ],
+          },
+        ],
+      },
+      "simmetric",
+    );
+
+    const msgs = createdMessageData();
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].content).toBe("kept");
+  });
+});
+
+// ===== source pins =====
+describe("chatImportService source pins", () => {
+  it("never creates folders during import", () => {
+    const src = fs.readFileSync(
+      path.resolve(__dirname, "../services/chatImportService.ts"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/chatFolder\.create/);
   });
 });

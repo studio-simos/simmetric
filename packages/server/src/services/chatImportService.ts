@@ -314,6 +314,12 @@ function resolveImportItems(data: unknown, format: string): ImportElement[] {
   return data as ImportElement[];
 }
 
+function parseIsoDate(value: unknown): Date | null {
+  if (typeof value !== "string") return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed) : null;
+}
+
 /**
  * Generate an import preview showing detected format, chat count, message count, and warnings.
  * Returns preview object or error object.
@@ -394,6 +400,20 @@ export async function importChats(
       throw new Error(`Unsupported import format: ${format}`);
   }
 
+  // D-03: map folderName to an existing live folder inside the target
+  // workspace only; first row by (createdAt, id) wins. Never create folders.
+  const folders = await prisma.chatFolder.findMany({
+    where: { workspaceId, deletedAt: null },
+    select: { id: true, name: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const folderIdByName = new Map<string, string>();
+  for (const folder of folders) {
+    if (!folderIdByName.has(folder.name)) {
+      folderIdByName.set(folder.name, folder.id);
+    }
+  }
+
   let imported = 0;
   let skipped = 0;
 
@@ -405,7 +425,41 @@ export async function importChats(
 
     try {
       const chatId = uuidv4();
-      const baseTime = new Date();
+      const chatCreatedAt = parseIsoDate(parsedChat.createdAt) ?? new Date();
+      const chatUpdatedAt = parseIsoDate(parsedChat.updatedAt) ?? chatCreatedAt;
+      const folderId = parsedChat.folderName
+        ? (folderIdByName.get(parsedChat.folderName) ?? null)
+        : null;
+
+      let previousTimestamp = chatCreatedAt;
+      const messageCreates = parsedChat.messages.map((msg, index) => {
+        const candidate = parseIsoDate(msg.timestamp);
+        const messageCreatedAt =
+          candidate !== null && candidate.getTime() > previousTimestamp.getTime()
+            ? candidate
+            : new Date(
+                Math.max(
+                  chatCreatedAt.getTime() + index,
+                  previousTimestamp.getTime() + 1,
+                ),
+              );
+        previousTimestamp = messageCreatedAt;
+        return prisma.chatMessage.create({
+          data: {
+            id: uuidv4(),
+            chatId,
+            role: msg.role,
+            content: msg.content,
+            createdAt: messageCreatedAt,
+            // D-03: same metadata.model key the export reads.
+            metadata:
+              typeof msg.model === "string" && msg.model.length > 0
+                ? JSON.stringify({ model: msg.model })
+                : null,
+          },
+        });
+      });
+
       await prisma.$transaction(
         [
           prisma.chat.create({
@@ -413,22 +467,14 @@ export async function importChats(
               id: chatId,
               workspaceId,
               name: parsedChat.title.slice(0, 200),
-              folderId: null,
+              folderId,
               // Phase 274 (D-03): deterministic owner stamp — the importing user.
               createdBy: userId,
+              createdAt: chatCreatedAt,
+              updatedAt: chatUpdatedAt,
             },
           }),
-          ...parsedChat.messages.map((msg, index) =>
-            prisma.chatMessage.create({
-              data: {
-                id: uuidv4(),
-                chatId,
-                role: msg.role,
-                content: msg.content,
-                createdAt: new Date(baseTime.getTime() + index),
-              },
-            })
-          ),
+          ...messageCreates,
         ] as unknown as Array<Prisma.PrismaPromise<unknown>>
       );
       imported++;
