@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { createContext, useContext, useMemo, useState, type DragEvent } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type DragEvent } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -68,6 +68,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutoLoadOnVisible } from "@/hooks/use-auto-load-on-visible";
 import { useCurrentWorkspace } from "@/hooks/use-current-workspace";
+import { useKeyedReset } from "@/hooks/use-keyed-reset";
 import { apiDownload } from "@/lib/api";
 import { APP_VERSION } from "@/lib/app-version";
 import { deleteChatAndLeave } from "@/lib/chat-actions";
@@ -76,6 +77,7 @@ import { useChatStore } from "@/lib/chat-store";
 import { downloadChatFile } from "@/lib/chat-transfer";
 import type { ChatFolder, ChatSummary, SortOrder } from "@/lib/chat-types";
 import { filterChats, groupChats, sortChats } from "@/lib/group-threads";
+import { isMacPlatform } from "@/lib/model-compare";
 import { getDisplayName, getInitials } from "@/lib/profile";
 import { useLogout, useMe } from "@/queries/use-auth";
 import {
@@ -92,6 +94,7 @@ import {
 } from "@/queries/use-chats";
 import { useWorkspaces } from "@/queries/use-workspaces";
 import { BrandWordmark } from "./brand-wordmark";
+import { ChatSearchDialog } from "./chat-search-dialog";
 import { DownloadChatMenuItem } from "./download-chat-menu-item";
 import { ToolsIcon } from "@/lib/tools";
 import { WorkspaceSwitcher } from "./workspace-switcher";
@@ -463,6 +466,43 @@ export function AppSidebar() {
   const [folderToDelete, setFolderToDelete] = useState<ChatFolder | null>(null);
   const [draggedChat, setDraggedChat] = useState<ChatSummary | null>(null);
   const [overRoot, setOverRoot] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchSeed, setSearchSeed] = useState("");
+
+  useKeyedReset(workspaceId ?? "", () => {
+    setSearchOpen(false);
+    setSearchSeed("");
+  });
+
+  const openSearch = (seed: string) => {
+    setSearchSeed(seed);
+    setSearchOpen(true);
+  };
+
+  // D-07: global Ctrl/Cmd+K opens the full-text dialog with an empty seed; an
+  // already-open dialog is left untouched (no toggle).
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.code === "KeyK" || event.key.toLowerCase() === "k") &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.repeat
+      ) {
+        event.preventDefault();
+        if (!searchOpen) {
+          setSearchSeed("");
+          setSearchOpen(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [searchOpen]);
+
+  const shortcutHint =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent) ? "⌘K" : "Ctrl K";
 
   /**
    * The single drop path: a folder id files the conversation, `null` takes it
@@ -597,14 +637,43 @@ export function AppSidebar() {
               <ToolsIcon className="h-4 w-4" /> {t("strumenti.breadcrumb.root")}
             </Link>
           </Button>
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("sidebar.searchChats")}
-              className="h-9 w-full rounded-xl bg-sidebar-accent/60 pr-3 pl-9 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:bg-sidebar-accent"
-            />
+          <div className="flex flex-col">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && query.trim().length >= 2) {
+                    e.preventDefault();
+                    openSearch(query.trim());
+                  }
+                }}
+                placeholder={t("sidebar.searchChats")}
+                aria-label={t("sidebar.searchChats")}
+                aria-keyshortcuts="Control+K Meta+K"
+                className={`h-9 w-full rounded-xl bg-sidebar-accent/60 ${
+                  query === "" ? "pr-12" : "pr-3"
+                } pl-9 text-sm outline-none transition-colors placeholder:text-muted-foreground focus:bg-sidebar-accent`}
+              />
+              {query === "" ? (
+                <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border px-1 text-xs text-muted-foreground">
+                  {shortcutHint}
+                </kbd>
+              ) : null}
+            </div>
+            {query.trim().length >= 2 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="mt-1 h-auto min-h-10 w-full justify-start gap-2 rounded-xl px-3 py-2 text-left text-sm font-normal whitespace-normal text-muted-foreground"
+                onClick={() => openSearch(query.trim())}
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+                {t("sidebar.searchAllMessages")}
+              </Button>
+            ) : null}
           </div>
         </SidebarHeader>
 
@@ -837,6 +906,14 @@ export function AppSidebar() {
           </div>
         </SidebarFooter>
       </Sidebar>
+
+      <ChatSearchDialog
+        workspaceId={workspaceId}
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        initialQuery={searchSeed}
+        {...(isMobile ? { onAfterSelect: () => setOpenMobile(false) } : {})}
+      />
 
       <AlertDialog
         open={chatToDelete !== null}
