@@ -755,6 +755,52 @@ router.post("/:workspaceId/break-glass", requireAdmin, async (req: Request, res:
   }
 });
 
+// DELETE /api/workspaces/:workspaceId/break-glass — revoke the caller's own
+// audited break-glass grant. Phase 277 (RBAC-03, D-01/D-02): admin-only and
+// active ONLY in `explicit` (none → 403 hard block, full → 400 bypass
+// already active). Deletes only the caller's own self-granted viewer row
+// (grantedBy = caller) so owner/externally granted rows stay untouched; the
+// existing member revoke route above/below is unchanged and pre-existing
+// grants stay valid in `none` per D-01.
+router.delete("/:workspaceId/break-glass", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const workspaceId = req.params.workspaceId as string;
+    const mode = await readAdminPrivacyMode(req.organizationId);
+    if (mode === "none") {
+      res.status(403).json({ error: "Break-glass is disabled" });
+      return;
+    }
+    if (mode === "full") {
+      res.status(400).json({ error: "Admin bypass is already active" });
+      return;
+    }
+
+    const result = await prisma.workspaceAccess.deleteMany({
+      where: {
+        workspaceId,
+        userId: req.userId!,
+        grantedBy: req.userId!,
+        role: "viewer",
+      },
+    });
+
+    if (result.count === 0) {
+      res.status(404).json({ error: "Access grant not found" });
+      return;
+    }
+
+    await logEvent("workspace", workspaceId, "break_glass.revoked", req.userId!, {
+      targetUserId: req.userId,
+      revokedBy: req.userId,
+      mode,
+    });
+
+    res.json({ message: "Break-glass revoked" });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
 // GET /api/workspaces/:workspaceId/access — list workspace access grants
 // Phase 189 (D-15): EXTENDED IN PLACE — owner-or-admin gate added + response
 // reshaped to {userId, username, role, grantedAt, grantedBy} (the raw

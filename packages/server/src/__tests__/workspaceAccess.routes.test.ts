@@ -626,6 +626,92 @@ describe("POST /:workspaceId/break-glass — audited admin self-grant (D-01/D-02
   });
 });
 
+// ==========================================================================
+// Phase 277 (RBAC-03, D-01/D-02): audited break-glass revoke route.
+// ==========================================================================
+describe("DELETE /:workspaceId/break-glass — audited break-glass revoke (D-01/D-02)", () => {
+  function deleteBreakGlass(auth: Record<string, string> | null) {
+    const req = request(app).delete(`/api/workspaces/${WS_ID}/break-glass`);
+    if (auth) req.set(auth);
+    return req;
+  }
+
+  it("non-admin → 403, no deleteMany and no audit", async () => {
+    const res = await deleteBreakGlass(userAuth());
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("Admin access required");
+    expect(prisma.workspaceAccess.deleteMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("none mode → 403 'Break-glass is disabled', no deleteMany and no audit", async () => {
+    setPrivacyMode("none");
+
+    const res = await deleteBreakGlass(adminAuth());
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("Break-glass is disabled");
+    expect(prisma.workspaceAccess.deleteMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("full mode → 400 'Admin bypass is already active', no deleteMany and no audit", async () => {
+    setPrivacyMode("full");
+
+    const res = await deleteBreakGlass(adminAuth());
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Admin bypass is already active");
+    expect(prisma.workspaceAccess.deleteMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("explicit + count 1 → 200, deletes only the caller's own viewer grant and audits break_glass.revoked", async () => {
+    (prisma.workspaceAccess.deleteMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+
+    const res = await deleteBreakGlass(adminAuth());
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: "Break-glass revoked" });
+    expect(prisma.workspaceAccess.deleteMany).toHaveBeenCalledWith({
+      where: {
+        workspaceId: WS_ID,
+        userId: adminUser.id,
+        grantedBy: adminUser.id,
+        role: "viewer",
+      },
+    });
+    expect(logEvent).toHaveBeenCalledWith(
+      "workspace",
+      WS_ID,
+      "break_glass.revoked",
+      adminUser.id,
+      { targetUserId: adminUser.id, revokedBy: adminUser.id, mode: "explicit" },
+    );
+  });
+
+  it("count 0 → 404 'Access grant not found', no audit", async () => {
+    (prisma.workspaceAccess.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+    const res = await deleteBreakGlass(adminAuth());
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Access grant not found");
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("repeating DELETE after a successful revoke → 404 on the second call with no second audit", async () => {
+    (prisma.workspaceAccess.deleteMany as jest.Mock)
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    const first = await deleteBreakGlass(adminAuth());
+    expect(first.status).toBe(200);
+
+    const second = await deleteBreakGlass(adminAuth());
+    expect(second.status).toBe(404);
+    expect(second.body.error).toBe("Access grant not found");
+    expect(logEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("upgrade-not-duplicate pin + route-order dispatch (source-level)", () => {
   it("exactly ONE registration per access route (POST /access ×1, POST /access/bulk ×1, GET /access ×1, DELETE /access/:userId ×1)", () => {
     const fs = require("fs");
@@ -637,6 +723,7 @@ describe("upgrade-not-duplicate pin + route-order dispatch (source-level)", () =
     expect((src.match(/router\.delete\("\/:workspaceId\/access\/:userId"/g) || []).length).toBe(1);
     // Phase 277 (Plan 04): one dedicated break-glass POST registration.
     expect((src.match(/router\.post\("\/:workspaceId\/break-glass"/g) || []).length).toBe(1);
+    expect((src.match(/router\.delete\("\/:workspaceId\/break-glass"/g) || []).length).toBe(1);
   });
 
   it("(a-source) bulk registered ADJACENT to grant — no intervening param route between them", () => {
