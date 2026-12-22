@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
@@ -233,6 +233,87 @@ describe("WorkspaceChatDataTab — import", () => {
 
     const [, previewInit] = callTo("/chats/import/preview") as [string, RequestInit];
     expect((previewInit.body as FormData).get("format")).toBeNull();
+  });
+
+  it("ignora una risposta di anteprima obsoleta e conferma il file più recente col suo formato (WR-06)", async () => {
+    const fileA = new File(["{}"], "a.json", { type: "application/json" });
+    const fileB = new File(["{}"], "b.json", { type: "application/json" });
+    const pending: Array<(response: Response) => void> = [];
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/chats/import/preview")) {
+        return new Promise<Response>((resolve) => {
+          pending.push(resolve);
+        });
+      }
+      return Promise.resolve(json({ imported: 1, skipped: 0 }));
+    });
+
+    renderTab();
+    chooseFile(fileA);
+    chooseFile(fileB);
+    expect(pending).toHaveLength(2);
+
+    // B resolves first with its own format.
+    await act(async () => {
+      pending[1]!(
+        json({ format: "generic", chats: [{ title: "b", messageCount: 1 }], warnings: [] }),
+      );
+    });
+    expect(await screen.findByText("Formato rilevato: generic")).toBeInTheDocument();
+
+    // Stale A resolves last and must not overwrite B's preview.
+    await act(async () => {
+      pending[0]!(
+        json({ format: "chatgpt", chats: [{ title: "a", messageCount: 9 }], warnings: [] }),
+      );
+    });
+    expect(screen.queryByText("Formato rilevato: chatgpt")).toBeNull();
+    expect(screen.getByText("Formato rilevato: generic")).toBeInTheDocument();
+    expect(screen.getByText(/1 chat trovate con 1 messaggi in totale/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Importa 1 chat" }));
+    await waitFor(() => expect(callTo("/chats/import/confirm")).toBeDefined());
+    const [, init] = callTo("/chats/import/confirm") as [string, RequestInit];
+    const body = init.body as FormData;
+    expect(body.get("file")).toBe(fileB);
+    expect(body.get("format")).toBe("generic");
+  });
+
+  it("ignora un errore di anteprima obsoleto senza chiudere il file più recente (WR-06)", async () => {
+    const fileA = new File(["{}"], "a.json", { type: "application/json" });
+    const fileB = new File(["{}"], "b.json", { type: "application/json" });
+    let resolveA!: (response: Response) => void;
+    let resolveB!: (response: Response) => void;
+    let previewCall = 0;
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/chats/import/preview")) {
+        previewCall += 1;
+        return new Promise<Response>((resolve) => {
+          if (previewCall === 1) resolveA = resolve;
+          else resolveB = resolve;
+        });
+      }
+      return Promise.resolve(json({ imported: 1, skipped: 0 }));
+    });
+
+    renderTab();
+    chooseFile(fileA);
+    chooseFile(fileB);
+
+    await act(async () => {
+      resolveB(
+        json({ format: "generic", chats: [{ title: "b", messageCount: 1 }], warnings: [] }),
+      );
+    });
+    expect(await screen.findByText("Formato rilevato: generic")).toBeInTheDocument();
+
+    // Stale A fails after B succeeded: no alert, preview stays open.
+    await act(async () => {
+      resolveA(json({ error: "stale failure" }, 500));
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Formato rilevato: generic")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Importa 1 chat" })).toBeEnabled();
   });
 
   it("annullare chiude la finestra e non conferma nulla", async () => {

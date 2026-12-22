@@ -44,11 +44,13 @@ export function WorkspaceChatDataTab({
 }) {
   const { t } = useTranslation();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewSeq = useRef(0);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<ChatImportPreview | null>(null);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [importing, setImporting] = useState(false);
 
   const exportChats = async () => {
@@ -85,14 +87,19 @@ export function WorkspaceChatDataTab({
     event.currentTarget.value = "";
     if (!file) return;
 
+    // Sequence token: only the newest selection may apply its preview/error,
+    // so an out-of-order response cannot pair file B with file A's format.
+    const seq = ++previewSeq.current;
     setError(null);
     setPreview(null);
     setPendingFile(file);
+    setPreviewing(true);
     try {
       const raw = await apiUpload<unknown>(
         `/workspaces/${workspaceId}/chats/import/preview`,
         buildImportForm(file),
       );
+      if (seq !== previewSeq.current) return;
       const normalized = normalizeChatImportPreview(raw);
       if (normalized === null) {
         setError(t("knowledge.workspaces.chatData.importUnreadable"));
@@ -101,12 +108,15 @@ export function WorkspaceChatDataTab({
       }
       setPreview(normalized);
     } catch (failure) {
+      if (seq !== previewSeq.current) return;
       setError(
         failure instanceof ApiError && failure.message
           ? failure.message
           : t("knowledge.workspaces.chatData.importError"),
       );
       setPendingFile(null);
+    } finally {
+      if (seq === previewSeq.current) setPreviewing(false);
     }
   };
 
@@ -210,7 +220,7 @@ export function WorkspaceChatDataTab({
             variant="outline"
             size="sm"
             onClick={() => fileInputRef.current?.click()}
-            disabled={importing}
+            disabled={importing || previewing}
           >
             {t("knowledge.workspaces.chatData.importAction")}
           </Button>
