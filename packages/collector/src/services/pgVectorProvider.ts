@@ -377,7 +377,7 @@ export class PgVectorProvider implements VectorStoreProvider {
           `${documentTypes ? ` documentTypes=[${documentTypes.join(",")}]` : ""}` +
           `${dateFrom ? ` dateFrom=${dateFrom}` : ""}` +
           `${dateTo ? ` dateTo=${dateTo}` : ""}` +
-          `${documentIds ? ` documentIds=[${documentIds.join(",")}]` : ""} — legacy rows lacking stamps are excluded`,
+          `${documentIds ? ` documentIdsCount=${documentIds.length}` : ""} — legacy rows lacking stamps are excluded`,
       );
     }
 
