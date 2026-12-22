@@ -14,6 +14,7 @@ import { widgetLeadLimiter } from "../middleware/rateLimit";
 import { hybridSearchWithRerank } from "../services/hybridSearchService";
 import { sanitizeFreeWidgetHtml, sanitizeApprovedWidgetHtml } from "../services/htmlSanitizeService";
 import { decideOrigin, parseAllowedOrigins, type OriginPolicy } from "../services/widgetOriginMatch";
+import { resolveWidgetCreditsVisible } from "../services/widgetCreditsService";
 
 /** Quick 261020-x8b follow-up: the payload spread helper for the per-locale
  *  booking HTML serve-time sanitize. Returns { localizedTexts: copy } with
@@ -757,10 +758,10 @@ router.get("/:id/config", async (req: Request, res: Response) => {
       // doctrine: server decision, never client-computed). Community
       // (white_label false) ⇒ ALWAYS true — byte-identical to the pre-212
       // "credits always visible under Community" behavior.
-      creditsVisible: !(
-        isFeatureEnabled("white_label") &&
-        ((widget.credits as unknown as { enabled?: unknown } | null)?.enabled === false)
-      ),
+      creditsVisible: resolveWidgetCreditsVisible({
+        whiteLabel: isFeatureEnabled("white_label"),
+        credits: widget.credits as { enabled?: unknown } | null,
+      }),
       fallbackLocale: widget.fallbackLocale || "en",
       // 130-01 (D-03): server-derived, license-owned — never client-supplied.
       // Inline isFeatureEnabled on the read path (requireFeature middleware is

@@ -946,6 +946,74 @@ describe("GET /api/internal/widget/:id/config - raw localization blobs (D-01, Ph
   });
 });
 
+// ─── GET /:id/config - license-driven creditsVisible (RBAC-06 / D-07) ──
+
+describe("GET /api/internal/widget/:id/config - license-driven creditsVisible (RBAC-06 / D-07)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it("Community (white_label off): creditsVisible stays true even when credits.enabled is false", async () => {
+    (isFeatureEnabled as jest.Mock).mockImplementation(
+      (flag: string) => flag === "widget_enabled",
+    );
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue({
+      ...mockWidget,
+      credits: { enabled: false, label: "", url: "" },
+    });
+
+    const res = await request(app)
+      .get("/api/internal/widget/widget-001/config")
+      .set("X-Api-Key", "sk-test-key");
+
+    expect(res.status).toBe(200);
+    expect(res.body.whiteLabel).toBe(false);
+    expect(res.body.creditsVisible).toBe(true);
+  });
+
+  it("Enterprise (white_label on) + credits.enabled false: creditsVisible is false", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue({
+      ...mockWidget,
+      credits: { enabled: false, label: "", url: "" },
+    });
+
+    const res = await request(app)
+      .get("/api/internal/widget/widget-001/config")
+      .set("X-Api-Key", "sk-test-key");
+
+    expect(res.status).toBe(200);
+    expect(res.body.whiteLabel).toBe(true);
+    expect(res.body.creditsVisible).toBe(false);
+  });
+
+  it("Enterprise (white_label on) + credits.enabled true: creditsVisible is true", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue(mockWidget);
+
+    const res = await request(app)
+      .get("/api/internal/widget/widget-001/config")
+      .set("X-Api-Key", "sk-test-key");
+
+    expect(res.status).toBe(200);
+    expect(res.body.whiteLabel).toBe(true);
+    expect(res.body.creditsVisible).toBe(true);
+  });
+
+  it("Enterprise (white_label on) + credits null: creditsVisible is true", async () => {
+    (prisma.widget.findFirst as jest.Mock).mockResolvedValue({
+      ...mockWidget,
+      credits: null,
+    });
+
+    const res = await request(app)
+      .get("/api/internal/widget/widget-001/config")
+      .set("X-Api-Key", "sk-test-key");
+
+    expect(res.status).toBe(200);
+    expect(res.body.whiteLabel).toBe(true);
+    expect(res.body.creditsVisible).toBe(true);
+  });
+});
+
 // ─── POST /search ─────────────────────────────────────────────────
 
 describe("POST /api/internal/widget/search", () => {
