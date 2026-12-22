@@ -45,6 +45,9 @@ jest.mock("../services/systemConfigService", () => ({
   getAllSettings: jest.fn(),
   getSetting: jest.fn(),
   updateSettings: jest.fn(),
+  // Phase 277: the dedicated admin-privacy route imports these two helpers.
+  upsertSystemConfigRow: jest.fn(async (_prisma: unknown, input: { key: string; value: string }) => input),
+  invalidateGlobalConfigCache: jest.fn(async () => undefined),
 }));
 
 // The audit seam — assert its calls, not a downstream writer. The community
@@ -57,7 +60,7 @@ jest.mock("../services/eventLogService", () => ({
 import request from "supertest";
 import { createApp } from "../index";
 import prisma from "../utils/prisma";
-import { generateTestToken, adminUser } from "./helpers/mockAuth";
+import { generateTestToken, adminUser, regularUser } from "./helpers/mockAuth";
 import { updateSettings } from "../services/systemConfigService";
 import { logEvent } from "../services/eventLogService";
 
@@ -207,6 +210,64 @@ describe("PUT /api/system/settings — per-key config.updated audit (S-251-06)",
     const res = await putSettings([{ key: "LLM_PROVIDER", value: "openai" }]);
 
     expect(res.status).toBe(200);
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Phase 277 (RBAC-03, D-03, T-277-02): admin-privacy audit metadata ───
+//
+// The dedicated admin-privacy write audits the KEY NAME only — never the mode
+// value — and invalid requests (400) or non-admin attempts (403) leave no
+// audit row.
+
+describe("PUT /api/system/settings/admin-privacy — key-name-only audit (RBAC-03, D-03)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+  });
+
+  it("admin write { mode: none } emits exactly one key-name-only config.updated row", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "none" });
+
+    expect(res.status).toBe(200);
+    expect(logEvent).toHaveBeenCalledTimes(1);
+    expect(logEvent).toHaveBeenCalledWith(
+      "system_config",
+      "ADMIN_PRIVACY_MODE",
+      "config.updated",
+      adminUser.id,
+      { key: "ADMIN_PRIVACY_MODE", organizationId: null },
+    );
+    // Metadata shape is exactly { key, organizationId } — no mode field, and
+    // the stored mode value never reaches the audit sink.
+    const metadata = (logEvent as jest.Mock).mock.calls[0][4] as Record<string, unknown>;
+    expect(Object.keys(metadata).sort()).toEqual(["key", "organizationId"]);
+    expect("mode" in metadata).toBe(false);
+    expect(JSON.stringify((logEvent as jest.Mock).mock.calls)).not.toContain('"none"');
+  });
+
+  it("400 on an invalid body emits no audit row", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "partial" });
+
+    expect(res.status).toBe(400);
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("403 on a non-admin write emits no audit row", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const regularToken = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${regularToken}`)
+      .send({ mode: "none" });
+
+    expect(res.status).toBe(403);
     expect(logEvent).not.toHaveBeenCalled();
   });
 });

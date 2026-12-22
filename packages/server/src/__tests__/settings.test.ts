@@ -1247,4 +1247,48 @@ describe("Phase 277 admin privacy route (RBAC-03, D-03)", () => {
     expect(prisma.systemConfig.create).not.toHaveBeenCalled();
     expect(prisma.systemConfig.update).not.toHaveBeenCalled();
   });
+
+  it("invalidates the config:ADMIN_PRIVACY_MODE cache entry after a write", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/admin-privacy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ mode: "explicit" });
+
+    expect(res.status).toBe(200);
+    expect(mockRedis.del).toHaveBeenCalledWith("config:ADMIN_PRIVACY_MODE");
+  });
+
+  it("admin GET includes ADMIN_PRIVACY_MODE and preserves the empty-string sentinel", async () => {
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([
+      { key: "ADMIN_PRIVACY_MODE", value: "" },
+    ]);
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    const entry = res.body.find(
+      (s: { key: string }) => s.key === "ADMIN_PRIVACY_MODE",
+    );
+    expect(entry).toBeDefined();
+    expect(entry.value).toBe("");
+  });
+
+  it("non-admin GET omits ADMIN_PRIVACY_MODE from the non-admin subset", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([
+      { key: "ADMIN_PRIVACY_MODE", value: "explicit" },
+      { key: "BRANDING_APP_NAME", value: "Acme Chat" },
+    ]);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    const keys = res.body.map((s: { key: string }) => s.key);
+    expect(keys).not.toContain("ADMIN_PRIVACY_MODE");
+  });
 });
