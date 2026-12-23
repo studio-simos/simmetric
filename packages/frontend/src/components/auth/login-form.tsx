@@ -87,8 +87,13 @@ function readGateUiParam(params: URLSearchParams): string | null {
   }
 }
 
-/** Map one non-success outcome to the exact §A view and its chunk URL. */
-function gateMountFor(outcome: Exclude<LoginOutcome, { kind: "success" }>): GateMount {
+/**
+ * Map one plugin-arm non-success outcome to the exact §A view and its chunk
+ * URL. Phase 279 (D-07/D-18) core arms (`totp`/`enroll`/`lockedCore`/
+ * `unavailableCore`) never mount the plugin gate — the native login steps that
+ * render them land in plan 279-13, so here they resolve to `null`.
+ */
+function gateMountFor(outcome: Exclude<LoginOutcome, { kind: "success" }>): GateMount | null {
   switch (outcome.kind) {
     case "mfa":
       return {
@@ -102,6 +107,11 @@ function gateMountFor(outcome: Exclude<LoginOutcome, { kind: "success" }>): Gate
       };
     case "unavailable":
       return { view: { kind: "unavailable" }, uiUrl: outcome.uiUrl };
+    case "totp":
+    case "enroll":
+    case "lockedCore":
+    case "unavailableCore":
+      return null;
   }
 }
 

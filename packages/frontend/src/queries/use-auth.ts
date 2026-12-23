@@ -43,21 +43,31 @@ export interface LoginInput {
  * There is deliberately NO `kind: "error"` member: a non-outcome failure stays
  * a thrown `ApiError` and the form's existing error string renders it.
  *
- * `uiUrl` is SERVER-SUPPLIED on every arm that carries it: the plugin owns its
- * namespace and hands the host the host-static chunk URL. The community bundle
- * never embeds a plugin asset prefix (Phase 241 PLG-06), so an arm without a
- * usable `uiUrl` fails closed instead of guessing one.
+ * `uiUrl` is SERVER-SUPPLIED on every plugin arm that carries it: the plugin
+ * owns its namespace and hands the host the host-static chunk URL. The
+ * community bundle never embeds a plugin asset prefix (Phase 241 PLG-06), so a
+ * plugin arm without a usable `uiUrl` fails closed instead of guessing one.
+ *
+ * Phase 279 (D-07/D-18): the core TOTP factor adds `totp` / `enroll` arms and
+ * the core `lockedCore` / `unavailableCore` arms, all WITHOUT `uiUrl` — a native
+ * core challenge never loads a plugin chunk.
  */
 export type LoginOutcome =
   | { kind: "success"; payload: { user: AuthUser; token: string } }
   | { kind: "mfa"; challengeId: string; expiresAt: string; uiUrl: string }
   | { kind: "locked"; retryAfterSeconds: number; uiUrl: string }
-  | { kind: "unavailable"; uiUrl: string };
+  | { kind: "unavailable"; uiUrl: string }
+  | { kind: "totp"; challengeId: string; expiresAt: string }
+  | { kind: "enroll"; enrollmentToken: string; expiresAt: string }
+  | { kind: "lockedCore"; retryAfterSeconds: number }
+  | { kind: "unavailableCore" };
 
-/** The two 2xx bodies the core login route can answer. */
+/** The 2xx bodies the core login route can answer. */
 type LoginResponse =
   | { user: AuthUser; token: string }
-  | { mfaRequired: true; challengeId: string; expiresAt: string; uiUrl: string };
+  | { mfaRequired: true; challengeId: string; expiresAt: string; uiUrl: string }
+  | { mfaRequired: true; factor: "totp"; challengeId: string; expiresAt: string }
+  | { mfaRequired: true; factor: "enroll"; enrollmentToken: string; expiresAt: string };
 
 const UNRECOGNIZED_LOGIN_RESPONSE = "Unrecognized login response";
 
@@ -78,6 +88,19 @@ function readRetryAfterSeconds(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
     : DEFAULT_LOCKOUT_SECONDS;
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function readString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+/** `uiUrl` absent/null on a refusal is a CORE arm; a malformed string is not. */
+function hasUiUrlKey(details: Record<string, unknown>): boolean {
+  return details["uiUrl"] !== undefined && details["uiUrl"] !== null;
 }
 
 export interface MenuSectionsResponse {
@@ -157,11 +180,32 @@ export function useLogin() {
         }
         if ("mfaRequired" in data) {
           if (data.mfaRequired !== true) throw new Error(UNRECOGNIZED_LOGIN_RESPONSE);
+          const body = data as unknown as Record<string, unknown>;
+          const factor = body["factor"];
+          if (factor === "totp") {
+            const challengeId = readNonEmptyString(body["challengeId"]);
+            const expiresAt = readString(body["expiresAt"]);
+            if (challengeId === null || expiresAt === null) {
+              throw new Error(UNRECOGNIZED_LOGIN_RESPONSE);
+            }
+            return { kind: "totp", challengeId, expiresAt };
+          }
+          if (factor === "enroll") {
+            const enrollmentToken = readNonEmptyString(body["enrollmentToken"]);
+            const expiresAt = readString(body["expiresAt"]);
+            if (enrollmentToken === null || expiresAt === null) {
+              throw new Error(UNRECOGNIZED_LOGIN_RESPONSE);
+            }
+            return { kind: "enroll", enrollmentToken, expiresAt };
+          }
+          // Any other factor value is never guessed into a plugin or core arm.
+          if (factor !== undefined) throw new Error(UNRECOGNIZED_LOGIN_RESPONSE);
+          const plugin = data as { challengeId: string; expiresAt: string; uiUrl: unknown };
           return {
             kind: "mfa",
-            challengeId: data.challengeId,
-            expiresAt: data.expiresAt,
-            uiUrl: readGateUrl(data.uiUrl),
+            challengeId: plugin.challengeId,
+            expiresAt: plugin.expiresAt,
+            uiUrl: readGateUrl(plugin.uiUrl),
           };
         }
         if (typeof data.token === "string" && data.token.length > 0) {
@@ -176,13 +220,16 @@ export function useLogin() {
           const details = (err.details ?? {}) as Record<string, unknown>;
           const code = typeof details["code"] === "string" ? details["code"] : err.code;
           if (code === "mfa_locked") {
-            return {
-              kind: "locked",
-              retryAfterSeconds: readRetryAfterSeconds(details["retryAfterSeconds"]),
-              uiUrl: readGateUrl(details["uiUrl"]),
-            };
+            const retryAfterSeconds = readRetryAfterSeconds(details["retryAfterSeconds"]);
+            if (!hasUiUrlKey(details)) {
+              return { kind: "lockedCore", retryAfterSeconds };
+            }
+            return { kind: "locked", retryAfterSeconds, uiUrl: readGateUrl(details["uiUrl"]) };
           }
           if (code === "mfa_unavailable") {
+            if (!hasUiUrlKey(details)) {
+              return { kind: "unavailableCore" };
+            }
             return { kind: "unavailable", uiUrl: readGateUrl(details["uiUrl"]) };
           }
         }

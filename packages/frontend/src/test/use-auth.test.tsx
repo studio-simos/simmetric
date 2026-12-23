@@ -77,6 +77,77 @@ describe("auth queries", () => {
     expect(client.getQueryData(queryKeys.auth.me)).toEqual(user);
   });
 
+  it("resolves the core factor totp challenge without storing a token", async () => {
+    const client = createQueryClient();
+    fetchMock.mockResolvedValue(
+      response({
+        mfaRequired: true,
+        factor: "totp",
+        challengeId: "core-ch-1",
+        expiresAt: "2026-12-23T18:05:00.000Z",
+      }),
+    );
+    const { result } = renderHook(() => useLogin(), { wrapper: wrapperFor(client) });
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({
+      kind: "totp",
+      challengeId: "core-ch-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    expect(getToken()).toBeNull();
+    expect(client.getQueryData(queryKeys.auth.me)).toBeUndefined();
+  });
+
+  it("resolves the core factor enroll challenge without storing a token", async () => {
+    const client = createQueryClient();
+    fetchMock.mockResolvedValue(
+      response({
+        mfaRequired: true,
+        factor: "enroll",
+        enrollmentToken: "enroll-token-1",
+        expiresAt: "2026-12-23T18:05:00.000Z",
+      }),
+    );
+    const { result } = renderHook(() => useLogin(), { wrapper: wrapperFor(client) });
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({
+      kind: "enroll",
+      enrollmentToken: "enroll-token-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    expect(getToken()).toBeNull();
+    expect(client.getQueryData(queryKeys.auth.me)).toBeUndefined();
+  });
+
+  it("resolves the core lockout arm for mfa_locked without uiUrl", async () => {
+    const client = createQueryClient();
+    fetchMock.mockResolvedValue(
+      response(
+        { code: "mfa_locked", retryAfterSeconds: 120 },
+        { ok: false, status: 403 },
+      ),
+    );
+    const { result } = renderHook(() => useLogin(), { wrapper: wrapperFor(client) });
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({ kind: "lockedCore", retryAfterSeconds: 120 });
+    expect(getToken()).toBeNull();
+  });
+
   it("clears token and cache on logout", async () => {
     const client = createQueryClient();
     setToken("jwt-1");

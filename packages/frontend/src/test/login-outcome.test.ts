@@ -174,9 +174,25 @@ describe("useLogin outcome union", () => {
     expect(setItemSpy).not.toHaveBeenCalled();
   });
 
-  it("rejects mfa_unavailable without a uiUrl — never invents a plugin namespace", async () => {
+  it("resolves mfa_unavailable without a uiUrl as the core unavailable arm", async () => {
     apiPostMock.mockRejectedValue(
       new ApiError(503, "Service Unavailable", { code: "mfa_unavailable" }),
+    );
+    const { result } = setup();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({ kind: "unavailableCore" });
+    expect(getToken()).toBeNull();
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects mfa_unavailable with an unusable uiUrl — malformed plugin envelope", async () => {
+    apiPostMock.mockRejectedValue(
+      new ApiError(503, "Service Unavailable", { code: "mfa_unavailable", uiUrl: "" }),
     );
     const { result } = setup();
 
@@ -186,6 +202,164 @@ describe("useLogin outcome union", () => {
       ).rejects.toThrow("Unrecognized login response");
     });
 
+    expect(getToken()).toBeNull();
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("resolves mfa_locked without a uiUrl as the core lockout arm", async () => {
+    apiPostMock.mockRejectedValue(
+      new ApiError(403, "Forbidden", { code: "mfa_locked", retryAfterSeconds: 60 }),
+    );
+    const { result } = setup();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({ kind: "lockedCore", retryAfterSeconds: 60 });
+    expect(getToken()).toBeNull();
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("defaults a malformed core lockout window to 900 seconds", async () => {
+    apiPostMock.mockRejectedValue(
+      new ApiError(403, "Forbidden", { code: "mfa_locked", retryAfterSeconds: -1 }),
+    );
+    const { result } = setup();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({ kind: "lockedCore", retryAfterSeconds: 900 });
+  });
+
+  it("rejects mfa_locked with an unusable uiUrl — malformed plugin envelope", async () => {
+    apiPostMock.mockRejectedValue(
+      new ApiError(403, "Forbidden", { code: "mfa_locked", retryAfterSeconds: 60, uiUrl: 42 }),
+    );
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({ username: "admin", password: "pw" }),
+      ).rejects.toThrow("Unrecognized login response");
+    });
+  });
+
+  it("resolves a factor totp challenge without uiUrl or storage", async () => {
+    apiPostMock.mockResolvedValue({
+      mfaRequired: true,
+      factor: "totp",
+      challengeId: "core-ch-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    const { result } = setup();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({
+      kind: "totp",
+      challengeId: "core-ch-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    expect(getToken()).toBeNull();
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("resolves a factor enroll challenge without uiUrl or storage", async () => {
+    apiPostMock.mockResolvedValue({
+      mfaRequired: true,
+      factor: "enroll",
+      enrollmentToken: "enroll-token-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    const { result } = setup();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.mutateAsync({ username: "admin", password: "pw" });
+    });
+
+    expect(outcome).toEqual({
+      kind: "enroll",
+      enrollmentToken: "enroll-token-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    expect(getToken()).toBeNull();
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown factor instead of guessing an arm", async () => {
+    apiPostMock.mockResolvedValue({
+      mfaRequired: true,
+      factor: "sms",
+      challengeId: "ch-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({ username: "admin", password: "pw" }),
+      ).rejects.toThrow("Unrecognized login response");
+    });
+    expect(getToken()).toBeNull();
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["missing challengeId", { mfaRequired: true, factor: "totp", expiresAt: "x" }],
+    ["empty challengeId", { mfaRequired: true, factor: "totp", challengeId: "", expiresAt: "x" }],
+    ["missing expiresAt", { mfaRequired: true, factor: "totp", challengeId: "ch-1" }],
+    ["non-string expiresAt", { mfaRequired: true, factor: "totp", challengeId: "ch-1", expiresAt: 5 }],
+  ])("rejects a factor totp body with %s", async (_label, body) => {
+    apiPostMock.mockResolvedValue(body);
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({ username: "admin", password: "pw" }),
+      ).rejects.toThrow("Unrecognized login response");
+    });
+    expect(getToken()).toBeNull();
+  });
+
+  it.each([
+    ["missing enrollmentToken", { mfaRequired: true, factor: "enroll", expiresAt: "x" }],
+    ["empty enrollmentToken", { mfaRequired: true, factor: "enroll", enrollmentToken: "", expiresAt: "x" }],
+    ["missing expiresAt", { mfaRequired: true, factor: "enroll", enrollmentToken: "tok-1" }],
+    ["non-string expiresAt", { mfaRequired: true, factor: "enroll", enrollmentToken: "tok-1", expiresAt: null }],
+  ])("rejects a factor enroll body with %s", async (_label, body) => {
+    apiPostMock.mockResolvedValue(body);
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({ username: "admin", password: "pw" }),
+      ).rejects.toThrow("Unrecognized login response");
+    });
+    expect(getToken()).toBeNull();
+  });
+
+  it("still rejects a plugin mfa envelope without a usable uiUrl", async () => {
+    apiPostMock.mockResolvedValue({
+      mfaRequired: true,
+      challengeId: "ch-1",
+      expiresAt: "2026-12-23T18:05:00.000Z",
+    });
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({ username: "admin", password: "pw" }),
+      ).rejects.toThrow("Unrecognized login response");
+    });
     expect(getToken()).toBeNull();
     expect(setItemSpy).not.toHaveBeenCalled();
   });
