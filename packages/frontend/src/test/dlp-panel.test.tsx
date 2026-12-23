@@ -50,6 +50,8 @@ interface Fixture {
   permissions?: string[];
   entries?: unknown;
   settingsStatus?: number;
+  dlpModel?: unknown;
+  dlpModelStatus?: number;
   roles?: unknown;
   rolesStatus?: number;
   networkDown?: boolean;
@@ -62,6 +64,22 @@ const baseEntries = [
   { key: "DLP_BYPASS_ROLES", value: "[]", readOnly: false },
 ];
 
+const DLP_MODEL_STATE = {
+  setting: { providerId: "", model: "", allowCloud: false },
+  resolved: { providerId: "p-local", model: "llama3", cloud: false },
+  egressBlocked: false,
+  models: [
+    {
+      providerId: "p-local",
+      providerName: "Ollama",
+      providerType: "ollama",
+      model: "llama3",
+      displayName: "Llama 3",
+      cloud: false,
+    },
+  ],
+};
+
 function respond(fixture: Fixture = {}) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     if (String(url).endsWith("/auth/me")) {
@@ -71,6 +89,11 @@ function respond(fixture: Fixture = {}) {
     }
     if (String(url).endsWith("/roles")) {
       return Promise.resolve(json(fixture.roles ?? ROLES, fixture.rolesStatus ?? 200));
+    }
+    if (String(url).endsWith("/system/settings/dlp-model")) {
+      return Promise.resolve(
+        json(fixture.dlpModel ?? DLP_MODEL_STATE, fixture.dlpModelStatus ?? 200),
+      );
     }
     if (String(url).endsWith("/system/settings") && init?.method === "PUT") {
       if (fixture.networkDown) return Promise.reject(new TypeError("network"));
@@ -134,6 +157,24 @@ it("senza permesso dichiara la sezione riservata e non legge nulla", async () =>
 it("legge lo stato della scansione", async () => {
   renderPanel();
   expect(await screen.findByRole("switch", { name: "Scansione DLP attiva" })).toBeChecked();
+});
+
+it("mostra la sezione del modello di analisi DLP prima della scansione documenti", async () => {
+  renderPanel();
+
+  const title = await screen.findByText("Modello di analisi DLP");
+  expect(screen.getByRole("switch", { name: "Scansione DLP attiva" })).toBeInTheDocument();
+  expect(screen.getByRole("spinbutton")).toBeInTheDocument();
+  expect(screen.getByLabelText("Modello di analisi")).toBeInTheDocument();
+
+  const inner = title.closest("section");
+  const wrapper = inner?.parentElement?.closest("section");
+  expect(wrapper).toHaveClass("border-t", "pt-5");
+  expect(wrapper?.previousElementSibling).toContainElement(
+    document.getElementById("dlp-unmask-retention-save"),
+  );
+  expect(wrapper?.nextElementSibling?.tagName).toBe("SECTION");
+  expect(wrapper?.nextElementSibling).toHaveClass("border-t", "pt-5");
 });
 
 it("«false» spegne la scansione, qualsiasi altro valore la lascia attiva", async () => {

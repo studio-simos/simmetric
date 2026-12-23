@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { DlpDocumentScanPanel } from "./dlp-document-scan-panel";
+import { DlpModelSection } from "./dlp-model-section";
 import { DlpWasmStatus } from "./dlp-wasm-status";
 import {
   DLP_UNMASK_RETENTION_MAX_DAYS,
@@ -398,6 +399,10 @@ function DlpSettingsBody() {
             {t("settings.dlp.unmaskRetention.save")}
           </Button>
         </div>
+      </section>
+
+      <section className="border-t pt-5">
+        <DlpModelSection />
       </section>
 
       <section className="border-t pt-5">
