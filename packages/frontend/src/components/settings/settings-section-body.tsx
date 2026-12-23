@@ -44,6 +44,7 @@ import { ResetDatabasePanel } from "./reset-database-panel";
 import { RolesPanel } from "./roles-panel";
 import { TeamPanel } from "./team-panel";
 import { TemplatesPanel } from "./templates-panel";
+import { TwoFactorPolicySettingsPanel } from "./two-factor-policy-settings-panel";
 import { UsersPanel } from "./users-panel";
 import { VectorDbPanel } from "./vector-db-panel";
 import { WebPushPanel } from "./web-push-panel";
@@ -95,6 +96,7 @@ const PANELS: Record<string, (props: SettingsPanelProps) => ReactNode> = {
   licenza: LicensePanel,
   "accesso-workspace": WorkspaceAccessPanel,
   "privacy-admin": PrivacyAdminSettingsPanel,
+  "policy-2fa": TwoFactorPolicySettingsPanel,
   aspetto: AppearancePanel,
   "watchdog-agente": AgentWatchdogPanel,
 };

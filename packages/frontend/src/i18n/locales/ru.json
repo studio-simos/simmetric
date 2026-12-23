@@ -961,6 +961,8 @@
   "settings.sections.accesso-workspace.description": "Кто может входить в каждое рабочее пространство.",
   "settings.sections.privacy-admin.label": "Приватность администраторов",
   "settings.sections.privacy-admin.description": "Настройте, как администраторы получают доступ к содержимому рабочих пространств и как работает break-glass.",
+  "settings.sections.policy-2fa.label": "Политика двухфакторной аутентификации",
+  "settings.sections.policy-2fa.description": "Требуйте двухфакторную аутентификацию для всех или для выбранных ролей.",
   "settings.workspaceAccess.description": "Выберите рабочее пространство и управляйте тем, кто может в него входить. Сервер в любом случае выполняет собственные проверки.",
   "settings.workspaceAccess.manage": "Управлять доступом",
   "settings.workspaceAccess.manageAria": "Управлять доступом к {{name}}",

@@ -939,6 +939,8 @@
   "settings.sections.accesso-workspace.description": "Wer die einzelnen Arbeitsbereiche betreten darf.",
   "settings.sections.privacy-admin.label": "Admin-Datenschutz",
   "settings.sections.privacy-admin.description": "Lege fest, wie Administratoren auf Workspace-Inhalte zugreifen und wie Break-Glass funktioniert.",
+  "settings.sections.policy-2fa.label": "Zwei-Faktor-Richtlinie",
+  "settings.sections.policy-2fa.description": "Fordere die Zwei-Faktor-Authentifizierung für alle oder für ausgewählte Rollen.",
   "settings.workspaceAccess.description": "Wähle einen Arbeitsbereich und verwalte, wer ihn betreten darf. Der Server führt unabhängig davon eigene Prüfungen durch.",
   "settings.workspaceAccess.manage": "Zugriff verwalten",
   "settings.workspaceAccess.manageAria": "Zugriff auf {{name}} verwalten",

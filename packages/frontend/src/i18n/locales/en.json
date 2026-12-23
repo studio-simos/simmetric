@@ -939,6 +939,8 @@
   "settings.sections.accesso-workspace.description": "Who can enter each workspace.",
   "settings.sections.privacy-admin.label": "Admin privacy",
   "settings.sections.privacy-admin.description": "Control whether administrators can see workspace content they have not been granted, and how break-glass works.",
+  "settings.sections.policy-2fa.label": "Two-factor policy",
+  "settings.sections.policy-2fa.description": "Require two-factor authentication for everyone or for selected roles.",
   "settings.workspaceAccess.description": "Pick a workspace and manage who may enter it. The server enforces its own checks regardless.",
   "settings.workspaceAccess.manage": "Manage access",
   "settings.workspaceAccess.manageAria": "Manage access to {{name}}",

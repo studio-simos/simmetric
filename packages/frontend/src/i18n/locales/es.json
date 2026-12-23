@@ -950,6 +950,8 @@
   "settings.sections.accesso-workspace.description": "Quién puede entrar en cada espacio de trabajo.",
   "settings.sections.privacy-admin.label": "Privacidad de administradores",
   "settings.sections.privacy-admin.description": "Controla si los administradores pueden ver contenido de espacios de trabajo que no se les ha concedido y cómo funciona el acceso de emergencia.",
+  "settings.sections.policy-2fa.label": "Política de dos factores",
+  "settings.sections.policy-2fa.description": "Exige la autenticación de dos factores para todos o para roles seleccionados.",
   "settings.workspaceAccess.description": "Elige un espacio de trabajo y gestiona quién puede entrar. El servidor aplica sus propias comprobaciones en cualquier caso.",
   "settings.workspaceAccess.manage": "Gestionar acceso",
   "settings.workspaceAccess.manageAria": "Gestionar el acceso a {{name}}",

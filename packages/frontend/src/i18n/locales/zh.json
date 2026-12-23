@@ -939,6 +939,8 @@
   "settings.sections.accesso-workspace.description": "谁可以进入每个工作区。",
   "settings.sections.privacy-admin.label": "管理员隐私",
   "settings.sections.privacy-admin.description": "控制管理员能否查看未授予其访问权限的工作区内容，以及 break-glass 的工作方式。",
+  "settings.sections.policy-2fa.label": "双因素认证策略",
+  "settings.sections.policy-2fa.description": "要求所有人或所选角色启用双因素认证。",
   "settings.workspaceAccess.description": "选择一个工作区并管理谁可以进入。无论如何，服务器都会执行自己的检查。",
   "settings.workspaceAccess.manage": "管理访问权限",
   "settings.workspaceAccess.manageAria": "管理对 {{name}} 的访问权限",

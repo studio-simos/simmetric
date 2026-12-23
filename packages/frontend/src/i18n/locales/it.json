@@ -939,6 +939,8 @@
   "settings.sections.accesso-workspace.description": "Chi può entrare in ciascun workspace.",
   "settings.sections.privacy-admin.label": "Privacy admin",
   "settings.sections.privacy-admin.description": "Decidi come gli amministratori accedono ai contenuti dei workspace e come funziona il break-glass.",
+  "settings.sections.policy-2fa.label": "Policy due fattori",
+  "settings.sections.policy-2fa.description": "Richiedi l'autenticazione a due fattori per tutti o per ruoli selezionati.",
   "settings.workspaceAccess.description": "Scegli un workspace e gestisci chi può accedervi. Il server applica comunque i propri controlli.",
   "settings.workspaceAccess.manage": "Gestisci accessi",
   "settings.workspaceAccess.manageAria": "Gestisci gli accessi a {{name}}",

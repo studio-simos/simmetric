@@ -950,6 +950,8 @@
   "settings.sections.accesso-workspace.description": "Qui peut accéder à chaque espace de travail.",
   "settings.sections.privacy-admin.label": "Confidentialité admin",
   "settings.sections.privacy-admin.description": "Choisissez comment les administrateurs accèdent au contenu des espaces de travail et le fonctionnement du break-glass.",
+  "settings.sections.policy-2fa.label": "Politique de double authentification",
+  "settings.sections.policy-2fa.description": "Exigez l'authentification à deux facteurs pour tout le monde ou pour certains rôles.",
   "settings.workspaceAccess.description": "Choisissez un espace de travail et gérez qui peut y accéder. Le serveur applique de toute façon ses propres contrôles.",
   "settings.workspaceAccess.manage": "Gérer l'accès",
   "settings.workspaceAccess.manageAria": "Gérer l'accès à {{name}}",
