@@ -212,16 +212,24 @@ export function maskWithPlaceholders(
   }
   if (spans.length === 0) return text;
 
-  // Sort descending and walk: skip any span overlapping an already-taken
-  // span (adjacent/overlapping matches are MERGED into one occurrence —
-  // one entity occurrence per class, never double-counted).
-  spans.sort((a, b) => b.start - a.start);
-  let out = text;
-  let lastStart = Number.POSITIVE_INFINITY;
+  // Resolve overlaps outermost-first (#CR-01 review): sort by start
+  // ascending, longer span first on equal start, then keep every span that
+  // does not overlap a kept span. A nested mention (e.g. "Rossi" inside
+  // "Mario Rossi") is therefore dropped, never the enclosing span — the
+  // enclosing prefix can no longer stay raw in the masked text.
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const kept: Span[] = [];
+  let lastEnd = -1;
   for (const span of spans) {
-    if (span.end > lastStart) continue; // overlaps a span already replaced
+    if (span.start < lastEnd) continue; // overlaps a kept (outer) span
+    kept.push(span);
+    lastEnd = span.end;
+  }
+  // Mask from the end so earlier indices stay valid.
+  let out = text;
+  for (let i = kept.length - 1; i >= 0; i--) {
+    const span = kept[i];
     out = out.slice(0, span.start) + span.placeholder + out.slice(span.end);
-    lastStart = span.start;
   }
   return out;
 }

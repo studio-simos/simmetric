@@ -260,6 +260,25 @@ describe("runNerOnChunk — Ollama arm (D-07/D-08)", () => {
   });
 });
 
+describe("runNerOnChunk — weak entity filter (review WR-01)", () => {
+  it("drops whitespace-only, single-char and non-alphanumeric entities before expansion", async () => {
+    mockChat.mockResolvedValue({
+      message: {
+        content: nerJson([
+          { text: " ", entityClass: "PERSON" },
+          { text: "a", entityClass: "PERSON" },
+          { text: "-", entityClass: "PERSON" },
+          { text: "Rossi", entityClass: "PERSON" },
+        ]),
+      },
+    });
+
+    const result = await runNerOnChunk("Il signor Rossi vive qui.", ollamaTarget());
+
+    expect(result).toEqual([{ text: "Rossi", entityClass: "PERSON" }]);
+  });
+});
+
 describe("runNerOnChunk — non-Ollama arm (D-07/D-08)", () => {
   it("passes isCloudModel and documentId to callNonStreamingLLM and applies the same JSON + post-check", async () => {
     const target = openaiTarget();

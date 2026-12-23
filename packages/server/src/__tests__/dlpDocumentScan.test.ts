@@ -229,17 +229,28 @@ describe("maskWithPlaceholders (D-03 masking)", () => {
   });
 
   it("merges overlapping/adjacent spans into ONE occurrence (checksum-adjacency edge)", () => {
-    // Two matches overlapping (second starts inside the first) — the
-    // descending single-pass walk replaces only the outermost span.
-    const map = buildPlaceholderMap([
-      match("IT60X0542811101000000123456", "checksum:iban", "FINANCIAL", 0, "checksum"),
-    ]);
+    // Two matches overlapping (second starts inside the first). The map is
+    // built from BOTH matches, as scanDocument does, and the outermost span
+    // wins so no prefix stays raw (review CR-01/IN-01).
+    const outer = match("IT60X0542811101000000123456", "checksum:iban", "FINANCIAL", 0, "checksum");
+    const inner = match("60X0542811101000000123456", "checksum:iban", "FINANCIAL", 1, "checksum");
+    const map = buildPlaceholderMap([outer, inner]);
     const text = "IT60X0542811101000000123456 tail";
-    const masked = maskWithPlaceholders(text, [
-      match("IT60X0542811101000000123456", "checksum:iban", "FINANCIAL", 0, "checksum"),
-      match("60X0542811101000000123456", "checksum:iban", "FINANCIAL", 1, "checksum"),
-    ], map);
+    const masked = maskWithPlaceholders(text, [outer, inner], map);
     expect(masked).toBe("[FINANCIAL_1] tail");
+  });
+
+  it("masks the enclosing span when a nested NER mention overlaps it (review CR-01)", () => {
+    const text = "Mario Rossi ha firmato. Il sig. Mario Rossi conferma.";
+    const second = text.indexOf("Mario Rossi", 1);
+    const outerMatches = [0, second].map((i) => match("Mario Rossi", "PERSON", "PERSON", i, "ner"));
+    const innerMatches = [6, second + 6].map((i) => match("Rossi", "PERSON", "PERSON", i, "ner"));
+    const all = [...outerMatches, ...innerMatches];
+    const map = buildPlaceholderMap(all);
+    const masked = maskWithPlaceholders(text, all, map);
+    expect(masked).not.toContain("Mario");
+    expect(masked).not.toContain("Rossi");
+    expect(masked).toBe("[PERSON_1] ha firmato. Il sig. [PERSON_1] conferma.");
   });
 });
 
