@@ -125,8 +125,16 @@ export function DocumentAclDialog({
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto">
+    <Dialog open onOpenChange={(open) => !open && !update.isPending && onClose()}>
+      <DialogContent
+        className="max-h-[85vh] overflow-y-auto"
+        onEscapeKeyDown={(event) => {
+          if (update.isPending) event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => {
+          if (update.isPending) event.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t("knowledge.document.acl.title")}</DialogTitle>
           <DialogDescription className="break-words">
@@ -145,6 +153,7 @@ export function DocumentAclDialog({
               type="button"
               variant="outline"
               size="sm"
+              disabled={aclQuery.isFetching}
               onClick={() => void aclQuery.refetch()}
             >
               {t("common.retry")}
@@ -240,7 +249,7 @@ export function DocumentAclDialog({
           </div>
         ) : null}
 
-        <DialogFooter>
+        <DialogFooter className="gap-2 sm:space-x-0">
           <Button type="button" variant="ghost" onClick={onClose} disabled={update.isPending}>
             {t("common.cancel")}
           </Button>

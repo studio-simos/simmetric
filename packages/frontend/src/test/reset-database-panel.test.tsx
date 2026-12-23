@@ -258,7 +258,7 @@ describe("ResetDatabasePanel", () => {
     // An irreversible request in flight must not be dismissible: closing the
     // dialog would look like a cancel while the server keeps deleting.
     expect(screen.getByRole("button", { name: "Annulla" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Chiudi" }));
     expect(screen.queryByRole("dialog")).not.toBeNull();
     fireEvent.click(confirm);
     expect(posts()).toHaveLength(1);

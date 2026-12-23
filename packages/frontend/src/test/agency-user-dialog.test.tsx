@@ -149,7 +149,7 @@ describe("AgencyTempPasswordDialog", () => {
     render(<AgencyTempPasswordDialog password="pw1" onClose={onClose} />);
 
     expect(screen.getByText("pw1")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Chiudi" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Chiudi" })[0]!);
     expect(onClose).toHaveBeenCalled();
   });
 });

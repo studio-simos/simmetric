@@ -233,7 +233,7 @@ describe("DocumentAclDialog", () => {
 
   it("durante il salvataggio mostra Salvataggio… e disabilita Salva e Annulla", async () => {
     const deferred: { resolve?: (response: Response) => void } = {};
-    renderDialog({
+    const { onClose } = renderDialog({
       get: () => ok({ mode: "workspace", roles: [] }),
       put: () =>
         new Promise<Response>((resolve) => {
@@ -246,11 +246,18 @@ describe("DocumentAclDialog", () => {
 
     expect(await screen.findByRole("button", { name: "Salvataggio…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Annulla" })).toBeDisabled();
+    // Mid-save dismissal is blocked: Escape and the dialog close affordance
+    // (localized common.close) must not close while the PUT is in flight.
+    expect(screen.getAllByRole("button", { name: "Chiudi" }).length).toBeGreaterThan(0);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
 
     await act(async () => {
       deferred.resolve?.(ok({ mode: "roles", roles: [] }));
     });
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Accesso al documento salvato."));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it.each([

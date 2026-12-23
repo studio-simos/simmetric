@@ -243,7 +243,7 @@ describe("TeamPanel", () => {
 
     const temp = await screen.findByRole("dialog");
     expect(within(temp).getByText("temp-1")).toBeInTheDocument();
-    fireEvent.click(within(temp).getByRole("button", { name: "Chiudi" }));
+    fireEvent.click(within(temp).getAllByRole("button", { name: "Chiudi" })[0]!);
     await waitFor(() => expect(screen.queryByText("temp-1")).toBeNull());
   });
 
@@ -317,7 +317,7 @@ describe("TeamPanel", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Azzera la password" }));
 
     const temp = await screen.findByRole("dialog");
-    fireEvent.click(within(temp).getByRole("button", { name: "Chiudi" }));
+    fireEvent.click(within(temp).getAllByRole("button", { name: "Chiudi" })[0]!);
     await waitFor(() => expect(screen.queryByText("temp-1")).toBeNull());
 
     const cached = client
