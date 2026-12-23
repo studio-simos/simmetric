@@ -125,7 +125,10 @@ export function DlpModelSection() {
 
   const handleOptIn = (checked: boolean) => {
     if (!checked) {
-      setDraft({ ...current, allowCloud: false });
+      // Revoking cloud opt-in on an explicit cloud selection cannot keep that
+      // explicit model saveable (the server rejects cloud targets with
+      // allowCloud: false), so revert the draft to the automatic local sentinel.
+      setDraft({ ...AUTO_SETTING });
       setConfirmOpen(false);
       setProblem(null);
       return;
@@ -189,6 +192,11 @@ export function DlpModelSection() {
           onChange={(event) => handleSelect(event.target.value)}
         >
           <option value="">{t("settings.dlp.model.auto")}</option>
+          {!auto && selectedOption === undefined ? (
+            <option key={selectValue} value={selectValue} disabled>
+              {`${current.providerId} — ${current.model}`}
+            </option>
+          ) : null}
           {state.models.map((option) => (
             <option
               key={optionValue(option.providerId, option.model)}

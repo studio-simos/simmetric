@@ -283,6 +283,55 @@ describe("DlpModelSection — default, selection and save", () => {
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith(SAVED));
     expect(putBodies).toEqual([{ providerId: "p-local", model: "llama3", allowCloud: false }]);
   });
+
+  it("mostra la selezione esplicita non risolta e permette di tornare ad Automatico", async () => {
+    renderSection({
+      state: baseState({
+        setting: { providerId: "p-gone", model: "removed-model", allowCloud: false },
+        resolved: null,
+      }),
+    });
+    await screen.findByText(TITLE);
+
+    expect(selectField().value).toBe(JSON.stringify(["p-gone", "removed-model"]));
+    expect(selectField().selectedOptions[0]?.textContent ?? "").toContain("p-gone — removed-model");
+    expect(screen.getByText(UNRESOLVED)).toBeInTheDocument();
+
+    fireEvent.change(selectField(), { target: { value: "" } });
+
+    expect(screen.getByText(AUTO_DESCRIPTION)).toBeInTheDocument();
+    expect(saveButton()).toBeEnabled();
+
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith(SAVED));
+    expect(putBodies).toEqual([{ providerId: "", model: "", allowCloud: false }]);
+  });
+
+  it("disattivare l'opt-in cloud su una selezione cloud salvata riporta all'automatico", async () => {
+    renderSection({
+      state: baseState({
+        setting: { providerId: "p-cloud", model: "gpt-4o-mini", allowCloud: true },
+        resolved: CLOUD_TARGET,
+      }),
+    });
+    await screen.findByText(TITLE);
+
+    expect(cloudSwitch()).toBeChecked();
+    expect(screen.getByText(CLOUD_WARNING)).toBeInTheDocument();
+
+    fireEvent.click(cloudSwitch());
+
+    expect(screen.queryByText(CONFIRM_TITLE)).toBeNull();
+    expect(screen.queryByText(CLOUD_WARNING)).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByText(AUTO_DESCRIPTION)).toBeInTheDocument();
+    expect(selectField().value).toBe("");
+    expect(saveButton()).toBeEnabled();
+
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith(SAVED));
+    expect(putBodies).toEqual([{ providerId: "", model: "", allowCloud: false }]);
+  });
 });
 
 describe("DlpModelSection — egress and unresolved notes", () => {
