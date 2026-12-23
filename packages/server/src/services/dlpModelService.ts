@@ -11,7 +11,10 @@
  * "automatic local Ollama") through the DB > ENV cascade, resolves the
  * dedicated NER target independently from the chat provider chain, and exposes
  * the ONE cloud/local classification predicate (`classifyDlpModelCloud`) shared
- * by the resolver, the egress gate and the privacy ledger.
+ * by the resolver, the egress gate and the privacy ledger. Classification always
+ * consumes the effective resolved destination (`resolveOllamaUrl(provider.baseUrl)`
+ * for Ollama providers), the same URL that is dispatched — never the raw
+ * placeholder.
  *
  * Fail-safe posture: missing, malformed, invalid or unreadable settings map to
  * the automatic sentinel and warn with the key name only (never the stored
@@ -240,17 +243,20 @@ export async function resolveAutoDlpModel(): Promise<ResolvedDlpModel | null> {
 
   for (const provider of providers) {
     if (provider.type !== "ollama") continue;
+    const resolvedBaseUrl = resolveOllamaUrl(provider.baseUrl);
     for (const model of provider.models) {
-      if (classifyDlpModelCloud("ollama", model.name, provider.baseUrl)) {
+      if (classifyDlpModelCloud("ollama", model.name, resolvedBaseUrl)) {
         continue;
       }
       try {
         // maxTokens is deliberately left unset (provider default) so the
         // strict-JSON NER response is never truncated by a chat-sized cap.
+        // isLocal is true only because the resolved destination classified
+        // local — a placeholder resolving to a remote host was skipped above.
         const providerConfig: ProviderConfig = {
           providerId: provider.id,
           type: "ollama",
-          baseUrl: resolveOllamaUrl(provider.baseUrl),
+          baseUrl: resolvedBaseUrl,
           apiKey: provider.apiKey ? decrypt(provider.apiKey) : null,
           model: model.name,
           displayName: model.displayName || null,
@@ -326,10 +332,14 @@ export async function resolveDlpModelSelection(
     return null;
   }
 
+  const resolvedBaseUrl =
+    effectiveType === "ollama"
+      ? resolveOllamaUrl(provider.baseUrl)
+      : provider.baseUrl;
   const cloud = classifyDlpModelCloud(
     effectiveType,
     model.name,
-    provider.baseUrl,
+    resolvedBaseUrl,
   );
 
   try {
@@ -339,10 +349,7 @@ export async function resolveDlpModelSelection(
     const providerConfig: ProviderConfig = {
       providerId: provider.id,
       type: effectiveType,
-      baseUrl:
-        effectiveType === "ollama"
-          ? resolveOllamaUrl(provider.baseUrl)
-          : provider.baseUrl,
+      baseUrl: resolvedBaseUrl,
       apiKey: provider.apiKey ? decrypt(provider.apiKey) : null,
       model: model.name,
       displayName: model.displayName || null,
@@ -438,6 +445,10 @@ export async function listDlpModelOptions(): Promise<DlpModelOption[]> {
     } catch {
       continue;
     }
+    const resolvedBaseUrl =
+      effectiveType === "ollama"
+        ? resolveOllamaUrl(provider.baseUrl)
+        : provider.baseUrl;
     for (const model of provider.models) {
       options.push({
         providerId: provider.id,
@@ -448,7 +459,7 @@ export async function listDlpModelOptions(): Promise<DlpModelOption[]> {
         cloud: classifyDlpModelCloud(
           effectiveType,
           model.name,
-          provider.baseUrl,
+          resolvedBaseUrl,
         ),
       });
     }
