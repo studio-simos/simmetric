@@ -24,10 +24,10 @@ import { logger } from "../utils/logger";
 import { scanWithPatterns, type ScanPattern, type DLPResult } from "./dlpFilter";
 import { getActiveCompiledPatterns } from "./dlpPatternService";
 import { isValidCodiceFiscale, isValidPartitaIva, isValidIban } from "./dlpChecksum";
-import { resolveNerProvider, runNerOnChunk } from "./dlpNer";
+import { runNerOnChunk } from "./dlpNer";
+import { resolveDlpModelConfig } from "./dlpModelService";
 import { applyMaskedChunks, callMaskedReembed, type MaskedChunk } from "./dlpDocumentMasking";
 import { writeEntityMap, type DlpEntityMapEntry } from "./dlpEntityService";
-import { resolveProviderConfig } from "./providerService";
 import {
   DLP_ENTITY_CLASSES,
   type DlpEntityClass,
@@ -387,9 +387,10 @@ export async function scanDocument(documentId: string): Promise<void> {
     }
     const chunkResults: ChunkScanOutcome[] = [];
 
-    // NER provider resolved ONCE per document (the job calls this internally).
-    const providerConfig = await resolveProviderConfig();
-    const nerProvider = resolveNerProvider(providerConfig ?? null);
+    // NER target resolved ONCE per document through the dedicated DLP model
+    // resolver (D-02 — never inherits the chat provider chain; call-time here,
+    // never at module load so dlpEvalService's import stays DB-free).
+    const dlpModel = await resolveDlpModelConfig();
 
     // Document-wide offset base per chunk: chunks are read ordered by id
     // (asc = chunkIndex asc per the Bug A id alignment); each chunk's
@@ -441,10 +442,12 @@ export async function scanDocument(documentId: string): Promise<void> {
       // Tier 3 — LLM NER (cost gate: only NER-eligible chunks). Chunks with
       // zero checksum-valid hits OR lexical triggers go to the LLM.
       const nerEligible =
-        !!nerProvider &&
+        !!dlpModel &&
         (deterministicHits === 0 || hasLexicalNerTrigger(chunk.chunkText));
-      if (nerEligible && nerProvider) {
-        const nerEntries = await runNerOnChunk(chunk.chunkText, nerProvider);
+      if (nerEligible && dlpModel) {
+        const nerEntries = await runNerOnChunk(chunk.chunkText, dlpModel, {
+          documentId: doc.id,
+        });
         for (const entry of nerEntries) {
           const at = chunk.chunkText.indexOf(entry.text);
           if (at < 0) continue; // runNerOnChunk already guards; belt-and-braces

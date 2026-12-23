@@ -69,21 +69,17 @@ jest.mock("../services/dlpPatternService", () => ({
   getActiveCompiledPatterns: (...args: unknown[]) => mockGetActiveCompiledPatterns(...args),
 }));
 
-// NER mocked wholesale — the NER contract is exercised by the dedicated arms
-// via runNerOnChunk's real logic being imported fresh in the ner describe
-// (the module is re-imported after the mock registration below).
+// NER mocked wholesale — the NER runner contract lives in dlpNer.test.ts.
 const mockRunNerOnChunk = jest.fn();
-const mockResolveNerProvider = jest.fn();
 jest.mock("../services/dlpNer", () => ({
   __esModule: true,
   runNerOnChunk: (...args: unknown[]) => mockRunNerOnChunk(...args),
-  resolveNerProvider: (...args: unknown[]) => mockResolveNerProvider(...args),
 }));
 
-const mockResolveProviderConfig = jest.fn();
-jest.mock("../services/providerService", () => ({
+const mockResolveDlpModelConfig = jest.fn();
+jest.mock("../services/dlpModelService", () => ({
   __esModule: true,
-  resolveProviderConfig: (...args: unknown[]) => mockResolveProviderConfig(...args),
+  resolveDlpModelConfig: (...args: unknown[]) => mockResolveDlpModelConfig(...args),
 }));
 
 // encryptionService: real encrypt passthrough-style (deterministic fake) so
@@ -132,8 +128,7 @@ const TEST_PATTERNS = DLP_PATTERNS.filter((p) => p.enabled !== false).map((p) =>
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetActiveCompiledPatterns.mockResolvedValue(TEST_PATTERNS);
-  mockResolveProviderConfig.mockResolvedValue(null); // no provider → NER skipped
-  mockResolveNerProvider.mockReturnValue(null);
+  mockResolveDlpModelConfig.mockResolvedValue(null); // no DLP model → NER skipped
   mockRunNerOnChunk.mockResolvedValue([]);
 });
 
@@ -262,43 +257,41 @@ describe("placeholder prefilter (D-03 idempotency guard)", () => {
   });
 });
 
-// ── NER arms (D-02) ──────────────────────────────────────────────────────────
-
-// The wholesale dlpNer mock above intercepts dlpDocumentService's imports.
-// For the NER-contract arms below we exercise the REAL module through a
-// separate dynamic import chain: use jest.requireActual via a standalone
-// module instance.
-describe("dlpNer contract (via requireActual)", () => {
-  // Lazy-load the real dlpNer module bypassing the mock.
-  function realDlpNer(): typeof import("../services/dlpNer") {
-    const actual = jest.requireActual("../services/dlpNer") as typeof import("../services/dlpNer");
-    return actual;
-  }
-
-  it("runNerOnChunk returns [] immediately with no provider (skip arm)", async () => {
-    const ner = realDlpNer();
-    const result = await ner.runNerOnChunk("some text", null);
-    expect(result).toEqual([]);
-  });
-
-  it("runNerOnChunk returns [] on parse failure / JSON violation (graceful arm)", async () => {
-    const ner = realDlpNer();
-    // A provider pointing at an unreachable host: with LLM_TIMEOUT=0 the
-    // fetch fails fast → caught → [] (never throws).
-    const result = await ner.runNerOnChunk("some text", {
-      baseUrl: "http://127.0.0.1:1",
-      model: "test-model",
-      apiKey: null,
-    });
-    expect(result).toEqual([]);
-  });
-});
-
 // ── scanDocument orchestration ───────────────────────────────────────────────
 
 const DOC_ID = "d0000000-1000-4000-8000-000000000001";
 const WS_ID = "a0000000-1000-4000-8000-000000000002";
 const ORG_ID = "00000000-0000-0000-0000-000000000000";
+
+const OLLAMA_NER_TARGET = {
+  providerId: "prov-1",
+  model: "llama3",
+  cloud: false,
+  providerConfig: {
+    providerId: "prov-1",
+    type: "ollama" as const,
+    baseUrl: "http://127.0.0.1:11434",
+    apiKey: null,
+    model: "llama3",
+    temperature: 0,
+    isLocal: true,
+  },
+};
+
+const CLOUD_NER_TARGET = {
+  providerId: "prov-cloud",
+  model: "gpt-test",
+  cloud: true,
+  providerConfig: {
+    providerId: "prov-cloud",
+    type: "openai" as const,
+    baseUrl: "https://api.example.test",
+    apiKey: null,
+    model: "gpt-test",
+    temperature: 0,
+    isLocal: false,
+  },
+};
 
 /** Entity rows captured from the mocked dlpEntity.create calls (typed). */
 function entityRowsCreated(): Array<{ placeholder: string; originalEncrypted?: string; entityClass: string }> {
@@ -450,8 +443,7 @@ describe("scanDocument", () => {
   });
 
   it("NER tier: entries are dropped when not verbatim substrings (paraphrase guard)", async () => {
-    mockResolveProviderConfig.mockResolvedValue({ type: "ollama", baseUrl: "http://x", apiKey: null, model: "m" });
-    mockResolveNerProvider.mockReturnValue({ baseUrl: "http://x", model: "m", apiKey: null });
+    mockResolveDlpModelConfig.mockResolvedValue(OLLAMA_NER_TARGET);
     mockRunNerOnChunk.mockResolvedValue([
       { text: "Signor Rossi", entityClass: "PERSON" }, // NOT in the chunk
       { text: "Rossi", entityClass: "PERSON" }, // verbatim → kept
@@ -465,9 +457,50 @@ describe("scanDocument", () => {
 
     await scanDocument(DOC_ID);
 
+    expect(mockResolveDlpModelConfig).toHaveBeenCalledTimes(1);
+    expect(mockRunNerOnChunk).toHaveBeenCalledWith(
+      "Il signor Rossi è arrivato.",
+      OLLAMA_NER_TARGET,
+      { documentId: DOC_ID },
+    );
     const createdRows = entityRowsCreated();
     const person = createdRows.find((r) => r.placeholder.startsWith("[PERSON_"));
     expect(person!.originalEncrypted).toBe("enc:Rossi");
+  });
+
+  it("resolver null skips the NER call entirely", async () => {
+    mockResolveDlpModelConfig.mockResolvedValue(null);
+    const doc = fixtureDoc({
+      chunks: [{ id: `${DOC_ID}-0`, chunkText: "Il signor Rossi è arrivato." }],
+    });
+    mockPrisma.document.findFirst.mockResolvedValue(doc);
+    mockPrisma.document.update.mockResolvedValue(doc);
+    mockPrisma.document.updateMany.mockResolvedValue({ count: 1 });
+
+    await scanDocument(DOC_ID);
+
+    expect(mockResolveDlpModelConfig).toHaveBeenCalledTimes(1);
+    expect(mockRunNerOnChunk).not.toHaveBeenCalled();
+  });
+
+  it("resolver cloud target reaches runNerOnChunk with the documentId (egress gate owned by the runner)", async () => {
+    mockResolveDlpModelConfig.mockResolvedValue(CLOUD_NER_TARGET);
+    mockRunNerOnChunk.mockResolvedValue([]);
+    const doc = fixtureDoc({
+      chunks: [{ id: `${DOC_ID}-0`, chunkText: "Il signor Rossi è arrivato." }],
+    });
+    mockPrisma.document.findFirst.mockResolvedValue(doc);
+    mockPrisma.document.update.mockResolvedValue(doc);
+    mockPrisma.document.updateMany.mockResolvedValue({ count: 1 });
+
+    await scanDocument(DOC_ID);
+
+    expect(mockResolveDlpModelConfig).toHaveBeenCalledTimes(1);
+    expect(mockRunNerOnChunk).toHaveBeenCalledWith(
+      "Il signor Rossi è arrivato.",
+      CLOUD_NER_TARGET,
+      { documentId: DOC_ID },
+    );
   });
 
   it("job failure path: any error marks dlpScanState='failed' and rethrows", async () => {
@@ -518,8 +551,7 @@ describe("pg-boss consumers (Task 2 — D-01/D-12)", () => {
     jest.clearAllMocks();
     // Re-arm the deterministic-tier mocks cleared by the outer beforeEach.
     mockGetActiveCompiledPatterns.mockResolvedValue(TEST_PATTERNS);
-    mockResolveProviderConfig.mockResolvedValue(null);
-    mockResolveNerProvider.mockReturnValue(null);
+    mockResolveDlpModelConfig.mockResolvedValue(null);
     mockRunNerOnChunk.mockResolvedValue([]);
     mockApplyMaskedChunks.mockResolvedValue(undefined);
     mockCallMaskedReembed.mockResolvedValue(undefined);
