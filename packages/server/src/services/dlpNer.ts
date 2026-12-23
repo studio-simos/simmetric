@@ -4,29 +4,38 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * LLM contextual NER for the document DLP scan (Phase 192 plan 02 — D-02).
+ * LLM contextual NER for the document DLP scan (Phase 192 plan 02 — D-02;
+ * Phase 280 D-05/D-07/D-08 — dedicated DLP model target).
  *
- * Rides the EXISTING ollama client (getOllamaClient) — no new provider
- * wiring (D-02: "LLM NER rides the existing Ollama client ONLY; non-ollama
- * → null → NER skipped"). Structured output via ollama `format` JSON-schema
- * (constrained decoding — the model CANNOT emit non-conforming JSON) plus a
- * verbatim-substring post-check (T-192-04 paraphrase guard: the model cannot
- * inject entity text absent from the chunk — entries whose `text` is not an
- * exact substring are DROPPED, never masked by fuzzy match).
+ * Runs against the dedicated DLP model resolved by `dlpModelService`
+ * (`ResolvedDlpModel`) — never the chat provider chain. Ollama targets keep
+ * structured output via the `format` JSON-schema (constrained decoding — the
+ * model CANNOT emit non-conforming JSON); non-Ollama targets dispatch through
+ * `callNonStreamingLLM` and rely on strict JSON parsing. Both arms share the
+ * same verbatim-substring post-check (T-192-04 paraphrase guard: the model
+ * cannot inject entity text absent from the chunk — entries whose `text` is
+ * not an exact substring are DROPPED, never masked by fuzzy match).
+ *
+ * Air-gap gate (D-05): a cloud target is skipped with a warning BEFORE any
+ * client is constructed or provider is called while `isImageEgressBlocked()`
+ * is true — no provider call and no privacy-ledger row. Local targets still
+ * run while egress is blocked.
  *
  * Graceful arms (fail-open to the deterministic tiers — a NER failure never
- * blocks the scan): missing provider → [] (skip), timeout → [] per chunk,
- * parse failure → [] per chunk. Deterministic regex+checksum entities are
- * still masked without the NER tier.
+ * blocks the scan): null target → [] (skip), egress-blocked cloud → [],
+ * timeout / thrown dispatch → [] per chunk, parse failure → [] per chunk.
+ * Never retries or substitutes another model.
  */
 import { getOllamaClient } from "./ollamaClient";
+import { callNonStreamingLLM } from "./providerService";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
+import { isImageEgressBlocked } from "./images/egressGuard";
+import type { ResolvedDlpModel } from "./dlpModelService";
 import {
   nerResponseSchema,
   type NerResponse,
   type DlpEntityClass,
-  type ProviderConfig,
 } from "@simmetric-chat/shared";
 
 /**
@@ -67,92 +76,118 @@ const NER_SYSTEM_PROMPT =
 /** Per-chunk NER options — num_ctx stays modest (research: single-chunk input). */
 const NER_NUM_CTX = 2048;
 
-export interface NerProviderConfig {
-  baseUrl: string;
-  model: string;
-  apiKey?: string | null;
-}
-
-/**
- * Resolve the NER provider for a document scan. The scan's caller resolves
- * the chat LLM via resolveProviderConfig (providerService) and calls this
- * gate: ONLY ollama-type providers are eligible (D-02). Anything else →
- * null → the NER pass is SKIPPED entirely (deterministic tiers still run).
- */
-export function resolveNerProvider(config: ProviderConfig | null): NerProviderConfig | null {
-  if (!config) return null;
-  if (config.type !== "ollama") return null;
-  if (!config.baseUrl || !config.model) return null;
-  return { baseUrl: config.baseUrl, model: config.model, apiKey: config.apiKey ?? null };
-}
-
 /**
  * Run the LLM NER pass on ONE chunk (per-chunk input is naturally bounded —
  * collector chunks are ~1000 chars).
  *
+ * `target` is the dedicated DLP model resolved once per document by
+ * `resolveDlpModelConfig` (or null → NER skipped entirely). `ledgerCtx`
+ * carries the scanned document id so every executed provider call produces
+ * one privacy-ledger row attributed to the document (D-06).
+ *
  * Returns `{ text, entityClass }[]` entries that PASSED the verbatim-substring
- * post-check, deduped by (text, entityClass) within the chunk. On missing
- * provider / timeout / parse failure → [] and log (the degraded arm is safe:
- * the deterministic tiers still mask).
+ * post-check, deduped by (text, entityClass) within the chunk. On null target /
+ * egress-blocked cloud / timeout / thrown dispatch / parse failure → [] and
+ * log (the degraded arm is safe: the deterministic tiers still mask). Never
+ * retries or substitutes another model.
  */
 export async function runNerOnChunk(
   chunkText: string,
-  providerConfig: NerProviderConfig | null,
+  target: ResolvedDlpModel | null,
+  ledgerCtx?: { documentId?: string },
 ): Promise<Array<{ text: string; entityClass: DlpEntityClass }>> {
-  if (!providerConfig) return [];
+  if (!target) return [];
   if (chunkText.length === 0) return [];
 
+  // D-05 runtime air-gap gate: cloud target skipped BEFORE constructing any
+  // client or calling any provider — no provider call and no ledger row.
+  if (target.cloud && isImageEgressBlocked()) {
+    logger.warn(
+      "[dlp-ner] cloud NER skipped — network egress is blocked",
+      { providerId: target.providerId, model: target.model },
+    );
+    return [];
+  }
+
+  const messages = [
+    { role: "system" as const, content: NER_SYSTEM_PROMPT },
+    { role: "user" as const, content: chunkText },
+  ];
   const timeoutMs = getEnv().LLM_TIMEOUT;
-  const client = getOllamaClient(providerConfig.baseUrl, {
-    timeoutMs,
-    ...(providerConfig.apiKey ? { apiKey: providerConfig.apiKey } : {}),
-  }, { pipeline: "ner" });
 
+  let raw: string;
   try {
-    // Non-streaming chat with constrained-decoding format (research §LLM NER
-    // Design). temperature 0 = deterministic extraction. NOTE: we never call
-    // client.abort() — the timeout rides the client's wrapped fetch
-    // (AbortSignal.timeout inside ollamaClient.fetchWithTimeout).
-    const response = await client.chat({
-      model: providerConfig.model,
-      messages: [
-        { role: "system", content: NER_SYSTEM_PROMPT },
-        { role: "user", content: chunkText },
-      ],
-      format: NER_FORMAT,
-      options: { temperature: 0, num_ctx: NER_NUM_CTX },
-      stream: false,
-    });
-
-    const raw = response.message?.content ?? "";
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      logger.warn("[dlp-ner] non-JSON response — NER skipped for chunk", {
-        model: providerConfig.model,
+    if (target.providerConfig.type === "ollama") {
+      // Non-streaming chat with constrained-decoding format (research §LLM NER
+      // Design). temperature 0 = deterministic extraction. NOTE: we never call
+      // client.abort() — the timeout rides the client's wrapped fetch
+      // (AbortSignal.timeout inside ollamaClient.fetchWithTimeout).
+      const client = getOllamaClient(
+        target.providerConfig.baseUrl,
+        {
+          timeoutMs,
+          ...(target.providerConfig.apiKey
+            ? { apiKey: target.providerConfig.apiKey }
+            : {}),
+        },
+        {
+          pipeline: "ner",
+          providerId: target.providerId,
+          documentId: ledgerCtx?.documentId,
+        },
+      );
+      const response = await client.chat({
+        model: target.providerConfig.model,
+        messages,
+        format: NER_FORMAT,
+        options: { temperature: 0, num_ctx: NER_NUM_CTX },
+        stream: false,
       });
-      return [];
+      raw = response.message?.content ?? "";
+    } else {
+      const result = await callNonStreamingLLM(
+        target.providerConfig,
+        messages,
+        timeoutMs,
+        {
+          pipeline: "ner",
+          providerId: target.providerId,
+          documentId: ledgerCtx?.documentId,
+          isCloudModel: target.cloud,
+        },
+      );
+      raw = result.content;
     }
-
-    const safe = nerResponseSchema.safeParse(parsed);
-    if (!safe.success) {
-      logger.warn("[dlp-ner] schema-violating response — NER skipped for chunk", {
-        model: providerConfig.model,
-      });
-      return [];
-    }
-
-    return postCheckNerEntries(chunkText, safe.data);
   } catch (err: unknown) {
-    // Timeout / network failure — the graceful arm: skip NER for this chunk,
-    // the deterministic tiers still mask. Never re-throw (fail-open).
+    // Timeout / network / unsupported dispatch — the graceful arm: skip NER
+    // for this chunk, the deterministic tiers still mask. Never re-throw and
+    // never retry or substitute another model (fail-open).
     logger.warn("[dlp-ner] NER call failed — chunk skipped (deterministic tiers unaffected)", {
-      model: providerConfig.model,
+      model: target.model,
       error: err instanceof Error ? err.message : String(err),
     });
     return [];
   }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    logger.warn("[dlp-ner] non-JSON response — NER skipped for chunk", {
+      model: target.model,
+    });
+    return [];
+  }
+
+  const safe = nerResponseSchema.safeParse(parsed);
+  if (!safe.success) {
+    logger.warn("[dlp-ner] schema-violating response — NER skipped for chunk", {
+      model: target.model,
+    });
+    return [];
+  }
+
+  return postCheckNerEntries(chunkText, safe.data);
 }
 
 /**
