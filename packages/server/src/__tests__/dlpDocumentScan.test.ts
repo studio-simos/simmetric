@@ -294,9 +294,21 @@ const CLOUD_NER_TARGET = {
 };
 
 /** Entity rows captured from the mocked dlpEntity.create calls (typed). */
-function entityRowsCreated(): Array<{ placeholder: string; originalEncrypted?: string; entityClass: string }> {
+function entityRowsCreated(): Array<{
+  placeholder: string;
+  originalEncrypted?: string;
+  entityClass: string;
+  occurrences?: number;
+}> {
   return mockPrisma.dlpEntity.create.mock.calls.map(
-    (c: Array<{ data: { placeholder: string; originalEncrypted?: string; entityClass: string } }>) => c[0]!.data,
+    (c: Array<{
+      data: {
+        placeholder: string;
+        originalEncrypted?: string;
+        entityClass: string;
+        occurrences?: number;
+      };
+    }>) => c[0]!.data,
   );
 }
 
@@ -466,6 +478,38 @@ describe("scanDocument", () => {
     const createdRows = entityRowsCreated();
     const person = createdRows.find((r) => r.placeholder.startsWith("[PERSON_"));
     expect(person!.originalEncrypted).toBe("enc:Rossi");
+  });
+
+  it("NER tier: masks every occurrence of a repeated entity to the same placeholder", async () => {
+    mockResolveDlpModelConfig.mockResolvedValue(OLLAMA_NER_TARGET);
+    // postCheckNerEntries dedupes to ONE entry per (entityClass, text); the
+    // scan tier must expand it to EVERY occurrence in the chunk (CR-02).
+    mockRunNerOnChunk.mockResolvedValue([{ text: "Mario Rossi", entityClass: "PERSON" }]);
+    const doc = fixtureDoc({
+      chunks: [
+        {
+          id: `${DOC_ID}-0`,
+          chunkText: "Mario Rossi ha firmato. Il sig. Mario Rossi conferma.",
+        },
+      ],
+    });
+    mockPrisma.document.findFirst.mockResolvedValue(doc);
+    mockPrisma.document.update.mockResolvedValue(doc);
+    mockPrisma.document.updateMany.mockResolvedValue({ count: 1 });
+
+    await scanDocument(DOC_ID);
+
+    const maskedArg = mockApplyMaskedChunks.mock.calls[0]![1] as Array<{ chunkText: string }>;
+    const masked = maskedArg[0]!.chunkText;
+    expect(masked.split("[PERSON_1]").length - 1).toBe(2);
+    expect(masked).not.toContain("Mario Rossi");
+    expect(masked).toBe("[PERSON_1] ha firmato. Il sig. [PERSON_1] conferma.");
+
+    const createdRows = entityRowsCreated();
+    const personRows = createdRows.filter((r) => r.placeholder === "[PERSON_1]");
+    expect(personRows).toHaveLength(1);
+    expect(personRows[0]!.originalEncrypted).toBe("enc:Mario Rossi");
+    expect(personRows[0]!.occurrences).toBe(2);
   });
 
   it("resolver null skips the NER call entirely", async () => {
