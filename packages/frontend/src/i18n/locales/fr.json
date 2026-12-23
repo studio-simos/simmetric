@@ -924,6 +924,8 @@
   "settings.instructions.loadError": "Impossible de charger le profil.",
   "settings.sections.informazioni-personali.label": "Informations personnelles",
   "settings.sections.informazioni-personali.description": "Votre nom et la façon dont il apparaît dans l'application.",
+  "settings.sections.sicurezza.label": "Sécurité du compte",
+  "settings.sections.sicurezza.description": "Authentification à deux facteurs et codes de récupération pour votre compte.",
   "settings.sections.lingue.label": "Langues",
   "settings.sections.lingue.description": "Les langues proposées par l'instance et celle par défaut. La langue de l'interface se choisit depuis l'en-tête.",
   "settings.sections.istruzioni.label": "Instructions personnalisées",

@@ -39,7 +39,13 @@ const item = (slug: string): SettingsItem => ({
 export const settingsGroups: SettingsGroup[] = [
   {
     titleKey: "settings.groups.profile",
-    items: [item("informazioni-personali"), item("lingue"), item("aspetto"), item("istruzioni")],
+    items: [
+      item("informazioni-personali"),
+      item("sicurezza"),
+      item("lingue"),
+      item("aspetto"),
+      item("istruzioni"),
+    ],
   },
   {
     titleKey: "settings.groups.providers",

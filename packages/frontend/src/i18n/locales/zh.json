@@ -913,6 +913,8 @@
   "settings.instructions.loadError": "无法加载个人资料。",
   "settings.sections.informazioni-personali.label": "个人信息",
   "settings.sections.informazioni-personali.description": "你的姓名以及它在应用中的显示方式。",
+  "settings.sections.sicurezza.label": "账户安全",
+  "settings.sections.sicurezza.description": "您账户的双因素认证和恢复代码。",
   "settings.sections.lingue.label": "语言",
   "settings.sections.lingue.description": "实例提供哪些语言以及默认语言。界面语言在页眉中选择。",
   "settings.sections.istruzioni.label": "自定义指令",

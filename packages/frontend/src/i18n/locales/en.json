@@ -913,6 +913,8 @@
   "settings.instructions.loadError": "Could not load the profile.",
   "settings.sections.informazioni-personali.label": "Personal information",
   "settings.sections.informazioni-personali.description": "Your name and how we show it in the app.",
+  "settings.sections.sicurezza.label": "Account security",
+  "settings.sections.sicurezza.description": "Two-factor authentication and recovery codes for your account.",
   "settings.sections.lingue.label": "Languages",
   "settings.sections.lingue.description": "Which languages the instance offers and which one is the default. The interface language is chosen from the header.",
   "settings.sections.istruzioni.label": "Custom instructions",

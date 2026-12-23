@@ -913,6 +913,8 @@
   "settings.instructions.loadError": "Non è stato possibile caricare il profilo.",
   "settings.sections.informazioni-personali.label": "Informazioni personali",
   "settings.sections.informazioni-personali.description": "Il tuo nome e come ti mostriamo nell'app.",
+  "settings.sections.sicurezza.label": "Sicurezza account",
+  "settings.sections.sicurezza.description": "Autenticazione a due fattori e codici di recupero per il tuo account.",
   "settings.sections.lingue.label": "Lingue",
   "settings.sections.lingue.description": "Quali lingue l'istanza offre e quale è quella predefinita. La lingua dell'interfaccia si sceglie dall'intestazione.",
   "settings.sections.istruzioni.label": "Istruzioni personalizzate",

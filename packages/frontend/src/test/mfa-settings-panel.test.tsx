@@ -10,8 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "@/i18n";
 import { MfaSettingsPanel } from "@/components/settings/mfa-settings-panel";
+import { SettingsSectionBody } from "@/components/settings/settings-section-body";
 import { i18n } from "@/i18n";
 import { setToken } from "@/lib/auth-token";
+import { settingsGroups } from "@/lib/settings-sections";
 
 const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
 vi.mock("sonner", () => ({
@@ -763,4 +765,34 @@ describe("MfaSettingsPanel — regenerate dialog", () => {
       expect(toastSuccess).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("sicurezza settings section registration", () => {
+  it("lists sicurezza in the profile group between informazioni-personali and lingue", () => {
+    const profile = settingsGroups.find((group) => group.titleKey === "settings.groups.profile");
+    expect(profile?.items.map((item) => item.slug)).toEqual([
+      "informazioni-personali",
+      "sicurezza",
+      "lingue",
+      "aspetto",
+      "istruzioni",
+    ]);
+    const item = profile?.items.find((entry) => entry.slug === "sicurezza");
+    expect(item?.labelKey).toBe("settings.sections.sicurezza.label");
+    expect(item?.descriptionKey).toBe("settings.sections.sicurezza.description");
+  });
+
+  it("maps sicurezza to MfaSettingsPanel through SettingsSectionBody", async () => {
+    stubApi();
+    const client = newClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<SettingsSectionBody slug="sicurezza" />, { wrapper });
+
+    expect(await screen.findByText("Non attiva")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Autenticazione a due fattori" }),
+    ).toBeInTheDocument();
+  });
 });

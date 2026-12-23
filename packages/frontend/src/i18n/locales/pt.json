@@ -924,6 +924,8 @@
   "settings.instructions.loadError": "Não foi possível carregar o perfil.",
   "settings.sections.informazioni-personali.label": "Informações pessoais",
   "settings.sections.informazioni-personali.description": "Seu nome e como ele aparece no aplicativo.",
+  "settings.sections.sicurezza.label": "Segurança da conta",
+  "settings.sections.sicurezza.description": "Autenticação de dois fatores e códigos de recuperação para a sua conta.",
   "settings.sections.lingue.label": "Idiomas",
   "settings.sections.lingue.description": "Quais idiomas a instância oferece e qual é o padrão. O idioma da interface é escolhido no cabeçalho.",
   "settings.sections.istruzioni.label": "Instruções personalizadas",

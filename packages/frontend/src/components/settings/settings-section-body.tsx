@@ -28,6 +28,7 @@ import { LicensePanel } from "./license-panel";
 import { LlmEmbeddingPanel } from "./llm-embedding-panel";
 import { MailRegistrationPanel } from "./mail-registration-panel";
 import { MaintenancePanel } from "./maintenance-panel";
+import { MfaSettingsPanel } from "./mfa-settings-panel";
 import { NonAdminUploadsPanel } from "./non-admin-uploads-panel";
 import { OcrPanel } from "./ocr-panel";
 import { ProfilePanel } from "./profile-panel";
@@ -59,6 +60,7 @@ import { LicenseFeatureNotice } from "./license-feature-notice";
  */
 const PANELS: Record<string, (props: SettingsPanelProps) => ReactNode> = {
   "informazioni-personali": ProfilePanel,
+  sicurezza: MfaSettingsPanel,
   istruzioni: InstructionsPanel,
   lingue: LanguagesSettingsPanel,
   provider: ProvidersPanel,

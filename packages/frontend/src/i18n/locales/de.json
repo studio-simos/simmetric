@@ -913,6 +913,8 @@
   "settings.instructions.loadError": "Profil konnte nicht geladen werden.",
   "settings.sections.informazioni-personali.label": "Persönliche Informationen",
   "settings.sections.informazioni-personali.description": "Dein Name und wie er in der App angezeigt wird.",
+  "settings.sections.sicurezza.label": "Kontosicherheit",
+  "settings.sections.sicurezza.description": "Zwei-Faktor-Authentifizierung und Wiederherstellungscodes für Ihr Konto.",
   "settings.sections.lingue.label": "Sprachen",
   "settings.sections.lingue.description": "Welche Sprachen die Instanz anbietet und welche die Standardsprache ist. Die Oberflächensprache wird in der Kopfzeile gewählt.",
   "settings.sections.istruzioni.label": "Benutzerdefinierte Anweisungen",

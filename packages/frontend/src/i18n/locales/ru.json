@@ -935,6 +935,8 @@
   "settings.instructions.loadError": "Не удалось загрузить профиль.",
   "settings.sections.informazioni-personali.label": "Личная информация",
   "settings.sections.informazioni-personali.description": "Ваше имя и то, как оно отображается в приложении.",
+  "settings.sections.sicurezza.label": "Безопасность учётной записи",
+  "settings.sections.sicurezza.description": "Двухфакторная аутентификация и коды восстановления для вашей учётной записи.",
   "settings.sections.lingue.label": "Языки",
   "settings.sections.lingue.description": "Какие языки предлагает экземпляр и какой из них по умолчанию. Язык интерфейса выбирается в шапке.",
   "settings.sections.istruzioni.label": "Пользовательские инструкции",
