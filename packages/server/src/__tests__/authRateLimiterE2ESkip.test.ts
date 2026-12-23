@@ -85,7 +85,8 @@ describe("authRateLimiter E2E_RUN skip predicate (Phase 169)", () => {
     process.env.E2E_RUN = "1";
     freshRateLimit();
 
-    expect(capturedOptions).toHaveLength(5);
+    // Phase 279: mfaRateLimiter appended after resetLimiter → 6 limiters.
+    expect(capturedOptions).toHaveLength(6);
     const [authOpts] = capturedOptions as [Record<string, unknown>];
     const skip = authOpts.skip as (req: { method: string; headers: Record<string, string> }) => boolean;
     // POST is the cascade source method — this is the actual fix behavior.

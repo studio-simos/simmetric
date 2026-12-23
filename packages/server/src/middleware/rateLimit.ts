@@ -141,6 +141,21 @@ export const resetLimiter: RateLimitRequestHandler = rateLimit({
   store: createRedisStore("rl:reset:"),
 });
 
+// Phase 279 (SEC-02/SEC-03, D-15): dedicated MFA limiter — 10/min prod,
+// 100/min dev per IP, layered above the global apiRateLimiter on every MFA
+// verify/enroll/status/disable/regenerate route. Redis store when configured
+// (graceful in-process degrade otherwise); E2E skip mirrors authRateLimiter
+// and is gated on isDev so a leaked E2E_RUN never relaxes production limits.
+export const mfaRateLimiter: RateLimitRequestHandler = rateLimit({
+  windowMs: 60 * 1000,
+  max: isDev ? 100 : 10,
+  message: { error: "Too many MFA requests, please try again later" },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => isE2ERun,
+  store: createRedisStore("rl:mfa:"),
+});
+
 // NOTE: `chatRateLimiter` was removed as part of the Variante A refactor.
 // The ReAct agent now enforces its own budget via `AgentBudgetTracker`
 // (see `services/agentBudgetService.ts`):

@@ -36,6 +36,8 @@ import { requireAdmin } from "../middleware/rbac";
 import { authRateLimiter } from "../middleware/rateLimit";
 // Phase 208 (AUTH-01, D-08): dedicated reset limiter + policy helpers
 import { resetLimiter } from "../middleware/rateLimit";
+// Phase 279 (SEC-02/SEC-03, D-15): dedicated MFA limiter on verify + management.
+import { mfaRateLimiter } from "../middleware/rateLimit";
 import {
   isResetViaEmailEnabled,
   isSelfRegistrationEnabled,
@@ -941,7 +943,7 @@ router.post("/admin-reset-password", authMiddleware, tenantContextMiddleware, re
 // ===== Phase 279 (SEC-01, D-10/D-21) — core TOTP enrollment/status =====
 
 // GET /api/auth/mfa/status — authenticated caller's MFA state (no secrets).
-router.get("/mfa/status", authMiddleware, async (req, res) => {
+router.get("/mfa/status", mfaRateLimiter, authMiddleware, async (req, res) => {
   try {
     const status = await getMfaStatus(req.userId!);
     res.json(status);
@@ -966,7 +968,7 @@ function enrollmentTokenOrSessionAuth(req: Request, res: Response, next: NextFun
 // POST /api/auth/mfa/enroll/start — lockout-checked re-auth (password, plus a
 // current TOTP/recovery code when already enrolled), then a one-time secret
 // candidate stored only as encrypted pending state.
-router.post("/mfa/enroll/start", enrollmentTokenOrSessionAuth, async (req, res) => {
+router.post("/mfa/enroll/start", mfaRateLimiter, enrollmentTokenOrSessionAuth, async (req, res) => {
   const parsed = mfaEnrollStartRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -1026,7 +1028,7 @@ router.post("/mfa/enroll/start", enrollmentTokenOrSessionAuth, async (req, res) 
 
 // POST /api/auth/mfa/enroll/confirm — validates the 6-digit code and promotes
 // the pending candidate to active, returning 10 one-time recovery codes.
-router.post("/mfa/enroll/confirm", enrollmentTokenOrSessionAuth, async (req, res) => {
+router.post("/mfa/enroll/confirm", mfaRateLimiter, enrollmentTokenOrSessionAuth, async (req, res) => {
   const parsed = mfaEnrollConfirmRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -1153,7 +1155,7 @@ async function reauthForManagement(
 
 // POST /api/auth/mfa/disable — password + current code, then one transaction
 // clears every secret/activation/lockout/counter column and recovery codes.
-router.post("/mfa/disable", authMiddleware, async (req, res) => {
+router.post("/mfa/disable", mfaRateLimiter, authMiddleware, async (req, res) => {
   const parsed = mfaDisableRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -1175,7 +1177,7 @@ router.post("/mfa/disable", authMiddleware, async (req, res) => {
 
 // POST /api/auth/mfa/recovery-codes/regenerate — password + current code,
 // then one transaction replaces all recovery codes with 10 new hashed codes.
-router.post("/mfa/recovery-codes/regenerate", authMiddleware, async (req, res) => {
+router.post("/mfa/recovery-codes/regenerate", mfaRateLimiter, authMiddleware, async (req, res) => {
   const parsed = mfaRegenerateRecoveryCodesRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
@@ -1199,7 +1201,7 @@ router.post("/mfa/recovery-codes/regenerate", authMiddleware, async (req, res) =
 // (Phase 279, SEC-02, D-09). Strict body, typed flat refusals and session
 // continuation only after the core factor + optional plugin guard pass. Never
 // logs the challenge id, code or secret.
-router.post("/mfa/verify", async (req, res) => {
+router.post("/mfa/verify", mfaRateLimiter, async (req, res) => {
   const parsed = mfaVerifyRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
