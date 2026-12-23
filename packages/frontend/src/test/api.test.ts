@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiDelete, apiDownload, apiGet, apiPost, apiUpload } from "@/lib/api";
+import { ApiError, apiDelete, apiDownload, apiGet, apiPost, apiPut, apiUpload } from "@/lib/api";
 import { clearToken, getToken, setToken } from "@/lib/auth-token";
 
 const response = (
@@ -73,6 +73,45 @@ describe("api client", () => {
   it("maps the legacy prose envelope", async () => {
     fetchMock.mockResolvedValue(
       response({ error: "Boom" }, { ok: false, status: 400, statusText: "Bad Request" }),
+    );
+
+    await expect(apiGet("/x")).rejects.toMatchObject({
+      status: 400,
+      message: "Boom",
+      code: undefined,
+    });
+  });
+
+  it("maps the legacy flat { error, code } envelope to ApiError.code", async () => {
+    const body = {
+      error: "Cloud models require explicit opt-in",
+      code: "cloud_opt_in_required",
+    };
+    fetchMock.mockResolvedValue(
+      response(body, { ok: false, status: 400, statusText: "Bad Request" }),
+    );
+
+    const err = await apiPut("/system/settings/dlp-model", {
+      providerId: "p",
+      model: "m",
+      allowCloud: false,
+    }).catch((error: unknown) => error);
+
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({
+      status: 400,
+      message: "Cloud models require explicit opt-in",
+      details: body,
+      code: "cloud_opt_in_required",
+    });
+  });
+
+  it("ignores a non-string top-level code on the legacy flat envelope", async () => {
+    fetchMock.mockResolvedValue(
+      response(
+        { error: "Boom", code: 42 },
+        { ok: false, status: 400, statusText: "Bad Request" },
+      ),
     );
 
     await expect(apiGet("/x")).rejects.toMatchObject({

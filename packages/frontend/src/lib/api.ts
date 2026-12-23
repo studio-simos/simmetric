@@ -32,7 +32,7 @@ interface ApiErrorBody {
 export class ApiError extends Error {
   status: number;
   details: unknown;
-  /** Machine-readable code (canonical envelope only). */
+  /** Machine-readable code from the canonical nested envelope or the legacy flat top-level `code`. */
   code: string | undefined;
   /** Server correlation id (echoes the X-Request-Id response header). */
   requestId: string | null | undefined;
@@ -76,6 +76,10 @@ async function throwApiError(res: Response): Promise<never> {
   } else {
     message = (rawError as string | undefined) || res.statusText;
     details = body;
+    // Legacy flat `{ error: "<prose>", code }` (e.g. PUT /system/settings/dlp-model)
+    // carries its machine-readable code at the top level.
+    const topLevelCode = (body as { code?: unknown }).code;
+    if (typeof topLevelCode === "string" && topLevelCode.length > 0) code = topLevelCode;
   }
 
   throw new ApiError(res.status, message, details, code, requestId);
