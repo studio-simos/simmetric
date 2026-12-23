@@ -38,10 +38,11 @@ export function useRole(roleId: string | null) {
   });
 }
 
-export function useRoles() {
+export function useRoles(enabled = true) {
   return useQuery<RoleView[], ApiError>({
     queryKey: queryKeys.roles.all,
     queryFn: async () => normalizeRoles(await apiGet<unknown>("/roles")),
+    enabled,
     staleTime: 30_000,
   });
 }

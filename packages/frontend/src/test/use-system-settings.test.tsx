@@ -16,6 +16,7 @@ import {
   useSystemSettings,
   useUpdateAdminPrivacy,
   useUpdateAvatarCap,
+  useUpdateMfaPolicy,
   useUpdateSystemSettings,
 } from "@/queries/use-system-settings";
 
@@ -338,5 +339,140 @@ describe("useUpdateAdminPrivacy", () => {
 
     expect(seenAtInvalidation).toEqual(["full"]);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.systemSettings.all });
+  });
+});
+
+describe("useUpdateMfaPolicy", () => {
+  const policy = { requirement: "roles" as const, roleIds: ["r1", "r2"] };
+
+  it("manda { requirement, roleIds } alla route dedicata e riporta l'eco", async () => {
+    const { wrapper } = setup();
+    fetchMock.mockResolvedValueOnce(ok(policy));
+    const { result } = renderHook(() => useUpdateMfaPolicy(), { wrapper });
+
+    let echo: { requirement: string; roleIds: string[] } | undefined;
+    await act(async () => {
+      echo = await result.current.mutateAsync(policy);
+    });
+
+    const [url, init] = calls()[0] as [string, RequestInit];
+    expect(url).toBe("/api/system/settings/two-factor-policy");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(String(init.body))).toEqual(policy);
+    expect(echo).toEqual(policy);
+  });
+
+  it("semina l'eco JSON in MFA_POLICY preservando le altre righe ed envOverridden", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, [
+      {
+        key: "MFA_POLICY",
+        value: JSON.stringify({ requirement: "optional", roleIds: [] }),
+        readOnly: false,
+        envOverridden: true,
+      },
+      { key: "OTHER_KEY", value: "x", readOnly: false, envOverridden: false },
+    ]);
+    fetchMock.mockResolvedValueOnce(ok(policy));
+    const { result } = renderHook(() => useUpdateMfaPolicy(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync(policy);
+    });
+
+    expect(client.getQueryData<SettingsEntry[]>(queryKeys.systemSettings.all)).toEqual([
+      {
+        key: "MFA_POLICY",
+        value: JSON.stringify(policy),
+        readOnly: false,
+        envOverridden: true,
+      },
+      { key: "OTHER_KEY", value: "x", readOnly: false, envOverridden: false },
+    ]);
+  });
+
+  it("aggiunge la riga MFA_POLICY quando manca dalla cache", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, []);
+    fetchMock.mockResolvedValueOnce(ok(policy));
+    const { result } = renderHook(() => useUpdateMfaPolicy(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync(policy);
+    });
+
+    expect(client.getQueryData<SettingsEntry[]>(queryKeys.systemSettings.all)).toEqual([
+      {
+        key: "MFA_POLICY",
+        value: JSON.stringify(policy),
+        readOnly: false,
+        envOverridden: false,
+      },
+    ]);
+  });
+
+  it("invalida le impostazioni dopo il salvataggio", async () => {
+    const { client, wrapper } = setup();
+    client.setQueryData(queryKeys.systemSettings.all, []);
+    fetchMock.mockResolvedValueOnce(ok(policy));
+    const { result } = renderHook(() => useUpdateMfaPolicy(), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync(policy);
+    });
+
+    expect(client.getQueryState(queryKeys.systemSettings.all)?.isInvalidated).toBe(true);
+  });
+
+  it("resta pending finché l'invalidazione delle impostazioni non si risolve", async () => {
+    const { client, wrapper } = setup();
+    fetchMock.mockResolvedValueOnce(ok(policy));
+    let resolveInvalidation: (() => void) | undefined;
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInvalidation = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useUpdateMfaPolicy(), { wrapper });
+
+    let pending: Promise<{ requirement: string; roleIds: string[] }> | undefined;
+    act(() => {
+      pending = result.current.mutateAsync(policy);
+    });
+
+    await vi.waitFor(() => expect(invalidateSpy).toHaveBeenCalled());
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      resolveInvalidation?.();
+      await pending;
+    });
+    await vi.waitFor(() => expect(result.current.isPending).toBe(false));
+  });
+
+  it.each([
+    {},
+    { requirement: "bogus", roleIds: [] },
+    { requirement: "optional", roleIds: "r1" },
+    { requirement: "roles", roleIds: [42] },
+    { requirement: "optional", roleIds: [], extra: true },
+    null,
+  ])("rifiuta un eco non valido (%j) e non semina", async (body) => {
+    const { client, wrapper } = setup();
+    const previous: SettingsEntry[] = [
+      { key: "MFA_POLICY", value: "optional", readOnly: false, envOverridden: false },
+    ];
+    client.setQueryData(queryKeys.systemSettings.all, previous);
+    fetchMock.mockResolvedValueOnce(ok(body));
+    const { result } = renderHook(() => useUpdateMfaPolicy(), { wrapper });
+
+    await act(async () => {
+      await expect(result.current.mutateAsync(policy)).rejects.toThrow(
+        "Invalid two-factor policy echo",
+      );
+    });
+
+    expect(client.getQueryData(queryKeys.systemSettings.all)).toEqual(previous);
   });
 });

@@ -57,6 +57,23 @@ describe("useRoles", () => {
     expect(calls()[0]?.[0]).toBe("/api/roles");
     expect(result.current.data?.[0]?.name).toBe("Editor");
   });
+
+  it("non chiama /roles quando enabled è false", () => {
+    const { wrapper } = setup(false);
+    const { result } = renderHook(() => useRoles(false), { wrapper });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.fetchStatus).toBe("idle");
+  });
+
+  it("carica i ruoli quando enabled è true", async () => {
+    const { wrapper } = setup(false);
+    fetchMock.mockResolvedValueOnce(ok([role]));
+    const { result } = renderHook(() => useRoles(true), { wrapper });
+
+    await vi.waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(calls()[0]?.[0]).toBe("/api/roles");
+  });
 });
 
 describe("role mutations", () => {

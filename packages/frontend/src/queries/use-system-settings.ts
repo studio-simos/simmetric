@@ -17,9 +17,14 @@ import {
   type AvatarCapInput,
   type LanguagePolicyInput,
 } from "@simmetric-chat/shared/schemas/config.schema";
+import type {
+  MfaPolicy,
+  MfaPolicyRequirement,
+} from "@simmetric-chat/shared/schemas/mfa.schema";
 
 import { apiGet, apiPut, type ApiError } from "@/lib/api";
 import { normalizeAuthConfig, type AuthConfig } from "@/lib/auth-config-normalize";
+import { normalizeMfaPolicy } from "@/lib/mfa-normalize";
 import {
   normalizeSettingsEntries,
   normalizeSettingsUpdateResult,
@@ -203,6 +208,57 @@ export function useUpdateAdminPrivacy() {
           next.push({
             key: ADMIN_PRIVACY_KEY,
             value: mode,
+            readOnly: false,
+            envOverridden: false,
+          });
+        }
+        return next;
+      });
+      return client.invalidateQueries({ queryKey: queryKeys.systemSettings.all });
+    },
+  });
+}
+
+const MFA_POLICY_KEY = "MFA_POLICY";
+
+export interface UpdateMfaPolicyInput {
+  requirement: MfaPolicyRequirement;
+  roleIds: string[];
+}
+
+/**
+ * One whole-value write of the global 2FA policy (Phase 279, SEC-04, D-17/D-19)
+ * through `PUT /api/system/settings/two-factor-policy`. The 200 body is the
+ * resolved echo — untrusted input validated with `normalizeMfaPolicy`: an
+ * invalid echo is a failure, so the panel shows `saveError`. The validated echo
+ * is JSON-encoded into the cached `MFA_POLICY` string entry (preserving
+ * `readOnly`/`envOverridden` and every other row, upserting when absent) before
+ * the settings read is invalidated, and the invalidation promise is returned so
+ * `isPending` lasts until the refetch lands.
+ */
+export function useUpdateMfaPolicy() {
+  const client = useQueryClient();
+  return useMutation<MfaPolicy, ApiError, UpdateMfaPolicyInput>({
+    mutationFn: async (input) => {
+      const raw = await apiPut<unknown>("/system/settings/two-factor-policy", input);
+      const policy = normalizeMfaPolicy(raw);
+      if (policy === null) throw new Error("Invalid two-factor policy echo");
+      return policy;
+    },
+    onSuccess: (policy) => {
+      const value = JSON.stringify(policy);
+      client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, (current) => {
+        const entries = current ?? [];
+        let found = false;
+        const next = entries.map((entry) => {
+          if (entry.key !== MFA_POLICY_KEY) return entry;
+          found = true;
+          return { ...entry, value };
+        });
+        if (!found) {
+          next.push({
+            key: MFA_POLICY_KEY,
+            value,
             readOnly: false,
             envOverridden: false,
           });
