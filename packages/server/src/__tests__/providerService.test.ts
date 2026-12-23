@@ -274,10 +274,12 @@ describe("extractGeminiText", () => {
 describe("callNonStreamingLLM (gemini)", () => {
   beforeEach(() => {
     mockAxiosPost.mockReset();
+    mockRecordProviderCall.mockClear();
   });
 
   it("POSTs to generateContent with x-goog-api-key and returns merged text + tokens", async () => {
     mockAxiosPost.mockResolvedValue({
+      status: 200,
       data: {
         candidates: [{ content: { parts: [{ text: "Answer" }] } }],
         usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 3 },
@@ -292,15 +294,12 @@ describe("callNonStreamingLLM (gemini)", () => {
       temperature: 0.7,
       maxTokens: 512,
     } as ProviderConfig;
+    const messages = [
+      { role: "system" as const, content: "Be brief." },
+      { role: "user" as const, content: "Ping" },
+    ];
 
-    const result = await callNonStreamingLLM(
-      config,
-      [
-        { role: "system", content: "Be brief." },
-        { role: "user", content: "Ping" },
-      ],
-      5000,
-    );
+    const result = await callNonStreamingLLM(config, messages, 5000);
 
     expect(result.content).toBe("Answer");
     expect(result.tokensUsed).toBe(8);
@@ -315,6 +314,17 @@ describe("callNonStreamingLLM (gemini)", () => {
       "x-goog-api-key": "sk-gemini",
       "Content-Type": "application/json",
     });
+    // Phase 280 (D-06): the Gemini arm records exactly one ledger row with the
+    // posted URL, status, byte count and payload.
+    expect(mockRecordProviderCall).toHaveBeenCalledTimes(1);
+    expect(mockRecordProviderCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        destinationUrl: url,
+        statusCode: 200,
+        bytes: Buffer.byteLength(JSON.stringify(messages), "utf8"),
+        payload: JSON.stringify(messages),
+      }),
+    );
   });
 });
 
@@ -809,6 +819,125 @@ describe("Phase 258 — non-streaming URL composition", () => {
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:generateContent",
     );
   });
+});
+
+describe("Phase 280 — non-streaming ledger context, bytes and NER classification", () => {
+  const messages = [
+    { role: "system" as const, content: "Estrai entità" },
+    { role: "user" as const, content: "Mario Rossi" },
+  ];
+  const expectedPayload = JSON.stringify(messages);
+  const expectedBytes = Buffer.byteLength(expectedPayload, "utf8");
+
+  const configs: Array<{
+    name: string;
+    config: ProviderConfig;
+    response: unknown;
+  }> = [
+    {
+      name: "openai",
+      config: {
+        type: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "sk-openai",
+        model: "gpt-4o",
+        temperature: 0,
+      } as ProviderConfig,
+      response: {
+        status: 200,
+        data: { choices: [{ message: { content: "ok" } }], usage: { total_tokens: 2 } },
+      },
+    },
+    {
+      name: "openrouter",
+      config: {
+        type: "openrouter",
+        baseUrl: "https://openrouter.ai/api",
+        apiKey: "sk-or",
+        model: "openai/gpt-4o",
+        temperature: 0,
+      } as ProviderConfig,
+      response: {
+        status: 200,
+        data: { choices: [{ message: { content: "ok" } }], usage: { total_tokens: 2 } },
+      },
+    },
+    {
+      name: "anthropic",
+      config: {
+        type: "anthropic",
+        baseUrl: "https://api.anthropic.com",
+        apiKey: "sk-ant",
+        model: "claude-sonnet-4-20250514",
+        temperature: 0,
+      } as ProviderConfig,
+      response: {
+        status: 200,
+        data: { content: [{ text: "ok" }], usage: { input_tokens: 1, output_tokens: 1 } },
+      },
+    },
+    {
+      name: "gemini",
+      config: {
+        type: "gemini",
+        baseUrl: "https://generativelanguage.googleapis.com",
+        apiKey: "sk-gemini",
+        model: "gemini-1.5-pro",
+        temperature: 0,
+        maxTokens: 512,
+      } as ProviderConfig,
+      response: {
+        status: 200,
+        data: { candidates: [{ content: { parts: [{ text: "ok" }] } }] },
+      },
+    },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockAxiosPost.mockReset();
+  });
+
+  for (const { name, config, response } of configs) {
+    it(`${name} forwards NER ctx, documentId and isCloudModel true`, async () => {
+      mockAxiosPost.mockResolvedValue(response);
+
+      await callNonStreamingLLM(config, messages, 5000, {
+        pipeline: "ner",
+        providerId: "p1",
+        documentId: "d1",
+        isCloudModel: true,
+      });
+
+      expect(mockRecordProviderCall).toHaveBeenCalledTimes(1);
+      const arg = mockRecordProviderCall.mock.calls[0]![0] as Record<string, unknown>;
+      expect(arg.ctx).toEqual(
+        expect.objectContaining({
+          pipeline: "ner",
+          providerId: "p1",
+          documentId: "d1",
+        }),
+      );
+      expect(arg.isCloudModel).toBe(true);
+      expect(arg.statusCode).toBe(200);
+      expect(arg.bytes).toBe(expectedBytes);
+      expect(arg.payload).toBe(expectedPayload);
+    });
+
+    it(`${name} omits isCloudModel when the caller does not pass it (chat parity)`, async () => {
+      mockAxiosPost.mockResolvedValue(response);
+
+      await callNonStreamingLLM(config, messages, 5000, {
+        pipeline: "chat",
+        chatId: "c1",
+      });
+
+      expect(mockRecordProviderCall).toHaveBeenCalledTimes(1);
+      const arg = mockRecordProviderCall.mock.calls[0]![0] as Record<string, unknown>;
+      expect(arg).not.toHaveProperty("isCloudModel");
+      expect(arg.ctx).toEqual(expect.objectContaining({ pipeline: "chat", chatId: "c1" }));
+    });
+  }
 });
 
 

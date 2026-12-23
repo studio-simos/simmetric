@@ -1547,7 +1547,17 @@ export async function callNonStreamingLLM(
   // Phase 221 (D-04/D-06): the ledger ctx — ollama arm: threads into
   // getOllamaClient's method-wrapper (THE one row); NON-ollama arms: the
   // axios calls are recorded HERE (one row per call, masked + capped).
-  ledgerCtx?: { pipeline?: string; chatId?: string; userId?: string; providerId?: string },
+  // Phase 280 (DLP-01, D-06): documentId attributes per-document NER calls and
+  // isCloudModel carries the D-03 NER classification; absent for other pipelines
+  // so URL-based classification stays unchanged (Pitfall 3).
+  ledgerCtx?: {
+    pipeline?: string;
+    chatId?: string;
+    userId?: string;
+    providerId?: string;
+    documentId?: string;
+    isCloudModel?: boolean;
+  },
 ): Promise<NonStreamingResult> {
   const timeout = timeoutMs ?? getEnv().LLM_TIMEOUT;
 
@@ -1608,12 +1618,17 @@ export async function callNonStreamingLLM(
       // call (masked + capped by the service; destination-local URLs classify
       // LOCAL — llmster/llama.cpp style OpenAI-compatible records). Phase 258:
       // the ledger records the SAME url the request used.
+      const payload = JSON.stringify(messages);
       void recordProviderCall({
         destinationUrl: url,
         ctx: ledgerCtx,
         model: providerConfig.model,
         statusCode: response.status,
-        payload: JSON.stringify(messages),
+        bytes: Buffer.byteLength(payload, "utf8"),
+        payload,
+        ...(ledgerCtx?.isCloudModel !== undefined
+          ? { isCloudModel: ledgerCtx.isCloudModel }
+          : {}),
       });
       const content: string =
         response.data.choices?.[0]?.message?.content || "";
@@ -1645,12 +1660,17 @@ export async function callNonStreamingLLM(
         },
       );
       // Phase 221 (D-03): ledger row for the non-streaming Anthropic call.
+      const payload = JSON.stringify(messages);
       void recordProviderCall({
         destinationUrl: url,
         ctx: ledgerCtx,
         model: providerConfig.model,
         statusCode: response.status,
-        payload: JSON.stringify(messages),
+        bytes: Buffer.byteLength(payload, "utf8"),
+        payload,
+        ...(ledgerCtx?.isCloudModel !== undefined
+          ? { isCloudModel: ledgerCtx.isCloudModel }
+          : {}),
       });
       const content: string = response.data.content?.[0]?.text || "";
       const tokensUsed: number =
@@ -1680,6 +1700,20 @@ export async function callNonStreamingLLM(
           timeout,
         },
       );
+      // Phase 280 (DLP-01, D-06): one ledger row for the non-streaming Gemini
+      // call — the arm was previously unrecorded. Same URL the request used.
+      const payload = JSON.stringify(messages);
+      void recordProviderCall({
+        destinationUrl: url,
+        ctx: ledgerCtx,
+        model: providerConfig.model,
+        statusCode: response.status,
+        bytes: Buffer.byteLength(payload, "utf8"),
+        payload,
+        ...(ledgerCtx?.isCloudModel !== undefined
+          ? { isCloudModel: ledgerCtx.isCloudModel }
+          : {}),
+      });
       const content: string = extractGeminiText(response.data);
       const usage = response.data?.usageMetadata || {};
       const tokensUsed: number =

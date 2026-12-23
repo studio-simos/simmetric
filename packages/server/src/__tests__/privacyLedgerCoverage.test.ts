@@ -157,6 +157,38 @@ describe("recordProviderCall decision site (D-01/:cloud-first)", () => {
     expect(rowKinds()).toEqual(["local"]);
     expect(createMock.mock.calls[0]![0].data.payload).toBeNull();
   });
+  it("Phase 280 (D-06): local destination + NER isCloudModel → online row with documentId and masked payload", async () => {
+    await recordProviderCall({
+      destinationUrl: "http://ollama:11434",
+      isCloudModel: true,
+      ctx: { pipeline: "ner", providerId: "p1", documentId: "d1" },
+      model: "gpt-4o",
+      statusCode: 200,
+      bytes: 42,
+      payload: "contact user@example.com",
+    });
+    expect(rowKinds()).toEqual(["online"]);
+    const data = createMock.mock.calls[0]![0].data;
+    expect(data.documentId).toBe("d1");
+    expect(data.providerId).toBe("p1");
+    expect(data.pipeline).toBe("ner");
+    expect(data.payload as string).toContain("[REDACTED]");
+    expect(data.payload as string).not.toContain("user@example.com");
+  });
+  it("Phase 280 (D-06/D-12): identical local destination without isCloudModel stays local metadata-only", async () => {
+    await recordProviderCall({
+      destinationUrl: "http://ollama:11434",
+      ctx: { pipeline: "ner", providerId: "p1", documentId: "d1" },
+      model: "gpt-4o",
+      statusCode: 200,
+      bytes: 42,
+      payload: "contact user@example.com",
+    });
+    expect(rowKinds()).toEqual(["local"]);
+    const data = createMock.mock.calls[0]![0].data;
+    expect(data.payload).toBeNull();
+    expect(data.documentId).toBe("d1");
+  });
 });
 
 describe("image pipeline coverage (Phase 263, IMG-05 / T-263-28)", () => {
