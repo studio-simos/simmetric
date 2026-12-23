@@ -368,6 +368,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | ISC | once | 1.4.0 | https://github.com/isaacs/once#readme |
 | ISC | pg-int8 | 1.0.1 | https://github.com/charmander/pg-int8#readme |
 | ISC | picocolors | 1.1.1 | https://github.com/alexeyraspopov/picocolors#readme |
+| ISC | qrcode.react | 4.2.0 | http://zpao.github.io/qrcode.react |
 | ISC | saxes | 6.0.0 | https://github.com/lddubeau/saxes#readme |
 | ISC | semver | 6.3.2, 7.8.6 | https://github.com/npm/node-semver#readme |
 | ISC | setprototypeof | 1.2.0 | https://github.com/wesleytodd/setprototypeof |
@@ -445,7 +446,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | @microsoft/fetch-event-source | 2.0.1 | https://github.com/Azure/fetch-event-source#readme |
 | MIT | @napi-rs/canvas | 1.2.1 | https://github.com/Brooooooklyn/canvas#readme |
 | MIT | @napi-rs/canvas-linux-x64-gnu | 1.2.1 | https://github.com/Brooooooklyn/canvas#readme |
-| MIT | @noble/hashes | 1.8.0 | https://paulmillr.com/noble/ |
+| MIT | @noble/hashes | 1.8.0, 2.4.0 | https://paulmillr.com/noble/ |
 | MIT | @oozcitak/dom | 2.0.2 | http://github.com/oozcitak/dom |
 | MIT | @oozcitak/infra | 2.0.2 | http://github.com/oozcitak/infra |
 | MIT | @oozcitak/url | 3.0.0 | http://github.com/oozcitak/url |
@@ -914,6 +915,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | onnxruntime-node | 1.30.0 | https://github.com/Microsoft/onnxruntime#readme |
 | MIT | onnxruntime-web | 1.31.0-dev.20260914-8d85527a0 | https://github.com/Microsoft/onnxruntime#readme |
 | MIT | opencollective-postinstall | 2.0.3 | https://github.com/opencollective/opencollective-postinstall#readme |
+| MIT | otpauth | 9.6.0 | https://github.com/hectorm/otpauth |
 | MIT | p-finally | 1.0.0 | https://github.com/sindresorhus/p-finally#readme |
 | MIT | p-queue | 6.6.2 | https://github.com/sindresorhus/p-queue#readme |
 | MIT | p-timeout | 3.2.0 | https://github.com/sindresorhus/p-timeout#readme |

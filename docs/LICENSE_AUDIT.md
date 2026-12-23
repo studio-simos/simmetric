@@ -1,8 +1,8 @@
 # License Audit (SPDX Report)
 
-**Generated:** 2026-12-19T11:35:53+01:00
+**Generated:** 2026-12-23T18:45:12+01:00
 **Command:** `pnpm licenses list --json --prod`
-**Total packages:** 963
+**Total packages:** 965
 
 > Full enumeration of every production dependency in the pnpm workspace,
 > grouped by license ID. A defensible audit names each dependency, not
@@ -225,6 +225,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | ISC | once | 1.4.0 | https://github.com/isaacs/once#readme | Isaac Z. Schlueter |
 | ISC | pg-int8 | 1.0.1 | https://github.com/charmander/pg-int8#readme | — |
 | ISC | picocolors | 1.1.1 | https://github.com/alexeyraspopov/picocolors#readme | Alexey Raspopov |
+| ISC | qrcode.react | 4.2.0 | http://zpao.github.io/qrcode.react | Paul O’Shannessy |
 | ISC | saxes | 6.0.0 | https://github.com/lddubeau/saxes#readme | Louis-Dominique Dubeau |
 | ISC | semver | 6.3.2, 7.8.6 | https://github.com/npm/node-semver#readme | GitHub Inc. |
 | ISC | setprototypeof | 1.2.0 | https://github.com/wesleytodd/setprototypeof | Wes Todd |
@@ -302,7 +303,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | @microsoft/fetch-event-source | 2.0.1 | https://github.com/Azure/fetch-event-source#readme | Microsoft |
 | MIT | @napi-rs/canvas | 1.2.1 | https://github.com/Brooooooklyn/canvas#readme | — |
 | MIT | @napi-rs/canvas-linux-x64-gnu | 1.2.1 | https://github.com/Brooooooklyn/canvas#readme | — |
-| MIT | @noble/hashes | 1.8.0 | https://paulmillr.com/noble/ | Paul Miller |
+| MIT | @noble/hashes | 1.8.0, 2.4.0 | https://paulmillr.com/noble/ | Paul Miller |
 | MIT | @oozcitak/dom | 2.0.2 | http://github.com/oozcitak/dom | Ozgur Ozcitak |
 | MIT | @oozcitak/infra | 2.0.2 | http://github.com/oozcitak/infra | Ozgur Ozcitak |
 | MIT | @oozcitak/url | 3.0.0 | http://github.com/oozcitak/url | Ozgur Ozcitak |
@@ -771,6 +772,7 @@ enumerate them; versions, licenses and source URLs are recorded in the
 | MIT | onnxruntime-node | 1.30.0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
 | MIT | onnxruntime-web | 1.31.0-dev.20260914-8d85527a0 | https://github.com/Microsoft/onnxruntime#readme | fs-eire |
 | MIT | opencollective-postinstall | 2.0.3 | https://github.com/opencollective/opencollective-postinstall#readme | Xavier Damman |
+| MIT | otpauth | 9.6.0 | https://github.com/hectorm/otpauth | Héctor Molinero Fernández |
 | MIT | p-finally | 1.0.0 | https://github.com/sindresorhus/p-finally#readme | Sindre Sorhus |
 | MIT | p-queue | 6.6.2 | https://github.com/sindresorhus/p-queue#readme | — |
 | MIT | p-timeout | 3.2.0 | https://github.com/sindresorhus/p-timeout#readme | Sindre Sorhus |
