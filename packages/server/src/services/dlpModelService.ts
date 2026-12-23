@@ -23,13 +23,16 @@
 import {
   dlpModelSettingSchema,
   isLocalDestination,
+  type DlpModelOption,
   type DlpModelSetting,
+  type DlpModelState,
   type ProviderConfig,
 } from "@simmetric-chat/shared";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { bypassTenantScope } from "../utils/tenantContext";
 import { decrypt } from "./encryptionService";
+import { isImageEgressBlocked } from "./images/egressGuard";
 import { effectiveProviderType, resolveOllamaUrl } from "./providerService";
 import { getSetting } from "./systemConfigService";
 
@@ -413,4 +416,67 @@ export async function resolveDlpModelConfig(): Promise<ResolvedDlpModel | null> 
     });
     return null;
   }
+}
+
+/**
+ * Server-computed selectable DLP model options for the admin UI, in the
+ * deterministic provider/model order. A provider whose effective type cannot
+ * be resolved (`generic` without an endpoint type) is skipped rather than
+ * failing the whole listing.
+ */
+export async function listDlpModelOptions(): Promise<DlpModelOption[]> {
+  const providers = await loadEnabledTextProviders();
+  const options: DlpModelOption[] = [];
+
+  for (const provider of providers) {
+    let effectiveType: ProviderConfig["type"];
+    try {
+      effectiveType = effectiveProviderType(
+        provider.type,
+        provider.endpointType,
+      );
+    } catch {
+      continue;
+    }
+    for (const model of provider.models) {
+      options.push({
+        providerId: provider.id,
+        providerName: provider.name,
+        providerType: effectiveType,
+        model: model.name,
+        displayName: model.displayName ?? null,
+        cloud: classifyDlpModelCloud(
+          effectiveType,
+          model.name,
+          provider.baseUrl,
+        ),
+      });
+    }
+  }
+
+  return options;
+}
+
+/**
+ * Admin read state (D-05): the normalized setting, the resolved target with
+ * its cloud classification (or null), the runtime egress flag read only
+ * through `isImageEgressBlocked()`, and the server-classified options list.
+ */
+export async function resolveDlpModelState(): Promise<DlpModelState> {
+  const setting = await readStoredDlpModelSetting();
+  const resolved = await resolveFromSetting(setting);
+  const models = await listDlpModelOptions();
+
+  return {
+    setting,
+    resolved: resolved
+      ? {
+          providerId: resolved.providerId,
+          model: resolved.model,
+          cloud: resolved.cloud,
+        }
+      : null,
+    egressBlocked: isImageEgressBlocked(),
+    models,
+  };
 }
