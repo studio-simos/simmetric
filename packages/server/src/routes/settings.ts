@@ -31,6 +31,7 @@ import {
   NON_ADMIN_SETTINGS_READ_KEYS,
   orgIdQuerySchema,
   vectorDbTestSchema,
+  dlpModelSettingSchema,
 } from "@simmetric-chat/shared";
 import { sendTestEmail } from "../services/mailService";
 import { logEvent } from "../services/eventLogService";
@@ -39,6 +40,13 @@ import { resolveOllamaUrl } from "../services/providerService";
 import { sendInternalServerError } from "../utils/httpError";
 import { setUiLanguagePolicy } from "../services/uiLanguagePolicyService";
 import { setAvatarCap } from "../services/avatarPolicyService";
+import {
+  resolveAutoDlpModel,
+  resolveDlpModelSelection,
+  resolveDlpModelState,
+  type ResolvedDlpModel,
+} from "../services/dlpModelService";
+import { isImageEgressBlocked } from "../services/images/egressGuard";
 
 const router = Router();
 
@@ -629,6 +637,126 @@ router.put("/two-factor-policy", requireAdmin, async (req: Request, res: Respons
       organizationId: null,
     });
     res.json(resolved);
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// GET /api/system/settings/dlp-model — dedicated admin read surface for the
+// global DLP analysis model (Phase 280, DLP-01, D-01/D-05). Returns the
+// normalized setting, the resolved target with its server-computed cloud
+// classification (or null), the runtime egress flag read only through
+// isImageEgressBlocked() and the server-classified selectable options list.
+// Global-only: an organizationId query param is an explicit 400.
+router.get("/dlp-model", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the DLP model setting",
+      });
+      return;
+    }
+    res.json(await resolveDlpModelState());
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// PUT /api/system/settings/dlp-model — dedicated admin write surface for the
+// global DLP analysis model (Phase 280, DLP-01, D-01/D-04/D-05/D-14). The body
+// is the WHOLE setting ({ providerId, model, allowCloud }); the key is
+// global-only, so an organizationId body key (rejected by the strict schema)
+// or an organizationId query param is an explicit 400. The requested target is
+// resolved against the provider rows BEFORE any write: unresolvable -> 400
+// dlp_model_unresolvable; cloud without allowCloud -> 400 cloud_opt_in_required;
+// local targets normalize allowCloud to false; auto stores the empty sentinel.
+// A cloud save is never rejected solely because NETWORK_EGRESS_BLOCKED is set
+// (the runtime gate prevails; the echo reports egressBlocked). The write
+// persists the global row (organizationId null), invalidates the config cache,
+// emits a key-name-only config.updated audit row (never the value) and the 200
+// is the resolved echo { setting, resolved, egressBlocked } with no provider
+// URL or API key. The generic bulk PUT is NOT a second write path:
+// bulkSetConfigSchema rejects the key and updateSettings rejects it again for
+// any service caller (defence in depth — T-280-12).
+router.put("/dlp-model", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract: an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the DLP model setting",
+      });
+      return;
+    }
+    const parsed = dlpModelSettingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid DLP model setting",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    const setting = parsed.data;
+    let normalizedSetting: { providerId: string; model: string; allowCloud: boolean };
+    let resolvedTarget: ResolvedDlpModel | null;
+    let storedValue: string;
+
+    if (setting.providerId === "" && setting.model === "") {
+      // Automatic — local Ollama sentinel persisted as the empty string.
+      normalizedSetting = { providerId: "", model: "", allowCloud: false };
+      resolvedTarget = await resolveAutoDlpModel();
+      storedValue = "";
+    } else {
+      resolvedTarget = await resolveDlpModelSelection(
+        setting.providerId,
+        setting.model,
+      );
+      if (!resolvedTarget) {
+        res.status(400).json({
+          error: "DLP model could not be resolved",
+          code: "dlp_model_unresolvable",
+        });
+        return;
+      }
+      if (resolvedTarget.cloud && !setting.allowCloud) {
+        res.status(400).json({
+          error: "Cloud models require explicit opt-in",
+          code: "cloud_opt_in_required",
+        });
+        return;
+      }
+      normalizedSetting = {
+        providerId: setting.providerId,
+        model: setting.model,
+        allowCloud: resolvedTarget.cloud ? setting.allowCloud : false,
+      };
+      storedValue = JSON.stringify(normalizedSetting);
+    }
+
+    await upsertSystemConfigRow(prisma, {
+      key: "DLP_MODEL",
+      value: storedValue,
+    });
+    await invalidateGlobalConfigCache("DLP_MODEL");
+    await logEvent("system_config", "DLP_MODEL", "config.updated", req.userId ?? null, {
+      key: "DLP_MODEL",
+      organizationId: null,
+    });
+    res.json({
+      setting: normalizedSetting,
+      resolved: resolvedTarget
+        ? {
+            providerId: resolvedTarget.providerId,
+            model: resolvedTarget.model,
+            cloud: resolvedTarget.cloud,
+          }
+        : null,
+      egressBlocked: isImageEgressBlocked(),
+    });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }

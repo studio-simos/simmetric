@@ -67,6 +67,7 @@ import prisma from "../utils/prisma";
 import { updateSettings } from "../services/systemConfigService";
 import { logEvent } from "../services/eventLogService";
 import * as redisService from "../services/redisService";
+import { encrypt } from "../services/encryptionService";
 
 const redisTest = (
   redisService as unknown as {
@@ -1553,5 +1554,375 @@ describe("Phase 279 two-factor policy route (SEC-04, D-16/D-17)", () => {
     expect(res.status).toBe(200);
     const keys = res.body.map((s: { key: string }) => s.key);
     expect(keys).not.toContain("MFA_POLICY");
+  });
+});
+
+// ─── Phase 280 (DLP-01, D-01/D-04/D-05/D-14): dedicated DLP model route ───
+//
+// GET/PUT /api/system/settings/dlp-model is the SOLE write and admin read
+// surface for the global-only DLP_MODEL key. The body is strict
+// { providerId, model, allowCloud }, an explicit cloud target without opt-in is
+// a 400 cloud_opt_in_required before any write, an unresolvable target is 400
+// dlp_model_unresolvable before any write, organizationId (body key or query)
+// is an explicit 400, and the generic bulk route + updateSettings service call
+// both reject the key.
+
+describe("Phase 280 DLP model route (DLP-01, D-01/D-04/D-05/D-14)", () => {
+  const DLP_OLLAMA_ID = "prov-ollama";
+  const DLP_OPENAI_ID = "prov-openai";
+  const DLP_OPENAI_KEY = "sk-dlp-secret-key";
+  const DLP_OPENAI_BASE_URL = "https://api.openai.com/v1";
+
+  const localModel = {
+    name: "llama3.2",
+    displayName: "Llama 3.2",
+    isEnabled: true,
+    isAvailable: true,
+    isImage: false,
+    isOcr: false,
+    isEmbedding: false,
+    isDefault: true,
+    temperature: 0,
+    maxTokens: null,
+  };
+  const cloudOllamaModel = {
+    name: "qwen3:cloud",
+    displayName: null,
+    isEnabled: true,
+    isAvailable: true,
+    isImage: false,
+    isOcr: false,
+    isEmbedding: false,
+    isDefault: false,
+    temperature: 0,
+    maxTokens: null,
+  };
+  const openaiModel = {
+    name: "gpt-4o",
+    displayName: "GPT-4o",
+    isEnabled: true,
+    isAvailable: true,
+    isImage: false,
+    isOcr: false,
+    isEmbedding: false,
+    isDefault: true,
+    temperature: 0,
+    maxTokens: null,
+  };
+
+  const dlpProviderRows = [
+    {
+      id: DLP_OLLAMA_ID,
+      name: "Local Ollama",
+      type: "ollama",
+      endpointType: null,
+      kind: "text",
+      baseUrl: "http://localhost:11434",
+      apiKey: null,
+      organizationId: ORG_A,
+      isEnabled: true,
+      isDefault: true,
+      models: [localModel, cloudOllamaModel],
+    },
+    {
+      id: DLP_OPENAI_ID,
+      name: "OpenAI",
+      type: "openai",
+      endpointType: null,
+      kind: "text",
+      baseUrl: DLP_OPENAI_BASE_URL,
+      apiKey: encrypt(DLP_OPENAI_KEY),
+      organizationId: ORG_A,
+      isEnabled: true,
+      isDefault: false,
+      models: [openaiModel],
+    },
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    delete process.env.NETWORK_EGRESS_BLOCKED;
+    redisTest.set(mockRedis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: "row-dlp-model", ...data }),
+    );
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.provider.findMany as jest.Mock).mockResolvedValue(dlpProviderRows);
+  });
+
+  afterAll(() => {
+    delete process.env.NETWORK_EGRESS_BLOCKED;
+    redisTest.reset();
+  });
+
+  it("admin GET returns the resolved automatic state with classified models and the egress flag", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .get("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      setting: { providerId: "", model: "", allowCloud: false },
+      resolved: { providerId: DLP_OLLAMA_ID, model: "llama3.2", cloud: false },
+      egressBlocked: false,
+      models: [
+        {
+          providerId: DLP_OLLAMA_ID,
+          providerName: "Local Ollama",
+          providerType: "ollama",
+          model: "llama3.2",
+          displayName: "Llama 3.2",
+          cloud: false,
+        },
+        {
+          providerId: DLP_OLLAMA_ID,
+          providerName: "Local Ollama",
+          providerType: "ollama",
+          model: "qwen3:cloud",
+          displayName: null,
+          cloud: true,
+        },
+        {
+          providerId: DLP_OPENAI_ID,
+          providerName: "OpenAI",
+          providerType: "openai",
+          model: "gpt-4o",
+          displayName: "GPT-4o",
+          cloud: true,
+        },
+      ],
+    });
+    const body = JSON.stringify(res.body);
+    expect(body).not.toContain("apiKey");
+    expect(body).not.toContain("baseUrl");
+    expect(body).not.toContain(DLP_OPENAI_BASE_URL);
+    expect(body).not.toContain(DLP_OPENAI_KEY);
+  });
+
+  it("GET non-admin gets 403", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .get("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(403);
+  });
+
+  it("GET no token gets 401", async () => {
+    const res = await request(app).get("/api/system/settings/dlp-model");
+    expect(res.status).toBe(401);
+  });
+
+  it("GET with ?organizationId= gets 400", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .get(`/api/system/settings/dlp-model?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+  });
+
+  it("admin PUT auto stores the empty sentinel, invalidates cache and audits key-name-only metadata", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: "", model: "", allowCloud: false });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      setting: { providerId: "", model: "", allowCloud: false },
+      resolved: { providerId: DLP_OLLAMA_ID, model: "llama3.2", cloud: false },
+      egressBlocked: false,
+    });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: { key: "DLP_MODEL", value: "", organizationId: null },
+    });
+    expect(mockRedis.del).toHaveBeenCalledWith("config:DLP_MODEL");
+    expect(logEvent).toHaveBeenCalledWith(
+      "system_config",
+      "DLP_MODEL",
+      "config.updated",
+      adminUser.id,
+      { key: "DLP_MODEL", organizationId: null },
+    );
+    const metadata = (logEvent as jest.Mock).mock.calls.at(-1)?.[4] as Record<string, unknown>;
+    expect(Object.keys(metadata).sort()).toEqual(["key", "organizationId"]);
+  });
+
+  it("admin PUT explicit local Ollama with allowCloud true normalizes allowCloud to false", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: DLP_OLLAMA_ID, model: "llama3.2", allowCloud: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      setting: { providerId: DLP_OLLAMA_ID, model: "llama3.2", allowCloud: false },
+      resolved: { providerId: DLP_OLLAMA_ID, model: "llama3.2", cloud: false },
+      egressBlocked: false,
+    });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: {
+        key: "DLP_MODEL",
+        value: JSON.stringify({
+          providerId: DLP_OLLAMA_ID,
+          model: "llama3.2",
+          allowCloud: false,
+        }),
+        organizationId: null,
+      },
+    });
+  });
+
+  it("admin PUT cloud model without opt-in gets 400 cloud_opt_in_required and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: DLP_OPENAI_ID, model: "gpt-4o", allowCloud: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      error: "Cloud models require explicit opt-in",
+      code: "cloud_opt_in_required",
+    });
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("admin PUT cloud model with allowCloud true succeeds, stores allowCloud true and leaks no secrets", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: DLP_OPENAI_ID, model: "gpt-4o", allowCloud: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      setting: { providerId: DLP_OPENAI_ID, model: "gpt-4o", allowCloud: true },
+      resolved: { providerId: DLP_OPENAI_ID, model: "gpt-4o", cloud: true },
+      egressBlocked: false,
+    });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: {
+        key: "DLP_MODEL",
+        value: JSON.stringify({
+          providerId: DLP_OPENAI_ID,
+          model: "gpt-4o",
+          allowCloud: true,
+        }),
+        organizationId: null,
+      },
+    });
+    const body = JSON.stringify(res.body);
+    expect(body).not.toContain("apiKey");
+    expect(body).not.toContain("baseUrl");
+    expect(body).not.toContain(DLP_OPENAI_KEY);
+    expect(body).not.toContain(DLP_OPENAI_BASE_URL);
+  });
+
+  it("admin PUT unknown model gets 400 dlp_model_unresolvable and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: DLP_OLLAMA_ID, model: "missing-model", allowCloud: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      error: "DLP model could not be resolved",
+      code: "dlp_model_unresolvable",
+    });
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("admin PUT with ?organizationId= gets 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put(`/api/system/settings/dlp-model?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: "", model: "", allowCloud: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT body carrying organizationId gets 400 and writes nothing (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: "", model: "", allowCloud: false, organizationId: ORG_A });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT body with an unknown key gets 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: "", model: "", allowCloud: false, extra: true });
+
+    expect(res.status).toBe(400);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("non-admin PUT gets 403 and writes nothing", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ providerId: "", model: "", allowCloud: false });
+
+    expect(res.status).toBe(403);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("no token PUT gets 401 and writes nothing", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/dlp-model")
+      .send({ providerId: "", model: "", allowCloud: false });
+
+    expect(res.status).toBe(401);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("a cloud save succeeds under NETWORK_EGRESS_BLOCKED and echoes egressBlocked true", async () => {
+    process.env.NETWORK_EGRESS_BLOCKED = "1";
+    try {
+      const token = generateTestToken(adminUser.id);
+      const res = await request(app)
+        .put("/api/system/settings/dlp-model")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ providerId: DLP_OPENAI_ID, model: "gpt-4o", allowCloud: true });
+
+      expect(res.status).toBe(200);
+      expect(res.body.egressBlocked).toBe(true);
+      expect(res.body.resolved).toEqual({
+        providerId: DLP_OPENAI_ID,
+        model: "gpt-4o",
+        cloud: true,
+      });
+      expect(prisma.systemConfig.create).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.NETWORK_EGRESS_BLOCKED;
+    }
   });
 });
