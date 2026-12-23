@@ -12,7 +12,6 @@ import {
   normalizeDlpModelSetting,
   normalizeDlpModelState,
   normalizeDlpModelTarget,
-  parseStoredDlpModel,
 } from "@/lib/dlp-model-normalize";
 
 const AUTO = { providerId: "", model: "", allowCloud: false } as const;
@@ -28,32 +27,6 @@ const OPTION = {
   displayName: "Llama 3",
   cloud: false,
 } as const;
-
-describe("parseStoredDlpModel", () => {
-  it.each([
-    ["undefined", undefined],
-    ["null", null],
-    ["empty", ""],
-    ["whitespace", "   "],
-    ["malformed JSON", "{not json"],
-    ["unknown key", JSON.stringify({ ...AUTO, extra: true })],
-    ["partial", JSON.stringify({ providerId: "p1" })],
-    ["mixed empty/non-empty", JSON.stringify({ providerId: "", model: "llama3", allowCloud: false })],
-    ["auto with allowCloud", JSON.stringify({ ...AUTO, allowCloud: true })],
-    ["non-object", JSON.stringify("llama3")],
-  ])("falls back to the automatic sentinel (%s)", (_label, input) => {
-    expect(parseStoredDlpModel(input)).toEqual(AUTO);
-  });
-
-  it("accepts a valid explicit JSON value", () => {
-    expect(parseStoredDlpModel(JSON.stringify(EXPLICIT))).toEqual(EXPLICIT);
-    expect(parseStoredDlpModel(JSON.stringify(CLOUD_SETTING))).toEqual(CLOUD_SETTING);
-  });
-
-  it("accepts an auto setting serialized as JSON", () => {
-    expect(parseStoredDlpModel(JSON.stringify(AUTO))).toEqual(AUTO);
-  });
-});
 
 describe("normalizeDlpModelSetting", () => {
   it("accepts the automatic sentinel", () => {

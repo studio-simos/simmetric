@@ -176,21 +176,6 @@ export function normalizeDlpModelState(raw: unknown): DlpModelState | null {
   return { setting, resolved, egressBlocked, models };
 }
 
-/**
- * Stored `DLP_MODEL` SystemConfig value → setting view. Missing, empty,
- * malformed or unknown-key values resolve to the automatic sentinel without
- * throwing, matching the server-parity "automatic — local Ollama" default.
- */
-export function parseStoredDlpModel(value: string | undefined | null): DlpModelSetting {
-  if (typeof value !== "string" || value.trim().length === 0) return autoSentinel();
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return normalizeDlpModelSetting(parsed) ?? autoSentinel();
-  } catch {
-    return autoSentinel();
-  }
-}
-
 /** Stored value for the `DLP_MODEL` row: "" for the automatic sentinel. */
 export function dlpModelSettingValue(setting: DlpModelSetting): string {
   if (
