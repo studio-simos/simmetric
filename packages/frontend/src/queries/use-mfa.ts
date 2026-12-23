@@ -50,6 +50,7 @@ function readRetryAfterSeconds(value: unknown): number {
     : DEFAULT_LOCKOUT_SECONDS;
 }
 
+/** @public — refusal code union pinned by use-mfa tests. */
 export type MfaVerifyRefusalCode =
   | "invalid_challenge"
   | "challenge_used"

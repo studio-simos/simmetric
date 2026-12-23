@@ -126,7 +126,8 @@ export async function readStoredDlpModelSetting(): Promise<DlpModelSetting> {
   }
 }
 
-/** Provider row shape consumed by the DLP resolvers (enabled text providers). */
+/** Provider row shape consumed by the DLP resolvers (enabled text providers).
+ * @public — pinned by dlpModel tests. */
 export interface DlpProviderModelRow {
   name: string;
   displayName: string | null;
@@ -140,6 +141,7 @@ export interface DlpProviderModelRow {
   maxTokens: number | null;
 }
 
+/** @public — provider row shape pinned by dlpModel tests. */
 export interface DlpProviderRow {
   id: string;
   name: string;

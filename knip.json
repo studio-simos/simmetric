@@ -307,7 +307,6 @@
         "@radix-ui/react-navigation-menu",
         "@radix-ui/react-slider",
         "embla-carousel-react",
-        "input-otp",
         "react-day-picker",
         "react-hook-form",
         "react-resizable-panels",

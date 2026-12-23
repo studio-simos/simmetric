@@ -20,8 +20,10 @@ import { getSetting } from "./systemConfigService";
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 
+/** @public — global MFA_POLICY key pinned by mfaPolicy/settings tests. */
 export const MFA_POLICY_KEY = "MFA_POLICY" as const;
 
+/** @public — default optional policy pinned by mfaPolicy tests. */
 export const DEFAULT_MFA_POLICY: MfaPolicy = {
   requirement: "optional",
   roleIds: [],
@@ -42,6 +44,7 @@ function defaultPolicy(): MfaPolicy {
  * - valid JSON → the normalized policy (roleIds sorted and deduped by the
  *   shared schema transform).
  */
+/** @public — fail-safe raw parser pinned by mfaPolicy tests. */
 export function resolveMfaPolicyFromValue(raw: string | undefined | null): MfaPolicy {
   if (raw === undefined || raw === null || raw.trim() === "") {
     if (!warnedUnconfigured) {
@@ -76,6 +79,7 @@ export function resolveMfaPolicyFromValue(raw: string | undefined | null): MfaPo
  * resolve it fail-safe. A thrown read error warns and resolves to optional; it
  * never propagates.
  */
+/** @public — policy resolver pinned by mfaPolicy tests. */
 export async function resolveMfaPolicy(): Promise<MfaPolicy> {
   try {
     const entry = await getSetting(MFA_POLICY_KEY);
@@ -94,6 +98,7 @@ export async function resolveMfaPolicy(): Promise<MfaPolicy> {
  * UserRole rows. An empty `roleIds` selection matches nobody and skips the
  * query entirely (equivalent to optional, no lockout).
  */
+/** @public — membership predicate pinned by mfaPolicy/mfaRoutes tests. */
 export async function isUserInPolicy(policy: MfaPolicy, userId: string): Promise<boolean> {
   if (policy.requirement === "optional") return false;
   if (policy.requirement === "instance") return true;

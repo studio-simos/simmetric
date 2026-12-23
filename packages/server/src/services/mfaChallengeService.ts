@@ -35,18 +35,22 @@ import {
 } from "./mfaService";
 
 export {
+  /** @public — lockout primitive re-export pinned by mfaChallenge tests. */
   LOCKOUT_MAX_ATTEMPTS,
   LOCKOUT_WINDOW_MS,
   checkLockoutBeforeCode,
   claimAttempt,
   resetFailures,
-  verifyReauth,
 };
+
+/** @public — shared re-auth primitive re-export pinned by mfaChallenge tests. */
+export { verifyReauth };
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 const TOTP_CODE_PATTERN = /^\d{6}$/;
 
+/** @public — challenge row shape pinned by mfaChallenge tests. */
 export interface TotpChallengeRecord {
   id?: string;
   userId: string;
@@ -62,6 +66,7 @@ export type CreateChallengeResult =
   | { ok: false; code: "invalid_code" }
   | { ok: false; code: "mfa_locked"; retryAfterSeconds: number };
 
+/** @public — refusal code union pinned by mfaChallenge/mfaRoutes tests. */
 export type VerifyChallengeFailureCode =
   | "invalid_challenge"
   | "challenge_used"
@@ -140,6 +145,7 @@ async function lockAccountResult(
   return { ok: false, code: "mfa_locked", retryAfterSeconds: seconds };
 }
 
+/** @public — verify result union pinned by mfaChallenge tests. */
 export type VerifyCodeResult =
   | { ok: true }
   | { ok: false; code: "invalid_code" | "invalid_recovery" }
@@ -150,6 +156,8 @@ export type VerifyCodeResult =
  * challenge verification and re-authentication. Exact order: lockout BEFORE
  * code parsing → atomic attempt claim → TOTP (6 digits) or recovery code →
  * reset counters on success, persist the 5th-failure lockout otherwise.
+ *
+ * @public — shared lockout primitive pinned by mfaChallenge/mfaRoutes tests.
  */
 export async function verifyCodeWithLockout(
   userId: string,
