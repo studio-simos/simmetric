@@ -568,6 +568,19 @@ describe("bulkSetConfigSchema", () => {
       );
     }
   });
+
+  // Phase 280 (DLP-01, D-01/D-14) — DLP_MODEL also has a dedicated route.
+  it("rejects DLP_MODEL through the generic bulk path with the dedicated-route message", () => {
+    const result = bulkSetConfigSchema.safeParse({
+      configs: [{ key: "DLP_MODEL", value: "{}" }],
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        "DLP_MODEL is written only through PUT /api/system/settings/dlp-model",
+      );
+    }
+  });
 });
 
 // ─── Role Schemas ───────────────────────────────────────────────

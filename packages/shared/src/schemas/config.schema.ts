@@ -502,6 +502,19 @@ export const bulkSetConfigSchema = z
             "MFA_POLICY is written only through PUT /api/system/settings/two-factor-policy",
         });
       }
+      // Phase 280 (DLP-01, D-01/D-14) — the global DLP analysis model has a
+      // DEDICATED write surface (PUT /api/system/settings/dlp-model) whose
+      // strict global-only schema owns its contract. The generic bulk path must
+      // reject the key at the schema boundary so it can never become a second
+      // write path (the MFA_POLICY / admin-privacy / image precedent).
+      if (config.key === "DLP_MODEL") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index, "key"],
+          message:
+            "DLP_MODEL is written only through PUT /api/system/settings/dlp-model",
+        });
+      }
       if (seen.has(config.key)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
