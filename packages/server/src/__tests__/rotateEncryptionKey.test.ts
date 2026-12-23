@@ -29,6 +29,7 @@ jest.mock("../utils/prisma", () => {
     dlpEntity: { findMany: jest.fn(), update: jest.fn() },
     ssoConfig: { findMany: jest.fn(), update: jest.fn() },
     mfaCredential: { findMany: jest.fn(), update: jest.fn() },
+    totpCredential: { findMany: jest.fn(), update: jest.fn() },
     backupDestination: { findMany: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(),
     $disconnect: jest.fn(),
@@ -68,6 +69,8 @@ const EXPECTED_IDS = [
   "ssoConfig.ldapBindPasswordEncrypted",
   "mfaCredential.secretEncrypted",
   "mfaCredential.pendingSecretEncrypted",
+  "totpCredential.secretEncrypted",
+  "totpCredential.pendingSecretEncrypted",
   "systemConfig.value",
 ];
 
@@ -81,6 +84,7 @@ const SWEEP_DELEGATES = [
   "ssoConfig",
   "backupDestination",
   "mfaCredential",
+  "totpCredential",
   "systemConfig",
 ] as const;
 
@@ -110,7 +114,7 @@ describe("rotate-encryption-key — ENCRYPTED_COLUMNS registry", () => {
   it("pins the complete ordered registry and fails when a *Encrypted schema column is absent", () => {
     expect(ENCRYPTED_COLUMNS.map((c) => c.id)).toEqual(EXPECTED_IDS);
     expect(new Set(ENCRYPTED_COLUMNS.map((c) => c.id)).size).toBe(EXPECTED_IDS.length);
-    expect(ENCRYPTED_COLUMNS).toHaveLength(13);
+    expect(ENCRYPTED_COLUMNS).toHaveLength(15);
 
     // Drift guard: every *Encrypted schema field must be registered. Limitation:
     // columns whose name does not end in `Encrypted` (provider.apiKey,

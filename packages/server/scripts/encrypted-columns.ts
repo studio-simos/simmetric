@@ -136,6 +136,22 @@ export const ENCRYPTED_COLUMNS: readonly EncryptedColumnSpec[] = [
     model: "mfaCredential",
     includeDeleted: false,
   },
+  // Written by the core TOTP service (Phase 279, D-03) via encryptionService
+  // — active and pending TOTP secrets, same key and ciphertext format.
+  {
+    id: "totpCredential.secretEncrypted",
+    table: "totpCredential",
+    column: "secretEncrypted",
+    model: "totpCredential",
+    includeDeleted: false,
+  },
+  {
+    id: "totpCredential.pendingSecretEncrypted",
+    table: "totpCredential",
+    column: "pendingSecretEncrypted",
+    model: "totpCredential",
+    includeDeleted: false,
+  },
   // The ONLY key-scoped entry: system_config mixes plaintext values with two
   // encrypted ones — SMTP_PASS (systemConfigService.updateSettings) and
   // INSTANCE_LICENSE (routes/license.ts). Every other key, including the
