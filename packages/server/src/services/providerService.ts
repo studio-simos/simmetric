@@ -8,7 +8,7 @@ import { encrypt, decrypt } from "./encryptionService";
 import { getModelAccessContext } from "./userModelService";
 import { resolveUserProviderKey } from "./userProviderKeyService";
 import { logger } from "../utils/logger";
-import axios from "axios";
+import axios, { type AxiosResponse } from "axios";
 import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
 import { isIP } from "node:net";
@@ -1648,7 +1648,7 @@ export async function callNonStreamingLLM(
       // the process) still records exactly one ledger row.
       const payload = JSON.stringify(messages);
       const bytes = Buffer.byteLength(payload, "utf8");
-      let response: Awaited<ReturnType<typeof axios.post>>;
+      let response: AxiosResponse;
       try {
         response = await axios.post(
           url,
@@ -1698,7 +1698,7 @@ export async function callNonStreamingLLM(
       // failed or timed-out call still writes its one ledger row.
       const payload = JSON.stringify(messages);
       const bytes = Buffer.byteLength(payload, "utf8");
-      let response: Awaited<ReturnType<typeof axios.post>>;
+      let response: AxiosResponse;
       try {
         response = await axios.post(
           url,
@@ -1758,7 +1758,7 @@ export async function callNonStreamingLLM(
       // failed or timed-out call still writes its one ledger row.
       const payload = JSON.stringify(messages);
       const bytes = Buffer.byteLength(payload, "utf8");
-      let response: Awaited<ReturnType<typeof axios.post>>;
+      let response: AxiosResponse;
       try {
         response = await axios.post(
           url,
