@@ -175,7 +175,8 @@ export async function startEnrollment(
 
 export type ConfirmEnrollmentResult =
   | { ok: true; recoveryCodes: string[] }
-  | { ok: false; code: "setup_expired" | "invalid_code" };
+  | { ok: false; code: "setup_expired" | "invalid_code" }
+  | { ok: false; code: "mfa_locked"; retryAfterSeconds: number };
 
 export async function confirmEnrollment(
   userId: string,
@@ -193,6 +194,18 @@ export async function confirmEnrollment(
     return { ok: false, code: "setup_expired" };
   }
 
+  // D-13: lockout is checked BEFORE any code validation (shared counters).
+  const locked = await checkLockoutBeforeCode(userId, now);
+  if (locked) {
+    return { ok: false, code: "mfa_locked", retryAfterSeconds: locked.retryAfterSeconds };
+  }
+  const attempt = await claimAttempt(userId, now);
+  if (attempt.attemptNumber > LOCKOUT_MAX_ATTEMPTS) {
+    const lockoutUntil = new Date(attempt.windowStartedAt.getTime() + LOCKOUT_WINDOW_MS);
+    await prisma.totpCredential.updateMany({ where: { userId }, data: { lockoutUntil } });
+    return { ok: false, code: "mfa_locked", retryAfterSeconds: retryAfterSeconds(lockoutUntil, now) };
+  }
+
   const secretBase32 = decrypt(row.pendingSecretEncrypted);
   const delta = buildTotp(secretBase32, userId).validate({
     token: code,
@@ -200,6 +213,11 @@ export async function confirmEnrollment(
     window: TOTP_WINDOW,
   });
   if (delta === null) {
+    if (attempt.attemptNumber >= LOCKOUT_MAX_ATTEMPTS) {
+      const lockoutUntil = new Date(attempt.windowStartedAt.getTime() + LOCKOUT_WINDOW_MS);
+      await prisma.totpCredential.updateMany({ where: { userId }, data: { lockoutUntil } });
+      return { ok: false, code: "mfa_locked", retryAfterSeconds: retryAfterSeconds(lockoutUntil, now) };
+    }
     return { ok: false, code: "invalid_code" };
   }
   const counter = Math.floor(now.getTime() / 1000 / TOTP_PERIOD_SECONDS) + delta;
@@ -211,9 +229,11 @@ export async function confirmEnrollment(
   }));
   const secretEncrypted = encrypt(secretBase32);
 
-  await prisma.$transaction(async (tx) => {
-    await tx.totpCredential.update({
-      where: { userId },
+  // Conditional promotion: only the first concurrent confirm that still sees
+  // this pending candidate promotes and replaces the recovery codes.
+  const promoted = await prisma.$transaction(async (tx) => {
+    const update = await tx.totpCredential.updateMany({
+      where: { userId, pendingSecretEncrypted: row.pendingSecretEncrypted },
       data: {
         secretEncrypted,
         pendingSecretEncrypted: null,
@@ -225,9 +245,14 @@ export async function confirmEnrollment(
         lockoutUntil: null,
       },
     });
+    if (update.count !== 1) return false;
     await tx.totpRecoveryCode.deleteMany({ where: { userId } });
     await tx.totpRecoveryCode.createMany({ data: codeRows });
+    return true;
   });
+  if (!promoted) {
+    return { ok: false, code: "setup_expired" };
+  }
 
   return { ok: true, recoveryCodes };
 }

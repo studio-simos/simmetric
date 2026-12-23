@@ -262,7 +262,7 @@ function getDummyPasswordHash(): string {
   return dummyPasswordHash;
 }
 
-export async function register(input: RegisterInput, opts?: { selfRegistration?: boolean }) {
+export async function register(input: RegisterInput, opts?: { selfRegistration?: boolean; role?: string }) {
   // Phase 252 (S-251-15): explicit validation — a bad body becomes a typed
   // RequestValidationError the route maps to 400, never a 500 with a stack.
   const validated = parseBody(registerSchema, input);
@@ -345,6 +345,25 @@ export async function register(input: RegisterInput, opts?: { selfRegistration?:
       });
     }
 
+    // WR-01: admin-register assigns the requested role INSIDE the same
+    // transaction so the MFA policy gate evaluates the final role set.
+    if (opts?.role && opts.role !== "user") {
+      const targetRole = await tx.role.findFirst({ where: { name: opts.role } });
+      if (targetRole) {
+        const defaultUserRole = await tx.role.findFirst({
+          where: { name: "user", isDefault: true },
+        });
+        if (defaultUserRole) {
+          await tx.userRole.deleteMany({
+            where: { userId: created.id, roleId: defaultUserRole.id },
+          });
+        }
+        await tx.userRole.create({
+          data: { userId: created.id, roleId: targetRole.id },
+        });
+      }
+    }
+
     // Phase 182 (Pitfall 4b / SAAS-01a): default-org membership is mandatory
     // post-tenancy. The helper accepts a tx client (PrismaDbClient) — the
     // insert commits atomically with the user row.
@@ -399,7 +418,12 @@ export async function register(input: RegisterInput, opts?: { selfRegistration?:
   const gate = await evaluateMfaGate(user.id, false);
   if (gate.kind === "enroll") {
     if (selfRegistration) {
-      const enrollment = await createEnrollmentToken(user.id);
+      let enrollment: { token: string; expiresAt: string };
+      try {
+        enrollment = await createEnrollmentToken(user.id);
+      } catch {
+        throw new CoreMfaUnavailableError();
+      }
       return {
         user: publicUser,
         mfaRequired: true as const,
@@ -464,12 +488,15 @@ export async function login(input: LoginInput) {
         totpCredential?: { findUnique?: (args: unknown) => Promise<unknown> };
       }
     ).totpCredential;
-    if (delegate && typeof delegate.findUnique === "function") {
-      totpCredential = (await delegate.findUnique({
-        where: { userId: user.id },
-        select: { enabledAt: true },
-      })) as { enabledAt?: Date | null } | null | undefined;
+    if (!delegate || typeof delegate.findUnique !== "function") {
+      // WR-02: fail closed when the credential delegate is absent — a missing
+      // delegate must never silently skip an enrolled user's second factor.
+      throw new Error("totpCredential delegate unavailable");
     }
+    totpCredential = (await delegate.findUnique({
+      where: { userId: user.id },
+      select: { enabledAt: true },
+    })) as { enabledAt?: Date | null } | null | undefined;
   } catch {
     // Fail-closed: a broken credential read must not bypass a second factor.
     throw new CoreMfaUnavailableError();
@@ -517,6 +544,10 @@ type SessionUserRow = NonNullable<Awaited<ReturnType<typeof prisma.user.findFirs
  * then composes the session. Used by `login` and `POST /api/auth/mfa/verify`.
  */
 export async function completeCoreMfaLogin(user: SessionUserRow) {
+  // WR-03: re-check the disabled gate at the actual token-minting site.
+  if (user.disabledAt) {
+    throw new Error("Account is disabled");
+  }
   // Phase 12 (AUTH-04 — D-01): the ONE consult point. AFTER the core factor
   // and BEFORE any token is minted — so a challenged or denied caller never
   // receives one.

@@ -296,11 +296,15 @@ describe("confirmEnrollment (pending → active)", () => {
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     const expectedCounter = Math.floor(NOW.getTime() / 1000 / TOTP_PERIOD_SECONDS);
-    const updateArgs = (prisma.totpCredential.update as jest.Mock).mock.calls[0][0] as {
-      where: { userId: string };
-      data: Record<string, unknown>;
-    };
-    expect(updateArgs.where).toEqual({ userId: USER_ID });
+    const promotionCall = (prisma.totpCredential.updateMany as jest.Mock).mock.calls
+      .map((call) => call[0] as { where: { userId: string }; data: Record<string, unknown> })
+      .find((call) => call.data && "enabledAt" in call.data);
+    expect(promotionCall).toBeDefined();
+    const updateArgs = promotionCall!;
+    expect(updateArgs.where).toEqual({
+      userId: USER_ID,
+      pendingSecretEncrypted: expect.any(String),
+    });
     expect(updateArgs.data).toEqual({
       secretEncrypted: expect.stringMatching(/^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/),
       pendingSecretEncrypted: null,

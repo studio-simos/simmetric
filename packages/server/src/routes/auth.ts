@@ -323,24 +323,9 @@ router.post("/admin-register", authMiddleware, tenantContextMiddleware, requireA
     }
 
     const { username, email, password, role } = parsed.data;
-    const result = await register({ username, email, password });
-
-    // If a specific role was requested, assign it
-    if (role && role !== "user") {
-      const targetRole = await prisma.role.findFirst({ where: { name: role } });
-      if (targetRole) {
-        // Remove default user role assignment and add the requested role
-        const defaultUserRole = await prisma.role.findFirst({ where: { name: "user", isDefault: true } });
-        if (defaultUserRole) {
-          await prisma.userRole.deleteMany({
-            where: { userId: result.user.id, roleId: defaultUserRole.id },
-          });
-        }
-        await prisma.userRole.create({
-          data: { userId: result.user.id, roleId: targetRole.id },
-        });
-      }
-    }
+    // WR-01: the requested role is assigned inside register() so the MFA
+    // policy gate evaluates the final role set.
+    const result = await register({ username, email, password }, { role });
 
     res.status(201).json(result);
   } catch (err: unknown) {
@@ -1055,6 +1040,10 @@ router.post("/mfa/enroll/confirm", mfaRateLimiter, enrollmentTokenOrSessionAuth,
   try {
     const result = await confirmEnrollment(userId, parsed.data.code);
     if (!result.ok) {
+      if (result.code === "mfa_locked") {
+        res.status(403).json({ code: "mfa_locked", retryAfterSeconds: result.retryAfterSeconds });
+        return;
+      }
       res.status(400).json({ code: result.code });
       return;
     }
@@ -1081,6 +1070,10 @@ router.post("/mfa/enroll/confirm", mfaRateLimiter, enrollmentTokenOrSessionAuth,
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
       res.status(400).json({ code: "invalid_enrollment_token" });
+      return;
+    }
+    if (user.disabledAt) {
+      res.status(401).json({ error: "Account is disabled" });
       return;
     }
 
@@ -1229,6 +1222,10 @@ router.post("/mfa/verify", mfaRateLimiter, async (req, res) => {
     const user = await prisma.user.findUnique({ where: { id: result.userId } });
     if (!user) {
       res.status(400).json({ code: "invalid_challenge" });
+      return;
+    }
+    if (user.disabledAt) {
+      res.status(401).json({ error: "Account is disabled" });
       return;
     }
 

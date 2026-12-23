@@ -596,9 +596,11 @@ describe("POST /api/auth/mfa/enroll/confirm", () => {
       expect(recoveryCode).toMatch(/^[A-Z2-7]{5}-[A-Z2-7]{5}$/);
     }
 
-    const updateArgs = (prisma.totpCredential.update as jest.Mock).mock.calls[0][0] as {
-      data: Record<string, unknown>;
-    };
+    const promotionCall = (prisma.totpCredential.updateMany as jest.Mock).mock.calls
+      .map((call) => call[0] as { data: Record<string, unknown> })
+      .find((call) => call.data && "enabledAt" in call.data);
+    expect(promotionCall).toBeDefined();
+    const updateArgs = promotionCall!;
     expect(updateArgs.data.enabledAt).toEqual(expect.any(Date));
     expect(updateArgs.data.pendingSecretEncrypted).toBeNull();
     expect(decrypt(updateArgs.data.secretEncrypted as string)).toBe(secret.base32);
