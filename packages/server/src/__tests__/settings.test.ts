@@ -1925,4 +1925,31 @@ describe("Phase 280 DLP model route (DLP-01, D-01/D-04/D-05/D-14)", () => {
       delete process.env.NETWORK_EGRESS_BLOCKED;
     }
   });
+
+  it("the generic bulk PUT rejects DLP_MODEL with 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "DLP_MODEL", value: "{}" }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBeDefined();
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("updateSettings (service caller bypassing the route schema) rejects DLP_MODEL, writes nothing", async () => {
+    const result = await updateSettings([
+      {
+        key: "DLP_MODEL",
+        value: JSON.stringify({ providerId: "p1", model: "m", allowCloud: false }),
+      },
+    ]);
+
+    expect(result.rejected).toContain("DLP_MODEL");
+    expect(result.updated).toHaveLength(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
 });

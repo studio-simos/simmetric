@@ -799,6 +799,23 @@ async function updateSettingsInner(
       continue;
     }
 
+    // Phase 280 (DLP-01, D-01, T-280-12): the global DLP analysis model has a
+    // DEDICATED write surface (PUT /api/system/settings/dlp-model) whose strict
+    // global-only schema, resolvability and cloud opt-in checks own its
+    // contract. bulkSetConfigSchema already rejects the key at the route
+    // boundary; this branch is DEFENCE IN DEPTH for any service caller that
+    // bypasses the route schema, so the dedicated route stays the sole write
+    // path (the two-factor-policy / admin-privacy / image / avatar-cap /
+    // UI-language precedent).
+    if (config.key === "DLP_MODEL") {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected the DLP model setting outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/dlp-model",
+      });
+      continue;
+    }
+
     if (configValueRejected(config.key, config.value)) {
       rejected.push(config.key);
       logger.warn("[config] Config value rejected", { key: config.key });
