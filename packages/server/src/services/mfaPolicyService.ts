@@ -106,3 +106,35 @@ export async function isUserInPolicy(policy: MfaPolicy, userId: string): Promise
   const allowed = new Set(policy.roleIds);
   return roles.some((role) => allowed.has(role.roleId));
 }
+
+/**
+ * D-16/D-18: the ONE policy gate shared by login and registration. An already
+ * enrolled user keeps the 279-02 TOTP challenge path regardless of policy; an
+ * unenrolled user is required to enroll when the resolved policy covers them,
+ * else the default (optional-equivalent) path is allowed unchanged.
+ */
+export type MfaGateDecision =
+  | { kind: "challenge" }
+  | { kind: "enroll" }
+  | { kind: "allow" };
+
+export async function evaluateMfaGate(
+  userId: string,
+  isEnrolled: boolean,
+): Promise<MfaGateDecision> {
+  if (isEnrolled) return { kind: "challenge" };
+  const policy = await resolveMfaPolicy();
+  try {
+    if (await isUserInPolicy(policy, userId)) {
+      return { kind: "enroll" };
+    }
+  } catch (err: unknown) {
+    // Fail-safe to optional (D-16): a role-membership read failure must never
+    // lock a user out; warn with the key name only (never the stored value).
+    logger.warn("[config] MFA_POLICY role membership unreadable — defaulting to optional", {
+      key: MFA_POLICY_KEY,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  return { kind: "allow" };
+}

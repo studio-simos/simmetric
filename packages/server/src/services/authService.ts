@@ -18,8 +18,10 @@ import { parseBody } from "../utils/requestValidation";
 import { getLoginGuard } from "./loginGuardRegistry";
 // Phase 279 (SEC-02, D-04/D-05/D-08/D-13): core-owned TOTP challenge service.
 import { createChallenge } from "./mfaChallengeService";
+// Phase 279 (SEC-04, D-16/D-18): the shared login/register policy gate.
+import { evaluateMfaGate } from "./mfaPolicyService";
 // Phase 208 (AUTH-01/02, D-05..D-09) — reset lifecycle seams
-import { consumeToken, performDummyTimingWork, requestReset } from "./resetTokenService";
+import { consumeToken, performDummyTimingWork, requestReset, sha256 } from "./resetTokenService";
 import { deliverResetLink, sendMail } from "./mailService";
 import { logEvent } from "./eventLogService";
 // Phase 208 (CLOUD-05, D-11/D-14) — registration policy + ceiling.
@@ -139,6 +141,98 @@ export const MFA_SSO_DEFERRED_CODE = "mfa_sso_deferred";
  * namespace (A-04: fixed literals, never an interpolated server error).
  */
 export const MFA_UNAVAILABLE_UI_URL = "/login";
+
+// ===== Phase 279 (SEC-04, D-18): purpose-scoped enrollment token =====
+//
+// A policy-covered unenrolled user receives this short-lived signed JWT after
+// the password check instead of a session. It is accepted ONLY by enroll
+// start/confirm (never by authMiddleware or any verifyToken caller), carries a
+// `purpose` claim that verifyToken rejects for session use, and is persisted
+// only as the domain-separated sha256 hash of the token in TotpChallenge.
+
+export const ENROLLMENT_TOKEN_PURPOSE = "mfa_enroll";
+export const ENROLLMENT_TOKEN_TTL_SECONDS = 600;
+const ENROLLMENT_TOKEN_HASH_PREFIX = "mfa_enroll:";
+
+function enrollmentTokenIdHash(token: string): string {
+  return sha256(`${ENROLLMENT_TOKEN_HASH_PREFIX}${token}`);
+}
+
+/**
+ * D-18: mint a single-use enrollment token for `userId`. The raw token is
+ * returned once and never logged or persisted; only its domain-separated
+ * sha256 hash is stored as a TotpChallenge row with a 10-minute TTL.
+ */
+export async function createEnrollmentToken(
+  userId: string,
+  now: Date = new Date(),
+): Promise<{ token: string; expiresAt: string }> {
+  const env = getEnv();
+  const token = jwt.sign(
+    { userId, purpose: ENROLLMENT_TOKEN_PURPOSE, jti: crypto.randomUUID() },
+    env.JWT_SECRET,
+    { expiresIn: ENROLLMENT_TOKEN_TTL_SECONDS },
+  );
+  const idHash = enrollmentTokenIdHash(token);
+  const expiresAt = new Date(now.getTime() + ENROLLMENT_TOKEN_TTL_SECONDS * 1000);
+  await prisma.totpChallenge.create({
+    data: { userId, idHash, expiresAt },
+  });
+  return { token, expiresAt: expiresAt.toISOString() };
+}
+
+export type VerifyEnrollmentTokenResult =
+  | { ok: true; userId: string; idHash: string }
+  | { ok: false };
+
+/**
+ * D-18: verify an enrollment token without consuming it. Never throws: an
+ * invalid signature/expiry, a non-enrollment purpose, a missing/mismatched
+ * row, a consumed row or an expired row all answer `{ ok: false }`.
+ */
+export async function verifyEnrollmentToken(
+  token: string,
+  now: Date = new Date(),
+): Promise<VerifyEnrollmentTokenResult> {
+  try {
+    const env = getEnv();
+    const payload = jwt.verify(token, env.JWT_SECRET) as {
+      userId?: unknown;
+      purpose?: unknown;
+    };
+    if (payload.purpose !== ENROLLMENT_TOKEN_PURPOSE || typeof payload.userId !== "string") {
+      return { ok: false };
+    }
+    const idHash = enrollmentTokenIdHash(token);
+    const row = await prisma.totpChallenge.findUnique({ where: { idHash } });
+    if (!row) return { ok: false };
+    if (row.userId !== payload.userId) return { ok: false };
+    if (row.consumedAt !== null && row.consumedAt !== undefined) return { ok: false };
+    const expiresAtMs =
+      row.expiresAt instanceof Date
+        ? row.expiresAt.getTime()
+        : new Date(row.expiresAt as unknown as string).getTime();
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now.getTime()) return { ok: false };
+    return { ok: true, userId: payload.userId, idHash };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * D-18: atomically consume an enrollment token row. Returns true only for the
+ * single caller whose conditional update matched an unconsumed, unexpired row.
+ */
+export async function consumeEnrollmentToken(
+  idHash: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const result = await prisma.totpChallenge.updateMany({
+    where: { idHash, consumedAt: null, expiresAt: { gt: now } },
+    data: { consumedAt: now },
+  });
+  return result.count === 1;
+}
 
 
 // Phase 208 (AUTH-01, D-08) — reset-submit timing equalization. The valid arm
@@ -270,8 +364,6 @@ export async function register(input: RegisterInput, opts?: { selfRegistration?:
     throw err;
   });
 
-  const token = generateToken(user.id);
-
   // Fetch roles and permissions for the newly registered user
   const userWithRoles = await getUserWithRoles(user.id);
   const permissions = new Set<string>();
@@ -285,22 +377,47 @@ export async function register(input: RegisterInput, opts?: { selfRegistration?:
     }
   }
 
-  return {
-    user: {
-      id: user.id,
-      username: user.username,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      avatar: user.avatar,
-      customInstructions: user.customInstructions,
-      textSize: user.textSize,
-      mustChangePassword: user.mustChangePassword,
-      roles,
-      permissions: Array.from(permissions),
-    },
-    token,
+  const publicUser = {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    avatar: user.avatar,
+    customInstructions: user.customInstructions,
+    textSize: user.textSize,
+    mustChangePassword: user.mustChangePassword,
+    roles,
+    permissions: Array.from(permissions),
   };
+
+  // Phase 279 (SEC-04, D-06/D-16/D-18): the shared policy gate runs BEFORE any
+  // session token is minted. A policy-covered unenrolled user never receives a
+  // session: self-registration gets the login enroll envelope (with the
+  // single-use enrollmentToken); admin-register gets the public user plus the
+  // enroll marker and NO enrollmentToken or session for the created target.
+  const gate = await evaluateMfaGate(user.id, false);
+  if (gate.kind === "enroll") {
+    if (selfRegistration) {
+      const enrollment = await createEnrollmentToken(user.id);
+      return {
+        user: publicUser,
+        mfaRequired: true as const,
+        factor: "enroll" as const,
+        enrollmentToken: enrollment.token,
+        expiresAt: enrollment.expiresAt,
+      };
+    }
+    return {
+      user: publicUser,
+      mfaRequired: true as const,
+      factor: "enroll" as const,
+      expiresAt: new Date(Date.now() + ENROLLMENT_TOKEN_TTL_SECONDS * 1000).toISOString(),
+    };
+  }
+
+  const token = generateToken(user.id);
+  return { user: publicUser, token };
 }
 
 export async function login(input: LoginInput) {
@@ -372,6 +489,20 @@ export async function login(input: LoginInput) {
       throw new CoreMfaUnavailableError();
     }
     throw new CoreMfaChallengeRequiredError(challenge.challengeId, challenge.expiresAt);
+  }
+
+  // Phase 279 (SEC-04, D-16/D-18): an unenrolled user covered by the admin
+  // policy must enroll before any session exists — no session token, no plugin
+  // LoginGuard consult.
+  const gate = await evaluateMfaGate(user.id, false);
+  if (gate.kind === "enroll") {
+    let enrollment: { token: string; expiresAt: string };
+    try {
+      enrollment = await createEnrollmentToken(user.id);
+    } catch {
+      throw new CoreMfaUnavailableError();
+    }
+    throw new CoreMfaEnrollRequiredError(enrollment.token, enrollment.expiresAt);
   }
 
   return completeCoreMfaLogin(user);
@@ -476,7 +607,21 @@ export function generateToken(userId: string): string {
 // User.tokensValidAfter to revoke tokens minted under a rotated credential.
 export function verifyToken(token: string): { userId: string; jti?: string; exp?: number; iat?: number } {
   const env = getEnv();
-  return jwt.verify(token, env.JWT_SECRET) as { userId: string; jti?: string; exp?: number; iat?: number };
+  const payload = jwt.verify(token, env.JWT_SECRET) as {
+    userId: string;
+    jti?: string;
+    exp?: number;
+    iat?: number;
+    purpose?: unknown;
+  };
+  // Phase 279 (SEC-04, D-18): session tokens carry no `purpose` claim. Any
+  // purpose-scoped token (e.g. the enrollmentToken) is rejected here so every
+  // direct verifyToken caller (authMiddleware, closed registration, OCR
+  // query-token) refuses it in one place.
+  if (payload.purpose !== undefined) {
+    throw new Error("Invalid token");
+  }
+  return payload;
 }
 
 /**

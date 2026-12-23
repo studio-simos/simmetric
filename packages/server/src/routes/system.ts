@@ -388,6 +388,12 @@ router.post("/initialize", async (req: Request, res: Response) => {
 
     // (11) AFTER tx + Redis invalidation: generate the JWT (routed through
     //      generateToken so the D-02 jti invariant holds by construction).
+    //
+    //      Phase 279 (SEC-04, D-06) — setup-wizard policy exemption: POST
+    //      /api/system/initialize is exempt from the six-site MFA policy matrix
+    //      because it only runs when no admin (and therefore no MFA_POLICY)
+    //      exists, so the effective policy is the default `optional`. No
+    //      evaluateMfaGate call is needed here; the site stays pinned by tests.
     const { generateToken } = await import("../services/authService");
     const token = generateToken(user.id);
 
