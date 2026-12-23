@@ -307,15 +307,29 @@ describe("DlpModelSection — save error mapping", () => {
       "cloud_opt_in_required",
       {
         putStatus: 400,
-        putError: { error: { code: "cloud_opt_in_required", message: SERVER_SECRET } },
+        putError: {
+          error: "Cloud models require explicit opt-in",
+          code: "cloud_opt_in_required",
+        },
       },
       CLOUD_OPT_IN_REQUIRED,
+    ],
+    [
+      "dlp_model_unresolvable",
+      {
+        putStatus: 400,
+        putError: {
+          error: "DLP model could not be resolved",
+          code: "dlp_model_unresolvable",
+        },
+      },
+      INVALID,
     ],
     [
       "400",
       {
         putStatus: 400,
-        putError: { error: { code: "invalid_body", message: SERVER_SECRET } },
+        putError: { error: "Invalid DLP model setting" },
       },
       INVALID,
     ],
@@ -354,6 +368,27 @@ describe("DlpModelSection — save error mapping", () => {
       expect(toastSuccess).not.toHaveBeenCalled();
     },
   );
+
+  it("un 400 cloud_opt_in_required piatto sul modello cloud mostra il messaggio dedicato senza esporre il testo del server", async () => {
+    const serverMessage = "Cloud models require explicit opt-in";
+    renderSection({
+      putStatus: 400,
+      putError: { error: serverMessage, code: "cloud_opt_in_required" },
+    });
+    await screen.findByText(TITLE);
+
+    fireEvent.change(selectField(), { target: { value: CLOUD_VALUE } });
+    fireEvent.click(saveButton());
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(CLOUD_OPT_IN_REQUIRED);
+    expect(alert).not.toHaveTextContent(serverMessage);
+    expect(alert).not.toHaveTextContent(SERVER_SECRET);
+    expect(selectField().value).toBe(CLOUD_VALUE);
+    expect(cloudSwitch()).not.toBeChecked();
+    expect(saveButton()).toBeEnabled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
 });
 
 describe("DlpModelSection — accessibility and narrow layout", () => {
