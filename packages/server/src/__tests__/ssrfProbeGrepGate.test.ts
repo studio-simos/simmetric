@@ -110,14 +110,18 @@ const GUARD_IMPORT_RE =
 // named function plus a retry loop, shifting the probe block +25 — all 7 guard
 // calls present (grep-verified): 330→355, 509→534, 531→556, 548→573, 623→648,
 // 634→659, 658→683.
+// Phase 279-05 (b6f26c62e): the setup-wizard MFA policy exemption comment
+// inserted 6 lines above the probe block — all 7 guard calls present
+// (grep-verified), seed pin unchanged at 355 and probe pins shifted +6:
+// 534→540, 556→562, 573→579, 648→654, 659→665, 683→689.
 const KNOWN_CALL_SITES: Array<{ file: string; line: number }> = [
   { file: "system.ts", line: 355 },
-  { file: "system.ts", line: 534 },
-  { file: "system.ts", line: 556 },
-  { file: "system.ts", line: 573 },
-  { file: "system.ts", line: 648 },
-  { file: "system.ts", line: 659 },
-  { file: "system.ts", line: 683 },
+  { file: "system.ts", line: 540 },
+  { file: "system.ts", line: 562 },
+  { file: "system.ts", line: 579 },
+  { file: "system.ts", line: 654 },
+  { file: "system.ts", line: 665 },
+  { file: "system.ts", line: 689 },
 ];
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");
