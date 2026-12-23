@@ -229,6 +229,7 @@ export function maskWithPlaceholders(
   let out = text;
   for (let i = kept.length - 1; i >= 0; i--) {
     const span = kept[i];
+    if (!span) continue;
     out = out.slice(0, span.start) + span.placeholder + out.slice(span.end);
   }
   return out;
