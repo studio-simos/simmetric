@@ -557,6 +557,33 @@ describe("MfaSettingsPanel — disable dialog", () => {
     expect(within(reopened).getByLabelText(CODE_LABEL)).toHaveValue("");
   });
 
+  it("pins the wrapping classes on the destructive footer button and the DialogFooter stacking", async () => {
+    stubApi({ status: () => json(ACTIVE_STATUS) });
+    renderPanel();
+    await screen.findByText("Attiva");
+
+    const dialog = await openDisableDialog();
+    const scope = within(dialog);
+    const confirm = scope.getByRole("button", { name: DISABLE_BUTTON });
+    expect(confirm).toHaveClass(
+      "whitespace-normal",
+      "min-w-0",
+      "break-words",
+      "h-auto",
+      "min-h-9",
+      "text-center",
+    );
+    expect(confirm.className).not.toContain("whitespace-nowrap");
+
+    const footer = confirm.parentElement;
+    expect(footer).not.toBeNull();
+    expect(footer).toHaveClass("flex", "flex-col-reverse", "gap-2");
+
+    const cancel = scope.getByRole("button", { name: "Annulla" });
+    expect(cancel).toBeInTheDocument();
+    expect(cancel).toBeEnabled();
+  });
+
   it("blocks dismissal while pending, then shows the success toast and refreshes to inactive", async () => {
     let active = true;
     let release: ((response: Response) => void) | undefined;

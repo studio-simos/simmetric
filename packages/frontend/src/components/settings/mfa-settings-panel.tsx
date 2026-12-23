@@ -539,6 +539,7 @@ export function MfaSettingsPanel() {
             <Button
               type="button"
               variant="destructive"
+              className="h-auto min-h-9 min-w-0 whitespace-normal break-words text-center"
               onClick={() => void submitDisable()}
               disabled={
                 disableMfa.isPending ||
