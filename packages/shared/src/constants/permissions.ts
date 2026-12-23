@@ -879,4 +879,13 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // effective default { requirement: "optional", roleIds: [] }. Deliberately
   // NOT in NON_ADMIN_SETTINGS_READ_KEYS — admins only.
   MFA_POLICY: "",
+  // Phase 280 (DLP-01, D-01) — global selectable DLP analysis model. The empty
+  // string is the same load-bearing sentinel (MFA_POLICY / ADMIN_PRIVACY_MODE
+  // precedent): getSetting's global path evaluates `dbValue || (hasEnvOverride
+  // ? envValue! : "")`, so the empty default keeps the process.env.DLP_MODEL
+  // tier reachable until an admin writes a concrete row; the resolver maps ""
+  // to the automatic local Ollama selection. Global-only, written solely via
+  // PUT /api/system/settings/dlp-model. Deliberately NOT in
+  // NON_ADMIN_SETTINGS_READ_KEYS — admins only.
+  DLP_MODEL: "",
 } as const;

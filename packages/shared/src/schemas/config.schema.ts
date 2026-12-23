@@ -129,6 +129,12 @@ export const configKeySchema = z.enum([
   // tier through, while resolveUnmaskRetentionDays applies the effective
   // 365-day default (floor 90, no off-switch — 0 is NOT "never prune").
   "DLP_UNMASK_RETENTION_DAYS",
+  // Phase 280 (DLP-01, D-01/D-14) — selectable DLP analysis model
+  // ({ providerId, model, allowCloud } JSON, "" sentinel = automatic local
+  // Ollama). Global-only, written only through the dedicated admin route
+  // PUT /api/system/settings/dlp-model (the generic bulk PUT rejects the key);
+  // CONFIG_DEFAULTS seeds "" so the DB > ENV cascade stays reachable.
+  "DLP_MODEL",
   // Phase 255 (LANG-01/LANG-03, D-04/D-06) — instance UI-language policy.
   // Global-only: both keys live on the global row and have no per-organization
   // override. CONFIG_DEFAULTS seeds "" (the chat_message_retention_days

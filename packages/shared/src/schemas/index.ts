@@ -91,6 +91,22 @@ export type {
   MfaPolicyRequirement,
 } from "./mfa.schema";
 
+// Phase 280 (DLP-01, D-01/D-14) — strict selectable DLP analysis model contracts.
+export {
+  dlpModelSettingSchema,
+  dlpModelTargetSchema,
+  dlpModelOptionSchema,
+  dlpModelEchoSchema,
+  dlpModelStateSchema,
+} from "./dlpModel.schema";
+export type {
+  DlpModelSetting,
+  DlpModelTarget,
+  DlpModelOption,
+  DlpModelEcho,
+  DlpModelState,
+} from "./dlpModel.schema";
+
 export { chatRetentionSchema } from "./chatRetention.schema";
 
 export { createRoleSchema, updateRoleSchema, roleIdParamSchema, roleSectionVisibilitySchema, assignRoleSchema } from "./role.schema";

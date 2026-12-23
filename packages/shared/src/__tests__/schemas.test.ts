@@ -33,7 +33,12 @@ import {
   bulkSetConfigSchema,
   adminPrivacySettingSchema,
 } from "../schemas/config.schema";
-import { CONFIG_DEFAULTS } from "../constants/permissions";
+import { CONFIG_DEFAULTS, NON_ADMIN_SETTINGS_READ_KEYS } from "../constants/permissions";
+import {
+  dlpModelSettingSchema,
+  dlpModelEchoSchema,
+  dlpModelStateSchema,
+} from "../schemas/dlpModel.schema";
 import { chatRetentionSchema } from "../schemas/chatRetention.schema";
 import {
   createRoleSchema,
@@ -504,6 +509,13 @@ describe("configKeySchema", () => {
     expect(configKeySchema.safeParse("MFA_POLICY").success).toBe(true);
     expect(CONFIG_DEFAULTS["MFA_POLICY"]).toBe("");
   });
+
+  // Phase 280 (DLP-01, D-01) — global selectable DLP model key + empty sentinel.
+  it("accepts DLP_MODEL config key and seeds the empty sentinel default", () => {
+    expect(configKeySchema.safeParse("DLP_MODEL").success).toBe(true);
+    expect(CONFIG_DEFAULTS["DLP_MODEL"]).toBe("");
+    expect(NON_ADMIN_SETTINGS_READ_KEYS as readonly string[]).not.toContain("DLP_MODEL");
+  });
 });
 
 describe("setConfigSchema", () => {
@@ -755,6 +767,118 @@ describe("adminPrivacySettingSchema", () => {
     const result = adminPrivacySettingSchema.safeParse({
       mode: "explicit",
       organizationId: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(result.success).toBe(false);
+  });
+});
+
+// Phase 280 (DLP-01, D-01/D-14): strict DLP model setting + wire contracts.
+describe("dlpModelSettingSchema", () => {
+  it("accepts the automatic sentinel", () => {
+    expect(
+      dlpModelSettingSchema.safeParse({ providerId: "", model: "", allowCloud: false }).success,
+    ).toBe(true);
+  });
+
+  it("accepts an explicit local selection", () => {
+    expect(
+      dlpModelSettingSchema.safeParse({ providerId: "p1", model: "llama3", allowCloud: false })
+        .success,
+    ).toBe(true);
+  });
+
+  it("accepts an explicit cloud selection with opt-in", () => {
+    expect(
+      dlpModelSettingSchema.safeParse({ providerId: "p1", model: "gpt-4o", allowCloud: true })
+        .success,
+    ).toBe(true);
+  });
+
+  it("rejects an unknown organizationId key (strict object)", () => {
+    const result = dlpModelSettingSchema.safeParse({
+      providerId: "p1",
+      model: "llama3",
+      allowCloud: false,
+      organizationId: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects a partial selection with only providerId set", () => {
+    expect(
+      dlpModelSettingSchema.safeParse({ providerId: "p1", model: "", allowCloud: false }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a partial selection with only model set", () => {
+    expect(
+      dlpModelSettingSchema.safeParse({ providerId: "", model: "llama3", allowCloud: false })
+        .success,
+    ).toBe(false);
+  });
+
+  it("rejects the automatic sentinel with allowCloud true", () => {
+    expect(
+      dlpModelSettingSchema.safeParse({ providerId: "", model: "", allowCloud: true }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a non-boolean allowCloud", () => {
+    expect(
+      dlpModelSettingSchema.safeParse({ providerId: "p1", model: "llama3", allowCloud: "yes" })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe("dlpModelEchoSchema / dlpModelStateSchema", () => {
+  const validSetting = { providerId: "", model: "", allowCloud: false };
+  const validTarget = { providerId: "p1", model: "llama3", cloud: false };
+  const validOption = {
+    providerId: "p1",
+    providerName: "Ollama",
+    providerType: "ollama",
+    model: "llama3",
+    displayName: "Llama 3",
+    cloud: false,
+  };
+
+  it("accepts a valid echo", () => {
+    const result = dlpModelEchoSchema.safeParse({
+      setting: validSetting,
+      resolved: validTarget,
+      egressBlocked: false,
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("accepts a valid state", () => {
+    const result = dlpModelStateSchema.safeParse({
+      setting: validSetting,
+      resolved: null,
+      egressBlocked: true,
+      models: [validOption],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects an extra key on the echo", () => {
+    const result = dlpModelEchoSchema.safeParse({
+      setting: validSetting,
+      resolved: validTarget,
+      egressBlocked: false,
+      extra: true,
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an extra key on the state", () => {
+    const result = dlpModelStateSchema.safeParse({
+      setting: validSetting,
+      resolved: null,
+      egressBlocked: false,
+      models: [validOption],
+      extra: true,
     });
     expect(result.success).toBe(false);
   });
