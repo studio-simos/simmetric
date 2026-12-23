@@ -16,6 +16,8 @@ import { ensureDefaultOrgMembership } from "./organizationService";
 import { parseBody } from "../utils/requestValidation";
 // Phase 12 (AUTH-04, D-01) — the optional login-guard seam.
 import { getLoginGuard } from "./loginGuardRegistry";
+// Phase 279 (SEC-02, D-04/D-05/D-08/D-13): core-owned TOTP challenge service.
+import { createChallenge } from "./mfaChallengeService";
 // Phase 208 (AUTH-01/02, D-05..D-09) — reset lifecycle seams
 import { consumeToken, performDummyTimingWork, requestReset } from "./resetTokenService";
 import { deliverResetLink, sendMail } from "./mailService";
@@ -76,6 +78,54 @@ export class MfaUnavailableError extends Error {
   constructor() {
     super("Sign-in security check unavailable");
     this.name = "MfaUnavailableError";
+  }
+}
+
+// ===== Phase 279 (SEC-02 — D-04/D-05/D-07/D-09): core TOTP transport =====
+//
+// Additive core-owned error classes. They deliberately carry NO `uiUrl` and
+// NEVER touch the plugin LoginGuard transport above: core arms answer without
+// the plugin asset cookie and without a challenge body leak.
+
+/** D-07: a core TOTP second factor is owed — no token was minted. */
+export class CoreMfaChallengeRequiredError extends Error {
+  readonly challengeId: string;
+  readonly expiresAt: string;
+  constructor(challengeId: string, expiresAt: string) {
+    super("Two-factor authentication required");
+    this.name = "CoreMfaChallengeRequiredError";
+    this.challengeId = challengeId;
+    this.expiresAt = expiresAt;
+  }
+}
+
+/** D-18: enrollment is required by the admin policy — no token was minted. */
+export class CoreMfaEnrollRequiredError extends Error {
+  readonly enrollmentToken: string;
+  readonly expiresAt: string;
+  constructor(enrollmentToken: string, expiresAt: string) {
+    super("Two-factor enrollment required");
+    this.name = "CoreMfaEnrollRequiredError";
+    this.enrollmentToken = enrollmentToken;
+    this.expiresAt = expiresAt;
+  }
+}
+
+/** D-13: the core TOTP lockout is active — no challenge is created. */
+export class CoreMfaLockedError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super("Sign-in is temporarily locked");
+    this.name = "CoreMfaLockedError";
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** D-09: the core TOTP check could not be completed (fail-closed). */
+export class CoreMfaUnavailableError extends Error {
+  constructor() {
+    super("Sign-in security check unavailable");
+    this.name = "CoreMfaUnavailableError";
   }
 }
 
@@ -286,10 +336,59 @@ export async function login(input: LoginInput) {
     throw new Error("Account is disabled");
   }
 
-  // Phase 12 (AUTH-04 — D-01): the ONE consult point. AFTER the password check
-  // and the disabled gate, BEFORE any token is minted — so a challenged or
-  // denied caller never receives one. Covers POST /api/auth/login and the
-  // LDAP composite (both call this service).
+  // Phase 279 (SEC-02, D-04/D-05): the core TOTP factor runs AFTER the password
+  // and disabled gates and BEFORE the plugin LoginGuard slot. An enrolled user
+  // never reaches the plugin guard until the core challenge is verified; a
+  // non-enrolled user without policy proceeds exactly as today.
+  let totpCredential: { enabledAt?: Date | null } | null | undefined = null;
+  try {
+    const delegate = (
+      prisma as unknown as {
+        totpCredential?: { findUnique?: (args: unknown) => Promise<unknown> };
+      }
+    ).totpCredential;
+    if (delegate && typeof delegate.findUnique === "function") {
+      totpCredential = (await delegate.findUnique({
+        where: { userId: user.id },
+        select: { enabledAt: true },
+      })) as { enabledAt?: Date | null } | null | undefined;
+    }
+  } catch {
+    // Fail-closed: a broken credential read must not bypass a second factor.
+    throw new CoreMfaUnavailableError();
+  }
+
+  if (totpCredential && totpCredential.enabledAt != null) {
+    let challenge: Awaited<ReturnType<typeof createChallenge>>;
+    try {
+      challenge = await createChallenge(user.id);
+    } catch {
+      throw new CoreMfaUnavailableError();
+    }
+    if (!challenge.ok) {
+      if (challenge.code === "mfa_locked") {
+        throw new CoreMfaLockedError(challenge.retryAfterSeconds);
+      }
+      throw new CoreMfaUnavailableError();
+    }
+    throw new CoreMfaChallengeRequiredError(challenge.challengeId, challenge.expiresAt);
+  }
+
+  return completeCoreMfaLogin(user);
+}
+
+/** The full user row `login` resolves (Prisma's own return shape — no drift). */
+type SessionUserRow = NonNullable<Awaited<ReturnType<typeof prisma.user.findFirst>>>;
+
+/**
+ * Phase 279 (D-05): the shared continuation after the core TOTP factor passed.
+ * Consults the plugin LoginGuard single slot (unchanged contract) and only
+ * then composes the session. Used by `login` and `POST /api/auth/mfa/verify`.
+ */
+export async function completeCoreMfaLogin(user: SessionUserRow) {
+  // Phase 12 (AUTH-04 — D-01): the ONE consult point. AFTER the core factor
+  // and BEFORE any token is minted — so a challenged or denied caller never
+  // receives one.
   const guard = getLoginGuard();
   if (guard !== null) {
     let verdict: LoginGuardVerdict;
@@ -311,9 +410,6 @@ export async function login(input: LoginInput) {
 
   return composeSession(user);
 }
-
-/** The full user row `login` resolves (Prisma's own return shape — no drift). */
-type SessionUserRow = NonNullable<Awaited<ReturnType<typeof prisma.user.findFirst>>>;
 
 /**
  * Phase 12 (Q-01 / AUTH-06): the ONE session composition — token + roles +

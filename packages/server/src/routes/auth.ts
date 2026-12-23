@@ -17,6 +17,12 @@ import {
   MfaLockedError,
   MfaUnavailableError,
   MFA_UNAVAILABLE_UI_URL,
+  // Phase 279 (SEC-02, D-04/D-05/D-07/D-09): core TOTP arms + pipeline.
+  CoreMfaChallengeRequiredError,
+  CoreMfaEnrollRequiredError,
+  CoreMfaLockedError,
+  CoreMfaUnavailableError,
+  completeCoreMfaLogin,
 } from "../services/authService";
 import { isTokenRevoked, revokeToken } from "../services/tokenRevocation";
 import { AgencyError } from "../services/agencyUserService";
@@ -45,6 +51,8 @@ import {
   confirmEnrollment,
   verifyReauth,
 } from "../services/mfaService";
+// Phase 279 (SEC-02, D-07/D-08/D-09/D-12/D-13/D-14): login challenge verify.
+import { verifyChallenge } from "../services/mfaChallengeService";
 import { logEvent } from "../services/eventLogService";
 import { getEnv } from "../config/env";
 import {
@@ -55,6 +63,7 @@ import {
   loginSchema,
   mfaEnrollStartRequestSchema,
   mfaEnrollConfirmRequestSchema,
+  mfaVerifyRequestSchema,
   resetPasswordSchema,
   setInitialPasswordSchema,
   getOidcProviderFromDiscoveryUrl,
@@ -379,6 +388,39 @@ router.post("/login", authRateLimiter, async (req, res) => {
     const result = await login(parsed.data);
     res.json(result);
   } catch (err: unknown) {
+    // Phase 279 (SEC-02, D-07): core TOTP arms map BEFORE the plugin arms.
+    // No `uiUrl`, no plugin asset cookie, no token — the native login step
+    // never loads a plugin chunk.
+    if (err instanceof CoreMfaChallengeRequiredError) {
+      res.status(200).json({
+        mfaRequired: true,
+        factor: "totp",
+        challengeId: err.challengeId,
+        expiresAt: err.expiresAt,
+      });
+      return;
+    }
+    if (err instanceof CoreMfaEnrollRequiredError) {
+      res.status(200).json({
+        mfaRequired: true,
+        factor: "enroll",
+        enrollmentToken: err.enrollmentToken,
+        expiresAt: err.expiresAt,
+      });
+      return;
+    }
+    if (err instanceof CoreMfaLockedError) {
+      res.status(403).json({
+        code: "mfa_locked",
+        retryAfterSeconds: err.retryAfterSeconds,
+      });
+      return;
+    }
+    if (err instanceof CoreMfaUnavailableError) {
+      res.status(503).json({ code: "mfa_unavailable" });
+      return;
+    }
+
     // Phase 12 (AUTH-04/06 — D-02/D-03/D-04): the typed MFA arms map BEFORE
     // the generic 401. The challenge body is a 200 with NO token (the
     // password was accepted; a second factor is owed). Every arm mints the
@@ -947,6 +989,77 @@ router.post("/mfa/enroll/confirm", authMiddleware, async (req, res) => {
     }
     await logEvent("user", req.userId!, "mfa.enrolled", null, {});
     res.json({ recoveryCodes: result.recoveryCodes });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+// POST /api/auth/mfa/verify — public core TOTP challenge verification
+// (Phase 279, SEC-02, D-09). Strict body, typed flat refusals and session
+// continuation only after the core factor + optional plugin guard pass. Never
+// logs the challenge id, code or secret.
+router.post("/mfa/verify", async (req, res) => {
+  const parsed = mfaVerifyRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  try {
+    const result = await verifyChallenge({
+      challengeId: parsed.data.challengeId,
+      code: parsed.data.code,
+    });
+    if (!result.ok) {
+      if (result.code === "mfa_locked") {
+        res.status(403).json({ code: "mfa_locked", retryAfterSeconds: result.retryAfterSeconds });
+        return;
+      }
+      if (result.code === "mfa_unavailable") {
+        res.status(503).json({ code: "mfa_unavailable" });
+        return;
+      }
+      res.status(400).json({ code: result.code });
+      return;
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: result.userId } });
+    if (!user) {
+      res.status(400).json({ code: "invalid_challenge" });
+      return;
+    }
+
+    try {
+      const session = await completeCoreMfaLogin(user);
+      res.json(session);
+    } catch (err: unknown) {
+      // Plugin LoginGuard arms after the core factor — byte-identical to /login.
+      if (err instanceof MfaChallengeRequiredError) {
+        mintMfaAssetCredential(req, res);
+        res.status(200).json({
+          mfaRequired: true,
+          challengeId: err.challengeId,
+          expiresAt: err.expiresAt,
+          uiUrl: err.uiUrl,
+        });
+        return;
+      }
+      if (err instanceof MfaLockedError) {
+        mintMfaAssetCredential(req, res);
+        res.status(403).json({
+          code: "mfa_locked",
+          retryAfterSeconds: err.retryAfterSeconds,
+          uiUrl: err.uiUrl,
+        });
+        return;
+      }
+      if (err instanceof MfaUnavailableError) {
+        mintMfaAssetCredential(req, res);
+        res.status(503).json({ code: "mfa_unavailable", uiUrl: MFA_UNAVAILABLE_UI_URL });
+        return;
+      }
+      throw err;
+    }
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }

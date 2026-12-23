@@ -58,6 +58,7 @@ import {
   generateTotpSecret,
   ENROLLMENT_TTL_MS,
 } from "../services/mfaService";
+import { setLoginGuard } from "../services/loginGuardRegistry";
 
 const USER_ID = "local-user-001";
 const USERNAME = "localoperator";
@@ -117,8 +118,63 @@ function currentCode(secretBase32: string): string {
   return buildTotp(secretBase32, USERNAME).generate({ timestamp: Date.now() - 30_000 });
 }
 
+function userRow() {
+  return {
+    id: USER_ID,
+    username: USERNAME,
+    email: "local@test.local",
+    passwordHash,
+    salt: "x",
+    firstName: null,
+    lastName: null,
+    avatar: null,
+    customInstructions: null,
+    textSize: null,
+    mustChangePassword: false,
+    disabledAt: null,
+    tokensValidAfter: null,
+    roles: [],
+    permissionOverrides: [],
+  };
+}
+
+function postLogin() {
+  return request(buildApp())
+    .post("/api/auth/login")
+    .send({ username: USERNAME, password: PASSWORD });
+}
+
+function postVerify(body: Record<string, unknown>) {
+  return request(buildApp()).post("/api/auth/mfa/verify").send(body);
+}
+
+function enabledSecret() {
+  const secret = generateTotpSecret();
+  return { secretBase32: secret.base32, secretEncrypted: encrypt(secret.base32) };
+}
+
+function mockChallenge(challengeId: string, overrides: Record<string, unknown> = {}) {
+  (prisma.totpChallenge.findUnique as jest.Mock).mockResolvedValue({
+    id: "ch-1",
+    userId: USER_ID,
+    idHash: sha256(challengeId),
+    expiresAt: new Date(Date.now() + 60_000),
+    attempts: 0,
+    consumedAt: null,
+    createdAt: new Date(),
+    ...overrides,
+  });
+}
+
+function setCookieHeader(res: { headers: Record<string, unknown> }): string[] {
+  const raw = res.headers["set-cookie"];
+  if (raw === undefined) return [];
+  return Array.isArray(raw) ? (raw as string[]) : [raw as string];
+}
+
 beforeEach(async () => {
   jest.clearAllMocks();
+  setLoginGuard(null);
   passwordHash = await bcrypt.hash(PASSWORD, 4);
 
   (prisma.user.findUnique as jest.Mock).mockImplementation(
@@ -153,6 +209,14 @@ beforeEach(async () => {
   (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
   (prisma.totpRecoveryCode.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
   (prisma.totpRecoveryCode.createMany as jest.Mock).mockResolvedValue({ count: 10 });
+  (prisma.totpChallenge.findUnique as jest.Mock).mockResolvedValue(null);
+  (prisma.totpChallenge.create as jest.Mock).mockResolvedValue({});
+  (prisma.totpChallenge.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+  (prisma.totpChallenge.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
+});
+
+afterEach(() => {
+  setLoginGuard(null);
 });
 
 describe("MFA routes — authentication and validation", () => {
@@ -548,5 +612,247 @@ describe("POST /api/auth/mfa/enroll/confirm", () => {
     });
 
     expect(logEvent).toHaveBeenCalledWith("user", USER_ID, "mfa.enrolled", null, {});
+  });
+});
+
+describe("POST /api/auth/login — core TOTP factor (D-04/D-07)", () => {
+  it("returns 200 { mfaRequired, factor: 'totp', challengeId, expiresAt } with no uiUrl, token or cookie", async () => {
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue(userRow());
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({ enabledAt: new Date("2026-12-20T08:00:00.000Z") }),
+    );
+
+    const res = await postLogin();
+
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual([
+      "challengeId",
+      "expiresAt",
+      "factor",
+      "mfaRequired",
+    ]);
+    expect(res.body.mfaRequired).toBe(true);
+    expect(res.body.factor).toBe("totp");
+    expect(res.body.challengeId).toMatch(/^[0-9a-f]{64}$/);
+    expect(res.body).not.toHaveProperty("uiUrl");
+    expect(res.body).not.toHaveProperty("token");
+    expect(setCookieHeader(res)).toEqual([]);
+    expect(prisma.totpChallenge.create).toHaveBeenCalledWith({
+      data: {
+        userId: USER_ID,
+        idHash: sha256(res.body.challengeId as string),
+        expiresAt: new Date(res.body.expiresAt as string),
+      },
+    });
+  });
+
+  it("returns 403 mfa_locked with retryAfterSeconds and no uiUrl when core lockout is active", async () => {
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue(userRow());
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        failedAttempts: 5,
+        windowStartedAt: new Date(Date.now() - 60_000),
+        lockoutUntil: new Date(Date.now() + 120_000),
+      }),
+    );
+
+    const res = await postLogin();
+
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("mfa_locked");
+    expect(res.body).not.toHaveProperty("uiUrl");
+    expect(res.body).not.toHaveProperty("token");
+    expect(res.body.retryAfterSeconds).toBeGreaterThanOrEqual(118);
+    expect(res.body.retryAfterSeconds).toBeLessThanOrEqual(120);
+    expect(setCookieHeader(res)).toEqual([]);
+    expect(prisma.totpChallenge.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps the unenrolled default login byte-identical ({ user, token }, no extra keys, no cookie)", async () => {
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue(userRow());
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(null);
+
+    const res = await postLogin();
+
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual(["token", "user"]);
+    expect(typeof res.body.token).toBe("string");
+    expect(res.body.user.id).toBe(USER_ID);
+    expect(setCookieHeader(res)).toEqual([]);
+  });
+});
+
+describe("POST /api/auth/mfa/verify — core challenge verification (D-09)", () => {
+  const CHALLENGE_ID = "a".repeat(64);
+
+  it("is public and rejects malformed bodies with 400 { error, details }", async () => {
+    const missing = await postVerify({ challengeId: CHALLENGE_ID });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toBe("Invalid request body");
+    expect(missing.body.details).toBeDefined();
+
+    const extra = await postVerify({
+      challengeId: CHALLENGE_ID,
+      code: "123456",
+      extra: true,
+    });
+    expect(extra.status).toBe(400);
+    expect(extra.body.error).toBe("Invalid request body");
+  });
+
+  it("returns { user, token } for a valid TOTP code and consumes the challenge", async () => {
+    const { secretBase32, secretEncrypted } = enabledSecret();
+    mockChallenge(CHALLENGE_ID);
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({ enabledAt: new Date("2026-12-20T08:00:00.000Z"), secretEncrypted }),
+    );
+
+    const res = await postVerify({
+      challengeId: CHALLENGE_ID,
+      code: currentCode(secretBase32),
+    });
+
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual(["token", "user"]);
+    expect(res.body.user.id).toBe(USER_ID);
+    expect(prisma.totpChallenge.updateMany).toHaveBeenCalledWith({
+      where: { idHash: sha256(CHALLENGE_ID), consumedAt: null },
+      data: { consumedAt: expect.any(Date) },
+    });
+  });
+
+  it("maps reused, expired and unknown challenges to flat 400 codes", async () => {
+    mockChallenge(CHALLENGE_ID, { consumedAt: new Date() });
+    const used = await postVerify({ challengeId: CHALLENGE_ID, code: "123456" });
+    expect(used.status).toBe(400);
+    expect(used.body).toEqual({ code: "challenge_used" });
+
+    mockChallenge(CHALLENGE_ID, { expiresAt: new Date(Date.now() - 1_000) });
+    const expired = await postVerify({ challengeId: CHALLENGE_ID, code: "123456" });
+    expect(expired.status).toBe(400);
+    expect(expired.body).toEqual({ code: "challenge_expired" });
+
+    (prisma.totpChallenge.findUnique as jest.Mock).mockResolvedValue(null);
+    const unknown = await postVerify({ challengeId: CHALLENGE_ID, code: "123456" });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body).toEqual({ code: "invalid_challenge" });
+  });
+
+  it("returns 400 invalid_code for a wrong TOTP code", async () => {
+    const { secretBase32, secretEncrypted } = enabledSecret();
+    mockChallenge(CHALLENGE_ID);
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({ enabledAt: new Date("2026-12-20T08:00:00.000Z"), secretEncrypted }),
+    );
+
+    const res = await postVerify({
+      challengeId: CHALLENGE_ID,
+      code: invalidCodeFor(secretBase32, USERNAME, Date.now()),
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ code: "invalid_code" });
+  });
+
+  it("accepts a recovery code once then fails on reuse", async () => {
+    const { secretEncrypted } = enabledSecret();
+    mockChallenge(CHALLENGE_ID);
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({ enabledAt: new Date("2026-12-20T08:00:00.000Z"), secretEncrypted }),
+    );
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+
+    const first = await postVerify({ challengeId: CHALLENGE_ID, code: "abcde-fghij" });
+    expect(first.status).toBe(200);
+    expect(Object.keys(first.body).sort()).toEqual(["token", "user"]);
+    expect(prisma.totpRecoveryCode.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID, codeHash: sha256("ABCDEFGHIJ"), usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
+
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+    const second = await postVerify({ challengeId: CHALLENGE_ID, code: "abcde-fghij" });
+    expect(second.status).toBe(400);
+    expect(second.body).toEqual({ code: "invalid_recovery" });
+  });
+
+  it("locks on the 5th failed attempt and returns mfa_locked before parsing the 6th", async () => {
+    const { secretEncrypted } = enabledSecret();
+    const windowStartedAt = new Date(Date.now() - 60_000);
+    mockChallenge(CHALLENGE_ID);
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        secretEncrypted,
+        failedAttempts: 4,
+        windowStartedAt,
+      }),
+    );
+
+    const fifth = await postVerify({ challengeId: CHALLENGE_ID, code: "wrongcode1" });
+    expect(fifth.status).toBe(403);
+    expect(fifth.body.code).toBe("mfa_locked");
+    expect(fifth.body.retryAfterSeconds).toBeGreaterThanOrEqual(838);
+    expect(fifth.body.retryAfterSeconds).toBeLessThanOrEqual(840);
+    expect(prisma.totpCredential.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+      data: { lockoutUntil: new Date(windowStartedAt.getTime() + 15 * 60 * 1000) },
+    });
+
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockClear();
+    (prisma.totpChallenge.updateMany as jest.Mock).mockClear();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        secretEncrypted,
+        failedAttempts: 5,
+        windowStartedAt,
+        lockoutUntil: new Date(Date.now() + 120_000),
+      }),
+    );
+
+    const sixth = await postVerify({ challengeId: CHALLENGE_ID, code: "wrongcode1" });
+    expect(sixth.status).toBe(403);
+    expect(sixth.body.code).toBe("mfa_locked");
+    expect(sixth.body.retryAfterSeconds).toBeGreaterThanOrEqual(118);
+    expect(sixth.body.retryAfterSeconds).toBeLessThanOrEqual(120);
+    expect(prisma.totpRecoveryCode.updateMany).not.toHaveBeenCalled();
+    expect(prisma.totpChallenge.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("consults the plugin LoginGuard after core success and returns the plugin envelope with uiUrl and asset cookie", async () => {
+    const { secretBase32, secretEncrypted } = enabledSecret();
+    mockChallenge(CHALLENGE_ID);
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({ enabledAt: new Date("2026-12-20T08:00:00.000Z"), secretEncrypted }),
+    );
+    const guard = jest.fn(async () => ({
+      verdict: "challenge" as const,
+      challengeId: "plugin-ch-1",
+      expiresAt: "2026-12-23T13:00:00.000Z",
+      uiUrl: "/saas-security",
+    }));
+    setLoginGuard(guard);
+
+    const res = await postVerify({
+      challengeId: CHALLENGE_ID,
+      code: currentCode(secretBase32),
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      mfaRequired: true,
+      challengeId: "plugin-ch-1",
+      expiresAt: "2026-12-23T13:00:00.000Z",
+      uiUrl: "/saas-security",
+    });
+    expect(res.body).not.toHaveProperty("token");
+    expect(guard).toHaveBeenCalledWith({ userId: USER_ID });
+    const cookies = setCookieHeader(res);
+    expect(
+      cookies.some((c) => c.startsWith("plugin_assets=") && c.includes("HttpOnly")),
+    ).toBe(true);
   });
 });
