@@ -19,7 +19,8 @@
  * that replace manual-only UAT checkpoints (`csp-app`,
  * `widget-origin-allowlist`), Phase 256's two header-preference specs
  * (`header-language-pref`, `theme-header-pref`), the Phase 263 images UAT
- * spec, and Phase 269's G-269-1 card-grid overflow guard. An undeclared extra
+ * spec, Phase 269's G-269-1 card-grid overflow guard, and Phase 277-12's
+ * 320px settings mobile-menu overflow guard. An undeclared extra
  * still fails by name.
  *
  * Three assertions:
@@ -58,6 +59,7 @@ const ADDITIVE_SPECS = Object.freeze([
   'theme-header-pref.spec.ts',
   'images-uat.spec.ts',
   'card-grid-long-name-overflow.spec.ts',
+  'settings-mobile-menu-overflow.spec.ts',
 ]);
 
 /**
