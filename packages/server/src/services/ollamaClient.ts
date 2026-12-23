@@ -191,6 +191,19 @@ function wrapWithPrivacyLedger(client: Ollama, host: string, ledgerCtx?: OllamaL
   return instrumented as unknown as Ollama;
 }
 
+function createOllama(
+  host: string,
+  opts: { timeoutMs?: number; apiKey?: string },
+): Ollama {
+  return new Ollama({
+    host, // formatHost() strips trailing slash, defaults :11434
+    fetch: fetchWithTimeout(opts.timeoutMs ?? 0),
+    headers: opts.apiKey
+      ? { Authorization: `Bearer ${opts.apiKey}` }
+      : undefined,
+  });
+}
+
 export function getOllamaClient(
   host: string,
   opts: { timeoutMs?: number; apiKey?: string } = {},
@@ -198,17 +211,19 @@ export function getOllamaClient(
   // conditional on it (every call records); it only enriches the row.
   ledgerCtx?: OllamaLedgerCtx,
 ): Ollama {
+  // Phase 280 (DLP-01, D-06): NER scans are per-document and carry a
+  // documentId. A shared pipeline:"ner" cache entry would attribute later
+  // documents to the first one, while a document-scoped cache would grow
+  // without eviction — so a documentId context gets a fresh ephemeral client
+  // and never touches the shared clients Map.
+  if (typeof ledgerCtx?.documentId === "string" && ledgerCtx.documentId.length > 0) {
+    return wrapWithPrivacyLedger(createOllama(host, opts), host, ledgerCtx);
+  }
   const ctxKey = `${ledgerCtx?.pipeline ?? ""}|${ledgerCtx?.chatId ?? ""}`;
   const key = `${host}|${opts.timeoutMs ?? 0}|${opts.apiKey ? "auth" : ""}|${ctxKey}`;
   let client = clients.get(key);
   if (!client) {
-    client = new Ollama({
-      host, // formatHost() strips trailing slash, defaults :11434
-      fetch: fetchWithTimeout(opts.timeoutMs ?? 0),
-      headers: opts.apiKey
-        ? { Authorization: `Bearer ${opts.apiKey}` }
-        : undefined,
-    });
+    client = createOllama(host, opts);
     // D-03: instrument the ollama-side calls (chat/generate/embed) on every
     // created client — the local|online split rides host + `:cloud`.
     client = wrapWithPrivacyLedger(client, host, ledgerCtx);

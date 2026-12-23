@@ -96,3 +96,43 @@ describe("getOllamaClient (92-01 D-02)", () => {
     expect(typeof wrapped.fetch).toBe("function");
   });
 });
+
+describe("getOllamaClient per-document ephemeral path (Phase 280, D-06)", () => {
+  it("returns distinct instances for repeated documentId-scoped calls", async () => {
+    const { getOllamaClient } = await loadFactory();
+    const first = getOllamaClient(HOST_A, {}, { pipeline: "ner", documentId: "doc-A" });
+    const second = getOllamaClient(HOST_A, {}, { pipeline: "ner", documentId: "doc-A" });
+    expect(second).not.toBe(first);
+  });
+
+  it("returns distinct instances for different documentIds", async () => {
+    const { getOllamaClient } = await loadFactory();
+    const docA = getOllamaClient(HOST_A, {}, { pipeline: "ner", documentId: "doc-A" });
+    const docB = getOllamaClient(HOST_A, {}, { pipeline: "ner", documentId: "doc-B" });
+    expect(docA).not.toBe(docB);
+  });
+
+  it("returns distinct instances for documentId-scoped and cached chat calls", async () => {
+    const { getOllamaClient } = await loadFactory();
+    const chat = getOllamaClient(HOST_A, {}, { pipeline: "chat", chatId: "c1" });
+    const docA = getOllamaClient(HOST_A, {}, { documentId: "doc-A" });
+    const docA2 = getOllamaClient(HOST_A, {}, { documentId: "doc-A" });
+    expect(docA).not.toBe(chat);
+    expect(docA2).not.toBe(chat);
+  });
+
+  it("keeps repeated chat calls without documentId identical", async () => {
+    const { getOllamaClient } = await loadFactory();
+    const first = getOllamaClient(HOST_A, {}, { pipeline: "chat", chatId: "c1" });
+    const second = getOllamaClient(HOST_A, {}, { pipeline: "chat", chatId: "c1" });
+    expect(second).toBe(first);
+  });
+
+  it("does not pollute the cached chat instance when a documentId-scoped call shares the key", async () => {
+    const { getOllamaClient } = await loadFactory();
+    const chatBefore = getOllamaClient(HOST_A, { timeoutMs: 1000 }, { pipeline: "chat", chatId: "c1" });
+    getOllamaClient(HOST_A, { timeoutMs: 1000 }, { pipeline: "ner", documentId: "doc-A" });
+    const chatAfter = getOllamaClient(HOST_A, { timeoutMs: 1000 }, { pipeline: "chat", chatId: "c1" });
+    expect(chatAfter).toBe(chatBefore);
+  });
+});
