@@ -896,6 +896,7 @@ describe("Phase 280 — non-streaming ledger context, bytes and NER classificati
   beforeEach(() => {
     jest.clearAllMocks();
     mockAxiosPost.mockReset();
+    mockRecordProviderCall.mockReset();
   });
 
   for (const { name, config, response } of configs) {
@@ -938,6 +939,94 @@ describe("Phase 280 — non-streaming ledger context, bytes and NER classificati
       expect(arg.ctx).toEqual(expect.objectContaining({ pipeline: "chat", chatId: "c1" }));
     });
   }
+
+  // Phase 280 (DLP-01, D-06, WR-03): a failed or timed-out non-Ollama call may
+  // already have sent chunk text to the provider, so it still records exactly
+  // one ledger row carrying statusCode from err.response?.status when numeric.
+  for (const { name, config } of configs) {
+    it(`${name} records one ledger row on an HTTP 429 failure and rethrows`, async () => {
+      mockAxiosPost.mockRejectedValue(
+        Object.assign(new Error("Rate limited"), { response: { status: 429 } }),
+      );
+
+      await expect(
+        callNonStreamingLLM(config, messages, 5000, {
+          pipeline: "ner",
+          providerId: "p1",
+          documentId: "d1",
+          isCloudModel: true,
+        }),
+      ).rejects.toThrow("Rate limited");
+
+      expect(mockRecordProviderCall).toHaveBeenCalledTimes(1);
+      const arg = mockRecordProviderCall.mock.calls[0]![0] as Record<string, unknown>;
+      expect(arg.ctx).toEqual(
+        expect.objectContaining({
+          pipeline: "ner",
+          providerId: "p1",
+          documentId: "d1",
+        }),
+      );
+      expect(arg.isCloudModel).toBe(true);
+      expect(arg.model).toBe(config.model);
+      expect(arg.statusCode).toBe(429);
+      expect(arg.bytes).toBe(expectedBytes);
+      expect(arg.payload).toBe(expectedPayload);
+      expect(arg.destinationUrl).toBe(mockAxiosPost.mock.calls[0]?.[0]);
+    });
+
+    it(`${name} records one ledger row on a timeout/network failure with undefined status`, async () => {
+      mockAxiosPost.mockRejectedValue(new Error("timeout of 5000ms exceeded"));
+
+      await expect(
+        callNonStreamingLLM(config, messages, 5000, {
+          pipeline: "ner",
+          providerId: "p1",
+          documentId: "d1",
+          isCloudModel: true,
+        }),
+      ).rejects.toThrow("timeout of 5000ms exceeded");
+
+      expect(mockRecordProviderCall).toHaveBeenCalledTimes(1);
+      const arg = mockRecordProviderCall.mock.calls[0]![0] as Record<string, unknown>;
+      expect(arg.ctx).toEqual(
+        expect.objectContaining({
+          pipeline: "ner",
+          providerId: "p1",
+          documentId: "d1",
+        }),
+      );
+      expect(arg.isCloudModel).toBe(true);
+      expect(arg.model).toBe(config.model);
+      expect(arg.statusCode).toBeUndefined();
+      expect(arg.bytes).toBe(expectedBytes);
+      expect(arg.payload).toBe(expectedPayload);
+      expect(arg.destinationUrl).toBe(mockAxiosPost.mock.calls[0]?.[0]);
+    });
+  }
+
+  it("chat-parity failure omits isCloudModel while still recording one row", async () => {
+    const openai = configs.find((c) => c.name === "openai")!;
+    mockAxiosPost.mockRejectedValue(
+      Object.assign(new Error("Rate limited"), { response: { status: 429 } }),
+    );
+
+    await expect(
+      callNonStreamingLLM(openai.config, messages, 5000, {
+        pipeline: "chat",
+        chatId: "c1",
+      }),
+    ).rejects.toThrow("Rate limited");
+
+    expect(mockRecordProviderCall).toHaveBeenCalledTimes(1);
+    const arg = mockRecordProviderCall.mock.calls[0]![0] as Record<string, unknown>;
+    expect(arg).not.toHaveProperty("isCloudModel");
+    expect(arg.ctx).toEqual(expect.objectContaining({ pipeline: "chat", chatId: "c1" }));
+    expect(arg.statusCode).toBe(429);
+    expect(arg.bytes).toBe(expectedBytes);
+    expect(arg.payload).toBe(expectedPayload);
+    expect(arg.destinationUrl).toBe(mockAxiosPost.mock.calls[0]?.[0]);
+  });
 });
 
 
