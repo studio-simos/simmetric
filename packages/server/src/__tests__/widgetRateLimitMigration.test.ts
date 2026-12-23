@@ -454,7 +454,7 @@ describe("server limiters Redis store selection (TEC-03a) — widgetRateLimitMig
     return require("../middleware/rateLimit");
   }
 
-  it("(a) REDIS_URL set → 4 RedisStores with distinct prefixes, stores wired per limiter", () => {
+  it("(a) REDIS_URL set → 6 RedisStores with distinct prefixes, stores wired per limiter", () => {
     mockEnv.REDIS_URL = "redis://localhost:6379";
     const mod = freshRateLimit();
 
@@ -463,26 +463,28 @@ describe("server limiters Redis store selection (TEC-03a) — widgetRateLimitMig
     expect(mod.widgetLeadLimiter).toBeDefined();
     expect(mod.probeRateLimiter).toBeDefined();
     expect(mod.resetLimiter).toBeDefined();
-    expect(mockRedisStoreConstructor).toHaveBeenCalledTimes(5);
+    expect(mod.mfaRateLimiter).toBeDefined();
+    expect(mockRedisStoreConstructor).toHaveBeenCalledTimes(6);
     const prefixes = mockRedisStoreConstructor.mock.calls.map(
       (c: unknown[]) => (c[0] as { prefix: string }).prefix,
     );
-    expect(prefixes).toEqual(["rl:auth:", "rl:api:", "rl:lead:", "rl:probe:", "rl:reset:"]);
+    expect(prefixes).toEqual(["rl:auth:", "rl:api:", "rl:lead:", "rl:probe:", "rl:reset:", "rl:mfa:"]);
 
-    const [authOpts, apiOpts, leadOpts, probeOpts, resetOpts] = capturedOptions as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+    const [authOpts, apiOpts, leadOpts, probeOpts, resetOpts, mfaOpts] = capturedOptions as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
     expect(authOpts.store).toBe(mockRedisStoreInstances[0]);
     expect(apiOpts.store).toBe(mockRedisStoreInstances[1]);
     expect(leadOpts.store).toBe(mockRedisStoreInstances[2]);
     expect(probeOpts.store).toBe(mockRedisStoreInstances[3]);
     expect(resetOpts.store).toBe(mockRedisStoreInstances[4]);
+    expect(mfaOpts.store).toBe(mockRedisStoreInstances[5]);
   });
 
-  it("(b) REDIS_URL absent → 5 limiters with store undefined (in-process fallback)", () => {
+  it("(b) REDIS_URL absent → 6 limiters with store undefined (in-process fallback)", () => {
     mockEnv.REDIS_URL = undefined;
     freshRateLimit();
 
     expect(mockRedisStoreConstructor).not.toHaveBeenCalled();
-    expect(capturedOptions).toHaveLength(5);
+    expect(capturedOptions).toHaveLength(6);
     for (const opts of capturedOptions) {
       expect(opts.store).toBeUndefined();
     }

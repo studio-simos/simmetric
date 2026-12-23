@@ -89,6 +89,7 @@ jest.mock("../middleware/rateLimit", () => ({
   authRateLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
   resetLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
   probeRateLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
+  mfaRateLimiter: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
 jest.mock("../services/setupProviderSeed", () => ({
