@@ -1828,6 +1828,48 @@ describe("Phase 280 DLP model route (DLP-01, D-01/D-04/D-05/D-14)", () => {
     expect(body).not.toContain(DLP_OPENAI_BASE_URL);
   });
 
+  it("CR-01: a placeholder resolving to a remote OLLAMA_BASE_URL requires opt-in (400) and accepts allowCloud true", async () => {
+    const previousOllamaBaseUrl = process.env.OLLAMA_BASE_URL;
+    process.env.OLLAMA_BASE_URL = "https://ollama.example.com:11434";
+    try {
+      (prisma.provider.findMany as jest.Mock).mockResolvedValue([
+        { ...dlpProviderRows[0]!, baseUrl: "http://ollama:11434" },
+      ]);
+      const token = generateTestToken(adminUser.id);
+
+      const refused = await request(app)
+        .put("/api/system/settings/dlp-model")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ providerId: DLP_OLLAMA_ID, model: "llama3.2", allowCloud: false });
+
+      expect(refused.status).toBe(400);
+      expect(refused.body).toEqual({
+        error: "Cloud models require explicit opt-in",
+        code: "cloud_opt_in_required",
+      });
+      expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+      expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+
+      const accepted = await request(app)
+        .put("/api/system/settings/dlp-model")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ providerId: DLP_OLLAMA_ID, model: "llama3.2", allowCloud: true });
+
+      expect(accepted.status).toBe(200);
+      expect(accepted.body.resolved).toEqual({
+        providerId: DLP_OLLAMA_ID,
+        model: "llama3.2",
+        cloud: true,
+      });
+    } finally {
+      if (previousOllamaBaseUrl === undefined) {
+        delete process.env.OLLAMA_BASE_URL;
+      } else {
+        process.env.OLLAMA_BASE_URL = previousOllamaBaseUrl;
+      }
+    }
+  });
+
   it("admin PUT unknown model gets 400 dlp_model_unresolvable and writes nothing", async () => {
     const token = generateTestToken(adminUser.id);
     const res = await request(app)

@@ -809,3 +809,74 @@ describe("listDlpModelOptions and resolveDlpModelState (D-03/D-05)", () => {
     });
   });
 });
+
+describe("CR-01 — effective destination classification", () => {
+  const ORIGINAL_OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDecrypt.mockImplementation((value: string) => `decrypted:${value}`);
+    mockIsImageEgressBlocked.mockReturnValue(false);
+    mockGetSetting.mockResolvedValue({ key: DLP_MODEL_KEY, value: "", readOnly: false });
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "prov-placeholder",
+        baseUrl: "http://ollama:11434",
+        models: [makeModel({ name: "llama3.2" })],
+      }),
+    ]);
+  });
+
+  afterEach(() => {
+    if (ORIGINAL_OLLAMA_BASE_URL === undefined) {
+      delete process.env.OLLAMA_BASE_URL;
+    } else {
+      process.env.OLLAMA_BASE_URL = ORIGINAL_OLLAMA_BASE_URL;
+    }
+  });
+
+  it("classifies a placeholder resolving to a remote OLLAMA_BASE_URL as cloud", async () => {
+    process.env.OLLAMA_BASE_URL = "https://ollama.example.com:11434";
+
+    await expect(resolveAutoDlpModel()).resolves.toBeNull();
+
+    const selection = await resolveDlpModelSelection("prov-placeholder", "llama3.2");
+    expect(selection).toMatchObject({ cloud: true });
+    expect(selection?.providerConfig).toMatchObject({
+      type: "ollama",
+      baseUrl: "https://ollama.example.com:11434",
+      isLocal: false,
+    });
+
+    const options = await listDlpModelOptions();
+    expect(options).toHaveLength(1);
+    expect(options[0]).toMatchObject({
+      providerId: "prov-placeholder",
+      model: "llama3.2",
+      cloud: true,
+    });
+
+    storedSetting({ providerId: "prov-placeholder", model: "llama3.2", allowCloud: false });
+    await expect(resolveDlpModelConfig()).resolves.toBeNull();
+  });
+
+  it("keeps local classification when the resolved placeholder destination is local", async () => {
+    process.env.OLLAMA_BASE_URL = "http://localhost:11434";
+
+    const selection = await resolveDlpModelSelection("prov-placeholder", "llama3.2");
+    expect(selection).toMatchObject({ cloud: false });
+    expect(selection?.providerConfig).toMatchObject({
+      type: "ollama",
+      baseUrl: "http://localhost:11434",
+      isLocal: true,
+    });
+
+    const options = await listDlpModelOptions();
+    expect(options).toHaveLength(1);
+    expect(options[0]).toMatchObject({ cloud: false });
+
+    const auto = await resolveAutoDlpModel();
+    expect(auto?.cloud).toBe(false);
+    expect(auto?.providerConfig.isLocal).toBe(true);
+  });
+});

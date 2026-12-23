@@ -144,6 +144,40 @@ describe("runNerOnChunk — skip and egress arms (D-05)", () => {
     );
   });
 
+  it("skips a resolved remote-placeholder cloud target when egress is blocked", async () => {
+    mockIsImageEgressBlocked.mockReturnValue(true);
+    const target: ResolvedDlpModel = {
+      providerId: "prov-ollama",
+      model: "llama3.2",
+      cloud: true,
+      providerConfig: {
+        providerId: "prov-ollama",
+        type: "ollama",
+        baseUrl: "https://ollama.example.com:11434",
+        apiKey: null,
+        model: "llama3.2",
+        displayName: null,
+        temperature: 0,
+        isLocal: false,
+      },
+    };
+
+    const result = await runNerOnChunk("Mario Rossi", target, {
+      documentId: "d1",
+    });
+
+    expect(result).toEqual([]);
+    expect(mockGetOllamaClient).not.toHaveBeenCalled();
+    expect(mockCallNonStreamingLLM).not.toHaveBeenCalled();
+    expect(mockWarn).toHaveBeenCalledWith(
+      expect.stringContaining("egress"),
+      expect.objectContaining({
+        providerId: "prov-ollama",
+        model: "llama3.2",
+      }),
+    );
+  });
+
   it("cloud Ollama target (:cloud) with egress blocked is also skipped", async () => {
     mockIsImageEgressBlocked.mockReturnValue(true);
     const target = ollamaTarget({ cloud: true });
