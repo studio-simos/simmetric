@@ -449,16 +449,25 @@ export async function scanDocument(documentId: string): Promise<void> {
           documentId: doc.id,
         });
         for (const entry of nerEntries) {
-          const at = chunk.chunkText.indexOf(entry.text);
-          if (at < 0) continue; // runNerOnChunk already guards; belt-and-braces
-          matches.push({
-            matchedText: entry.text,
-            type: entry.entityClass,
-            entityClass: entry.entityClass,
-            index: offsetBase + at,
-            confidence: "high",
-            source: "ner",
-          });
+          // CR-02 / Gap 3: postCheckNerEntries emits ONE entry per distinct
+          // (entityClass, text), so expand it to EVERY non-overlapping literal
+          // occurrence in the chunk. Literal indexOf keeps the D-07 exact
+          // verbatim-substring contract (no case folding, no fuzzy match).
+          if (entry.text.length === 0) continue;
+          let from = 0;
+          while (from < chunk.chunkText.length) {
+            const at = chunk.chunkText.indexOf(entry.text, from);
+            if (at < 0) break; // runNerOnChunk already guards; belt-and-braces
+            matches.push({
+              matchedText: entry.text,
+              type: entry.entityClass,
+              entityClass: entry.entityClass,
+              index: offsetBase + at,
+              confidence: "high",
+              source: "ner",
+            });
+            from = at + entry.text.length;
+          }
         }
       }
 
