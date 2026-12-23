@@ -30,7 +30,7 @@ import {
   resetFailures,
   validateTotpCodeForUser,
   consumeRecoveryCode,
-  type AttemptClaim,
+  verifyReauth,
   type TotpCredentialRecord,
 } from "./mfaService";
 
@@ -40,6 +40,7 @@ export {
   checkLockoutBeforeCode,
   claimAttempt,
   resetFailures,
+  verifyReauth,
 };
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -124,11 +125,11 @@ export async function createChallenge(
   return { ok: true, challengeId, expiresAt: expiresAt.toISOString() };
 }
 
-async function lockAccount(
+async function lockAccountResult(
   userId: string,
   windowStartedAt: Date,
   now: Date,
-): Promise<VerifyChallengeResult> {
+): Promise<VerifyCodeResult> {
   const lockoutUntil = new Date(windowStartedAt.getTime() + LOCKOUT_WINDOW_MS);
   await prisma.totpCredential.updateMany({
     where: { userId },
@@ -139,11 +140,57 @@ async function lockAccount(
   return { ok: false, code: "mfa_locked", retryAfterSeconds: seconds };
 }
 
+export type VerifyCodeResult =
+  | { ok: true }
+  | { ok: false; code: "invalid_code" | "invalid_recovery" }
+  | { ok: false; code: "mfa_locked"; retryAfterSeconds: number };
+
+/**
+ * D-09/D-12/D-13/D-14: shared code-verification orchestration used by login
+ * challenge verification and re-authentication. Exact order: lockout BEFORE
+ * code parsing → atomic attempt claim → TOTP (6 digits) or recovery code →
+ * reset counters on success, persist the 5th-failure lockout otherwise.
+ */
+export async function verifyCodeWithLockout(
+  userId: string,
+  code: string,
+  now: Date = new Date(),
+): Promise<VerifyCodeResult> {
+  const locked = await checkLockoutBeforeCode(userId, now);
+  if (locked) {
+    return { ok: false, code: "mfa_locked", retryAfterSeconds: locked.retryAfterSeconds };
+  }
+
+  const attempt = await claimAttempt(userId, now);
+  if (attempt.attemptNumber > LOCKOUT_MAX_ATTEMPTS) {
+    return lockAccountResult(userId, attempt.windowStartedAt, now);
+  }
+
+  const trimmedCode = code.trim();
+  let failure: "invalid_code" | "invalid_recovery" | null = null;
+  if (TOTP_CODE_PATTERN.test(trimmedCode)) {
+    const totp = await validateTotpCodeForUser(userId, trimmedCode, now);
+    if (!totp.ok) failure = "invalid_code";
+  } else {
+    const recovery = await consumeRecoveryCode(userId, trimmedCode, now);
+    if (!recovery.ok) failure = "invalid_recovery";
+  }
+
+  if (failure === null) {
+    await resetFailures(userId);
+    return { ok: true };
+  }
+
+  if (attempt.attemptNumber >= LOCKOUT_MAX_ATTEMPTS) {
+    return lockAccountResult(userId, attempt.windowStartedAt, now);
+  }
+  return { ok: false, code: failure };
+}
+
 async function finishSuccess(
   challenge: TotpChallengeRecord,
   now: Date,
 ): Promise<VerifyChallengeResult> {
-  await resetFailures(challenge.userId);
   const consumed = await prisma.totpChallenge.updateMany({
     where: { idHash: challenge.idHash, consumedAt: null },
     data: { consumedAt: now },
@@ -154,29 +201,11 @@ async function finishSuccess(
   return { ok: true, userId: challenge.userId };
 }
 
-async function failAttempt(
-  challenge: TotpChallengeRecord,
-  attempt: AttemptClaim,
-  failureCode: "invalid_code" | "invalid_recovery",
-  now: Date,
-): Promise<VerifyChallengeResult> {
-  await prisma.totpChallenge
-    .updateMany({
-      where: { idHash: challenge.idHash },
-      data: { attempts: { increment: 1 } },
-    })
-    .catch(() => undefined);
-
-  if (attempt.attemptNumber >= LOCKOUT_MAX_ATTEMPTS) {
-    return lockAccount(challenge.userId, attempt.windowStartedAt, now);
-  }
-  return { ok: false, code: failureCode };
-}
-
 /**
  * D-09/D-12/D-13/D-14: verify a login challenge. Exact order:
- * challenge lookup → consumed/expired → credential load → lockout BEFORE code
- * parsing → atomic attempt claim → code validation → atomic consume.
+ * challenge lookup → consumed/expired → credential load → shared
+ * verifyCodeWithLockout (lockout BEFORE code parsing → attempt claim → code
+ * validation) → atomic consume.
  */
 export async function verifyChallenge(
   input: { challengeId: string; code: string },
@@ -204,28 +233,17 @@ export async function verifyChallenge(
       return { ok: false, code: "invalid_code" };
     }
 
-    const locked = await checkLockoutBeforeCode(challenge.userId, now);
-    if (locked) {
-      return { ok: false, code: "mfa_locked", retryAfterSeconds: locked.retryAfterSeconds };
-    }
-
-    const attempt = await claimAttempt(challenge.userId, now);
-    if (attempt.attemptNumber > LOCKOUT_MAX_ATTEMPTS) {
-      return lockAccount(challenge.userId, attempt.windowStartedAt, now);
-    }
-
-    const trimmedCode = input.code.trim();
-    if (TOTP_CODE_PATTERN.test(trimmedCode)) {
-      const totp = await validateTotpCodeForUser(challenge.userId, trimmedCode, now);
-      if (!totp.ok) {
-        return failAttempt(challenge, attempt, "invalid_code", now);
+    const verified = await verifyCodeWithLockout(challenge.userId, input.code, now);
+    if (!verified.ok) {
+      if (verified.code === "invalid_code" || verified.code === "invalid_recovery") {
+        await prisma.totpChallenge
+          .updateMany({
+            where: { idHash: challenge.idHash },
+            data: { attempts: { increment: 1 } },
+          })
+          .catch(() => undefined);
       }
-      return finishSuccess(challenge, now);
-    }
-
-    const recovery = await consumeRecoveryCode(challenge.userId, trimmedCode, now);
-    if (!recovery.ok) {
-      return failAttempt(challenge, attempt, "invalid_recovery", now);
+      return verified;
     }
     return finishSuccess(challenge, now);
   } catch (err: unknown) {

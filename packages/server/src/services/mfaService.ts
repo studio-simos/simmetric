@@ -512,3 +512,56 @@ export async function verifyReauth(
   await resetFailures(userId);
   return { ok: true };
 }
+
+// ===== management mutations (D-10/D-12) =====
+
+/**
+ * D-10/D-12: disable TOTP for a user. One transaction clears every secret,
+ * activation, replay and lockout/counter column and deletes all recovery
+ * codes, leaving the account in the byte-identical default state.
+ */
+export async function disableMfa(
+  userId: string,
+  now: Date = new Date(),
+): Promise<{ ok: true }> {
+  void now;
+  await prisma.$transaction(async (tx) => {
+    await tx.totpCredential.update({
+      where: { userId },
+      data: {
+        secretEncrypted: null,
+        pendingSecretEncrypted: null,
+        setupExpiresAt: null,
+        enabledAt: null,
+        lastTotpCounter: null,
+        windowStartedAt: null,
+        lockoutUntil: null,
+        failedAttempts: 0,
+      },
+    });
+    await tx.totpRecoveryCode.deleteMany({ where: { userId } });
+  });
+  return { ok: true };
+}
+
+/**
+ * D-10/D-12: replace all recovery codes with exactly 10 new hashed codes in
+ * one transaction. The active secret and replay counter are untouched; old
+ * codes stop working immediately and the new ones are returned once.
+ */
+export async function regenerateRecoveryCodes(
+  userId: string,
+  now: Date = new Date(),
+): Promise<{ recoveryCodes: string[] }> {
+  void now;
+  const recoveryCodes = generateRecoveryCodes();
+  const codeRows = recoveryCodes.map((recoveryCode) => ({
+    userId,
+    codeHash: hashRecoveryCode(recoveryCode),
+  }));
+  await prisma.$transaction(async (tx) => {
+    await tx.totpRecoveryCode.deleteMany({ where: { userId } });
+    await tx.totpRecoveryCode.createMany({ data: codeRows });
+  });
+  return { recoveryCodes };
+}

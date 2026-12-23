@@ -1206,3 +1206,320 @@ describe("POST /api/auth/mfa/enroll/start|confirm — enrollmentToken path (D-18
     expect(guard).not.toHaveBeenCalled();
   });
 });
+
+describe("POST /api/auth/mfa/disable and /mfa/recovery-codes/regenerate (D-10/D-12/D-13/D-21)", () => {
+  function postDisable(body: Record<string, unknown>, withAuth = true) {
+    const req = request(buildApp()).post("/api/auth/mfa/disable");
+    if (withAuth) req.set("Authorization", `Bearer ${TOKEN}`);
+    return req.send(body);
+  }
+
+  function postRegenerate(body: Record<string, unknown>, withAuth = true) {
+    const req = request(buildApp()).post("/api/auth/mfa/recovery-codes/regenerate");
+    if (withAuth) req.set("Authorization", `Bearer ${TOKEN}`);
+    return req.send(body);
+  }
+
+  function enabledCredential(overrides: Record<string, unknown> = {}) {
+    const secret = generateTotpSecret();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        secretEncrypted: encrypt(secret.base32),
+        ...overrides,
+      }),
+    );
+    return secret;
+  }
+
+  it("returns 401 without a session on both routes", async () => {
+    expect((await postDisable({ password: PASSWORD, code: "123456" }, false)).status).toBe(401);
+    expect((await postRegenerate({ password: PASSWORD, code: "123456" }, false)).status).toBe(401);
+  });
+
+  it("rejects malformed bodies with 400 { error, details } and mutates nothing", async () => {
+    const extra = await postDisable({ password: PASSWORD, code: "123456", extra: true });
+    expect(extra.status).toBe(400);
+    expect(extra.body.error).toBe("Invalid request body");
+    expect(extra.body.details).toBeDefined();
+
+    const missingCode = await postRegenerate({ password: PASSWORD });
+    expect(missingCode.status).toBe(400);
+    expect(missingCode.body.error).toBe("Invalid request body");
+    expect(prisma.totpCredential.update).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.createMany).not.toHaveBeenCalled();
+  });
+
+  it("wrong password on disable returns 400 invalid_password and leaves state untouched", async () => {
+    enabledCredential();
+    const res = await postDisable({ password: "wrong-password", code: "123456" });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ code: "invalid_password" });
+    expect(prisma.totpCredential.update).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.deleteMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("wrong current TOTP code on disable returns 400 invalid_code and leaves state untouched", async () => {
+    const secret = generateTotpSecret();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        secretEncrypted: encrypt(secret.base32),
+      }),
+    );
+    const wrong = invalidCodeFor(secret.base32, USERNAME, Date.now());
+
+    const res = await postDisable({ password: PASSWORD, code: wrong });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ code: "invalid_code" });
+    expect(prisma.totpCredential.update).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.deleteMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("consumed/unknown recovery code on regenerate returns 400 invalid_recovery and writes nothing", async () => {
+    enabledCredential();
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+
+    const res = await postRegenerate({ password: PASSWORD, code: "abcde-fghij" });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ code: "invalid_recovery" });
+    expect(prisma.totpRecoveryCode.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.createMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("locked account returns 403 mfa_locked before password/code checks and mutates nothing", async () => {
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        lockoutUntil: new Date(Date.now() + 120_000),
+        failedAttempts: 5,
+        windowStartedAt: new Date(Date.now() - 60_000),
+      }),
+    );
+
+    const res = await postDisable({ password: "wrong-password", code: "123456" });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("mfa_locked");
+    expect(res.body.retryAfterSeconds).toBeGreaterThanOrEqual(118);
+    expect(res.body.retryAfterSeconds).toBeLessThanOrEqual(120);
+    expect(prisma.totpCredential.update).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.deleteMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+
+    const passwordSelectCalls = (prisma.user.findUnique as jest.Mock).mock.calls.filter(
+      (call: Array<{ select?: Record<string, unknown> }>) =>
+        Boolean(call[0]?.select && "passwordHash" in call[0].select),
+    );
+    expect(passwordSelectCalls).toHaveLength(0);
+  });
+
+  it("shares lockout counters with login verify: four failed verify attempts plus one failed re-auth locks the fifth", async () => {
+    const secret = generateTotpSecret();
+    const windowStartedAt = new Date(Date.now() - 60_000);
+    const enabledRow = credentialRow({
+      enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+      secretEncrypted: encrypt(secret.base32),
+      failedAttempts: 3,
+      windowStartedAt,
+    });
+    const challengeId = "8".repeat(64);
+    mockChallenge(challengeId);
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(enabledRow);
+
+    const wrongCode = invalidCodeFor(secret.base32, USERNAME, Date.now());
+    const verifyRes = await postVerify({ challengeId, code: wrongCode });
+    expect(verifyRes.status).toBe(400);
+    expect(verifyRes.body).toEqual({ code: "invalid_code" });
+    expect(prisma.totpCredential.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: USER_ID,
+        failedAttempts: 3,
+        windowStartedAt: { gt: expect.any(Date) },
+      },
+      data: { failedAttempts: 4 },
+    });
+
+    // Same shared row now at 4 failures → the next re-auth failure locks.
+    (prisma.totpCredential.updateMany as jest.Mock).mockClear();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        secretEncrypted: encrypt(secret.base32),
+        failedAttempts: 4,
+        windowStartedAt,
+      }),
+    );
+
+    const disableRes = await postDisable({ password: "wrong-password", code: "123456" });
+    expect(disableRes.status).toBe(403);
+    expect(disableRes.body.code).toBe("mfa_locked");
+    expect(disableRes.body.retryAfterSeconds).toBeGreaterThanOrEqual(838);
+    expect(disableRes.body.retryAfterSeconds).toBeLessThanOrEqual(840);
+    expect(prisma.totpCredential.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+      data: { lockoutUntil: new Date(windowStartedAt.getTime() + 15 * 60 * 1000) },
+    });
+    expect(prisma.totpCredential.update).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("successful disable clears every column, deletes recovery codes, audits empty metadata and status reports inactive", async () => {
+    const secret = enabledCredential({ lastTotpCounter: 42, failedAttempts: 2 });
+    const code = currentCode(secret.base32);
+
+    const res = await postDisable({ password: PASSWORD, code });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+
+    expect(prisma.totpCredential.update).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+      data: {
+        secretEncrypted: null,
+        pendingSecretEncrypted: null,
+        setupExpiresAt: null,
+        enabledAt: null,
+        lastTotpCounter: null,
+        windowStartedAt: null,
+        lockoutUntil: null,
+        failedAttempts: 0,
+      },
+    });
+    expect(prisma.totpRecoveryCode.deleteMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+    });
+    expect(logEvent).toHaveBeenCalledWith("user", USER_ID, "mfa.disabled", null, {});
+    expect(prisma.totpCredential.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+      data: { failedAttempts: 0, windowStartedAt: null, lockoutUntil: null },
+    });
+
+    // After disable the account presents the default inactive status.
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.totpRecoveryCode.count as jest.Mock).mockResolvedValue(0);
+    const status = await authed("get", "/api/auth/mfa/status");
+    expect(status.status).toBe(200);
+    expect(status.body).toEqual({
+      enabled: false,
+      enabledAt: null,
+      pendingEnrollment: false,
+      recoveryCodesRemaining: 0,
+      lockedUntil: null,
+    });
+  });
+
+  it("successful disable accepts an unused recovery code once", async () => {
+    enabledCredential();
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+
+    const res = await postDisable({ password: PASSWORD, code: "abcde-fghij" });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+    expect(prisma.totpRecoveryCode.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID, codeHash: sha256("ABCDEFGHIJ"), usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
+    expect(prisma.totpCredential.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("successful regenerate returns 10 new codes, replaces all old hashes and audits empty metadata", async () => {
+    const secret = enabledCredential();
+    const code = currentCode(secret.base32);
+
+    const res = await postRegenerate({ password: PASSWORD, code });
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body)).toEqual(["recoveryCodes"]);
+    const recoveryCodes = res.body.recoveryCodes as string[];
+    expect(recoveryCodes).toHaveLength(10);
+    expect(new Set(recoveryCodes).size).toBe(10);
+    for (const recoveryCode of recoveryCodes) {
+      expect(recoveryCode).toMatch(/^[A-Z2-7]{5}-[A-Z2-7]{5}$/);
+    }
+
+    expect(prisma.totpRecoveryCode.deleteMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+    });
+    const createManyArgs = (prisma.totpRecoveryCode.createMany as jest.Mock).mock.calls[0][0] as {
+      data: Array<{ userId: string; codeHash: string }>;
+    };
+    expect(createManyArgs.data).toHaveLength(10);
+    createManyArgs.data.forEach((row, index) => {
+      expect(row.userId).toBe(USER_ID);
+      expect(row.codeHash).toBe(sha256(recoveryCodes[index]!.replace("-", "")));
+    });
+    expect(prisma.totpCredential.update).not.toHaveBeenCalled();
+    expect(logEvent).toHaveBeenCalledWith("user", USER_ID, "mfa.recovery_regenerated", null, {});
+  });
+
+  it("regeneration invalidates old codes while new codes work once", async () => {
+    const secret = enabledCredential();
+    const regenerated = await postRegenerate({
+      password: PASSWORD,
+      code: currentCode(secret.base32),
+    });
+    expect(regenerated.status).toBe(200);
+    const newCodes = regenerated.body.recoveryCodes as string[];
+
+    // Old code no longer matches any stored hash → invalid_recovery.
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+    const oldCode = await authed("post", "/api/auth/mfa/enroll/start").send({
+      password: PASSWORD,
+      code: "zzzzz-zzzzz",
+    });
+    expect(oldCode.status).toBe(400);
+    expect(oldCode.body).toEqual({ code: "invalid_recovery" });
+
+    // New code matches once → success, then reuse fails.
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+    const firstNew = await authed("post", "/api/auth/mfa/enroll/start").send({
+      password: PASSWORD,
+      code: newCodes[0],
+    });
+    expect(firstNew.status).toBe(200);
+    (prisma.totpRecoveryCode.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+    const reuseNew = await authed("post", "/api/auth/mfa/enroll/start").send({
+      password: PASSWORD,
+      code: newCodes[0],
+    });
+    expect(reuseNew.status).toBe(400);
+    expect(reuseNew.body).toEqual({ code: "invalid_recovery" });
+  });
+
+  it("failed regenerate (wrong code) leaves every old recovery code intact", async () => {
+    const secret = generateTotpSecret();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        secretEncrypted: encrypt(secret.base32),
+      }),
+    );
+    const wrong = invalidCodeFor(secret.base32, USERNAME, Date.now());
+
+    const res = await postRegenerate({ password: PASSWORD, code: wrong });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ code: "invalid_code" });
+    expect(prisma.totpRecoveryCode.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.totpRecoveryCode.createMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  it("successful re-auth resets shared failure counters", async () => {
+    const secret = enabledCredential({
+      failedAttempts: 2,
+      windowStartedAt: new Date(Date.now() - 30_000),
+    });
+
+    const res = await postRegenerate({
+      password: PASSWORD,
+      code: currentCode(secret.base32),
+    });
+    expect(res.status).toBe(200);
+    expect(prisma.totpCredential.updateMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+      data: { failedAttempts: 0, windowStartedAt: null, lockoutUntil: null },
+    });
+  });
+});

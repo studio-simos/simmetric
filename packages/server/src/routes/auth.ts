@@ -53,6 +53,8 @@ import {
   startEnrollment,
   confirmEnrollment,
   verifyReauth,
+  disableMfa,
+  regenerateRecoveryCodes,
 } from "../services/mfaService";
 // Phase 279 (SEC-02, D-07/D-08/D-09/D-12/D-13/D-14): login challenge verify.
 import { verifyChallenge } from "../services/mfaChallengeService";
@@ -67,6 +69,8 @@ import {
   mfaEnrollStartRequestSchema,
   mfaEnrollConfirmRequestSchema,
   mfaVerifyRequestSchema,
+  mfaDisableRequestSchema,
+  mfaRegenerateRecoveryCodesRequestSchema,
   resetPasswordSchema,
   setInitialPasswordSchema,
   getOidcProviderFromDiscoveryUrl,
@@ -1117,6 +1121,75 @@ router.post("/mfa/enroll/confirm", enrollmentTokenOrSessionAuth, async (req, res
       }
       throw err;
     }
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+// ===== Phase 279 (SEC-03, D-10/D-12/D-13/D-21) — re-authenticated management =====
+
+/**
+ * Shared re-auth + refusal mapping for the management mutations: password
+ * plus a current TOTP or unused recovery code, lockout checked first, shared
+ * lockout counters. Never logs password, code, secret or recovery codes.
+ */
+async function reauthForManagement(
+  res: Response,
+  userId: string,
+  password: string,
+  code: string,
+): Promise<boolean> {
+  const reauth = await verifyReauth(userId, password, code, new Date(), {
+    requireEnabled: true,
+  });
+  if (reauth.ok) return true;
+  if (reauth.code === "mfa_locked") {
+    res.status(403).json({ code: "mfa_locked", retryAfterSeconds: reauth.retryAfterSeconds });
+    return false;
+  }
+  res.status(400).json({ code: reauth.code });
+  return false;
+}
+
+// POST /api/auth/mfa/disable — password + current code, then one transaction
+// clears every secret/activation/lockout/counter column and recovery codes.
+router.post("/mfa/disable", authMiddleware, async (req, res) => {
+  const parsed = mfaDisableRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  try {
+    const userId = req.userId!;
+    if (!(await reauthForManagement(res, userId, parsed.data.password, parsed.data.code))) {
+      return;
+    }
+    await disableMfa(userId);
+    await logEvent("user", userId, "mfa.disabled", null, {});
+    res.json({ ok: true });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+// POST /api/auth/mfa/recovery-codes/regenerate — password + current code,
+// then one transaction replaces all recovery codes with 10 new hashed codes.
+router.post("/mfa/recovery-codes/regenerate", authMiddleware, async (req, res) => {
+  const parsed = mfaRegenerateRecoveryCodesRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  try {
+    const userId = req.userId!;
+    if (!(await reauthForManagement(res, userId, parsed.data.password, parsed.data.code))) {
+      return;
+    }
+    const result = await regenerateRecoveryCodes(userId);
+    await logEvent("user", userId, "mfa.recovery_regenerated", null, {});
+    res.json({ recoveryCodes: result.recoveryCodes });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
