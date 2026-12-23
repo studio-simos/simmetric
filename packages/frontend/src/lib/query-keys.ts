@@ -168,6 +168,10 @@ export const queryKeys = {
     /** Every installation setting the caller may read (`/system/settings`). */
     all: ["systemSettings"] as const,
   },
+  /** Phase 279 (SEC-03): core TOTP state of the signed-in caller. */
+  mfa: {
+    status: ["mfa", "status"] as const,
+  },
   quota: {
     /** The caller's own spend and storage (`/quota/me`). */
     me: ["quota", "me"] as const,
