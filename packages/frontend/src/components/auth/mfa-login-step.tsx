@@ -179,6 +179,16 @@ export function MfaLoginStep({
         </p>
       ) : null}
 
+      {pending ? (
+        <span role="status" className="sr-only">
+          {t("auth.mfa.login.verifying")}
+        </span>
+      ) : null}
+
+      <Button type="button" variant="ghost" size="sm" className="self-start" onClick={toggleMode} disabled={pending}>
+        {mode === "totp" ? t("auth.mfa.login.useRecovery") : t("auth.mfa.login.useTotp")}
+      </Button>
+
       <Button
         type="submit"
         className="w-full"
@@ -189,9 +199,6 @@ export function MfaLoginStep({
       </Button>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={toggleMode} disabled={pending}>
-          {mode === "totp" ? t("auth.mfa.login.useRecovery") : t("auth.mfa.login.useTotp")}
-        </Button>
         <Button type="button" variant="ghost" size="sm" onClick={onBack} disabled={pending}>
           {t("auth.mfa.login.back")}
         </Button>

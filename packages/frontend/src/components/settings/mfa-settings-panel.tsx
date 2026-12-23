@@ -412,6 +412,7 @@ export function MfaSettingsPanel() {
                 id="mfa-enable-password"
                 type="password"
                 autoComplete="current-password"
+                autoFocus
                 value={enablePassword}
                 onChange={(event) => setEnablePassword(event.target.value)}
                 disabled={startEnrollment.isPending}
@@ -565,18 +566,21 @@ export function MfaSettingsPanel() {
         }}
       >
         <DialogContent className="max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t("settings.mfa.regenerate.title")}</DialogTitle>
-            <DialogDescription>{t("settings.mfa.regenerate.description")}</DialogDescription>
-          </DialogHeader>
           {regenerateCodes !== null ? (
-            <RecoveryCodesPanel
-              codes={regenerateCodes}
-              primaryLabel={t("mfa.recovery.done")}
-              onDone={finishRegenerate}
-            />
+            <>
+              <DialogTitle className="sr-only">{t("settings.mfa.regenerate.title")}</DialogTitle>
+              <RecoveryCodesPanel
+                codes={regenerateCodes}
+                primaryLabel={t("mfa.recovery.done")}
+                onDone={finishRegenerate}
+              />
+            </>
           ) : (
             <>
+              <DialogHeader>
+                <DialogTitle>{t("settings.mfa.regenerate.title")}</DialogTitle>
+                <DialogDescription>{t("settings.mfa.regenerate.description")}</DialogDescription>
+              </DialogHeader>
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="mfa-regenerate-password">{t("login.password")}</Label>
