@@ -49,7 +49,7 @@ import request from "supertest";
 import bcrypt from "bcryptjs";
 import prisma from "../utils/prisma";
 import authRouter from "../routes/auth";
-import { generateToken } from "../services/authService";
+import { generateToken, createEnrollmentToken, verifyToken } from "../services/authService";
 import { logEvent } from "../services/eventLogService";
 import { encrypt, decrypt } from "../services/encryptionService";
 import { sha256 } from "../services/resetTokenService";
@@ -854,5 +854,355 @@ describe("POST /api/auth/mfa/verify — core challenge verification (D-09)", () 
     expect(
       cookies.some((c) => c.startsWith("plugin_assets=") && c.includes("HttpOnly")),
     ).toBe(true);
+  });
+});
+
+describe("POST /api/auth/mfa/enroll/start|confirm — enrollmentToken path (D-18)", () => {
+  async function makeEnrollmentToken(now: Date = new Date()) {
+    (prisma.totpChallenge.create as jest.Mock).mockClear();
+    const created = await createEnrollmentToken(USER_ID, now);
+    const idHash = sha256(`mfa_enroll:${created.token}`);
+    const row: {
+      id: string;
+      userId: string;
+      idHash: string;
+      expiresAt: Date;
+      attempts: number;
+      consumedAt: Date | null;
+      createdAt: Date;
+    } = {
+      id: "enroll-1",
+      userId: USER_ID,
+      idHash,
+      expiresAt: new Date(created.expiresAt),
+      attempts: 0,
+      consumedAt: null,
+      createdAt: new Date(),
+    };
+    (prisma.totpChallenge.findUnique as jest.Mock).mockResolvedValue(row);
+    return { ...created, idHash, row };
+  }
+
+  function pendingCredential() {
+    const secret = generateTotpSecret();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        pendingSecretEncrypted: encrypt(secret.base32),
+        setupExpiresAt: new Date(Date.now() + 60_000),
+      }),
+    );
+    return secret;
+  }
+
+  function postEnroll(path: string, body: Record<string, unknown>) {
+    return request(buildApp()).post(path).send(body);
+  }
+
+  it("start and confirm succeed with a valid enrollmentToken and no Authorization header", async () => {
+    const { token } = await makeEnrollmentToken();
+    const start = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: PASSWORD,
+    });
+    expect(start.status).toBe(200);
+    expect(Object.keys(start.body).sort()).toEqual(["expiresAt", "manualKey", "otpauthUri"]);
+
+    const secret = pendingCredential();
+    const confirm = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(confirm.status).toBe(200);
+    expect(Object.keys(confirm.body).sort()).toEqual(["recoveryCodes", "token", "user"]);
+    expect(confirm.body.recoveryCodes).toHaveLength(10);
+    expect(verifyToken(confirm.body.token as string).userId).toBe(USER_ID);
+  });
+
+  it("confirm returns { recoveryCodes, user, token } and the minted session token opens /api/auth/me", async () => {
+    const { token } = await makeEnrollmentToken();
+    const secret = pendingCredential();
+    const confirm = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(confirm.status).toBe(200);
+    expect(confirm.body.user.id).toBe(USER_ID);
+
+    const me = await request(buildApp())
+      .get("/api/auth/me")
+      .set("Authorization", `Bearer ${confirm.body.token as string}`);
+    expect(me.status).toBe(200);
+    expect(me.body.id).toBe(USER_ID);
+  });
+
+  it("token-path confirm where the plugin guard challenges returns 200 plugin envelope plus 10 recoveryCodes and the asset cookie", async () => {
+    const { token } = await makeEnrollmentToken();
+    const secret = pendingCredential();
+    setLoginGuard(async () => ({
+      verdict: "challenge" as const,
+      challengeId: "plugin-ch-1",
+      expiresAt: "2026-12-23T13:00:00.000Z",
+      uiUrl: "/saas-security",
+    }));
+
+    const res = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.mfaRequired).toBe(true);
+    expect(res.body.challengeId).toBe("plugin-ch-1");
+    expect(res.body.expiresAt).toBe("2026-12-23T13:00:00.000Z");
+    expect(res.body.uiUrl).toBe("/saas-security");
+    expect(res.body.recoveryCodes).toHaveLength(10);
+    expect(res.body).not.toHaveProperty("token");
+    expect(
+      setCookieHeader(res).some((c) => c.startsWith("plugin_assets=") && c.includes("HttpOnly")),
+    ).toBe(true);
+  });
+
+  it("token-path confirm where the plugin guard locks returns 403 with retryAfterSeconds, uiUrl and 10 recoveryCodes", async () => {
+    const { token } = await makeEnrollmentToken();
+    const secret = pendingCredential();
+    setLoginGuard(async () => ({
+      verdict: "deny" as const,
+      code: "mfa_locked" as const,
+      retryAfterSeconds: 900,
+      uiUrl: "/saas-security",
+    }));
+
+    const res = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("mfa_locked");
+    expect(res.body.retryAfterSeconds).toBe(900);
+    expect(res.body.uiUrl).toBe("/saas-security");
+    expect(res.body.recoveryCodes).toHaveLength(10);
+    expect(res.body).not.toHaveProperty("token");
+  });
+
+  it("token-path confirm where the plugin guard is unavailable returns 503 with uiUrl and 10 recoveryCodes", async () => {
+    const { token } = await makeEnrollmentToken();
+    const secret = pendingCredential();
+    setLoginGuard(async () => {
+      throw new Error("guard down");
+    });
+
+    const res = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe("mfa_unavailable");
+    expect(res.body.uiUrl).toBe("/login");
+    expect(res.body.recoveryCodes).toHaveLength(10);
+    expect(res.body).not.toHaveProperty("token");
+  });
+
+  it("after confirm consumption the same token fails start and confirm with 400 invalid_enrollment_token", async () => {
+    const { token, idHash, row } = await makeEnrollmentToken();
+    const secret = pendingCredential();
+    const confirm = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(confirm.status).toBe(200);
+    expect(prisma.totpChallenge.updateMany).toHaveBeenCalledWith({
+      where: { idHash, consumedAt: null, expiresAt: { gt: expect.any(Date) } },
+      data: { consumedAt: expect.any(Date) },
+    });
+
+    row.consumedAt = new Date();
+    (prisma.totpChallenge.findUnique as jest.Mock).mockResolvedValue(row);
+
+    const startAgain = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: PASSWORD,
+    });
+    expect(startAgain.status).toBe(400);
+    expect(startAgain.body).toEqual({ code: "invalid_enrollment_token" });
+
+    const confirmAgain = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(confirmAgain.status).toBe(400);
+    expect(confirmAgain.body).toEqual({ code: "invalid_enrollment_token" });
+  });
+
+  it("confirm refuses with 400 invalid_enrollment_token when the atomic consume loses", async () => {
+    const { token } = await makeEnrollmentToken();
+    const secret = pendingCredential();
+    (prisma.totpChallenge.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+
+    const res = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: currentCode(secret.base32),
+    });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ code: "invalid_enrollment_token" });
+    expect(res.body).not.toHaveProperty("recoveryCodes");
+    expect(res.body).not.toHaveProperty("token");
+  });
+
+  it("an expired enrollmentToken fails with 400 invalid_enrollment_token", async () => {
+    const past = new Date(Date.now() - 11 * 60 * 1000);
+    const { token } = await makeEnrollmentToken(past);
+    // Keep the JWT itself valid (jwt.sign uses real time) while the stored
+    // expiry is in the past.
+    (prisma.totpChallenge.findUnique as jest.Mock).mockResolvedValue({
+      userId: USER_ID,
+      idHash: sha256(`mfa_enroll:${token}`),
+      expiresAt: new Date(Date.now() - 60_000),
+      consumedAt: null,
+    });
+
+    const start = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: PASSWORD,
+    });
+    expect(start.status).toBe(400);
+    expect(start.body).toEqual({ code: "invalid_enrollment_token" });
+
+    const confirm = await postEnroll("/api/auth/mfa/enroll/confirm", {
+      enrollmentToken: token,
+      code: "123456",
+    });
+    expect(confirm.status).toBe(400);
+    expect(confirm.body).toEqual({ code: "invalid_enrollment_token" });
+  });
+
+  it("the enrollmentToken used as Bearer on /api/auth/me returns 401", async () => {
+    const { token } = await makeEnrollmentToken();
+    const res = await request(buildApp())
+      .get("/api/auth/me")
+      .set("Authorization", `Bearer ${token}`);
+    expect(res.status).toBe(401);
+  });
+
+  it("start with a valid token does not consume it (a second start succeeds)", async () => {
+    const { token } = await makeEnrollmentToken();
+    const first = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: PASSWORD,
+    });
+    expect(first.status).toBe(200);
+    expect(prisma.totpChallenge.updateMany).not.toHaveBeenCalled();
+
+    const second = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: PASSWORD,
+    });
+    expect(second.status).toBe(200);
+    expect(prisma.totpChallenge.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("token-path re-enrollment start requires a current code and accepts a valid TOTP code", async () => {
+    const { token } = await makeEnrollmentToken();
+    const secret = generateTotpSecret();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+        secretEncrypted: encrypt(secret.base32),
+        lastTotpCounter: 42,
+      }),
+    );
+
+    const withoutCode = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: PASSWORD,
+    });
+    expect(withoutCode.status).toBe(400);
+    expect(withoutCode.body).toEqual({ code: "invalid_code" });
+    expect(prisma.totpCredential.upsert).not.toHaveBeenCalled();
+
+    const code = currentCode(secret.base32);
+    const withCode = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: PASSWORD,
+      code,
+    });
+    expect(withCode.status).toBe(200);
+    expect(withCode.body.otpauthUri.startsWith("otpauth://totp/")).toBe(true);
+  });
+
+  it("token-path start re-auth failures increment shared lockout counters and write no pending state", async () => {
+    const { token } = await makeEnrollmentToken();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({ failedAttempts: 0, windowStartedAt: null }),
+    );
+
+    const wrong = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: "wrong-password",
+    });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body).toEqual({ code: "invalid_password" });
+    expect(prisma.totpCredential.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: USER_ID,
+        failedAttempts: 0,
+        OR: [{ windowStartedAt: null }, { windowStartedAt: { lte: expect.any(Date) } }],
+      },
+      data: { failedAttempts: 1, windowStartedAt: expect.any(Date) },
+    });
+    expect(prisma.totpCredential.upsert).not.toHaveBeenCalled();
+  });
+
+  it("token-path start on a locked account returns 403 mfa_locked before validation and writes nothing", async () => {
+    const { token } = await makeEnrollmentToken();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        lockoutUntil: new Date(Date.now() + 120_000),
+        failedAttempts: 5,
+        windowStartedAt: new Date(Date.now() - 60_000),
+      }),
+    );
+
+    const res = await postEnroll("/api/auth/mfa/enroll/start", {
+      enrollmentToken: token,
+      password: "wrong-password",
+      code: "123456",
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("mfa_locked");
+    expect(res.body.retryAfterSeconds).toBeGreaterThanOrEqual(118);
+    expect(res.body.retryAfterSeconds).toBeLessThanOrEqual(120);
+    expect(prisma.totpCredential.upsert).not.toHaveBeenCalled();
+    expect(prisma.totpCredential.create).not.toHaveBeenCalled();
+
+    const passwordChecks = (prisma.user.findUnique as jest.Mock).mock.calls.filter(
+      (call: Array<{ select?: Record<string, unknown> }>) =>
+        Boolean(call[0]?.select && "passwordHash" in call[0].select),
+    );
+    expect(passwordChecks).toHaveLength(0);
+  });
+
+  it("session-Bearer flows still return { recoveryCodes } only and never consult the plugin guard", async () => {
+    const secret = generateTotpSecret();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(
+      credentialRow({
+        pendingSecretEncrypted: encrypt(secret.base32),
+        setupExpiresAt: new Date(Date.now() + 60_000),
+      }),
+    );
+    const guard = jest.fn(async () => ({
+      verdict: "challenge" as const,
+      challengeId: "plugin-ch-1",
+      expiresAt: "2026-12-23T13:00:00.000Z",
+      uiUrl: "/saas-security",
+    }));
+    setLoginGuard(guard);
+
+    const res = await request(buildApp())
+      .post("/api/auth/mfa/enroll/confirm")
+      .set("Authorization", `Bearer ${TOKEN}`)
+      .send({ code: currentCode(secret.base32) });
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body)).toEqual(["recoveryCodes"]);
+    expect(res.body.recoveryCodes).toHaveLength(10);
+    expect(guard).not.toHaveBeenCalled();
   });
 });

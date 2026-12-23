@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { Router, type Request, type Response } from "express";
+import { Router, type Request, type Response, type NextFunction } from "express";
 import bcrypt from "bcryptjs";
 import {
   register,
@@ -23,6 +23,9 @@ import {
   CoreMfaLockedError,
   CoreMfaUnavailableError,
   completeCoreMfaLogin,
+  // Phase 279 (SEC-04, D-18): purpose-scoped enrollment token lifecycle.
+  verifyEnrollmentToken,
+  consumeEnrollmentToken,
 } from "../services/authService";
 import { isTokenRevoked, revokeToken } from "../services/tokenRevocation";
 import { AgencyError } from "../services/agencyUserService";
@@ -293,6 +296,10 @@ router.post("/register", authRateLimiter, async (req, res) => {
     // family — map it by type, everything else stays the 400 catch-all.
     if (err instanceof AgencyError) {
       res.status(err.status).json(err.payload);
+      return;
+    }
+    if (err instanceof CoreMfaUnavailableError) {
+      res.status(503).json({ code: "mfa_unavailable" });
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -939,22 +946,50 @@ router.get("/mfa/status", authMiddleware, async (req, res) => {
   }
 });
 
+// Phase 279 (SEC-04, D-18): enroll start/confirm accept EITHER a session
+// Bearer (authMiddleware) OR a purpose-scoped enrollmentToken in the body —
+// never any other protected route. A non-empty string enrollmentToken routes
+// past authMiddleware; the handler validates it with verifyEnrollmentToken.
+function enrollmentTokenOrSessionAuth(req: Request, res: Response, next: NextFunction): void {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (typeof body?.enrollmentToken === "string" && body.enrollmentToken.length > 0) {
+    next();
+    return;
+  }
+  void authMiddleware(req, res, next);
+}
+
 // POST /api/auth/mfa/enroll/start — lockout-checked re-auth (password, plus a
 // current TOTP/recovery code when already enrolled), then a one-time secret
 // candidate stored only as encrypted pending state.
-router.post("/mfa/enroll/start", authMiddleware, async (req, res) => {
+router.post("/mfa/enroll/start", enrollmentTokenOrSessionAuth, async (req, res) => {
   const parsed = mfaEnrollStartRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
     return;
   }
 
+  const now = new Date();
+  const enrollmentToken = parsed.data.enrollmentToken;
+  const tokenPath = typeof enrollmentToken === "string" && enrollmentToken.length > 0;
+  let userId: string;
+  if (tokenPath) {
+    const verified = await verifyEnrollmentToken(enrollmentToken, now);
+    if (!verified.ok) {
+      res.status(400).json({ code: "invalid_enrollment_token" });
+      return;
+    }
+    userId = verified.userId;
+  } else {
+    userId = req.userId!;
+  }
+
   try {
     const reauth = await verifyReauth(
-      req.userId!,
+      userId,
       parsed.data.password,
       parsed.data.code,
-      new Date(),
+      now,
     );
     if (!reauth.ok) {
       if (reauth.code === "mfa_locked") {
@@ -965,7 +1000,20 @@ router.post("/mfa/enroll/start", authMiddleware, async (req, res) => {
       return;
     }
 
-    const result = await startEnrollment(req.userId!, req.user?.username ?? req.userId!);
+    let label: string;
+    if (tokenPath) {
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { username: true },
+      });
+      label = user?.username ?? userId;
+    } else {
+      label = req.user?.username ?? userId;
+    }
+
+    // The enrollment token is validated but NOT consumed on start, so a
+    // reload can restart setup before confirm.
+    const result = await startEnrollment(userId, label);
     res.json(result);
   } catch (err: unknown) {
     sendInternalServerError(res, err);
@@ -974,21 +1022,101 @@ router.post("/mfa/enroll/start", authMiddleware, async (req, res) => {
 
 // POST /api/auth/mfa/enroll/confirm — validates the 6-digit code and promotes
 // the pending candidate to active, returning 10 one-time recovery codes.
-router.post("/mfa/enroll/confirm", authMiddleware, async (req, res) => {
+router.post("/mfa/enroll/confirm", enrollmentTokenOrSessionAuth, async (req, res) => {
   const parsed = mfaEnrollConfirmRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
     return;
   }
 
+  const now = new Date();
+  const enrollmentToken = parsed.data.enrollmentToken;
+  const tokenPath = typeof enrollmentToken === "string" && enrollmentToken.length > 0;
+  let userId: string;
+  let enrollmentIdHash: string | null = null;
+  if (tokenPath) {
+    const verified = await verifyEnrollmentToken(enrollmentToken, now);
+    if (!verified.ok) {
+      res.status(400).json({ code: "invalid_enrollment_token" });
+      return;
+    }
+    userId = verified.userId;
+    enrollmentIdHash = verified.idHash;
+  } else {
+    userId = req.userId!;
+  }
+
   try {
-    const result = await confirmEnrollment(req.userId!, parsed.data.code);
+    const result = await confirmEnrollment(userId, parsed.data.code);
     if (!result.ok) {
       res.status(400).json({ code: result.code });
       return;
     }
-    await logEvent("user", req.userId!, "mfa.enrolled", null, {});
-    res.json({ recoveryCodes: result.recoveryCodes });
+
+    // D-18: consume before ANY code or session is delivered; a concurrent
+    // confirm loses the atomic conditional update and gets no recovery codes.
+    if (tokenPath && enrollmentIdHash !== null) {
+      const consumed = await consumeEnrollmentToken(enrollmentIdHash, now);
+      if (!consumed) {
+        res.status(400).json({ code: "invalid_enrollment_token" });
+        return;
+      }
+    }
+
+    await logEvent("user", userId, "mfa.enrolled", null, {});
+
+    // Session-Bearer path: unchanged 279-01 contract — recovery codes only,
+    // never consults the plugin LoginGuard.
+    if (!tokenPath) {
+      res.json({ recoveryCodes: result.recoveryCodes });
+      return;
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      res.status(400).json({ code: "invalid_enrollment_token" });
+      return;
+    }
+
+    // Token path (login enroll flow): complete the normal session pipeline
+    // (plugin LoginGuard after the core factor). Every guard outcome still
+    // delivers the one-time recovery codes.
+    try {
+      const session = await completeCoreMfaLogin(user);
+      res.status(200).json({ recoveryCodes: result.recoveryCodes, ...session });
+    } catch (err: unknown) {
+      if (err instanceof MfaChallengeRequiredError) {
+        mintMfaAssetCredential(req, res);
+        res.status(200).json({
+          mfaRequired: true,
+          challengeId: err.challengeId,
+          expiresAt: err.expiresAt,
+          uiUrl: err.uiUrl,
+          recoveryCodes: result.recoveryCodes,
+        });
+        return;
+      }
+      if (err instanceof MfaLockedError) {
+        mintMfaAssetCredential(req, res);
+        res.status(403).json({
+          code: "mfa_locked",
+          retryAfterSeconds: err.retryAfterSeconds,
+          uiUrl: err.uiUrl,
+          recoveryCodes: result.recoveryCodes,
+        });
+        return;
+      }
+      if (err instanceof MfaUnavailableError) {
+        mintMfaAssetCredential(req, res);
+        res.status(503).json({
+          code: "mfa_unavailable",
+          uiUrl: MFA_UNAVAILABLE_UI_URL,
+          recoveryCodes: result.recoveryCodes,
+        });
+        return;
+      }
+      throw err;
+    }
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
