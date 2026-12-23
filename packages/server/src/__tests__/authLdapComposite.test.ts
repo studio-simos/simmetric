@@ -488,6 +488,150 @@ describe("authLdapComposite — MFA typed arms (Phase 12, A-04)", () => {
   });
 });
 
+describe("authLdapComposite — core TOTP refusal arms (Phase 279, D-23)", () => {
+  beforeEach(async () => {
+    (prisma.ssoConfig.findFirst as jest.Mock).mockResolvedValue({ ...LDAP_CONFIG_ROW });
+    await primeLocalUser();
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(undefined);
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(undefined);
+  });
+
+  function postLdapLogin() {
+    return request(buildApp())
+      .post("/api/auth/ldap/login")
+      .send({ username: "localoperator", password: "local-secret-123" });
+  }
+
+  function assertNoTokenOrCookie(res: { body: Record<string, unknown>; headers: Record<string, unknown> }) {
+    for (const key of [
+      "token",
+      "challengeId",
+      "expiresAt",
+      "uiUrl",
+      "enrollmentToken",
+      "mfaRequired",
+    ]) {
+      expect(res.body).not.toHaveProperty(key);
+    }
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  }
+
+  it("core TOTP enrolled ⇒ 403 mfa_sso_deferred with audit and no token/cookie", async () => {
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue({
+      id: "cred-1",
+      userId: "local-user-001",
+      secretEncrypted: null,
+      pendingSecretEncrypted: null,
+      setupExpiresAt: null,
+      enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+      lastTotpCounter: null,
+      failedAttempts: 0,
+      windowStartedAt: null,
+      lockoutUntil: null,
+    });
+    const guard = jest.fn(async () => ({ verdict: "allow" as const }));
+    setLoginGuard(guard);
+
+    const res = await postLdapLogin();
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({
+      error:
+        "Multi-factor authentication is required for this account and cannot be completed on the LDAP/SSO sign-in path",
+      code: "mfa_sso_deferred",
+    });
+    assertNoTokenOrCookie(res);
+    // Core factor runs before the plugin guard — the guard is never consulted.
+    expect(guard).not.toHaveBeenCalled();
+    expect(logEvent).toHaveBeenCalledTimes(1);
+    expect(logEvent).toHaveBeenCalledWith("user", "localoperator", "ldap.login.mfa_blocked", null, {
+      code: "mfa_sso_deferred",
+      servedBy: "local",
+    });
+    expect(logEvent).not.toHaveBeenCalledWith(
+      "user",
+      "localoperator",
+      "ldap.login.failed",
+      null,
+      expect.anything(),
+    );
+  });
+
+  it("core enroll-required (policy-covered unenrolled) ⇒ 403 mfa_sso_deferred with audit and no token/cookie", async () => {
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue({
+      value: JSON.stringify({ requirement: "instance", roleIds: [] }),
+    });
+
+    const res = await postLdapLogin();
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({
+      error:
+        "Multi-factor authentication is required for this account and cannot be completed on the LDAP/SSO sign-in path",
+      code: "mfa_sso_deferred",
+    });
+    assertNoTokenOrCookie(res);
+    expect(logEvent).toHaveBeenCalledTimes(1);
+    expect(logEvent).toHaveBeenCalledWith("user", "localoperator", "ldap.login.mfa_blocked", null, {
+      code: "mfa_sso_deferred",
+      servedBy: "local",
+    });
+  });
+
+  it("core lockout ⇒ 403 mfa_locked with retryAfterSeconds, audit and no token/cookie", async () => {
+    (prisma.totpCredential.findUnique as jest.Mock).mockResolvedValue({
+      id: "cred-1",
+      userId: "local-user-001",
+      secretEncrypted: null,
+      pendingSecretEncrypted: null,
+      setupExpiresAt: null,
+      enabledAt: new Date("2026-12-20T08:00:00.000Z"),
+      lastTotpCounter: null,
+      failedAttempts: 5,
+      windowStartedAt: new Date(Date.now() - 60_000),
+      lockoutUntil: new Date(Date.now() + 300_000),
+    });
+
+    const res = await postLdapLogin();
+
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("mfa_locked");
+    expect(res.body.error).toBe("Sign-in is temporarily locked");
+    expect(res.body.retryAfterSeconds).toBeGreaterThanOrEqual(298);
+    expect(res.body.retryAfterSeconds).toBeLessThanOrEqual(300);
+    assertNoTokenOrCookie(res);
+    expect(logEvent).toHaveBeenCalledWith("user", "localoperator", "ldap.login.mfa_blocked", null, {
+      code: "mfa_locked",
+      retryAfterSeconds: res.body.retryAfterSeconds,
+      servedBy: "local",
+    });
+  });
+
+  it("core unavailable ⇒ 503 mfa_unavailable with audit and no token/cookie", async () => {
+    (prisma.totpCredential.findUnique as jest.Mock).mockRejectedValue(new Error("db down"));
+
+    const res = await postLdapLogin();
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      error: "Sign-in security check unavailable",
+      code: "mfa_unavailable",
+    });
+    assertNoTokenOrCookie(res);
+    expect(logEvent).toHaveBeenCalledTimes(1);
+    expect(logEvent).toHaveBeenCalledWith("user", "localoperator", "ldap.login.mfa_blocked", null, {
+      code: "mfa_unavailable",
+      servedBy: "local",
+    });
+  });
+});
+
 describe("authLdapComposite — no double-handling", () => {
   it("a deferred request runs the enterprise handler exactly once and produces ONE response", async () => {
     (prisma.ssoConfig.findFirst as jest.Mock).mockResolvedValue({ ...LDAP_CONFIG_ROW });

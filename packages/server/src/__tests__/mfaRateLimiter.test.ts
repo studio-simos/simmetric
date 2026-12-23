@@ -72,7 +72,6 @@ function loadCapturedRateLimit(opts: {
       });
     }),
   }));
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   require("../middleware/rateLimit");
   return {
     capturedOptions,
@@ -97,7 +96,6 @@ function loadRealMfaLimiter(nodeEnv: string, e2e = false) {
     getRedis: jest.fn(() => null),
     isRedisAvailable: jest.fn(() => false),
   }));
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require("../middleware/rateLimit").mfaRateLimiter;
 }
 
@@ -242,9 +240,7 @@ describe("mfaRateLimiter — route mounts (D-15)", () => {
       logEvent: jest.fn(async () => undefined),
     }));
 
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { mfaRateLimiter } = require("../middleware/rateLimit");
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const authRouter = require("../routes/auth").default;
 
     type RouteLayer = {

@@ -57,6 +57,11 @@ import {
   MfaLockedError,
   MfaUnavailableError,
   MFA_SSO_DEFERRED_CODE,
+  // Phase 279 (SEC-02/SEC-03, D-23): core TOTP refusal arms.
+  CoreMfaChallengeRequiredError,
+  CoreMfaEnrollRequiredError,
+  CoreMfaLockedError,
+  CoreMfaUnavailableError,
 } from "../services/authService";
 import { authRateLimiter } from "../middleware/rateLimit";
 import { logEvent } from "../services/eventLogService";
@@ -224,6 +229,55 @@ export function createAuthLdapCompositeRouter(): Router {
           });
           res.status(503).json({
             error: "The sign-in security check could not be completed",
+            code: "mfa_unavailable",
+          });
+          return;
+        }
+        // Phase 279 (SEC-02/SEC-03, D-23): core TOTP refusals. The LDAP/SSO
+        // path cannot complete the core factor, so an enrolled user (or a
+        // policy-covered unenrolled user) is refused with the documented flat
+        // code, content-free audit metadata and no cookie/challenge/token.
+        if (
+          err instanceof CoreMfaChallengeRequiredError ||
+          err instanceof CoreMfaEnrollRequiredError
+        ) {
+          logEvent("user", username, "ldap.login.mfa_blocked", null, {
+            code: MFA_SSO_DEFERRED_CODE,
+            servedBy: "local",
+          }).catch(() => {
+            // log-only failure arm — never blocks the response
+          });
+          res.status(403).json({
+            error:
+              "Multi-factor authentication is required for this account and cannot be completed on the LDAP/SSO sign-in path",
+            code: MFA_SSO_DEFERRED_CODE,
+          });
+          return;
+        }
+        if (err instanceof CoreMfaLockedError) {
+          logEvent("user", username, "ldap.login.mfa_blocked", null, {
+            code: "mfa_locked",
+            retryAfterSeconds: err.retryAfterSeconds,
+            servedBy: "local",
+          }).catch(() => {
+            // log-only failure arm — never blocks the response
+          });
+          res.status(403).json({
+            error: "Sign-in is temporarily locked",
+            code: "mfa_locked",
+            retryAfterSeconds: err.retryAfterSeconds,
+          });
+          return;
+        }
+        if (err instanceof CoreMfaUnavailableError) {
+          logEvent("user", username, "ldap.login.mfa_blocked", null, {
+            code: "mfa_unavailable",
+            servedBy: "local",
+          }).catch(() => {
+            // log-only failure arm — never blocks the response
+          });
+          res.status(503).json({
+            error: "Sign-in security check unavailable",
             code: "mfa_unavailable",
           });
           return;
