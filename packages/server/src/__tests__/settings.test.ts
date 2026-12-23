@@ -26,6 +26,13 @@ jest.mock("../services/licenseService", () => ({
   isFeatureEnabled: jest.fn(() => false),
 }));
 
+// Phase 279 (SEC-04, T-279-10) — the 2FA policy write route emits a
+// key-name-only config.updated audit row. Mock so the call metadata is
+// observable without touching the audit writer.
+jest.mock("../services/eventLogService", () => ({
+  logEvent: jest.fn(async () => undefined),
+}));
+
 jest.mock("../agent/builtinSkills", () => {});
 jest.mock("../services/templateService", () => ({ seedTemplates: jest.fn() }));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
@@ -58,6 +65,7 @@ import { createApp } from "../index";
 import { generateTestToken, adminUser, regularUser } from "./helpers/mockAuth";
 import prisma from "../utils/prisma";
 import { updateSettings } from "../services/systemConfigService";
+import { logEvent } from "../services/eventLogService";
 import * as redisService from "../services/redisService";
 
 const redisTest = (
@@ -1290,5 +1298,260 @@ describe("Phase 277 admin privacy route (RBAC-03, D-03)", () => {
     expect(res.status).toBe(200);
     const keys = res.body.map((s: { key: string }) => s.key);
     expect(keys).not.toContain("ADMIN_PRIVACY_MODE");
+  });
+});
+
+// ─── Phase 279 (SEC-04, D-16/D-17/D-24): dedicated 2FA policy write route ───
+//
+// PUT /api/system/settings/two-factor-policy is the SOLE write path for the
+// global-only MFA_POLICY key. The body is strict { requirement, roleIds }, the
+// 200 echoes the resolved policy with sorted/deduped roleIds, organizationId
+// (body key or query) is an explicit 400, and the generic bulk route +
+// updateSettings service call both reject the key.
+
+describe("Phase 279 two-factor policy route (SEC-04, D-16/D-17)", () => {
+  const ROLE_A = "11111111-1111-4111-8111-111111111111";
+  const ROLE_B = "22222222-2222-4222-8222-222222222222";
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    redisTest.set(mockRedis);
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(adminUser);
+    // No existing global row → the write helper takes the create arm.
+    (prisma.systemConfig.findFirst as jest.Mock).mockResolvedValue(null);
+    (prisma.systemConfig.create as jest.Mock).mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: "row-mfa-policy", ...data }),
+    );
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([]);
+  });
+
+  afterAll(() => {
+    redisTest.reset();
+  });
+
+  it("admin PUT { requirement: optional, roleIds: [] } stores the global row and echoes the policy", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "optional", roleIds: [] });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ requirement: "optional", roleIds: [] });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: {
+        key: "MFA_POLICY",
+        value: JSON.stringify({ requirement: "optional", roleIds: [] }),
+        organizationId: null,
+      },
+    });
+  });
+
+  it("PUT { requirement: roles, roleIds: [b, a, a] } echoes sorted and deduped roleIds", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "roles", roleIds: [ROLE_B, ROLE_A, ROLE_A] });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ requirement: "roles", roleIds: [ROLE_A, ROLE_B] });
+    expect(prisma.systemConfig.create).toHaveBeenCalledWith({
+      data: {
+        key: "MFA_POLICY",
+        value: JSON.stringify({ requirement: "roles", roleIds: [ROLE_A, ROLE_B] }),
+        organizationId: null,
+      },
+    });
+  });
+
+  it("a repeated write is idempotent (same stored JSON on both calls)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const body = { requirement: "instance", roleIds: [] };
+    const first = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send(body);
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual(body);
+
+    const second = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send(body);
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual(body);
+
+    const writes = (prisma.systemConfig.create as jest.Mock).mock.calls;
+    expect(writes).toHaveLength(2);
+    expect(writes[0][0].data.value).toBe(JSON.stringify(body));
+    expect(writes[1][0].data.value).toBe(JSON.stringify(body));
+  });
+
+  it("an invalid requirement gets 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "all", roleIds: [] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid 2FA policy");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("non-uuid roleIds get 400 and write nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "roles", roleIds: ["not-a-uuid"] });
+
+    expect(res.status).toBe(400);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a body carrying organizationId gets 400 and writes nothing (strict body)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "optional", roleIds: [], organizationId: ORG_A });
+
+    expect(res.status).toBe(400);
+    expect(typeof res.body.message).toBe("string");
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("an unknown body key gets 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "optional", roleIds: [], extra: true });
+
+    expect(res.status).toBe(400);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("a query ?organizationId= gets 400 and writes nothing (the key is global-only)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put(`/api/system/settings/two-factor-policy?organizationId=${ORG_A}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "optional", roleIds: [] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/organizationId/i);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("non-admin gets 403 and nothing is written", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "instance", roleIds: [] });
+
+    expect(res.status).toBe(403);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("no token gets 401", async () => {
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .send({ requirement: "instance", roleIds: [] });
+
+    expect(res.status).toBe(401);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+  });
+
+  it("the generic bulk PUT rejects MFA_POLICY with 400 and writes nothing", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ configs: [{ key: "MFA_POLICY", value: "{}" }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBeDefined();
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("updateSettings (service caller bypassing the route schema) rejects the key, writes nothing", async () => {
+    const result = await updateSettings([
+      { key: "MFA_POLICY", value: JSON.stringify({ requirement: "instance", roleIds: [] }) },
+    ]);
+
+    expect(result.rejected).toContain("MFA_POLICY");
+    expect(result.updated).toHaveLength(0);
+    expect(prisma.systemConfig.create).not.toHaveBeenCalled();
+    expect(prisma.systemConfig.update).not.toHaveBeenCalled();
+  });
+
+  it("audit logEvent metadata carries only key and organizationId (never the policy value)", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "roles", roleIds: [ROLE_A] });
+
+    expect(res.status).toBe(200);
+    expect(logEvent).toHaveBeenCalledWith(
+      "system_config",
+      "MFA_POLICY",
+      "config.updated",
+      adminUser.id,
+      { key: "MFA_POLICY", organizationId: null },
+    );
+    const metadata = (logEvent as jest.Mock).mock.calls.at(-1)?.[4] as Record<string, unknown>;
+    expect(Object.keys(metadata).sort()).toEqual(["key", "organizationId"]);
+    expect(JSON.stringify(metadata)).not.toContain(ROLE_A);
+  });
+
+  it("invalidates the config:MFA_POLICY cache entry after a write", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .put("/api/system/settings/two-factor-policy")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ requirement: "optional", roleIds: [] });
+
+    expect(res.status).toBe(200);
+    expect(mockRedis.del).toHaveBeenCalledWith("config:MFA_POLICY");
+  });
+
+  it("admin GET includes MFA_POLICY with the empty default on a fresh install", async () => {
+    const token = generateTestToken(adminUser.id);
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    const entry = res.body.find((s: { key: string }) => s.key === "MFA_POLICY");
+    expect(entry).toBeDefined();
+    expect(entry.value).toBe("");
+  });
+
+  it("non-admin GET omits MFA_POLICY from the non-admin subset", async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
+    (prisma.systemConfig.findMany as jest.Mock).mockResolvedValue([
+      { key: "MFA_POLICY", value: JSON.stringify({ requirement: "instance", roleIds: [] }) },
+      { key: "BRANDING_APP_NAME", value: "Acme Chat" },
+    ]);
+    const token = generateTestToken(regularUser.id);
+    const res = await request(app)
+      .get("/api/system/settings")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    const keys = res.body.map((s: { key: string }) => s.key);
+    expect(keys).not.toContain("MFA_POLICY");
   });
 });

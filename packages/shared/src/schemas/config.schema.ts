@@ -310,6 +310,15 @@ export const configKeySchema = z.enum([
   // override tier stays reachable (DB > ENV > default); the access-layer
   // resolver maps ""/missing/invalid/unreadable to "explicit" with a warn log.
   "ADMIN_PRIVACY_MODE",
+
+  // Phase 279 (SEC-04, D-16/D-17) — global 2FA policy
+  // ({ requirement: "optional" | "instance" | "roles", roleIds: string[] }).
+  // CONFIG_DEFAULTS seeds "" (the ADMIN_PRIVACY_MODE sentinel) so the ENV
+  // override tier stays reachable; the resolver maps ""/missing/malformed/
+  // unknown/unreadable to "optional" with a warn. The SOLE write path is the
+  // dedicated admin route PUT /api/system/settings/two-factor-policy — the
+  // generic bulk PUT rejects the key at the schema boundary (bulkSetConfigSchema).
+  "MFA_POLICY",
 ]);
 
 /**
@@ -472,6 +481,19 @@ export const bulkSetConfigSchema = z
           path: ["configs", index, "key"],
           message:
             "ADMIN_PRIVACY_MODE is written only through PUT /api/system/settings/admin-privacy",
+        });
+      }
+      // Phase 279 (SEC-04, D-16/D-17) — the global 2FA policy has a DEDICATED
+      // write surface (PUT /api/system/settings/two-factor-policy) whose strict
+      // global-only schema owns its contract. The generic bulk path must reject
+      // the key at the schema boundary (the admin-privacy / image / avatar-cap /
+      // UI-language precedent).
+      if (config.key === "MFA_POLICY") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["configs", index, "key"],
+          message:
+            "MFA_POLICY is written only through PUT /api/system/settings/two-factor-policy",
         });
       }
       if (seen.has(config.key)) {

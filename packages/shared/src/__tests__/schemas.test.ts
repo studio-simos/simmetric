@@ -498,6 +498,12 @@ describe("configKeySchema", () => {
     expect(CONFIG_DEFAULTS["upload_draft_reaper_enabled"]).toBe("true");
     expect(CONFIG_DEFAULTS["upload_draft_reaper_cron"]).toBe("0 3 * * *");
   });
+
+  // Phase 279 (SEC-04, D-16/D-17) — global 2FA policy key + empty sentinel.
+  it("accepts MFA_POLICY config key and seeds the empty sentinel default", () => {
+    expect(configKeySchema.safeParse("MFA_POLICY").success).toBe(true);
+    expect(CONFIG_DEFAULTS["MFA_POLICY"]).toBe("");
+  });
 });
 
 describe("setConfigSchema", () => {
@@ -536,6 +542,19 @@ describe("bulkSetConfigSchema", () => {
       ],
     });
     expect(result.success).toBe(false);
+  });
+
+  // Phase 279 (SEC-04, D-17) — the dedicated route is the sole write path.
+  it("rejects MFA_POLICY through the generic bulk path with the dedicated-route message", () => {
+    const result = bulkSetConfigSchema.safeParse({
+      configs: [{ key: "MFA_POLICY", value: JSON.stringify({ requirement: "optional", roleIds: [] }) }],
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        "MFA_POLICY is written only through PUT /api/system/settings/two-factor-policy",
+      );
+    }
   });
 });
 

@@ -26,6 +26,7 @@ import {
   languagePolicySchema,
   avatarCapSchema,
   adminPrivacySettingSchema,
+  mfaPolicySchema,
   imageSettingsSchema,
   NON_ADMIN_SETTINGS_READ_KEYS,
   orgIdQuerySchema,
@@ -574,6 +575,60 @@ router.put("/admin-privacy", requireAdmin, async (req: Request, res: Response) =
       organizationId: null,
     });
     res.json({ mode: parsed.data.mode });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+
+// PUT /api/system/settings/two-factor-policy — dedicated admin write surface
+// for the global 2FA policy (Phase 279, SEC-04, D-16/D-17/T-279-09). The body
+// is the WHOLE policy ({ requirement: "optional" | "instance" | "roles",
+// roleIds: string[] }); the key is global-only, so an organizationId body key
+// (rejected by the strict schema) or an organizationId query param is an
+// explicit 400. The write persists the global row (organizationId null,
+// JSON-encoded), invalidates the config cache, emits a key-name-only
+// config.updated audit row (never the policy value), and the 200 is the
+// resolved echo with sorted, deduped roleIds. The generic bulk PUT is NOT a
+// second write path: bulkSetConfigSchema rejects the key and updateSettings
+// rejects it again for any service caller (defence in depth).
+router.put("/two-factor-policy", requireAdmin, async (req: Request, res: Response) => {
+  try {
+    // Global-only by contract (D-16): an org target is never accepted.
+    if (req.query.organizationId !== undefined) {
+      res.status(400).json({
+        error: "organizationId is not supported for the 2FA policy",
+      });
+      return;
+    }
+    const parsed = mfaPolicySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid 2FA policy",
+        details: parsed.error.flatten().fieldErrors,
+        // An unrecognized_keys issue (e.g. organizationId) lands in
+        // formErrors, not fieldErrors — keep the explicit message.
+        message: parsed.error.issues[0]?.message,
+      });
+      return;
+    }
+    // Deterministic echo (Edge ordering): roleIds sorted ascending and deduped.
+    // The shared schema transform already sorts/dedupes; the explicit sort keeps
+    // the echo contract pinned even if the transform changes.
+    const resolved = {
+      requirement: parsed.data.requirement,
+      roleIds: [...parsed.data.roleIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    };
+    await upsertSystemConfigRow(prisma, {
+      key: "MFA_POLICY",
+      value: JSON.stringify(resolved),
+    });
+    await invalidateGlobalConfigCache("MFA_POLICY");
+    await logEvent("system_config", "MFA_POLICY", "config.updated", req.userId ?? null, {
+      key: "MFA_POLICY",
+      organizationId: null,
+    });
+    res.json(resolved);
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }

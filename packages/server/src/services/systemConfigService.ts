@@ -783,6 +783,22 @@ async function updateSettingsInner(
       continue;
     }
 
+    // Phase 279 (SEC-04, D-16/D-17, T-279-09): the global 2FA policy has a
+    // DEDICATED write surface (PUT /api/system/settings/two-factor-policy)
+    // whose strict global-only schema owns its contract. bulkSetConfigSchema
+    // already rejects the key at the route boundary; this branch is DEFENCE IN
+    // DEPTH for any service caller that bypasses the route schema, so the
+    // dedicated route stays the sole write path (the admin-privacy / image /
+    // avatar-cap / UI-language precedent).
+    if (config.key === "MFA_POLICY") {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected the two-factor policy outside its dedicated route", {
+        key: config.key,
+        route: "PUT /api/system/settings/two-factor-policy",
+      });
+      continue;
+    }
+
     if (configValueRejected(config.key, config.value)) {
       rejected.push(config.key);
       logger.warn("[config] Config value rejected", { key: config.key });

@@ -872,4 +872,11 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // resolver maps ""/missing/unknown/unreadable to the effective default
   // "explicit" with a warn log (fail-closed).
   ADMIN_PRIVACY_MODE: "",
+  // Phase 279 (SEC-04, D-16/D-17) — global 2FA admin policy. The empty string
+  // is the same load-bearing sentinel (ADMIN_PRIVACY_MODE / UI_LANGUAGES_ENABLED
+  // precedent): getSetting's global path lets a process.env override through
+  // until an admin writes a concrete policy row. The resolver maps "" to the
+  // effective default { requirement: "optional", roleIds: [] }. Deliberately
+  // NOT in NON_ADMIN_SETTINGS_READ_KEYS — admins only.
+  MFA_POLICY: "",
 } as const;
