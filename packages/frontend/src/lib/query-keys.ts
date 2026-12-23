@@ -141,6 +141,8 @@ export const queryKeys = {
   dlp: {
     evalResult: ["dlp", "evalResult"] as const,
     patterns: ["dlp", "patterns"] as const,
+    /** Phase 280 (DLP-01): server-resolved DLP analysis model state (`GET/PUT /system/settings/dlp-model`). */
+    model: ["dlp", "model"] as const,
   },
   me: {
     providerKeys: {

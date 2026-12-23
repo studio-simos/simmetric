@@ -23,7 +23,16 @@ import type {
 } from "@simmetric-chat/shared/schemas/mfa.schema";
 
 import { apiGet, apiPut, type ApiError } from "@/lib/api";
+import { hasToken } from "@/lib/auth-token";
 import { normalizeAuthConfig, type AuthConfig } from "@/lib/auth-config-normalize";
+import {
+  dlpModelSettingValue,
+  normalizeDlpModelEcho,
+  normalizeDlpModelState,
+  type DlpModelEcho,
+  type DlpModelSetting,
+  type DlpModelState,
+} from "@/lib/dlp-model-normalize";
 import { normalizeMfaPolicy } from "@/lib/mfa-normalize";
 import {
   normalizeSettingsEntries,
@@ -266,6 +275,77 @@ export function useUpdateMfaPolicy() {
         return next;
       });
       return client.invalidateQueries({ queryKey: queryKeys.systemSettings.all });
+    },
+  });
+}
+
+/**
+ * The admin DLP analysis model state (Phase 280, DLP-01, D-04/D-10): stored
+ * setting, server-resolved target, runtime egress flag and the
+ * server-classified model catalog. The payload is untrusted input validated
+ * with `normalizeDlpModelState` — a malformed 2xx is an error, never guessed
+ * or stale data. Respects the token gate like the other authenticated reads.
+ */
+export function useDlpModelState(enabled = true) {
+  return useQuery<DlpModelState, ApiError>({
+    queryKey: queryKeys.dlp.model,
+    queryFn: async () => {
+      const state = normalizeDlpModelState(await apiGet<unknown>("/system/settings/dlp-model"));
+      if (state === null) throw new Error("Invalid DLP model state");
+      return state;
+    },
+    enabled: enabled && hasToken(),
+    staleTime: 30_000,
+  });
+}
+
+const DLP_MODEL_KEY = "DLP_MODEL";
+
+/**
+ * One whole-value write of the global DLP analysis model (Phase 280, DLP-01,
+ * D-04/D-10) through `PUT /api/system/settings/dlp-model`. The 200 body is the
+ * resolved echo — untrusted input validated with `normalizeDlpModelEcho`: an
+ * invalid echo is a failure, so the panel shows `saveError` and the cache is
+ * never seeded. The validated echo is stored into the cached `DLP_MODEL` entry
+ * as `""` for the automatic sentinel or JSON for an explicit selection
+ * (preserving `readOnly`/`envOverridden` and every other row, upserting when
+ * absent) before both the settings read and the DLP model state are
+ * invalidated. The invalidation promise is returned so `isPending` lasts until
+ * both refetches land.
+ */
+export function useUpdateDlpModel() {
+  const client = useQueryClient();
+  return useMutation<DlpModelEcho, ApiError, DlpModelSetting>({
+    mutationFn: async (setting) => {
+      const raw = await apiPut<unknown>("/system/settings/dlp-model", setting);
+      const echo = normalizeDlpModelEcho(raw);
+      if (echo === null) throw new Error("Invalid DLP model echo");
+      return echo;
+    },
+    onSuccess: (echo) => {
+      const value = dlpModelSettingValue(echo.setting);
+      client.setQueryData<SettingsEntry[]>(queryKeys.systemSettings.all, (current) => {
+        const entries = current ?? [];
+        let found = false;
+        const next = entries.map((entry) => {
+          if (entry.key !== DLP_MODEL_KEY) return entry;
+          found = true;
+          return { ...entry, value };
+        });
+        if (!found) {
+          next.push({
+            key: DLP_MODEL_KEY,
+            value,
+            readOnly: false,
+            envOverridden: false,
+          });
+        }
+        return next;
+      });
+      return Promise.all([
+        client.invalidateQueries({ queryKey: queryKeys.systemSettings.all }),
+        client.invalidateQueries({ queryKey: queryKeys.dlp.model }),
+      ]);
     },
   });
 }
