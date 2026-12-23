@@ -20,6 +20,13 @@ if (typeof window !== "undefined") {
     value: () => {},
   });
 
+  // jsdom lacks hit-testing: input-otp probes elementFromPoint on a timer to
+  // place its password-manager badge, and throws without it.
+  Object.defineProperty(document, "elementFromPoint", {
+    writable: true,
+    value: () => null,
+  });
+
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: (query: string) => ({
