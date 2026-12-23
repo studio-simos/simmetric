@@ -279,6 +279,11 @@ model User {
   // rows and their storage objects explicitly BEFORE the user row, never a
   // bare cascade in the request path.
   generatedImages GeneratedImage[]
+  // Phase 279 (D-01/D-02): core-owned TOTP MFA state (totp_* tables). The SaaS
+  // Mfa* models in schema-saas.prisma are never touched by core.
+  totpCredential    TotpCredential?
+  totpRecoveryCodes TotpRecoveryCode[]
+  totpChallenges    TotpChallenge[]
 
   @@map("users")
 }
@@ -2626,3 +2631,59 @@ model DlpUnmaskEvent {
 // (webStudioProjects / webStudioAuditReports / webStudioSettings) stay here:
 // cross-fragment relations resolve at generate time (schema-saas precedent).
 // ============================================================
+
+// ============================================================
+// Core TOTP MFA (Phase 279 — D-01/D-02)
+// ============================================================
+
+/// Core-owned TOTP credential (one per user). `enabledAt` is the SOLE
+/// activation marker; an abandoned enrollment (pending secret only) is inert.
+/// Secrets are AES-256-GCM ciphertexts via encryptionService (D-03).
+model TotpCredential {
+  id                     String    @id @default(uuid())
+  userId                 String    @unique
+  secretEncrypted        String?
+  pendingSecretEncrypted String?
+  setupExpiresAt         DateTime?
+  enabledAt              DateTime?
+  lastTotpCounter        Int?
+  failedAttempts         Int       @default(0)
+  windowStartedAt        DateTime?
+  lockoutUntil           DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("totp_credentials")
+}
+
+/// One-time recovery code stored only as sha256 hex of the normalized code.
+model TotpRecoveryCode {
+  id        String    @id @default(uuid())
+  userId    String
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("totp_recovery_codes")
+}
+
+/// Core login TOTP challenge (hash-only id, TTL, single-use via consumedAt).
+model TotpChallenge {
+  id         String    @id @default(uuid())
+  userId     String
+  idHash     String    @unique
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("totp_challenges")
+}

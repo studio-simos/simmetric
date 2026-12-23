@@ -38,6 +38,14 @@ import { safeGetUiLanguagePolicy } from "../services/uiLanguagePolicyService";
 // byte cap, fail-open and per-request (DB > ENV > 512 KB).
 import { safeGetAvatarMaxBytes } from "../services/avatarPolicyService";
 import { requestPasswordReset, confirmPasswordReset } from "../services/authService";
+// Phase 279 (SEC-01, D-10/D-21): core TOTP enrollment/status + content-free audit.
+import {
+  getMfaStatus,
+  startEnrollment,
+  confirmEnrollment,
+  verifyReauth,
+} from "../services/mfaService";
+import { logEvent } from "../services/eventLogService";
 import { getEnv } from "../config/env";
 import {
   adminRegisterSchema,
@@ -45,6 +53,8 @@ import {
   changePasswordSchema,
   forgotPasswordSchema,
   loginSchema,
+  mfaEnrollStartRequestSchema,
+  mfaEnrollConfirmRequestSchema,
   resetPasswordSchema,
   setInitialPasswordSchema,
   getOidcProviderFromDiscoveryUrl,
@@ -870,6 +880,73 @@ router.post("/admin-reset-password", authMiddleware, tenantContextMiddleware, re
     invalidateAuthCache(userId).catch(() => {});
 
     res.json({ message: "Password reset successfully" });
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+// ===== Phase 279 (SEC-01, D-10/D-21) — core TOTP enrollment/status =====
+
+// GET /api/auth/mfa/status — authenticated caller's MFA state (no secrets).
+router.get("/mfa/status", authMiddleware, async (req, res) => {
+  try {
+    const status = await getMfaStatus(req.userId!);
+    res.json(status);
+  } catch {
+    res.status(503).json({ code: "mfa_unavailable" });
+  }
+});
+
+// POST /api/auth/mfa/enroll/start — lockout-checked re-auth (password, plus a
+// current TOTP/recovery code when already enrolled), then a one-time secret
+// candidate stored only as encrypted pending state.
+router.post("/mfa/enroll/start", authMiddleware, async (req, res) => {
+  const parsed = mfaEnrollStartRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  try {
+    const reauth = await verifyReauth(
+      req.userId!,
+      parsed.data.password,
+      parsed.data.code,
+      new Date(),
+    );
+    if (!reauth.ok) {
+      if (reauth.code === "mfa_locked") {
+        res.status(403).json({ code: "mfa_locked", retryAfterSeconds: reauth.retryAfterSeconds });
+        return;
+      }
+      res.status(400).json({ code: reauth.code });
+      return;
+    }
+
+    const result = await startEnrollment(req.userId!, req.user?.username ?? req.userId!);
+    res.json(result);
+  } catch (err: unknown) {
+    sendInternalServerError(res, err);
+  }
+});
+
+// POST /api/auth/mfa/enroll/confirm — validates the 6-digit code and promotes
+// the pending candidate to active, returning 10 one-time recovery codes.
+router.post("/mfa/enroll/confirm", authMiddleware, async (req, res) => {
+  const parsed = mfaEnrollConfirmRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body", details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  try {
+    const result = await confirmEnrollment(req.userId!, parsed.data.code);
+    if (!result.ok) {
+      res.status(400).json({ code: result.code });
+      return;
+    }
+    await logEvent("user", req.userId!, "mfa.enrolled", null, {});
+    res.json({ recoveryCodes: result.recoveryCodes });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }

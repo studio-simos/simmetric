@@ -118,6 +118,46 @@ export function createMockPrisma() {
       // the delegate must exist (bare jest.fn() → undefined findFirst result
       // → heals as "member", the conservative branch).
       findFirst: jest.fn(),
+      // Phase 279 (D-16): MFA policy role membership reads userRole.findMany.
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    // Phase 279 (D-01/D-02): core-owned TOTP MFA delegates. All suites that
+    // load the MFA service reach these; tests stub the arms they need.
+    totpCredential: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      createMany: jest.fn(async () => ({ count: 0 })),
+      update: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+      upsert: jest.fn(),
+      deleteMany: jest.fn(async () => ({ count: 0 })),
+      count: jest.fn(),
+    },
+    totpRecoveryCode: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      createMany: jest.fn(async () => ({ count: 0 })),
+      update: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+      upsert: jest.fn(),
+      deleteMany: jest.fn(async () => ({ count: 0 })),
+      count: jest.fn(),
+    },
+    totpChallenge: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      createMany: jest.fn(async () => ({ count: 0 })),
+      update: jest.fn(),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+      upsert: jest.fn(),
+      deleteMany: jest.fn(async () => ({ count: 0 })),
+      count: jest.fn(),
     },
     systemConfig: {
       findMany: jest.fn(),

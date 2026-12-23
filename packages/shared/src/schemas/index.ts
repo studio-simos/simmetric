@@ -71,6 +71,26 @@ export type { DocumentAclMode, DocumentAclRole, DocumentAclInput } from "./docum
 export { configKeySchema, bulkSetConfigSchema, orgIdQuerySchema, vectorDbTestSchema, languagePolicySchema, avatarCapSchema, adminPrivacySettingSchema, adminPrivacyModeSchema } from "./config.schema";
 export type { ConfigKey, SetConfigInput, LanguagePolicyInput, AvatarCapInput, AdminPrivacySettingInput, AdminPrivacyMode } from "./config.schema";
 
+// Phase 279 (SEC-01..04) — core TOTP MFA request + policy contracts.
+export {
+  mfaVerifyRequestSchema,
+  mfaEnrollStartRequestSchema,
+  mfaEnrollConfirmRequestSchema,
+  mfaDisableRequestSchema,
+  mfaRegenerateRecoveryCodesRequestSchema,
+  mfaPolicyRequirementSchema,
+  mfaPolicySchema,
+} from "./mfa.schema";
+export type {
+  MfaVerifyRequestInput,
+  MfaEnrollStartRequestInput,
+  MfaEnrollConfirmRequestInput,
+  MfaDisableRequestInput,
+  MfaRegenerateRecoveryCodesRequestInput,
+  MfaPolicy,
+  MfaPolicyRequirement,
+} from "./mfa.schema";
+
 export { chatRetentionSchema } from "./chatRetention.schema";
 
 export { createRoleSchema, updateRoleSchema, roleIdParamSchema, roleSectionVisibilitySchema, assignRoleSchema } from "./role.schema";
