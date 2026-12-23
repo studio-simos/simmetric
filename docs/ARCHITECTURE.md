@@ -176,6 +176,10 @@ Within the server, large domain files are split into byte-identical modules that
 
 ## Data Flow
 
+### Core TOTP authentication (2FA)
+
+Core-owned TOTP two-factor authentication lives in the server's auth domain. Three additive tables — `totp_credentials`, `totp_recovery_codes` and `totp_challenges` — hold the encrypted active/pending secret, the sha256-hashed single-use recovery codes, and the sha256-hashed single-use login challenges (with TTL and replay/lockout counters). The login pipeline is password → disabled-account gate → **core TOTP factor** → untouched single-slot plugin `LoginGuard` (`loginGuardRegistry`) → session composition and token mint. An enrolled user (`enabledAt` is the sole activation marker) receives a `factor: "totp"` challenge; an unenrolled user covered by the optional global `MFA_POLICY` setting (`optional` | `instance` | `roles`, default `optional`, fail-safe to `optional`) receives a `factor: "enroll"` envelope with a 10-minute single-use enrollment token. Lockout is checked before code validation, a conditional TOTP counter guards replay, secrets are AES-256-GCM encrypted via `encryptionService` and registered in `encrypted-columns.ts`, and the QR code / `otpauth://` URI are rendered client-side from the one-time server URI (`otpauth` + `qrcode.react`) with no remote QR service. The plugin guard keeps its contract and registry and is consulted only after the core factor passes; its challenge/deny/unavailable envelope (`uiUrl` + `plugin_assets` cookie) stays byte-compatible. LDAP/SSO cannot complete the core challenge and refuses with the flat `mfa_sso_deferred` code.
+
 ### Request-scoped SSR and UI language
 
 1. `packages/frontend/src/server.ts` intercepts `GET`/`HEAD /healthz` without booting the router. For every other request it creates a random CSP nonce; for HTML document navigations it also resolves the effective UI language before calling the TanStack Start server entry. Assets, server-function calls, and non-HTML requests do not pay for the policy fetch.

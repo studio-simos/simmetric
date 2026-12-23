@@ -123,6 +123,8 @@ marker.
 | `ssoConfig.ldapBindPasswordEncrypted` | `sso_configs.ldapBindPasswordEncrypted` | NO | Enterprise LDAP bind password, all rows visited. |
 | `mfaCredential.secretEncrypted` | `mfa_credentials.secretEncrypted` | NO | Active MFA TOTP secret (nullable until enrollment confirm), all rows visited. |
 | `mfaCredential.pendingSecretEncrypted` | `mfa_credentials.pendingSecretEncrypted` | NO | Pending first-enrollment / re-enrollment MFA secret (nullable), all rows visited. |
+| `totpCredential.secretEncrypted` | `totp_credentials.secretEncrypted` | NO | Core TOTP active secret (nullable until enrollment confirm), AES-256-GCM via `encryptionService`, all rows visited. |
+| `totpCredential.pendingSecretEncrypted` | `totp_credentials.pendingSecretEncrypted` | NO | Core TOTP pending enrollment / re-enrollment secret (nullable, 5-minute setup TTL), all rows visited. |
 | `systemConfig.value` | `system_config.value` | NO | **Key-scoped** — only `SMTP_PASS` and `INSTANCE_LICENSE` rows are scanned. |
 
 `backup_destinations.config` is encrypted by the enterprise backup helper
@@ -130,7 +132,11 @@ marker.
 `encryptionService` primitive. The enterprise SSO service writes
 `clientSecretEncrypted` and `ldapBindPasswordEncrypted` through the core
 `ctx.encrypt` delegate — same key, same ciphertext format — so both are fully
-rotatable by this CLI.
+rotatable by this CLI. The core TOTP service (Phase 279) writes
+`totp_credentials.secretEncrypted` and `totp_credentials.pendingSecretEncrypted`
+through the core `encryptionService` — same key, same ciphertext format — and
+both are registered in `encrypted-columns.ts`, so the rotation and verification
+sweeps include the `totpCredential` delegate.
 
 **`systemConfig.value` is the one key-scoped entry.** `system_config` mixes
 ciphertext with plaintext values: only `SMTP_PASS` (written encrypted in
