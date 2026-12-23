@@ -19,6 +19,18 @@ const mockFindMany = jest.fn();
 const mockDecrypt = jest.fn((value: string) => `decrypted:${value}`);
 const mockIsImageEgressBlocked = jest.fn(() => false);
 const mockLoggerWarn = jest.fn();
+const mockResolveProviderConfig = jest.fn();
+
+jest.mock("../services/providerService", () => {
+  const actual = jest.requireActual<typeof import("../services/providerService")>(
+    "../services/providerService",
+  );
+  return {
+    effectiveProviderType: actual.effectiveProviderType,
+    resolveOllamaUrl: actual.resolveOllamaUrl,
+    resolveProviderConfig: (...args: unknown[]) => mockResolveProviderConfig(...args),
+  };
+});
 
 jest.mock("../utils/logger", () => ({
   logger: {
@@ -48,7 +60,7 @@ jest.mock("../services/encryptionService", () => ({
 }));
 
 jest.mock("../services/images/egressGuard", () => ({
-  isImageEgressBlocked: (...args: unknown[]) => mockIsImageEgressBlocked(...args),
+  isImageEgressBlocked: () => mockIsImageEgressBlocked(),
 }));
 
 import {
@@ -56,6 +68,9 @@ import {
   classifyDlpModelCloud,
   parseDlpModelSetting,
   readStoredDlpModelSetting,
+  resolveAutoDlpModel,
+  resolveDlpModelConfig,
+  resolveDlpModelSelection,
 } from "../services/dlpModelService";
 
 const AUTO_SETTING = { providerId: "", model: "", allowCloud: false };
@@ -173,5 +188,420 @@ describe("readStoredDlpModelSetting", () => {
       expect.any(String),
       { key: DLP_MODEL_KEY },
     );
+  });
+});
+
+const DEFAULT_ORG = "00000000-0000-0000-0000-000000000000";
+
+function makeModel(overrides: Record<string, unknown> = {}) {
+  return {
+    name: "llama3.2",
+    displayName: null,
+    isEnabled: true,
+    isAvailable: true,
+    isImage: false,
+    isOcr: false,
+    isEmbedding: false,
+    isDefault: false,
+    temperature: null,
+    maxTokens: null,
+    ...overrides,
+  };
+}
+
+function makeProvider(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "prov-ollama-local",
+    name: "Ollama Local",
+    type: "ollama",
+    endpointType: null,
+    kind: "text",
+    baseUrl: "http://localhost:11434",
+    apiKey: null,
+    organizationId: DEFAULT_ORG,
+    isEnabled: true,
+    isDefault: false,
+    models: [makeModel()],
+    ...overrides,
+  };
+}
+
+function storedSetting(setting: { providerId: string; model: string; allowCloud: boolean }) {
+  mockGetSetting.mockResolvedValue({
+    key: DLP_MODEL_KEY,
+    value: JSON.stringify(setting),
+    readOnly: false,
+  });
+}
+
+describe("resolveAutoDlpModel (D-02 automatic local Ollama)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDecrypt.mockImplementation((value: string) => `decrypted:${value}`);
+    mockGetSetting.mockResolvedValue({ key: DLP_MODEL_KEY, value: "", readOnly: false });
+  });
+
+  it("loads enabled text providers inside the tenant bypass with deterministic query ordering", async () => {
+    mockFindMany.mockResolvedValue([makeProvider()]);
+    await resolveAutoDlpModel();
+
+    expect(mockFindMany).toHaveBeenCalledTimes(1);
+    expect(mockFindMany).toHaveBeenCalledWith({
+      where: { isEnabled: true, kind: { not: "image" } },
+      include: {
+        models: {
+          where: {
+            isEnabled: true,
+            isAvailable: true,
+            isImage: false,
+            isOcr: false,
+            isEmbedding: false,
+          },
+          orderBy: [{ isDefault: "desc" }, { name: "asc" }],
+        },
+      },
+      orderBy: [
+        { isDefault: "desc" },
+        { organizationId: "asc" },
+        { name: "asc" },
+      ],
+    });
+  });
+
+  it("picks the deterministic local Ollama model (provider isDefault desc, organizationId asc, name asc; model isDefault desc, name asc)", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "ollama-default",
+        name: "Zed",
+        organizationId: "zzz",
+        isDefault: true,
+        models: [
+          makeModel({ name: "qwen3:cloud", isDefault: true }),
+          makeModel({ name: "zeta" }),
+          makeModel({ name: "alpha", isDefault: true }),
+        ],
+      }),
+      makeProvider({
+        id: "openai-default",
+        name: "OpenAI",
+        type: "openai",
+        baseUrl: "https://api.openai.com",
+        isDefault: true,
+        models: [makeModel({ name: "gpt-4o", isDefault: true })],
+      }),
+      makeProvider({
+        id: "ollama-org-b",
+        name: "B",
+        organizationId: "bbb",
+        models: [makeModel({ name: "m-b" })],
+      }),
+    ]);
+
+    const resolved = await resolveAutoDlpModel();
+
+    expect(resolved).not.toBeNull();
+    expect(resolved?.providerId).toBe("ollama-default");
+    expect(resolved?.model).toBe("alpha");
+    expect(resolved?.cloud).toBe(false);
+    expect(resolved?.providerConfig).toMatchObject({
+      providerId: "ollama-default",
+      type: "ollama",
+      baseUrl: "http://localhost:11434",
+      apiKey: null,
+      model: "alpha",
+      displayName: null,
+      temperature: 0,
+      isLocal: true,
+    });
+    expect(resolved?.providerConfig.maxTokens).toBeUndefined();
+  });
+
+  it("breaks ties by organizationId asc then name asc when no provider is default", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({ id: "org-a-name-b", name: "B", organizationId: "aaa" }),
+      makeProvider({ id: "org-b-name-a", name: "A", organizationId: "bbb" }),
+      makeProvider({ id: "org-a-name-a", name: "A", organizationId: "aaa" }),
+    ]);
+
+    const resolved = await resolveAutoDlpModel();
+    expect(resolved?.providerId).toBe("org-a-name-a");
+  });
+
+  it("resolves an empty stored setting through resolveDlpModelConfig to the local default", async () => {
+    mockFindMany.mockResolvedValue([makeProvider()]);
+    const resolved = await resolveDlpModelConfig();
+    expect(resolved?.providerId).toBe("prov-ollama-local");
+    expect(resolved?.model).toBe("llama3.2");
+    expect(resolved?.cloud).toBe(false);
+  });
+
+  it("never picks a :cloud model, a remote Ollama baseUrl, or a non-Ollama provider and warns once", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "cloud-only",
+        models: [makeModel({ name: "qwen3:cloud" })],
+      }),
+      makeProvider({
+        id: "remote-ollama",
+        baseUrl: "https://ollama.example.com",
+        models: [makeModel({ name: "llama3.2" })],
+      }),
+      makeProvider({
+        id: "openai",
+        type: "openai",
+        baseUrl: "https://api.openai.com",
+        isDefault: true,
+        models: [makeModel({ name: "gpt-4o" })],
+      }),
+    ]);
+
+    await expect(resolveDlpModelConfig()).resolves.toBeNull();
+    await expect(resolveDlpModelConfig()).resolves.toBeNull();
+    expect(mockLoggerWarn).toHaveBeenCalledTimes(1);
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), { key: DLP_MODEL_KEY });
+  });
+
+  it.each([null, 4])(
+    "leaves providerConfig.maxTokens undefined for an automatic model row with maxTokens %p",
+    async (cap) => {
+      mockFindMany.mockResolvedValue([makeProvider({ models: [makeModel({ maxTokens: cap })] })]);
+      const resolved = await resolveAutoDlpModel();
+      expect(resolved?.providerConfig.maxTokens).toBeUndefined();
+    },
+  );
+});
+
+describe("resolveDlpModelSelection / resolveDlpModelConfig (D-02/D-03/D-04)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDecrypt.mockImplementation((value: string) => `decrypted:${value}`);
+    mockGetSetting.mockResolvedValue({ key: DLP_MODEL_KEY, value: "", readOnly: false });
+  });
+
+  it("resolves an explicit local Ollama target exactly with a decrypted apiKey", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "prov-ollama",
+        apiKey: "enc-key",
+        models: [
+          makeModel({
+            name: "llama3.2",
+            displayName: "Llama 3.2",
+            temperature: 0.2,
+          }),
+        ],
+      }),
+    ]);
+    storedSetting({ providerId: "prov-ollama", model: "llama3.2", allowCloud: false });
+
+    const resolved = await resolveDlpModelConfig();
+    expect(resolved).toMatchObject({
+      providerId: "prov-ollama",
+      model: "llama3.2",
+      cloud: false,
+    });
+    expect(resolved?.providerConfig).toMatchObject({
+      providerId: "prov-ollama",
+      type: "ollama",
+      baseUrl: "http://localhost:11434",
+      apiKey: "decrypted:enc-key",
+      model: "llama3.2",
+      displayName: "Llama 3.2",
+      temperature: 0.2,
+      isLocal: true,
+    });
+    expect(resolved?.providerConfig.maxTokens).toBeUndefined();
+  });
+
+  it("fails closed when a stored cloud target has allowCloud false", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "prov-openai",
+        type: "openai",
+        baseUrl: "https://api.openai.com",
+        models: [makeModel({ name: "gpt-4o" })],
+      }),
+    ]);
+    storedSetting({ providerId: "prov-openai", model: "gpt-4o", allowCloud: false });
+
+    await expect(resolveDlpModelConfig()).resolves.toBeNull();
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining("not opted in"),
+      { key: DLP_MODEL_KEY },
+    );
+  });
+
+  it("resolves a cloud target with allowCloud true, classifying it cloud and non-local", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "prov-openai",
+        type: "openai",
+        baseUrl: "https://api.openai.com",
+        apiKey: "enc-openai",
+        models: [makeModel({ name: "gpt-4o", maxTokens: 4 })],
+      }),
+    ]);
+    storedSetting({ providerId: "prov-openai", model: "gpt-4o", allowCloud: true });
+
+    const resolved = await resolveDlpModelConfig();
+    expect(resolved).toMatchObject({
+      providerId: "prov-openai",
+      model: "gpt-4o",
+      cloud: true,
+    });
+    expect(resolved?.providerConfig).toMatchObject({
+      providerId: "prov-openai",
+      type: "openai",
+      baseUrl: "https://api.openai.com",
+      apiKey: "decrypted:enc-openai",
+      model: "gpt-4o",
+      isLocal: false,
+    });
+    expect(resolved?.providerConfig.maxTokens).toBeUndefined();
+  });
+
+  it("resolveDlpModelSelection ignores allowCloud (write-route classification)", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "prov-openai",
+        type: "openai",
+        baseUrl: "https://api.openai.com",
+        models: [makeModel({ name: "gpt-4o" })],
+      }),
+    ]);
+
+    const resolved = await resolveDlpModelSelection("prov-openai", "gpt-4o");
+    expect(resolved).not.toBeNull();
+    expect(resolved?.cloud).toBe(true);
+  });
+
+  it("returns null and warns when the provider is unknown or disabled or image-kind", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({ id: "disabled-provider", isEnabled: false }),
+      makeProvider({ id: "image-provider", kind: "image" }),
+      makeProvider({ id: "enabled-provider" }),
+    ]);
+
+    await expect(resolveDlpModelSelection("unknown", "llama3.2")).resolves.toBeNull();
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), {
+      key: DLP_MODEL_KEY,
+      providerId: "unknown",
+    });
+
+    mockLoggerWarn.mockClear();
+    await expect(resolveDlpModelSelection("disabled-provider", "llama3.2")).resolves.toBeNull();
+    await expect(resolveDlpModelSelection("image-provider", "llama3.2")).resolves.toBeNull();
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), {
+      key: DLP_MODEL_KEY,
+      providerId: "disabled-provider",
+    });
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), {
+      key: DLP_MODEL_KEY,
+      providerId: "image-provider",
+    });
+  });
+
+  it("returns null and warns when the model is unknown, disabled, unavailable, image, OCR or embedding", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "prov-1",
+        models: [
+          makeModel({ name: "disabled", isEnabled: false }),
+          makeModel({ name: "unavailable", isAvailable: false }),
+          makeModel({ name: "image", isImage: true }),
+          makeModel({ name: "ocr", isOcr: true }),
+          makeModel({ name: "embedding", isEmbedding: true }),
+        ],
+      }),
+    ]);
+
+    for (const model of ["missing", "disabled", "unavailable", "image", "ocr", "embedding"]) {
+      await expect(resolveDlpModelSelection("prov-1", model)).resolves.toBeNull();
+    }
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), {
+      key: DLP_MODEL_KEY,
+      providerId: "prov-1",
+      model: "missing",
+    });
+  });
+
+  it("returns null and warns for a generic provider without endpointType, and resolves its concrete type when set", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({ id: "generic-missing", type: "generic", endpointType: null }),
+      makeProvider({
+        id: "generic-openai",
+        type: "generic",
+        endpointType: "openai",
+        baseUrl: "https://api.example.com",
+        models: [makeModel({ name: "gpt-4o" })],
+      }),
+    ]);
+
+    await expect(resolveDlpModelSelection("generic-missing", "llama3.2")).resolves.toBeNull();
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), {
+      key: DLP_MODEL_KEY,
+      providerId: "generic-missing",
+    });
+
+    const resolved = await resolveDlpModelSelection("generic-openai", "gpt-4o");
+    expect(resolved?.cloud).toBe(true);
+    expect(resolved?.providerConfig.type).toBe("openai");
+    expect(resolved?.providerConfig.isLocal).toBe(false);
+  });
+
+  it("returns null and warns when decrypting the provider apiKey throws", async () => {
+    mockDecrypt.mockImplementationOnce(() => {
+      throw new Error("bad ciphertext");
+    });
+    mockFindMany.mockResolvedValue([
+      makeProvider({ id: "prov-1", apiKey: "broken" }),
+    ]);
+
+    await expect(resolveDlpModelSelection("prov-1", "llama3.2")).resolves.toBeNull();
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), {
+      key: DLP_MODEL_KEY,
+      providerId: "prov-1",
+    });
+  });
+
+  it.each([null, 4])(
+    "leaves providerConfig.maxTokens undefined for an explicit non-Ollama model row with maxTokens %p",
+    async (cap) => {
+      mockFindMany.mockResolvedValue([
+        makeProvider({
+          id: "prov-openai",
+          type: "openai",
+          baseUrl: "https://api.openai.com",
+          models: [makeModel({ name: "gpt-4o", maxTokens: cap })],
+        }),
+      ]);
+      storedSetting({ providerId: "prov-openai", model: "gpt-4o", allowCloud: true });
+      const resolved = await resolveDlpModelConfig();
+      expect(resolved?.providerConfig.maxTokens).toBeUndefined();
+    },
+  );
+
+  it("never selects the chat-default non-Ollama provider for an empty setting and never calls resolveProviderConfig", async () => {
+    mockFindMany.mockResolvedValue([
+      makeProvider({
+        id: "openai-chat-default",
+        type: "openai",
+        baseUrl: "https://api.openai.com",
+        isDefault: true,
+        models: [makeModel({ name: "gpt-4o", isDefault: true })],
+      }),
+    ]);
+
+    await expect(resolveDlpModelConfig()).resolves.toBeNull();
+    expect(mockResolveProviderConfig).not.toHaveBeenCalled();
+  });
+
+  it("resolveDlpModelConfig catches a failing provider read and warns with the key name", async () => {
+    mockFindMany.mockRejectedValue(new Error("db down"));
+
+    await expect(resolveDlpModelConfig()).resolves.toBeNull();
+    expect(mockLoggerWarn).toHaveBeenCalledWith(expect.any(String), {
+      key: DLP_MODEL_KEY,
+    });
   });
 });
