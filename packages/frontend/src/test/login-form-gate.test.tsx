@@ -26,6 +26,32 @@ import { createQueryClient } from "@/lib/query-client";
  * never bundled, so the literal here is safe (unlike a source literal).
  */
 const GATE_URL = "/api/plugin-assets/saas/saas-login-gate.js";
+const VALID_URI =
+  "otpauth://totp/Simmetric%20Chat:alice?secret=JBSWY3DPEHPK3PXP&issuer=Simmetric%20Chat&algorithm=SHA1&digits=6&period=30";
+const VALID_START = {
+  otpauthUri: VALID_URI,
+  manualKey: "JBSWY3DPEHPK3PXP",
+  expiresAt: "2026-12-23T18:45:00.000Z",
+};
+const RECOVERY_CODES = Array.from(
+  { length: 10 },
+  (_, index) => `ABCDE-${String(index + 1).padStart(5, "0")}`,
+);
+const QR_NAME = "Codice QR per aggiungere questo account alla tua app di autenticazione";
+const CONTINUE_LABEL = "Continua per accedere";
+const CHECKBOX_LABEL = "Ho salvato i miei codici di recupero";
+const TOTP_CHALLENGE = {
+  mfaRequired: true,
+  factor: "totp",
+  challengeId: "core-ch-1",
+  expiresAt: "2026-12-23T18:40:00.000Z",
+};
+const ENROLL_CHALLENGE = {
+  mfaRequired: true,
+  factor: "enroll",
+  enrollmentToken: "enroll-tok-1",
+  expiresAt: "2026-12-23T18:50:00.000Z",
+};
 
 const { importPluginModuleMock } = vi.hoisted(() => ({ importPluginModuleMock: vi.fn() }));
 
@@ -107,16 +133,34 @@ const fetchMock = vi.fn();
 function mockFetchByUrl({
   config = () => response(CONFIG),
   login = () => response({ user: {}, token: "jwt-1" }),
+  verify = () => response({ user: {}, token: "jwt-verify" }),
+  enrollStart = () => response(VALID_START),
+  enrollConfirm = () =>
+    response({ recoveryCodes: RECOVERY_CODES, user: {}, token: "jwt-enroll" }),
 }: {
   config?: () => Promise<Response> | Response;
   login?: () => Promise<Response> | Response;
+  verify?: () => Promise<Response> | Response;
+  enrollStart?: () => Promise<Response> | Response;
+  enrollConfirm?: () => Promise<Response> | Response;
 } = {}) {
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/auth/auth-config")) return Promise.resolve(config());
     if (url.endsWith("/auth/login")) return Promise.resolve(login());
+    if (url.endsWith("/auth/mfa/verify")) return Promise.resolve(verify());
+    if (url.endsWith("/auth/mfa/enroll/start")) return Promise.resolve(enrollStart());
+    if (url.endsWith("/auth/mfa/enroll/confirm")) return Promise.resolve(enrollConfirm());
     return Promise.resolve(response({}));
   });
+}
+
+function lastBody(suffix: string): unknown {
+  const call = fetchMock.mock.calls
+    .filter(([input]) => String(input).endsWith(suffix))
+    .map(([, init]) => init as RequestInit | undefined)
+    .at(-1);
+  return call?.body !== undefined ? JSON.parse(String(call.body)) : undefined;
 }
 
 beforeEach(() => {
@@ -361,5 +405,280 @@ describe("LoginForm — plugin gate host slot", () => {
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.queryByTestId("fake-gate")).toBeNull();
     expect(onSuccess).not.toHaveBeenCalled();
+  });
+});
+
+async function submitTotp(code = "123456"): Promise<void> {
+  fireEvent.change(screen.getByLabelText("Codice di autenticazione"), {
+    target: { value: code },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Verifica codice" }));
+}
+
+async function goThroughEnrollSetup(): Promise<void> {
+  await screen.findByRole("heading", { name: "Autenticazione a due fattori richiesta" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Configura l'autenticazione a due fattori" }),
+  );
+  await screen.findByRole("img", { name: QR_NAME });
+  fireEvent.change(screen.getByLabelText("Codice a 6 cifre"), {
+    target: { value: "123456" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Verifica e attiva" }));
+  await screen.findByRole("heading", { name: "Codici di recupero" });
+}
+
+async function acknowledgeAndContinue(): Promise<void> {
+  fireEvent.click(screen.getByRole("checkbox", { name: CHECKBOX_LABEL }));
+  const button = screen.getByRole("button", { name: CONTINUE_LABEL });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
+describe("LoginForm — native core 2FA steps", () => {
+  it("renders the native TOTP step for a factor totp outcome without importing a plugin chunk", async () => {
+    mockFetchByUrl({ login: () => response(TOTP_CHALLENGE) });
+    renderForm();
+
+    await fillAndSubmit();
+
+    expect(
+      await screen.findByRole("heading", { name: "Autenticazione a due fattori" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Codice di autenticazione")).toBeInTheDocument();
+    expect(screen.queryByTestId("fake-gate-kind")).toBeNull();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+  });
+
+  it("Back returns to the password form with cleared values and focuses username", async () => {
+    mockFetchByUrl({ login: () => response(TOTP_CHALLENGE) });
+    renderForm();
+
+    await fillAndSubmit();
+    await screen.findByRole("heading", { name: "Autenticazione a due fattori" });
+    fireEvent.click(screen.getByRole("button", { name: "Torna all'accesso" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Nome utente")).toHaveFocus());
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(screen.queryByLabelText("Codice di autenticazione")).toBeNull();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+  });
+
+  it("completes a core TOTP verify through completeLogin and onSuccess once", async () => {
+    mockFetchByUrl({
+      login: () => response(TOTP_CHALLENGE),
+      verify: () => response({ user: {}, token: "jwt-totp" }),
+    });
+    const onSuccess = renderForm();
+
+    await fillAndSubmit();
+    await screen.findByLabelText("Codice di autenticazione");
+    await submitTotp();
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    expect(getToken()).toBe("jwt-totp");
+    expect(lastBody("/auth/mfa/verify")).toEqual({
+      challengeId: "core-ch-1",
+      code: "123456",
+    });
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+  });
+
+  it("mounts PluginLoginGate unchanged when core verify returns a plugin challenge", async () => {
+    mockFetchByUrl({
+      login: () => response(TOTP_CHALLENGE),
+      verify: () =>
+        response({
+          mfaRequired: true,
+          challengeId: "plugin-ch-9",
+          expiresAt: "2026-12-23T18:58:00.000Z",
+          uiUrl: GATE_URL,
+        }),
+    });
+    const onSuccess = renderForm();
+
+    await fillAndSubmit();
+    await screen.findByLabelText("Codice di autenticazione");
+    await submitTotp();
+
+    expect(await screen.findByTestId("fake-gate")).toBeInTheDocument();
+    expect(screen.getByTestId("fake-gate-kind")).toHaveTextContent("mfa");
+    expect(screen.getByTestId("fake-gate-challenge")).toHaveTextContent("plugin-ch-9");
+    expect(importPluginModuleMock).toHaveBeenCalledWith(GATE_URL);
+    expect(getToken()).toBeNull();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("keeps the native step with fixed refusal copy and no plugin chunk", async () => {
+    mockFetchByUrl({
+      login: () => response(TOTP_CHALLENGE),
+      verify: () => response({ code: "invalid_code" }, { ok: false, status: 400 }),
+    });
+    renderForm();
+
+    await fillAndSubmit();
+    await screen.findByLabelText("Codice di autenticazione");
+    await submitTotp();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Quel codice non è valido. Controlla la tua app di autenticazione e riprova.",
+    );
+    expect(screen.getByRole("button", { name: "Torna all'accesso" })).toBeInTheDocument();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the inline core lockout alert without mounting a gate", async () => {
+    mockFetchByUrl({
+      login: () =>
+        response({ code: "mfa_locked", retryAfterSeconds: 120 }, { ok: false, status: 403 }),
+    });
+    const onSuccess = renderForm();
+
+    await fillAndSubmit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Troppi tentativi falliti. Riprova tra 2 minuti.",
+    );
+    expect(screen.queryByTestId("fake-gate-kind")).toBeNull();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("shows the inline core unavailable alert without mounting a gate", async () => {
+    mockFetchByUrl({
+      login: () => response({ code: "mfa_unavailable" }, { ok: false, status: 503 }),
+    });
+    renderForm();
+
+    await fillAndSubmit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "La password è stata accettata, ma il controllo di sicurezza non è stato completato, quindi nessuna sessione è stata creata. Riprova tra qualche minuto.",
+    );
+    expect(screen.queryByTestId("fake-gate-kind")).toBeNull();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+  });
+
+  it("renders the enroll-required landing and sends the in-memory password + token on Start", async () => {
+    mockFetchByUrl({ login: () => response(ENROLL_CHALLENGE) });
+    const onSuccess = renderForm();
+
+    await fillAndSubmit();
+
+    expect(
+      await screen.findByRole("heading", { name: "Autenticazione a due fattori richiesta" }),
+    ).toBeInTheDocument();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Configura l'autenticazione a due fattori" }),
+    );
+    expect(await screen.findByRole("img", { name: QR_NAME })).toBeInTheDocument();
+    expect(lastBody("/auth/mfa/enroll/start")).toEqual({
+      password: "pw",
+      enrollmentToken: "enroll-tok-1",
+    });
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("completes the enroll session only after the recovery-code acknowledgement", async () => {
+    mockFetchByUrl({
+      login: () => response(ENROLL_CHALLENGE),
+      enrollConfirm: () =>
+        response({ recoveryCodes: RECOVERY_CODES, user: {}, token: "jwt-enroll" }),
+    });
+    const onSuccess = renderForm();
+
+    await fillAndSubmit();
+    await goThroughEnrollSetup();
+    expect(getToken()).toBeNull();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+
+    await acknowledgeAndContinue();
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    expect(getToken()).toBe("jwt-enroll");
+    expect(lastBody("/auth/mfa/enroll/confirm")).toEqual({
+      code: "123456",
+      enrollmentToken: "enroll-tok-1",
+    });
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+  });
+
+  it("mounts PluginLoginGate with the server uiUrl after pluginChallenge without calling completeLogin first", async () => {
+    mockFetchByUrl({
+      login: () => response(ENROLL_CHALLENGE),
+      enrollConfirm: () =>
+        response({
+          recoveryCodes: RECOVERY_CODES,
+          mfaRequired: true,
+          challengeId: "plugin-enroll-ch",
+          expiresAt: "2026-12-23T19:05:00.000Z",
+          uiUrl: GATE_URL,
+        }),
+    });
+    const onSuccess = renderForm();
+
+    await fillAndSubmit();
+    await goThroughEnrollSetup();
+    await acknowledgeAndContinue();
+
+    expect(await screen.findByTestId("fake-gate")).toBeInTheDocument();
+    expect(screen.getByTestId("fake-gate-kind")).toHaveTextContent("mfa");
+    expect(screen.getByTestId("fake-gate-challenge")).toHaveTextContent("plugin-enroll-ch");
+    expect(importPluginModuleMock).toHaveBeenCalledWith(GATE_URL);
+    expect(getToken()).toBeNull();
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "gate-complete" }));
+    expect(getToken()).toBe("jwt-9");
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("Cancel during enroll setup returns to the password step with cleared state", async () => {
+    mockFetchByUrl({ login: () => response(ENROLL_CHALLENGE) });
+    renderForm();
+
+    await fillAndSubmit();
+    await screen.findByRole("heading", { name: "Autenticazione a due fattori richiesta" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Configura l'autenticazione a due fattori" }),
+    );
+    await screen.findByRole("img", { name: QR_NAME });
+    fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Nome utente")).toBeInTheDocument());
+    expect(screen.getByLabelText("Nome utente")).toHaveFocus();
+    expect(screen.queryByRole("img", { name: QR_NAME })).toBeNull();
+    expect(lastBody("/auth/mfa/enroll/start")).toEqual({
+      password: "pw",
+      enrollmentToken: "enroll-tok-1",
+    });
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
+  });
+
+  it("shows fixed locked copy and returns to the password step for a gated enroll outcome", async () => {
+    mockFetchByUrl({
+      login: () => response(ENROLL_CHALLENGE),
+      enrollConfirm: () =>
+        response(
+          { code: "mfa_locked", retryAfterSeconds: 120, recoveryCodes: RECOVERY_CODES },
+          { ok: false, status: 403 },
+        ),
+    });
+    const onSuccess = renderForm();
+
+    await fillAndSubmit();
+    await goThroughEnrollSetup();
+    await acknowledgeAndContinue();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Troppi tentativi falliti. Riprova tra 2 minuti.",
+    );
+    expect(screen.getByLabelText("Nome utente")).toBeInTheDocument();
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(getToken()).toBeNull();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(importPluginModuleMock).not.toHaveBeenCalled();
   });
 });

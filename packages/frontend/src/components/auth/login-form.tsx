@@ -15,6 +15,11 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { SimmetricLogo } from "@/components/chat/simmetric-logo";
+import {
+  MfaEnrollRequiredStep,
+  type MfaRecoveryNext,
+} from "@/components/auth/mfa-enroll-required-step";
+import { MfaLoginStep } from "@/components/auth/mfa-login-step";
 import { PageActions } from "@/components/layout/page-actions";
 import { importPluginModule } from "@/components/plugin/plugin-frontend-entry";
 import { SourceCodeLink } from "@/components/source-code-link";
@@ -90,10 +95,12 @@ function readGateUiParam(params: URLSearchParams): string | null {
 /**
  * Map one plugin-arm non-success outcome to the exact §A view and its chunk
  * URL. Phase 279 (D-07/D-18) core arms (`totp`/`enroll`/`lockedCore`/
- * `unavailableCore`) never mount the plugin gate — the native login steps that
- * render them land in plan 279-13, so here they resolve to `null`.
+ * `unavailableCore`) are handled natively before this function is ever called,
+ * so it accepts only the `uiUrl`-bearing plugin arms.
  */
-function gateMountFor(outcome: Exclude<LoginOutcome, { kind: "success" }>): GateMount | null {
+type PluginLoginOutcome = Extract<LoginOutcome, { kind: "mfa" | "locked" | "unavailable" }>;
+
+function gateMountFor(outcome: PluginLoginOutcome): GateMount {
   switch (outcome.kind) {
     case "mfa":
       return {
@@ -107,12 +114,29 @@ function gateMountFor(outcome: Exclude<LoginOutcome, { kind: "success" }>): Gate
       };
     case "unavailable":
       return { view: { kind: "unavailable" }, uiUrl: outcome.uiUrl };
-    case "totp":
-    case "enroll":
-    case "lockedCore":
-    case "unavailableCore":
-      return null;
   }
+}
+
+/**
+ * Client-only login step machine (UI-SPEC Contract B). `enrollSetup` and
+ * `recoveryCodes` describe the enroll-required sub-states owned on screen by
+ * `MfaEnrollRequiredStep`; the secrets never leave component state.
+ */
+export type LoginStep =
+  | { kind: "password" }
+  | { kind: "totp"; challengeId: string; expiresAt: string }
+  | { kind: "enrollRequired"; enrollmentToken: string; expiresAt: string }
+  | {
+      kind: "enrollSetup";
+      otpauthUri: string;
+      manualKey: string;
+      expiresAt: string;
+      enrollmentToken: string;
+    }
+  | { kind: "recoveryCodes"; recoveryCodes: string[]; next: MfaRecoveryNext };
+
+function lockoutMinutes(retryAfterSeconds: number): number {
+  return Math.max(1, Math.ceil(retryAfterSeconds / 60));
 }
 
 /**
@@ -194,9 +218,18 @@ export function LoginForm({ onSuccess }: { onSuccess: () => void }) {
   const completeLogin = login.completeLogin;
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  // In-memory only for the enroll-required flow (POST /auth/mfa/enroll/start
+  // re-checks it per D-18/D-21); cleared on success, back, dismiss and unmount.
+  const [enrollPassword, setEnrollPassword] = useState("");
+  const [step, setStep] = useState<LoginStep>({ kind: "password" });
   const [error, setError] = useState<string | null>(null);
   const [gate, setGate] = useState<GateMount | null>(null);
   const usernameRef = useRef<HTMLInputElement>(null);
+  const [focusUsernameTick, setFocusUsernameTick] = useState(0);
+
+  const requestUsernameFocus = useCallback(() => {
+    setFocusUsernameTick((tick) => tick + 1);
+  }, []);
 
   // The verification landing keeps only the non-secret outcome and the
   // plugin-supplied chunk URL in the URL. Without a valid `ui` nothing mounts:
@@ -213,6 +246,12 @@ export function LoginForm({ onSuccess }: { onSuccess: () => void }) {
     });
   }, []);
 
+  useEffect(() => {
+    if (focusUsernameTick > 0 && step.kind === "password") {
+      usernameRef.current?.focus();
+    }
+  }, [focusUsernameTick, step.kind]);
+
   const handleCompleted = useCallback(
     (payload: { user: unknown; token: string }) => {
       completeLogin(payload);
@@ -221,11 +260,57 @@ export function LoginForm({ onSuccess }: { onSuccess: () => void }) {
     [completeLogin, onSuccess],
   );
 
+  const handleCoreSuccess = useCallback(() => {
+    setEnrollPassword("");
+    setPassword("");
+    onSuccess();
+  }, [onSuccess]);
+
+  const handlePluginChallenge = useCallback(
+    (challenge: { challengeId: string; expiresAt: string; uiUrl: string }) => {
+      setEnrollPassword("");
+      setPassword("");
+      setStep({ kind: "password" });
+      setError(null);
+      setGate({
+        view: {
+          kind: "mfa",
+          challengeId: challenge.challengeId,
+          expiresAt: challenge.expiresAt,
+        },
+        uiUrl: challenge.uiUrl,
+      });
+    },
+    [],
+  );
+
+  const handleTotpBack = useCallback(() => {
+    setEnrollPassword("");
+    setPassword("");
+    setStep({ kind: "password" });
+    setError(null);
+    requestUsernameFocus();
+  }, [requestUsernameFocus]);
+
+  const handleEnrollBack = useCallback(
+    (message?: string) => {
+      setEnrollPassword("");
+      setPassword("");
+      setStep({ kind: "password" });
+      setError(message ?? null);
+      requestUsernameFocus();
+    },
+    [requestUsernameFocus],
+  );
+
   const handleDismiss = useCallback(() => {
     setGate(null);
     setError(null);
-    usernameRef.current?.focus();
-  }, []);
+    setEnrollPassword("");
+    setPassword("");
+    setStep({ kind: "password" });
+    requestUsernameFocus();
+  }, [requestUsernameFocus]);
 
   const handleGateFail = useCallback(() => {
     setGate(null);
@@ -237,18 +322,97 @@ export function LoginForm({ onSuccess }: { onSuccess: () => void }) {
     setError(null);
     try {
       const outcome = await login.mutateAsync({ username, password });
-      // Only a real token completes the login. A challenge, a lockout and an
-      // unavailable guard stay on this page inside the plugin gate (D-10).
-      if (outcome.kind === "success") {
-        onSuccess();
-        return;
+      // Core outcomes land on native steps before the plugin gate is ever
+      // consulted (D-07/D-10/D-18/D-22). Only plugin arms carry a uiUrl.
+      switch (outcome.kind) {
+        case "success":
+          setEnrollPassword("");
+          setPassword("");
+          onSuccess();
+          return;
+        case "mfa":
+          setGate(gateMountFor(outcome));
+          return;
+        case "locked":
+          setGate(gateMountFor(outcome));
+          return;
+        case "unavailable":
+          setGate(gateMountFor(outcome));
+          return;
+        case "totp":
+          setEnrollPassword("");
+          setPassword("");
+          setError(null);
+          setStep({
+            kind: "totp",
+            challengeId: outcome.challengeId,
+            expiresAt: outcome.expiresAt,
+          });
+          return;
+        case "enroll":
+          setEnrollPassword(password);
+          setPassword("");
+          setError(null);
+          setStep({
+            kind: "enrollRequired",
+            enrollmentToken: outcome.enrollmentToken,
+            expiresAt: outcome.expiresAt,
+          });
+          return;
+        case "lockedCore":
+          setGate(null);
+          setError(
+            t("mfa.error.locked", {
+              minutes: lockoutMinutes(outcome.retryAfterSeconds),
+            }),
+          );
+          return;
+        case "unavailableCore":
+          setGate(null);
+          setError(t("mfa.error.unavailable"));
+          return;
       }
-      setGate(gateMountFor(outcome));
     } catch (cause: unknown) {
       setGate(null);
       setError(cause instanceof ApiError && cause.message ? cause.message : t("login.error"));
     }
   };
+
+  const passwordStep = (
+    <form onSubmit={submit} className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="username">{t("login.username")}</Label>
+        <Input
+          id="username"
+          ref={usernameRef}
+          value={username}
+          autoComplete="username"
+          onChange={(event) => setUsername(event.target.value)}
+          required
+        />
+      </div>
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="password">{t("login.password")}</Label>
+        <Input
+          id="password"
+          type="password"
+          value={password}
+          autoComplete="current-password"
+          onChange={(event) => setPassword(event.target.value)}
+          required
+        />
+      </div>
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <Button type="submit" disabled={login.isPending}>
+        {login.isPending ? t("login.submitting") : t("login.submit")}
+      </Button>
+      <AuthPolicyLinks />
+    </form>
+  );
 
   return (
     <div className="relative flex min-h-dvh w-full items-center justify-center bg-background px-4">
@@ -267,39 +431,26 @@ export function LoginForm({ onSuccess }: { onSuccess: () => void }) {
           </div>
         </CardHeader>
         <CardContent>
-          <form onSubmit={submit} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="username">{t("login.username")}</Label>
-              <Input
-                id="username"
-                ref={usernameRef}
-                value={username}
-                autoComplete="username"
-                onChange={(event) => setUsername(event.target.value)}
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="password">{t("login.password")}</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                autoComplete="current-password"
-                onChange={(event) => setPassword(event.target.value)}
-                required
-              />
-            </div>
-            {error ? (
-              <p role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-            ) : null}
-            <Button type="submit" disabled={login.isPending}>
-              {login.isPending ? t("login.submitting") : t("login.submit")}
-            </Button>
-            <AuthPolicyLinks />
-          </form>
+          {step.kind === "password" ? passwordStep : null}
+          {step.kind === "totp" ? (
+            <MfaLoginStep
+              challengeId={step.challengeId}
+              expiresAt={step.expiresAt}
+              onSuccess={handleCoreSuccess}
+              onPluginChallenge={handlePluginChallenge}
+              onBack={handleTotpBack}
+            />
+          ) : null}
+          {step.kind === "enrollRequired" ? (
+            <MfaEnrollRequiredStep
+              enrollmentToken={step.enrollmentToken}
+              expiresAt={step.expiresAt}
+              password={enrollPassword}
+              onSuccess={handleCoreSuccess}
+              onPluginChallenge={handlePluginChallenge}
+              onBack={handleEnrollBack}
+            />
+          ) : null}
           {gate !== null ? (
             <PluginLoginGate
               uiUrl={gate.uiUrl}
