@@ -16,6 +16,8 @@ import {
 import prisma from "../utils/prisma";
 import { parseMetadata } from "../utils/parseMetadata";
 import { logger } from "../utils/logger";
+import { isChatSecretRevealAllowed } from "../services/chatSecretAccessService";
+import { listChatSecretsByMessages } from "../services/chatSecretService";
 import { chatListQuerySchema, messagesQuerySchema } from "@simmetric-chat/shared";
 import {
   sendError,
@@ -251,7 +253,7 @@ router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Res
     // then resolve every unique id in ONE workspace-scoped batch. Soft-deleted
     // and foreign ids simply resolve to null in the aligned names array (the
     // ids array itself stays as stored, so the client renders a fallback chip).
-    const parsedWithIds = messages.map((m: { attachedDocumentId: string | null; metadata: string | null }) => {
+    const parsedWithIds = messages.map((m: { id: string; attachedDocumentId: string | null; metadata: string | null }) => {
       const metadata = m.metadata ? parseMetadata(m.metadata) : null;
       const metaIds =
         metadata && Array.isArray(metadata["attachedDocumentIds"])
@@ -262,6 +264,21 @@ router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Res
       const ids = metaIds.length > 0 ? metaIds : m.attachedDocumentId ? [m.attachedDocumentId] : [];
       return { message: m, metadata, ids };
     });
+
+    // Phase 281 (DLP-02, D-06/D-10): server-authoritative, response-only
+    // revealability signal. The gate is fail-closed (owner + dlp:unmask +
+    // DLP_ENABLED + local non-:cloud destination); when it fails the vault is
+    // never queried at all. Token/patternType only — never values, never
+    // persisted into ChatMessage.metadata.
+    const revealAllowed = await isChatSecretRevealAllowed({
+      chat,
+      userId: req.userId!,
+      workspaceId,
+      user: req.user,
+    });
+    const secretsByMessage = revealAllowed
+      ? await listChatSecretsByMessages(messages.map((m) => m.id))
+      : null;
 
     const allIds = Array.from(new Set(parsedWithIds.flatMap((entry) => entry.ids)));
     const docs = allIds.length > 0
@@ -281,9 +298,24 @@ router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Res
     // callers expect (absent vs. empty metadata).
     const parsed = parsedWithIds.map(({ message: m, metadata, ids }) => {
       const firstId = ids[0];
+      const existingMetadata = m.metadata ? metadata : null;
+      const secretEntries = secretsByMessage?.get(m.id);
+      const revealableSecrets =
+        secretEntries && secretEntries.length > 0
+          ? secretEntries.map(({ placeholder, patternType }) => ({
+              placeholder,
+              patternType,
+            }))
+          : undefined;
+      // Response-only merge: when no vault rows exist the existing metadata
+      // value stays byte-identical (null stays null). Never written back.
+      const responseMetadata =
+        revealableSecrets !== undefined
+          ? { ...(existingMetadata ?? {}), revealableSecrets }
+          : existingMetadata;
       return {
         ...m,
-        metadata: m.metadata ? metadata : null,
+        metadata: responseMetadata,
         // Legacy fields keep the first id so existing consumers are unchanged.
         attachedDocumentName: firstId ? docMap.get(firstId) ?? null : null,
         // Additive multi-document fields (null entry = missing/soft-deleted doc).
