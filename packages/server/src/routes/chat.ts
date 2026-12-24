@@ -24,10 +24,13 @@ import { runAgent, runAgentStreaming } from "../agent/orchestrator";
 import { QuotaError, resolveWidgetQuotaPrincipal } from "../services/quotaService";
 import prisma from "../utils/prisma";
 import { logEvent } from "../services/eventLogService";
-import { scanContentAsync, progressiveDLPFlush } from "../services/dlpFilter";
-// Phase 281 (DLP-02): encrypted vault and local-destination eligibility for
-// chat secrets.
-import type { ChatSecretEntry } from "../services/chatMaskingService";
+import { scanContentAsync, resolveActiveScanPatterns } from "../services/dlpFilter";
+// Phase 281 (DLP-02): pattern-aware streaming scanner, encrypted vault and
+// local-destination eligibility for chat secrets.
+import {
+  createStreamingSecretScanner,
+  type ChatSecretEntry,
+} from "../services/chatMaskingService";
 import { writeChatSecrets } from "../services/chatSecretService";
 import { isChatDestinationLocal } from "../services/chatDestinationService";
 import { isChatSecretOwner } from "../services/chatSecretAccessService";
@@ -970,6 +973,12 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
 
   // Handle client disconnect
   let clientDisconnected = false;
+  // Phase 281 (D-09): persistence seams assigned inside the try and invoked by
+  // the outer catch so an abort/error after partial tokens still persists the
+  // masked canonical assistant row and its vault rows.
+  let persistAssistantCanonicalFn: (() => Promise<{ id: string } | null>) | null = null;
+  let flushContentOnAbortFn: (() => string) | null = null;
+  let assistantPersisted = false;
   const abortController = new AbortController();
   req.on("close", () => {
     clientDisconnected = true;
@@ -999,6 +1008,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // (Phase 274). Absent chatId → create (on the JWT path the workspace
     // write gate already passed; on the widget path the whitelist workspace
     // is the gate).
+    let chatCreatedInTurn = false;
     if (!chat) {
       chat = await prisma.chat.create({
         data: {
@@ -1025,6 +1035,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           createdBy: req.userId!,
         },
       });
+      chatCreatedInTurn = true;
     }
 
     // TS: the create branch above always yields a row; `activeChat` is the
@@ -1115,43 +1126,6 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const effectiveDocumentIds = resolvedDocuments.map((doc) => doc.id);
     const firstEffectiveDocumentId = effectiveDocumentIds[0];
 
-    // Save user message (skip for regeneration flows where the message already exists)
-    if (!isRegeneration) {
-      const userMessage = await prisma.chatMessage.create({
-        data: {
-          chatId: chat.id,
-          role: "user",
-          content: message,
-          // Legacy read-through: the column keeps the first effective id.
-          ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-          // D-05: the array is the canonical per-message record.
-          ...(effectiveDocumentIds.length > 0
-            ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
-            : {}),
-          // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
-          organizationId: req.organizationId!,
-        },
-      });
-      // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
-      await indexChatMessageVector(userMessage.id);
-    }
-
-    // Load chat history
-    // Code review WR-02: "asc + take 20" returned the OLDEST 20 messages and
-    // dropped the recent ones. Read the latest window, then restore order.
-    const messages = (
-      await prisma.chatMessage.findMany({
-        where: { chatId: chat.id },
-        orderBy: { createdAt: "desc" } as const,
-        take: 20,
-      })
-    ).reverse();
-
-    const history = messages.map((m: { role: string; content: string }) => ({
-      role: m.role as "user" | "assistant" | "system",
-      content: m.content,
-    }));
-
     // Check DLP setting (used for ragContext logging + final output log below)
     const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
 
@@ -1166,16 +1140,35 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const isWidgetSource = Boolean(req.headers["x-widget-id"]);
     const dlpSource: "chat" | "widget" = isWidgetSource ? "widget" : "chat";
 
+    // 260829-n95: role NAMES (from req.user — the widget route's
+    // apiKeyMiddleware injects the widget SERVICE ACCOUNT user, so bypass
+    // evaluates service-account roles too).
+    const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
+    // 260829-n95 (DLP_FEATURES_SPEC §2.2): role-bypass evaluation for the
+    // INLINE streaming DLP block below. The inlet already logged dlp.bypassed
+    // for this run when the bypass fired (single event per request); here we
+    // only READ the decision to gate every inline scan site.
+    const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
+    // Phase 281 (DLP-02, D-01/D-05): vault eligibility for THIS turn — DLP
+    // scanning on, non-widget JWT turn, explicit chat owner, local non-:cloud
+    // destination resolved through the turn chain.
+    const vaultEligible = dlpScanEnabled
+      && !isWidgetSource
+      && isChatSecretOwner(chat, req.userId!)
+      && await isChatDestinationLocal(chat, req.userId!, {
+        providerId: effectiveProviderId || chat.providerId,
+        model: effectiveModel || chat.model,
+      });
+
     // Phase 100-01: FilterChain inlet — pre-LLM filter plugins (DLP redaction
     // at priority -1). Replaces the direct scanContent inlet call; chat
     // continues on plugin crash (D-05). The streaming outlet progressive
     // flush stays inline below per Pitfall 4.
-    // 260829-n95: role NAMES (from req.user — the widget route's
-    // apiKeyMiddleware injects the widget SERVICE ACCOUNT user, so bypass
-    // evaluates service-account roles too) threaded into the FilterContext;
-    // dlpPlugin.inlet both skips its scan AND fires the dlp.bypassed audit
-    // (fire-and-forget, spec §2.2 + §4.6) when DLP_BYPASS_ROLES intersects.
-    const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
+    // 260829-n95: role NAMES threaded into the FilterContext; dlpPlugin.inlet
+    // both skips its scan AND fires the dlp.bypassed audit (fire-and-forget,
+    // spec §2.2 + §4.6) when DLP_BYPASS_ROLES intersects.
+    // Phase 281 (D-01/D-05): the RAW message enters the vault-aware masker;
+    // `processedMessage` is the only text persisted or handed to the model.
     const inletCtx = await runInlet({
       message,
       chatId: chat.id,
@@ -1188,18 +1181,75 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       source: dlpSource,
       // 260829-n95: role names for the DLP bypass check (spec §2.2).
       userRoles: userRoleNames,
+      chatSecretVault: { allowVault: vaultEligible, reservedText: message },
     });
     const processedMessage = inletCtx.message;
+    const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
+      ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
+      : [];
 
-    // 260829-n95 (DLP_FEATURES_SPEC §2.2): role-bypass evaluation for the
-    // INLINE streaming DLP block below, which is separate from the plugin
-    // path (Phase 100 Pitfall 4 — progressive flush cannot run inside
-    // runOutlet). The inlet already logged dlp.bypassed for this run when
-    // the bypass fired (single event per request); here we only READ the
-    // decision to gate every inline scan site (rag_context scan, thinking
-    // flush, progressive token flush, final tail scan) so the bypass covers
-    // EVERY streaming DLP surface (spec consistency requirement).
-    const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
+    // Save user message (skip for regeneration flows where the message already exists)
+    // Phase 281 (D-05): persist the MASKED canonical form produced by the
+    // vault-aware inlet (placeholder or [REDACTED]), never the raw message.
+    let persistedUserMessage: { id: string; content: string } | null = null;
+    if (!isRegeneration) {
+      const userMessage = await prisma.chatMessage.create({
+        data: {
+          chatId: chat.id,
+          role: "user",
+          content: processedMessage,
+          // Legacy read-through: the column keeps the first effective id.
+          ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+          // D-05: the array is the canonical per-message record.
+          ...(effectiveDocumentIds.length > 0
+            ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
+            : {}),
+          // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
+          organizationId: req.organizationId!,
+        },
+      });
+      // Phase 281 (D-03/D-09): vault rows only after the message id exists.
+      if (userSecretEntries.length > 0) {
+        await writeChatSecrets(
+          userMessage.id,
+          { organizationId: chat.organizationId || req.organizationId!, workspaceId, chatId: chat.id },
+          userSecretEntries,
+        );
+      }
+      // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
+      await indexChatMessageVector(userMessage.id);
+      persistedUserMessage = { id: userMessage.id, content: processedMessage };
+    }
+
+    // Phase 281 (D-05): a chat named from the raw first message is re-titled
+    // to the masked prefix so the title never carries a plaintext secret.
+    if (
+      chatCreatedInTurn &&
+      !chatName &&
+      activeChat.name === message.substring(0, 50) &&
+      processedMessage.substring(0, 50) !== activeChat.name
+    ) {
+      const maskedName = processedMessage.substring(0, 50);
+      await prisma.chat.update({ where: { id: activeChat.id }, data: { name: maskedName } });
+      activeChat.name = maskedName;
+    }
+
+    // Load chat history AFTER the user row exists so history carries only
+    // masked content (Phase 281 D-05).
+    // Code review WR-02: "asc + take 20" returned the OLDEST 20 messages and
+    // dropped the recent ones. Read the latest window, then restore order.
+    const messages = (
+      await prisma.chatMessage.findMany({
+        where: { chatId: chat.id },
+        orderBy: { createdAt: "desc" } as const,
+        take: 20,
+      })
+    ).reverse();
+
+    const history = messages.map((m: { role: string; content: string }) => ({
+      role: m.role as "user" | "assistant" | "system",
+      content: m.content,
+    }));
 
     // Phase 190 (SKIL-04, D-13): skillCall resolution — after the chat row is
     // resolved and AFTER the runInlet call computed dlpScanEnabled (the SAME
@@ -1249,19 +1299,26 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       }
     }
 
-    // DLP streaming path stays inline per Phase 100 Pitfall 4 — FilterChain
-    // streaming API deferred to v0.16. The token-by-token dlpBuffer +
-    // progressiveDLPFlush + final flush below is the battle-tested
-    // progressive flush (D-01); wrapping it naively in runOutlet per-token
-    // would lose the holdback buffer management.
-    //
-    // DLP output: progressive flush with tail-holdback (D-01).
-    // holdback (64 char) >= longest DLP pattern (35 char sk-[a-zA-Z0-9]{32,})
-    // so PII can never be split across flush boundaries. Each replayed token
-    // (from 62-03 buffered-replay) is appended to dlpBuffer; progressiveDLPFlush
-    // extracts a DLP-scanned safe prefix and retains a 64-char tail.
-    const DLP_HOLDBACK = 64;
-    let dlpBuffer = "";
+    // Phase 281 (DLP-02, D-09): pattern-aware streaming scanner. Resolve the
+    // active pattern list ONCE per turn and share it between the content and
+    // thinking scanners so holdback/masking never diverge; the content
+    // scanner allocates vault placeholders only for eligible local turns while
+    // thinking always uses allowVault=false ([REDACTED], never revealable).
+    let contentScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
+    let thinkingScanner: ReturnType<typeof createStreamingSecretScanner> | null = null;
+    if (dlpScanEnabled) {
+      const activePatterns = await resolveActiveScanPatterns();
+      contentScanner = createStreamingSecretScanner({
+        patterns: activePatterns,
+        allowVault: vaultEligible,
+        reservedText: message + "\n" + processedMessage,
+      });
+      thinkingScanner = createStreamingSecretScanner({
+        patterns: activePatterns,
+        allowVault: false,
+        reservedText: "",
+      });
+    }
     let dlpHadMatch = false;
     // quick 260829-m6p: accumulate the matches found in EVERY progressive
     // flush (content + thinking) plus the final tail scan, so the end-of-run
@@ -1282,6 +1339,78 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     };
     // Full redacted assistant content for downstream (wikilinks, mcpSources, chatMessage.create)
     let fullResponse = "";
+    let assistantSecretEntries: ChatSecretEntry[] = [];
+    let assistantMessage: { id: string } | null = null;
+    let agentResultForPersistence: Awaited<ReturnType<typeof runAgentStreaming>> | null = null;
+    let finalDlpMatches: DlpMatchCount[] = [];
+    let privacyRunSummary: ReturnType<typeof getAndClearPrivacyRunSummary> | null = null;
+    let mcpSources: string[] = [];
+    let scannersFlushed = false;
+
+    // Phase 281 (D-09): flush the content scanner once (normal completion or
+    // abort/error persistence), appending the masked held-back tail and
+    // collecting the vault entries allocated across the whole message.
+    const flushContentScanner = (): string => {
+      if (scannersFlushed || !contentScanner) return "";
+      scannersFlushed = true;
+      const flush = contentScanner.flush();
+      if (flush.matches.length > 0) dlpHadMatch = true;
+      recordDlpMatches(flush.matches);
+      fullResponse += flush.text;
+      assistantSecretEntries = contentScanner.entries();
+      return flush.text;
+    };
+    flushContentOnAbortFn = flushContentScanner;
+
+    // Phase 281 (D-03/D-09): persist the masked canonical assistant row and
+    // its encrypted vault rows after the message id exists. Shared by the
+    // normal path and the outer catch (abort/error after partial tokens).
+    const persistAssistantCanonical = async (): Promise<{ id: string } | null> => {
+      if (assistantPersisted || fullResponse.length === 0) return assistantMessage;
+      try {
+        const created = await prisma.chatMessage.create({
+          data: {
+            chatId: activeChat.id,
+            role: "assistant",
+            content: fullResponse,
+            metadata: JSON.stringify({
+              sources: agentResultForPersistence?.sources ?? [],
+              toolCalls: agentResultForPersistence?.toolCalls ?? [],
+              iterations: agentResultForPersistence?.iterations ?? 0,
+              mcpSources,
+              tokenUsage: agentResultForPersistence?.tokenUsage ?? null,
+              cost: agentResultForPersistence?.cost ?? null,
+              modelUsed: agentResultForPersistence?.resolvedModel ?? null,
+              modelProvider: agentResultForPersistence?.providerType ?? null,
+              dlpMatches: finalDlpMatches.length > 0 ? finalDlpMatches : undefined,
+              privacy: privacyRunSummary,
+            }),
+            // CR-03 (185-05, D-04): explicit org stamp.
+            organizationId: req.organizationId!,
+          },
+        });
+        assistantMessage = created;
+        assistantPersisted = true;
+        // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
+        await indexChatMessageVector(created.id);
+        // Phase 281 (D-03/D-09): vault rows only after the message id exists.
+        if (vaultEligible && assistantSecretEntries.length > 0) {
+          await writeChatSecrets(
+            created.id,
+            {
+              organizationId: activeChat.organizationId || req.organizationId!,
+              workspaceId,
+              chatId: activeChat.id,
+            },
+            assistantSecretEntries,
+          );
+        }
+      } catch (err: unknown) {
+        logger.warn("[agent/stream] Failed to save assistant message: " + (err instanceof Error ? err.message : String(err)));
+      }
+      return assistantMessage;
+    };
+    persistAssistantCanonicalFn = persistAssistantCanonical;
 
     // Forward wiki_edit events from skills to the SSE stream
     const onEvent = (event: string, data: unknown) => {
@@ -1303,26 +1432,24 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // `event: thinking` is emitted ONLY when `include_thinking === true`.
     // When false/absent, reasoning is parsed and silently discarded (Pitfall 4
     // HIGHEST RISK — widget cached clients must never receive thinking).
-    // DLP progressive flush applies to thinking too (T-94-01): PII in
-    // reasoning is redacted before SSE emission, same as content tokens.
-    let dlpThinkingBuffer = "";
-    // 260829-n95: role bypass — thinking flush gated on dlpScanEnabled too
+    // DLP pattern-aware holdback applies to thinking too (T-94-01): PII in
+    // reasoning is redacted before SSE emission and thinking never allocates
+    // a vault placeholder (allowVault=false -> [REDACTED]).
+    // 260829-n95: role bypass — thinking gate gated on dlpScanEnabled too
     // (PII in reasoning passes through unredacted for bypassed roles).
     const onThinking = (thinking: string) => {
-      if (!dlpScanEnabled) {
-        if (include_thinking === true && !clientDisconnected) {
+      if (!dlpScanEnabled || !thinkingScanner) {
+        if (!dlpScanEnabled && include_thinking === true && !clientDisconnected) {
           sendSSE("thinking", { content: thinking });
         }
         return;
       }
-      dlpThinkingBuffer += thinking;
-      const { safePrefix, remaining, hadMatch, matches } = progressiveDLPFlush(dlpThinkingBuffer, DLP_HOLDBACK);
-      if (hadMatch) dlpHadMatch = true;
-      recordDlpMatches(matches);
-      if (safePrefix && include_thinking === true && !clientDisconnected) {
-        sendSSE("thinking", { content: safePrefix });
+      const step = thinkingScanner.push(thinking);
+      if (step.matches.length > 0) dlpHadMatch = true;
+      recordDlpMatches(step.matches);
+      if (step.safePrefix && include_thinking === true && !clientDisconnected) {
+        sendSSE("thinking", { content: step.safePrefix });
       }
-      dlpThinkingBuffer = remaining;
     };
 
     // Run the streaming agent
@@ -1402,25 +1529,24 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         // instead of a silent substitute model).
         strictModelResolution: true,
       },
-      // onToken — D-01 progressive DLP flush: append to dlpBuffer, extract
-      // safe prefix, emit via sendSSE, retain 64-char tail.
-      // 260829-n95: dlpScanEnabled=false (role bypass) → skip the progress
-      // scan entirely, emit the raw token (every-other-path gated below).
+      // onToken — Phase 281 (D-09) pattern-aware holdback: push into the
+      // shared streaming scanner, emit only its masked safePrefix and append
+      // the same masked text to the canonical response.
+      // 260829-n95: dlpScanEnabled=false (role bypass) → skip the scan
+      // entirely, emit the raw token (every-other-path gated below).
       (token: string) => {
-        if (!dlpScanEnabled) {
+        if (!dlpScanEnabled || !contentScanner) {
           fullResponse += token;
           if (!clientDisconnected) sendSSE("token", token);
           return;
         }
-        dlpBuffer += token;
-        const { safePrefix, remaining, hadMatch, matches } = progressiveDLPFlush(dlpBuffer, DLP_HOLDBACK);
-        if (hadMatch) dlpHadMatch = true;
-        recordDlpMatches(matches);
-        if (safePrefix && !clientDisconnected) {
-          sendSSE("token", safePrefix);
+        const step = contentScanner.push(token);
+        if (step.matches.length > 0) dlpHadMatch = true;
+        recordDlpMatches(step.matches);
+        if (step.safePrefix && !clientDisconnected) {
+          sendSSE("token", step.safePrefix);
         }
-        fullResponse += safePrefix;
-        dlpBuffer = remaining;
+        fullResponse += step.safePrefix;
       },
       // onStatus — notify client of tool execution status
       (statusMessage: string) => {
@@ -1431,37 +1557,26 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       onPlan,
       onThinking,
     );
+    agentResultForPersistence = result;
 
-    // D-03 (Phase 94): final flush of the thinking DLP tail. Same pattern as
-    // the content final flush below — scan on the remaining buffer
-    // redacts any PII that completed inside the tail. Emitted ONLY when
-    // `include_thinking === true` (opt-in gate, Pitfall 4).
-    // 260829-n95: bypassed runs pass the thinking tail through unredacted.
-    // 260829-ony: DB-backed patterns via scanContentAsync (spec Fase 3 — the
-    // FINAL flush moves to async patterns; the per-token flush above stays
-    // sync on the built-ins, v1 limitation per spec §4.1). The await is safe
-    // here: we are already in the async SSE handler after runAgentStreaming
-    // resolved, no per-token hot loop.
-    const thinkingFinalScan = dlpScanEnabled ? await scanContentAsync(dlpThinkingBuffer) : { hasMatch: false, matches: [], redactedText: dlpThinkingBuffer };
-    const thinkingFinal = thinkingFinalScan.hasMatch ? thinkingFinalScan.redactedText : dlpThinkingBuffer;
-    if (thinkingFinalScan.hasMatch) dlpHadMatch = true;
-    if (thinkingFinal && include_thinking === true && !clientDisconnected) {
-      sendSSE("thinking", { content: thinkingFinal });
+    // Phase 281 (D-09): flush the pattern-aware thinking scanner — thinking
+    // never allocates a vault placeholder (allowVault=false -> [REDACTED]) and
+    // is emitted ONLY when `include_thinking === true` (opt-in gate, Pitfall 4).
+    if (dlpScanEnabled && thinkingScanner) {
+      const thinkingFlush = thinkingScanner.flush();
+      if (thinkingFlush.matches.length > 0) dlpHadMatch = true;
+      recordDlpMatches(thinkingFlush.matches);
+      if (thinkingFlush.text && include_thinking === true && !clientDisconnected) {
+        sendSSE("thinking", { content: thinkingFlush.text });
+      }
     }
 
-    // DLP output: final flush of the held-back tail (D-01). Scan on
-    // the remaining buffer redacts any PII that completed inside the tail.
-    // 260829-n95: bypassed runs pass the tail through unredacted (and never
-    // emit thinking either — the onThinking callback already gated above).
-    // 260829-ony: scanContentAsync — end-of-stream final flush runs the
-    // DB-backed pattern set (built-in fallback on DB failure, spec §2.4).
-    const finalScan = dlpScanEnabled ? await scanContentAsync(dlpBuffer) : { hasMatch: false, matches: [], redactedText: dlpBuffer };
-    const finalResponse = finalScan.hasMatch ? finalScan.redactedText : dlpBuffer;
-    if (finalScan.hasMatch) dlpHadMatch = true;
-    recordDlpMatches(finalScan.matches);
-    fullResponse += finalResponse;
-    if (finalResponse && !clientDisconnected) {
-      sendSSE("token", finalResponse);
+    // Phase 281 (D-09): flush the content scanner — append its masked text to
+    // the canonical response and emit it as the final token. The scanner's
+    // entries become the assistant vault payload persisted below.
+    const finalTail = flushContentScanner();
+    if (finalTail && !clientDisconnected) {
+      sendSSE("token", finalTail);
     }
 
     // Phase 192 (D-08/D-09): stream-end DLP re-composition — exactly once,
@@ -1504,13 +1619,13 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     }
 
     // Phase 115: retrieve accumulated DLP matches for SSE done event and metadata persistence
-    const finalDlpMatches = getAndClearDlpMatches(chat.id);
+    finalDlpMatches = getAndClearDlpMatches(chat.id);
     // Phase 221 (D-06): the run's privacy ledger aggregate — consumed exactly
     // once (single-consumption contract); rides the done payload + assistant
     // metadata (Phase 222 contract pre-annotation, doneReason convention).
     // Widget runs included — the VISITOR arm receives BOOLEAN ONLY payload
     // (prohibition P5; the badge rendering is Phase 222).
-    const privacyRunSummary = getAndClearPrivacyRunSummary(chat.id);
+    privacyRunSummary = getAndClearPrivacyRunSummary(chat.id);
 
     // DLP log event — fire once if any scan across the run had a match.
     // quick 260829-m6p: matchTypes + matchCounts derive from the accumulated
@@ -1547,57 +1662,15 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const resolvedNames = await Promise.all(
       mcpToolCalls.map(tc => resolveMcpSourceName(tc.tool))
     );
-    const mcpSources = [...new Set(resolvedNames.filter((n): n is string => n !== null))];
+    mcpSources = [...new Set(resolvedNames.filter((n): n is string => n !== null))];
 
-    // Save assistant response to DB (redacted content if DLP match, includes mcpSources in metadata)
-    // D-08: persistence MUST NOT depend on client connection — wrap in try/catch
-    // so EPIPE/write-after-end on the SSE side never blocks message persistence.
-    // D-04 (plan 62-05): on unknown_tool_breaker trip, SKIP the assistant save
-    // (no hallucinated tool-call content persisted to chat history) and emit an
-    // SSE event:error to the user. Token usage still persists via the
-    // orchestrator's finally block (BOT-01, plan 62-03) — no free runs.
-    let assistantMessage: { id: string } | null = null;
+    // Save assistant response to DB (masked canonical content + vault rows via
+    // the shared helper). D-08: persistence MUST NOT depend on client
+    // connection. D-04 (plan 62-05): on unknown_tool_breaker trip, SKIP the
+    // assistant save (no hallucinated tool-call content persisted to chat
+    // history) and emit an SSE event:error to the user.
     if (result.abortReason !== "unknown_tool_breaker") {
-      try {
-        // Phase 192 (D-08/A4): persist the MASKED canonical — fullResponse,
-        // never finalForUser. Re-composition is per-request on the done
-        // payload; permission revocation applies retroactively to history
-        // reads (T-192-15). finalForUser carries the user-visible variant.
-        assistantMessage = await prisma.chatMessage.create({
-          data: {
-            chatId: chat.id,
-            role: "assistant",
-            // BUG FIX: persist the FULL redacted response (fullResponse), NOT
-            // finalResponse. finalResponse is only the final DLP tail-holdback
-            // flush (~64 char); saving it truncated every assistant message to
-            // its last ~64 characters on chat reload. fullResponse holds the
-            // complete DLP-redacted answer (accumulated token-by-token + final
-            // flush at line 429).
-            content: fullResponse,
-            metadata: JSON.stringify({
-              sources: result.sources,
-              toolCalls: result.toolCalls,
-              iterations: result.iterations,
-              mcpSources,
-              tokenUsage: result.tokenUsage ?? null,
-          // Phase 203 (MCC-02, D4): additive cost snapshot on the done
-          // payload — JSON-safe, null = pricing unset (N/A, never "free").
-          cost: result.cost ?? null,
-              modelUsed: result.resolvedModel ?? null,
-              modelProvider: result.providerType ?? null,
-              dlpMatches: finalDlpMatches.length > 0 ? finalDlpMatches : undefined,
-              // Phase 221 (D-06): the run's privacy aggregate (222 contract).
-              privacy: privacyRunSummary,
-            }),
-            // CR-03 (185-05, D-04): explicit org stamp.
-            organizationId: req.organizationId!,
-          },
-        });
-        // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
-        await indexChatMessageVector(assistantMessage.id);
-      } catch (err: unknown) {
-        logger.warn("[agent/stream] Failed to save assistant message: " + (err instanceof Error ? err.message : String(err)));
-      }
+      assistantMessage = await persistAssistantCanonical();
     } else {
       // D-04 breaker trip: surface the failure to the user as an SSE error event.
       // No assistant chatMessage.create — hallucinated tool-call content is not persisted.
@@ -1620,7 +1693,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       const titleOn = (await getSetting("auto_title_enabled")).value === "true";
       const tagsOn = (await getSetting("auto_tags_enabled")).value === "true";
       if (batchEnabled && titleOn && tagsOn) {
-        void generateBatchedTitleTagsAndFollowUps(activeChat.id, assistantMessage.id, message, fullResponse).catch(
+        // Phase 281 (D-05): post-processing consumes the masked message only.
+        void generateBatchedTitleTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Batched generation failed", {
               chatId: activeChat.id,
@@ -1628,14 +1702,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
             }),
         );
       } else {
-        void generateAutoTitle(activeChat.id, message, fullResponse).catch((err: unknown) =>
+        void generateAutoTitle(activeChat.id, processedMessage, fullResponse).catch((err: unknown) =>
           logger.warn("[post-proc] Auto title generation failed", {
             chatId: activeChat.id,
             error: err instanceof Error ? err.message : String(err),
           }),
         );
         // D-06: Tag + follow-up gen — fire-and-forget, parallel with title gen.
-        void generateTagsAndFollowUps(activeChat.id, assistantMessage.id, message, fullResponse).catch(
+        void generateTagsAndFollowUps(activeChat.id, assistantMessage.id, processedMessage, fullResponse).catch(
           (err: unknown) =>
             logger.warn("[post-proc] Tag/follow-up generation failed", {
               chatId: activeChat.id,
@@ -1665,6 +1739,11 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     sendSSE("done", {
       chatId: chat.id,
       messageId: assistantMessage?.id ?? null,
+      // Phase 281 (D-09/D-10): additive masked user-message reconciliation
+      // contract for the optimistic raw client bubble. Absent on regeneration;
+      // carries only the persisted masked canonical row — never plaintext or
+      // revealable values.
+      userMessage: persistedUserMessage ?? undefined,
       iterations: result.iterations,
       tokenUsage: result.tokenUsage,
       // Phase 203 (MCC-02, D4): additive cost snapshot.
@@ -1714,7 +1793,8 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
       recordWidgetEvent({
         widgetId,
         sessionId: widgetSessionId || null,
-        query: message,
+        // Phase 281 (D-05): analytics consumes the masked canonical text.
+        query: processedMessage,
         hasCitations,
         qualityScore,
         responseLength: result.response?.length,
@@ -1731,6 +1811,22 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     }
   } catch (err: unknown) {
     logger.error("[agent/stream] Error:", { error: (err instanceof Error ? err.message : String(err)), stack: (err instanceof Error ? err.stack : undefined) });
+
+    // Phase 281 (D-09): an abort/error after partial tokens must still persist
+    // the masked canonical assistant row and its vault rows before the error
+    // event is emitted. Flush the pending scanner buffer first so a held-back
+    // secret is masked into the canonical text rather than dropped raw.
+    if (persistAssistantCanonicalFn && !assistantPersisted) {
+      try {
+        flushContentOnAbortFn?.();
+        await persistAssistantCanonicalFn();
+      } catch (persistErr: unknown) {
+        logger.warn(
+          "[agent/stream] Failed to persist partial assistant message: " +
+            (persistErr instanceof Error ? persistErr.message : String(persistErr)),
+        );
+      }
+    }
 
     // Try to send error event if client is still connected
     if (!clientDisconnected) {

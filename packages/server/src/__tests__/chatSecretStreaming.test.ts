@@ -9,16 +9,8 @@
  */
 import "./helpers/setupEnv";
 
-const mockLogger = {
-  info: jest.fn(),
-  warn: jest.fn(),
-  error: jest.fn(),
-  debug: jest.fn(),
-};
 jest.mock("../utils/logger", () => ({
-  get logger() {
-    return mockLogger;
-  },
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
 const mockGetActiveCompiledPatterns = jest.fn();
@@ -30,6 +22,108 @@ jest.mock("../services/dlpPatternService", () => ({
   logDbFallback: (...args: unknown[]) => mockLogDbFallback(...args),
 }));
 
+// Route-level SSE harness mocks (Phase 281 plan 04 Task 2). The pure unit
+// battery above never imports these modules; the route describes at the
+// bottom of this file exercise the real streaming chat route end-to-end.
+jest.mock("../utils/prisma", () => {
+  const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  return { __esModule: true, default: createMockPrisma().prisma };
+});
+jest.mock("../config/env", () => ({
+  getEnv: jest.fn(() => ({
+    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+    NODE_ENV: "test",
+    SERVER_PORT: 3000,
+    SESSION_EXPIRY: 86400000,
+    ALLOW_REGISTRATION: true,
+  })),
+}));
+jest.mock("../services/licenseService", () => ({
+  initLicense: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  getLicenseInfo: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  isFeatureEnabled: jest.fn(() => true),
+  getFeatureLimit: jest.fn(() => Infinity),
+}));
+jest.mock("../agent/orchestrator", () => ({
+  runAgent: jest.fn(),
+  runAgentStreaming: jest.fn(),
+}));
+jest.mock("../agent/builtinSkills", () => ({}));
+jest.mock("../services/templateService", () => ({
+  seedTemplates: jest.fn(),
+  resolveSystemPrompt: jest.fn(),
+  resolveSkills: jest.fn(),
+  getTemplateForWorkspace: jest.fn(),
+}));
+jest.mock("../services/systemConfigService", () => ({
+  seedConfigDefaults: jest.fn(),
+  getSetting: jest.fn(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+  })),
+}));
+jest.mock("../services/chatDestinationService", () => ({
+  isChatDestinationLocal: jest.fn(),
+}));
+jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
+jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../services/wikiLinkService", () => ({
+  resolveWikilinks: jest.fn().mockResolvedValue([]),
+  extractWikilinkSlugs: jest.fn().mockReturnValue([]),
+}));
+jest.mock("../services/widgetAnalyticsService", () => ({ recordWidgetEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../services/postProcessingService", () => ({
+  generateAutoTitle: jest.fn().mockResolvedValue(undefined),
+  generateTagsAndFollowUps: jest.fn().mockResolvedValue(undefined),
+  generateBatchedTitleTagsAndFollowUps: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("../routes/push", () => {
+  const express = jest.requireActual("express");
+  return { __esModule: true, default: express.Router(), sendPushNotification: jest.fn().mockResolvedValue(undefined) };
+});
+
+let jwtUser: Record<string, unknown> = { roles: [] };
+let apiKeyUser: Record<string, unknown> = { roles: [] };
+jest.mock("../middleware/auth", () => ({
+  authMiddleware: (req: any, _res: any, next: any) => {
+    if (!req.headers.authorization?.startsWith("Bearer ")) { _res.status(401).json({ error: "Authentication required" }); return; }
+    req.userId = "admin-001";
+    req.user = jwtUser;
+    next();
+  },
+  apiKeyMiddleware: (req: any, _res: any, next: any) => {
+    req.userId = "service-account-001";
+    req.user = apiKeyUser;
+    next();
+  },
+}));
+jest.mock("../middleware/rbac", () => ({
+  requirePermission: () => (_req: any, _res: any, next: any) => next(),
+  requireAdmin: () => (_req: any, _res: any, next: any) => next(),
+  requireProjectAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
+}));
+
+import { EventEmitter } from "events";
+import http from "http";
+import { createApp } from "../index";
+import prisma from "../utils/prisma";
+import { runAgentStreaming } from "../agent/orchestrator";
+import { logEvent } from "../services/eventLogService";
+import { getSetting } from "../services/systemConfigService";
+import { handleChatStream } from "../routes/chat";
+import { isChatDestinationLocal } from "../services/chatDestinationService";
+import { decrypt as decryptValue } from "../services/encryptionService";
+import { registerFilter } from "../filters/filterRegistry";
+import dlpPlugin from "../filters/plugins/dlp";
+import { logger } from "../utils/logger";
+import { generateTestToken } from "./helpers/mockAuth";
 import {
   createStreamingSecretScanner,
   type StreamingSecretScanner,
@@ -39,6 +133,13 @@ import {
   resolveActiveScanPatterns,
   type ScanPattern,
 } from "../services/dlpFilter";
+
+const mockLogger = logger as unknown as {
+  info: jest.Mock;
+  warn: jest.Mock;
+  error: jest.Mock;
+  debug: jest.Mock;
+};
 
 function builtinScanPatterns(): ScanPattern[] {
   return DLP_PATTERNS.filter((pattern) => pattern.enabled !== false).map(
@@ -418,5 +519,703 @@ describe("resolveActiveScanPatterns — shared active pattern loader", () => {
     expect(types).not.toContain("eu_phone");
     expect(patterns).toHaveLength(DLP_PATTERNS.filter((p) => p.enabled !== false).length);
     expect(mockLogDbFallback).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ─── Route-level SSE tests (Phase 281 plan 04 Task 2) ────────────────────────
+
+const app = createApp();
+const WORKSPACE_ID = "00000000-0000-0000-0000-000000000020";
+const ORG_ID = "00000000-0000-0000-0000-000000000000";
+const CHAT_ID = "123e4567-e89b-42d3-a456-426614174000";
+const USER_MSG_ID = "user-msg-1";
+const ASSISTANT_MSG_ID = "assistant-msg-1";
+const SENTINEL = "SENT-SECRET-7f3a@example.invalid";
+const CLEAN_USER = "hello";
+const LONG_KEY = ("sk-" + "Ab1".repeat(34)).slice(0, 103);
+const PEM_BODY =
+  "MIIEpAIBAAKCAQEA7bq98cXr2Yz4Wn6Vp0Ls3Jt8Gh1Kd5Ef9Mn2Qr7St4Uv6Wx8Yz0Ab3Cd5Ef7Gh9Ij1Kl5Mn5Op7Qr9St1";
+
+function routeParseSse(raw: string): Array<{ event: string; data: unknown }> {
+  return raw
+    .split("\n\n")
+    .map((frame) => {
+      const eventLine = frame.split("\n").find((line) => line.startsWith("event: "));
+      const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
+      if (!eventLine || !dataLine) return null;
+      return {
+        event: eventLine.slice("event: ".length),
+        data: JSON.parse(dataLine.slice("data: ".length)) as unknown,
+      };
+    })
+    .filter((frame): frame is { event: string; data: unknown } => frame !== null);
+}
+
+function routePostSSE(
+  path: string,
+  token: string,
+  body: Record<string, unknown>,
+  headers: Record<string, string> = {},
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, () => {
+      const { port } = server.address() as { port: number };
+      const payload = JSON.stringify(body);
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Authorization: `Bearer ${token}`,
+            ...headers,
+          },
+        },
+        (res) => {
+          res.setEncoding("utf8");
+          let data = "";
+          res.on("data", (chunk) => { data += chunk; });
+          res.on("end", () => { server.close(); resolve(data); });
+        },
+      );
+      req.on("error", (err) => { server.close(); reject(err); });
+      req.write(payload);
+      req.end();
+    });
+    server.on("error", reject);
+  });
+}
+
+function routePostWidgetSSE(body: Record<string, unknown>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, () => {
+      const { port } = server.address() as { port: number };
+      const payload = JSON.stringify(body);
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/api/internal/widget/chat/stream",
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            "X-Api-Key": "sk-test-widget",
+            "X-Widget-Id": "widget-001",
+          },
+        },
+        (res) => {
+          res.setEncoding("utf8");
+          let data = "";
+          res.on("data", (chunk) => { data += chunk; });
+          res.on("end", () => { server.close(); resolve(data); });
+        },
+      );
+      req.on("error", (err) => { server.close(); reject(err); });
+      req.write(payload);
+      req.end();
+    });
+    server.on("error", reject);
+  });
+}
+
+function seedStreamPrisma(chatOverrides: Record<string, unknown> = {}) {
+  const chat = {
+    id: CHAT_ID,
+    workspaceId: WORKSPACE_ID,
+    organizationId: ORG_ID,
+    providerId: null,
+    model: "",
+    name: "New Chat",
+    createdBy: "admin-001",
+    deletedAt: null,
+    ...chatOverrides,
+  };
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chat);
+  (prisma.chat.create as jest.Mock).mockResolvedValue(chat);
+  (prisma.chat.update as jest.Mock).mockResolvedValue(chat);
+  (prisma.chatMessage.create as jest.Mock).mockImplementation(
+    async ({ data }: { data: { role: string } }) => ({
+      id: data.role === "user" ? USER_MSG_ID : ASSISTANT_MSG_ID,
+    }),
+  );
+  (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
+    organizationId: ORG_ID,
+    userId: "widget-org-owner",
+  });
+  (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({
+    organizationId: ORG_ID,
+    project: { createdBy: "widget-org-owner" },
+  });
+  (prisma.workspace.findFirst as jest.Mock).mockResolvedValue({
+    organizationId: ORG_ID,
+  });
+  (prisma.user.findUnique as jest.Mock).mockResolvedValue({
+    tokenQuotaLimit: null,
+    tokenQuotaUnlimited: true,
+    storageQuotaGb: null,
+    storageQuotaUnlimited: true,
+  });
+  (prisma.quotaReset.findFirst as jest.Mock).mockResolvedValue(null);
+  (prisma.workspaceTokenUsage.aggregate as jest.Mock).mockResolvedValue({
+    _sum: { totalTokens: 0 },
+  });
+  (prisma.widget.findFirst as jest.Mock).mockResolvedValue({
+    id: "widget-001",
+    isActive: true,
+    deletedAt: null,
+    workspaces: [{ workspaceId: WORKSPACE_ID }],
+  });
+  return chat;
+}
+
+function setStreamSettings(values: Record<string, string>) {
+  (getSetting as jest.Mock).mockImplementation(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : values[key] ?? "false",
+  }));
+}
+
+function mockAgentStream(options: {
+  tokens: string[];
+  thinking?: string[];
+  throwAfter?: Error;
+}) {
+  (runAgentStreaming as jest.Mock).mockImplementation(
+    async (
+      _p: unknown,
+      onToken: (t: string) => void,
+      _status?: unknown,
+      _signal?: unknown,
+      _event?: unknown,
+      _plan?: unknown,
+      onThinking?: (t: string) => void,
+    ) => {
+      for (const token of options.tokens) onToken(token);
+      for (const thought of options.thinking ?? []) onThinking?.(thought);
+      if (options.throwAfter) throw options.throwAfter;
+      return {
+        response: options.tokens.join(""),
+        sources: [],
+        toolCalls: [],
+        iterations: 1,
+        tokenUsage: null,
+        resolvedModel: "gemma:latest",
+        providerType: "ollama",
+        cost: null,
+      };
+    },
+  );
+}
+
+function frameText(
+  frame: { event: string; data: unknown },
+): string {
+  if (frame.event === "token") return typeof frame.data === "string" ? frame.data : String(frame.data);
+  if (frame.event === "thinking") {
+    return String((frame.data as { content?: string }).content ?? "");
+  }
+  return "";
+}
+
+function tokenTextOf(frames: Array<{ event: string; data: unknown }>): string {
+  return frames.filter((f) => f.event === "token").map(frameText).join("");
+}
+
+function thinkingTextOf(frames: Array<{ event: string; data: unknown }>): string {
+  return frames.filter((f) => f.event === "thinking").map(frameText).join("");
+}
+
+function expectNoFragmentsInEmittedFrames(
+  frames: Array<{ event: string; data: unknown }>,
+  fragments: string[],
+): void {
+  for (const frame of frames) {
+    if (frame.event !== "token" && frame.event !== "thinking") continue;
+    const text = frameText(frame);
+    for (const fragment of fragments) {
+      expect(text).not.toContain(fragment);
+    }
+  }
+}
+
+function storedRows() {
+  return (prisma.chatMessage.create as jest.Mock).mock.calls.map(
+    (call) => (call[0] as { data: { role: string; content: string } }).data,
+  );
+}
+
+function storedVaultRows() {
+  return (prisma.chatSecret.create as jest.Mock).mock.calls.map(
+    (call) => (call[0] as {
+      data: {
+        messageId: string;
+        placeholder: string;
+        patternType: string;
+        originalEncrypted: string;
+      };
+    }).data,
+  );
+}
+
+function fakeStreamExchange(body: Record<string, unknown>) {
+  const req = new EventEmitter() as any;
+  req.body = body;
+  req.headers = {};
+  req.userId = "admin-001";
+  req.user = jwtUser;
+  req.organizationId = ORG_ID;
+  const writes: string[] = [];
+  const res = new EventEmitter() as any;
+  res.setHeader = jest.fn();
+  res.flushHeaders = jest.fn();
+  res.write = jest.fn((chunk: string) => {
+    writes.push(chunk);
+    return true;
+  });
+  res.end = jest.fn();
+  res.writableEnded = false;
+  return { req, res, writes };
+}
+
+describe("chatSecretStreaming — route-level SSE contract (Phase 281 plan 04 Task 2)", () => {
+  const token = generateTestToken("admin-001");
+
+  beforeAll(() => {
+    registerFilter(dlpPlugin);
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jwtUser = { id: "admin-001", roles: [{ role: { name: "member", permissions: [] } }] };
+    apiKeyUser = { id: "service-account-001", roles: [{ role: { name: "widget_service", permissions: [] } }] };
+    mockGetActiveCompiledPatterns.mockResolvedValue(builtinScanPatterns());
+    (isChatDestinationLocal as jest.Mock).mockResolvedValue(true);
+    setStreamSettings({ DLP_ENABLED: "true" });
+    seedStreamPrisma();
+  });
+
+  it("email split across every token boundary leaks no fragment and emits the placeholder", async () => {
+    const rawMessage = `Contact ${SENTINEL} now`;
+    const rawAnswer = `Reply about ${SENTINEL} end.`;
+    // The user row consumes [SECRET_1]; the streaming content scanner reserves
+    // the processed user message (message + "\n" + processedMessage), so the
+    // assistant's first secret is numbered [SECRET_2].
+    const maskedAnswer = rawAnswer.replace(SENTINEL, "[SECRET_2]");
+    mockAgentStream({ tokens: Array.from(rawAnswer) });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: rawMessage,
+    });
+    const frames = routeParseSse(raw);
+
+    expectNoFragmentsInEmittedFrames(frames, [
+      "SENT-SECRET",
+      "7f3a@example",
+      "@example.invalid",
+      "example.invalid",
+    ]);
+    expect(raw).not.toContain(SENTINEL);
+    expect(tokenTextOf(frames)).toBe(maskedAnswer);
+
+    const done = frames.find((f) => f.event === "done");
+    expect(done).toBeDefined();
+    expect((done!.data as { userMessage?: { id: string; content: string } }).userMessage).toEqual({
+      id: USER_MSG_ID,
+      content: "Contact [SECRET_1] now",
+    });
+    expect(JSON.stringify(done!.data)).not.toContain(SENTINEL);
+
+    const rows = storedRows();
+    expect(rows.find((r) => r.role === "user")!.content).toBe("Contact [SECRET_1] now");
+    expect(rows.find((r) => r.role === "assistant")!.content).toBe(maskedAnswer);
+    expect(JSON.stringify(rows)).not.toContain(SENTINEL);
+  });
+
+  it("a >64-char api_key split across every token boundary never leaks its tail", async () => {
+    const rawAnswer = `Token ${LONG_KEY} done.`;
+    mockAgentStream({ tokens: Array.from(rawAnswer) });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: CLEAN_USER,
+    });
+    const frames = routeParseSse(raw);
+
+    expectNoFragmentsInEmittedFrames(frames, [
+      "sk-",
+      "Ab1Ab1Ab1",
+      LONG_KEY.slice(-20),
+    ]);
+    expect(raw).not.toContain(LONG_KEY);
+    expect(tokenTextOf(frames)).toBe("Token [SECRET_1] done.");
+
+    const rows = storedRows();
+    expect(rows.find((r) => r.role === "assistant")!.content).toBe("Token [SECRET_1] done.");
+    const vault = storedVaultRows();
+    expect(vault).toHaveLength(1);
+    expect(vault[0]).toMatchObject({
+      messageId: ASSISTANT_MSG_ID,
+      placeholder: "[SECRET_1]",
+      patternType: "api_key",
+    });
+    expect(vault[0]!.originalEncrypted).not.toContain(LONG_KEY);
+    expect(decryptValue(vault[0]!.originalEncrypted)).toBe(LONG_KEY);
+  });
+
+  it("multi-line private key fed line-by-line leaks no raw fragment and is masked", async () => {
+    const pem = `-----BEGIN RSA PRIVATE KEY-----\n${PEM_BODY}\n-----END RSA PRIVATE KEY-----`;
+    const rawAnswer = `Header\n${pem}\nFooter`;
+    const tokens = rawAnswer.split(/(?<=\n)/);
+    mockAgentStream({ tokens });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: CLEAN_USER,
+    });
+    const frames = routeParseSse(raw);
+
+    expectNoFragmentsInEmittedFrames(frames, [
+      "BEGIN",
+      "PRIVATE KEY",
+      PEM_BODY.slice(0, 18),
+    ]);
+    expect(raw).not.toContain(PEM_BODY.slice(0, 18));
+    expect(tokenTextOf(frames)).toBe("Header\n[SECRET_1]\nFooter");
+
+    const rows = storedRows();
+    expect(rows.find((r) => r.role === "assistant")!.content).toBe("Header\n[SECRET_1]\nFooter");
+    const vault = storedVaultRows();
+    expect(vault).toHaveLength(1);
+    expect(vault[0]).toMatchObject({
+      messageId: ASSISTANT_MSG_ID,
+      placeholder: "[SECRET_1]",
+      patternType: "private_key",
+    });
+    expect(decryptValue(vault[0]!.originalEncrypted)).toBe(pem);
+  });
+
+  it("an unterminated private key is masked at flush and never emitted raw", async () => {
+    const unterminated = `-----BEGIN RSA PRIVATE KEY-----\n${PEM_BODY}\ntail-without-end`;
+    const tokens = [
+      "Header\n-----BEGIN RSA PRIVATE KEY-----\n",
+      PEM_BODY.slice(0, 20),
+      PEM_BODY.slice(20),
+      "\ntail-without-end",
+    ];
+    mockAgentStream({ tokens });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: CLEAN_USER,
+    });
+    const frames = routeParseSse(raw);
+
+    expectNoFragmentsInEmittedFrames(frames, [
+      "BEGIN",
+      "PRIVATE KEY",
+      PEM_BODY.slice(0, 18),
+      "tail-without-end",
+    ]);
+    expect(raw).not.toContain(PEM_BODY.slice(0, 18));
+    expect(tokenTextOf(frames)).toBe("Header\n[SECRET_1]");
+
+    const rows = storedRows();
+    expect(rows.find((r) => r.role === "assistant")!.content).toBe("Header\n[SECRET_1]");
+    const vault = storedVaultRows();
+    expect(vault).toHaveLength(1);
+    expect(vault[0]).toMatchObject({
+      messageId: ASSISTANT_MSG_ID,
+      placeholder: "[SECRET_1]",
+      patternType: "private_key",
+    });
+    expect(decryptValue(vault[0]!.originalEncrypted)).toContain("-----BEGIN RSA PRIVATE KEY-----");
+  });
+
+  it("a custom DB pattern split across tokens is held until complete", async () => {
+    mockGetActiveCompiledPatterns.mockResolvedValue([
+      ...builtinScanPatterns(),
+      { type: "custom_token", regex: /TOKEN-[A-Z]+/g },
+    ]);
+    mockAgentStream({ tokens: ["before TOKEN-", "ABC", " after"] });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: CLEAN_USER,
+    });
+    const frames = routeParseSse(raw);
+
+    expectNoFragmentsInEmittedFrames(frames, ["TOKEN-", "ABC"]);
+    expect(tokenTextOf(frames)).toBe("before [SECRET_1] after");
+
+    const rows = storedRows();
+    expect(rows.find((r) => r.role === "assistant")!.content).toBe("before [SECRET_1] after");
+    const vault = storedVaultRows();
+    expect(vault).toHaveLength(1);
+    expect(vault[0]).toMatchObject({
+      messageId: ASSISTANT_MSG_ID,
+      placeholder: "[SECRET_1]",
+      patternType: "custom_token",
+    });
+    expect(decryptValue(vault[0]!.originalEncrypted)).toBe("TOKEN-ABC");
+  });
+
+  it("thinking output is [REDACTED] and produces zero vault entries", async () => {
+    mockAgentStream({
+      tokens: ["Clean answer."],
+      thinking: ["thinking about user@", "example.invalid ok"],
+    });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: CLEAN_USER,
+      include_thinking: true,
+    });
+    const frames = routeParseSse(raw);
+
+    expectNoFragmentsInEmittedFrames(frames, [
+      "user@",
+      "@example.invalid",
+      "example.invalid",
+      "[SECRET_",
+    ]);
+    expect(thinkingTextOf(frames)).toContain("[REDACTED]");
+    expect(thinkingTextOf(frames)).not.toContain("user@example.invalid");
+    expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+
+    const rows = storedRows();
+    expect(rows.find((r) => r.role === "assistant")!.content).toBe("Clean answer.");
+  });
+
+  it("vault rows are written only after message ids exist and encrypt the original value", async () => {
+    const rawMessage = `My secret is ${SENTINEL}`;
+    mockAgentStream({ tokens: [`Reply to ${SENTINEL} end.`] });
+
+    await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: rawMessage,
+    });
+
+    const rows = storedRows();
+    const userRow = rows.find((r) => r.role === "user")!;
+    const assistantRow = rows.find((r) => r.role === "assistant")!;
+    expect(userRow.content).toBe("My secret is [SECRET_1]");
+    expect(assistantRow.content).toBe("Reply to [SECRET_2] end.");
+    expect(JSON.stringify(rows)).not.toContain(SENTINEL);
+
+    const vault = storedVaultRows();
+    expect(vault).toHaveLength(2);
+    const userVault = vault.find((v) => v.messageId === USER_MSG_ID)!;
+    const assistantVault = vault.find((v) => v.messageId === ASSISTANT_MSG_ID)!;
+    expect(userVault).toMatchObject({ placeholder: "[SECRET_1]", patternType: "email" });
+    expect(assistantVault).toMatchObject({ placeholder: "[SECRET_2]", patternType: "email" });
+    for (const row of [userVault, assistantVault]) {
+      expect(row.originalEncrypted).not.toContain(SENTINEL);
+      expect(decryptValue(row.originalEncrypted)).toBe(SENTINEL);
+    }
+
+    // Ordering: each vault write happens after the matching message row exists.
+    const messageCreates = (prisma.chatMessage.create as jest.Mock).mock.calls.map(
+      (call) => (call[0] as { data: { role: string } }).data.role,
+    );
+    const userCreateIdx = messageCreates.indexOf("user");
+    const assistantCreateIdx = messageCreates.indexOf("assistant");
+    const userCreateOrder = (prisma.chatMessage.create as jest.Mock).mock.invocationCallOrder[userCreateIdx]!;
+    const assistantCreateOrder = (prisma.chatMessage.create as jest.Mock).mock.invocationCallOrder[assistantCreateIdx]!;
+    const vaultCreates = (prisma.chatSecret.create as jest.Mock).mock.calls.map(
+      (call) => (call[0] as { data: { messageId: string } }).data.messageId,
+    );
+    const userVaultIdx = vaultCreates.indexOf(USER_MSG_ID);
+    const assistantVaultIdx = vaultCreates.indexOf(ASSISTANT_MSG_ID);
+    const userVaultOrder = (prisma.chatSecret.create as jest.Mock).mock.invocationCallOrder[userVaultIdx]!;
+    const assistantVaultOrder = (prisma.chatSecret.create as jest.Mock).mock.invocationCallOrder[assistantVaultIdx]!;
+    expect(userVaultOrder).toBeGreaterThan(userCreateOrder);
+    expect(assistantVaultOrder).toBeGreaterThan(assistantCreateOrder);
+  });
+
+  it("a runAgentStreaming rejection after partial tokens still persists the masked canonical and vault", async () => {
+    mockAgentStream({
+      tokens: [`Partial ${SENTINEL} tail`],
+      throwAfter: new Error("stream interrupted"),
+    });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: CLEAN_USER,
+    });
+    expect(raw).not.toContain(SENTINEL);
+    expect(raw).toContain("event: error");
+
+    const rows = storedRows();
+    const assistantRow = rows.find((r) => r.role === "assistant")!;
+    expect(assistantRow).toBeDefined();
+    expect(assistantRow.content).toBe("Partial [SECRET_1] tail");
+
+    const vault = storedVaultRows();
+    expect(vault).toHaveLength(1);
+    expect(vault[0]).toMatchObject({
+      messageId: ASSISTANT_MSG_ID,
+      placeholder: "[SECRET_1]",
+    });
+    expect(decryptValue(vault[0]!.originalEncrypted)).toBe(SENTINEL);
+  });
+
+  it("a client disconnect after partial tokens still persists the masked canonical and vault", async () => {
+    let exchange: ReturnType<typeof fakeStreamExchange> | null = null;
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken(`Partial ${SENTINEL} tail`);
+        exchange!.req.emit("close");
+        return {
+          response: "x",
+          sources: [],
+          toolCalls: [],
+          iterations: 1,
+          tokenUsage: null,
+          resolvedModel: "gemma:latest",
+          providerType: "ollama",
+          cost: null,
+        };
+      },
+    );
+    exchange = fakeStreamExchange({ message: CLEAN_USER });
+
+    await handleChatStream(exchange.req, exchange.res, WORKSPACE_ID);
+
+    const rows = storedRows();
+    const assistantRow = rows.find((r) => r.role === "assistant")!;
+    expect(assistantRow).toBeDefined();
+    expect(assistantRow.content).toBe("Partial [SECRET_1] tail");
+    expect(JSON.stringify(rows)).not.toContain(SENTINEL);
+    expect(JSON.stringify(exchange.writes)).not.toContain(SENTINEL);
+
+    const vault = storedVaultRows();
+    expect(vault).toHaveLength(1);
+    expect(vault[0]).toMatchObject({
+      messageId: ASSISTANT_MSG_ID,
+      placeholder: "[SECRET_1]",
+    });
+    expect(decryptValue(vault[0]!.originalEncrypted)).toBe(SENTINEL);
+  });
+
+  it("done payload carries the masked userMessage and omits it on regeneration", async () => {
+    mockAgentStream({ tokens: ["Clean answer."] });
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: `Contatta ${SENTINEL} ora`,
+    });
+    const frames = routeParseSse(raw);
+    const done = frames.find((f) => f.event === "done")!;
+    expect((done.data as { userMessage?: { id: string; content: string } }).userMessage).toEqual({
+      id: USER_MSG_ID,
+      content: "Contatta [SECRET_1] ora",
+    });
+    expect(JSON.stringify(done.data)).not.toContain(SENTINEL);
+
+    // Regeneration: no new user row, no additive userMessage field.
+    jest.clearAllMocks();
+    mockGetActiveCompiledPatterns.mockResolvedValue(builtinScanPatterns());
+    (isChatDestinationLocal as jest.Mock).mockResolvedValue(true);
+    setStreamSettings({ DLP_ENABLED: "true" });
+    seedStreamPrisma();
+    mockAgentStream({ tokens: ["Regenerated answer."] });
+
+    const regenRaw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: "retry message",
+      chatId: CHAT_ID,
+      isRegeneration: true,
+    });
+    const regenFrames = routeParseSse(regenRaw);
+    const regenDone = regenFrames.find((f) => f.event === "done")!;
+    expect(regenDone.data).not.toHaveProperty("userMessage");
+    expect(storedRows().some((r) => r.role === "user")).toBe(false);
+  });
+
+  it.each([
+    ["cloud destination", { destinationLocal: false, chat: {} }],
+    ["non-owner chat", { destinationLocal: true, chat: { createdBy: "other-user" } }],
+    ["legacy createdBy null", { destinationLocal: true, chat: { createdBy: null } }],
+  ] as const)(
+    "ineligible streaming turn (%s) emits [REDACTED] with zero vault rows",
+    async (_label, scenario) => {
+      (isChatDestinationLocal as jest.Mock).mockResolvedValue(scenario.destinationLocal);
+      seedStreamPrisma(scenario.chat);
+      const rawAnswer = `Answer ${SENTINEL} end.`;
+      mockAgentStream({ tokens: [rawAnswer] });
+
+      const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+        message: `Question ${SENTINEL} end.`,
+        chatId: CHAT_ID,
+      });
+      const frames = routeParseSse(raw);
+
+      expectNoFragmentsInEmittedFrames(frames, [
+        "SENT-SECRET",
+        "example.invalid",
+        "[SECRET_",
+      ]);
+      expect(raw).not.toContain(SENTINEL);
+      expect(tokenTextOf(frames)).toBe("Answer [REDACTED] end.");
+      expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      const rows = storedRows();
+      expect(rows.find((r) => r.role === "user")!.content).toBe("Question [REDACTED] end.");
+      expect(rows.find((r) => r.role === "assistant")!.content).toBe("Answer [REDACTED] end.");
+    },
+  );
+
+  it("widget streaming turn emits [REDACTED] with zero vault rows", async () => {
+    mockAgentStream({ tokens: [`Answer ${SENTINEL} end.`] });
+
+    const raw = await routePostWidgetSSE({ message: `Question ${SENTINEL} end.` });
+    const frames = routeParseSse(raw);
+
+    expectNoFragmentsInEmittedFrames(frames, [
+      "SENT-SECRET",
+      "example.invalid",
+      "[SECRET_",
+    ]);
+    expect(raw).not.toContain(SENTINEL);
+    expect(tokenTextOf(frames)).toBe("Answer [REDACTED] end.");
+    expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("DLP-disabled stream passes raw text through with zero scan/vault writes", async () => {
+    setStreamSettings({ DLP_ENABLED: "false" });
+    const rawAnswer = `Answer ${SENTINEL} end.`;
+    mockAgentStream({ tokens: [rawAnswer] });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: `Question ${SENTINEL} end.`,
+    });
+    const frames = routeParseSse(raw);
+
+    expect(tokenTextOf(frames)).toBe(rawAnswer);
+    expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    const outputMatches = (logEvent as jest.Mock).mock.calls.filter(
+      (c) => c[0] === "dlp" && c[2] === "dlp.output_match",
+    );
+    expect(outputMatches).toHaveLength(0);
+  });
+
+  it("DLP bypass-role stream passes raw text through with zero scan/vault writes", async () => {
+    setStreamSettings({ DLP_ENABLED: "true", DLP_BYPASS_ROLES: '["admin"]' });
+    jwtUser = { id: "admin-001", roles: [{ role: { name: "admin", permissions: [] } }] };
+    const rawAnswer = `Answer ${SENTINEL} end.`;
+    mockAgentStream({ tokens: [rawAnswer] });
+
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: `Question ${SENTINEL} end.`,
+    });
+    const frames = routeParseSse(raw);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(tokenTextOf(frames)).toBe(rawAnswer);
+    expect(prisma.chatSecret.create).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    const outputMatches = (logEvent as jest.Mock).mock.calls.filter(
+      (c) => c[0] === "dlp" && c[2] === "dlp.output_match",
+    );
+    expect(outputMatches).toHaveLength(0);
+    const bypass = (logEvent as jest.Mock).mock.calls.filter((c) => c[2] === "dlp.bypassed");
+    expect(bypass).toHaveLength(1);
   });
 });

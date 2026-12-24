@@ -24,7 +24,11 @@ jest.mock("../utils/logger", () => ({
 
 jest.mock("../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
-  return { __esModule: true, default: createMockPrisma().prisma };
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    withSoftDelete: (where: unknown) => where,
+  };
 });
 
 jest.mock("../config/env", () => ({
@@ -131,6 +135,9 @@ import { logEvent } from "../services/eventLogService";
 import { indexChatMessageVector } from "../services/chatSearchService";
 import { recordWidgetEvent } from "../services/widgetAnalyticsService";
 import { getSetting } from "../services/systemConfigService";
+import { generateAutoTitle, generateTagsAndFollowUps } from "../services/postProcessingService";
+import { exportSingleChat } from "../services/chatExportService";
+import { resolveAccessContext } from "../services/accessService";
 import dlpPlugin, { getAndClearDlpMatches } from "../filters/plugins/dlp";
 import { registerFilter } from "../filters/filterRegistry";
 import type { FilterContext } from "../filters/types";
@@ -242,8 +249,6 @@ function chatSecretCreateCalls() {
 }
 
 describe("chat canonical persistence and vault eligibility (Phase 281, D-01/D-05)", () => {
-  const token = generateTestToken("admin-001");
-
   beforeAll(() => {
     registerFilter(dlpPlugin);
   });
@@ -471,5 +476,191 @@ describe("chat canonical persistence and vault eligibility (Phase 281, D-01/D-05
     });
     expect(decryptValue(vault[0]!.originalEncrypted)).toBe(SENTINEL);
     expect(JSON.stringify(vault)).not.toContain(SENTINEL);
+  });
+});
+
+// ─── Streaming transcript/search/export/memory negative pins (D-12) ─────────
+
+function canonicalParseSse(raw: string): Array<{ event: string; data: unknown }> {
+  return raw
+    .split("\n\n")
+    .map((frame) => {
+      const eventLine = frame.split("\n").find((line) => line.startsWith("event: "));
+      const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
+      if (!eventLine || !dataLine) return null;
+      return {
+        event: eventLine.slice("event: ".length),
+        data: JSON.parse(dataLine.slice("data: ".length)) as unknown,
+      };
+    })
+    .filter((frame): frame is { event: string; data: unknown } => frame !== null);
+}
+
+function postCanonicalSSE(
+  token: string,
+  body: Record<string, unknown>,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(0, () => {
+      const { port } = server.address() as { port: number };
+      const payload = JSON.stringify(body);
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: `/api/workspaces/${WORKSPACE_ID}/chat/stream`,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
+            Authorization: `Bearer ${token}`,
+          },
+        },
+        (res) => {
+          res.setEncoding("utf8");
+          let data = "";
+          res.on("data", (chunk) => { data += chunk; });
+          res.on("end", () => { server.close(); resolve(data); });
+        },
+      );
+      req.on("error", (err) => { server.close(); reject(err); });
+      req.write(payload);
+      req.end();
+    });
+    server.on("error", reject);
+  });
+}
+
+describe("chat secret canonical pins — completed streaming turn (Phase 281, D-12)", () => {
+  const token = generateTestToken("admin-001");
+
+  beforeAll(() => {
+    registerFilter(dlpPlugin);
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jwtUser = { id: "admin-001", roles: [{ role: { name: "member", permissions: [] } }] };
+    mockGetActiveCompiledPatterns.mockResolvedValue(builtinPatterns());
+    (isChatDestinationLocal as jest.Mock).mockResolvedValue(true);
+    setSettings({
+      DLP_ENABLED: "true",
+      auto_batch_title_tags: "false",
+      auto_title_enabled: "true",
+      auto_tags_enabled: "false",
+    });
+    seedPrisma();
+  });
+
+  it("stores only placeholders, exports masked content, and never feeds the sentinel to index/history/derived inputs", async () => {
+    const rawMessage = `Contact ${SENTINEL} now`;
+    const expectedUser = "Contact [SECRET_1] now";
+    const rawAnswer = `Reply about ${SENTINEL} end.`;
+    // The assistant streaming scanner reserves the processed user message
+    // (which already carries [SECRET_1]) so its own first secret is [SECRET_2].
+    const expectedAssistant = "Reply about [SECRET_2] end.";
+    (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      { role: "user", content: expectedUser },
+    ]);
+    (runAgentStreaming as jest.Mock).mockImplementation(
+      async (_p: unknown, onToken: (t: string) => void) => {
+        onToken(rawAnswer);
+        return {
+          response: rawAnswer,
+          sources: [],
+          toolCalls: [],
+          iterations: 1,
+          tokenUsage: null,
+          resolvedModel: "gemma:latest",
+          providerType: "ollama",
+          cost: null,
+        };
+      },
+    );
+
+    const raw = await postCanonicalSSE(token, {
+      message: rawMessage,
+      chatId: CHAT_ID,
+    });
+    const frames = canonicalParseSse(raw);
+    expect(raw).not.toContain(SENTINEL);
+
+    // Canonical rows: placeholders only.
+    const rows = chatMessageCreates();
+    const userRow = rows.find((r) => r.role === "user")!;
+    const assistantRow = rows.find((r) => r.role === "assistant")!;
+    expect(userRow.content).toBe(expectedUser);
+    expect(assistantRow.content).toBe(expectedAssistant);
+    expect(JSON.stringify(rows)).not.toContain(SENTINEL);
+
+    // FTS indexing runs only after the masked content exists.
+    const indexMock = indexChatMessageVector as jest.Mock;
+    const indexCalls = indexMock.mock.calls.map((call, i) => ({
+      id: call[0] as string,
+      order: indexMock.mock.invocationCallOrder[i]!,
+    }));
+    const createRoles = (prisma.chatMessage.create as jest.Mock).mock.calls.map(
+      (call) => (call[0] as { data: { role: string } }).data.role,
+    );
+    const createOrders = (prisma.chatMessage.create as jest.Mock).mock.invocationCallOrder;
+    const userCreateOrder = createOrders[createRoles.indexOf("user")]!;
+    const assistantCreateOrder = createOrders[createRoles.indexOf("assistant")]!;
+    expect(indexCalls.find((c) => c.id === USER_MSG_ID)!.order).toBeGreaterThan(userCreateOrder);
+    expect(indexCalls.find((c) => c.id === ASSISTANT_MSG_ID)!.order).toBeGreaterThan(assistantCreateOrder);
+
+    // History and model input carry the masked row, never the sentinel.
+    const agentParams = (runAgentStreaming as jest.Mock).mock.calls[0][0] as {
+      message: string;
+      history: Array<{ role: string; content: string }>;
+    };
+    expect(agentParams.message).toBe(expectedUser);
+    expect(agentParams.history).toEqual([{ role: "user", content: expectedUser }]);
+    expect(JSON.stringify(agentParams)).not.toContain(SENTINEL);
+    expect(JSON.stringify(frames)).not.toContain(SENTINEL);
+
+    // Derived post-processing inputs (title/tags/memory-like sinks) are masked.
+    expect(generateAutoTitle).toHaveBeenCalled();
+    expect(generateTagsAndFollowUps).toHaveBeenCalled();
+    const postProcCalls = [
+      ...(generateAutoTitle as jest.Mock).mock.calls,
+      ...(generateTagsAndFollowUps as jest.Mock).mock.calls,
+    ];
+    expect(JSON.stringify(postProcCalls)).not.toContain(SENTINEL);
+    expect(postProcCalls[0]?.[1]).toBe(expectedUser);
+    expect(postProcCalls[0]?.[2]).toBe(expectedAssistant);
+
+    // Export over the mocked stored rows emits the placeholders, never the secret.
+    (prisma.workspace.findUnique as jest.Mock).mockResolvedValue({ name: "Workspace" });
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
+      id: CHAT_ID,
+      workspaceId: WORKSPACE_ID,
+      organizationId: ORG_ID,
+      name: "New Chat",
+      createdBy: "admin-001",
+      deletedAt: null,
+      createdAt: new Date("2026-12-24T00:00:00.000Z"),
+      updatedAt: new Date("2026-12-24T00:00:00.000Z"),
+      folder: null,
+      messages: rows.map((row) => ({
+        role: row.role,
+        content: row.content,
+        createdAt: new Date("2026-12-24T00:00:00.000Z"),
+        metadata: null,
+      })),
+    });
+    const ctx = await resolveAccessContext({
+      userId: "admin-001",
+      user: jwtUser,
+      organizationId: ORG_ID,
+    });
+    const exported = await exportSingleChat(WORKSPACE_ID, CHAT_ID, ctx);
+    const exportJson = JSON.stringify(exported);
+    expect(exportJson).not.toContain(SENTINEL);
+    expect(exportJson).toContain("[SECRET_1]");
+    expect(exportJson).toContain("[SECRET_2]");
+    expect(exported.chats[0]!.messages.map((m) => m.content)).toEqual([
+      expectedUser,
+      expectedAssistant,
+    ]);
   });
 });
