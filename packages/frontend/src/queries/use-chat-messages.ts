@@ -202,6 +202,39 @@ function markStopped(
 }
 
 /**
+ * WR-04: drop the last optimistic `temp-user-*` bubble (its content is the raw
+ * typed text). Used when a run terminates without `done.userMessage` (stop,
+ * stream error, abort): the server row is re-fetched instead, so no plaintext
+ * typed before masking can linger in the cache or on screen.
+ */
+function removeOptimisticUserMessage(
+  client: QueryClient,
+  workspaceId: string,
+  chatId: string,
+): void {
+  const messages = readMessages(client, workspaceId, chatId);
+  let targetIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message &&
+      message.role === "user" &&
+      message.id.startsWith(TEMP_USER_PREFIX)
+    ) {
+      targetIndex = index;
+      break;
+    }
+  }
+  if (targetIndex < 0) return;
+  writeMessages(
+    client,
+    workspaceId,
+    chatId,
+    messages.filter((_, index) => index !== targetIndex),
+  );
+}
+
+/**
  * Phase 281 (D-05/D-10): replaces the optimistic/seeded user bubble holding
  * the raw typed text with the masked server row carried by `done.userMessage`.
  * The prior content is not written anywhere: only the masked content enters
@@ -404,6 +437,9 @@ export function useSendChatMessage({
   });
   const sendingRef = useRef(false);
   const runAssistantId = useRef(TEMP_ASSISTANT_ID);
+  /** WR-04: the optimistic bubble this run appended (cleared on any terminal). */
+  const optimisticPendingRef = useRef<{ workspaceId: string; chatId: string } | null>(null);
+  const wasStreamingRef = useRef(false);
   const { state, isStreaming, send: sendStream, stop: stopStream } = stream;
 
   useEffect(() => {
@@ -421,6 +457,7 @@ export function useSendChatMessage({
 
   useEffect(() => {
     if (!state.done || !workspaceId) return;
+    optimisticPendingRef.current = null;
     if (chatId && state.done.userMessage) {
       reconcileOptimisticUserMessage(client, workspaceId, chatId, state.done.userMessage);
     }
@@ -429,6 +466,27 @@ export function useSendChatMessage({
       void client.invalidateQueries({ queryKey: queryKeys.chats.messages(workspaceId, chatId) });
     }
   }, [client, workspaceId, chatId, state.done]);
+
+  // WR-04: a run that ends WITHOUT `done` (stop, stream error or abort) must
+  // not keep the raw optimistic user bubble in the cache: drop it and refetch
+  // the server's masked canonical row instead.
+  useEffect(() => {
+    const ended = wasStreamingRef.current && !isStreaming;
+    wasStreamingRef.current = isStreaming;
+    const pending = optimisticPendingRef.current;
+    if (!pending) return;
+    if (state.done?.userMessage) {
+      optimisticPendingRef.current = null;
+      return;
+    }
+    const terminal = state.error !== null || (ended && state.done === null);
+    if (!terminal) return;
+    optimisticPendingRef.current = null;
+    removeOptimisticUserMessage(client, pending.workspaceId, pending.chatId);
+    void client.invalidateQueries({
+      queryKey: queryKeys.chats.messages(pending.workspaceId, pending.chatId),
+    });
+  }, [client, isStreaming, state.done, state.error]);
 
   const send = useCallback(
     async (input: SendInput): Promise<void> => {
@@ -440,6 +498,8 @@ export function useSendChatMessage({
         // again would duplicate the user bubble.
         if (workspaceId && !input.isRegeneration) {
           appendOptimisticUserMessage(client, workspaceId, chatId, input.content, input.attachments);
+          optimisticPendingRef.current =
+            workspaceId && chatId ? { workspaceId, chatId } : null;
         }
         await sendStream(input);
       } finally {
@@ -451,7 +511,16 @@ export function useSendChatMessage({
 
   const stop = useCallback(async (): Promise<void> => {
     await stopStream();
-  }, [stopStream]);
+    // WR-04: an explicit stop ends the run without `done.userMessage`.
+    const pending = optimisticPendingRef.current;
+    if (pending) {
+      optimisticPendingRef.current = null;
+      removeOptimisticUserMessage(client, pending.workspaceId, pending.chatId);
+      void client.invalidateQueries({
+        queryKey: queryKeys.chats.messages(pending.workspaceId, pending.chatId),
+      });
+    }
+  }, [stopStream, client]);
 
   return { send, stop, isStreaming, state };
 }

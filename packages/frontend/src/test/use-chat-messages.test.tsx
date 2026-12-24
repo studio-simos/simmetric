@@ -431,6 +431,80 @@ it("reconciles the optimistic user bubble to done.userMessage and invalidates me
   setItemSpy.mockRestore();
 });
 
+it("drops the raw optimistic user bubble and refetches when the stream errors (WR-04)", async () => {
+  type Handlers = {
+    onmessage?: (e: { event: string; data: string }) => void;
+    onclose?: () => void;
+  };
+  let handlers: Handlers = {};
+  fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+    handlers = options as Handlers;
+  });
+  const client = createQueryClient();
+  const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(() => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }), {
+    wrapper,
+  });
+
+  await act(async () => {
+    await result.current.send({ content: "RAW_SECRET_SENTINEL" });
+  });
+  expect(
+    readMessages(client, "w1", "c1").some(
+      (message) => message.role === "user" && message.content === "RAW_SECRET_SENTINEL",
+    ),
+  ).toBe(true);
+
+  act(() => {
+    handlers.onmessage?.({ event: "error", data: JSON.stringify({ error: "boom" }) });
+    handlers.onclose?.();
+  });
+
+  const messages = readMessages(client, "w1", "c1");
+  expect(JSON.stringify(messages)).not.toContain("RAW_SECRET_SENTINEL");
+  expect(messages.some((message) => message.role === "user")).toBe(false);
+  expect(invalidateSpy).toHaveBeenCalledWith({
+    queryKey: queryKeys.chats.messages("w1", "c1"),
+  });
+  invalidateSpy.mockRestore();
+});
+
+it("drops the raw optimistic user bubble and refetches when the run is stopped (WR-04)", async () => {
+  fetchEventSource.mockImplementation(async () => undefined);
+  const client = createQueryClient();
+  const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(() => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }), {
+    wrapper,
+  });
+
+  await act(async () => {
+    await result.current.send({ content: "RAW_SECRET_SENTINEL" });
+  });
+  expect(
+    readMessages(client, "w1", "c1").some(
+      (message) => message.role === "user" && message.content === "RAW_SECRET_SENTINEL",
+    ),
+  ).toBe(true);
+
+  await act(async () => {
+    await result.current.stop();
+  });
+
+  const messages = readMessages(client, "w1", "c1");
+  expect(JSON.stringify(messages)).not.toContain("RAW_SECRET_SENTINEL");
+  expect(messages.some((message) => message.role === "user")).toBe(false);
+  expect(invalidateSpy).toHaveBeenCalledWith({
+    queryKey: queryKeys.chats.messages("w1", "c1"),
+  });
+  invalidateSpy.mockRestore();
+});
+
 it("leaves user bubbles unchanged when done carries no userMessage (regeneration)", async () => {
   type Handlers = {
     onmessage?: (e: { event: string; data: string }) => void;
