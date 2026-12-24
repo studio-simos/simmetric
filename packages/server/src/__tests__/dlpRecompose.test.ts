@@ -550,11 +550,18 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
   it("fixed order: tail flush → recompose → chatMessage.create → sendSSE done (Pitfall 4)", () => {
     const tailFlush = chatTs.indexOf("fullResponse += finalResponse;");
     const recompose = chatTs.indexOf("recomposeForUserWithReport(fullResponse");
-    const persist = chatTs.indexOf("content: fullResponse,");
+    // Phase 281: assistant persistence moved into persistAssistantCanonical()
+    // (defined before the run so the abort catch can reach it); the normal-path
+    // invocation still sits strictly after re-composition.
+    const persist = chatTs.indexOf(
+      "assistantMessage = await persistAssistantCanonical();",
+      recompose,
+    );
     const done = chatTs.indexOf('sendSSE("done"');
     expect(tailFlush).toBeGreaterThan(0);
     expect(recompose).toBeGreaterThan(tailFlush);
     expect(persist).toBeGreaterThan(recompose);
+    expect(chatTs).toContain("content: fullResponse,");
     expect(done).toBeGreaterThan(persist);
   });
 
@@ -728,15 +735,17 @@ describe("Phase 248 plan 04 — audit seam wiring (UNMASK-03, source assertions)
     expect(nsEvent).toBeGreaterThan(nsRecompose);
     expect(nsCreate).toBeGreaterThan(nsEvent);
 
-    // Streaming arm — the bare `assistantMessage =` assignment, strictly after
-    // the non-streaming create site.
+    // Streaming arm — the normal-path persistence call, strictly after the
+    // non-streaming create site (the create itself lives in the shared helper
+    // defined before the run so the abort catch can invoke it too).
     const streamStart = chatTs.indexOf("const dlpRecomposeEnabled =", nsCreate);
-    const streamCreate = chatTs.indexOf("assistantMessage = await prisma.chatMessage.create", streamStart);
+    const streamCreate = chatTs.indexOf("assistantMessage = await persistAssistantCanonical();", streamStart);
     const streamRecompose = chatTs.indexOf("recomposeForUserWithReport(fullResponse", streamStart);
     const streamEvent = chatTs.indexOf("recordUnmaskEvent({", streamStart);
     expect(streamRecompose).toBeGreaterThan(streamStart);
     expect(streamEvent).toBeGreaterThan(streamRecompose);
     expect(streamCreate).toBeGreaterThan(streamEvent);
+    expect(chatTs).toContain("assistantMessage = await prisma.chatMessage.create");
   });
 
   it("the persisted metadata never references the report or the re-composed text (T-248-09)", () => {

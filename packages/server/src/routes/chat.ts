@@ -977,7 +977,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
   // the outer catch so an abort/error after partial tokens still persists the
   // masked canonical assistant row and its vault rows.
   let persistAssistantCanonicalFn: (() => Promise<{ id: string } | null>) | null = null;
-  let flushContentOnAbortFn: (() => string) | null = null;
+  let flushContentOnAbortFn: (() => void) | null = null;
   let assistantPersisted = false;
   const abortController = new AbortController();
   req.on("close", () => {
@@ -1342,25 +1342,27 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     let assistantSecretEntries: ChatSecretEntry[] = [];
     let assistantMessage: { id: string } | null = null;
     let agentResultForPersistence: Awaited<ReturnType<typeof runAgentStreaming>> | null = null;
-    let finalDlpMatches: DlpMatchCount[] = [];
-    let privacyRunSummary: ReturnType<typeof getAndClearPrivacyRunSummary> | null = null;
+    let finalDlpMatchesForPersistence: DlpMatchCount[] = [];
+    let privacyRunSummaryForPersistence: ReturnType<typeof getAndClearPrivacyRunSummary> | null = null;
     let mcpSources: string[] = [];
     let scannersFlushed = false;
 
     // Phase 281 (D-09): flush the content scanner once (normal completion or
-    // abort/error persistence), appending the masked held-back tail and
-    // collecting the vault entries allocated across the whole message.
+    // abort/error persistence), collecting the vault entries allocated across
+    // the whole message and returning the masked held-back tail.
     const flushContentScanner = (): string => {
       if (scannersFlushed || !contentScanner) return "";
       scannersFlushed = true;
       const flush = contentScanner.flush();
       if (flush.matches.length > 0) dlpHadMatch = true;
       recordDlpMatches(flush.matches);
-      fullResponse += flush.text;
       assistantSecretEntries = contentScanner.entries();
       return flush.text;
     };
-    flushContentOnAbortFn = flushContentScanner;
+    flushContentOnAbortFn = () => {
+      const tail = flushContentScanner();
+      fullResponse += tail;
+    };
 
     // Phase 281 (D-03/D-09): persist the masked canonical assistant row and
     // its encrypted vault rows after the message id exists. Shared by the
@@ -1368,7 +1370,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     const persistAssistantCanonical = async (): Promise<{ id: string } | null> => {
       if (assistantPersisted || fullResponse.length === 0) return assistantMessage;
       try {
-        const created = await prisma.chatMessage.create({
+        assistantMessage = await prisma.chatMessage.create({
           data: {
             chatId: activeChat.id,
             role: "assistant",
@@ -1382,14 +1384,14 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
               cost: agentResultForPersistence?.cost ?? null,
               modelUsed: agentResultForPersistence?.resolvedModel ?? null,
               modelProvider: agentResultForPersistence?.providerType ?? null,
-              dlpMatches: finalDlpMatches.length > 0 ? finalDlpMatches : undefined,
-              privacy: privacyRunSummary,
+              dlpMatches: finalDlpMatchesForPersistence.length > 0 ? finalDlpMatchesForPersistence : undefined,
+              privacy: privacyRunSummaryForPersistence,
             }),
             // CR-03 (185-05, D-04): explicit org stamp.
             organizationId: req.organizationId!,
           },
         });
-        assistantMessage = created;
+        const created = assistantMessage;
         assistantPersisted = true;
         // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
         await indexChatMessageVector(created.id);
@@ -1574,9 +1576,10 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // Phase 281 (D-09): flush the content scanner — append its masked text to
     // the canonical response and emit it as the final token. The scanner's
     // entries become the assistant vault payload persisted below.
-    const finalTail = flushContentScanner();
-    if (finalTail && !clientDisconnected) {
-      sendSSE("token", finalTail);
+    const finalResponse = flushContentScanner();
+    fullResponse += finalResponse;
+    if (finalResponse && !clientDisconnected) {
+      sendSSE("token", finalResponse);
     }
 
     // Phase 192 (D-08/D-09): stream-end DLP re-composition — exactly once,
@@ -1619,13 +1622,15 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     }
 
     // Phase 115: retrieve accumulated DLP matches for SSE done event and metadata persistence
-    finalDlpMatches = getAndClearDlpMatches(chat.id);
+    const finalDlpMatches = getAndClearDlpMatches(chat.id);
+    finalDlpMatchesForPersistence = finalDlpMatches;
     // Phase 221 (D-06): the run's privacy ledger aggregate — consumed exactly
     // once (single-consumption contract); rides the done payload + assistant
     // metadata (Phase 222 contract pre-annotation, doneReason convention).
     // Widget runs included — the VISITOR arm receives BOOLEAN ONLY payload
     // (prohibition P5; the badge rendering is Phase 222).
-    privacyRunSummary = getAndClearPrivacyRunSummary(chat.id);
+    const privacyRunSummary = getAndClearPrivacyRunSummary(chat.id);
+    privacyRunSummaryForPersistence = privacyRunSummary;
 
     // DLP log event — fire once if any scan across the run had a match.
     // quick 260829-m6p: matchTypes + matchCounts derive from the accumulated

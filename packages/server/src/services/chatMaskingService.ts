@@ -252,9 +252,18 @@ export function maskChatSecrets(
 
 // ─── Built-in holdback detectors (D-09) ──────────────────────────────────────
 
-const BUILTIN_SOURCE_TO_TYPE = new Map<string, string>(
-  DLP_PATTERNS.map((pattern) => [pattern.regex.source, pattern.type]),
-);
+// Lazy map: computed on first scanner creation instead of at module load so
+// importing this module never depends on a fully-populated dlpFilter export
+// (partial test mocks of dlpFilter import the plugin path without DLP_PATTERNS).
+let builtinSourceToType: Map<string, string> | null = null;
+function getBuiltinSourceToType(): Map<string, string> {
+  if (builtinSourceToType === null) {
+    builtinSourceToType = new Map<string, string>(
+      DLP_PATTERNS.map((pattern) => [pattern.regex.source, pattern.type]),
+    );
+  }
+  return builtinSourceToType;
+}
 
 function isAsciiAlnumCode(code: number): boolean {
   return (
@@ -985,7 +994,7 @@ export function createStreamingSecretScanner(
     reservedText: options.reservedText ?? "",
   });
   const descriptors: ScannerDescriptor[] = patterns.map((pattern) => {
-    const builtinType = BUILTIN_SOURCE_TO_TYPE.get(pattern.regex.source);
+    const builtinType = getBuiltinSourceToType().get(pattern.regex.source);
     const detector = builtinType
       ? BUILTIN_DETECTORS.get(builtinType)
       : undefined;
