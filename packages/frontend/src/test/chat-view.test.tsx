@@ -1243,7 +1243,7 @@ describe("ChatView", () => {
 
   it("clears the stored composer draft after a send", async () => {
     mockDraftPath();
-    fetchEventSource.mockResolvedValue(undefined);
+    const stream = installStreamCapture();
     renderView("c1");
     await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
 
@@ -1254,6 +1254,23 @@ describe("ChatView", () => {
     fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
     await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
 
+    expect(box.value).toBe("");
+    expect(localStorage.getItem("chatComposer:u1:w1:c1")).toBeNull();
+
+    // Complete the run with a persisted user row so the stopped/error recovery
+    // (WR-11/WR-17) does not repopulate the draft.
+    await act(async () => {
+      stream.handlers.onmessage?.({
+        event: "done",
+        data: JSON.stringify({
+          chatId: "c1",
+          messageId: "m-done",
+          userMessage: { id: "u-new", content: "Ciao" },
+        }),
+      });
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
     expect(box.value).toBe("");
     expect(localStorage.getItem("chatComposer:u1:w1:c1")).toBeNull();
   });
