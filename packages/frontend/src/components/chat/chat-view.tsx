@@ -355,7 +355,11 @@ export function ChatView({
         });
         const summary: ChatSummary = {
           id: createdId,
-          name: prompt.trim().slice(0, 50),
+          // WR-03: mirror the server's masked canonical title; never seed the
+          // raw prompt (which may carry a secret) into the chats-list cache.
+          name: (finalState.done?.userMessage?.content ?? t("chat.newChat"))
+            .trim()
+            .slice(0, 50),
           workspaceId,
           createdAt,
           updatedAt: createdAt,

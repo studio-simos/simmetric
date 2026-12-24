@@ -913,6 +913,83 @@ describe("ChatView", () => {
     expect(screen.getByRole("textbox")).toBeTruthy();
   });
 
+  it("never seeds the raw first prompt as the created chat title (WR-03)", async () => {
+    const RAW_SECRET = "SENT-SECRET-7f3a@example.invalid";
+    const rawPrompt = `Scrivi a ${RAW_SECRET} ora`;
+    let serverChats: unknown[] = [];
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      const path = url.split("?")[0] ?? url;
+      if (url.endsWith("/providers/models/available")) {
+        return Promise.resolve(response(availableModels));
+      }
+      if (path.endsWith("/workspaces")) {
+        return Promise.resolve(response([{ id: "w1", name: "A" }]));
+      }
+      if (path.endsWith("/workspaces/w1/chats")) {
+        return Promise.resolve(response(serverChats));
+      }
+      if (path.endsWith("/workspaces/w1/chats/c9/messages")) {
+        return Promise.resolve(response([]));
+      }
+      return Promise.resolve(response({}));
+    });
+
+    let handlers: {
+      onmessage?: (event: { event: string; data: string }) => void;
+      onclose?: () => void;
+    } = {};
+    let finishStream!: () => void;
+    fetchEventSource.mockImplementation(
+      async (_url: string, options: Record<string, unknown>) => {
+        handlers = options as typeof handlers;
+        await new Promise<void>((resolve) => {
+          finishStream = resolve;
+        });
+      },
+    );
+
+    const { router, client } = renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: rawPrompt } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    serverChats = [
+      {
+        id: "c9",
+        name: "Scrivi a [SECRET_1] ora",
+        workspaceId: "w1",
+        createdAt: "2026-12-21T10:00:00.000Z",
+        updatedAt: "2026-12-21T10:00:00.000Z",
+      },
+    ];
+    await act(async () => {
+      handlers.onmessage?.({ event: "token", data: "Risposta" });
+      handlers.onmessage?.({
+        event: "done",
+        data: JSON.stringify({
+          chatId: "c9",
+          messageId: "m2",
+          userMessage: { id: "u9", content: "Scrivi a [SECRET_1] ora" },
+        }),
+      });
+      handlers.onclose?.();
+      finishStream();
+    });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/c9"));
+    const chats = client.getQueryData<{
+      pages: { items: { id: string; name: string }[]; nextCursor: string | null }[];
+      pageParams: (string | null)[];
+    }>(queryKeys.chats.list("w1"));
+    const summary = chats?.pages[0]?.items.find((item) => item.id === "c9");
+    expect(summary?.name).toBe("Scrivi a [SECRET_1] ora");
+    expect(JSON.stringify(summary)).not.toContain(RAW_SECRET);
+    expect(JSON.stringify(readMessages(client, "w1", "c9"))).not.toContain(RAW_SECRET);
+  });
+
   it("keeps the sent bubble and assistant loader visible while streaming a new chat", async () => {
     mockNewChatPath({ chats: () => [] });
     const stream = installStreamCapture();
