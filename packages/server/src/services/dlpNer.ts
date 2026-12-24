@@ -202,12 +202,12 @@ function postCheckNerEntries(
   const seen = new Set<string>();
   const out: Array<{ text: string; entityClass: DlpEntityClass }> = [];
   for (const entry of parsed.entities) {
-    // Review WR-01: the all-occurrence expansion in scanDocument would turn a
-    // whitespace-only or single-character model false positive into
-    // chunk-wide masking. Require at least two non-whitespace characters and
-    // at least one letter/digit before accepting an entry.
+    // Review WR-01/WR-02: the all-occurrence expansion in scanDocument would
+    // turn a whitespace-only, single-character or 2-char stopword model false
+    // positive into chunk-wide masking. Require at least three non-whitespace
+    // characters and at least one letter/digit before accepting an entry.
     const trimmed = entry.text.trim();
-    if (trimmed.length < 2) continue;
+    if (trimmed.length < 3) continue;
     if (!/[\p{L}\p{N}]/u.test(trimmed)) continue;
     if (!chunkText.includes(entry.text)) continue; // paraphrase guard — DROP
     // Placeholder tokens contain no PII; a model echoing them as entities

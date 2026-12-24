@@ -43,8 +43,9 @@ function defaultPolicy(): MfaPolicy {
  *   unknown keys) → optional, warn with the key name only;
  * - valid JSON → the normalized policy (roleIds sorted and deduped by the
  *   shared schema transform).
+ *
+ * @public — fail-safe raw parser pinned by mfaPolicy tests.
  */
-/** @public — fail-safe raw parser pinned by mfaPolicy tests. */
 export function resolveMfaPolicyFromValue(raw: string | undefined | null): MfaPolicy {
   if (raw === undefined || raw === null || raw.trim() === "") {
     if (!warnedUnconfigured) {
@@ -78,8 +79,9 @@ export function resolveMfaPolicyFromValue(raw: string | undefined | null): MfaPo
  * Read the global `MFA_POLICY` row (no organizationId — D-16 global-only) and
  * resolve it fail-safe. A thrown read error warns and resolves to optional; it
  * never propagates.
+ *
+ * @public — policy resolver pinned by mfaPolicy tests.
  */
-/** @public — policy resolver pinned by mfaPolicy tests. */
 export async function resolveMfaPolicy(): Promise<MfaPolicy> {
   try {
     const entry = await getSetting(MFA_POLICY_KEY);
@@ -97,8 +99,9 @@ export async function resolveMfaPolicy(): Promise<MfaPolicy> {
  * everyone, `roles` matches only an exact roleId equality against the user's
  * UserRole rows. An empty `roleIds` selection matches nobody and skips the
  * query entirely (equivalent to optional, no lockout).
+ *
+ * @public — membership predicate pinned by mfaPolicy/mfaRoutes tests.
  */
-/** @public — membership predicate pinned by mfaPolicy/mfaRoutes tests. */
 export async function isUserInPolicy(policy: MfaPolicy, userId: string): Promise<boolean> {
   if (policy.requirement === "optional") return false;
   if (policy.requirement === "instance") return true;

@@ -252,6 +252,17 @@ describe("maskWithPlaceholders (D-03 masking)", () => {
     expect(masked).not.toContain("Rossi");
     expect(masked).toBe("[PERSON_1] ha firmato. Il sig. [PERSON_1] conferma.");
   });
+
+  it("masks the tail of a crossing span instead of leaving it raw (review CR-01)", () => {
+    const text = "Mario Rossi Bianchi";
+    const first = match("Mario Rossi", "PERSON", "PERSON", 0, "ner");
+    const crossing = match("Rossi Bianchi", "PERSON", "PERSON", 6, "ner");
+    const map = buildPlaceholderMap([first, crossing]);
+    const masked = maskWithPlaceholders(text, [first, crossing], map);
+    expect(masked).not.toContain("Bianchi");
+    expect(masked).not.toContain("Rossi");
+    expect(masked).toBe("[PERSON_1][PERSON_2]");
+  });
 });
 
 describe("placeholder prefilter (D-03 idempotency guard)", () => {
@@ -521,6 +532,45 @@ describe("scanDocument", () => {
     expect(personRows).toHaveLength(1);
     expect(personRows[0]!.originalEncrypted).toBe("enc:Mario Rossi");
     expect(personRows[0]!.occurrences).toBe(2);
+  });
+
+  it("NER tier: a nested mention gets no phantom entity row or inflated count", async () => {
+    mockResolveDlpModelConfig.mockResolvedValue(OLLAMA_NER_TARGET);
+    mockRunNerOnChunk.mockResolvedValue([
+      { text: "Mario Rossi", entityClass: "PERSON" },
+      { text: "Rossi", entityClass: "PERSON" },
+    ]);
+    const doc = fixtureDoc({
+      chunks: [{ id: `${DOC_ID}-0`, chunkText: "Mario Rossi ha firmato." }],
+    });
+    mockPrisma.document.findFirst.mockResolvedValue(doc);
+    mockPrisma.document.update.mockResolvedValue(doc);
+    mockPrisma.document.updateMany.mockResolvedValue({ count: 1 });
+
+    await scanDocument(DOC_ID);
+
+    const maskedArg = mockApplyMaskedChunks.mock.calls[0]![1] as Array<{ chunkText: string }>;
+    expect(maskedArg[0]!.chunkText).toBe("[PERSON_1] ha firmato.");
+    const createdRows = entityRowsCreated();
+    expect(createdRows).toHaveLength(1);
+    expect(createdRows[0]!.placeholder).toBe("[PERSON_1]");
+    expect(createdRows[0]!.occurrences).toBe(1);
+  });
+
+  it("NER tier: masks whole-token occurrences only (review WR-02)", async () => {
+    mockResolveDlpModelConfig.mockResolvedValue(OLLAMA_NER_TARGET);
+    mockRunNerOnChunk.mockResolvedValue([{ text: "Li", entityClass: "PERSON" }]);
+    const doc = fixtureDoc({
+      chunks: [{ id: `${DOC_ID}-0`, chunkText: "Milano, via Li. Li abita qui." }],
+    });
+    mockPrisma.document.findFirst.mockResolvedValue(doc);
+    mockPrisma.document.update.mockResolvedValue(doc);
+    mockPrisma.document.updateMany.mockResolvedValue({ count: 1 });
+
+    await scanDocument(DOC_ID);
+
+    const maskedArg = mockApplyMaskedChunks.mock.calls[0]![1] as Array<{ chunkText: string }>;
+    expect(maskedArg[0]!.chunkText).toBe("Milano, via [PERSON_1]. [PERSON_1] abita qui.");
   });
 
   it("resolver null skips the NER call entirely", async () => {

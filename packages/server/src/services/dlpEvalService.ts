@@ -50,6 +50,7 @@ import { getActiveCompiledPatterns } from "./dlpPatternService";
 import {
   buildPlaceholderMap,
   maskWithPlaceholders,
+  resolveOverlappingMatches,
   hasPlaceholderTokens,
   normalizeForEntityMatch,
   type ScanEntityMatch,
@@ -211,7 +212,9 @@ export async function runEval(options: { extraDir?: string } = {}): Promise<unkn
   for (const entry of gt.files) {
     const text = readFileSync(join(dir, entry.file), "utf8");
     const matches = await runDeterministicScan(text);
-    const placeholderMap = buildPlaceholderMap(matches);
+    const placeholderMap = buildPlaceholderMap(
+      resolveOverlappingMatches(matches).map((span) => span.match),
+    );
     const masked = maskWithPlaceholders(text, matches, placeholderMap);
 
     // Masking integrity (DLP-02 invariant): the masked text re-scans CLEAN

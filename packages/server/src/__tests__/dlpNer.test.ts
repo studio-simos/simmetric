@@ -260,20 +260,21 @@ describe("runNerOnChunk — Ollama arm (D-07/D-08)", () => {
   });
 });
 
-describe("runNerOnChunk — weak entity filter (review WR-01)", () => {
-  it("drops whitespace-only, single-char and non-alphanumeric entities before expansion", async () => {
+describe("runNerOnChunk — weak entity filter (review WR-01/WR-02)", () => {
+  it("drops whitespace-only, single-char, non-alphanumeric and 2-char stopword entities", async () => {
     mockChat.mockResolvedValue({
       message: {
         content: nerJson([
           { text: " ", entityClass: "PERSON" },
           { text: "a", entityClass: "PERSON" },
           { text: "-", entityClass: "PERSON" },
+          { text: "di", entityClass: "PERSON" },
           { text: "Rossi", entityClass: "PERSON" },
         ]),
       },
     });
 
-    const result = await runNerOnChunk("Il signor Rossi vive qui.", ollamaTarget());
+    const result = await runNerOnChunk("a - di Rossi ha firmato.", ollamaTarget());
 
     expect(result).toEqual([{ text: "Rossi", entityClass: "PERSON" }]);
   });

@@ -176,63 +176,75 @@ export function buildPlaceholderMap(
 }
 
 /**
+ * Resolve overlapping match spans into the disjoint spans that actually get
+ * masked (review CR-01): sort by start ascending (longer span first on equal
+ * start), then keep each span's uncovered remainder — a fully nested span is
+ * dropped, and a crossing span is clipped to start at the end of the previous
+ * kept span, so no tail can stay raw. Deterministic and idempotent on the
+ * same match list.
+ */
+export function resolveOverlappingMatches<T extends { index: number; matchedText: string }>(
+  matches: T[],
+): Array<{ start: number; end: number; match: T }> {
+  const spans = matches
+    .map((m) => ({ start: m.index, end: m.index + m.matchedText.length, match: m }))
+    .filter((span) => span.end > span.start);
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const resolved: Array<{ start: number; end: number; match: T }> = [];
+  let lastEnd = -1;
+  for (const span of spans) {
+    if (span.end <= lastEnd) continue; // fully covered by an earlier outer span
+    const start = Math.max(span.start, lastEnd);
+    resolved.push({ start, end: span.end, match: span.match });
+    lastEnd = span.end;
+  }
+  return resolved;
+}
+
+function placeholderKey(match: ScanEntityMatch): string {
+  return `${match.entityClass}\u0000${normalizeForEntityMatch(match.matchedText)}`;
+}
+
+/**
+ * Mask already-resolved, non-overlapping spans (ascending, disjoint) from
+ * the end so earlier indices stay valid. Idempotent: the placeholder tokens
+ * it writes contain no PII and the prefilter excludes them from re-scans.
+ */
+function maskResolvedSpans(
+  text: string,
+  spans: Array<{ start: number; end: number; match: ScanEntityMatch }>,
+  placeholderMap: Map<string, PlaceholderAssignment>,
+): string {
+  if (spans.length === 0) return text;
+  const resolved: Array<{ start: number; end: number; placeholder: string }> = [];
+  for (const span of spans) {
+    const assignment = placeholderMap.get(placeholderKey(span.match));
+    if (!assignment) continue;
+    resolved.push({ start: span.start, end: span.end, placeholder: assignment.placeholder });
+  }
+  let out = text;
+  for (let i = resolved.length - 1; i >= 0; i--) {
+    const span = resolved[i];
+    if (!span) continue;
+    out = out.slice(0, span.start) + span.placeholder + out.slice(span.end);
+  }
+  return out;
+}
+
+/**
  * Mask `text` by replacing match spans with their document-wide placeholders.
  *
- * Idempotency strategy (D-03, Pitfall 5): matches are sorted DESCENDING by
- * index and each span is replaced ONCE per pass on a fresh string — no
- * re-scan of the replaced text happens inside this function, so
- * mask(mask(x)) === mask(x) holds structurally (the re-run finds only
- * placeholder tokens, which the prefilter excludes).
- *
- * Overlapping spans: adjacent matches inside one span (checksum-adjacency
- * edge) are merged upstream — overlapping matches with identical spans are
- * deduped, and nested duplicates collapse because replacement is single-pass
- * left-to-right over disjoint spans.
+ * Overlaps are resolved by `resolveOverlappingMatches` (outermost span first,
+ * crossing spans clipped to their uncovered tail) before masking, so every
+ * PII-bearing character is covered exactly once and a nested/crossing mention
+ * never leaves its enclosing or trailing text raw.
  */
 export function maskWithPlaceholders(
   text: string,
   matches: ScanEntityMatch[],
   placeholderMap: Map<string, PlaceholderAssignment>,
 ): string {
-  if (matches.length === 0) return text;
-
-  // Resolve each match to its placeholder (same dedupe key as the map build).
-  interface Span {
-    start: number;
-    end: number;
-    placeholder: string;
-  }
-  const spans: Span[] = [];
-  for (const m of matches) {
-    const normalized = normalizeForEntityMatch(m.matchedText);
-    const key = `${m.entityClass}\u0000${normalized}`;
-    const assignment = placeholderMap.get(key);
-    if (!assignment) continue;
-    spans.push({ start: m.index, end: m.index + m.matchedText.length, placeholder: assignment.placeholder });
-  }
-  if (spans.length === 0) return text;
-
-  // Resolve overlaps outermost-first (#CR-01 review): sort by start
-  // ascending, longer span first on equal start, then keep every span that
-  // does not overlap a kept span. A nested mention (e.g. "Rossi" inside
-  // "Mario Rossi") is therefore dropped, never the enclosing span — the
-  // enclosing prefix can no longer stay raw in the masked text.
-  spans.sort((a, b) => a.start - b.start || b.end - a.end);
-  const kept: Span[] = [];
-  let lastEnd = -1;
-  for (const span of spans) {
-    if (span.start < lastEnd) continue; // overlaps a kept (outer) span
-    kept.push(span);
-    lastEnd = span.end;
-  }
-  // Mask from the end so earlier indices stay valid.
-  let out = text;
-  for (let i = kept.length - 1; i >= 0; i--) {
-    const span = kept[i];
-    if (!span) continue;
-    out = out.slice(0, span.start) + span.placeholder + out.slice(span.end);
-  }
-  return out;
+  return maskResolvedSpans(text, resolveOverlappingMatches(matches), placeholderMap);
 }
 
 /**
@@ -464,17 +476,28 @@ export async function scanDocument(documentId: string): Promise<void> {
           // verbatim-substring contract (no case folding, no fuzzy match).
           if (entry.text.length === 0) continue;
           let from = 0;
+          const isWordChar = (c: string | undefined) =>
+            c !== undefined && /[\p{L}\p{N}]/u.test(c);
           while (from < chunk.chunkText.length) {
             const at = chunk.chunkText.indexOf(entry.text, from);
             if (at < 0) break; // runNerOnChunk already guards; belt-and-braces
-            matches.push({
-              matchedText: entry.text,
-              type: entry.entityClass,
-              entityClass: entry.entityClass,
-              index: offsetBase + at,
-              confidence: "high",
-              source: "ner",
-            });
+            const end = at + entry.text.length;
+            // Review WR-02: mask whole-token occurrences only — a short
+            // substring inside a longer word ("Li" in "Milano") must not
+            // corrupt unrelated text.
+            if (
+              !isWordChar(at > 0 ? chunk.chunkText[at - 1] : undefined) &&
+              !isWordChar(end < chunk.chunkText.length ? chunk.chunkText[end] : undefined)
+            ) {
+              matches.push({
+                matchedText: entry.text,
+                type: entry.entityClass,
+                entityClass: entry.entityClass,
+                index: offsetBase + at,
+                confidence: "high",
+                source: "ner",
+              });
+            }
             from = at + entry.text.length;
           }
         }
@@ -492,17 +515,24 @@ export async function scanDocument(documentId: string): Promise<void> {
     // — one entity occurrence per checksum class, never double-counted.
     const allMatches: ScanEntityMatch[] = [];
     for (const r of chunkResults) allMatches.push(...r.matches);
-    const placeholderMap = buildPlaceholderMap(allMatches);
+    // Resolve overlaps ONCE document-wide before numbering and masking so a
+    // dropped nested/crossing duplicate can never get a phantom placeholder or
+    // an inflated occurrence count (review CR-01/WR-01).
+    const resolvedMatches = resolveOverlappingMatches(allMatches);
+    const placeholderMap = buildPlaceholderMap(resolvedMatches.map((s) => s.match));
 
     // ── Mask every chunk ────────────────────────────────────────────────────
-    // maskWithPlaceholders receives the DOCUMENT-WIDE matches but masks the
-    // chunk-local text: per-chunk indices are recovered by subtracting the
-    // chunk's offset base (deterministic — same accumulation as above).
+    // Mask the chunk-local text using the document-wide resolved spans whose
+    // document offsets fall inside this chunk (chunk ranges are separated by
+    // the offsetBase gap, so no span crosses a chunk boundary).
     const maskedChunks: MaskedChunk[] = [];
     let base = 0;
     for (const r of chunkResults) {
-      const chunkMatches = r.matches.map((m) => ({ ...m, index: m.index - base }));
-      const masked = maskWithPlaceholders(r.chunk.chunkText, chunkMatches, placeholderMap);
+      const chunkEnd = base + r.chunk.chunkText.length;
+      const chunkSpans = resolvedMatches
+        .filter((s) => s.start >= base && s.end <= chunkEnd)
+        .map((s) => ({ start: s.start - base, end: s.end - base, match: s.match }));
+      const masked = maskResolvedSpans(r.chunk.chunkText, chunkSpans, placeholderMap);
       maskedChunks.push({
         id: r.chunk.id,
         chunkText: masked,
