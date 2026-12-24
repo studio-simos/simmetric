@@ -48,6 +48,25 @@ export interface UseSendChatMessageArgs {
   workspaceId: string | null;
   chatId: string | null;
   onChatCreated?: (chatId: string, state: StreamState) => void;
+  /**
+   * WR-11: called when a failed/stopped run ends without a persisted user row
+   * (no `done.userMessage` and the refetch shows no new server row), so the
+   * caller can put the typed text back into the composer draft instead of
+   * losing it. Never written to the message cache.
+   */
+  onDraftRestore?: (content: string) => void;
+}
+
+interface PendingOptimisticRun {
+  workspaceId: string;
+  chatId: string | null;
+  content: string;
+  priorUserIds: Set<string>;
+  runId: number;
+}
+
+function isClientOnlyUserId(id: string): boolean {
+  return id.startsWith(TEMP_USER_PREFIX) || id.startsWith(SEEDED_USER_PREFIX);
 }
 
 export interface UseSendChatMessageReturn {
@@ -280,7 +299,6 @@ export function reconcileOptimisticUserMessage(
 }
 
 export interface SeedAdoptedChatMessagesInput {
-  prompt: string;
   createdAt: string;
   attachments?: StoredAttachment[];
   state: StreamState;
@@ -292,6 +310,11 @@ export interface SeedAdoptedChatMessagesInput {
  * without a skeleton or a not-found flash. Writes only under the active
  * workspace and the server-provided chat id; once the cache has entries
  * (seeded or server rows) a repeat call is a no-op, so no duplicates.
+ *
+ * WR-10: never seed the raw typed prompt. The masked canonical user row is
+ * only known from `done.userMessage`; when it is absent (e.g. a regeneration
+ * where the server creates no user row) we seed the assistant row alone and
+ * let the normal refetch surface any server user row.
  */
 export function seedAdoptedChatMessages(
   client: QueryClient,
@@ -303,19 +326,17 @@ export function seedAdoptedChatMessages(
   if (readMessages(client, workspaceId, chatId).length > 0) return;
 
   const doneUserMessage = input.state.done?.userMessage;
-  const userMessage = doneUserMessage
-    ? buildOptimisticUserMessage(
+  const seeded: ChatMessage[] = [];
+  if (doneUserMessage) {
+    seeded.push(
+      buildOptimisticUserMessage(
         doneUserMessage.id,
         doneUserMessage.content,
         input.createdAt,
         input.attachments,
-      )
-    : buildOptimisticUserMessage(
-        `${SEEDED_USER_PREFIX}${Date.now()}`,
-        input.prompt,
-        input.createdAt,
-        input.attachments,
-      );
+      ),
+    );
+  }
   const metadata = buildMetadata(input.state);
   const assistantMessage: ChatMessage = {
     id: input.state.done?.messageId ?? nextSeededAssistantId(),
@@ -325,7 +346,8 @@ export function seedAdoptedChatMessages(
     createdAt: input.createdAt,
     ...(metadata ? { metadata } : {}),
   };
-  writeMessages(client, workspaceId, chatId, [userMessage, assistantMessage]);
+  seeded.push(assistantMessage);
+  writeMessages(client, workspaceId, chatId, seeded);
 }
 
 interface ChatsListPage {
@@ -428,6 +450,7 @@ export function useSendChatMessage({
   workspaceId,
   chatId,
   onChatCreated,
+  onDraftRestore,
 }: UseSendChatMessageArgs): UseSendChatMessageReturn {
   const client = useQueryClient();
   const stream = useChatStream({
@@ -437,10 +460,57 @@ export function useSendChatMessage({
   });
   const sendingRef = useRef(false);
   const runAssistantId = useRef(TEMP_ASSISTANT_ID);
-  /** WR-04: the optimistic bubble this run appended (cleared on any terminal). */
-  const optimisticPendingRef = useRef<{ workspaceId: string; chatId: string } | null>(null);
+  /** WR-04/WR-10: the optimistic bubble this run appended (cleared on any terminal). */
+  const optimisticPendingRef = useRef<PendingOptimisticRun | null>(null);
+  const onDraftRestoreRef = useRef(onDraftRestore);
+  useEffect(() => {
+    onDraftRestoreRef.current = onDraftRestore;
+  }, [onDraftRestore]);
+  const runIdRef = useRef(0);
   const wasStreamingRef = useRef(false);
   const { state, isStreaming, send: sendStream, stop: stopStream } = stream;
+
+  /**
+   * WR-04/WR-11: drop the raw optimistic bubble and refetch the server's
+   * masked row. Only restore the typed text into the composer draft when the
+   * refetch shows the user row was never persisted (and the caller asked for
+   * a draft restore); the raw content never enters the cache.
+   */
+  const finalizePendingRun = useCallback(
+    async (
+      pending: PendingOptimisticRun,
+      chatIdFromState: string | null,
+      restoreDraft: boolean,
+    ): Promise<void> => {
+      const targetChatId = pending.chatId ?? chatIdFromState;
+      if (pending.chatId) {
+        removeOptimisticUserMessage(client, pending.workspaceId, pending.chatId);
+      }
+      if (targetChatId) {
+        await client.invalidateQueries({
+          queryKey: queryKeys.chats.messages(pending.workspaceId, targetChatId),
+        });
+      }
+      if (targetChatId === null || targetChatId !== pending.chatId) {
+        void client.invalidateQueries({
+          queryKey: queryKeys.chats.list(pending.workspaceId),
+        });
+      }
+      if (runIdRef.current !== pending.runId) return;
+      const persisted =
+        targetChatId !== null &&
+        readMessages(client, pending.workspaceId, targetChatId).some(
+          (message) =>
+            message.role === "user" &&
+            !isClientOnlyUserId(message.id) &&
+            !pending.priorUserIds.has(message.id),
+        );
+      if (!persisted && restoreDraft) {
+        onDraftRestoreRef.current?.(pending.content);
+      }
+    },
+    [client],
+  );
 
   useEffect(() => {
     if (!workspaceId || !chatId) return;
@@ -467,9 +537,10 @@ export function useSendChatMessage({
     }
   }, [client, workspaceId, chatId, state.done]);
 
-  // WR-04: a run that ends WITHOUT `done` (stop, stream error or abort) must
-  // not keep the raw optimistic user bubble in the cache: drop it and refetch
-  // the server's masked canonical row instead.
+  // WR-04/WR-10/WR-11: a run that ends WITHOUT `done` (stop, stream error or
+  // abort) must not keep the raw optimistic user bubble in the cache or lose
+  // the typed text: drop the bubble, refetch the server's masked canonical
+  // row, and restore the draft when the row was never persisted.
   useEffect(() => {
     const ended = wasStreamingRef.current && !isStreaming;
     wasStreamingRef.current = isStreaming;
@@ -479,27 +550,56 @@ export function useSendChatMessage({
       optimisticPendingRef.current = null;
       return;
     }
-    const terminal = state.error !== null || (ended && state.done === null);
-    if (!terminal) return;
+    const errorTerminal = state.error !== null;
+    const stopped = ended && state.done === null;
+    if (!errorTerminal && !stopped) return;
     optimisticPendingRef.current = null;
-    removeOptimisticUserMessage(client, pending.workspaceId, pending.chatId);
-    void client.invalidateQueries({
-      queryKey: queryKeys.chats.messages(pending.workspaceId, pending.chatId),
-    });
-  }, [client, isStreaming, state.done, state.error]);
+    void finalizePendingRun(pending, state.chatId, errorTerminal);
+  }, [
+    client,
+    finalizePendingRun,
+    isStreaming,
+    state.chatId,
+    state.done,
+    state.error,
+  ]);
 
   const send = useCallback(
     async (input: SendInput): Promise<void> => {
       if (sendingRef.current) return;
       sendingRef.current = true;
       runAssistantId.current = nextRunAssistantId();
+      runIdRef.current += 1;
+      const runId = runIdRef.current;
       try {
         // A regeneration re-answers a prompt already in the thread: appending it
         // again would duplicate the user bubble.
         if (workspaceId && !input.isRegeneration) {
+          // WR-10: snapshot prior server user ids BEFORE appending so the
+          // finalize pass can tell whether the server persisted a new row.
+          const priorUserIds = new Set(
+            chatId
+              ? readMessages(client, workspaceId, chatId)
+                  .filter(
+                    (message) =>
+                      message.role === "user" && !isClientOnlyUserId(message.id),
+                  )
+                  .map((message) => message.id)
+              : [],
+          );
           appendOptimisticUserMessage(client, workspaceId, chatId, input.content, input.attachments);
-          optimisticPendingRef.current =
-            workspaceId && chatId ? { workspaceId, chatId } : null;
+          // WR-10: track the pending run even for a brand-new chat (chatId
+          // null); its effective id from the SSE `chat` event is resolved at
+          // terminal time.
+          optimisticPendingRef.current = {
+            workspaceId,
+            chatId,
+            content: input.content,
+            priorUserIds,
+            runId,
+          };
+        } else {
+          optimisticPendingRef.current = null;
         }
         await sendStream(input);
       } finally {
@@ -511,16 +611,13 @@ export function useSendChatMessage({
 
   const stop = useCallback(async (): Promise<void> => {
     await stopStream();
-    // WR-04: an explicit stop ends the run without `done.userMessage`.
+    // WR-04/WR-11: an explicit stop ends the run without `done.userMessage`;
+    // restore the draft if the server never persisted the user row.
     const pending = optimisticPendingRef.current;
-    if (pending) {
-      optimisticPendingRef.current = null;
-      removeOptimisticUserMessage(client, pending.workspaceId, pending.chatId);
-      void client.invalidateQueries({
-        queryKey: queryKeys.chats.messages(pending.workspaceId, pending.chatId),
-      });
-    }
-  }, [stopStream, client]);
+    if (!pending) return;
+    optimisticPendingRef.current = null;
+    await finalizePendingRun(pending, state.chatId, true);
+  }, [stopStream, finalizePendingRun, state.chatId]);
 
   return { send, stop, isStreaming, state };
 }

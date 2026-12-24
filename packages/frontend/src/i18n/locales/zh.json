@@ -149,6 +149,7 @@
   "chat.notFound": "未找到对话",
   "chat.newChat": "新对话",
   "chat.stopped": "回复已中断。",
+  "chat.promptHidden": "消息已隐藏，因为它可能包含秘密。",
   "chat.retry": "重试",
   "chat.send": "发送消息",
   "chat.stop": "停止生成",

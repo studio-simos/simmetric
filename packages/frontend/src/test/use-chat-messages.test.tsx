@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -173,9 +173,19 @@ function finishedState(chatId: string, content: string, messageId: string | null
 
 it("seeds the created chat cache once under the created id", () => {
   const client = createQueryClient();
-  const state = finishedState("c9", "Risposta", "m2");
+  const withToken = reduceStreamEvent(createStreamState(null), {
+    event: "token",
+    data: "Risposta",
+  });
+  const state = reduceStreamEvent(withToken, {
+    event: "done",
+    data: JSON.stringify({
+      chatId: "c9",
+      messageId: "m2",
+      userMessage: { id: "u9", content: "Domanda" },
+    }),
+  });
   const input = {
-    prompt: "Domanda",
     createdAt: "2026-12-21T10:00:00.000Z",
     attachments: [{ id: "d1", name: "Manuale.pdf" }],
     state,
@@ -200,10 +210,22 @@ it("seeds the created chat cache once under the created id", () => {
   expect(readMessages(client, "w1", "c9")).toHaveLength(2);
 });
 
+it("never seeds a raw prompt when done carries no userMessage (WR-10)", () => {
+  const client = createQueryClient();
+  const state = finishedState("c9", "Risposta", "m2");
+  seedAdoptedChatMessages(client, "w1", "c9", {
+    createdAt: "2026-12-21T10:00:00.000Z",
+    state,
+  });
+  const seeded = readMessages(client, "w1", "c9");
+  expect(seeded.map((message) => `${message.role}:${message.content}`)).toEqual([
+    "assistant:Risposta",
+  ]);
+});
+
 it("does not seed when the workspace is missing", () => {
   const client = createQueryClient();
   seedAdoptedChatMessages(client, null, "c9", {
-    prompt: "Domanda",
     createdAt: "2026-12-21T10:00:00.000Z",
     state: finishedState("c9", "Risposta", "m2"),
   });
@@ -505,6 +527,91 @@ it("drops the raw optimistic user bubble and refetches when the run is stopped (
   invalidateSpy.mockRestore();
 });
 
+it("restores the draft when the stream fails before persisting the user row (WR-11)", async () => {
+  let handlers: {
+    onopen?: (response: unknown) => Promise<void>;
+    onerror?: (error: unknown) => void;
+    onclose?: () => void;
+  } = {};
+  fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+    handlers = options as typeof handlers;
+  });
+  const client = createQueryClient();
+  const onDraftRestore = vi.fn();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(
+    () => useSendChatMessage({ workspaceId: "w1", chatId: "c1", onDraftRestore }),
+    { wrapper },
+  );
+
+  await act(async () => {
+    await result.current.send({ content: "RAW_SECRET_SENTINEL" });
+  });
+  let failure: unknown;
+  await act(async () => {
+    try {
+      await handlers.onopen?.({
+        ok: false,
+        status: 401,
+        statusText: "Unauthorized",
+        json: async () => ({ error: "Authentication required" }),
+      });
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      handlers.onerror?.(failure);
+    } catch {
+      // The hook's onerror rethrows to stop fetchEventSource retries.
+    }
+    handlers.onclose?.();
+  });
+
+  expect(failure).toBeDefined();
+  await waitFor(() =>
+    expect(onDraftRestore).toHaveBeenCalledWith("RAW_SECRET_SENTINEL"),
+  );
+  const messages = readMessages(client, "w1", "c1");
+  expect(JSON.stringify(messages)).not.toContain("RAW_SECRET_SENTINEL");
+  expect(messages.some((message) => message.role === "user")).toBe(false);
+});
+
+it("restores the draft for a new-chat failure using the chat id from the SSE chat event (WR-10)", async () => {
+  type Handlers = {
+    onmessage?: (e: { event: string; data: string }) => void;
+    onclose?: () => void;
+  };
+  let handlers: Handlers = {};
+  fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+    handlers = options as Handlers;
+  });
+  const client = createQueryClient();
+  const onDraftRestore = vi.fn();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(
+    () => useSendChatMessage({ workspaceId: "w1", chatId: null, onDraftRestore }),
+    { wrapper },
+  );
+
+  await act(async () => {
+    await result.current.send({ content: "RAW_SECRET_SENTINEL" });
+  });
+  act(() => {
+    handlers.onmessage?.({ event: "chat", data: JSON.stringify({ chatId: "c9" }) });
+  });
+  act(() => {
+    handlers.onmessage?.({ event: "error", data: JSON.stringify({ error: "boom" }) });
+    handlers.onclose?.();
+  });
+
+  await waitFor(() => expect(onDraftRestore).toHaveBeenCalledWith("RAW_SECRET_SENTINEL"));
+  expect(readMessages(client, "w1", "c9")).toEqual([]);
+});
+
 it("leaves user bubbles unchanged when done carries no userMessage (regeneration)", async () => {
   type Handlers = {
     onmessage?: (e: { event: string; data: string }) => void;
@@ -567,7 +674,6 @@ it("seeds the adopted chat with the masked done.userMessage when present", () =>
   });
 
   seedAdoptedChatMessages(client, "w1", "c9", {
-    prompt: "RAW_SECRET_SENTINEL",
     createdAt: "2026-12-21T10:00:00.000Z",
     attachments: [{ id: "d1", name: "Manuale.pdf" }],
     state,

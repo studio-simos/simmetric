@@ -884,7 +884,11 @@ describe("ChatView", () => {
       handlers.onmessage?.({ event: "token", data: "Risposta" });
       handlers.onmessage?.({
         event: "done",
-        data: JSON.stringify({ chatId: "c9", messageId: "m2" }),
+        data: JSON.stringify({
+          chatId: "c9",
+          messageId: "m2",
+          userMessage: { id: "u9", content: "Domanda" },
+        }),
       });
       handlers.onclose?.();
       finishStream();
@@ -1050,6 +1054,33 @@ describe("ChatView", () => {
     await act(async () => {
       stream.finish();
     });
+  });
+
+  it("hides the raw new-chat prompt and restores the composer draft on stream failure (WR-10/WR-11)", async () => {
+    mockNewChatPath({ chats: () => [] });
+    const stream = installStreamCapture();
+    const RAW_PROMPT = "Scrivi a SENT-SECRET-7f3a@example.invalid ora";
+
+    const { router } = renderView(null);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sonnet/ })).toBeTruthy());
+
+    const box = screen.getByPlaceholderText("Invia un messaggio...") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: RAW_PROMPT } });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    await waitFor(() => expect(fetchEventSource).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      stream.handlers.onmessage?.({ event: "error", data: JSON.stringify({ error: "boom" }) });
+      stream.handlers.onclose?.();
+      stream.finish();
+    });
+
+    await waitFor(() => expect(screen.getByText(i18n.t("chat.promptHidden"))).toBeTruthy());
+    expect(
+      screen.queryAllByText(RAW_PROMPT).filter((node) => node.tagName === "DIV"),
+    ).toHaveLength(0);
+    await waitFor(() => expect(box.value).toBe(RAW_PROMPT));
+    expect(router.state.location.pathname).toBe("/");
   });
 
   it("keeps a repeated message bubble in an existing chat while the answer streams", async () => {

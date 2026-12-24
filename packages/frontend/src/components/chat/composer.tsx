@@ -89,6 +89,12 @@ export interface ComposerProps {
   imageDisabled?: boolean;
   /** Phase 272 (D-08): per user+workspace+chat text draft persistence. */
   draftScope?: ComposerDraftScope;
+  /**
+   * WR-11: typed text recovered after a failed/stopped send that never
+   * persisted the user row. `seq` changes on every restore so repeat failures
+   * re-apply even if the text is identical.
+   */
+  draftRecovery?: { text: string; seq: number } | null;
 }
 
 export function Composer({
@@ -112,6 +118,7 @@ export function Composer({
   imageChatId = null,
   imageDisabled = false,
   draftScope,
+  draftRecovery = null,
 }: ComposerProps) {
   const { t, i18n } = useTranslation();
   const [value, setValue] = useState("");
@@ -130,6 +137,7 @@ export function Composer({
       : null;
   const hydratedDraftKeyRef = useRef<string | null>(null);
   const typedDraftKeyRef = useRef<string | null>(null);
+  const lastRecoverySeqRef = useRef(0);
   const valueRef = useRef("");
   const applyValue = useCallback(
     (next: string | ((prev: string) => string)) => {
@@ -176,6 +184,12 @@ export function Composer({
     valueRef.current = restored;
     setValue(restored);
   }, [mounted, draftKey, canPersistDraft, draftUserId, draftWorkspaceId, draftChatId]);
+  // WR-11: a failed/stopped send hands the typed text back to the draft.
+  useEffect(() => {
+    if (!draftRecovery || draftRecovery.seq === lastRecoverySeqRef.current) return;
+    lastRecoverySeqRef.current = draftRecovery.seq;
+    applyValue(draftRecovery.text);
+  }, [draftRecovery, applyValue]);
   /** Slug whose invocation could not be parsed; the notice names it. */
   const [paramErrorSlug, setParamErrorSlug] = useState<string | null>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);

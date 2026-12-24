@@ -149,6 +149,7 @@
   "chat.notFound": "Conversation not found",
   "chat.newChat": "New chat",
   "chat.stopped": "Response interrupted.",
+  "chat.promptHidden": "Message hidden because it may contain a secret.",
   "chat.retry": "Retry",
   "chat.send": "Send message",
   "chat.stop": "Stop generating",

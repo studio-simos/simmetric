@@ -337,18 +337,25 @@ export function ChatView({
   const queryClient = useQueryClient();
   // Snapshot of the new-chat turn taken at send time, readable synchronously
   // by `onChatCreated` even if `done` lands before the state re-render.
-  const pendingTurnRef = useRef<{ prompt: string; createdAt: string } | null>(null);
+  const pendingTurnRef = useRef<{ createdAt: string } | null>(null);
+  // WR-11: raw typed text handed back to the composer when a failed/stopped
+  // run never persisted the user row. Monotonic seq makes each restore apply.
+  const [draftRecovery, setDraftRecovery] = useState<{ text: string; seq: number } | null>(null);
   const sendChat = useSendChatMessage({
     workspaceId,
     chatId: threadId ?? null,
+    onDraftRestore: (text) => {
+      setDraftRecovery((previous) => ({
+        text,
+        seq: (previous?.seq ?? 0) + 1,
+      }));
+    },
     onChatCreated: (createdId, finalState) => {
       // D-01: seed the created chat's caches before navigating so the
       // remounted view renders the turn without a skeleton or not-found flash.
       if (workspaceId) {
-        const prompt = pendingTurnRef.current?.prompt ?? pendingPrompt ?? "";
         const createdAt = pendingTurnRef.current?.createdAt ?? pendingCreatedAt;
         seedAdoptedChatMessages(queryClient, workspaceId, createdId, {
-          prompt,
           createdAt,
           ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
           state: finalState,
@@ -478,6 +485,7 @@ export function ChatView({
   // until the server assigns an id and navigation loads the real history.
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [pendingCreatedAt, setPendingCreatedAt] = useState(() => new Date().toISOString());
+  const wasNewChatStreamingRef = useRef(false);
 
   const stream = sendChat.state;
   // WR-05: a new chat has no cache entry, so a run cut short by Stop has no
@@ -489,6 +497,18 @@ export function ChatView({
       : sendChat.isStreaming
         ? "streaming"
         : "stopped";
+  // WR-10: a new-chat run that ends without `done` (stop/error/abort) must not
+  // leave the raw typed prompt on screen. Replace it with a non-secret
+  // placeholder; the hook restores the text into the composer draft.
+  useEffect(() => {
+    const streaming = sendChat.isStreaming;
+    const ended = wasNewChatStreamingRef.current && !streaming;
+    wasNewChatStreamingRef.current = streaming;
+    if (threadId !== undefined || pendingPrompt === null) return;
+    if (!ended || sendChat.state.done !== null) return;
+    setPendingPrompt((current) => (current === null ? null : t("chat.promptHidden")));
+  }, [threadId, pendingPrompt, sendChat.isStreaming, sendChat.state.done, t]);
+
   const localMessages: ChatMessage[] =
     threadId === undefined && pendingPrompt !== null
       ? [
@@ -789,7 +809,7 @@ export function ChatView({
     setPendingCreatedAt(createdAt);
     if (threadId === undefined) {
       setPendingPrompt(text);
-      pendingTurnRef.current = { prompt: text, createdAt };
+      pendingTurnRef.current = { createdAt };
     }
     void sendChat.send({
       content: text,
@@ -981,6 +1001,7 @@ export function ChatView({
               workspaceId,
               chatId: threadId ?? null,
             }}
+            draftRecovery={draftRecovery}
             modelSlot={
               <ModelSelector
                 models={availableModels}
