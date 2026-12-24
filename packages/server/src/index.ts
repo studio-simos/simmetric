@@ -69,6 +69,7 @@ import uploadRoutes from "./routes/uploads";
 import apiKeyRoutes from "./routes/apiKeys";
 import chatRoutes from "./routes/chat";
 import chatListRoutes from "./routes/chatList";
+import chatSecretRoutes from "./routes/chatSecrets";
 import chatSearchRoutes from "./routes/chatSearch";
 import chatCrudRoutes from "./routes/chatCrud";
 import chatAgentConfigRoutes from "./routes/chatAgentConfig";
@@ -848,6 +849,8 @@ export function createApp(): Express {
   app.use("/api/api-keys", apiKeyRoutes);
   app.use("/api/workspaces", chatRoutes);
   app.use("/api/workspaces", chatListRoutes);
+  // Phase 281 (DLP-02, D-06): on-demand reveal of local-chat vaulted secrets.
+  app.use("/api/workspaces", chatSecretRoutes);
   // Phase 276 (SEARCH-02, D-05): workspace-scoped full-text chat search.
   app.use("/api/workspaces", chatSearchRoutes);
   app.use("/api/workspaces", chatExportRoutes);

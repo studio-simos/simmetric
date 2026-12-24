@@ -1,0 +1,91 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 281 (DLP-02, D-06/D-10) — shared fail-closed reveal authorization
+ * helpers for local-chat vaulted secrets.
+ *
+ * Every reveal arm (the reveal route gate ladder and the GET messages
+ * response-only revealability metadata) consumes these helpers so the
+ * permission, owner, DLP-toggle and local-destination decisions cannot fork.
+ *
+ * Fail-closed everywhere:
+ *   - `hasDlpUnmaskPermission`: single-resolver contract (resolveWorkspaceRole
+ *     + the dlp:unmask effective permission from the same req.user payload).
+ *   - `isChatSecretOwner`: explicit `chat.createdBy === userId`; NULL fails
+ *     closed and there is no admin/workspace-role bypass.
+ *   - `isDlpEnabledForChatSecrets`: the global DLP_ENABLED setting must be
+ *     exactly "true".
+ *   - `isChatSecretRevealAllowed`: all four gates; any thrown error is false.
+ */
+import { getSetting } from "./systemConfigService";
+import { isChatDestinationLocal } from "./chatDestinationService";
+import { resolveWorkspaceRole } from "../middleware/rbac";
+import { getEffectivePermissions } from "../utils/auth";
+import type { ChatDestinationTarget } from "./chatDestinationService";
+
+/** Chat fields needed by the reveal gate (owner + destination target). */
+export interface ChatSecretRevealChat extends ChatDestinationTarget {
+  createdBy?: string | null;
+}
+
+/** Input for the combined revealability / reveal-gate predicate. */
+export interface ChatSecretRevealAllowedInput {
+  chat: ChatSecretRevealChat | null | undefined;
+  userId: string;
+  workspaceId: string;
+  user: unknown;
+}
+
+/**
+ * Whether the requesting user holds `dlp:unmask` in this workspace.
+ * Resolved through the Phase 189 single-resolver contract — admins get the
+ * permission through the resolver only, never a parallel role check.
+ */
+export async function hasDlpUnmaskPermission(
+  userId: string,
+  workspaceId: string,
+  user: unknown,
+): Promise<boolean> {
+  const role = await resolveWorkspaceRole(userId, workspaceId, user);
+  if (!role) return false;
+  return getEffectivePermissions(user).includes("dlp:unmask");
+}
+
+/**
+ * Explicit owner/author check (D-06): `chat.createdBy === userId`.
+ * NULL/legacy `createdBy` fails closed; there is no admin bypass.
+ */
+export function isChatSecretOwner(
+  chat: { createdBy?: string | null } | null | undefined,
+  userId: string,
+): boolean {
+  return Boolean(chat?.createdBy && chat.createdBy === userId);
+}
+
+/** DLP must be enabled globally for chat-secret reveal to be allowed. */
+export async function isDlpEnabledForChatSecrets(): Promise<boolean> {
+  return (await getSetting("DLP_ENABLED")).value === "true";
+}
+
+/**
+ * Combined fail-closed revealability predicate: owner/author AND
+ * `dlp:unmask` AND DLP enabled AND a local non-`:cloud` destination resolved
+ * at evaluation time. Any thrown error is treated as false (deny).
+ */
+export async function isChatSecretRevealAllowed(
+  input: ChatSecretRevealAllowedInput,
+): Promise<boolean> {
+  try {
+    const { chat, userId, workspaceId, user } = input;
+    if (!isChatSecretOwner(chat, userId)) return false;
+    if (!chat) return false;
+    if (!(await hasDlpUnmaskPermission(userId, workspaceId, user))) return false;
+    if (!(await isDlpEnabledForChatSecrets())) return false;
+    return await isChatDestinationLocal(chat, userId);
+  } catch {
+    return false;
+  }
+}

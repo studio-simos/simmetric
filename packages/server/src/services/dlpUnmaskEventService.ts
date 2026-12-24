@@ -25,8 +25,13 @@
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 
-/** Which unmask surface produced the event. */
-type UnmaskSurface = "preview" | "chat";
+/**
+ * Which unmask surface produced the event.
+ * `chat_reveal` = an on-demand single-placeholder reveal of a local-chat
+ * vaulted secret (Phase 281, D-07). The input type carries primitives only —
+ * widening the surface value adds no new field.
+ */
+type UnmaskSurface = "preview" | "chat" | "chat_reveal";
 
 /**
  * `full` = every known-class placeholder was substituted;
