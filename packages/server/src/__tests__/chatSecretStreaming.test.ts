@@ -125,7 +125,9 @@ import dlpPlugin from "../filters/plugins/dlp";
 import { logger } from "../utils/logger";
 import { generateTestToken } from "./helpers/mockAuth";
 import {
+  createSecretAllocator,
   createStreamingSecretScanner,
+  maskChatSecrets,
   type StreamingSecretScanner,
 } from "../services/chatMaskingService";
 import {
@@ -597,6 +599,20 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
     for (const prefix of safePrefixes) {
       expect(prefix).not.toContain("p@{");
     }
+  });
+
+  it("masks every occurrence and never loops when a custom regex lacks g (CR-06)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "custom_nog", regex: /aa[0-9]+:/u, replacement: "[REDACTED]" },
+    ];
+    const text = "first aa12: then aa34: end";
+    const full = maskChatSecrets(text, patterns, null, { allowVault: false });
+    expect(full.maskedText).toBe("first [REDACTED] then [REDACTED] end");
+
+    const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+    const { output } = runStream(scanner, [text]);
+    expect(output).toBe("first [SECRET_1] then [SECRET_2] end");
+    expect(scanner.entries()).toHaveLength(2);
   });
 
   it("releases a provably terminated prefix candidate so the stream continues (WR-08)", () => {

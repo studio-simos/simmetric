@@ -26,7 +26,11 @@
 import {
   CHAT_SECRET_PLACEHOLDER_SOURCE,
 } from "@simmetric-chat/shared";
-import { DLP_PATTERNS, type ScanPattern } from "./dlpFilter";
+import {
+  DLP_PATTERNS,
+  normalizeScanPatternRegex,
+  type ScanPattern,
+} from "./dlpFilter";
 import type { ChatSecretEntry } from "./chatSecretService";
 import { logger } from "../utils/logger";
 
@@ -94,9 +98,10 @@ export function createSecretAllocator(
   function matchesActivePattern(token: string): boolean {
     for (const pattern of options.patterns) {
       try {
-        pattern.regex.lastIndex = 0;
-        const hit = pattern.regex.test(token);
-        pattern.regex.lastIndex = 0;
+        const regex = normalizeScanPatternRegex(pattern.regex);
+        regex.lastIndex = 0;
+        const hit = regex.test(token);
+        regex.lastIndex = 0;
         if (hit) return true;
       } catch {
         // A pattern that cannot be evaluated cannot vouch for the token —
@@ -204,8 +209,11 @@ export function maskChatSecrets(
   const touchedOrder: string[] = [];
 
   for (const pattern of patterns) {
-    pattern.regex.lastIndex = 0;
-    maskedText = maskedText.replace(pattern.regex, (match: string) => {
+    // CR-06: always scan with a global, non-sticky regex so every occurrence
+    // is masked and a regex stored without `g` cannot leave later matches raw.
+    const regex = normalizeScanPatternRegex(pattern.regex);
+    regex.lastIndex = 0;
+    maskedText = maskedText.replace(regex, (match: string) => {
       if (match.length === 0) return "";
       matches.push({ type: pattern.type, index: 0, length: match.length });
       countMap.set(pattern.type, (countMap.get(pattern.type) ?? 0) + 1);
@@ -234,7 +242,7 @@ export function maskChatSecrets(
       }
       return pattern.replacement ?? "[REDACTED]";
     });
-    pattern.regex.lastIndex = 0;
+    regex.lastIndex = 0;
   }
 
   return {
@@ -1403,8 +1411,7 @@ type ScannerDescriptor =
     };
 
 function buildMatchRegex(regex: RegExp): RegExp {
-  const flags = regex.flags.replace(/[gy]/g, "") + "g";
-  return new RegExp(regex.source, flags);
+  return normalizeScanPatternRegex(regex);
 }
 
 export interface StreamingSecretScannerOptions {
@@ -1447,7 +1454,13 @@ export interface StreamingSecretScanner {
 export function createStreamingSecretScanner(
   options: StreamingSecretScannerOptions,
 ): StreamingSecretScanner {
-  const { patterns, allowVault } = options;
+  const { allowVault } = options;
+  // CR-06: normalize the active set once so every descriptor, the allocator
+  // and both mask passes observe the same global/non-sticky regex semantics.
+  const patterns = options.patterns.map((pattern) => ({
+    ...pattern,
+    regex: normalizeScanPatternRegex(pattern.regex),
+  }));
   const allocator = createSecretAllocator({
     patterns,
     reservedText: options.reservedText ?? "",

@@ -166,6 +166,22 @@ export interface ScanPattern {
 }
 
 /**
+ * CR-06: normalize an active scan regex so every consumer consumes all
+ * occurrences and `exec` loops always advance. DB-backed patterns carry
+ * admin-authored flags verbatim (the shared schema accepts a free `[a-z]*`
+ * string, including empty / `i` / `u` / `y`); a non-global regex makes
+ * `String.replace` mask only the first occurrence and `exec` spin forever.
+ * Preserve `u`/`i`/`s`/`m` (semantic flags) and drop the sticky flag so the
+ * match starts anywhere. Returns a fresh RegExp — module-level shared regexes
+ * are never mutated.
+ */
+export function normalizeScanPatternRegex(regex: RegExp): RegExp {
+  const semantic = regex.flags.replace(/y/g, "");
+  const flags = semantic.includes("g") ? semantic : `${semantic}g`;
+  return new RegExp(regex.source, flags);
+}
+
+/**
  * Core scan over an EXPLICIT pattern list (quick 260829-ony).
  *
  * Same algorithm as scanContent, but the pattern set is a parameter:
@@ -185,10 +201,13 @@ export function scanWithPatterns(text: string, patterns: ScanPattern[]): DLPResu
   let redactedText = text;
 
   for (const pattern of patterns) {
+    // CR-06: never trust the stored flags — a non-global or sticky DB regex
+    // would only redact the first occurrence and make the exec loop spin.
+    const regex = normalizeScanPatternRegex(pattern.regex);
     // Reset lastIndex before each pattern -- global regex tracks state
-    pattern.regex.lastIndex = 0;
+    regex.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = pattern.regex.exec(text)) !== null) {
+    while ((match = regex.exec(text)) !== null) {
       matches.push({
         type: pattern.type,
         index: match.index,
@@ -198,12 +217,12 @@ export function scanWithPatterns(text: string, patterns: ScanPattern[]): DLPResu
       if (match[0].length === 0) {
         // Zero-length match guard (DB patterns are admin-authored; `a*`-style
         // sources would spin forever). Force lastIndex progress.
-        pattern.regex.lastIndex += 1;
-        if (pattern.regex.lastIndex > text.length) break;
+        regex.lastIndex += 1;
+        if (regex.lastIndex > text.length) break;
       }
     }
     // Replace matches on the redacted copy
-    redactedText = redactedText.replace(pattern.regex, pattern.replacement ?? "[REDACTED]");
+    redactedText = redactedText.replace(regex, pattern.replacement ?? "[REDACTED]");
   }
 
   return {
@@ -260,7 +279,18 @@ export async function resolveActiveScanPatterns(
       const { getTenantContext } = await import("../utils/tenantContext");
       effectiveOrgId = getTenantContext()?.organizationId;
     }
-    return await getActiveCompiledPatterns(effectiveOrgId);
+    const compiled = await getActiveCompiledPatterns(effectiveOrgId);
+    if (
+      compiled.every(
+        (pattern) => pattern.regex.flags.includes("g") && !pattern.regex.flags.includes("y"),
+      )
+    ) {
+      return compiled;
+    }
+    return compiled.map((pattern) => ({
+      ...pattern,
+      regex: normalizeScanPatternRegex(pattern.regex),
+    }));
   } catch (err: unknown) {
     // Lazy import keeps the unit-test surface (dlpPlugin.test.ts mocks the
     // service module wholesale) and avoids a module-load cycle.
