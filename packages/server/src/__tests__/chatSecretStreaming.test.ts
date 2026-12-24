@@ -468,6 +468,22 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
     expect(scanner.entries()[0]?.original).toBe("bar");
   });
 
+  it("falls back to the custom profile when a builtin source carries an unsupported flag (CR-03)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "api_key_ci", regex: /\b(sk-[a-zA-Z0-9]{32,})\b/gi },
+    ];
+    const secret = "SK-" + "A".repeat(32);
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    const { output, safePrefixes } = runStream(scanner, (secret + " done").split(""));
+    expectNoFragments(safePrefixes, secret);
+    expect(output).toBe("[SECRET_1] done");
+    expect(scanner.entries()[0]?.original).toBe(secret);
+  });
+
   it("fails closed for an unbounded custom pattern with no derivable prefix", () => {
     // /Q[A-Z]+/ has only one leading literal (no >=2 literal prefix) and an
     // unbounded quantifier — the scanner must hold the whole pending buffer

@@ -265,6 +265,24 @@ function getBuiltinSourceToType(): Map<string, string> {
   return builtinSourceToType;
 }
 
+/**
+ * Flags the hardcoded built-in detectors understand. They scan for fixed
+ * literals/character classes (case-sensitive, single-line), so `g`/`y` are
+ * irrelevant to matching and `u` does not change their ASCII semantics.
+ * A pattern reusing a built-in source with any other flag (e.g. `i`) must NOT
+ * use the source-keyed detector — it falls back to the custom profile so
+ * chunk-boundary holdback sees the same case/flag semantics as maskChatSecrets
+ * (CR-03).
+ */
+const BUILTIN_DETECTOR_COMPATIBLE_FLAGS = new Set(["g", "u", "y"]);
+
+function hasCompatibleBuiltinFlags(regex: RegExp): boolean {
+  for (const flag of regex.flags) {
+    if (!BUILTIN_DETECTOR_COMPATIBLE_FLAGS.has(flag)) return false;
+  }
+  return true;
+}
+
 function isAsciiAlnumCode(code: number): boolean {
   return (
     (code >= 48 && code <= 57) ||
@@ -993,7 +1011,9 @@ export function createStreamingSecretScanner(
     reservedText: options.reservedText ?? "",
   });
   const descriptors: ScannerDescriptor[] = patterns.map((pattern) => {
-    const builtinType = getBuiltinSourceToType().get(pattern.regex.source);
+    const builtinType = hasCompatibleBuiltinFlags(pattern.regex)
+      ? getBuiltinSourceToType().get(pattern.regex.source)
+      : undefined;
     const detector = builtinType
       ? BUILTIN_DETECTORS.get(builtinType)
       : undefined;
