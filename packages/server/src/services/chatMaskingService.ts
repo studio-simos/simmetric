@@ -741,10 +741,7 @@ function deriveMaxWidth(regex: RegExp): number | null {
         return 1;
       }
       if (next === "k" || /[1-9]/.test(next)) return null; // backreference
-      if (next === "b" || next === "B") {
-        pos += 2;
-        return 0;
-      }
+      if (next === "b" || next === "B") return null; // context-sensitive word boundary
       if ("dDwWsS".includes(next)) {
         pos += 2;
         return 1;
@@ -775,18 +772,17 @@ function deriveMaxWidth(regex: RegExp): number | null {
       return null;
     }
     if (ch === "(") {
+      // Lookarounds are context-sensitive (their required context lives
+      // OUTSIDE the matched span), so a span-width bound cannot make the
+      // boundary safe. Treat them as unsupported: the caller falls back to
+      // the literal-prefix / full-hold path (CR-02).
       if (
         source.startsWith("(?=", pos) ||
         source.startsWith("(?!", pos) ||
         source.startsWith("(?<=", pos) ||
         source.startsWith("(?<!", pos)
       ) {
-        pos += source.startsWith("(?<", pos) ? 4 : 3;
-        const inner = parseAlternation();
-        if (inner === null) return null;
-        if (source[pos] !== ")") return null;
-        pos++;
-        return 0;
+        return null;
       }
       if (source.startsWith("(?:", pos)) {
         pos += 3;
@@ -809,10 +805,7 @@ function deriveMaxWidth(regex: RegExp): number | null {
       pos++;
       return 2;
     }
-    if (ch === "^" || ch === "$") {
-      pos++;
-      return 0;
-    }
+    if (ch === "^" || ch === "$") return null; // anchors depend on surrounding context
     if (ch === "|" || ch === ")") return null;
     if (ch === "*" || ch === "+" || ch === "?") return null;
     const cp = source.codePointAt(pos)!;

@@ -427,6 +427,47 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
     expect(scanner.entries()[0]?.original).toBe("password=abcpassword=defX!");
   });
 
+  it("fails closed for a lookbehind custom pattern instead of using a zero-width bound (CR-02)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "lookbehind_custom", regex: /(?<=foo)bar/g },
+    ];
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    const p1 = scanner.push("foo");
+    expect(p1.safePrefix).toBe("");
+    expect(p1.remaining).toBe("foo");
+
+    const p2 = scanner.push("bar");
+    expect(p2.safePrefix).toBe("");
+    expect(p2.remaining).toBe("foobar");
+
+    const flushed = scanner.flush();
+    expect(flushed.text).toBe("foo[SECRET_1]");
+    expect(scanner.entries()[0]?.original).toBe("bar");
+  });
+
+  it("holds a lookahead custom pattern until its lookahead context is present (CR-02)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "lookahead_custom", regex: /bar(?=baz)/g },
+    ];
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    const p1 = scanner.push("bar");
+    expect(p1.safePrefix).toBe("");
+    expect(p1.remaining).toBe("bar");
+
+    const p2 = scanner.push("baz");
+    expect(p2.safePrefix).toBe("[SECRET_1]baz");
+    expect(p2.remaining).toBe("");
+    expect(scanner.entries()[0]?.original).toBe("bar");
+  });
+
   it("fails closed for an unbounded custom pattern with no derivable prefix", () => {
     // /Q[A-Z]+/ has only one leading literal (no >=2 literal prefix) and an
     // unbounded quantifier — the scanner must hold the whole pending buffer
