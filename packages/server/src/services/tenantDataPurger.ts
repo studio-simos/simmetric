@@ -511,6 +511,12 @@ export function createTenantDataPurger(deps: TenantDataPurgerDeps): TenantDataPu
       counts.dlp_entities = (
         await prisma.dlpEntity.deleteMany({ where: { document: { organizationId } } })
       ).count;
+      // Phase 281 (DLP-02, D-03): the local-chat secret vault carries its own
+      // organizationId column (no chat relation on the model) — deleted
+      // explicitly in Stage 1 before chat_messages, never via FK cascade.
+      counts.chat_secrets = (
+        await prisma.chatSecret.deleteMany({ where: { organizationId } })
+      ).count;
       counts.connector_messages = (
         await prisma.connectorMessage.deleteMany({ where: { connector: { organizationId } } })
       ).count;

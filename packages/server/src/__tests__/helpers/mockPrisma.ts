@@ -629,6 +629,20 @@ export function createMockPrisma() {
       deleteMany: jest.fn(),
       count: jest.fn(),
     },
+    // Phase 281 (DLP-02, D-03): the ChatSecret vault delegate — the vault
+    // service and the tenant purger's Stage 1 chat_secrets delete drive
+    // prisma.chatSecret.* through this factory.
+    chatSecret: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      createMany: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+      deleteMany: jest.fn(),
+      count: jest.fn(),
+    },
     // Phase 248 plan 04 (UNMASK-03): the three unmask arms call the
     // recordUnmaskEvent seam, whose fail-open try/catch would swallow a
     // missing-delegate TypeError as a "failed audit write" — leaving every

@@ -21,6 +21,7 @@ jest.mock("../utils/prisma", () => {
     chatConnector: { findMany: jest.fn() },
     pluginInstall: { findMany: jest.fn() },
     dlpEntity: { findMany: jest.fn() },
+    chatSecret: { findMany: jest.fn() },
     ssoConfig: { findMany: jest.fn() },
     mfaCredential: { findMany: jest.fn() },
     totpCredential: { findMany: jest.fn() },
@@ -59,6 +60,7 @@ const EXPECTED_IDS = [
   "chatConnector.configEncrypted",
   "pluginInstall.licenseKeyEncrypted",
   "dlpEntity.originalEncrypted",
+  "chatSecret.originalEncrypted",
   "ssoConfig.clientSecretEncrypted",
   "ssoConfig.ldapBindPasswordEncrypted",
   "mfaCredential.secretEncrypted",
@@ -75,6 +77,7 @@ const SWEEP_DELEGATES = [
   "chatConnector",
   "pluginInstall",
   "dlpEntity",
+  "chatSecret",
   "ssoConfig",
   "backupDestination",
   "mfaCredential",
@@ -113,7 +116,7 @@ describe("verify-encryption-key — ENCRYPTED_COLUMNS registry", () => {
   it("pins the complete ordered registry and fails when a *Encrypted schema column is absent", () => {
     expect(ENCRYPTED_COLUMNS.map((c) => c.id)).toEqual(EXPECTED_IDS);
     expect(new Set(ENCRYPTED_COLUMNS.map((c) => c.id)).size).toBe(EXPECTED_IDS.length);
-    expect(ENCRYPTED_COLUMNS).toHaveLength(15);
+    expect(ENCRYPTED_COLUMNS).toHaveLength(16);
 
     // Drift guard: every *Encrypted schema field must be registered. Limitation:
     // columns whose name does not end in `Encrypted` (provider.apiKey,
@@ -133,6 +136,14 @@ describe("verify-encryption-key — ENCRYPTED_COLUMNS registry", () => {
     for (const column of schemaEncryptedColumns) {
       expect(registryColumns.has(column)).toBe(true);
     }
+  });
+
+  it("pins both originalEncrypted entries in registry order (dlpEntity then chatSecret)", () => {
+    expect(
+      ENCRYPTED_COLUMNS.filter((c) => c.column === "originalEncrypted").map(
+        (c) => c.id,
+      ),
+    ).toEqual(["dlpEntity.originalEncrypted", "chatSecret.originalEncrypted"]);
   });
 
   it("backupDestination entry has includeDeleted: true (Pitfall 4)", () => {

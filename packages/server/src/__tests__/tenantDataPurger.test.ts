@@ -265,6 +265,7 @@ const PINNED_ORDER = [
   "delete:memory",
   "delete:documentChunk",
   "delete:dlpEntity",
+  "delete:chatSecret",
   "delete:connectorMessage",
   "delete:connectorSession",
   "delete:chatMessage",
@@ -330,6 +331,7 @@ const ALL_MODELS = [
   "memory",
   "documentChunk",
   "dlpEntity",
+  "chatSecret",
   "connectorMessage",
   "connectorSession",
   "chatMessage",
@@ -529,6 +531,9 @@ describe("tenant-data purger — FK-ordered core rows (Q-01 / T-13-19)", () => {
     });
     // Phase 263 (IMG-06): the generated-image rows carry a direct org column.
     expect(whereOf("generatedImage", "deleteMany")).toEqual({ organizationId: ORG_ID });
+    // Phase 281 (DLP-02, D-03): chat secrets scope by their directly-stored
+    // organizationId column (no chat relation to navigate).
+    expect(whereOf("chatSecret", "deleteMany")).toEqual({ organizationId: ORG_ID });
   });
 
   it("anonymises the organization anchor instead of deleting it", async () => {

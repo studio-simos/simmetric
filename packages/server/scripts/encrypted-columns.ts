@@ -101,6 +101,15 @@ export const ENCRYPTED_COLUMNS: readonly EncryptedColumnSpec[] = [
     model: "dlpEntity",
     includeDeleted: false,
   },
+  // Written by chatSecretService.ts (Phase 281, D-03: original plaintext of a
+  // redacted local-chat secret). Same lifecycle as the message (cascade).
+  {
+    id: "chatSecret.originalEncrypted",
+    table: "chatSecret",
+    column: "originalEncrypted",
+    model: "chatSecret",
+    includeDeleted: false,
+  },
   // Written by the enterprise SSO service through the core ctx.encrypt delegate
   // — same key, same ciphertext format as the community columns.
   {

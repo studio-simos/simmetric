@@ -1,6 +1,6 @@
 ## Migration Audit Report
 
-**Total:** 70 migrations · **Additive:** 70 · **Destructive:** 0
+**Total:** 71 migrations · **Additive:** 71 · **Destructive:** 0
 
 | Migration | Date | Type | Operations |
 |-----------|------|------|------------|
@@ -74,3 +74,4 @@
 | 20261222120000_chat_search_vector_multi | 2026-12-22 | additive | none |
 | 20261222150000_document_role_acl | 2026-12-22 | additive | none |
 | 20261223120000_totp_core | 2026-12-23 | additive | none |
+| 20261224120000_chat_secrets | 2026-12-24 | additive | none |
