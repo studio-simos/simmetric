@@ -14,7 +14,7 @@ import {
   type FocusEvent,
   type ReactNode,
 } from "react";
-import { CHAT_SECRET_PLACEHOLDER_SOURCE } from "@simmetric-chat/shared";
+import { CHAT_SECRET_PLACEHOLDER_SOURCE } from "@simmetric-chat/shared/schemas/chatSecret.schema";
 import { Copy, Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 

@@ -4,7 +4,7 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import { Fragment, useState, type ReactNode } from "react";
-import { CHAT_SECRET_PLACEHOLDER_PATTERN } from "@simmetric-chat/shared";
+import { CHAT_SECRET_PLACEHOLDER_PATTERN } from "@simmetric-chat/shared/schemas/chatSecret.schema";
 import { AlertCircle, Check, Copy, Paperclip, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
