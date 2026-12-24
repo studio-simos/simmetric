@@ -19,16 +19,23 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ApiError } from "@/lib/api";
+import { ApiError, apiGet } from "@/lib/api";
 import {
   getMaintenanceInFlight,
   setMaintenanceInFlight,
   subscribeMaintenanceInFlight,
 } from "@/lib/maintenance-busy";
 import type { MaintenanceEndpoint, MaintenanceResult } from "@/lib/maintenance-result";
+import type { DeploymentModeValue, SystemEnvState } from "@/lib/system-env-normalize";
 import { MaintenanceReaper } from "./maintenance-reaper";
 import { useMe } from "@/queries/use-auth";
 import { useRunMaintenance } from "@/queries/use-maintenance";
+import {
+  RESTART_POLL_INTERVAL_MS,
+  RESTART_POLL_TIMEOUT_MS,
+  useRestartApp,
+  useSystemEnv,
+} from "@/queries/use-system-env";
 
 const SECTIONS: Array<{
   endpoint: MaintenanceEndpoint;
@@ -62,6 +69,27 @@ const SECTIONS: Array<{
   },
 ];
 
+type RestartPhase = "idle" | "confirm" | "restarting" | "backOnline" | "timeout" | "error";
+
+const DEPLOYMENT_LABEL_KEYS: Record<DeploymentModeValue, string> = {
+  "host-native": "settings.maintenance.deploymentHostNative",
+  docker: "settings.maintenance.deploymentDocker",
+  coolify: "settings.maintenance.deploymentCoolify",
+  desktop: "settings.maintenance.deploymentDesktop",
+};
+
+/** Honest deployment-specific warning copy for the restart block and dialog. */
+function restartWarningKey(state: SystemEnvState): string {
+  if (state.deployment.mode === "host-native") {
+    return state.deployment.supervision.supervised
+      ? "settings.maintenance.restartWarningHostNativeSupervised"
+      : "settings.maintenance.restartWarningHostNativeUnsupervised";
+  }
+  if (state.deployment.mode === "docker") return "settings.maintenance.restartWarningDocker";
+  if (state.deployment.mode === "coolify") return "settings.maintenance.restartWarningCoolify";
+  return "settings.maintenance.restartWarningDesktop";
+}
+
 /**
  * The two document passes, one at a time. A failed pass and a pass that ended
  * with per-document errors are both failures; only a reply the UI can read can
@@ -72,6 +100,13 @@ export function MaintenancePanel() {
   const me = useMe();
   const isAdmin = (me.data?.permissions ?? []).includes("admin:settings");
   const run = useRunMaintenance();
+  // Hooks live before the early returns; the query is enabled only for admins
+  // so a non-admin render never triggers a /system/ request.
+  const systemEnv = useSystemEnv(isAdmin);
+  const restart = useRestartApp();
+  const envState = systemEnv.data ?? null;
+  const [restartPhase, setRestartPhase] = useState<RestartPhase>("idle");
+  const [restartFailure, setRestartFailure] = useState<"forbidden" | "error" | null>(null);
 
   // Shared across mounts: leaving the page does not stop the server job, so a
   // remount must not offer a second concurrent pass over the same documents.
@@ -101,6 +136,63 @@ export function MaintenancePanel() {
   useEffect(() => {
     if (blocked && busy === null) blocker.reset();
   }, [blocked, busy, blocker]);
+
+  // After the 202, poll the public lightweight endpoint until the server is
+  // back (200 → backOnline) or the deadline passes (honest manual-restart
+  // warning). Network errors are tolerated: the server is expected to vanish.
+  useEffect(() => {
+    if (restartPhase !== "restarting") return;
+    let cancelled = false;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const stop = () => {
+      if (intervalId !== null) clearInterval(intervalId);
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      intervalId = null;
+      timeoutId = null;
+    };
+    const poll = async () => {
+      try {
+        await apiGet<unknown>("/system/is-initialized");
+        if (cancelled) return;
+        stop();
+        setRestartPhase("backOnline");
+      } catch {
+        // Still shutting down or coming back up — keep polling until timeout.
+      }
+    };
+    intervalId = setInterval(() => {
+      void poll();
+    }, RESTART_POLL_INTERVAL_MS);
+    timeoutId = setTimeout(() => {
+      if (cancelled) return;
+      stop();
+      setRestartPhase("timeout");
+    }, RESTART_POLL_TIMEOUT_MS);
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [restartPhase]);
+
+  const openRestartDialog = () => {
+    if (!envState || restartPhase !== "idle") return;
+    if (envState.deployment.mode === "desktop") return;
+    if (envState.deployment.supervision.restart === "disabled") return;
+    setRestartFailure(null);
+    setRestartPhase("confirm");
+  };
+
+  const confirmRestart = async () => {
+    setRestartFailure(null);
+    try {
+      await restart.mutateAsync();
+      setRestartPhase("restarting");
+    } catch (error) {
+      setRestartFailure(error instanceof ApiError && error.status === 403 ? "forbidden" : "error");
+      setRestartPhase("error");
+    }
+  };
 
   const start = async (endpoint: MaintenanceEndpoint) => {
     const section = SECTIONS.find((candidate) => candidate.endpoint === endpoint);
@@ -204,6 +296,109 @@ export function MaintenancePanel() {
       })}
 
       <MaintenanceReaper />
+
+      <section className="min-w-0 space-y-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">{t("settings.maintenance.restartTitle")}</p>
+          <p className="min-w-0 break-words text-xs text-muted-foreground">
+            {t("settings.maintenance.restartDesc")}
+          </p>
+        </div>
+
+        {envState ? (
+          <div className="min-w-0 space-y-1">
+            <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium">
+              {t(DEPLOYMENT_LABEL_KEYS[envState.deployment.mode])}
+            </span>
+            <p className="min-w-0 break-words text-xs text-muted-foreground">
+              {t(restartWarningKey(envState))}
+            </p>
+          </div>
+        ) : (
+          <p role="alert" className="min-w-0 break-words text-sm text-destructive">
+            {t("settings.maintenance.restartUnavailable")}{" "}
+            {t("settings.maintenance.deploymentUnreadable")}
+          </p>
+        )}
+
+        <Button
+          type="button"
+          size="sm"
+          disabled={
+            envState === null ||
+            envState.deployment.mode === "desktop" ||
+            envState.deployment.supervision.restart === "disabled" ||
+            restartPhase !== "idle"
+          }
+          onClick={openRestartDialog}
+        >
+          {t("settings.maintenance.restartButton")}
+        </Button>
+
+        {restartPhase === "restarting" ? (
+          <p role="status" className="min-w-0 break-words text-sm text-muted-foreground">
+            {t("settings.maintenance.restarting")}
+          </p>
+        ) : null}
+
+        {restartPhase === "backOnline" ? (
+          <div role="status" className="min-w-0 space-y-2 rounded-lg border px-3 py-2 text-sm">
+            <p className="min-w-0 break-words">{t("settings.maintenance.restartBackOnline")}</p>
+            <Button type="button" size="sm" variant="ghost" onClick={() => window.location.reload()}>
+              {t("settings.maintenance.restartReload")}
+            </Button>
+          </div>
+        ) : null}
+
+        {restartPhase === "timeout" ? (
+          <p role="alert" className="min-w-0 break-words text-sm text-destructive">
+            {t("settings.maintenance.restartTimeout")}
+          </p>
+        ) : null}
+
+        {restartPhase === "error" ? (
+          <p role="alert" className="min-w-0 break-words text-sm text-destructive">
+            {t(
+              restartFailure === "forbidden"
+                ? "settings.maintenance.restartForbidden"
+                : "settings.maintenance.restartError",
+            )}
+          </p>
+        ) : null}
+      </section>
+
+      {restartPhase === "confirm" && envState ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setRestartPhase("idle");
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("settings.maintenance.restartDialogTitle")}</DialogTitle>
+              <DialogDescription className="min-w-0 break-words">
+                {t("settings.maintenance.restartDialogBody")}{" "}
+                {t(restartWarningKey(envState))}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setRestartPhase("idle")}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                disabled={restart.isPending}
+                onClick={() => void confirmRestart()}
+              >
+                {t("settings.maintenance.restartDialogConfirm")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
 
       {blocker.status === "blocked" ? (
         <Dialog

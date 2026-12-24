@@ -28,12 +28,36 @@ vi.mock("sonner", () => ({
   toast: { success: toastSuccess, error: toastError, warning: vi.fn() },
 }));
 
+// Shrink the polling cadence/deadline so the restart state machine is driven
+// with real timers in the component tests (the real defaults are 2s / 60s).
+vi.mock("@/queries/use-system-env", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/queries/use-system-env")>();
+  return {
+    ...actual,
+    RESTART_POLL_INTERVAL_MS: 10,
+    RESTART_POLL_TIMEOUT_MS: 400,
+  };
+});
+
 const fetchMock = vi.fn();
 let cleanupHistory: (() => void) | null = null;
 
 function json(body: unknown, status = 200): Response {
   return { ok: status < 400, status, json: async () => body } as Response;
 }
+
+interface Reply {
+  status: number;
+  body: unknown;
+}
+
+const HOST_NATIVE_ENV = {
+  deployment: { mode: "host-native", supervision: { supervised: true, restart: "available" } },
+  editor: { writable: true, fileName: ".env" },
+  entries: [],
+};
+
+type InitializedReply = { kind: "ok"; status: number; body: unknown } | { kind: "reject" };
 
 const ADMIN = {
   id: "a1",
@@ -63,11 +87,41 @@ let reindexReply: { status: number; body: unknown };
 let reembedReply: { status: number; body: unknown };
 let holdReindex: boolean;
 let releaseReindex: (() => void) | null;
+let systemEnvReply: Reply;
+let restartReply: Reply;
+let initializedReply: InitializedReply;
+let holdInitialized: boolean;
+let initializedDeferred: { resolve: () => void } | null;
 
 function respond(permissions: string[] = ["admin:settings"]) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     if (String(url).endsWith("/auth/me")) {
       return Promise.resolve(json({ ...ADMIN, permissions }));
+    }
+    if (String(url).endsWith("/system/env") && (init?.method ?? "GET") === "GET") {
+      return Promise.resolve(json(systemEnvReply.body, systemEnvReply.status));
+    }
+    if (String(url).endsWith("/system/restart") && init?.method === "POST") {
+      return Promise.resolve(json(restartReply.body, restartReply.status));
+    }
+    if (String(url).endsWith("/system/is-initialized")) {
+      if (holdInitialized) {
+        return new Promise<Response>((resolve) => {
+          initializedDeferred = {
+            resolve: () => {
+              if (initializedReply.kind === "reject") {
+                resolve(json({}, 503));
+              } else {
+                resolve(json(initializedReply.body, initializedReply.status));
+              }
+            },
+          };
+        });
+      }
+      if (initializedReply.kind === "reject") {
+        return Promise.reject(new TypeError("network down"));
+      }
+      return Promise.resolve(json(initializedReply.body, initializedReply.status));
     }
     if (String(url).endsWith("/system/reindex-documents") && init?.method === "POST") {
       if (holdReindex) {
@@ -132,6 +186,15 @@ beforeEach(() => {
   reembedReply = { status: 200, body: { ...OK, reindexed: 5 } };
   holdReindex = false;
   releaseReindex = null;
+  systemEnvReply = { status: 200, body: HOST_NATIVE_ENV };
+  restartReply = { status: 202, body: { restarting: true } };
+  initializedReply = {
+    kind: "ok",
+    status: 200,
+    body: { initialized: true, setupWizardMode: "completed" },
+  };
+  holdInitialized = false;
+  initializedDeferred = null;
   toastSuccess.mockReset();
   toastError.mockReset();
 });
@@ -309,4 +372,175 @@ it("lo stato di attesa sopravvive al rimontaggio del pannello", async () => {
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Re-embed di tutti i documenti" })).toBeEnabled(),
   );
+});
+
+describe("blocco di riavvio nella sezione manutenzione", () => {
+  it("admin host-native supervisionato: badge, avviso, conferma, POST e polling fino a backOnline", async () => {
+    holdInitialized = true;
+    renderPanel();
+
+    expect(await screen.findByText("Host-native")).toBeInTheDocument();
+    expect(
+      screen.getByText("Un supervisore (systemd o supervisord) riavvia il processo dopo l'arresto."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    expect(await screen.findByText("Riavviare l'applicazione?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia ora" }));
+
+    // Post-202 persistent restarting state (role=status).
+    const restarting = await screen.findByText("Riavvio in corso…");
+    expect(restarting).toHaveAttribute("role", "status");
+
+    const restartCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).endsWith("/system/restart") && init?.method === "POST",
+    );
+    expect(restartCalls).toHaveLength(1);
+
+    await waitFor(() => expect(initializedDeferred).not.toBeNull());
+    const pollCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/system/is-initialized"),
+    );
+    expect(pollCalls.length).toBeGreaterThanOrEqual(1);
+
+    initializedDeferred?.resolve();
+
+    const online = await screen.findByText(
+      "Il server è di nuovo online. Ricarica la pagina per continuare.",
+    );
+    expect(online.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Ricarica la pagina" })).toBeInTheDocument();
+  });
+
+  it("docker mostra l'avviso specifico del container", async () => {
+    systemEnvReply = {
+      status: 200,
+      body: {
+        deployment: { mode: "docker", supervision: { supervised: null, restart: "available" } },
+        editor: { writable: false, reason: "container_deployment" },
+        entries: [],
+      },
+    };
+    renderPanel();
+
+    expect(await screen.findByText("Docker")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Riavvia solo il processo o container API secondo la policy di orchestrazione; gli altri servizi mantengono l'ambiente precedente.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("coolify mostra l'avviso specifico della piattaforma", async () => {
+    systemEnvReply = {
+      status: 200,
+      body: {
+        deployment: { mode: "coolify", supervision: { supervised: true, restart: "available" } },
+        editor: { writable: false, reason: "coolify_deployment" },
+        entries: [],
+      },
+    };
+    renderPanel();
+
+    expect(await screen.findByText("Coolify")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Coolify riavvia solo il servizio API; gli altri servizi mantengono l'ambiente precedente.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("desktop: pulsante disabilitato, avviso dedicato e nessun POST", async () => {
+    systemEnvReply = {
+      status: 200,
+      body: {
+        deployment: { mode: "desktop", supervision: { supervised: false, restart: "disabled" } },
+        editor: { writable: false, reason: "desktop_packaged" },
+        entries: [],
+      },
+    };
+    renderPanel();
+
+    expect(await screen.findByText("App desktop")).toBeInTheDocument();
+    expect(
+      screen.getByText("L'app desktop non può riavviare un sidecar arrestato: chiudi e riapri l'app."),
+    ).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Riavvia applicazione" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.queryByText("Riavviare l'applicazione?")).toBeNull();
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).endsWith("/system/restart") && init?.method === "POST",
+      ),
+    ).toBe(false);
+  });
+
+  it("deployment illeggibile: fail closed senza crash e azione disabilitata", async () => {
+    systemEnvReply = { status: 200, body: {} };
+    renderPanel();
+
+    expect(await screen.findByText(/Il riavvio non è disponibile/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Il server non ha potuto comunicare il tipo di deployment",
+    );
+    const button = screen.getByRole("button", { name: "Riavvia applicazione" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.queryByText("Riavviare l'applicazione?")).toBeNull();
+  });
+
+  it("403 mappa restartForbidden senza mostrare il testo del server", async () => {
+    restartReply = {
+      status: 403,
+      body: { error: { code: "forbidden", message: "SECRET SERVER PROSE" } },
+    };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    expect(
+      await screen.findByText("Non hai il permesso di riavviare l'applicazione."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/SECRET SERVER PROSE/)).toBeNull();
+  });
+
+  it("timeout del polling: avviso onesto di riavvio manuale", async () => {
+    initializedReply = { kind: "reject" };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    const timeoutMessage = await screen.findByText(
+      "Il server non è tornato entro il tempo previsto. Se resta fermo, riavvialo manualmente.",
+      {},
+      { timeout: 3000 },
+    );
+    expect(timeoutMessage).toHaveAttribute("role", "alert");
+  });
+
+  it("blocco e avviso del riavvio non traboccano a 320px", async () => {
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    const title = screen.getByText("Riavvia applicazione", { selector: "p" });
+    const section = title.closest("section");
+    expect(section).not.toBeNull();
+    expect(section).toHaveClass("min-w-0");
+
+    const warning = screen.getByText(
+      "Un supervisore (systemd o supervisord) riavvia il processo dopo l'arresto.",
+    );
+    expect(warning).toHaveClass("min-w-0");
+    expect(warning).toHaveClass("break-words");
+
+    const description = screen.getByText(/Riavvia il processo API attraverso l'unico percorso/);
+    expect(description).toHaveClass("min-w-0");
+    expect(description).toHaveClass("break-words");
+  });
 });

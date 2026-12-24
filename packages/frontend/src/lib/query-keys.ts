@@ -170,6 +170,10 @@ export const queryKeys = {
     /** Every installation setting the caller may read (`/system/settings`). */
     all: ["systemSettings"] as const,
   },
+  /** Phase 282 (CFG-02): deployment/env shell and restart (`/system/env`). */
+  systemEnv: {
+    all: ["systemEnv"] as const,
+  },
   /** Phase 279 (SEC-03): core TOTP state of the signed-in caller. */
   mfa: {
     status: ["mfa", "status"] as const,
