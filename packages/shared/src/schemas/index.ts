@@ -608,3 +608,26 @@ export type {
   ImageSettingsInput,
 } from "./image.schema";
 
+// Phase 282 (CFG-03, D-04) — 12 promoted runtime-setting descriptors,
+// validators and typed DB > ENV > default resolvers.
+export {
+  RUNTIME_SETTING_KEYS,
+  RUNTIME_SETTING_VALIDATORS,
+  RUNTIME_SETTING_DEFAULTS,
+  isRuntimeSettingKey,
+  validateRuntimeSettingValue,
+  resolveLlmTimeout,
+  resolveChatMaxConcurrentPerUser,
+  resolveOcrTimeout,
+  resolveOcrNumPredict,
+  resolveOcrNumCtx,
+  resolvePrivacyLedgerRetentionDays,
+  resolveCollectorIngestTimeoutMs,
+  resolveWikiEmbedTimeoutMs,
+  resolveConnectorPollIntervalMs,
+  resolveAllowWebSearch,
+  resolveOpenrouterBaseUrl,
+  resolveOpenrouterModel,
+} from "./runtimeSettings.schema";
+export type { RuntimeSettingKey } from "./runtimeSettings.schema";
+

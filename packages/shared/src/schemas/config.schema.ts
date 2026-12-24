@@ -325,6 +325,26 @@ export const configKeySchema = z.enum([
   // dedicated admin route PUT /api/system/settings/two-factor-policy — the
   // generic bulk PUT rejects the key at the schema boundary (bulkSetConfigSchema).
   "MFA_POLICY",
+
+  // Phase 282 (CFG-03, D-04) — 12 runtime-normal keys promoted from env-only
+  // to SystemConfig (DB > ENV > default). Admin-editable via the generic bulk
+  // PUT /api/system/settings (no dedicated route, so NO bulkSetConfigSchema
+  // rejection branch below). CONFIG_DEFAULTS seeds "" (the
+  // DLP_UNMASK_RETENTION_DAYS sentinel) so the process.env tier stays
+  // reachable until an admin writes a concrete row; shared validators and
+  // typed resolvers live in runtimeSettings.schema.ts.
+  "LLM_TIMEOUT",
+  "CHAT_MAX_CONCURRENT_PER_USER",
+  "OCR_TIMEOUT",
+  "OCR_NUM_PREDICT",
+  "OCR_NUM_CTX",
+  "PRIVACY_LEDGER_RETENTION_DAYS",
+  "COLLECTOR_INGEST_TIMEOUT_MS",
+  "WIKI_EMBED_TIMEOUT_MS",
+  "CONNECTOR_POLL_INTERVAL_MS",
+  "ALLOW_WEB_SEARCH",
+  "OPENROUTER_BASE_URL",
+  "OPENROUTER_MODEL",
 ]);
 
 /**

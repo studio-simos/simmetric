@@ -888,4 +888,23 @@ export const CONFIG_DEFAULTS: Record<string, string> = {
   // PUT /api/system/settings/dlp-model. Deliberately NOT in
   // NON_ADMIN_SETTINGS_READ_KEYS — admins only.
   DLP_MODEL: "",
+  // Phase 282 (CFG-03, D-04) — 12 runtime-normal keys promoted from env-only
+  // to SystemConfig. The empty string is the load-bearing sentinel
+  // (DLP_UNMASK_RETENTION_DAYS / ADMIN_PRIVACY_MODE precedent): getSetting's
+  // global path evaluates `dbValue || (hasEnvOverride ? envValue! : "")`, so
+  // the empty default keeps the process.env tier reachable until an admin
+  // writes a concrete row. Shared validators and resolvers live in
+  // packages/shared/src/schemas/runtimeSettings.schema.ts.
+  LLM_TIMEOUT: "",
+  CHAT_MAX_CONCURRENT_PER_USER: "",
+  OCR_TIMEOUT: "",
+  OCR_NUM_PREDICT: "",
+  OCR_NUM_CTX: "",
+  PRIVACY_LEDGER_RETENTION_DAYS: "",
+  COLLECTOR_INGEST_TIMEOUT_MS: "",
+  WIKI_EMBED_TIMEOUT_MS: "",
+  CONNECTOR_POLL_INTERVAL_MS: "",
+  ALLOW_WEB_SEARCH: "",
+  OPENROUTER_BASE_URL: "",
+  OPENROUTER_MODEL: "",
 } as const;
