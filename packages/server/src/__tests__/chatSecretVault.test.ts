@@ -94,6 +94,16 @@ import {
   deleteChatSecretsForMessage,
 } from "../services/chatSecretService";
 import { isChatDestinationLocal } from "../services/chatDestinationService";
+import {
+  formatChatSecretPlaceholder,
+  createSecretAllocator,
+  maskChatSecrets,
+} from "../services/chatMaskingService";
+import {
+  DLP_PATTERNS,
+  scanWithPatterns,
+  type ScanPattern,
+} from "../services/dlpFilter";
 
 const SCOPE = { organizationId: "org-1", workspaceId: "ws-1", chatId: "chat-1" };
 
@@ -475,5 +485,190 @@ describe("chatDestinationService — isChatDestinationLocal", () => {
       config: providerConfig({ baseUrl: "http://ollama:11434" }),
     });
     await expect(isChatDestinationLocal(CHAT)).resolves.toBe(false);
+  });
+});
+
+// ─── Phase 281: secret allocator + single-pass masking (D-02/D-04) ────────────
+
+function builtinScanPatterns(): ScanPattern[] {
+  return DLP_PATTERNS.filter((pattern) => pattern.enabled !== false).map(
+    (pattern) => ({
+      type: pattern.type,
+      regex: new RegExp(pattern.regex.source, pattern.regex.flags),
+    }),
+  );
+}
+
+describe("chatMaskingService — placeholder allocator", () => {
+  it("formats [SECRET_N] tokens", () => {
+    expect(formatChatSecretPlaceholder(1)).toBe("[SECRET_1]");
+    expect(formatChatSecretPlaceholder(42)).toBe("[SECRET_42]");
+  });
+
+  it("skips numbers whose literal token already appears in reserved user text", () => {
+    const patterns = builtinScanPatterns();
+    const allocator = createSecretAllocator({
+      patterns,
+      reservedText: "my own [SECRET_1] token",
+    });
+    const allocation = allocator.next("email", "user@example.com");
+    expect(allocation).toEqual({ placeholder: "[SECRET_2]", occurrences: 1 });
+    expect(allocator.entries()).toEqual([
+      {
+        placeholder: "[SECRET_2]",
+        patternType: "email",
+        original: "user@example.com",
+        occurrences: 1,
+      },
+    ]);
+  });
+
+  it("skips candidates that match any active pattern and fails closed after the budget", () => {
+    const placeholderBlocker: ScanPattern = {
+      type: "placeholder_blocker",
+      regex: /\[SECRET_\d+\]/g,
+    };
+    const patterns = [placeholderBlocker];
+    const allocator = createSecretAllocator({ patterns });
+    const allocation = allocator.next("email", "user@example.com");
+    expect(allocation).toBeNull();
+    expect(allocator.isExhausted()).toBe(true);
+    expect(allocator.entries()).toEqual([]);
+  });
+});
+
+describe("chatMaskingService — maskChatSecrets", () => {
+  it("numbers matches by first appearance and records originals in memory", () => {
+    const patterns = builtinScanPatterns();
+    const allocator = createSecretAllocator({ patterns });
+    const apiKey = "sk-" + "A".repeat(32);
+    const text = `mail user@example.com key ${apiKey} end`;
+    const result = maskChatSecrets(text, patterns, allocator, {
+      allowVault: true,
+    });
+
+    expect(result.maskedText).toBe(
+      "mail [SECRET_1] key [SECRET_2] end",
+    );
+    expect(result.entries).toEqual([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "email",
+        original: "user@example.com",
+        occurrences: 1,
+      },
+      {
+        placeholder: "[SECRET_2]",
+        patternType: "api_key",
+        original: apiKey,
+        occurrences: 1,
+      },
+    ]);
+    expect(result.matches).toHaveLength(2);
+    expect(result.counts).toEqual([
+      { type: "api_key", count: 1 },
+      { type: "email", count: 1 },
+    ]);
+  });
+
+  it("reuses one placeholder with occurrences=2 for identical repeated values", () => {
+    const patterns = builtinScanPatterns();
+    const allocator = createSecretAllocator({ patterns });
+    const result = maskChatSecrets(
+      "first user@example.com then user@example.com",
+      patterns,
+      allocator,
+      { allowVault: true },
+    );
+    expect(result.maskedText).toBe("first [SECRET_1] then [SECRET_1]");
+    expect(result.entries).toEqual([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "email",
+        original: "user@example.com",
+        occurrences: 2,
+      },
+    ]);
+    expect(result.counts).toEqual([{ type: "email", count: 2 }]);
+  });
+
+  it("fails closed to [REDACTED] with no entries when allocation is exhausted", () => {
+    const placeholderBlocker: ScanPattern = {
+      type: "placeholder_blocker",
+      regex: /\[SECRET_\d+\]/g,
+    };
+    const email: ScanPattern = {
+      type: "email",
+      regex:
+        /(?<![\p{L}\p{N}_])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}(?![\p{L}\p{N}_])/gu,
+    };
+    const patterns = [email, placeholderBlocker];
+    const allocator = createSecretAllocator({ patterns });
+    const result = maskChatSecrets("user@example.com", patterns, allocator, {
+      allowVault: true,
+    });
+    expect(result.maskedText).toBe("[REDACTED]");
+    expect(result.maskedText).not.toContain("[SECRET_");
+    expect(result.entries).toEqual([]);
+    expect(result.matches).toEqual([{ type: "email", index: 0, length: 16 }]);
+  });
+
+  it("produces output that is idempotent under the same active pattern set", () => {
+    const patterns = builtinScanPatterns();
+    const allocator = createSecretAllocator({ patterns });
+    const apiKey = "sk-" + "B".repeat(40);
+    const result = maskChatSecrets(
+      `user@example.com and ${apiKey} and 4111111111111111`,
+      patterns,
+      allocator,
+      { allowVault: true },
+    );
+    expect(result.entries).toHaveLength(3);
+    const rescan = scanWithPatterns(result.maskedText, patterns);
+    expect(rescan.hasMatch).toBe(false);
+    expect(rescan.matches).toEqual([]);
+  });
+
+  it("allowVault=false emits [REDACTED] and records no entries", () => {
+    const patterns = builtinScanPatterns();
+    const allocator = createSecretAllocator({ patterns });
+    const result = maskChatSecrets(
+      "mail user@example.com key sk-" + "C".repeat(32),
+      patterns,
+      allocator,
+      { allowVault: false },
+    );
+    expect(result.maskedText).toBe("mail [REDACTED] key [REDACTED]");
+    expect(result.entries).toEqual([]);
+    expect(result.matches).toHaveLength(2);
+  });
+
+  it("inserts replacement tokens literally when the original contains $& or $1", () => {
+    const dollarPattern: ScanPattern = {
+      type: "dollar_token",
+      regex: /\$[&1]/g,
+    };
+    const patterns = [dollarPattern];
+    const allocator = createSecretAllocator({ patterns });
+    const result = maskChatSecrets("before $& mid $1 after", patterns, allocator, {
+      allowVault: true,
+    });
+    expect(result.maskedText).toBe("before [SECRET_1] mid [SECRET_2] after");
+    expect(result.entries.map((entry) => entry.original)).toEqual(["$&", "$1"]);
+  });
+
+  it("leaves document [CLASS_N] tokens untouched and never allocates a class token", () => {
+    const patterns = builtinScanPatterns();
+    const allocator = createSecretAllocator({ patterns });
+    const result = maskChatSecrets(
+      "[PERSON_1] mail user@example.com",
+      patterns,
+      allocator,
+      { allowVault: true },
+    );
+    expect(result.maskedText).toBe("[PERSON_1] mail [SECRET_1]");
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]!.placeholder).toMatch(/^\[SECRET_[1-9][0-9]{0,4}\]$/);
+    expect(result.entries[0]!.placeholder).not.toMatch(/^\[PERSON_/);
   });
 });

@@ -1,0 +1,1167 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 281 (DLP-02, D-02/D-04/D-09) — pure chat-secret masking core.
+ *
+ * One detector and one masking pass over the active DLP pattern set:
+ * - createSecretAllocator: deterministic per-message [SECRET_N] numbering that
+ *   skips reserved literals / active-pattern collisions and dedupes repeated
+ *   values with an occurrence count.
+ * - maskChatSecrets: single sequential pass over the evolving text using a
+ *   FUNCTION replacer (the inserted token is literal — `$&`/`$1` in a value can
+ *   never be reinterpreted), never re-scanning replaced output.
+ * - createStreamingSecretScanner: pattern-aware holdback for the SSE stream so
+ *   a secret split across arbitrary chunks (including multi-line private keys
+ *   and unbounded runs) is only emitted as its placeholder once resolved or at
+ *   flush.
+ *
+ * No Prisma access and no logging of matched values (placeholder/allocation
+ * logging for the unbounded-DB-pattern fail-closed path carries the pattern
+ * TYPE only). Document [CLASS_N] tokens are structurally outside this service
+ * and must never be passed to the allocator.
+ */
+import {
+  CHAT_SECRET_PLACEHOLDER_SOURCE,
+} from "@simmetric-chat/shared";
+import { DLP_PATTERNS, type ScanPattern } from "./dlpFilter";
+import type { ChatSecretEntry } from "./chatSecretService";
+import { logger } from "../utils/logger";
+
+export type { ChatSecretEntry } from "./chatSecretService";
+
+/** Per-message allocation budget before failing closed to [REDACTED]. */
+export const MAX_SECRET_ALLOCATION_ATTEMPTS = 10000;
+
+/** Largest placeholder number accepted by the shared [SECRET_N] contract. */
+const MAX_SECRET_PLACEHOLDER_NUMBER = 99999;
+
+/** Format one chat-secret placeholder token. */
+export function formatChatSecretPlaceholder(n: number): string {
+  return `[SECRET_${n}]`;
+}
+
+export interface SecretAllocationResult {
+  placeholder: string;
+  occurrences: number;
+}
+
+export interface SecretAllocator {
+  /** Allocate (or reuse) a placeholder. Returns null when exhausted (fail closed). */
+  next(patternType: string, original: string): SecretAllocationResult | null;
+  /** Every allocated entry in first-appearance order (copies — safe to hand out). */
+  entries(): ChatSecretEntry[];
+  isExhausted(): boolean;
+}
+
+export interface SecretAllocatorOptions {
+  /** Active scan patterns — a candidate token matching any of them is skipped. */
+  patterns: ScanPattern[];
+  /** User text already present in the message; literal placeholder tokens in it are reserved. */
+  reservedText?: string;
+}
+
+/**
+ * Build a deterministic per-message placeholder allocator (D-04).
+ *
+ * - Numbering starts at 1 and advances monotonically.
+ * - A candidate is skipped when its literal token already occurs in the
+ *   reserved user text (either as a whole placeholder token or as a literal
+ *   substring) or when it matches any active pattern (idempotence: a second
+ *   scan must not re-match our own placeholder).
+ * - Identical (patternType, original) values reuse one placeholder and
+ *   increment its occurrence count.
+ * - After MAX_SECRET_ALLOCATION_ATTEMPTS skipped candidates the allocator is
+ *   permanently exhausted and `next` returns null (caller falls back to
+ *   [REDACTED]).
+ */
+export function createSecretAllocator(
+  options: SecretAllocatorOptions,
+): SecretAllocator {
+  const reservedText = options.reservedText ?? "";
+  const reservedTokens = new Set<string>();
+  const placeholderRe = new RegExp(CHAT_SECRET_PLACEHOLDER_SOURCE, "g");
+  for (const match of reservedText.matchAll(placeholderRe)) {
+    reservedTokens.add(match[0]);
+  }
+
+  const entriesByKey = new Map<string, ChatSecretEntry>();
+  let nextNumber = 1;
+  let exhausted = false;
+
+  function matchesActivePattern(token: string): boolean {
+    for (const pattern of options.patterns) {
+      try {
+        pattern.regex.lastIndex = 0;
+        const hit = pattern.regex.test(token);
+        pattern.regex.lastIndex = 0;
+        if (hit) return true;
+      } catch {
+        // A pattern that cannot be evaluated cannot vouch for the token —
+        // fail closed and skip it.
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function next(
+    patternType: string,
+    original: string,
+  ): SecretAllocationResult | null {
+    const key = `${patternType}\u0000${original}`;
+    const existing = entriesByKey.get(key);
+    if (existing) {
+      existing.occurrences += 1;
+      return {
+        placeholder: existing.placeholder,
+        occurrences: existing.occurrences,
+      };
+    }
+    if (exhausted) return null;
+
+    let attempts = 0;
+    while (attempts < MAX_SECRET_ALLOCATION_ATTEMPTS) {
+      if (nextNumber > MAX_SECRET_PLACEHOLDER_NUMBER) {
+        exhausted = true;
+        return null;
+      }
+      attempts += 1;
+      const candidate = formatChatSecretPlaceholder(nextNumber);
+      nextNumber += 1;
+      if (reservedTokens.has(candidate)) continue;
+      if (reservedText.includes(candidate)) continue;
+      if (matchesActivePattern(candidate)) continue;
+      const entry: ChatSecretEntry = {
+        placeholder: candidate,
+        patternType,
+        original,
+        occurrences: 1,
+      };
+      entriesByKey.set(key, entry);
+      return { placeholder: candidate, occurrences: 1 };
+    }
+    exhausted = true;
+    return null;
+  }
+
+  function entries(): ChatSecretEntry[] {
+    return Array.from(entriesByKey.values()).map((entry) => ({ ...entry }));
+  }
+
+  return {
+    next,
+    entries,
+    isExhausted: () => exhausted,
+  };
+}
+
+export interface MaskChatSecretsOptions {
+  /** When false (thinking / non-local runs) every match becomes [REDACTED] (or the pattern replacement) and no entry is recorded. */
+  allowVault: boolean;
+}
+
+export interface ChatSecretMaskMatch {
+  type: string;
+  index: number;
+  length: number;
+}
+
+export interface ChatSecretMaskCount {
+  type: string;
+  count: number;
+}
+
+export interface MaskChatSecretsResult {
+  maskedText: string;
+  entries: ChatSecretEntry[];
+  matches: ChatSecretMaskMatch[];
+  counts: ChatSecretMaskCount[];
+}
+
+/**
+ * Mask one text in a single sequential pass over the active pattern list.
+ *
+ * The pattern order and replacement semantics mirror scanWithPatterns: the
+ * first pattern that matches wins on a given span and its replacement is
+ * inserted before later patterns run (replaced output is never re-scanned).
+ * Entries are recorded from the ACTUAL function-replacer calls only — never
+ * from matches against the pristine original — so overlapping spans cannot
+ * leave unreachable vault rows (Pitfall 4).
+ */
+export function maskChatSecrets(
+  text: string,
+  patterns: ScanPattern[],
+  allocator: SecretAllocator | null,
+  opts: MaskChatSecretsOptions,
+): MaskChatSecretsResult {
+  let maskedText = text;
+  const matches: ChatSecretMaskMatch[] = [];
+  const countMap = new Map<string, number>();
+  const touched = new Map<string, ChatSecretEntry>();
+  const touchedOrder: string[] = [];
+
+  for (const pattern of patterns) {
+    pattern.regex.lastIndex = 0;
+    maskedText = maskedText.replace(pattern.regex, (match: string) => {
+      if (match.length === 0) return "";
+      matches.push({ type: pattern.type, index: 0, length: match.length });
+      countMap.set(pattern.type, (countMap.get(pattern.type) ?? 0) + 1);
+      if (opts.allowVault && allocator) {
+        const allocation = allocator.next(pattern.type, match);
+        if (allocation) {
+          const key = `${pattern.type}\u0000${match}`;
+          const prior = touched.get(key);
+          if (prior) {
+            prior.occurrences = allocation.occurrences;
+          } else {
+            touched.set(key, {
+              placeholder: allocation.placeholder,
+              patternType: pattern.type,
+              original: match,
+              occurrences: allocation.occurrences,
+            });
+            touchedOrder.push(key);
+          }
+          // Function replacer: the token is returned literally (no `$&`/`$1`
+          // interpretation) and the replaced output is never re-scanned.
+          return allocation.placeholder;
+        }
+        // Allocation exhausted — fail closed to the irreversible replacement.
+        return pattern.replacement ?? "[REDACTED]";
+      }
+      return pattern.replacement ?? "[REDACTED]";
+    });
+    pattern.regex.lastIndex = 0;
+  }
+
+  return {
+    maskedText,
+    entries: touchedOrder.map((key) => {
+      const entry = touched.get(key) as ChatSecretEntry;
+      return { ...entry };
+    }),
+    matches,
+    counts: Array.from(countMap.entries())
+      .map(([type, count]) => ({ type, count }))
+      .sort((a, b) => a.type.localeCompare(b.type)),
+  };
+}
+
+// ─── Built-in holdback detectors (D-09) ──────────────────────────────────────
+
+const BUILTIN_SOURCE_TO_TYPE = new Map<string, string>(
+  DLP_PATTERNS.map((pattern) => [pattern.regex.source, pattern.type]),
+);
+
+function isAsciiAlnumCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+function isUpperAlnumCode(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90);
+}
+
+/** Scan backward over full code points while charTest matches; returns the run start. */
+function trailingRunStart(buffer: string, charTest: RegExp): number {
+  let i = buffer.length;
+  while (i > 0) {
+    let start = i - 1;
+    const unit = buffer.charCodeAt(start);
+    if (unit >= 0xdc00 && unit <= 0xdfff && start > 0) {
+      const prev = buffer.charCodeAt(start - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) start -= 1;
+    }
+    const ch = buffer.slice(start, i);
+    charTest.lastIndex = 0;
+    if (!charTest.test(ch)) break;
+    i = start;
+  }
+  return i;
+}
+
+const CHAR_EMAIL_RUN = /^[\p{L}\p{N}._%+@-]$/u;
+const CHAR_IBAN_RUN = /^[A-Z0-9 ]$/;
+const CHAR_CREDIT_CARD_RUN = /^[\p{N}\x20-\x2D]$/u;
+const CHAR_SSN_RUN = /^[\d-]$/;
+const CHAR_EU_PHONE_RUN = /^[\d\s.+-]$/;
+const CHAR_CODICE_FISCALE_RUN = /^[A-Z0-9]$/;
+
+function holdForEmail(buffer: string): number {
+  return trailingRunStart(buffer, CHAR_EMAIL_RUN);
+}
+
+function holdForApiKey(buffer: string): number {
+  let hold = buffer.length;
+  const last = buffer.lastIndexOf("sk-");
+  if (last >= 0) {
+    let allAlnum = true;
+    for (let i = last + 3; i < buffer.length; i++) {
+      if (!isAsciiAlnumCode(buffer.charCodeAt(i))) {
+        allAlnum = false;
+        break;
+      }
+    }
+    if (allAlnum) hold = Math.min(hold, last);
+  }
+  if (buffer.endsWith("sk")) hold = Math.min(hold, buffer.length - 2);
+  else if (buffer.endsWith("s")) hold = Math.min(hold, buffer.length - 1);
+  return hold;
+}
+
+function holdForAwsKey(buffer: string): number {
+  let hold = buffer.length;
+  const last = buffer.lastIndexOf("AKIA");
+  if (last >= 0) {
+    let allUpperAlnum = true;
+    for (let i = last + 4; i < buffer.length; i++) {
+      if (!isUpperAlnumCode(buffer.charCodeAt(i))) {
+        allUpperAlnum = false;
+        break;
+      }
+    }
+    if (allUpperAlnum) hold = Math.min(hold, last);
+  }
+  const prefix = "AKIA";
+  for (let k = 3; k >= 1; k--) {
+    if (buffer.length >= k && buffer.endsWith(prefix.slice(0, k))) {
+      hold = Math.min(hold, buffer.length - k);
+      break;
+    }
+  }
+  return hold;
+}
+
+const PRIVATE_KEY_TYPES = ["RSA", "EC", "DSA", "OPENSSH"] as const;
+const PRIVATE_KEY_BEGIN_MARKERS = PRIVATE_KEY_TYPES.map(
+  (type) => `-----BEGIN ${type} PRIVATE KEY-----`,
+);
+const PRIVATE_KEY_BEGIN_RE =
+  /-----BEGIN (?:RSA|EC|DSA|OPENSSH) PRIVATE KEY-----/g;
+const PRIVATE_KEY_END_RE =
+  /-----END (?:RSA|EC|DSA|OPENSSH) PRIVATE KEY-----/g;
+const PRIVATE_KEY_PARTIAL_PREFIXES: string[] = (() => {
+  const set = new Set<string>();
+  for (const marker of PRIVATE_KEY_BEGIN_MARKERS) {
+    for (let k = 1; k < marker.length; k++) set.add(marker.slice(0, k));
+  }
+  return Array.from(set).sort((a, b) => b.length - a.length);
+})();
+
+interface PrivateKeySpan {
+  start: number;
+  end: number;
+  closed: boolean;
+}
+
+function findPrivateKeySpans(buffer: string): PrivateKeySpan[] {
+  const spans: PrivateKeySpan[] = [];
+  PRIVATE_KEY_BEGIN_RE.lastIndex = 0;
+  let begin: RegExpExecArray | null;
+  while ((begin = PRIVATE_KEY_BEGIN_RE.exec(buffer)) !== null) {
+    const beginEnd = begin.index + begin[0].length;
+    PRIVATE_KEY_END_RE.lastIndex = beginEnd;
+    const end = PRIVATE_KEY_END_RE.exec(buffer);
+    if (!end) {
+      spans.push({ start: begin.index, end: buffer.length, closed: false });
+      break;
+    }
+    const endPos = end.index + end[0].length;
+    spans.push({ start: begin.index, end: endPos, closed: true });
+    PRIVATE_KEY_BEGIN_RE.lastIndex = endPos;
+  }
+  return spans;
+}
+
+function findUnclosedPrivateKeyStart(buffer: string): number {
+  const spans = findPrivateKeySpans(buffer);
+  for (const span of spans) {
+    if (!span.closed) return span.start;
+  }
+  return -1;
+}
+
+function holdForPrivateKey(buffer: string): number {
+  const spans = findPrivateKeySpans(buffer);
+  let hold = buffer.length;
+  let lastClosedEnd = 0;
+  for (const span of spans) {
+    if (!span.closed) {
+      hold = Math.min(hold, span.start);
+    } else {
+      lastClosedEnd = span.end;
+    }
+  }
+  // A trailing partial BEGIN marker could complete into a new block. Ignore
+  // suffixes that overlap the tail of an already closed END marker (whose
+  // dashes would otherwise look like a BEGIN prefix and cut the block).
+  for (const prefix of PRIVATE_KEY_PARTIAL_PREFIXES) {
+    if (!buffer.endsWith(prefix)) continue;
+    const start = buffer.length - prefix.length;
+    if (start >= lastClosedEnd) hold = Math.min(hold, start);
+    break;
+  }
+  return hold;
+}
+
+function holdForIban(buffer: string): number {
+  let hold = buffer.length;
+  const runStart = trailingRunStart(buffer, CHAR_IBAN_RUN);
+  // Candidate starts must live inside the trailing [A-Z0-9 ] run — anything
+  // before it is already terminated by an out-of-class character.
+  for (let p = runStart; p <= buffer.length - 4; p++) {
+    const slice = buffer.slice(p, p + 4);
+    if (/^[A-Z]{2}\d{2}$/.test(slice)) {
+      hold = Math.min(hold, p);
+      break;
+    }
+  }
+  // Partial [A-Z]{2}\d{2} prefix at the buffer end.
+  const tail = buffer.slice(runStart);
+  let partial = -1;
+  if (tail.length >= 3 && /^[A-Z]{2}\d$/.test(tail.slice(-3))) partial = 3;
+  else if (tail.length >= 2 && /^[A-Z]{2}$/.test(tail.slice(-2))) partial = 2;
+  else if (tail.length >= 1 && /^[A-Z]$/.test(tail.slice(-1))) partial = 1;
+  if (partial > 0) hold = Math.min(hold, buffer.length - partial);
+  return hold;
+}
+
+function holdForCreditCard(buffer: string): number {
+  return trailingRunStart(buffer, CHAR_CREDIT_CARD_RUN);
+}
+
+function holdForSsn(buffer: string): number {
+  return trailingRunStart(buffer, CHAR_SSN_RUN);
+}
+
+function holdForEuPhone(buffer: string): number {
+  return trailingRunStart(buffer, CHAR_EU_PHONE_RUN);
+}
+
+function holdForCodiceFiscale(buffer: string): number {
+  const runStart = trailingRunStart(buffer, CHAR_CODICE_FISCALE_RUN);
+  const runLength = buffer.length - runStart;
+  // A run longer than 16 can never contain a \b-anchored 16-char match, and
+  // future appends only lengthen it.
+  if (runLength > 0 && runLength <= 16) return runStart;
+  return buffer.length;
+}
+
+const IT_VAT_LABEL_RE = /(?:P\.\s?IVA\.?|Partita\s+IVA)/g;
+const IT_VAT_P_PREFIX_RE =
+  /^P(?:\.(?:\s?(?:I(?:V(?:A\.?)?)?)?)?)?$/;
+const IT_VAT_PARTITA_PREFIX_RE =
+  /^P(?:a(?:r(?:t(?:i(?:t(?:a(?:\s+(?:I(?:V(?:A)?)?)?)?)?)?)?)?)?)?$/;
+
+function isVatContinuationOpen(after: string): boolean {
+  const n = after.length;
+  let i = 0;
+  while (i < n && (after[i] === ":" || /\s/.test(after[i] as string))) i++;
+  if (i < n) {
+    if (after.startsWith("IT", i)) {
+      i += 2;
+    } else if (after[i] === "I" && i + 1 === n) {
+      return true; // partial "IT" at end — could still complete
+    }
+    // Otherwise optional "IT" is absent; continue to the optional whitespace.
+  }
+  if (i >= n) return true;
+  if (i < n && /\s/.test(after[i] as string)) i++;
+  if (i >= n) return true;
+  let digits = 0;
+  while (i < n && after[i]! >= "0" && after[i]! <= "9") {
+    i++;
+    digits++;
+    if (digits > 11) return false;
+  }
+  if (i === n) return true;
+  return false;
+}
+
+function partialVatLabelStart(buffer: string): number {
+  const p = buffer.lastIndexOf("P");
+  if (p < 0) return -1;
+  const suffix = buffer.slice(p);
+  if (
+    IT_VAT_P_PREFIX_RE.test(suffix) ||
+    IT_VAT_PARTITA_PREFIX_RE.test(suffix)
+  ) {
+    return p;
+  }
+  return -1;
+}
+
+function holdForVatIva(buffer: string): number {
+  let hold = buffer.length;
+  IT_VAT_LABEL_RE.lastIndex = 0;
+  let lastLabel: RegExpExecArray | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = IT_VAT_LABEL_RE.exec(buffer)) !== null) {
+    lastLabel = match;
+    if (match[0].length === 0) IT_VAT_LABEL_RE.lastIndex += 1;
+  }
+  if (lastLabel) {
+    const after = buffer.slice(lastLabel.index + lastLabel[0].length);
+    if (isVatContinuationOpen(after)) {
+      hold = Math.min(hold, lastLabel.index);
+    }
+  }
+  const partial = partialVatLabelStart(buffer);
+  if (partial >= 0) hold = Math.min(hold, partial);
+  return hold;
+}
+
+const BUILTIN_DETECTORS = new Map<string, (buffer: string) => number>([
+  ["email", holdForEmail],
+  ["credit_card", holdForCreditCard],
+  ["api_key", holdForApiKey],
+  ["ssn", holdForSsn],
+  ["aws_key", holdForAwsKey],
+  ["private_key", holdForPrivateKey],
+  ["it_vat_iva", holdForVatIva],
+  ["it_codice_fiscale", holdForCodiceFiscale],
+  ["iban", holdForIban],
+  ["eu_phone", holdForEuPhone],
+]);
+
+// ─── Custom DB/admin pattern holdback derivation ─────────────────────────────
+
+interface CustomProfile {
+  type: string;
+  literalPrefix: string | null;
+  caseInsensitive: boolean;
+  prefixSearch: RegExp | null;
+  sticky: RegExp | null;
+  maxWidth: number | null;
+  failClosed: boolean;
+}
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const REGEX_META_CHARS = new Set([
+  ".",
+  "^",
+  "$",
+  "*",
+  "+",
+  "?",
+  "(",
+  ")",
+  "[",
+  "]",
+  "{",
+  "}",
+  "|",
+  "\\",
+]);
+
+function hasTopLevelAlternation(source: string): boolean {
+  let depth = 0;
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "[") {
+      i++;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === "]") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      i++;
+      continue;
+    }
+    if (ch === "|" && depth === 0) return true;
+    i++;
+  }
+  return false;
+}
+
+/**
+ * Extract a guaranteed leading literal prefix (>= 2 literal characters before
+ * the first metacharacter). Returns null when no safe prefix exists.
+ */
+function extractLiteralPrefix(regex: RegExp): string | null {
+  const source = regex.source;
+  if (hasTopLevelAlternation(source)) return null;
+  let prefix = "";
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === "\\") {
+      const next = source[i + 1];
+      if (next && ".^$*+?()[]{}|\\/-".includes(next)) {
+        prefix += next;
+        i += 2;
+        continue;
+      }
+      break;
+    }
+    if (REGEX_META_CHARS.has(ch)) break;
+    const cp = source.codePointAt(i)!;
+    const width = cp > 0xffff ? 2 : 1;
+    prefix += source.slice(i, i + width);
+    i += width;
+  }
+  if (prefix.length === 0) return null;
+  const stop = source[i];
+  if (stop === "?" || stop === "*") {
+    prefix = prefix.slice(0, -1);
+  } else if (stop === "{") {
+    const quantifier = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(i));
+    if (quantifier && Number(quantifier[1]) === 0) {
+      prefix = prefix.slice(0, -1);
+    }
+  }
+  return prefix.length >= 2 ? prefix : null;
+}
+
+/**
+ * Conservative maximum code-unit width derived from bounded quantifiers.
+ * Returns null when any unbounded quantifier, backreference or unsupported
+ * construct is present (caller then fails closed or uses a literal prefix).
+ */
+function deriveMaxWidth(regex: RegExp): number | null {
+  const source = regex.source;
+  let pos = 0;
+
+  const parseAlternation = (): number | null => {
+    let best = parseSequence();
+    if (best === null) return null;
+    while (source[pos] === "|") {
+      pos++;
+      const branch = parseSequence();
+      if (branch === null) return null;
+      best = Math.max(best, branch);
+    }
+    return best;
+  };
+
+  const parseSequence = (): number | null => {
+    let total = 0;
+    while (pos < source.length) {
+      const ch = source[pos]!;
+      if (ch === "|" || ch === ")") break;
+      const atom = parseAtomWithQuantifier();
+      if (atom === null) return null;
+      total += atom;
+      if (total > 1_000_000) return null;
+    }
+    return total;
+  };
+
+  const parseAtomWithQuantifier = (): number | null => {
+    const atom = parseAtom();
+    if (atom === null) return null;
+    const ch = source[pos];
+    if (ch === "*" || ch === "+") return null;
+    if (ch === "?") {
+      pos++;
+      if (source[pos] === "?") pos++;
+      return atom;
+    }
+    if (ch === "{") {
+      const quantifier = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(pos));
+      if (!quantifier) return null;
+      pos += quantifier[0].length;
+      if (source[pos] === "?") pos++;
+      const min = Number(quantifier[1]);
+      const hasComma = quantifier[2] !== undefined;
+      if (!hasComma) return atom * min;
+      if (quantifier[2] === "") return null; // {n,} is unbounded
+      return atom * Number(quantifier[2]);
+    }
+    return atom;
+  };
+
+  const parseAtom = (): number | null => {
+    if (pos >= source.length) return null;
+    const ch = source[pos]!;
+    if (ch === "\\") {
+      const next = source[pos + 1];
+      if (!next) return null;
+      if (next === "p" || next === "P") {
+        if (source[pos + 2] !== "{") return null;
+        const close = source.indexOf("}", pos + 3);
+        if (close < 0) return null;
+        pos = close + 1;
+        return 2;
+      }
+      if (next === "u") {
+        if (source[pos + 2] === "{") {
+          const close = source.indexOf("}", pos + 3);
+          if (close < 0) return null;
+          pos = close + 1;
+          return 2;
+        }
+        pos += 6;
+        return 2;
+      }
+      if (next === "x") {
+        pos += 4;
+        return 1;
+      }
+      if (next === "c") {
+        pos += 3;
+        return 1;
+      }
+      if (next === "k" || /[1-9]/.test(next)) return null; // backreference
+      if (next === "b" || next === "B") {
+        pos += 2;
+        return 0;
+      }
+      if ("dDwWsS".includes(next)) {
+        pos += 2;
+        return 1;
+      }
+      if ("nrtvf0".includes(next)) {
+        pos += 2;
+        return 1;
+      }
+      const cp = source.codePointAt(pos + 1)!;
+      pos += 1 + (cp > 0xffff ? 2 : 1);
+      return cp > 0xffff ? 2 : 1;
+    }
+    if (ch === "[") {
+      pos++;
+      if (source[pos] === "^") pos++;
+      while (pos < source.length) {
+        const c = source[pos]!;
+        if (c === "\\") {
+          pos += 2;
+          continue;
+        }
+        if (c === "]") {
+          pos++;
+          return 2;
+        }
+        pos++;
+      }
+      return null;
+    }
+    if (ch === "(") {
+      if (
+        source.startsWith("(?=", pos) ||
+        source.startsWith("(?!", pos) ||
+        source.startsWith("(?<=", pos) ||
+        source.startsWith("(?<!", pos)
+      ) {
+        pos += source.startsWith("(?<", pos) ? 4 : 3;
+        const inner = parseAlternation();
+        if (inner === null) return null;
+        if (source[pos] !== ")") return null;
+        pos++;
+        return 0;
+      }
+      if (source.startsWith("(?:", pos)) {
+        pos += 3;
+      } else if (source.startsWith("(?<", pos)) {
+        const close = source.indexOf(">", pos + 3);
+        if (close < 0) return null;
+        pos = close + 1;
+      } else if (source.startsWith("(?", pos)) {
+        return null; // flags group or unsupported construct
+      } else {
+        pos++;
+      }
+      const inner = parseAlternation();
+      if (inner === null) return null;
+      if (source[pos] !== ")") return null;
+      pos++;
+      return inner;
+    }
+    if (ch === ".") {
+      pos++;
+      return 2;
+    }
+    if (ch === "^" || ch === "$") {
+      pos++;
+      return 0;
+    }
+    if (ch === "|" || ch === ")") return null;
+    if (ch === "*" || ch === "+" || ch === "?") return null;
+    const cp = source.codePointAt(pos)!;
+    pos += cp > 0xffff ? 2 : 1;
+    return cp > 0xffff ? 2 : 1;
+  };
+
+  const total = parseAlternation();
+  if (total === null) return null;
+  if (pos !== source.length) return null;
+  return total;
+}
+
+function buildCustomProfile(pattern: ScanPattern): CustomProfile {
+  const caseInsensitive = pattern.regex.flags.includes("i");
+  const literalPrefix = extractLiteralPrefix(pattern.regex);
+  const maxWidth = deriveMaxWidth(pattern.regex);
+  const stickyFlags = pattern.regex.flags.replace(/[gy]/g, "") + "y";
+  let sticky: RegExp | null = null;
+  try {
+    sticky = new RegExp(pattern.regex.source, stickyFlags);
+  } catch {
+    sticky = null;
+  }
+  const prefixSearch = literalPrefix
+    ? new RegExp(
+        escapeRegexLiteral(literalPrefix),
+        caseInsensitive ? "gi" : "g",
+      )
+    : null;
+  return {
+    type: pattern.type,
+    literalPrefix: literalPrefix && literalPrefix.length >= 2 ? literalPrefix : null,
+    caseInsensitive,
+    prefixSearch,
+    sticky,
+    maxWidth,
+    failClosed: maxWidth === null && literalPrefix === null,
+  };
+}
+
+function lastPrefixIndex(profile: CustomProfile, buffer: string): number {
+  const re = profile.prefixSearch;
+  if (!re) return -1;
+  re.lastIndex = 0;
+  let last = -1;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(buffer)) !== null) {
+    last = match.index;
+    if (match[0].length === 0) re.lastIndex += 1;
+  }
+  return last;
+}
+
+function partialPrefixStart(
+  buffer: string,
+  prefix: string,
+  caseInsensitive: boolean,
+): number {
+  const maxK = Math.min(prefix.length - 1, buffer.length);
+  for (let k = maxK; k >= 1; k--) {
+    const tail = buffer.slice(buffer.length - k);
+    const head = prefix.slice(0, k);
+    const equal = caseInsensitive
+      ? tail.toLowerCase() === head.toLowerCase()
+      : tail === head;
+    if (equal) return buffer.length - k;
+  }
+  return -1;
+}
+
+function isUnresolvedOccurrence(profile: CustomProfile, suffix: string): boolean {
+  const re = profile.sticky;
+  if (!re) return true;
+  re.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  try {
+    match = re.exec(suffix);
+  } catch {
+    return true;
+  }
+  if (!match) return true;
+  if (match[0].length === 0) return true;
+  // A match that stops before the end of the suffix is terminated by a
+  // concrete character — future appends cannot extend it.
+  return match[0].length >= suffix.length;
+}
+
+function customHoldStart(profile: CustomProfile, buffer: string): number {
+  if (buffer.length === 0) return 0;
+  if (profile.maxWidth !== null) {
+    if (profile.maxWidth <= 0) return buffer.length;
+    return Math.max(0, buffer.length - profile.maxWidth);
+  }
+  if (profile.literalPrefix) {
+    let hold = buffer.length;
+    const idx = lastPrefixIndex(profile, buffer);
+    if (idx >= 0) {
+      const suffix = buffer.slice(idx);
+      if (isUnresolvedOccurrence(profile, suffix)) {
+        hold = Math.min(hold, idx);
+      }
+    }
+    const partial = partialPrefixStart(
+      buffer,
+      profile.literalPrefix,
+      profile.caseInsensitive,
+    );
+    if (partial >= 0) hold = Math.min(hold, partial);
+    return hold;
+  }
+  return 0; // Unbounded with no derivable safe start — fail closed.
+}
+
+// ─── Pattern-aware streaming scanner (D-09) ──────────────────────────────────
+
+type ScannerDescriptor =
+  | {
+      kind: "builtin";
+      pattern: ScanPattern;
+      detector: (buffer: string) => number;
+      matchRegex: RegExp;
+    }
+  | {
+      kind: "custom";
+      pattern: ScanPattern;
+      profile: CustomProfile;
+      matchRegex: RegExp;
+    };
+
+function buildMatchRegex(regex: RegExp): RegExp {
+  const flags = regex.flags.replace(/[gy]/g, "") + "g";
+  return new RegExp(regex.source, flags);
+}
+
+export interface StreamingSecretScannerOptions {
+  patterns: ScanPattern[];
+  allowVault: boolean;
+  reservedText?: string;
+}
+
+export interface StreamingSecretPushResult {
+  safePrefix: string;
+  remaining: string;
+  matches: Array<{ type: string; length: number }>;
+}
+
+export interface StreamingSecretFlushResult {
+  text: string;
+  entries: ChatSecretEntry[];
+  matches: Array<{ type: string; length: number }>;
+}
+
+export interface StreamingSecretScanner {
+  push(chunk: string): StreamingSecretPushResult;
+  flush(): StreamingSecretFlushResult;
+  entries(): ChatSecretEntry[];
+}
+
+/**
+ * Create a stateful per-message streaming scanner (D-09).
+ *
+ * One allocator is shared across every push and the final flush so numbering
+ * stays continuous for the whole message. `push` returns a masked `safePrefix`
+ * and the raw held-back `remaining` (the caller keeps it as the next buffer;
+ * it is never emitted). Every active pattern is guarded by a holdback rule:
+ * built-ins have explicit start/continuation detectors, bounded custom
+ * patterns hold their derivable max width, custom patterns with a literal
+ * prefix hold from its last unresolved occurrence, and unbounded custom
+ * patterns with no derivable safe start fail closed by holding everything
+ * until flush (logged once with the pattern type only).
+ */
+export function createStreamingSecretScanner(
+  options: StreamingSecretScannerOptions,
+): StreamingSecretScanner {
+  const { patterns, allowVault } = options;
+  const allocator = createSecretAllocator({
+    patterns,
+    reservedText: options.reservedText ?? "",
+  });
+  const descriptors: ScannerDescriptor[] = patterns.map((pattern) => {
+    const builtinType = BUILTIN_SOURCE_TO_TYPE.get(pattern.regex.source);
+    const detector = builtinType
+      ? BUILTIN_DETECTORS.get(builtinType)
+      : undefined;
+    if (builtinType && detector) {
+      return {
+        kind: "builtin",
+        pattern,
+        detector,
+        matchRegex: buildMatchRegex(pattern.regex),
+      };
+    }
+    return {
+      kind: "custom",
+      pattern,
+      profile: buildCustomProfile(pattern),
+      matchRegex: buildMatchRegex(pattern.regex),
+    };
+  });
+
+  const loggedFailClosed = new Set<string>();
+  let buffer = "";
+
+  function collectMatchSpans(): Array<{ start: number; end: number }> {
+    const spans: Array<{ start: number; end: number }> = [];
+    for (const descriptor of descriptors) {
+      const re = descriptor.matchRegex;
+      re.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      let guard = 0;
+      while ((match = re.exec(buffer)) !== null) {
+        if (match[0].length === 0) {
+          re.lastIndex += 1;
+          if (re.lastIndex > buffer.length) break;
+          continue;
+        }
+        spans.push({ start: match.index, end: match.index + match[0].length });
+        if (++guard > 100000) break;
+      }
+      re.lastIndex = 0;
+    }
+    return spans;
+  }
+
+  function computeSafeEnd(): number {
+    if (buffer.length === 0) return 0;
+    let safeEnd = buffer.length;
+
+    for (const descriptor of descriptors) {
+      let start: number;
+      if (descriptor.kind === "builtin") {
+        start = descriptor.detector(buffer);
+      } else {
+        if (
+          descriptor.profile.failClosed &&
+          !loggedFailClosed.has(descriptor.profile.type)
+        ) {
+          loggedFailClosed.add(descriptor.profile.type);
+          logger.warn(
+            "[chat-masking] unbounded custom pattern holds pending buffer until flush",
+            { patternType: descriptor.profile.type },
+          );
+        }
+        start = customHoldStart(descriptor.profile, buffer);
+      }
+      if (start < safeEnd) safeEnd = start;
+    }
+
+    // A complete private-key block is atomic: never let another detector's
+    // holdback cut inside it.
+    const privateKeySpans = findPrivateKeySpans(buffer);
+    for (const span of privateKeySpans) {
+      if (safeEnd > span.start && safeEnd < span.end) {
+        safeEnd = span.start;
+      }
+    }
+
+    // Never cut through a match that is already complete in the buffer
+    // (e.g. a context-blind digit-run holdback landing inside a terminated
+    // api_key). Move the boundary back to the earliest intersected match.
+    if (safeEnd > 0) {
+      const spans = collectMatchSpans();
+      let changed = true;
+      let guard = 0;
+      while (changed && guard++ < 1000) {
+        changed = false;
+        for (const span of spans) {
+          if (span.start < safeEnd && span.end > safeEnd) {
+            safeEnd = span.start;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    // UTF-16 discipline: never split a surrogate pair at the boundary.
+    // Moving backward keeps both code units in the held tail (and guarantees
+    // the boundary cannot enter a match); a trailing lone high surrogate is
+    // held for the next chunk.
+    if (safeEnd > 0 && safeEnd < buffer.length) {
+      const prevUnit = buffer.charCodeAt(safeEnd - 1);
+      const nextUnit = buffer.charCodeAt(safeEnd);
+      if (
+        prevUnit >= 0xd800 &&
+        prevUnit <= 0xdbff &&
+        nextUnit >= 0xdc00 &&
+        nextUnit <= 0xdfff
+      ) {
+        safeEnd -= 1;
+      }
+    } else if (safeEnd >= buffer.length && buffer.length > 0) {
+      const lastUnit = buffer.charCodeAt(buffer.length - 1);
+      if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+        safeEnd = buffer.length - 1;
+      }
+    }
+
+    return safeEnd;
+  }
+
+  function push(chunk: string): StreamingSecretPushResult {
+    buffer += chunk;
+    const safeEnd = computeSafeEnd();
+    const safeChunk = buffer.slice(0, safeEnd);
+    const remaining = buffer.slice(safeEnd);
+    buffer = remaining;
+    if (safeChunk.length === 0) {
+      return { safePrefix: "", remaining, matches: [] };
+    }
+    const masked = maskChatSecrets(safeChunk, patterns, allocator, {
+      allowVault,
+    });
+    return {
+      safePrefix: masked.maskedText,
+      remaining,
+      matches: masked.matches.map((match) => ({
+        type: match.type,
+        length: match.length,
+      })),
+    };
+  }
+
+  function flush(): StreamingSecretFlushResult {
+    const raw = buffer;
+    buffer = "";
+    const matches: Array<{ type: string; length: number }> = [];
+    const unclosed = findUnclosedPrivateKeyStart(raw);
+    let text: string;
+    if (unclosed >= 0) {
+      const prefix = raw.slice(0, unclosed);
+      const block = raw.slice(unclosed);
+      const maskedPrefix = maskChatSecrets(prefix, patterns, allocator, {
+        allowVault,
+      });
+      for (const match of maskedPrefix.matches) {
+        matches.push({ type: match.type, length: match.length });
+      }
+      matches.push({ type: "private_key", length: block.length });
+      let replacement = "[REDACTED]";
+      if (allowVault) {
+        const allocation = allocator.next("private_key", block);
+        if (allocation) replacement = allocation.placeholder;
+      }
+      text = maskedPrefix.maskedText + replacement;
+    } else {
+      const masked = maskChatSecrets(raw, patterns, allocator, { allowVault });
+      for (const match of masked.matches) {
+        matches.push({ type: match.type, length: match.length });
+      }
+      text = masked.maskedText;
+    }
+    return { text, entries: allocator.entries(), matches };
+  }
+
+  return {
+    push,
+    flush,
+    entries: () => allocator.entries(),
+  };
+}
