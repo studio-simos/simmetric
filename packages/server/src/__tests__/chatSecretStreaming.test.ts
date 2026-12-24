@@ -533,6 +533,63 @@ describe("chatSecretStreaming — boundary-aware builtin holdback (WR-07)", () =
   });
 });
 
+describe("chatSecretStreaming — boundary context under mixed holds (WR-14)", () => {
+  const patterns: ScanPattern[] = [
+    { type: "api_key", regex: /\b(sk-[a-zA-Z0-9]{32,})\b/g },
+    { type: "custom_bounded", regex: /ZZ[0-9]{1}/g, replacement: "[REDACTED]" },
+  ];
+  const text = "task-" + "A".repeat(32) + " end";
+
+  function fullMask(raw: string) {
+    return maskChatSecrets(raw, patterns, createSecretAllocator({ patterns }), {
+      allowVault: true,
+    });
+  }
+
+  it("keeps the predecessor when a bounded custom pattern cuts the buffer early", () => {
+    const full = fullMask(text);
+    expect(full.maskedText).toBe(text);
+    expect(full.entries).toEqual([]);
+
+    // Exact reviewer reproduction: chunks ["task-A", "A"*31 + " end"].
+    const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+    const { output } = runStream(scanner, ["task-A", "A".repeat(31) + " end"]);
+    expect(output).toBe(text);
+    expect(scanner.entries()).toEqual([]);
+
+    // Single push and every split point must agree with full-text masking.
+    const single = createStreamingSecretScanner({ patterns, allowVault: true });
+    expect(runStream(single, [text]).output).toBe(text);
+    expect(single.entries()).toEqual([]);
+    for (let split = 0; split <= text.length; split++) {
+      const splitScanner = createStreamingSecretScanner({ patterns, allowVault: true });
+      const { output: splitOut } = runStream(splitScanner, [
+        text.slice(0, split),
+        text.slice(split),
+      ]);
+      expect({ split, out: splitOut, entries: splitScanner.entries() }).toEqual({
+        split,
+        out: text,
+        entries: [],
+      });
+    }
+    const perChar = createStreamingSecretScanner({ patterns, allowVault: true });
+    expect(runStream(perChar, Array.from(text)).output).toBe(text);
+    expect(perChar.entries()).toEqual([]);
+  });
+
+  it("still masks a real secret when the bounded custom pattern is active", () => {
+    const raw = "task sk-" + "A".repeat(32) + " end";
+    const full = fullMask(raw);
+    expect(full.maskedText).toBe("task [SECRET_1] end");
+    for (let split = 0; split <= raw.length; split++) {
+      const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+      const { output } = runStream(scanner, [raw.slice(0, split), raw.slice(split)]);
+      expect({ split, output }).toEqual({ split, output: full.maskedText });
+    }
+  });
+});
+
 describe("chatSecretStreaming — custom pattern holdback", () => {
   it("holds a literal-prefix custom pattern from the prefix until complete", () => {
     const patterns: ScanPattern[] = [

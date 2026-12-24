@@ -204,6 +204,7 @@ export function maskChatSecrets(
 ): MaskChatSecretsResult {
   return maskChatSecretsWithPrefix(
     text,
+    0,
     text.length,
     patterns,
     allocator,
@@ -212,25 +213,29 @@ export function maskChatSecrets(
 }
 
 /**
- * Mask only the first `keepLength` code units of `text`, leaving the trailing
- * lookahead untouched and returned only as a prefix-sized masked string.
+ * Mask the `[skipBefore, keepLength)` window of `text`, leaving the leading
+ * context and trailing lookahead untouched and returning only the masked
+ * slice for the emitted region.
  *
- * WR-13: the streaming scanner evaluates the mask pass on `safeChunk` plus the
- * first held code point. A match that lies entirely inside the emitted prefix
- * is masked; a match that reaches into the held lookahead is left raw (it will
- * be decided by the next push/flush). This keeps right-edge assertions (`\b`,
- * negative lookahead/lookbehind) evaluated against the real next character
- * instead of a phantom end-of-string.
+ * WR-13/WR-14: the streaming scanner evaluates the mask pass with one held
+ * code point on the right (lookahead) and the trailing code point of already
+ * emitted masked text on the left (predecessor context). A match that lies
+ * entirely inside the emitted region is masked; a match touching the leading
+ * context or the held lookahead is left raw. This keeps `\b` and
+ * lookbehind/lookahead assertions evaluated against real surrounding
+ * characters instead of phantom chunk boundaries.
  */
 function maskChatSecretsWithPrefix(
   text: string,
+  skipBefore: number,
   keepLength: number,
   patterns: ScanPattern[],
   allocator: SecretAllocator | null,
   opts: MaskChatSecretsOptions,
 ): MaskChatSecretsResult {
   let maskedText = text;
-  let boundary = Math.max(0, Math.min(keepLength, text.length));
+  const prefixStart = Math.max(0, Math.min(skipBefore, text.length));
+  let boundary = Math.max(prefixStart, Math.min(keepLength, text.length));
   const matches: ChatSecretMaskMatch[] = [];
   const countMap = new Map<string, number>();
   const touched = new Map<string, ChatSecretEntry>();
@@ -248,9 +253,11 @@ function maskChatSecretsWithPrefix(
       if (match.length === 0) return "";
       const offsetArg = args[args.length - 2];
       const offset = typeof offsetArg === "number" ? offsetArg : 0;
-      // A match reaching into the held lookahead is not part of the prefix
-      // being emitted — leave it raw for the next push/flush.
-      if (offset + match.length > currentBoundary) return match;
+      // A match touching the leading context or reaching into the held
+      // lookahead is not part of the emitted region — leave it raw.
+      if (offset < prefixStart || offset + match.length > currentBoundary) {
+        return match;
+      }
       matches.push({ type: pattern.type, index: 0, length: match.length });
       countMap.set(pattern.type, (countMap.get(pattern.type) ?? 0) + 1);
       let replacement = pattern.replacement ?? "[REDACTED]";
@@ -283,7 +290,7 @@ function maskChatSecretsWithPrefix(
   }
 
   return {
-    maskedText: maskedText.slice(0, boundary),
+    maskedText: maskedText.slice(prefixStart, boundary),
     entries: touchedOrder.map((key) => {
       const entry = touched.get(key) as ChatSecretEntry;
       return { ...entry };
@@ -1573,6 +1580,10 @@ export function createStreamingSecretScanner(
     (descriptor) => descriptor.kind === "builtin",
   );
   let buffer = "";
+  // WR-14: trailing code point of already-emitted MASKED text, used as left
+  // context so the next chunk's first characters keep their real predecessor
+  // even when another descriptor cut `safeEnd` early inside the buffer.
+  let leftContext = "";
 
   function collectMatchSpans(): Array<{ start: number; end: number }> {
     const spans: Array<{ start: number; end: number }> = [];
@@ -1619,14 +1630,16 @@ export function createStreamingSecretScanner(
       if (start < safeEnd) safeEnd = start;
     }
 
-    // WR-07: keep one trailing character as lookbehind/word-boundary context
-    // for the next chunk's mask pass.
+    // WR-07: keep one trailing code point as lookahead context when the
+    // boundary is the buffer end. WR-14 is handled by the left-context window
+    // in push/flush, which keeps the real predecessor of the next chunk's
+    // first characters visible to the mask pass.
     if (
       hasBoundarySensitiveDetector &&
       buffer.length > 0 &&
       safeEnd >= buffer.length
     ) {
-      safeEnd = buffer.length - 1;
+      safeEnd = backOneCodePoint(buffer, safeEnd);
     }
 
     // A complete private-key block is atomic: never let another detector's
@@ -1702,6 +1715,37 @@ export function createStreamingSecretScanner(
     return text.slice(0, 1);
   }
 
+  /** Last full code point of emitted masked text, used as WR-14 left context. */
+  function trailingCodePoint(text: string): string {
+    if (text.length === 0) return "";
+    let start = text.length - 1;
+    const unit = text.charCodeAt(start);
+    if (unit >= 0xdc00 && unit <= 0xdfff && start > 0) {
+      const prev = text.charCodeAt(start - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) start -= 1;
+    }
+    return text.slice(start);
+  }
+
+  /**
+   * Mask `chunk` with WR-13 lookahead and WR-14 left-context windows; returns
+   * only the masked emitted region.
+   */
+  function maskWithContext(
+    chunk: string,
+    lookahead: string,
+  ): MaskChatSecretsResult {
+    const left = leftContext;
+    return maskChatSecretsWithPrefix(
+      left + chunk + lookahead,
+      left.length,
+      left.length + chunk.length,
+      patterns,
+      allocator,
+      { allowVault },
+    );
+  }
+
   function push(chunk: string): StreamingSecretPushResult {
     buffer += chunk;
     const safeEnd = computeSafeEnd();
@@ -1711,20 +1755,15 @@ export function createStreamingSecretScanner(
     if (safeChunk.length === 0) {
       return { safePrefix: "", remaining, matches: [] };
     }
-    // WR-13: mask with the first held code point as lookahead so right-edge
-    // assertions see the real next character instead of a phantom end-of-
-    // string (a value that the full-text pass does not mask must stay raw).
+    // WR-13/WR-14: mask with the real surrounding context (one held code
+    // point right, last emitted code point left) so boundary assertions see
+    // actual neighbouring characters instead of phantom chunk boundaries
+    // (a value that the full-text pass does not mask must stay raw).
     const lookahead = nextCodePointPrefix(remaining);
-    const masked =
-      lookahead.length > 0
-        ? maskChatSecretsWithPrefix(
-            safeChunk + lookahead,
-            safeChunk.length,
-            patterns,
-            allocator,
-            { allowVault },
-          )
-        : maskChatSecrets(safeChunk, patterns, allocator, { allowVault });
+    const masked = maskWithContext(safeChunk, lookahead);
+    if (masked.maskedText.length > 0) {
+      leftContext = trailingCodePoint(masked.maskedText);
+    }
     return {
       safePrefix: masked.maskedText,
       remaining,
@@ -1744,9 +1783,7 @@ export function createStreamingSecretScanner(
     if (unclosed >= 0) {
       const prefix = raw.slice(0, unclosed);
       const block = raw.slice(unclosed);
-      const maskedPrefix = maskChatSecrets(prefix, patterns, allocator, {
-        allowVault,
-      });
+      const maskedPrefix = maskWithContext(prefix, "");
       for (const match of maskedPrefix.matches) {
         matches.push({ type: match.type, length: match.length });
       }
@@ -1758,7 +1795,7 @@ export function createStreamingSecretScanner(
       }
       text = maskedPrefix.maskedText + replacement;
     } else {
-      const masked = maskChatSecrets(raw, patterns, allocator, { allowVault });
+      const masked = maskWithContext(raw, "");
       for (const match of masked.matches) {
         matches.push({ type: match.type, length: match.length });
       }
