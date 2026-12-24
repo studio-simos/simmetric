@@ -345,6 +345,79 @@ describe("chatSecretStreaming — built-in holdback", () => {
   });
 });
 
+describe("chatSecretStreaming — boundary-aware builtin holdback (WR-07)", () => {
+  function patternOf(type: string): ScanPattern {
+    const raw = DLP_PATTERNS.find((pattern) => pattern.type === type);
+    if (!raw) throw new Error(`missing builtin pattern ${type}`);
+    return { type: raw.type, regex: new RegExp(raw.regex.source, raw.regex.flags) };
+  }
+
+  function expectRawNoEntries(patterns: ScanPattern[], chunks: string[], raw: string): void {
+    const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+    const { output, safePrefixes } = runStream(scanner, chunks);
+    expect(output).toBe(raw);
+    expect(scanner.entries()).toEqual([]);
+    for (const prefix of safePrefixes) {
+      expect(prefix).not.toContain("[SECRET_");
+    }
+  }
+
+  it("does not fabricate an api_key match when 'sk-' starts inside a word", () => {
+    const tail = "A".repeat(32);
+    expectRawNoEntries([patternOf("api_key")], ["task-", tail, " end"], `task-${tail} end`);
+  });
+
+  it("does not fabricate a credit_card match after a preceding letter", () => {
+    const text = "abc4111111111111111 end";
+    expectRawNoEntries(
+      [patternOf("credit_card")],
+      ["abc", "4111111111111111", " end"],
+      text,
+    );
+  });
+
+  it("does not fabricate an ssn match after a preceding letter", () => {
+    const text = "a123-45-6789 end";
+    expectRawNoEntries([patternOf("ssn")], ["a", "123-45-6789", " end"], text);
+  });
+
+  it("does not fabricate a codice_fiscale match after a lowercase letter", () => {
+    const text = "aABCDEF12G34H567 end";
+    expectRawNoEntries(
+      [patternOf("it_codice_fiscale")],
+      ["a", "ABCDEF12G34H567", " end"],
+      text,
+    );
+  });
+
+  it("does not fabricate an iban match after a lowercase letter", () => {
+    const text = "aAB1234567890123456 end";
+    expectRawNoEntries(
+      [patternOf("iban")],
+      ["a", "AB1234567890123456", " end"],
+      text,
+    );
+  });
+
+  it("does not fabricate an eu_phone match after a preceding letter", () => {
+    const text = "a1234567890 end";
+    expectRawNoEntries(
+      [patternOf("eu_phone")],
+      ["a", "1234567890", " end"],
+      text,
+    );
+  });
+
+  it("does not fabricate an it_vat_iva match when the label starts inside a word", () => {
+    const text = "aPartita IVA 12345678901 end";
+    expectRawNoEntries(
+      [patternOf("it_vat_iva")],
+      ["a", "Partita IVA 12345678901", " end"],
+      text,
+    );
+  });
+});
+
 describe("chatSecretStreaming — custom pattern holdback", () => {
   it("holds a literal-prefix custom pattern from the prefix until complete", () => {
     const patterns: ScanPattern[] = [

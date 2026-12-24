@@ -295,6 +295,21 @@ function isUpperAlnumCode(code: number): boolean {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90);
 }
 
+const CHAR_ASCII_WORD = /^[A-Za-z0-9_]$/;
+const CHAR_UNICODE_WORD = /^[\p{L}\p{N}_]$/u;
+
+/** Exact JS `\b` word-character test (ASCII [A-Za-z0-9_], even under /u). */
+function isAsciiWordAt(buffer: string, index: number): boolean {
+  if (index < 0 || index >= buffer.length) return false;
+  return CHAR_ASCII_WORD.test(buffer[index]!);
+}
+
+/** Unicode word character for `(?<![\p{L}\p{N}_])`-style lookbehinds. */
+function isUnicodeWordAt(buffer: string, index: number): boolean {
+  if (index < 0 || index >= buffer.length) return false;
+  return CHAR_UNICODE_WORD.test(buffer[index]!);
+}
+
 /** Scan backward over full code points while charTest matches; returns the run start. */
 function trailingRunStart(buffer: string, charTest: RegExp): number {
   let i = buffer.length;
@@ -326,39 +341,62 @@ function holdForEmail(buffer: string): number {
 
 function holdForApiKey(buffer: string): number {
   let hold = buffer.length;
-  const last = buffer.lastIndexOf("sk-");
-  if (last >= 0) {
+  let from = 0;
+  while (from < buffer.length) {
+    const idx = buffer.indexOf("sk-", from);
+    if (idx < 0) break;
+    from = idx + 1;
+    // `\b(sk-...)` cannot start after an ASCII word char; the preceding char
+    // is immutable, so a future chunk can never turn this into a match.
+    if (idx > 0 && isAsciiWordAt(buffer, idx - 1)) continue;
     let allAlnum = true;
-    for (let i = last + 3; i < buffer.length; i++) {
+    for (let i = idx + 3; i < buffer.length; i++) {
       if (!isAsciiAlnumCode(buffer.charCodeAt(i))) {
         allAlnum = false;
         break;
       }
     }
-    if (allAlnum) hold = Math.min(hold, last);
+    if (allAlnum) {
+      hold = Math.min(hold, idx);
+      break; // leftmost unresolved candidate
+    }
   }
-  if (buffer.endsWith("sk")) hold = Math.min(hold, buffer.length - 2);
-  else if (buffer.endsWith("s")) hold = Math.min(hold, buffer.length - 1);
+  // Partial prefix at the buffer end — only when a word boundary can precede it.
+  if (buffer.endsWith("sk")) {
+    const idx = buffer.length - 2;
+    if (idx === 0 || !isAsciiWordAt(buffer, idx - 1)) hold = Math.min(hold, idx);
+  } else if (buffer.endsWith("s")) {
+    const idx = buffer.length - 1;
+    if (idx === 0 || !isAsciiWordAt(buffer, idx - 1)) hold = Math.min(hold, idx);
+  }
   return hold;
 }
 
 function holdForAwsKey(buffer: string): number {
   let hold = buffer.length;
-  const last = buffer.lastIndexOf("AKIA");
-  if (last >= 0) {
+  let from = 0;
+  while (from < buffer.length) {
+    const idx = buffer.indexOf("AKIA", from);
+    if (idx < 0) break;
+    from = idx + 1;
+    if (idx > 0 && isAsciiWordAt(buffer, idx - 1)) continue;
     let allUpperAlnum = true;
-    for (let i = last + 4; i < buffer.length; i++) {
+    for (let i = idx + 4; i < buffer.length; i++) {
       if (!isUpperAlnumCode(buffer.charCodeAt(i))) {
         allUpperAlnum = false;
         break;
       }
     }
-    if (allUpperAlnum) hold = Math.min(hold, last);
+    if (allUpperAlnum) {
+      hold = Math.min(hold, idx);
+      break;
+    }
   }
   const prefix = "AKIA";
   for (let k = 3; k >= 1; k--) {
     if (buffer.length >= k && buffer.endsWith(prefix.slice(0, k))) {
-      hold = Math.min(hold, buffer.length - k);
+      const idx = buffer.length - k;
+      if (idx === 0 || !isAsciiWordAt(buffer, idx - 1)) hold = Math.min(hold, idx);
       break;
     }
   }
@@ -444,10 +482,11 @@ function holdForIban(buffer: string): number {
   // before it is already terminated by an out-of-class character.
   for (let p = runStart; p <= buffer.length - 4; p++) {
     const slice = buffer.slice(p, p + 4);
-    if (/^[A-Z]{2}\d{2}$/.test(slice)) {
-      hold = Math.min(hold, p);
-      break;
-    }
+    if (!/^[A-Z]{2}\d{2}$/.test(slice)) continue;
+    // `\b` cannot match after an ASCII word char (WR-07).
+    if (p > 0 && isAsciiWordAt(buffer, p - 1)) continue;
+    hold = Math.min(hold, p);
+    break;
   }
   // Partial [A-Z]{2}\d{2} prefix at the buffer end.
   const tail = buffer.slice(runStart);
@@ -455,20 +494,49 @@ function holdForIban(buffer: string): number {
   if (tail.length >= 3 && /^[A-Z]{2}\d$/.test(tail.slice(-3))) partial = 3;
   else if (tail.length >= 2 && /^[A-Z]{2}$/.test(tail.slice(-2))) partial = 2;
   else if (tail.length >= 1 && /^[A-Z]$/.test(tail.slice(-1))) partial = 1;
-  if (partial > 0) hold = Math.min(hold, buffer.length - partial);
+  if (partial > 0) {
+    const start = buffer.length - partial;
+    if (start === 0 || !isAsciiWordAt(buffer, start - 1)) {
+      hold = Math.min(hold, start);
+    }
+  }
   return hold;
 }
 
+/**
+ * Hold one blocking context character with a trailing run so the mask pass
+ * sees the real `\b` / negative-lookbehind boundary instead of a phantom
+ * start-of-chunk boundary (WR-07).
+ */
+function holdTrailingRunWithBoundary(
+  buffer: string,
+  charTest: RegExp,
+  isBlocking: (b: string, index: number) => boolean,
+): number {
+  const runStart = trailingRunStart(buffer, charTest);
+  if (runStart >= buffer.length) return buffer.length;
+  if (runStart > 0 && isBlocking(buffer, runStart - 1)) return runStart - 1;
+  return runStart;
+}
+
 function holdForCreditCard(buffer: string): number {
-  return trailingRunStart(buffer, CHAR_CREDIT_CARD_RUN);
+  return holdTrailingRunWithBoundary(
+    buffer,
+    CHAR_CREDIT_CARD_RUN,
+    isUnicodeWordAt,
+  );
 }
 
 function holdForSsn(buffer: string): number {
-  return trailingRunStart(buffer, CHAR_SSN_RUN);
+  return holdTrailingRunWithBoundary(buffer, CHAR_SSN_RUN, isAsciiWordAt);
 }
 
 function holdForEuPhone(buffer: string): number {
-  return trailingRunStart(buffer, CHAR_EU_PHONE_RUN);
+  return holdTrailingRunWithBoundary(
+    buffer,
+    CHAR_EU_PHONE_RUN,
+    isAsciiWordAt,
+  );
 }
 
 function holdForCodiceFiscale(buffer: string): number {
@@ -476,7 +544,10 @@ function holdForCodiceFiscale(buffer: string): number {
   const runLength = buffer.length - runStart;
   // A run longer than 16 can never contain a \b-anchored 16-char match, and
   // future appends only lengthen it.
-  if (runLength > 0 && runLength <= 16) return runStart;
+  if (runLength > 0 && runLength <= 16) {
+    if (runStart > 0 && isAsciiWordAt(buffer, runStart - 1)) return runStart - 1;
+    return runStart;
+  }
   return buffer.length;
 }
 
@@ -534,13 +605,17 @@ function holdForVatIva(buffer: string): number {
     if (match[0].length === 0) IT_VAT_LABEL_RE.lastIndex += 1;
   }
   if (lastLabel) {
+    const boundaryOk =
+      lastLabel.index === 0 || !isAsciiWordAt(buffer, lastLabel.index - 1);
     const after = buffer.slice(lastLabel.index + lastLabel[0].length);
-    if (isVatContinuationOpen(after)) {
+    if (boundaryOk && isVatContinuationOpen(after)) {
       hold = Math.min(hold, lastLabel.index);
     }
   }
   const partial = partialVatLabelStart(buffer);
-  if (partial >= 0) hold = Math.min(hold, partial);
+  if (partial >= 0 && (partial === 0 || !isAsciiWordAt(buffer, partial - 1))) {
+    hold = Math.min(hold, partial);
+  }
   return hold;
 }
 
@@ -1034,6 +1109,13 @@ export function createStreamingSecretScanner(
   });
 
   const loggedFailClosed = new Set<string>();
+  // Built-in detectors rely on `\b` / lookbehind context from the surrounding
+  // text. Keeping one trailing character un-emitted guarantees every later
+  // safeChunk starts with its real predecessor, so a chunk boundary can never
+  // fabricate a match at a phantom start-of-string boundary (WR-07).
+  const hasBoundarySensitiveDetector = descriptors.some(
+    (descriptor) => descriptor.kind === "builtin",
+  );
   let buffer = "";
 
   function collectMatchSpans(): Array<{ start: number; end: number }> {
@@ -1079,6 +1161,16 @@ export function createStreamingSecretScanner(
         start = customHoldStart(descriptor.profile, buffer);
       }
       if (start < safeEnd) safeEnd = start;
+    }
+
+    // WR-07: keep one trailing character as lookbehind/word-boundary context
+    // for the next chunk's mask pass.
+    if (
+      hasBoundarySensitiveDetector &&
+      buffer.length > 0 &&
+      safeEnd >= buffer.length
+    ) {
+      safeEnd = buffer.length - 1;
     }
 
     // A complete private-key block is atomic: never let another detector's
