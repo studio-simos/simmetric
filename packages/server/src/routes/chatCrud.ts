@@ -32,7 +32,10 @@ import {
   type ChatSecretEntry,
 } from "../services/chatMaskingService";
 import { isChatSecretOwner } from "../services/chatSecretAccessService";
-import { isChatDestinationLocal } from "../services/chatDestinationService";
+import {
+  CHAT_SECRET_DESTINATION_METADATA_KEY,
+  isChatDestinationLocal,
+} from "../services/chatDestinationService";
 
 const router = Router();
 router.use(authMiddleware);
@@ -282,9 +285,15 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
     const roleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
     const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
     const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(roleNames)).length === 0;
+    // WR-18: the edit has no request override — the selection it evaluates and
+    // records is the chat's saved provider/model.
+    const editSelection = {
+      providerId: chat.providerId ?? null,
+      model: chat.model,
+    };
     const vaultEligible = dlpScanEnabled
       && isChatSecretOwner(chat, req.userId!)
-      && await isChatDestinationLocal(chat, req.userId!);
+      && await isChatDestinationLocal(chat, req.userId!, editSelection);
 
     let nextContent: string;
     let entries: ChatSecretEntry[] = [];
@@ -304,11 +313,41 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
       entries = [];
     }
 
+    // WR-18: keep the per-message destination in sync with the replaced vault
+    // rows. With entries the edit records the selection it used (preserving
+    // other metadata keys); without entries any stale recorded selection is
+    // removed together with the vault rows.
+    const existingMetadata = parseMetadata(message.metadata);
+    let nextMetadata: Record<string, unknown> | undefined;
+    if (entries.length > 0) {
+      nextMetadata = {
+        ...existingMetadata,
+        [CHAT_SECRET_DESTINATION_METADATA_KEY]: editSelection,
+      };
+    } else if (
+      Object.prototype.hasOwnProperty.call(
+        existingMetadata,
+        CHAT_SECRET_DESTINATION_METADATA_KEY,
+      )
+    ) {
+      const remaining = { ...existingMetadata };
+      delete remaining[CHAT_SECRET_DESTINATION_METADATA_KEY];
+      nextMetadata = remaining;
+    }
+
     const updated = await prisma.$transaction(async (tx) => {
       const row = await tx.chatMessage.update({
         where: { id: messageId },
         data: {
           content: nextContent,
+          ...(nextMetadata !== undefined
+            ? {
+                metadata:
+                  Object.keys(nextMetadata).length > 0
+                    ? JSON.stringify(nextMetadata)
+                    : null,
+              }
+            : {}),
           updatedAt: new Date(),
         },
       });

@@ -212,6 +212,7 @@ function seedEdit(opts: {
   (prisma.chatMessage.update as jest.Mock).mockImplementation(async ({ data }: any) => ({
     ...message,
     content: data.content,
+    ...(data.metadata !== undefined ? { metadata: data.metadata } : {}),
     updatedAt: data.updatedAt,
   }));
   (prisma.chatSecret.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
@@ -262,9 +263,13 @@ describe("PUT edits — local owner vault-eligible edit (D-05/D-12)", () => {
     const res = await editMessage(raw);
     expect(res.status).toBe(200);
 
-    // Response carries masked content and metadata parsed as before.
+    // Response carries masked content and metadata with the edit's recorded
+    // destination alongside the preserved keys.
     expect(res.body.content).toBe(masked);
-    expect(res.body.metadata).toEqual({ attachedDocumentIds: ["doc-1"] });
+    expect(res.body.metadata).toEqual({
+      attachedDocumentIds: ["doc-1"],
+      secretDestination: { providerId: null, model: "" },
+    });
     expect(JSON.stringify(res.body)).not.toContain(SENTINEL);
     expect(allLogCalls()).not.toContain(SENTINEL);
 
@@ -443,6 +448,103 @@ describe("PUT edits — DLP disabled or bypass role (D-05)", () => {
     });
     expect(prisma.chatSecret.createMany).not.toHaveBeenCalled();
     expect(allLogCalls()).not.toContain(SENTINEL);
+  });
+});
+
+describe("PUT edits — secretDestination metadata sync (WR-18)", () => {
+  it("records the chat selection next to new vault rows and preserves other keys", async () => {
+    seedEdit({
+      chatOverrides: { providerId: "prov-local", model: "llama3:local" },
+      messageOverrides: {
+        metadata: JSON.stringify({
+          attachedDocumentIds: ["doc-1"],
+          secretDestination: { providerId: "prov-old", model: "remote:cloud" },
+        }),
+      },
+    });
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe(raw.replace(SENTINEL, "[SECRET_1]"));
+    expect(res.body.metadata).toEqual({
+      attachedDocumentIds: ["doc-1"],
+      secretDestination: { providerId: "prov-local", model: "llama3:local" },
+    });
+    expect(prisma.chatSecret.createMany).toHaveBeenCalledTimes(1);
+    const updateCall = (prisma.chatMessage.update as jest.Mock).mock.calls[0]?.[0] as {
+      data: { metadata?: string };
+    };
+    expect(JSON.parse(updateCall.data.metadata ?? "{}")).toEqual({
+      attachedDocumentIds: ["doc-1"],
+      secretDestination: { providerId: "prov-local", model: "llama3:local" },
+    });
+  });
+
+  it("creates metadata with secretDestination when the message had none", async () => {
+    seedEdit({
+      chatOverrides: { providerId: "prov-local", model: "llama3:local" },
+      messageOverrides: { metadata: null },
+    });
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.metadata).toEqual({
+      secretDestination: { providerId: "prov-local", model: "llama3:local" },
+    });
+    expect(prisma.chatSecret.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes a stale local secretDestination when the edit becomes vault-ineligible", async () => {
+    seedEdit({
+      chatOverrides: { providerId: null, model: "llama3:cloud" },
+      messageOverrides: {
+        metadata: JSON.stringify({
+          attachedDocumentIds: ["doc-1"],
+          secretDestination: { providerId: null, model: "llama3" },
+        }),
+      },
+    });
+    mockIsChatDestinationLocal.mockResolvedValue(false);
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe(raw.replace(SENTINEL, "[REDACTED]"));
+    expect(res.body.metadata).toEqual({ attachedDocumentIds: ["doc-1"] });
+    expect(prisma.chatSecret.deleteMany).toHaveBeenCalledWith({
+      where: { messageId: MESSAGE_ID },
+    });
+    expect(prisma.chatSecret.createMany).not.toHaveBeenCalled();
+    const updateCall = (prisma.chatMessage.update as jest.Mock).mock.calls[0]?.[0] as {
+      data: { metadata?: string | null };
+    };
+    expect(JSON.parse(updateCall.data.metadata ?? "{}")).toEqual({
+      attachedDocumentIds: ["doc-1"],
+    });
+  });
+
+  it("clears metadata to null when secretDestination was the only key", async () => {
+    seedEdit({
+      chatOverrides: { providerId: null, model: "llama3:cloud" },
+      messageOverrides: {
+        metadata: JSON.stringify({
+          secretDestination: { providerId: null, model: "llama3" },
+        }),
+      },
+    });
+    mockIsChatDestinationLocal.mockResolvedValue(false);
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.metadata).toBeNull();
+    expect(prisma.chatSecret.createMany).not.toHaveBeenCalled();
+    const updateCall = (prisma.chatMessage.update as jest.Mock).mock.calls[0]?.[0] as {
+      data: { metadata?: string | null };
+    };
+    expect(updateCall.data.metadata).toBeNull();
   });
 });
 
