@@ -781,3 +781,37 @@ describe("Composer draft persistence", () => {
     expect(localStorage.getItem(keyC1)).toBe("Bozza salvata");
   });
 });
+
+describe("Composer draft recovery (WR-11/WR-16)", () => {
+  const scopeC1 = { userId: "u1", workspaceId: "w1", chatId: "c1" };
+  const keyC1 = "chatComposer:u1:w1:c1";
+
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("applies a recovery when the field is still empty", async () => {
+    const { rerender } = renderComposer({ draftScope: scopeC1 });
+
+    rerender({
+      draftScope: scopeC1,
+      draftRecovery: { text: "Testo recuperato", seq: 1 },
+    });
+
+    await waitFor(() => expect(textarea().value).toBe("Testo recuperato"));
+    expect(localStorage.getItem(keyC1)).toBe("Testo recuperato");
+  });
+
+  it("does not overwrite text typed while the recovery was pending", () => {
+    const { rerender } = renderComposer({ draftScope: scopeC1 });
+    const box = textarea();
+
+    fireEvent.change(box, { target: { value: "Nuovo messaggio" } });
+    rerender({
+      draftScope: scopeC1,
+      draftRecovery: { text: "Vecchio recuperato", seq: 1 },
+    });
+
+    expect(box.value).toBe("Nuovo messaggio");
+    expect(localStorage.getItem(keyC1)).toBe("Nuovo messaggio");
+  });
+});

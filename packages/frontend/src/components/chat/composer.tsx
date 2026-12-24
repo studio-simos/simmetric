@@ -188,6 +188,10 @@ export function Composer({
   useEffect(() => {
     if (!draftRecovery || draftRecovery.seq === lastRecoverySeqRef.current) return;
     lastRecoverySeqRef.current = draftRecovery.seq;
+    // WR-16: recovery arrives after an asynchronous refetch; if the user has
+    // already started typing a new message, keep their text instead of
+    // overwriting field and stored draft.
+    if (valueRef.current !== "") return;
     applyValue(draftRecovery.text);
   }, [draftRecovery, applyValue]);
   /** Slug whose invocation could not be parsed; the notice names it. */
