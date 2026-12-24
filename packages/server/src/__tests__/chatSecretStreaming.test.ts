@@ -418,6 +418,69 @@ describe("chatSecretStreaming — boundary-aware builtin holdback (WR-07)", () =
       text,
     );
   });
+
+  it("keeps the blocking predecessor when a partial prefix is split mid-prefix (WR-09)", () => {
+    const tail = "A".repeat(32);
+    expectRawNoEntries([patternOf("api_key")], ["tas", `k-${tail} end`], `task-${tail} end`);
+    expectRawNoEntries(
+      [patternOf("aws_key")],
+      ["aA", `KIA${"A".repeat(16)} end`],
+      `aAKIA${"A".repeat(16)} end`,
+    );
+    expectRawNoEntries(
+      [patternOf("it_vat_iva")],
+      ["aP", "artita IVA 12345678901 end"],
+      "aPartita IVA 12345678901 end",
+    );
+    expectRawNoEntries(
+      [patternOf("iban")],
+      ["aA", "B1234567890123456 end"],
+      "aAB1234567890123456 end",
+    );
+  });
+
+  it("recognizes an astral Unicode letter as a credit_card lookbehind blocker (WR-09)", () => {
+    const text = "\u{10400}4111111111111111 end";
+    expectRawNoEntries(
+      [patternOf("credit_card")],
+      ["\u{10400}4111111111111111", " end"],
+      text,
+    );
+  });
+
+  it("matches full-text masking at every split point and per character for every builtin (WR-09)", () => {
+    const samples: Array<{ type: string; text: string }> = [
+      { type: "email", text: "x alice.smith@example.com y" },
+      { type: "credit_card", text: "x 4111111111111111 y" },
+      { type: "api_key", text: "x sk-" + "A".repeat(32) + " y" },
+      { type: "ssn", text: "x 123-45-6789 y" },
+      { type: "aws_key", text: "x AKIA" + "A".repeat(16) + " y" },
+      {
+        type: "private_key",
+        text: "x -----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY----- y",
+      },
+      { type: "it_vat_iva", text: "x Partita IVA 12345678901 y" },
+      { type: "it_codice_fiscale", text: "x ABCDEF12G34H567 y" },
+      { type: "iban", text: "x AB1234567890123456 y" },
+      { type: "eu_phone", text: "x 1234567890 y" },
+    ];
+    for (const { type, text } of samples) {
+      const patterns = [patternOf(type)];
+      const full = maskChatSecrets(text, patterns, createSecretAllocator({ patterns }), {
+        allowVault: true,
+      });
+      for (let split = 0; split <= text.length; split++) {
+        const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+        const { output } = runStream(scanner, [text.slice(0, split), text.slice(split)]);
+        expect({ type, split, output }).toEqual({ type, split, output: full.maskedText });
+      }
+      const perChar = createStreamingSecretScanner({ patterns, allowVault: true });
+      expect({ type, output: runStream(perChar, Array.from(text)).output }).toEqual({
+        type,
+        output: full.maskedText,
+      });
+    }
+  });
 });
 
 describe("chatSecretStreaming — custom pattern holdback", () => {

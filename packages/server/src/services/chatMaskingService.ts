@@ -315,10 +315,35 @@ function isAsciiWordAt(buffer: string, index: number): boolean {
   return CHAR_ASCII_WORD.test(buffer[index]!);
 }
 
-/** Unicode word character for `(?<![\p{L}\p{N}_])`-style lookbehinds. */
+/**
+ * Unicode word character for `(?<![\p{L}\p{N}_])`-style lookbehinds.
+ * WR-09: decode a full surrogate pair so an astral letter (\p{L}, e.g.
+ * U+10400) is recognized just like a BMP letter instead of testing the lone
+ * low-surrogate code unit.
+ */
 function isUnicodeWordAt(buffer: string, index: number): boolean {
   if (index < 0 || index >= buffer.length) return false;
-  return CHAR_UNICODE_WORD.test(buffer[index]!);
+  let start = index;
+  const unit = buffer.charCodeAt(index);
+  if (unit >= 0xdc00 && unit <= 0xdfff && index > 0) {
+    const prev = buffer.charCodeAt(index - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) start = index - 1;
+  }
+  const cp = buffer.codePointAt(start);
+  if (cp === undefined) return false;
+  return CHAR_UNICODE_WORD.test(String.fromCodePoint(cp));
+}
+
+/**
+ * WR-09: when a partial prefix at the buffer end is rejected because its
+ * immutable predecessor is a word character, hold that predecessor too.
+ * Otherwise the boundary character would be emitted alone and the partial
+ * prefix would start the next buffer at index 0, where `\b` / lookbehind
+ * incorrectly treats it as the start of the message.
+ */
+function holdFromPartialPrefix(buffer: string, index: number): number {
+  if (index === 0 || !isAsciiWordAt(buffer, index - 1)) return index;
+  return index - 1;
 }
 
 /** Scan backward over full code points while charTest matches; returns the run start. */
@@ -375,10 +400,10 @@ function holdForApiKey(buffer: string): number {
   // Partial prefix at the buffer end — only when a word boundary can precede it.
   if (buffer.endsWith("sk")) {
     const idx = buffer.length - 2;
-    if (idx === 0 || !isAsciiWordAt(buffer, idx - 1)) hold = Math.min(hold, idx);
+    hold = Math.min(hold, holdFromPartialPrefix(buffer, idx));
   } else if (buffer.endsWith("s")) {
     const idx = buffer.length - 1;
-    if (idx === 0 || !isAsciiWordAt(buffer, idx - 1)) hold = Math.min(hold, idx);
+    hold = Math.min(hold, holdFromPartialPrefix(buffer, idx));
   }
   return hold;
 }
@@ -407,7 +432,7 @@ function holdForAwsKey(buffer: string): number {
   for (let k = 3; k >= 1; k--) {
     if (buffer.length >= k && buffer.endsWith(prefix.slice(0, k))) {
       const idx = buffer.length - k;
-      if (idx === 0 || !isAsciiWordAt(buffer, idx - 1)) hold = Math.min(hold, idx);
+      hold = Math.min(hold, holdFromPartialPrefix(buffer, idx));
       break;
     }
   }
@@ -507,9 +532,7 @@ function holdForIban(buffer: string): number {
   else if (tail.length >= 1 && /^[A-Z]$/.test(tail.slice(-1))) partial = 1;
   if (partial > 0) {
     const start = buffer.length - partial;
-    if (start === 0 || !isAsciiWordAt(buffer, start - 1)) {
-      hold = Math.min(hold, start);
-    }
+    hold = Math.min(hold, holdFromPartialPrefix(buffer, start));
   }
   return hold;
 }
@@ -624,8 +647,8 @@ function holdForVatIva(buffer: string): number {
     }
   }
   const partial = partialVatLabelStart(buffer);
-  if (partial >= 0 && (partial === 0 || !isAsciiWordAt(buffer, partial - 1))) {
-    hold = Math.min(hold, partial);
+  if (partial >= 0) {
+    hold = Math.min(hold, holdFromPartialPrefix(buffer, partial));
   }
   return hold;
 }
