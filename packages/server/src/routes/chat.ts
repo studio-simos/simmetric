@@ -662,6 +662,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         chatId: chat.id,
         user: req.user,
         isWidgetSource: false,
+        // WR-02: same effective turn selection as the vault-eligibility gate.
+        providerId: providerId || chat.providerId,
+        model: model || chat.model,
       });
       finalForUserNs = recomposed.text;
       // Phase 248 (UNMASK-03): one event per successful unmask — written after
@@ -1603,6 +1606,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         chatId: chat.id,
         user: req.user,
         isWidgetSource,
+        // WR-02: same effective turn selection as the vault-eligibility gate.
+        providerId: effectiveProviderId || chat.providerId,
+        model: effectiveModel || chat.model,
       });
       finalForUser = recomposed.text;
       // Phase 248 (UNMASK-03): one event per successful unmask — after

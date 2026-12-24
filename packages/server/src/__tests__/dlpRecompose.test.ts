@@ -413,6 +413,50 @@ describe("Phase 281 (D-08) — owner/author + local destination gate", () => {
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
   });
 
+  it("passes the effective per-request provider/model selection to the destination gate (WR-02)", async () => {
+    mockIsChatDestinationLocal.mockResolvedValue(true);
+    const out = await recomposeForUserWithReport(maskedReader.text, {
+      ...baseOpts(),
+      providerId: "p-override",
+      model: "cloud-override-model",
+    });
+
+    expect(out.report).not.toBeNull();
+    expect(mockIsChatDestinationLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ createdBy: USER_ID, workspaceId: WS_ID }),
+      USER_ID,
+      { providerId: "p-override", model: "cloud-override-model" },
+    );
+  });
+
+  it("keeps the response masked when a cloud model override makes the effective destination non-local (WR-02)", async () => {
+    mockIsChatDestinationLocal.mockImplementation(
+      async (_chat: unknown, _userId: string, selection?: { model?: string | null }) =>
+        selection?.model !== "cloud-override-model",
+    );
+
+    const out = await recomposeForUserWithReport(maskedReader.text, {
+      ...baseOpts(),
+      providerId: null,
+      model: "cloud-override-model",
+    });
+
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+  });
+
+  it("chat routes forward the same effective selection to recompose (WR-02)", () => {
+    const chatTs = require("fs").readFileSync(
+      require("path").resolve(__dirname, "../routes/chat.ts"),
+      "utf8",
+    );
+    expect(chatTs).toContain("providerId: providerId || chat.providerId,");
+    expect(chatTs).toContain("model: model || chat.model,");
+    expect(chatTs).toContain("providerId: effectiveProviderId || chat.providerId,");
+    expect(chatTs).toContain("model: effectiveModel || chat.model,");
+  });
+
   it("recompose service never queries or decrypts ChatSecret rows (source assertion)", () => {
     const fs = require("fs");
     const path = require("path");

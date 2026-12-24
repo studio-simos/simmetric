@@ -57,7 +57,7 @@ import {
 // Phase 281 (DLP-02, D-08): the recompose gate is narrowed with the same
 // owner/author and local non-:cloud destination rules as the secret reveal
 // path. Recompose NEVER reads ChatSecret rows (document [CLASS_N] only).
-import { isChatDestinationLocal } from "./chatDestinationService";
+import { isChatDestinationLocal, type ChatDestinationSelection } from "./chatDestinationService";
 import { isChatSecretOwner } from "./chatSecretAccessService";
 
 // Plan-03 public surface kept: dlpRecompose.test.ts (and any consumer) can
@@ -79,6 +79,14 @@ export interface RecomposeOptions {
   user: unknown;
   /** D-08 hard never — widget requests are structurally excluded. */
   isWidgetSource: boolean;
+  /**
+   * Effective turn selection (per-request providerId/model override merged
+   * with the chat row), matching the selection used for vault eligibility.
+   * WR-02: gate 4a must resolve the destination the turn actually dispatches
+   * to, not only the stored chat row.
+   */
+  providerId?: string | null;
+  model?: string | null;
 }
 
 /**
@@ -291,7 +299,17 @@ async function runRecompositionLadder(
     if (!isChatSecretOwner(chat, opts.userId)) {
       return { text, report: null };
     }
-    if (!(await isChatDestinationLocal(chat, opts.userId))) {
+    const selection: ChatDestinationSelection | undefined =
+      opts.providerId !== undefined || opts.model !== undefined
+        ? {
+            ...(opts.providerId !== undefined ? { providerId: opts.providerId } : {}),
+            ...(opts.model !== undefined ? { model: opts.model } : {}),
+          }
+        : undefined;
+    const destinationLocal = selection
+      ? await isChatDestinationLocal(chat, opts.userId, selection)
+      : await isChatDestinationLocal(chat, opts.userId);
+    if (!destinationLocal) {
       return { text, report: null };
     }
 
