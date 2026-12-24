@@ -486,8 +486,10 @@ test.describe("Phase 281 — local chat secret vault reveal (E2E)", () => {
     const revealedCode = userBubble.locator('code[aria-label="Revealed secret value"]');
     await expect(revealedCode).toHaveText(USER_SECRET, { timeout: 10000 });
     await expect.poll(() => revealRequests.length).toBe(1);
+    // Browser-initiated calls use the relative `API_BASE` ("/api") the app
+    // ships, so they hit the preview origin (same-origin proxy to the server).
     expect(revealRequests[0]?.url).toBe(
-      `${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats/${seededChatId}/messages/${userMessageId}/reveal`,
+      `${FRONTEND_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats/${seededChatId}/messages/${userMessageId}/reveal`,
     );
     expect(revealRequests[0]?.body).toEqual({ placeholders: ["[SECRET_1]"] });
     expect(Object.keys(revealRequests[0]?.body as Record<string, unknown>)).toEqual(["placeholders"]);
@@ -518,7 +520,7 @@ test.describe("Phase 281 — local chat secret vault reveal (E2E)", () => {
     expect(revealRequests.length).toBe(3);
     for (const request of revealRequests) {
       expect(request.url).toBe(
-        `${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats/${seededChatId}/messages/${userMessageId}/reveal`,
+        `${FRONTEND_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats/${seededChatId}/messages/${userMessageId}/reveal`,
       );
       expect(request.body).toEqual({ placeholders: ["[SECRET_1]"] });
     }
