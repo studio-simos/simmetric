@@ -583,6 +583,22 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
     expect(runStream(aaScanner, ["aaa12:"]).output).toBe("a[SECRET_1]");
   });
 
+  it("rejects a builtin source clone whose semantic flags differ (missing u for \\p{...}) (CR-05)", () => {
+    const emailRaw = DLP_PATTERNS.find((pattern) => pattern.type === "email")!;
+    const patterns: ScanPattern[] = [
+      { type: "email_no_u", regex: new RegExp(emailRaw.regex.source, "g") },
+    ];
+    const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+    const { output, safePrefixes } = runStream(scanner, ["p@{", "L}.LL", " done"]);
+    // Falling back to the custom profile fails closed: nothing is emitted raw
+    // and the flush mask catches every match the non-u regex produces.
+    expect(output).toBe("[SECRET_1] done");
+    expect(scanner.entries().map((entry) => entry.original)).toEqual(["p@{L}.LL"]);
+    for (const prefix of safePrefixes) {
+      expect(prefix).not.toContain("p@{");
+    }
+  });
+
   it("releases a provably terminated prefix candidate so the stream continues (WR-08)", () => {
     const patterns: ScanPattern[] = [
       { type: "aws_custom", regex: /AKIA[A-Z0-9]+:/g },

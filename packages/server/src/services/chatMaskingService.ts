@@ -255,32 +255,35 @@ export function maskChatSecrets(
 // Lazy map: computed on first scanner creation instead of at module load so
 // importing this module never depends on a fully-populated dlpFilter export
 // (partial test mocks of dlpFilter import the plugin path without DLP_PATTERNS).
-let builtinSourceToType: Map<string, string> | null = null;
-function getBuiltinSourceToType(): Map<string, string> {
+let builtinSourceToType: Map<string, { type: string; flags: string }> | null = null;
+function getBuiltinSourceToType(): Map<string, { type: string; flags: string }> {
   if (builtinSourceToType === null) {
-    builtinSourceToType = new Map<string, string>(
-      DLP_PATTERNS.map((pattern) => [pattern.regex.source, pattern.type]),
+    builtinSourceToType = new Map<string, { type: string; flags: string }>(
+      DLP_PATTERNS.map((pattern) => [
+        pattern.regex.source,
+        { type: pattern.type, flags: pattern.regex.flags },
+      ]),
     );
   }
   return builtinSourceToType;
 }
 
-/**
- * Flags the hardcoded built-in detectors understand. They scan for fixed
- * literals/character classes (case-sensitive, single-line), so `g`/`y` are
- * irrelevant to matching and `u` does not change their ASCII semantics.
- * A pattern reusing a built-in source with any other flag (e.g. `i`) must NOT
- * use the source-keyed detector — it falls back to the custom profile so
- * chunk-boundary holdback sees the same case/flag semantics as maskChatSecrets
- * (CR-03).
- */
-const BUILTIN_DETECTOR_COMPATIBLE_FLAGS = new Set(["g", "u", "y"]);
+/** Semantic flags only: `g`/`y` do not change what a source matches. */
+function semanticRegexFlags(flags: string): string {
+  return flags.replace(/[gy]/g, "").split("").sort().join("");
+}
 
-function hasCompatibleBuiltinFlags(regex: RegExp): boolean {
-  for (const flag of regex.flags) {
-    if (!BUILTIN_DETECTOR_COMPATIBLE_FLAGS.has(flag)) return false;
-  }
-  return true;
+/**
+ * A pattern reusing a built-in source is only allowed to use the hardcoded
+ * built-in detector when its semantic flags match the built-in source's own
+ * flags. `u` is NOT neutral: sources like `email`/`credit_card` use `\p{...}`,
+ * so dropping `/u` silently changes what the regex matches (CR-05). Any
+ * mismatch — including a missing `u` on a Unicode-property source — falls
+ * back to the custom profile so holdback sees the same semantics as
+ * maskChatSecrets (fail-closed).
+ */
+function hasCompatibleBuiltinFlags(regex: RegExp, builtinFlags: string): boolean {
+  return semanticRegexFlags(regex.flags) === semanticRegexFlags(builtinFlags);
 }
 
 function isAsciiAlnumCode(code: number): boolean {
@@ -1450,9 +1453,11 @@ export function createStreamingSecretScanner(
     reservedText: options.reservedText ?? "",
   });
   const descriptors: ScannerDescriptor[] = patterns.map((pattern) => {
-    const builtinType = hasCompatibleBuiltinFlags(pattern.regex)
-      ? getBuiltinSourceToType().get(pattern.regex.source)
-      : undefined;
+    const builtinInfo = getBuiltinSourceToType().get(pattern.regex.source);
+    const builtinType =
+      builtinInfo && hasCompatibleBuiltinFlags(pattern.regex, builtinInfo.flags)
+        ? builtinInfo.type
+        : undefined;
     const detector = builtinType
       ? BUILTIN_DETECTORS.get(builtinType)
       : undefined;
