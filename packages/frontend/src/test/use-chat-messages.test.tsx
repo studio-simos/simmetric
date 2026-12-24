@@ -366,6 +366,148 @@ it("prepends the created chat summary while preserving pages and cursors", () =>
   expect(data?.pageParams).toEqual([null]);
 });
 
+it("reconciles the optimistic user bubble to done.userMessage and invalidates messages", async () => {
+  type Handlers = {
+    onmessage?: (e: { event: string; data: string }) => void;
+    onclose?: () => void;
+  };
+  let handlers: Handlers = {};
+  fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+    handlers = options as Handlers;
+  });
+  const client = createQueryClient();
+  const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(() => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }), {
+    wrapper,
+  });
+
+  await act(async () => {
+    await result.current.send({
+      content: "RAW_SECRET_SENTINEL",
+      attachments: [{ id: "d1", name: "Manuale.pdf" }],
+    });
+  });
+  // The optimistic bubble temporarily holds the raw typed text before `done`.
+  expect(
+    readMessages(client, "w1", "c1").some(
+      (message) => message.role === "user" && message.content === "RAW_SECRET_SENTINEL",
+    ),
+  ).toBe(true);
+
+  act(() => {
+    handlers.onmessage?.({ event: "token", data: "Risposta [SECRET_2]" });
+    handlers.onmessage?.({
+      event: "done",
+      data: JSON.stringify({
+        chatId: "c1",
+        messageId: "m2",
+        userMessage: { id: "u9", content: "[SECRET_1]" },
+      }),
+    });
+    handlers.onclose?.();
+  });
+
+  const messages = readMessages(client, "w1", "c1");
+  const user = messages.find((message) => message.role === "user");
+  expect(user).toMatchObject({ id: "u9", content: "[SECRET_1]", status: "done" });
+  expect(user?.metadata?.attachedDocumentIds).toEqual(["d1"]);
+  expect(user?.metadata?.attachedDocumentNames).toEqual(["Manuale.pdf"]);
+  expect(JSON.stringify(client.getQueryCache().getAll().map((query) => query.state.data))).not.toContain(
+    "RAW_SECRET_SENTINEL",
+  );
+  expect(invalidateSpy).toHaveBeenCalledWith({
+    queryKey: queryKeys.chats.messages("w1", "c1"),
+  });
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.chats.list("w1") });
+  for (const call of setItemSpy.mock.calls) {
+    expect(JSON.stringify(call)).not.toContain("RAW_SECRET_SENTINEL");
+    expect(JSON.stringify(call)).not.toContain("[SECRET_1]");
+  }
+  invalidateSpy.mockRestore();
+  setItemSpy.mockRestore();
+});
+
+it("leaves user bubbles unchanged when done carries no userMessage (regeneration)", async () => {
+  type Handlers = {
+    onmessage?: (e: { event: string; data: string }) => void;
+    onclose?: () => void;
+  };
+  let handlers: Handlers = {};
+  fetchEventSource.mockImplementation(async (_url: string, options: Record<string, unknown>) => {
+    handlers = options as Handlers;
+  });
+  const client = createQueryClient();
+  client.setQueryData(queryKeys.chats.messages("w1", "c1"), {
+    pages: [
+      {
+        items: [
+          { id: "u1", role: "user", content: "Domanda", createdAt: "2026-11-03T10:00:00Z" },
+          { id: "m1", role: "assistant", content: "Prima risposta", createdAt: "2026-11-03T10:01:00Z" },
+        ],
+        nextCursor: null,
+      },
+    ],
+    pageParams: [null],
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(() => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }), {
+    wrapper,
+  });
+
+  await act(async () => {
+    await result.current.send({ content: "Domanda", isRegeneration: true });
+  });
+  act(() => {
+    handlers.onmessage?.({ event: "token", data: "Risposta rigenerata" });
+    handlers.onmessage?.({
+      event: "done",
+      data: JSON.stringify({ chatId: "c1", messageId: "m2" }),
+    });
+    handlers.onclose?.();
+  });
+
+  const users = readMessages(client, "w1", "c1").filter((message) => message.role === "user");
+  expect(users).toHaveLength(1);
+  expect(users[0]).toMatchObject({ id: "u1", content: "Domanda" });
+});
+
+it("seeds the adopted chat with the masked done.userMessage when present", () => {
+  const client = createQueryClient();
+  const withToken = reduceStreamEvent(createStreamState(null), {
+    event: "token",
+    data: "Risposta [SECRET_2]",
+  });
+  const state = reduceStreamEvent(withToken, {
+    event: "done",
+    data: JSON.stringify({
+      chatId: "c9",
+      messageId: "m2",
+      userMessage: { id: "u9", content: "[SECRET_1]" },
+    }),
+  });
+
+  seedAdoptedChatMessages(client, "w1", "c9", {
+    prompt: "RAW_SECRET_SENTINEL",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    attachments: [{ id: "d1", name: "Manuale.pdf" }],
+    state,
+  });
+
+  const seeded = readMessages(client, "w1", "c9");
+  expect(seeded.map((message) => `${message.role}:${message.id}:${message.content}`)).toEqual([
+    "user:u9:[SECRET_1]",
+    "assistant:m2:Risposta [SECRET_2]",
+  ]);
+  expect(seeded[0]?.metadata?.attachedDocumentIds).toEqual(["d1"]);
+  expect(JSON.stringify(seeded)).not.toContain("RAW_SECRET_SENTINEL");
+});
+
 it("ignores a second send while the first one is streaming", async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {

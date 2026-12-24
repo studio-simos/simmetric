@@ -31,6 +31,8 @@ interface DonePayload {
     ragSearched: boolean;
     ragResults: number;
   };
+  /** Phase 281 (D-05/D-10): masked persisted user row, absent on regeneration. */
+  userMessage?: { id: string; content: string };
   doneReason?: string;
 }
 

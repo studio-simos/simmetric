@@ -233,7 +233,7 @@ describe("ChatMessageItem inline secret chips", () => {
     apiPostMock.mockResolvedValueOnce({
       values: [{ placeholder: "[SECRET_1]", value: "top-secret" }],
     });
-    const { container } = renderMessage(userMessage, { workspaceId: "w1", chatId: "c1" });
+    renderMessage(userMessage, { workspaceId: "w1", chatId: "c1" });
 
     const revealButton = screen.getByRole("button", { name: REVEAL });
     const wrapper = revealButton.parentElement as HTMLElement;

@@ -201,6 +201,51 @@ function markStopped(
   );
 }
 
+/**
+ * Phase 281 (D-05/D-10): replaces the optimistic/seeded user bubble holding
+ * the raw typed text with the masked server row carried by `done.userMessage`.
+ * The prior content is not written anywhere: only the masked content enters
+ * the cache, and attachments/metadata are preserved. A no-op when no such
+ * bubble exists (e.g. regeneration).
+ */
+export function reconcileOptimisticUserMessage(
+  client: QueryClient,
+  workspaceId: string,
+  chatId: string,
+  userMessage: { id: string; content: string },
+): void {
+  const messages = readMessages(client, workspaceId, chatId);
+  let targetIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message &&
+      message.role === "user" &&
+      (message.id.startsWith(TEMP_USER_PREFIX) || message.id.startsWith(SEEDED_USER_PREFIX))
+    ) {
+      targetIndex = index;
+      break;
+    }
+  }
+  if (targetIndex < 0) return;
+  const existing = messages[targetIndex];
+  if (!existing) return;
+  const replacement: ChatMessage = {
+    id: userMessage.id,
+    role: "user",
+    content: userMessage.content,
+    createdAt: existing.createdAt || new Date().toISOString(),
+    status: "done",
+    ...(existing.metadata ? { metadata: existing.metadata } : {}),
+  };
+  writeMessages(
+    client,
+    workspaceId,
+    chatId,
+    messages.map((message, index) => (index === targetIndex ? replacement : message)),
+  );
+}
+
 export interface SeedAdoptedChatMessagesInput {
   prompt: string;
   createdAt: string;
@@ -224,12 +269,20 @@ export function seedAdoptedChatMessages(
   if (!workspaceId) return;
   if (readMessages(client, workspaceId, chatId).length > 0) return;
 
-  const userMessage = buildOptimisticUserMessage(
-    `${SEEDED_USER_PREFIX}${Date.now()}`,
-    input.prompt,
-    input.createdAt,
-    input.attachments,
-  );
+  const doneUserMessage = input.state.done?.userMessage;
+  const userMessage = doneUserMessage
+    ? buildOptimisticUserMessage(
+        doneUserMessage.id,
+        doneUserMessage.content,
+        input.createdAt,
+        input.attachments,
+      )
+    : buildOptimisticUserMessage(
+        `${SEEDED_USER_PREFIX}${Date.now()}`,
+        input.prompt,
+        input.createdAt,
+        input.attachments,
+      );
   const metadata = buildMetadata(input.state);
   const assistantMessage: ChatMessage = {
     id: input.state.done?.messageId ?? nextSeededAssistantId(),
@@ -368,8 +421,14 @@ export function useSendChatMessage({
 
   useEffect(() => {
     if (!state.done || !workspaceId) return;
+    if (chatId && state.done.userMessage) {
+      reconcileOptimisticUserMessage(client, workspaceId, chatId, state.done.userMessage);
+    }
     void client.invalidateQueries({ queryKey: queryKeys.chats.list(workspaceId) });
-  }, [client, workspaceId, state.done]);
+    if (chatId) {
+      void client.invalidateQueries({ queryKey: queryKeys.chats.messages(workspaceId, chatId) });
+    }
+  }, [client, workspaceId, chatId, state.done]);
 
   const send = useCallback(
     async (input: SendInput): Promise<void> => {

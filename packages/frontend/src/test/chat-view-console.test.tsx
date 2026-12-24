@@ -428,7 +428,9 @@ describe("ChatView privacy click-through", () => {
     // route honors from/to, so a `to` that closes on the optimistic
     // `createdAt` would exclude the row and render the empty fact instead.
     const laterThanOptimisticStamp = new Date(Date.now() + 60_000).toISOString();
+    const liveMessages: unknown[] = [];
     mockHappyPath({
+      messages: liveMessages,
       ledger: (params) => {
         const from = params.get("from");
         const to = params.get("to");
@@ -448,6 +450,19 @@ describe("ChatView privacy click-through", () => {
 
     await sendMessage();
     await screen.findByRole("button", { name: "Interrompi generazione" });
+    // D-10: the on-done messages invalidation refetches the server turn, so
+    // the fixture now includes the finished exchange.
+    const completedAt = new Date().toISOString();
+    liveMessages.push(
+      { id: "u-stream", role: "user", content: "Ciao", createdAt: completedAt },
+      {
+        id: "msg-stream",
+        role: "assistant",
+        content: "ciao",
+        createdAt: completedAt,
+        metadata: { privacy: { online: true, counted: 1 } },
+      },
+    );
     await act(async () => {
       release();
       await Promise.resolve();
