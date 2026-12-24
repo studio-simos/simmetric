@@ -657,6 +657,45 @@ it("restores the draft when the stream closes without done or error (WR-17)", as
   });
 });
 
+it("drops the raw optimistic bubble and refetches when unmounted mid-stream (WR-15)", async () => {
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  fetchEventSource.mockReturnValueOnce(gate);
+  const client = createQueryClient();
+  const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result, unmount } = renderHook(
+    () => useSendChatMessage({ workspaceId: "w1", chatId: "c1" }),
+    { wrapper },
+  );
+
+  let sending!: Promise<void>;
+  act(() => {
+    sending = result.current.send({ content: "RAW_SECRET_SENTINEL" });
+  });
+  expect(
+    readMessages(client, "w1", "c1").some(
+      (message) => message.role === "user" && message.content === "RAW_SECRET_SENTINEL",
+    ),
+  ).toBe(true);
+
+  unmount();
+
+  const messages = readMessages(client, "w1", "c1");
+  expect(JSON.stringify(messages)).not.toContain("RAW_SECRET_SENTINEL");
+  expect(messages.some((message) => message.role === "user")).toBe(false);
+  expect(invalidateSpy).toHaveBeenCalledWith({
+    queryKey: queryKeys.chats.messages("w1", "c1"),
+  });
+  invalidateSpy.mockRestore();
+  finish();
+  await sending;
+});
+
 it("leaves user bubbles unchanged when done carries no userMessage (regeneration)", async () => {
   type Handlers = {
     onmessage?: (e: { event: string; data: string }) => void;

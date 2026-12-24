@@ -469,6 +469,8 @@ export function useSendChatMessage({
   const runIdRef = useRef(0);
   const wasStreamingRef = useRef(false);
   const { state, isStreaming, send: sendStream, stop: stopStream } = stream;
+  const stateChatIdRef = useRef<string | null>(state.chatId);
+  stateChatIdRef.current = state.chatId;
 
   /**
    * WR-04/WR-11: drop the raw optimistic bubble and refetch the server's
@@ -566,6 +568,24 @@ export function useSendChatMessage({
     state.done,
     state.error,
   ]);
+
+  // WR-15: leaving the chat mid-stream unmounts the view (and aborts the SSE
+  // request) without running any terminal effect. Drop the raw optimistic
+  // bubble and refetch so navigating back never renders unmasked text from
+  // the messages cache.
+  useEffect(() => {
+    return () => {
+      const pending = optimisticPendingRef.current;
+      if (!pending) return;
+      optimisticPendingRef.current = null;
+      const targetChatId = pending.chatId ?? stateChatIdRef.current;
+      if (targetChatId === null) return;
+      removeOptimisticUserMessage(client, pending.workspaceId, targetChatId);
+      void client.invalidateQueries({
+        queryKey: queryKeys.chats.messages(pending.workspaceId, targetChatId),
+      });
+    };
+  }, [client]);
 
   const send = useCallback(
     async (input: SendInput): Promise<void> => {
