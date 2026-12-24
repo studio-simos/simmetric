@@ -34,7 +34,14 @@ describe("chat search write sites (source pin)", () => {
   it("routes/chatCrud.ts reindexes after the content-changing message update", () => {
     const source = read("routes/chatCrud.ts");
     expect(source).toContain("indexChatMessageVector(updated.id)");
-    expect(source).toContain("prisma.chatMessage.update(");
+    // Phase 281 (D-05/D-12): the edit update runs inside the vault-replacement
+    // transaction, then the reindex follows the transaction.
+    const txStart = source.indexOf("prisma.$transaction(");
+    const updateStart = source.indexOf("tx.chatMessage.update(");
+    const indexStart = source.indexOf("indexChatMessageVector(updated.id)");
+    expect(txStart).toBeGreaterThan(-1);
+    expect(updateStart).toBeGreaterThan(txStart);
+    expect(indexStart).toBeGreaterThan(updateStart);
   });
 
   it("connectorChatService.ts indexes both created rows (user + assistant)", () => {

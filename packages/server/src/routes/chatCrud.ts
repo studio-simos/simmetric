@@ -19,6 +19,20 @@ import { resolveAccessContext, canAccessChat } from "../services/accessService";
 import { indexChatMessageVector } from "../services/chatSearchService";
 import { parseMetadata } from "../utils/parseMetadata";
 import { sendInternalServerError } from "../utils/httpError";
+// Phase 281 (DLP-02, D-05/D-12): the edit route is a canonical write path —
+// mask the edited content with the same active-pattern masking core before
+// persistence and keep ChatSecret vault rows consistent transactionally.
+import * as encryptionService from "../services/encryptionService";
+import { getSetting } from "../services/systemConfigService";
+import { getDlpBypassRoles } from "../filters/plugins/dlp";
+import { resolveActiveScanPatterns } from "../services/dlpFilter";
+import {
+  createSecretAllocator,
+  maskChatSecrets,
+  type ChatSecretEntry,
+} from "../services/chatMaskingService";
+import { isChatSecretOwner } from "../services/chatSecretAccessService";
+import { isChatDestinationLocal } from "../services/chatDestinationService";
 
 const router = Router();
 router.use(authMiddleware);
@@ -256,12 +270,61 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
       return;
     }
 
-    const updated = await prisma.chatMessage.update({
-      where: { id: messageId },
-      data: {
-        content: validated.content,
-        updatedAt: new Date(),
-      },
+    // Phase 281 (DLP-02, D-05/D-12): the edit route writes canonical content —
+    // re-run the same active-pattern masking core used by chat turns BEFORE
+    // persistence. Vault rows are replaced only when the edit is eligible
+    // (DLP scanning on, explicit chat owner, local non-:cloud destination);
+    // otherwise the masked/[REDACTED] or unscanned content persists and any
+    // stale vault rows for this message are deleted.
+    const roleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
+    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(roleNames)).length === 0;
+    const vaultEligible = dlpScanEnabled
+      && isChatSecretOwner(chat, req.userId!)
+      && await isChatDestinationLocal(chat, req.userId!);
+
+    let nextContent: string;
+    let entries: ChatSecretEntry[] = [];
+    if (dlpScanEnabled) {
+      const patterns = await resolveActiveScanPatterns();
+      const allocator = createSecretAllocator({
+        patterns,
+        reservedText: validated.content,
+      });
+      const masked = maskChatSecrets(validated.content, patterns, allocator, {
+        allowVault: vaultEligible,
+      });
+      nextContent = masked.maskedText;
+      entries = vaultEligible ? masked.entries : [];
+    } else {
+      nextContent = validated.content;
+      entries = [];
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.chatMessage.update({
+        where: { id: messageId },
+        data: {
+          content: nextContent,
+          updatedAt: new Date(),
+        },
+      });
+      await tx.chatSecret.deleteMany({ where: { messageId } });
+      if (entries.length > 0) {
+        await tx.chatSecret.createMany({
+          data: entries.map((entry) => ({
+            organizationId: req.organizationId!,
+            workspaceId,
+            chatId,
+            messageId,
+            placeholder: entry.placeholder,
+            patternType: entry.patternType,
+            originalEncrypted: encryptionService.encrypt(entry.original),
+            occurrences: entry.occurrences,
+          })),
+        });
+      }
+      return row;
     });
     // Phase 276 (SEARCH-01, D-02): the only content-changing update reindexes.
     await indexChatMessageVector(updated.id);

@@ -1,0 +1,474 @@
+// Simmetric Chat — Copyright (C) 2026 Simone Foschi (Simmetric Chat)
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// This file is part of the Simmetric Chat community build.
+// See LICENSE and NOTICE at the repository root for full terms.
+
+/**
+ * Phase 281 (DLP-02, D-05/D-12) — edit-message route canonical masking and
+ * transactional ChatSecret vault replacement.
+ *
+ * Proves at route level (createApp/supertest, real masking core + vault
+ * encryption, mocked Prisma):
+ *  - local owner edit masks the content, replaces vault rows (delete then
+ *    encrypted create) in one transaction and reindexes FTS;
+ *  - cloud destination, non-owner and legacy NULL createdBy edits persist
+ *    [REDACTED], delete stale vault rows and create none;
+ *  - DLP-disabled or bypass-role edits persist unscanned content and delete
+ *    stale vault rows;
+ *  - literal [SECRET_1] in edited text forces the allocated token to [SECRET_2];
+ *  - invalid body, non-user message and 404 paths remain unchanged;
+ *  - no logger call or masked response ever carries the original sentinel.
+ */
+import "./helpers/setupEnv";
+
+jest.mock("../utils/logger", () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+jest.mock("../utils/prisma", () => {
+  const { createMockPrisma } = jest.requireActual("./helpers/mockPrisma");
+  return {
+    __esModule: true,
+    default: createMockPrisma().prisma,
+    withSoftDelete: (where: unknown) => where,
+  };
+});
+
+jest.mock("../config/env", () => ({
+  getEnv: jest.fn(() => ({
+    JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
+    NODE_ENV: "test",
+    SERVER_PORT: 3000,
+    SESSION_EXPIRY: 86400000,
+    ALLOW_REGISTRATION: true,
+  })),
+}));
+
+jest.mock("../services/licenseService", () => ({
+  initLicense: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  getLicenseInfo: jest.fn(() => ({ tier: "enterprise", licensee: "Test", expiresAt: null, features: {}, valid: true })),
+  isFeatureEnabled: jest.fn(() => true),
+  getFeatureLimit: jest.fn(() => Infinity),
+}));
+
+jest.mock("../agent/orchestrator", () => ({
+  runAgent: jest.fn(),
+  runAgentStreaming: jest.fn(),
+}));
+
+jest.mock("../agent/builtinSkills", () => ({}));
+jest.mock("../services/templateService", () => ({
+  seedTemplates: jest.fn(),
+  resolveSystemPrompt: jest.fn(),
+  resolveSkills: jest.fn(),
+  getTemplateForWorkspace: jest.fn(),
+}));
+
+const mockGetSetting = jest.fn();
+jest.mock("../services/systemConfigService", () => ({
+  __esModule: true,
+  seedConfigDefaults: jest.fn(),
+  getSetting: (...args: unknown[]) => mockGetSetting(...args),
+}));
+
+const mockGetDlpBypassRoles = jest.fn();
+jest.mock("../filters/plugins/dlp", () => {
+  const actual = jest.requireActual("../filters/plugins/dlp");
+  return {
+    ...actual,
+    getDlpBypassRoles: (...args: unknown[]) => mockGetDlpBypassRoles(...args),
+  };
+});
+
+const mockGetActiveCompiledPatterns = jest.fn();
+jest.mock("../services/dlpPatternService", () => {
+  const actual = jest.requireActual("../services/dlpPatternService");
+  return {
+    ...actual,
+    getActiveCompiledPatterns: (...args: unknown[]) => mockGetActiveCompiledPatterns(...args),
+    logDbFallback: jest.fn(),
+  };
+});
+
+const mockIsChatDestinationLocal = jest.fn();
+jest.mock("../services/chatDestinationService", () => ({
+  __esModule: true,
+  isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
+}));
+
+jest.mock("../services/dlpFilter", () => {
+  const actual = jest.requireActual("../services/dlpFilter");
+  return { ...actual };
+});
+jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
+jest.mock("../services/chatSearchService", () => ({
+  indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
+jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../services/wikiLinkService", () => ({
+  resolveWikilinks: jest.fn().mockResolvedValue([]),
+  extractWikilinkSlugs: jest.fn().mockReturnValue([]),
+}));
+jest.mock("../services/widgetAnalyticsService", () => ({ recordWidgetEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("../services/postProcessingService", () => ({
+  generateAutoTitle: jest.fn().mockResolvedValue(undefined),
+  generateTagsAndFollowUps: jest.fn().mockResolvedValue(undefined),
+  generateBatchedTitleTagsAndFollowUps: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("../routes/push", () => {
+  const express = jest.requireActual("express");
+  return { __esModule: true, default: express.Router(), sendPushNotification: jest.fn().mockResolvedValue(undefined) };
+});
+
+let jwtUser: Record<string, unknown> = { roles: [] };
+jest.mock("../middleware/auth", () => ({
+  authMiddleware: (req: any, _res: any, next: any) => {
+    if (!req.headers.authorization?.startsWith("Bearer ")) { _res.status(401).json({ error: "Authentication required" }); return; }
+    req.userId = "admin-001";
+    req.user = jwtUser;
+    next();
+  },
+  apiKeyMiddleware: (_req: any, res: any) => res.status(401).json({ error: "Missing API key" }),
+}));
+jest.mock("../middleware/rbac", () => ({
+  requirePermission: () => (_req: any, _res: any, next: any) => next(),
+  requireAdmin: () => (_req: any, _res: any, next: any) => next(),
+  requireProjectAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceWriteAccess: () => (_req: any, _res: any, next: any) => next(),
+  requireWorkspaceRead: () => (_req: any, _res: any, next: any) => next(),
+  resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
+}));
+
+import request from "supertest";
+import { createApp } from "../index";
+import prisma from "../utils/prisma";
+import { indexChatMessageVector } from "../services/chatSearchService";
+import { decrypt as decryptValue } from "../services/encryptionService";
+import { logger } from "../utils/logger";
+import { DLP_PATTERNS } from "../services/dlpFilter";
+
+const mockLogger = logger as unknown as {
+  info: jest.Mock;
+  warn: jest.Mock;
+  error: jest.Mock;
+  debug: jest.Mock;
+};
+
+const app = createApp();
+const WORKSPACE_ID = "00000000-0000-0000-0000-000000000020";
+const ORG_ID = "00000000-0000-0000-0000-000000000000";
+const CHAT_ID = "123e4567-e89b-42d3-a456-426614174001";
+const MESSAGE_ID = "msg-edit-1";
+const OWNER_ID = "admin-001";
+const SENTINEL = "SENT-SECRET-7f3a@example.invalid";
+
+function builtinPatterns() {
+  return DLP_PATTERNS.filter((p) => p.enabled !== false).map((p) => ({
+    type: p.type,
+    regex: new RegExp(p.regex.source, p.regex.flags),
+  }));
+}
+
+function setSettings(values: Record<string, string>) {
+  mockGetSetting.mockImplementation(async (key: string) => ({
+    value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : (values[key] ?? "false"),
+  }));
+}
+
+function seedEdit(opts: {
+  chatOverrides?: Record<string, unknown>;
+  messageOverrides?: Record<string, unknown>;
+} = {}) {
+  const chat = {
+    id: CHAT_ID,
+    workspaceId: WORKSPACE_ID,
+    organizationId: ORG_ID,
+    providerId: null,
+    model: "",
+    name: "Chat",
+    createdBy: OWNER_ID,
+    deletedAt: null,
+    ...opts.chatOverrides,
+  };
+  const message = {
+    id: MESSAGE_ID,
+    chatId: CHAT_ID,
+    organizationId: ORG_ID,
+    role: "user",
+    content: "old content",
+    metadata: JSON.stringify({ attachedDocumentIds: ["doc-1"] }),
+    ...opts.messageOverrides,
+  };
+  (prisma.chat.findFirst as jest.Mock).mockResolvedValue(chat);
+  (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({ organizationId: ORG_ID });
+  (prisma.chatMessage.findUnique as jest.Mock).mockResolvedValue(message);
+  (prisma.chatMessage.update as jest.Mock).mockImplementation(async ({ data }: any) => ({
+    ...message,
+    content: data.content,
+    updatedAt: data.updatedAt,
+  }));
+  (prisma.chatSecret.deleteMany as jest.Mock).mockResolvedValue({ count: 1 });
+  (prisma.chatSecret.createMany as jest.Mock).mockImplementation(async ({ data }: any) => ({
+    count: data.length,
+  }));
+  return { chat, message };
+}
+
+function editMessage(content: string) {
+  return request(app)
+    .put(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/messages/${MESSAGE_ID}`)
+    .set("Authorization", "Bearer test-token")
+    .send({ content });
+}
+
+function allLogCalls(): string {
+  return JSON.stringify([
+    ...mockLogger.info.mock.calls,
+    ...mockLogger.warn.mock.calls,
+    ...mockLogger.error.mock.calls,
+    ...mockLogger.debug.mock.calls,
+  ]);
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jwtUser = { id: OWNER_ID, roles: [{ role: { name: "member", permissions: [] } }] };
+  mockGetActiveCompiledPatterns.mockResolvedValue(builtinPatterns());
+  mockGetDlpBypassRoles.mockResolvedValue([]);
+  mockIsChatDestinationLocal.mockResolvedValue(true);
+  setSettings({ DLP_ENABLED: "true" });
+  // Phase 281: the route updates the message and replaces vault rows in one
+  // transaction — execute the interactive callback against the mock client.
+  (prisma.$transaction as jest.Mock).mockImplementation(async (fn: unknown) =>
+    typeof fn === "function"
+      ? (fn as (tx: unknown) => Promise<unknown>)(prisma)
+      : Promise.resolve(fn),
+  );
+});
+
+describe("PUT edits — local owner vault-eligible edit (D-05/D-12)", () => {
+  it("masks content, replaces vault rows transactionally and reindexes FTS", async () => {
+    seedEdit();
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+    const masked = raw.replace(SENTINEL, "[SECRET_1]");
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+
+    // Response carries masked content and metadata parsed as before.
+    expect(res.body.content).toBe(masked);
+    expect(res.body.metadata).toEqual({ attachedDocumentIds: ["doc-1"] });
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL);
+    expect(allLogCalls()).not.toContain(SENTINEL);
+
+    // Persisted canonical is masked.
+    const updateCall = (prisma.chatMessage.update as jest.Mock).mock.calls[0]?.[0] as {
+      where: { id: string };
+      data: { content: string };
+    };
+    expect(updateCall.where).toEqual({ id: MESSAGE_ID });
+    expect(updateCall.data.content).toBe(masked);
+
+    // Vault rows: old rows deleted, one new encrypted row created.
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.chatSecret.deleteMany).toHaveBeenCalledWith({
+      where: { messageId: MESSAGE_ID },
+    });
+    const createManyCall = (prisma.chatSecret.createMany as jest.Mock).mock.calls[0]?.[0] as {
+      data: Array<{
+        organizationId: string;
+        workspaceId: string;
+        chatId: string;
+        messageId: string;
+        placeholder: string;
+        patternType: string;
+        originalEncrypted: string;
+        occurrences: number;
+      }>;
+    };
+    expect(createManyCall.data).toHaveLength(1);
+    expect(createManyCall.data[0]).toMatchObject({
+      organizationId: ORG_ID,
+      workspaceId: WORKSPACE_ID,
+      chatId: CHAT_ID,
+      messageId: MESSAGE_ID,
+      placeholder: "[SECRET_1]",
+      patternType: "email",
+      occurrences: 1,
+    });
+    expect(createManyCall.data[0]!.originalEncrypted).not.toContain(SENTINEL);
+    expect(decryptValue(createManyCall.data[0]!.originalEncrypted)).toBe(SENTINEL);
+
+    // Transaction ordering: update -> delete old vault -> create new vault.
+    const updateOrder = (prisma.chatMessage.update as jest.Mock).mock.invocationCallOrder[0]!;
+    const deleteOrder = (prisma.chatSecret.deleteMany as jest.Mock).mock.invocationCallOrder[0]!;
+    const createOrder = (prisma.chatSecret.createMany as jest.Mock).mock.invocationCallOrder[0]!;
+    expect(updateOrder).toBeLessThan(deleteOrder);
+    expect(deleteOrder).toBeLessThan(createOrder);
+
+    // FTS reindexes the masked content row.
+    expect(indexChatMessageVector).toHaveBeenCalledWith(MESSAGE_ID);
+  });
+
+  it("literal [SECRET_1] in the edited text forces the allocated token to [SECRET_2]", async () => {
+    seedEdit();
+    const raw = `Ho [SECRET_1] e poi ${SENTINEL}`;
+    const masked = `Ho [SECRET_1] e poi [SECRET_2]`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe(masked);
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL);
+
+    const createManyCall = (prisma.chatSecret.createMany as jest.Mock).mock.calls[0]?.[0] as {
+      data: Array<{ placeholder: string; originalEncrypted: string }>;
+    };
+    expect(createManyCall.data).toHaveLength(1);
+    expect(createManyCall.data[0]!.placeholder).toBe("[SECRET_2]");
+    expect(decryptValue(createManyCall.data[0]!.originalEncrypted)).toBe(SENTINEL);
+  });
+});
+
+describe("PUT edits — ineligible destination/owner (D-01/D-05)", () => {
+  const cases: Array<{ label: string; setup: () => void }> = [
+    {
+      label: "cloud/online destination",
+      setup: () => {
+        mockIsChatDestinationLocal.mockResolvedValue(false);
+      },
+    },
+    {
+      label: "non-owner chat",
+      setup: () => {
+        seedEdit({ chatOverrides: { createdBy: "another-user" } });
+      },
+    },
+    {
+      label: "legacy NULL createdBy",
+      setup: () => {
+        seedEdit({ chatOverrides: { createdBy: null } });
+      },
+    },
+  ];
+
+  it.each(cases)("$label → stores [REDACTED], deletes old vault rows and creates none", async ({ setup }) => {
+    seedEdit();
+    setup();
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+    const redacted = raw.replace(SENTINEL, "[REDACTED]");
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe(redacted);
+    expect(JSON.stringify(res.body)).not.toContain(SENTINEL);
+    expect(allLogCalls()).not.toContain(SENTINEL);
+
+    const updateCall = (prisma.chatMessage.update as jest.Mock).mock.calls[0]?.[0] as {
+      data: { content: string };
+    };
+    expect(updateCall.data.content).toBe(redacted);
+    expect(prisma.chatSecret.deleteMany).toHaveBeenCalledWith({
+      where: { messageId: MESSAGE_ID },
+    });
+    expect(prisma.chatSecret.createMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("PUT edits — DLP disabled or bypass role (D-05)", () => {
+  it("DLP disabled → stores raw content and clears old vault rows", async () => {
+    seedEdit();
+    setSettings({ DLP_ENABLED: "false" });
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe(raw);
+
+    const updateCall = (prisma.chatMessage.update as jest.Mock).mock.calls[0]?.[0] as {
+      data: { content: string };
+    };
+    expect(updateCall.data.content).toBe(raw);
+    expect(prisma.chatSecret.deleteMany).toHaveBeenCalledWith({
+      where: { messageId: MESSAGE_ID },
+    });
+    expect(prisma.chatSecret.createMany).not.toHaveBeenCalled();
+    expect(allLogCalls()).not.toContain(SENTINEL);
+  });
+
+  it("bypass role → stores raw content and clears old vault rows", async () => {
+    seedEdit();
+    setSettings({ DLP_ENABLED: "true" });
+    mockGetDlpBypassRoles.mockResolvedValue(["member"]);
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+    expect(res.body.content).toBe(raw);
+
+    const updateCall = (prisma.chatMessage.update as jest.Mock).mock.calls[0]?.[0] as {
+      data: { content: string };
+    };
+    expect(updateCall.data.content).toBe(raw);
+    expect(prisma.chatSecret.deleteMany).toHaveBeenCalledWith({
+      where: { messageId: MESSAGE_ID },
+    });
+    expect(prisma.chatSecret.createMany).not.toHaveBeenCalled();
+    expect(allLogCalls()).not.toContain(SENTINEL);
+  });
+});
+
+describe("PUT edits — unchanged validation and 404 paths", () => {
+  it("invalid body → 400 and no update", async () => {
+    seedEdit();
+    const res = await request(app)
+      .put(`/api/workspaces/${WORKSPACE_ID}/chats/${CHAT_ID}/messages/${MESSAGE_ID}`)
+      .set("Authorization", "Bearer test-token")
+      .send({ content: "" });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Invalid request body");
+    expect(prisma.chatMessage.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("non-user message → 400 and no update", async () => {
+    seedEdit({ messageOverrides: { role: "assistant" } });
+    const res = await editMessage("nuovo contenuto");
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Only user messages can be edited");
+    expect(prisma.chatMessage.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("missing chat → 404 and no update", async () => {
+    seedEdit();
+    (prisma.chat.findFirst as jest.Mock).mockResolvedValue(null);
+    const res = await editMessage("nuovo contenuto");
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Chat not found");
+    expect(prisma.chatMessage.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("missing or cross-org message → 404 and no update", async () => {
+    seedEdit();
+    (prisma.chatMessage.findUnique as jest.Mock).mockResolvedValue({
+      id: MESSAGE_ID,
+      chatId: CHAT_ID,
+      organizationId: "another-org",
+      role: "user",
+      content: "old",
+      metadata: null,
+    });
+    const res = await editMessage("nuovo contenuto");
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Message not found");
+    expect(prisma.chatMessage.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+});
