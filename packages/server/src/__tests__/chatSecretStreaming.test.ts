@@ -557,6 +557,59 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
     expect(scanner.entries()[0]?.original).toBe(secret);
   });
 
+  it("releases a provably terminated prefix candidate so the stream continues (WR-08)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "aws_custom", regex: /AKIA[A-Z0-9]+:/g },
+    ];
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    // `a` can never be consumed by [A-Z0-9]+ nor by the ':' terminator, so the
+    // candidate at 0 is dead and the text after it must not stall until flush.
+    const p1 = scanner.push("before AKIA12a");
+    expect(p1.safePrefix).toBe("before AKIA12a");
+    expect(p1.remaining).toBe("");
+
+    const p2 = scanner.push(" after");
+    expect(p2.safePrefix).toBe(" after");
+    expect(p2.remaining).toBe("");
+    expect(scanner.entries()).toEqual([]);
+  });
+
+  it("releases a terminated custom candidate for a negated-class pattern (WR-08)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "password_token", regex: /password=[^\s]+!/g },
+    ];
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    const p1 = scanner.push("password=abc def");
+    expect(p1.safePrefix).toBe("password=abc def");
+    expect(p1.remaining).toBe("");
+    expect(scanner.entries()).toEqual([]);
+  });
+
+  it("still holds a completable custom prefix until a terminating character arrives", () => {
+    const patterns: ScanPattern[] = [
+      { type: "aws_custom", regex: /AKIA[A-Z0-9]+:/g },
+    ];
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    const p1 = scanner.push("AKIA12");
+    expect(p1.safePrefix).toBe("");
+    expect(p1.remaining).toBe("AKIA12");
+    const p2 = scanner.push(": done");
+    expect(p2.safePrefix).toBe("[SECRET_1] done");
+    expect(scanner.entries()[0]?.original).toBe("AKIA12:");
+  });
+
   it("fails closed for an unbounded custom pattern with no derivable prefix", () => {
     // /Q[A-Z]+/ has only one leading literal (no >=2 literal prefix) and an
     // unbounded quantifier — the scanner must hold the whole pending buffer

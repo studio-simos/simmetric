@@ -642,6 +642,8 @@ interface CustomProfile {
   sticky: RegExp | null;
   maxWidth: number | null;
   failClosed: boolean;
+  /** WR-08: true when the consumed suffix can still extend into a match. */
+  canStillMatch: ((input: string) => boolean) | null;
 }
 
 function escapeRegexLiteral(value: string): string {
@@ -912,6 +914,341 @@ function deriveMaxWidth(regex: RegExp): number | null {
   return total;
 }
 
+// ─── Partial-match check for custom literal-prefix patterns (WR-08) ──────────
+//
+// A sticky regex exec that fails tells us the suffix is not a complete match,
+// but not whether a future chunk could still complete one (e.g. "AKIA12"
+// awaiting ":") vs a provably dead candidate (e.g. "AKIA12a" where `a` can
+// never be consumed). The AST + NFA below answers that precisely for the
+// supported regex subset; unsupported constructs return null so the caller
+// keeps failing closed (hold until flush).
+
+type RegexAst =
+  | { kind: "seq"; items: RegexAst[] }
+  | { kind: "alt"; branches: RegexAst[] }
+  | { kind: "char"; test: (symbol: string) => boolean }
+  | { kind: "repeat"; node: RegexAst; min: number; max: number | null };
+
+interface ParsedRegexAst {
+  ast: RegexAst;
+  unicodeMode: boolean;
+}
+
+function parseRegexAst(regex: RegExp): ParsedRegexAst | null {
+  const source = regex.source;
+  const baseFlags = regex.flags.replace(/[gy]/g, "");
+  const unicodeMode = baseFlags.includes("u") || baseFlags.includes("v");
+  let pos = 0;
+
+  const compileSymbol = (slice: string): ((symbol: string) => boolean) | null => {
+    try {
+      const re = new RegExp(`^(?:${slice})$`, baseFlags);
+      return (symbol: string) => re.test(symbol);
+    } catch {
+      return null;
+    }
+  };
+
+  function parseAlternation(): RegexAst | null {
+    const first = parseSequence();
+    if (first === null) return null;
+    const branches: RegexAst[] = [first];
+    while (source[pos] === "|") {
+      pos++;
+      const branch = parseSequence();
+      if (branch === null) return null;
+      branches.push(branch);
+    }
+    return branches.length === 1 ? first : { kind: "alt", branches };
+  }
+
+  function parseSequence(): RegexAst | null {
+    const items: RegexAst[] = [];
+    while (pos < source.length && source[pos] !== "|" && source[pos] !== ")") {
+      const item = parseTerm();
+      if (item === null) return null;
+      items.push(item);
+    }
+    if (items.length === 0) return { kind: "seq", items: [] };
+    return items.length === 1 ? items[0]! : { kind: "seq", items };
+  }
+
+  function parseTerm(): RegexAst | null {
+    const atom = parseAtom();
+    if (atom === null) return null;
+    const ch = source[pos];
+    let min = 1;
+    let max: number | null = 1;
+    if (ch === "*") {
+      pos++;
+      if (source[pos] === "?") pos++;
+      min = 0;
+      max = null;
+    } else if (ch === "+") {
+      pos++;
+      if (source[pos] === "?") pos++;
+      min = 1;
+      max = null;
+    } else if (ch === "?") {
+      pos++;
+      if (source[pos] === "?") pos++;
+      min = 0;
+      max = 1;
+    } else if (ch === "{") {
+      const quantifier = /^\{(\d+)(?:,(\d*))?\}/.exec(source.slice(pos));
+      if (!quantifier) return null;
+      pos += quantifier[0].length;
+      if (source[pos] === "?") pos++;
+      min = Number(quantifier[1]);
+      if (quantifier[2] === undefined) max = min;
+      else if (quantifier[2] === "") max = null;
+      else max = Number(quantifier[2]);
+    }
+    if (min === 1 && max === 1) return atom;
+    return { kind: "repeat", node: atom, min, max };
+  }
+
+  function parseClass(): RegexAst | null {
+    const start = pos;
+    pos++; // "["
+    if (source[pos] === "^") pos++;
+    if (source[pos] === "]") pos++; // a leading "]" is a literal class char
+    while (pos < source.length) {
+      const c = source[pos]!;
+      if (c === "\\") {
+        pos += 2;
+        continue;
+      }
+      if (c === "]") {
+        pos++;
+        const test = compileSymbol(source.slice(start, pos));
+        return test ? { kind: "char", test } : null;
+      }
+      pos++;
+    }
+    return null;
+  }
+
+  function parseAtom(): RegexAst | null {
+    if (pos >= source.length) return null;
+    const ch = source[pos]!;
+    if (ch === "\\") {
+      const next = source[pos + 1];
+      if (!next) return null;
+      if (next === "b" || next === "B") return null;
+      if (next === "k" || /[1-9]/.test(next)) return null;
+      let end: number;
+      if (next === "p" || next === "P") {
+        if (source[pos + 2] !== "{") return null;
+        const close = source.indexOf("}", pos + 3);
+        if (close < 0) return null;
+        end = close + 1;
+      } else if (next === "u") {
+        if (source[pos + 2] === "{") {
+          const close = source.indexOf("}", pos + 3);
+          if (close < 0) return null;
+          end = close + 1;
+        } else {
+          end = pos + 6;
+        }
+      } else if (next === "x") {
+        end = pos + 4;
+      } else if (next === "c") {
+        end = pos + 3;
+      } else if ("dDwWsSnrtvf0".includes(next)) {
+        end = pos + 2;
+      } else {
+        const cp = source.codePointAt(pos + 1);
+        if (cp === undefined) return null;
+        end = pos + 1 + (cp > 0xffff ? 2 : 1);
+      }
+      if (end > source.length) return null;
+      const slice = source.slice(pos, end);
+      const test = compileSymbol(slice);
+      if (!test) return null;
+      pos = end;
+      return { kind: "char", test };
+    }
+    if (ch === "[") return parseClass();
+    if (ch === "(") {
+      if (source.startsWith("(?:", pos)) {
+        pos += 3;
+      } else if (
+        source.startsWith("(?=", pos) ||
+        source.startsWith("(?!", pos) ||
+        source.startsWith("(?<=", pos) ||
+        source.startsWith("(?<!", pos)
+      ) {
+        return null; // context-sensitive assertion
+      } else if (source.startsWith("(?<", pos)) {
+        const close = source.indexOf(">", pos + 3);
+        if (close < 0) return null;
+        pos = close + 1;
+      } else if (source.startsWith("(?", pos)) {
+        return null; // flags group or unsupported construct
+      } else {
+        pos++;
+      }
+      const inner = parseAlternation();
+      if (inner === null) return null;
+      if (source[pos] !== ")") return null;
+      pos++;
+      return inner;
+    }
+    if (ch === ".") {
+      const test = compileSymbol(".");
+      if (!test) return null;
+      pos++;
+      return { kind: "char", test };
+    }
+    if (ch === "^" || ch === "$") return null;
+    if (ch === "|" || ch === ")" || ch === "*" || ch === "+" || ch === "?") {
+      return null;
+    }
+    const cp = source.codePointAt(pos);
+    if (cp === undefined) return null;
+    const width = cp > 0xffff ? 2 : 1;
+    const slice = source.slice(pos, pos + width);
+    pos += width;
+    if (width === 2 && !unicodeMode) {
+      // Without /u an astral literal matches two UTF-16 code units.
+      const high = slice[0]!;
+      const low = slice[1]!;
+      return {
+        kind: "seq",
+        items: [
+          { kind: "char", test: (symbol) => symbol === high },
+          { kind: "char", test: (symbol) => symbol === low },
+        ],
+      };
+    }
+    const test = compileSymbol(slice);
+    if (!test) return null;
+    return { kind: "char", test };
+  }
+
+  const ast = parseAlternation();
+  if (ast === null) return null;
+  if (pos !== source.length) return null;
+  return { ast, unicodeMode };
+}
+
+/**
+ * Compile the parsed AST into a small Thompson NFA and return a predicate
+ * that answers "could some future input complete an anchored match from this
+ * consumed prefix?". Unsupported regex constructs never reach this helper
+ * (parseRegexAst returns null), so the caller keeps failing closed.
+ */
+function buildPartialMatcher(parsed: ParsedRegexAst): (input: string) => boolean {
+  const eps: number[][] = [];
+  const charEdges: Array<
+    Array<{ to: number; test: (symbol: string) => boolean }>
+  > = [];
+  const newState = (): number => {
+    eps.push([]);
+    charEdges.push([]);
+    return eps.length - 1;
+  };
+  const addEps = (from: number, to: number): void => {
+    eps[from]!.push(to);
+  };
+
+  const build = (node: RegexAst): { start: number; end: number } => {
+    switch (node.kind) {
+      case "seq": {
+        if (node.items.length === 0) {
+          const state = newState();
+          return { start: state, end: state };
+        }
+        let fragment = build(node.items[0]!);
+        for (let i = 1; i < node.items.length; i++) {
+          const next = build(node.items[i]!);
+          addEps(fragment.end, next.start);
+          fragment = { start: fragment.start, end: next.end };
+        }
+        return fragment;
+      }
+      case "alt": {
+        const start = newState();
+        const end = newState();
+        for (const branch of node.branches) {
+          const fragment = build(branch);
+          addEps(start, fragment.start);
+          addEps(fragment.end, end);
+        }
+        return { start, end };
+      }
+      case "char": {
+        const start = newState();
+        const end = newState();
+        charEdges[start]!.push({ to: end, test: node.test });
+        return { start, end };
+      }
+      case "repeat": {
+        const start = newState();
+        let cursor = start;
+        for (let i = 0; i < node.min; i++) {
+          const fragment = build(node.node);
+          addEps(cursor, fragment.start);
+          cursor = fragment.end;
+        }
+        if (node.max === null) {
+          const fragment = build(node.node);
+          const loopEnd = newState();
+          addEps(cursor, fragment.start);
+          addEps(cursor, loopEnd);
+          addEps(fragment.end, fragment.start);
+          addEps(fragment.end, loopEnd);
+          return { start, end: loopEnd };
+        }
+        let end = cursor;
+        const optionalCount = Math.max(0, node.max - node.min);
+        for (let i = 0; i < optionalCount; i++) {
+          const fragment = build(node.node);
+          const join = newState();
+          addEps(end, fragment.start);
+          addEps(fragment.end, join);
+          addEps(end, join);
+          end = join;
+        }
+        return { start, end };
+      }
+    }
+  };
+
+  const root = build(parsed.ast);
+  const closure = (initial: Iterable<number>): Set<number> => {
+    const out = new Set<number>(initial);
+    const stack = [...out];
+    while (stack.length > 0) {
+      const state = stack.pop()!;
+      for (const next of eps[state]!) {
+        if (!out.has(next)) {
+          out.add(next);
+          stack.push(next);
+        }
+      }
+    }
+    return out;
+  };
+
+  return (input: string): boolean => {
+    const symbols = parsed.unicodeMode ? Array.from(input) : input.split("");
+    let active = closure([root.start]);
+    for (const symbol of symbols) {
+      const next = new Set<number>();
+      for (const state of active) {
+        for (const edge of charEdges[state]!) {
+          if (edge.test(symbol)) next.add(edge.to);
+        }
+      }
+      active = closure(next);
+      if (active.size === 0) return false;
+    }
+    return active.size > 0;
+  };
+}
+
 function buildCustomProfile(pattern: ScanPattern): CustomProfile {
   const caseInsensitive = pattern.regex.flags.includes("i");
   const literalPrefix = extractLiteralPrefix(pattern.regex);
@@ -929,6 +1266,17 @@ function buildCustomProfile(pattern: ScanPattern): CustomProfile {
         caseInsensitive ? "gi" : "g",
       )
     : null;
+  let canStillMatch: ((input: string) => boolean) | null = null;
+  if (literalPrefix) {
+    const parsed = parseRegexAst(pattern.regex);
+    if (parsed) {
+      try {
+        canStillMatch = buildPartialMatcher(parsed);
+      } catch {
+        canStillMatch = null;
+      }
+    }
+  }
   return {
     type: pattern.type,
     literalPrefix: literalPrefix && literalPrefix.length >= 2 ? literalPrefix : null,
@@ -937,6 +1285,7 @@ function buildCustomProfile(pattern: ScanPattern): CustomProfile {
     sticky,
     maxWidth,
     failClosed: maxWidth === null && literalPrefix === null,
+    canStillMatch,
   };
 }
 
@@ -989,7 +1338,18 @@ function isUnresolvedOccurrence(profile: CustomProfile, suffix: string): boolean
   } catch {
     return true;
   }
-  if (!match) return true;
+  if (!match) {
+    // WR-08: distinguish "still completable" from a provably dead candidate.
+    // With no partial matcher (unsupported regex construct) fail closed.
+    if (profile.canStillMatch) {
+      try {
+        return profile.canStillMatch(suffix);
+      } catch {
+        return true;
+      }
+    }
+    return true;
+  }
   if (match[0].length === 0) return true;
   // A match that stops before the end of the suffix is terminated by a
   // concrete character — future appends cannot extend it.
@@ -1073,7 +1433,7 @@ export interface StreamingSecretScanner {
  * it is never emitted). Every active pattern is guarded by a holdback rule:
  * built-ins have explicit start/continuation detectors, bounded custom
  * patterns hold their derivable max width, custom patterns with a literal
- * prefix hold from its last unresolved occurrence, and unbounded custom
+ * prefix hold from its earliest unresolved occurrence, and unbounded custom
  * patterns with no derivable safe start fail closed by holding everything
  * until flush (logged once with the pattern type only).
  */
