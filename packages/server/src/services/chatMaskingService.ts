@@ -251,7 +251,14 @@ function maskChatSecretsWithPrefix(
     maskedText = maskedText.replace(regex, (...args: unknown[]) => {
       const match = args[0] as string;
       if (match.length === 0) return "";
-      const offsetArg = args[args.length - 2];
+      // CR-07: with named capture groups the replacer args end with the
+      // `groups` object ([match, ...captures, offset, string, groups]), so
+      // the offset is third-to-last; without named groups it is second-to-last.
+      const tail = args[args.length - 1];
+      const offsetArg =
+        typeof tail === "object" && tail !== null
+          ? args[args.length - 3]
+          : args[args.length - 2];
       const offset = typeof offsetArg === "number" ? offsetArg : 0;
       // A match touching the leading context or reaching into the held
       // lookahead is not part of the emitted region — leave it raw.

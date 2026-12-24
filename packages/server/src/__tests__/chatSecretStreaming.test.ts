@@ -886,6 +886,78 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
   });
 });
 
+describe("chatSecretStreaming — custom named capture groups (CR-07)", () => {
+  const patterns: ScanPattern[] = [
+    { type: "custom_named", regex: /TOKEN-(?<rest>[A-Z]+)/g, replacement: "[REDACTED]" },
+  ];
+  const secret = "TOKEN-ABC";
+  const text = `hello ${secret} rest`;
+
+  it("masks the match in full-text with allowVault on and off", () => {
+    const vaulted = maskChatSecrets(
+      text,
+      patterns,
+      createSecretAllocator({ patterns }),
+      { allowVault: true },
+    );
+    expect(vaulted.maskedText).toBe("hello [SECRET_1] rest");
+    expect(vaulted.entries.map((entry) => entry.original)).toEqual([secret]);
+
+    const redacted = maskChatSecrets(text, patterns, null, { allowVault: false });
+    expect(redacted.maskedText).toBe("hello [REDACTED] rest");
+    expect(redacted.entries).toEqual([]);
+  });
+
+  it("masks when the match arrives after an emitted prefix", () => {
+    // Exact reviewer reproduction: "hello " is emitted before the secret chunk.
+    const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+    const first = scanner.push("hello ");
+    expect(first.safePrefix).toBe("hello ");
+
+    const { output, safePrefixes } = runStream(scanner, [`${secret} rest`]);
+    expect(first.safePrefix + output).toBe("hello [SECRET_1] rest");
+    expect(scanner.entries().map((entry) => entry.original)).toEqual([secret]);
+    expect(first.safePrefix).not.toContain(secret);
+    for (const prefix of safePrefixes) expect(prefix).not.toContain(secret);
+  });
+
+  it("never emits a raw fragment with allowVault=false", () => {
+    const scanner = createStreamingSecretScanner({ patterns, allowVault: false });
+    const first = scanner.push("hello ");
+    const { output, safePrefixes } = runStream(scanner, [`${secret} rest`]);
+    expect(first.safePrefix + output).toBe("hello [REDACTED] rest");
+    expect(scanner.entries()).toEqual([]);
+    for (const prefix of [first.safePrefix, ...safePrefixes]) {
+      expect(prefix).not.toContain(secret);
+      expect(prefix).not.toContain("TOKEN-");
+    }
+  });
+
+  it("matches full-text masking at every split point", () => {
+    const full = maskChatSecrets(text, patterns, createSecretAllocator({ patterns }), {
+      allowVault: true,
+    });
+    expect(full.maskedText).toBe("hello [SECRET_1] rest");
+    for (let split = 0; split <= text.length; split++) {
+      const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+      const { output, safePrefixes } = runStream(scanner, [
+        text.slice(0, split),
+        text.slice(split),
+      ]);
+      expect({
+        split,
+        output,
+        entries: scanner.entries().map((entry) => entry.original),
+      }).toEqual({
+        split,
+        output: full.maskedText,
+        entries: [secret],
+      });
+      for (const prefix of safePrefixes) expect(prefix).not.toContain(secret);
+    }
+  });
+});
+
 describe("chatSecretStreaming — thinking arm, determinism and UTF-16", () => {
   it("thinking-style scanner with allowVault=false returns [REDACTED] and no entries", () => {
     const apiKey = "sk-" + "Q7w8E9r0T1y2U3i4O5p6A7s8D9f0G1h2";
