@@ -77,6 +77,11 @@ jest.mock("../filters/plugins/dlp", () => {
     addDlpMatches: jest.fn(),
   };
 });
+// Phase 281: DLP-enabled paths now resolve destination eligibility; this
+// bypass suite is not about vaulting — force the non-local arm ([REDACTED]).
+jest.mock("../services/chatDestinationService", () => ({
+  isChatDestinationLocal: jest.fn().mockResolvedValue(false),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 // Phase 276 (SEARCH-01, D-02): mock the shared search helper so the streaming
 // chat writes never depend on ftsService constants or $executeRaw.
@@ -182,15 +187,21 @@ function setConfig(dlpEnabled: string, bypassRoles: string) {
 }
 
 function seedPrismaForStream() {
+  // Phase 281: seed the fields the vault eligibility read inspects
+  // (createdBy/providerId/model) and keep the non-local destination mock.
   (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
-    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: "",
     createdBy: "admin-001", deletedAt: null,
   });
   (prisma.chat.create as jest.Mock).mockResolvedValue({
-    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: "",
     createdBy: "admin-001", deletedAt: null,
   });
-  (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
+  (prisma.chatMessage.create as jest.Mock).mockImplementation(
+    async ({ data }: { data: { role: string } }) => ({
+      id: data.role === "user" ? "user-msg-1" : "assistant-msg-1",
+    }),
+  );
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
   // Phase 207 (D-05/P2): widget-path quota principal = org admin; owner quota
   // unlimited by default so the gate passes (the widget 401/400 arms are

@@ -79,6 +79,11 @@ jest.mock("../services/dlpFilter", () => {
   const actual = jest.requireActual("../services/dlpFilter");
   return { ...actual };
 });
+// Phase 281: DLP-enabled paths now resolve destination eligibility; this suite
+// is not about vaulting — force the non-local arm ([REDACTED]).
+jest.mock("../services/chatDestinationService", () => ({
+  isChatDestinationLocal: jest.fn().mockResolvedValue(false),
+}));
 jest.mock("../filters/plugins/dlp", () => {
   // Real bypass readers (getDlpBypassRoles runs inline in handleChatStream);
   // neutralize the per-chat match buffer helpers the route imports.
@@ -181,15 +186,21 @@ function mockNonStreamRun() {
 }
 
 function seedPrismaForStream() {
+  // Phase 281: seed the fields the vault eligibility read inspects
+  // (createdBy/providerId/model) and keep the non-local destination mock.
   (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
-    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: "",
     createdBy: "admin-001", deletedAt: null,
   });
   (prisma.chat.create as jest.Mock).mockResolvedValue({
-    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: "",
     createdBy: "admin-001", deletedAt: null,
   });
-  (prisma.chatMessage.create as jest.Mock).mockResolvedValue({ id: "assistant-msg-1" });
+  (prisma.chatMessage.create as jest.Mock).mockImplementation(
+    async ({ data }: { data: { role: string } }) => ({
+      id: data.role === "user" ? "user-msg-1" : "assistant-msg-1",
+    }),
+  );
   (prisma.chatMessage.findMany as jest.Mock).mockResolvedValue([]);
   (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({
     organizationId: "00000000-0000-0000-0000-000000000000",

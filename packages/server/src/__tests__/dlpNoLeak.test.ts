@@ -70,6 +70,11 @@ jest.mock("../services/dlpFilter", () => {
   const actual = jest.requireActual("../services/dlpFilter");
   return { ...actual };
 });
+// Phase 281: this suite is not about vaulting — force the non-local arm so
+// the canonical masked fallback ([REDACTED]) stays deterministic.
+jest.mock("../services/chatDestinationService", () => ({
+  isChatDestinationLocal: jest.fn().mockResolvedValue(false),
+}));
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));
@@ -239,11 +244,19 @@ describe("DLP no-leak contract (SEC-05 / D-04)", () => {
     };
     // Positive: the aggregated count survives (a redact-everything fix fails).
     expect(metadata.dlpMatches).toEqual([{ type: "email", count: 1 }]);
-    // Negative: the sentinel never reaches the DLP-bearing row. (The user's
-    // own message row keeps the text the user typed — that is chat history,
-    // not the DLP sink; the defect was the matched value in metadata.)
+    // Negative: the sentinel never reaches the DLP-bearing row.
     expect(JSON.stringify(assistantCall)).not.toContain(SENTINEL);
     expect(assistantCall!.data.metadata).not.toContain('"text"');
+
+    // Phase 281 (D-05): the persisted user row is ALSO canonical-masked
+    // (placeholder or [REDACTED]) — never the raw sentinel. The old assumption
+    // that the user row keeps raw typed text is superseded.
+    const userCall = (createCalls as Array<Array<{ data: { role: string; content: string } }>>)
+      .find((call) => call[0]?.data?.role === "user")?.[0];
+    expect(userCall).toBeDefined();
+    expect(userCall!.data.content).toBe("Scrivi a [REDACTED] per il riepilogo, per favore.");
+    expect(userCall!.data.content).not.toContain(SENTINEL);
+    expect(userCall!.data.content).not.toContain("SENT-SECRET-7f3a");
 
     // --- audit seam (the S-251-05 sink) ---------------------------------
     const inputEvents = (logEvent as jest.Mock).mock.calls.filter(

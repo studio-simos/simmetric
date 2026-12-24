@@ -67,6 +67,11 @@ jest.mock("../services/dlpFilter", () => {
   const actual = jest.requireActual("../services/dlpFilter");
   return { ...actual };
 });
+// Phase 281: DLP-enabled paths now resolve destination eligibility; this
+// suite is not about vaulting — force the non-local arm ([REDACTED]).
+jest.mock("../services/chatDestinationService", () => ({
+  isChatDestinationLocal: jest.fn().mockResolvedValue(false),
+}));
 jest.mock("../filters/plugins/dlp", () => {
   // 260829-n95: keep the REAL bypass readers (getDlpBypassRoles is called
   // inline by handleChatStream) — the default mock resolves DLP_BYPASS_ROLES
@@ -127,10 +132,14 @@ import prisma from "../utils/prisma";
 import { runAgentStreaming } from "../agent/orchestrator";
 import { logEvent } from "../services/eventLogService";
 import { indexChatMessageVector } from "../services/chatSearchService";
-import { getAndClearDlpMatches } from "../filters/plugins/dlp";
+import { dlpPlugin, getAndClearDlpMatches } from "../filters/plugins/dlp";
+import { registerFilter } from "../filters/filterRegistry";
 import { generateTestToken } from "./helpers/mockAuth";
 
 const app = createApp();
+// Phase 281 (D-05): the route inlet now owns canonical user-message masking —
+// register the real DLP plugin so the DLP-enabled tests exercise it.
+registerFilter(dlpPlugin);
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000020";
 const CHAT_ID = "00000000-0000-0000-0000-000000000002";
 
@@ -162,12 +171,14 @@ function postSSE(path: string, token: string, body: unknown): Promise<string> {
 }
 
 function seedPrismaForStream() {
+  // Phase 281: seed the fields the vault eligibility read inspects
+  // (createdBy/providerId/model) and keep the non-local destination mock.
   (prisma.chat.findFirst as jest.Mock).mockResolvedValue({
-    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: "",
     createdBy: "admin-001", deletedAt: null,
   });
   (prisma.chat.create as jest.Mock).mockResolvedValue({
-    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: null,
+    id: CHAT_ID, workspaceId: WORKSPACE_ID, providerId: null, model: "",
     createdBy: "admin-001", deletedAt: null,
   });
   (prisma.chatMessage.create as jest.Mock).mockImplementation(
@@ -226,6 +237,15 @@ describe("chat/stream — assistant message persistence (truncation regression)"
     const indexMock = indexChatMessageVector as jest.Mock;
     expect(indexMock).toHaveBeenCalledWith("user-msg-1");
     expect(indexMock).toHaveBeenCalledWith("assistant-msg-1");
+
+    // Phase 281 (D-09): the done payload carries the additive masked
+    // userMessage for client reconciliation (persisted id + content).
+    const doneLine = text.split("\n").find((line) => line.startsWith("data: ") && line.includes("userMessage"));
+    expect(doneLine).toBeDefined();
+    const doneData = JSON.parse(doneLine!.slice("data: ".length)) as {
+      userMessage?: { id: string; content: string };
+    };
+    expect(doneData.userMessage).toEqual({ id: "user-msg-1", content: "summarize" });
   });
 
   // quick 260829-m6p: dlp.output_match must carry the matches from the WHOLE
@@ -263,7 +283,16 @@ describe("chat/stream — assistant message persistence (truncation regression)"
       },
     );
 
-    await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, { message: "hello" });
+    const USER_EMAIL = "user-only@example.com";
+    await postSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, { message: `hello ${USER_EMAIL}` });
+
+    // Phase 281 (D-05): the persisted user row is the masked canonical value
+    // (post-inlet [REDACTED] here), not the raw pre-inlet text.
+    const persists = (prisma.chatMessage.create as jest.Mock).mock.calls as Array<Array<{ data: { role: string; content: string } }>>;
+    const userRow = persists.find((c) => c[0]?.data?.role === "user")?.[0];
+    expect(userRow).toBeDefined();
+    expect(userRow!.data.content).toBe("hello [REDACTED]");
+    expect(userRow!.data.content).not.toContain(USER_EMAIL);
 
     const dlpEvents = (logEvent as jest.Mock).mock.calls.filter(
       (c) => c[0] === "dlp" && c[2] === "dlp.output_match",
