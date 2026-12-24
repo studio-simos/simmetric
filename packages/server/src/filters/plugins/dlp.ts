@@ -4,7 +4,9 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 import type { FilterPlugin, FilterContext } from "../types";
-import { scanContentAsync } from "../../services/dlpFilter";
+import { scanContentAsync, resolveActiveScanPatterns } from "../../services/dlpFilter";
+import { createSecretAllocator, maskChatSecrets } from "../../services/chatMaskingService";
+import type { ChatSecretEntry } from "../../services/chatSecretService";
 import { getSetting } from "../../services/systemConfigService";
 import { logEvent } from "../../services/eventLogService";
 
@@ -131,6 +133,39 @@ export const dlpPlugin: FilterPlugin = {
     const bypassRoles = await resolveDlpBypassRoles(ctx);
     if (bypassRoles.length > 0) return;
 
+    // Phase 281 (DLP-02, D-01/D-05): vault-aware JWT chat path. Present only
+    // when the caller computed an explicit eligibility; every other caller
+    // (connectors, widget proxy, direct plugin tests) keeps the byte-identical
+    // scanContentAsync path below.
+    if (ctx.chatSecretVault) {
+      const patterns = await resolveActiveScanPatterns();
+      const allocator = createSecretAllocator({
+        patterns,
+        reservedText: ctx.chatSecretVault.reservedText,
+      });
+      const masked = maskChatSecrets(ctx.message, patterns, allocator, {
+        allowVault: ctx.chatSecretVault.allowVault,
+      });
+      if (masked.matches.length > 0) {
+        const matchTypes = [...new Set(masked.matches.map(m => m.type))];
+        const matchCounts = countByType(masked.matches);
+        addDlpMatches(ctx.chatId, matchCounts);
+        await logEvent("dlp", ctx.chatId, "dlp.input_match", ctx.userId, {
+          matchTypes,
+          matchCounts,
+          ...(ctx.source ? { source: ctx.source } : {}),
+        });
+      }
+      const chatSecretEntries: ChatSecretEntry[] = ctx.chatSecretVault.allowVault
+        ? masked.entries
+        : [];
+      return {
+        ...ctx,
+        message: masked.maskedText,
+        metadata: { ...ctx.metadata, chatSecretEntries },
+      };
+    }
+
     const inputScan = await scanContentAsync(ctx.message);
     if (inputScan.hasMatch) {
       const matchTypes = [...new Set(inputScan.matches.map(m => m.type))];
@@ -160,6 +195,36 @@ export const dlpPlugin: FilterPlugin = {
     // 260829-n95: role bypass — same semantics as inlet.
     const bypassRoles = await resolveDlpBypassRoles(ctx);
     if (bypassRoles.length > 0) return;
+
+    // Phase 281 (DLP-02, D-01/D-05/D-09): vault-aware JWT chat outlet path.
+    if (ctx.chatSecretVault) {
+      const patterns = await resolveActiveScanPatterns();
+      const allocator = createSecretAllocator({
+        patterns,
+        reservedText: ctx.chatSecretVault.reservedText,
+      });
+      const masked = maskChatSecrets(ctx.message, patterns, allocator, {
+        allowVault: ctx.chatSecretVault.allowVault,
+      });
+      if (masked.matches.length > 0) {
+        const matchTypes = [...new Set(masked.matches.map(m => m.type))];
+        const matchCounts = countByType(masked.matches);
+        addDlpMatches(ctx.chatId, matchCounts);
+        await logEvent("dlp", ctx.chatId, "dlp.output_match", ctx.userId, {
+          matchTypes,
+          matchCounts,
+          ...(ctx.source ? { source: ctx.source } : {}),
+        });
+      }
+      const chatSecretEntries: ChatSecretEntry[] = ctx.chatSecretVault.allowVault
+        ? masked.entries
+        : [];
+      return {
+        ...ctx,
+        message: masked.maskedText,
+        metadata: { ...ctx.metadata, chatSecretEntries },
+      };
+    }
 
     const outputScan = await scanContentAsync(ctx.message);
     if (outputScan.hasMatch) {

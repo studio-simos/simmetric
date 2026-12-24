@@ -46,6 +46,20 @@ export interface FilterContext {
    * stay byte-identical and always scan).
    */
   userRoles?: string[];
+  /**
+   * Phase 281 (DLP-02, D-01/D-05/D-09): vault-aware chat masking contract.
+   * Present ONLY on JWT chat turns (non-streaming route + handleChatStream);
+   * absent on connector, widget-proxy and direct plugin callers so those keep
+   * the unchanged scanContentAsync → [REDACTED] path. When present, the DLP
+   * plugin masks via maskChatSecrets and returns the per-message vault entries
+   * in metadata.chatSecretEntries (empty when allowVault is false).
+   */
+  chatSecretVault?: {
+    /** True only for eligible local non-:cloud JWT owner turns. */
+    allowVault: boolean;
+    /** Raw user text whose literal [SECRET_N] tokens must be reserved. */
+    reservedText: string;
+  };
 }
 
 export interface FilterPlugin {

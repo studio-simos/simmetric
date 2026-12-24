@@ -25,6 +25,12 @@ import { QuotaError, resolveWidgetQuotaPrincipal } from "../services/quotaServic
 import prisma from "../utils/prisma";
 import { logEvent } from "../services/eventLogService";
 import { scanContentAsync, progressiveDLPFlush } from "../services/dlpFilter";
+// Phase 281 (DLP-02): encrypted vault and local-destination eligibility for
+// chat secrets.
+import type { ChatSecretEntry } from "../services/chatMaskingService";
+import { writeChatSecrets } from "../services/chatSecretService";
+import { isChatDestinationLocal } from "../services/chatDestinationService";
+import { isChatSecretOwner } from "../services/chatSecretAccessService";
 // 261205-hp8 (D-01/D-06): multi-document attachment resolver + context
 // composer (workspace-scoped silent filter, per-file ingest notice).
 import {
@@ -398,6 +404,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // absent, soft-deleted, foreign or inaccessible → one 404 chat_not_found
     // and NO silent create. Full-row lookup (no narrow select).
     let chat;
+    let chatCreatedInThisRequest = false;
     if (chatId) {
       const existingChat = await prisma.chat.findFirst({ where: { id: chatId as string, workspaceId } });
       if (!existingChat || !(await canAccessChat(ctx, existingChat, workspaceId))) {
@@ -422,6 +429,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
           createdBy: req.userId!,
         },
       });
+      chatCreatedInThisRequest = true;
     }
 
     // Phase 232 (COST-02, D-01): the widget-session attach — the NON-STREAMING twin
@@ -452,12 +460,62 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const effectiveDocumentIds = resolvedDocuments.map((doc) => doc.id);
     const firstEffectiveDocumentId = effectiveDocumentIds[0];
 
-    // Save user message
+    // Phase 281 (DLP-02, D-01/D-05): compute the DLP decision BEFORE the
+    // inlet so the user row can be persisted with the MASKED canonical text
+    // (never the raw message). Vault eligibility requires DLP scanning on,
+    // a non-widget JWT turn, the explicit chat owner and a local non-:cloud
+    // destination resolved through the turn chain.
+    const isWidgetSource = Boolean(req.headers["x-widget-id"]);
+    const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
+    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
+    const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
+    const vaultEligible = dlpScanEnabled
+      && !isWidgetSource
+      && isChatSecretOwner(chat, req.userId!)
+      && await isChatDestinationLocal(chat, req.userId!, {
+        providerId: providerId || chat.providerId,
+        model: model || chat.model,
+      });
+
+    // 261205-hp8 (D-06): ground the turn in EVERY resolved document. Documents
+    // still ingesting (or failed/cancelled) contribute the truthful per-file
+    // notice instead of an empty injection (see buildAttachedDocumentsContext).
+    const effectiveRagContext = buildAttachedDocumentsContext(ragContext, resolvedDocuments);
+    // Phase 100-01: FilterChain inlet — pre-LLM filter plugins (DLP redaction
+    // at priority -1). Replaces direct scanContent call; chat continues on
+    // plugin crash (D-05 crash isolation). This incidentally closes the
+    // pre-existing non-streaming DLP gap (RESEARCH Open Question 2).
+    // 260829-n95: role NAMES threaded into the FilterContext so dlpPlugin can
+    // evaluate DLP_BYPASS_ROLES (spec §2.2).
+    // Phase 281 (D-01/D-05): the RAW message enters the vault-aware masker;
+    // `processedMessage` is the only text persisted or handed to the model.
+    const inletCtx = await runInlet({
+      message,
+      chatId: chat.id,
+      workspaceId,
+      userId: req.userId!,
+      role: "user",
+      metadata: {},
+      streaming: false,
+      // 260829-ms8: JWT route — always "chat" (widget never enters here).
+      source: "chat",
+      // 260829-n95: role names for the DLP bypass check — from the same
+      // req.user payload authMiddleware already resolved (getUserWithRoles).
+      userRoles: userRoleNames,
+      chatSecretVault: { allowVault: vaultEligible, reservedText: message },
+    });
+    const processedMessage = inletCtx.message;
+    const userSecretEntries: ChatSecretEntry[] = Array.isArray(inletCtx.metadata["chatSecretEntries"])
+      ? (inletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
+      : [];
+
+    // Save user message — Phase 281 (D-05): persist the MASKED canonical form
+    // produced by the vault-aware inlet (placeholder or [REDACTED]).
     const userMessage = await prisma.chatMessage.create({
       data: {
         chatId: chat.id,
         role: "user",
-        content: message,
+        content: processedMessage,
         // Legacy read-through: the column keeps the first effective id.
         ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
         // D-05: the array is the canonical per-message record.
@@ -468,10 +526,30 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         organizationId: req.organizationId!,
       },
     });
+    if (userSecretEntries.length > 0) {
+      await writeChatSecrets(
+        userMessage.id,
+        { organizationId: chat.organizationId || req.organizationId!, workspaceId, chatId: chat.id },
+        userSecretEntries,
+      );
+    }
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(userMessage.id);
 
-    // Load chat history
+    // Phase 281 (D-05): a chat named from the raw first message is re-titled
+    // to the masked prefix so the title never carries a plaintext secret.
+    if (
+      chatCreatedInThisRequest &&
+      chat.name === message.substring(0, 50) &&
+      processedMessage.substring(0, 50) !== chat.name
+    ) {
+      const maskedName = processedMessage.substring(0, 50);
+      await prisma.chat.update({ where: { id: chat.id }, data: { name: maskedName } });
+      chat.name = maskedName;
+    }
+
+    // Load chat history AFTER the user row exists so the model receives the
+    // masked canonical turn (Phase 281 D-05).
     // Code review WR-02: "asc + take 20" returned the OLDEST 20 messages and
     // dropped the recent ones. Read the latest window, then restore order.
     const messages = (
@@ -487,32 +565,6 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       content: m.content,
     }));
 
-    // 261205-hp8 (D-06): ground the turn in EVERY resolved document. Documents
-    // still ingesting (or failed/cancelled) contribute the truthful per-file
-    // notice instead of an empty injection (see buildAttachedDocumentsContext).
-    const effectiveRagContext = buildAttachedDocumentsContext(ragContext, resolvedDocuments);
-    // Phase 100-01: FilterChain inlet — pre-LLM filter plugins (DLP redaction
-    // at priority -1). Replaces direct scanContent call; chat continues on
-    // plugin crash (D-05 crash isolation). This incidentally closes the
-    // pre-existing non-streaming DLP gap (RESEARCH Open Question 2).
-    // 260829-n95: role NAMES threaded into the FilterContext so dlpPlugin can
-    // evaluate DLP_BYPASS_ROLES (spec §2.2).
-    const inletCtx = await runInlet({
-      message,
-      chatId: chat.id,
-      workspaceId,
-      userId: req.userId!,
-      role: "user",
-      metadata: {},
-      streaming: false,
-      // 260829-ms8: JWT route — always "chat" (widget never enters here).
-      source: "chat",
-      // 260829-n95: role names for the DLP bypass check — from the same
-      // req.user payload authMiddleware already resolved (getUserWithRoles).
-      userRoles: req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [],
-    });
-    const processedMessage = inletCtx.message;
-
     // Phase 190 (SKIL-04, D-13): skillCall resolution — AFTER the chat row is
     // resolved and AFTER the inlet computed the DLP decision. The gate mirrors
     // the stream handler's dlpScanEnabled idiom (DLP_ENABLED true AND no
@@ -522,9 +574,6 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     // still passed to the orchestrator — WR-02: the LLM-invoked custom-skill
     // path masks through the executor on every chat, skillCall or not).
     const { skillCall } = parsed.data;
-    const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
-    const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
-    const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
     let skillCallForAgent: SkillCallForAgent | undefined;
     if (skillCall) {
       const resolved = await resolveSkillCallForAgent(skillCall, workspaceId, req.userId!, dlpScanEnabled);
@@ -581,9 +630,14 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       // 260829-ms8: JWT route — always "chat" (widget never enters here).
       source: "chat",
       // 260829-n95: same acting user as the inlet — roles resolved once.
-      userRoles: req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [],
+      userRoles: userRoleNames,
+      // Phase 281 (D-01/D-05): vault-aware outlet — same eligibility as inlet.
+      chatSecretVault: { allowVault: vaultEligible, reservedText: result.response },
     });
     const finalResponse = outletCtx.message;
+    const assistantSecretEntries: ChatSecretEntry[] = Array.isArray(outletCtx.metadata["chatSecretEntries"])
+      ? (outletCtx.metadata["chatSecretEntries"] as ChatSecretEntry[])
+      : [];
 
     // Phase 192 (D-08): non-streaming re-composition twin — the SAME gate
     // ladder via recomposeForUserWithReport (source "chat" only; the widget route
@@ -645,6 +699,15 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         organizationId: req.organizationId!,
       },
     });
+    // Phase 281 (D-03/D-09): write the assistant vault rows only after the
+    // message id exists (encrypted, idempotent per message).
+    if (assistantSecretEntries.length > 0) {
+      await writeChatSecrets(
+        assistantMessage.id,
+        { organizationId: chat.organizationId || req.organizationId!, workspaceId, chatId: chat.id },
+        assistantSecretEntries,
+      );
+    }
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(assistantMessage.id);
 
@@ -659,7 +722,8 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
       recordWidgetEvent({
         widgetId,
         sessionId: widgetSessionId || null,
-        query: message,
+        // Phase 281 (D-05): analytics consumes the masked canonical text.
+        query: processedMessage,
         hasCitations,
         qualityScore,
         responseLength: finalResponse?.length,
