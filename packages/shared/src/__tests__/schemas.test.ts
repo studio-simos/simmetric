@@ -41,6 +41,14 @@ import {
 } from "../schemas/dlpModel.schema";
 import { chatRetentionSchema } from "../schemas/chatRetention.schema";
 import {
+  CHAT_SECRET_PLACEHOLDER_SOURCE,
+  CHAT_SECRET_PLACEHOLDER_PATTERN,
+  chatSecretPlaceholderSchema,
+  chatSecretRevealRequestSchema,
+  chatSecretRevealResponseSchema,
+  chatRevealableSecretSchema,
+} from "../schemas/chatSecret.schema";
+import {
   createRoleSchema,
   grantWorkspaceAccessSchema,
   grantProjectAccessSchema,
@@ -1848,5 +1856,117 @@ describe("SourceCitation seam (TYP-01)", () => {
       // no score — must compile (score?: number per D-01)
     };
     expect(citation.score).toBeUndefined();
+  });
+});
+
+// ─── Phase 281 (DLP-02, D-04/D-06) — local-chat secret reveal contract ────
+describe("chatSecret reveal contract (Phase 281)", () => {
+  it("accepts a valid reveal request with one or more placeholders", () => {
+    expect(
+      chatSecretRevealRequestSchema.safeParse({
+        placeholders: ["[SECRET_1]", "[SECRET_12]"],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts a valid reveal response", () => {
+    const parsed = chatSecretRevealResponseSchema.safeParse({
+      values: [{ placeholder: "[SECRET_1]", value: "sk-live-abc123" }],
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.values[0].value).toBe("sk-live-abc123");
+    }
+  });
+
+  it("accepts a valid revealable token", () => {
+    expect(
+      chatRevealableSecretSchema.safeParse({
+        placeholder: "[SECRET_1]",
+        patternType: "api_key",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects unknown keys on all three schemas", () => {
+    expect(
+      chatSecretRevealRequestSchema.safeParse({
+        placeholders: ["[SECRET_1]"],
+        chatId: "chat-1",
+      }).success,
+    ).toBe(false);
+    expect(
+      chatSecretRevealRequestSchema.safeParse({
+        placeholders: ["[SECRET_1]"],
+        destination: "local",
+      }).success,
+    ).toBe(false);
+    expect(
+      chatSecretRevealResponseSchema.safeParse({
+        values: [{ placeholder: "[SECRET_1]", value: "x", extra: true }],
+      }).success,
+    ).toBe(false);
+    expect(
+      chatSecretRevealResponseSchema.safeParse({
+        values: [{ placeholder: "[SECRET_1]", value: "x" }],
+        extra: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      chatRevealableSecretSchema.safeParse({
+        placeholder: "[SECRET_1]",
+        patternType: "api_key",
+        value: "leak",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects an empty placeholder list", () => {
+    expect(
+      chatSecretRevealRequestSchema.safeParse({ placeholders: [] }).success,
+    ).toBe(false);
+  });
+
+  it("rejects more than 50 placeholders", () => {
+    const placeholders = Array.from(
+      { length: 51 },
+      (_, i) => `[SECRET_${i + 1}]`,
+    );
+    expect(
+      chatSecretRevealRequestSchema.safeParse({ placeholders }).success,
+    ).toBe(false);
+  });
+
+  it("rejects duplicate placeholders in the reveal request", () => {
+    const result = chatSecretRevealRequestSchema.safeParse({
+      placeholders: ["[SECRET_1]", "[SECRET_1]"],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects malformed placeholder tokens", () => {
+    for (const bad of ["[SECRET_0]", "[SECRET_abc]", "[SECRET_100000]", "SECRET_1"]) {
+      expect(
+        chatSecretRevealRequestSchema.safeParse({ placeholders: [bad] }).success,
+      ).toBe(false);
+      expect(chatSecretPlaceholderSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it("rejects a non-array placeholders value", () => {
+    expect(
+      chatSecretRevealRequestSchema.safeParse({ placeholders: "[SECRET_1]" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("pins the placeholder token pattern", () => {
+    expect(CHAT_SECRET_PLACEHOLDER_SOURCE).toBe("\\[SECRET_[1-9][0-9]{0,4}\\]");
+    for (const good of ["[SECRET_1]", "[SECRET_12]", "[SECRET_99999]"]) {
+      expect(CHAT_SECRET_PLACEHOLDER_PATTERN.test(good)).toBe(true);
+    }
+    for (const bad of ["[SECRET_0]", "[SECRET_100000]", "[CLASS_1]"]) {
+      expect(CHAT_SECRET_PLACEHOLDER_PATTERN.test(bad)).toBe(false);
+    }
   });
 });

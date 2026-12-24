@@ -819,6 +819,9 @@ model ChatMessage {
   // ChatMessage cascades derived memories automatically; the reaper also issues an
   // explicit Memory.deleteMany + memory.reaper.purge audit (defense-in-depth).
   sourceMemories Memory[] @relation("ChatMessageSourceMemories")
+  // Phase 281 (DLP-02, D-03): per-message encrypted chat-secret vault rows.
+  // Life of the row = life of the message (onDelete: Cascade).
+  secrets ChatSecret[]
 
   // Phase 182 (SAAS-01b): org-lookup index on the M2 column (drift-locked, see
   // the project_access note).
@@ -2370,6 +2373,41 @@ model DlpEntity {
   @@map("dlp_entities")
 }
 
+// ============================================================
+// Chat secret vault (Phase 281 — DLP-02, D-03)
+//
+// One row per redacted match in a local, non-:cloud JWT chat message
+// (user or assistant). The canonical message content carries only the
+// numbered placeholder ([SECRET_N], D-04); the original value lives only
+// as encryptionService ciphertext (D-03) in `originalEncrypted`, which is
+// registered in scripts/encrypted-columns.ts for rotation/verification.
+// Additive-only; lifetime = ChatMessage lifetime (onDelete: Cascade).
+// ============================================================
+
+model ChatSecret {
+  id                String   @id @default(uuid())
+  organizationId    String
+  workspaceId       String
+  chatId            String
+  messageId         String
+  /// Per-message numbered chat-secret placeholder, e.g. [SECRET_1] (D-04).
+  placeholder       String
+  /// DLP pattern type from the chat scanner (e.g. api_key, email).
+  patternType       String
+  /// encryptionService.encrypt() output — never plaintext (D-03).
+  originalEncrypted String   @db.Text
+  occurrences       Int      @default(1)
+  createdAt         DateTime @default(now())
+
+  message ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, placeholder])
+  @@index([messageId])
+  @@index([chatId])
+  @@index([organizationId])
+  @@map("chat_secrets")
+}
+
 // SSO models (SsoConfig, IdentityProvider, ScimGroup) moved to
 // schema-enterprise.prisma (Phase 143 D-04, Phase 141 verdict (a)).
 // `prismaSchemaFolder` (directory mode in prisma.config.ts — Phase 142 D-08)
@@ -2601,7 +2639,7 @@ model DlpUnmaskEvent {
   actorUserId    String
   /// Absent for the document-preview arm.
   chatId         String?
-  /// "preview" | "chat"
+  /// "preview" | "chat" | "chat_reveal"
   surface        String
   /// "full" | "partial" — partial = a known-class placeholder token remains in
   /// the returned text (D-15).

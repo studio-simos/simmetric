@@ -534,6 +534,23 @@ export type {
   NerResponse,
 } from "./dlpDocumentScan.schema";
 
+// Phase 281 (DLP-02, D-04/D-06) — local-chat secret reveal contract:
+// numbered placeholder token source/pattern, strict reveal request/response
+// and the response-only revealable-token shape (no plaintext/ciphertext).
+export {
+  CHAT_SECRET_PLACEHOLDER_SOURCE,
+  CHAT_SECRET_PLACEHOLDER_PATTERN,
+  chatSecretPlaceholderSchema,
+  chatSecretRevealRequestSchema,
+  chatSecretRevealResponseSchema,
+  chatRevealableSecretSchema,
+} from "./chatSecret.schema";
+export type {
+  ChatSecretRevealRequest,
+  ChatSecretRevealResponse,
+  ChatRevealableSecret,
+} from "./chatSecret.schema";
+
 // Phase 176 (CF-01/D-01) — shared env-config surface (server + collector
 // config/env.ts consume these fields; single source kills the "update BOTH"
 // duplication). Zero deps beyond zod. Phase 223: milvusUrlSchema (Milvus
