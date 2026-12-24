@@ -751,16 +751,14 @@ describe("chat.ts wiring invariants (source assertions — Pitfall 4 fixed order
   });
 
   it("persisted canonical stays MASKED — both chatMessage.create sites persist the pre-recompose text (A4/T-192-15)", () => {
-    // Non-streaming site (the `const assistantMessage` declaration).
-    const nsSite = chatTs.indexOf("const assistantMessage = await prisma.chatMessage.create");
+    // Non-streaming site (the assistant row payload declaration).
+    const nsSite = chatTs.indexOf("const assistantMessageData");
     const nsEnd = chatTs.indexOf("organizationId: req.organizationId!", nsSite);
     const nsBlock = chatTs.slice(nsSite, nsEnd);
     expect(nsBlock).toContain("content: finalResponse,");
     expect(nsBlock).not.toContain("content: finalForUserNs");
-    // Streaming site (the bare `assistantMessage =` assignment — search
-    // strictly after the const site's closing; the substring overlaps the
-    // const declaration itself, so offset by the declaration length + 1).
-    const streamStart = chatTs.indexOf("assistantMessage = await prisma.chatMessage.create", nsEnd);
+    // Streaming site (persistAssistantCanonical's payload declaration).
+    const streamStart = chatTs.indexOf("const assistantData: Prisma.ChatMessageUncheckedCreateInput", nsEnd);
     const streamEnd = chatTs.indexOf("organizationId: req.organizationId!", streamStart);
     const streamBlock = chatTs.slice(streamStart, streamEnd);
     expect(streamBlock).toContain("content: fullResponse,");
@@ -914,7 +912,7 @@ describe("Phase 248 plan 04 — audit seam wiring (UNMASK-03, source assertions)
   it("the write sits after re-composition and before the matching persistence site", () => {
     // Non-streaming arm.
     const nsStart = chatTs.indexOf("const dlpRecomposeEnabledNs");
-    const nsCreate = chatTs.indexOf("const assistantMessage = await prisma.chatMessage.create", nsStart);
+    const nsCreate = chatTs.indexOf("const assistantMessage = assistantSecretEntries.length > 0", nsStart);
     const nsRecompose = chatTs.indexOf("recomposeForUserWithReport(finalResponse", nsStart);
     const nsEvent = chatTs.indexOf("recordUnmaskEvent({", nsStart);
     expect(nsRecompose).toBeGreaterThan(nsStart);
@@ -931,20 +929,19 @@ describe("Phase 248 plan 04 — audit seam wiring (UNMASK-03, source assertions)
     expect(streamRecompose).toBeGreaterThan(streamStart);
     expect(streamEvent).toBeGreaterThan(streamRecompose);
     expect(streamCreate).toBeGreaterThan(streamEvent);
-    expect(chatTs).toContain("assistantMessage = await prisma.chatMessage.create");
+    expect(chatTs).toContain("const assistantData: Prisma.ChatMessageUncheckedCreateInput");
   });
 
   it("the persisted metadata never references the report or the re-composed text (T-248-09)", () => {
-    const nsSite = chatTs.indexOf("const assistantMessage = await prisma.chatMessage.create");
+    const nsSite = chatTs.indexOf("const assistantMessageData");
     const nsEnd = chatTs.indexOf("organizationId: req.organizationId!", nsSite);
     const nsBlock = chatTs.slice(nsSite, nsEnd);
     expect(nsBlock).toContain("content: finalResponse,");
     expect(nsBlock).not.toContain("recomposed");
 
-    // The streaming `assistantMessage =` assignment, strictly after the
-    // non-streaming create's org stamp (the bare substring also occurs inside
-    // the `const assistantMessage =` declaration itself).
-    const streamSite = chatTs.indexOf("assistantMessage = await prisma.chatMessage.create", nsEnd);
+    // The streaming persistence payload, strictly after the non-streaming
+    // create's org stamp.
+    const streamSite = chatTs.indexOf("const assistantData: Prisma.ChatMessageUncheckedCreateInput", nsEnd);
     const streamEnd = chatTs.indexOf("organizationId: req.organizationId!", streamSite);
     const streamBlock = chatTs.slice(streamSite, streamEnd);
     expect(streamBlock).toContain("content: fullResponse,");

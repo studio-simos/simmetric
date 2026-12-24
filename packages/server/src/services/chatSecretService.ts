@@ -19,6 +19,7 @@
  * Prisma singleton from ../utils/prisma (repo hard rule — never
  * `new PrismaClient()`).
  */
+import type { Prisma } from "@prisma/client";
 import prisma from "../utils/prisma";
 import * as encryptionService from "./encryptionService";
 import { logger } from "../utils/logger";
@@ -62,6 +63,36 @@ export interface ChatSecretRow {
 }
 
 /**
+ * Transaction-scoped vault write (WR-05): the caller owns the `$transaction`
+ * so the owning ChatMessage row and its encrypted vault rows commit atomically.
+ * Idempotent per message (delete-then-insert). Empty entries is a no-op.
+ */
+export async function writeChatSecretsInTx(
+  tx: Prisma.TransactionClient,
+  messageId: string,
+  scope: ChatSecretScope,
+  entries: ChatSecretEntry[],
+): Promise<number> {
+  if (entries.length === 0) return 0;
+  await tx.chatSecret.deleteMany({ where: { messageId } });
+  for (const entry of entries) {
+    await tx.chatSecret.create({
+      data: {
+        organizationId: scope.organizationId,
+        workspaceId: scope.workspaceId,
+        chatId: scope.chatId,
+        messageId,
+        placeholder: entry.placeholder,
+        patternType: entry.patternType,
+        originalEncrypted: encryptionService.encrypt(entry.original),
+        occurrences: entry.occurrences,
+      },
+    });
+  }
+  return entries.length;
+}
+
+/**
  * Persist the vault rows for one message (D-03/D-09). Idempotent per message:
  * delete-then-insert runs inside a single `$transaction` so rewriting the same
  * message replaces its rows without duplicates. An empty entry list is a
@@ -73,24 +104,9 @@ export async function writeChatSecrets(
   entries: ChatSecretEntry[],
 ): Promise<number> {
   if (entries.length === 0) return 0;
-  return prisma.$transaction(async (tx) => {
-    await tx.chatSecret.deleteMany({ where: { messageId } });
-    for (const entry of entries) {
-      await tx.chatSecret.create({
-        data: {
-          organizationId: scope.organizationId,
-          workspaceId: scope.workspaceId,
-          chatId: scope.chatId,
-          messageId,
-          placeholder: entry.placeholder,
-          patternType: entry.patternType,
-          originalEncrypted: encryptionService.encrypt(entry.original),
-          occurrences: entry.occurrences,
-        },
-      });
-    }
-    return entries.length;
-  });
+  return prisma.$transaction((tx) =>
+    writeChatSecretsInTx(tx, messageId, scope, entries),
+  );
 }
 
 /**

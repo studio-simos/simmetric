@@ -370,6 +370,22 @@ describe("chat canonical persistence and vault eligibility (Phase 281, D-01/D-05
     },
   );
 
+  it("commits the message row and its vault rows inside one transaction (WR-05)", async () => {
+    const txSpy = prisma.$transaction as jest.Mock;
+    const rawMessage = `Scrivi a ${SENTINEL} ora`;
+    const res = await postChat({ message: rawMessage, chatId: CHAT_ID });
+    expect(res.status).toBe(200);
+
+    expect(txSpy).toHaveBeenCalled();
+    const txOrder = txSpy.mock.invocationCallOrder[0]!;
+    const messageOrder = (prisma.chatMessage.create as jest.Mock).mock.invocationCallOrder[0]!;
+    const vaultOrder = (prisma.chatSecret.create as jest.Mock).mock.invocationCallOrder[0]!;
+    // Both writes execute inside the transaction callback (after the tx call
+    // starts), and the vault row follows the row whose id it references.
+    expect(messageOrder).toBeGreaterThan(txOrder);
+    expect(vaultOrder).toBeGreaterThan(messageOrder);
+  });
+
   it("connector-path plugin call without chatSecretVault keeps the unchanged [REDACTED] path", async () => {
     const ctx: FilterContext = {
       message: `Connector ${SENTINEL} payload`,

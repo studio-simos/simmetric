@@ -31,7 +31,8 @@ import {
   createStreamingSecretScanner,
   type ChatSecretEntry,
 } from "../services/chatMaskingService";
-import { writeChatSecrets } from "../services/chatSecretService";
+import { writeChatSecretsInTx } from "../services/chatSecretService";
+import type { Prisma } from "@prisma/client";
 import { isChatDestinationLocal } from "../services/chatDestinationService";
 import { isChatSecretOwner } from "../services/chatSecretAccessService";
 // 261205-hp8 (D-01/D-06): multi-document attachment resolver + context
@@ -514,28 +515,32 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
 
     // Save user message — Phase 281 (D-05): persist the MASKED canonical form
     // produced by the vault-aware inlet (placeholder or [REDACTED]).
-    const userMessage = await prisma.chatMessage.create({
-      data: {
-        chatId: chat.id,
-        role: "user",
-        content: processedMessage,
-        // Legacy read-through: the column keeps the first effective id.
-        ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-        // D-05: the array is the canonical per-message record.
-        ...(effectiveDocumentIds.length > 0
-          ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
-          : {}),
-        // CR-03 (185-05, D-04): explicit org stamp.
-        organizationId: req.organizationId!,
-      },
-    });
-    if (userSecretEntries.length > 0) {
-      await writeChatSecrets(
-        userMessage.id,
-        { organizationId: chat.organizationId || req.organizationId!, workspaceId, chatId: chat.id },
-        userSecretEntries,
-      );
-    }
+    const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
+      chatId: chat.id,
+      role: "user",
+      content: processedMessage,
+      // Legacy read-through: the column keeps the first effective id.
+      ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+      // D-05: the array is the canonical per-message record.
+      ...(effectiveDocumentIds.length > 0
+        ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
+        : {}),
+      // CR-03 (185-05, D-04): explicit org stamp.
+      organizationId: req.organizationId!,
+    };
+    const userSecretScope = {
+      organizationId: chat.organizationId || req.organizationId!,
+      workspaceId,
+      chatId: chat.id,
+    };
+    // WR-05: the user row and its vault rows commit atomically.
+    const userMessage = userSecretEntries.length > 0
+      ? await prisma.$transaction(async (tx) => {
+          const created = await tx.chatMessage.create({ data: userMessageData });
+          await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
+          return created;
+        })
+      : await prisma.chatMessage.create({ data: userMessageData });
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(userMessage.id);
 
@@ -686,35 +691,38 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     }
 
     // Save assistant response
-    const assistantMessage = await prisma.chatMessage.create({
-      data: {
-        chatId: chat.id,
-        role: "assistant",
-        content: finalResponse,
-        metadata: JSON.stringify({
-          sources: result.sources,
-          toolCalls: result.toolCalls,
-          iterations: result.iterations,
-          tokenUsage: result.tokenUsage ?? null,
-          // Phase 203 (MCC-02, D4): additive cost snapshot on the done
-          // payload — JSON-safe, null = pricing unset (N/A, never "free").
-          cost: result.cost ?? null,
-          modelUsed: result.resolvedModel ?? null,
-          modelProvider: result.providerType ?? null,
-        }),
-        // CR-03 (185-05, D-04): explicit org stamp.
-        organizationId: req.organizationId!,
-      },
-    });
-    // Phase 281 (D-03/D-09): write the assistant vault rows only after the
-    // message id exists (encrypted, idempotent per message).
-    if (assistantSecretEntries.length > 0) {
-      await writeChatSecrets(
-        assistantMessage.id,
-        { organizationId: chat.organizationId || req.organizationId!, workspaceId, chatId: chat.id },
-        assistantSecretEntries,
-      );
-    }
+    const assistantMessageData: Prisma.ChatMessageUncheckedCreateInput = {
+      chatId: chat.id,
+      role: "assistant",
+      content: finalResponse,
+      metadata: JSON.stringify({
+        sources: result.sources,
+        toolCalls: result.toolCalls,
+        iterations: result.iterations,
+        tokenUsage: result.tokenUsage ?? null,
+        // Phase 203 (MCC-02, D4): additive cost snapshot on the done
+        // payload — JSON-safe, null = pricing unset (N/A, never "free").
+        cost: result.cost ?? null,
+        modelUsed: result.resolvedModel ?? null,
+        modelProvider: result.providerType ?? null,
+      }),
+      // CR-03 (185-05, D-04): explicit org stamp.
+      organizationId: req.organizationId!,
+    };
+    const assistantSecretScope = {
+      organizationId: chat.organizationId || req.organizationId!,
+      workspaceId,
+      chatId: chat.id,
+    };
+    // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault rows commit
+    // atomically now that the message id can be allocated inside the transaction.
+    const assistantMessage = assistantSecretEntries.length > 0
+      ? await prisma.$transaction(async (tx) => {
+          const created = await tx.chatMessage.create({ data: assistantMessageData });
+          await writeChatSecretsInTx(tx, created.id, assistantSecretScope, assistantSecretEntries);
+          return created;
+        })
+      : await prisma.chatMessage.create({ data: assistantMessageData });
     // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
     await indexChatMessageVector(assistantMessage.id);
 
@@ -1197,29 +1205,32 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // vault-aware inlet (placeholder or [REDACTED]), never the raw message.
     let persistedUserMessage: { id: string; content: string } | null = null;
     if (!isRegeneration) {
-      const userMessage = await prisma.chatMessage.create({
-        data: {
-          chatId: chat.id,
-          role: "user",
-          content: processedMessage,
-          // Legacy read-through: the column keeps the first effective id.
-          ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-          // D-05: the array is the canonical per-message record.
-          ...(effectiveDocumentIds.length > 0
-            ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
-            : {}),
-          // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
-          organizationId: req.organizationId!,
-        },
-      });
-      // Phase 281 (D-03/D-09): vault rows only after the message id exists.
-      if (userSecretEntries.length > 0) {
-        await writeChatSecrets(
-          userMessage.id,
-          { organizationId: chat.organizationId || req.organizationId!, workspaceId, chatId: chat.id },
-          userSecretEntries,
-        );
-      }
+      const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
+        chatId: chat.id,
+        role: "user",
+        content: processedMessage,
+        // Legacy read-through: the column keeps the first effective id.
+        ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
+        // D-05: the array is the canonical per-message record.
+        ...(effectiveDocumentIds.length > 0
+          ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
+          : {}),
+        // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
+        organizationId: req.organizationId!,
+      };
+      const userSecretScope = {
+        organizationId: chat.organizationId || req.organizationId!,
+        workspaceId,
+        chatId: chat.id,
+      };
+      // Phase 281 (D-03/D-09, WR-05): user row + vault rows commit atomically.
+      const userMessage = userSecretEntries.length > 0
+        ? await prisma.$transaction(async (tx) => {
+            const created = await tx.chatMessage.create({ data: userMessageData });
+            await writeChatSecretsInTx(tx, created.id, userSecretScope, userSecretEntries);
+            return created;
+          })
+        : await prisma.chatMessage.create({ data: userMessageData });
       // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
       await indexChatMessageVector(userMessage.id);
       persistedUserMessage = { id: userMessage.id, content: processedMessage };
@@ -1373,46 +1384,60 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // normal path and the outer catch (abort/error after partial tokens).
     const persistAssistantCanonical = async (): Promise<{ id: string } | null> => {
       if (assistantPersisted || fullResponse.length === 0) return assistantMessage;
+      const assistantData: Prisma.ChatMessageUncheckedCreateInput = {
+        chatId: activeChat.id,
+        role: "assistant",
+        content: fullResponse,
+        metadata: JSON.stringify({
+          sources: agentResultForPersistence?.sources ?? [],
+          toolCalls: agentResultForPersistence?.toolCalls ?? [],
+          iterations: agentResultForPersistence?.iterations ?? 0,
+          mcpSources,
+          tokenUsage: agentResultForPersistence?.tokenUsage ?? null,
+          cost: agentResultForPersistence?.cost ?? null,
+          modelUsed: agentResultForPersistence?.resolvedModel ?? null,
+          modelProvider: agentResultForPersistence?.providerType ?? null,
+          dlpMatches: finalDlpMatchesForPersistence.length > 0 ? finalDlpMatchesForPersistence : undefined,
+          privacy: privacyRunSummaryForPersistence,
+        }),
+        // CR-03 (185-05, D-04): explicit org stamp.
+        organizationId: req.organizationId!,
+      };
+      const vaultEntries = vaultEligible ? assistantSecretEntries : [];
+      let created: { id: string };
       try {
-        assistantMessage = await prisma.chatMessage.create({
-          data: {
-            chatId: activeChat.id,
-            role: "assistant",
-            content: fullResponse,
-            metadata: JSON.stringify({
-              sources: agentResultForPersistence?.sources ?? [],
-              toolCalls: agentResultForPersistence?.toolCalls ?? [],
-              iterations: agentResultForPersistence?.iterations ?? 0,
-              mcpSources,
-              tokenUsage: agentResultForPersistence?.tokenUsage ?? null,
-              cost: agentResultForPersistence?.cost ?? null,
-              modelUsed: agentResultForPersistence?.resolvedModel ?? null,
-              modelProvider: agentResultForPersistence?.providerType ?? null,
-              dlpMatches: finalDlpMatchesForPersistence.length > 0 ? finalDlpMatchesForPersistence : undefined,
-              privacy: privacyRunSummaryForPersistence,
-            }),
-            // CR-03 (185-05, D-04): explicit org stamp.
-            organizationId: req.organizationId!,
-          },
-        });
-        const created = assistantMessage;
+        // Phase 281 (D-03/D-09, WR-05): the assistant row and its vault rows
+        // commit atomically — a vault failure rolls the row back instead of
+        // leaving unrevealable [SECRET_N] placeholders persisted.
+        created = vaultEntries.length > 0
+          ? await prisma.$transaction(async (tx) => {
+              const row = await tx.chatMessage.create({ data: assistantData });
+              await writeChatSecretsInTx(
+                tx,
+                row.id,
+                {
+                  organizationId: activeChat.organizationId || req.organizationId!,
+                  workspaceId,
+                  chatId: activeChat.id,
+                },
+                vaultEntries,
+              );
+              return row;
+            })
+          : await prisma.chatMessage.create({ data: assistantData });
+        // Only mark persisted AFTER the row + vault write committed.
+        assistantMessage = created;
         assistantPersisted = true;
-        // Phase 276 (SEARCH-01, D-02): index the stored canonical content.
-        await indexChatMessageVector(created.id);
-        // Phase 281 (D-03/D-09): vault rows only after the message id exists.
-        if (vaultEligible && assistantSecretEntries.length > 0) {
-          await writeChatSecrets(
-            created.id,
-            {
-              organizationId: activeChat.organizationId || req.organizationId!,
-              workspaceId,
-              chatId: activeChat.id,
-            },
-            assistantSecretEntries,
-          );
-        }
       } catch (err: unknown) {
         logger.warn("[agent/stream] Failed to save assistant message: " + (err instanceof Error ? err.message : String(err)));
+        return assistantMessage;
+      }
+      // Phase 276 (SEARCH-01, D-02): index the stored canonical content. A
+      // post-commit indexing failure must not be misreported as a failed save.
+      try {
+        await indexChatMessageVector(created.id);
+      } catch (err: unknown) {
+        logger.warn("[agent/stream] Failed to index assistant message: " + (err instanceof Error ? err.message : String(err)));
       }
       return assistantMessage;
     };
