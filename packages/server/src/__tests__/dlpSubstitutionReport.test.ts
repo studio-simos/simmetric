@@ -69,10 +69,15 @@ jest.mock("../middleware/rbac", () => ({
 // Phase 281 (D-08): destination eligibility is mocked at the service seam —
 // the real predicate is pinned by chatSecretVault.test.ts.
 const mockIsChatDestinationLocal = jest.fn();
-jest.mock("../services/chatDestinationService", () => ({
-  __esModule: true,
-  isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
-}));
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return {
+    ...actual,
+    isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
+  };
+});
 
 const mockBuildRecompositionMap = jest.fn();
 jest.mock("../services/dlpEntityService", () => {

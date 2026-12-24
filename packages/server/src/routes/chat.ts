@@ -33,7 +33,10 @@ import {
 } from "../services/chatMaskingService";
 import { writeChatSecretsInTx } from "../services/chatSecretService";
 import type { Prisma } from "@prisma/client";
-import { isChatDestinationLocal } from "../services/chatDestinationService";
+import {
+  CHAT_SECRET_DESTINATION_METADATA_KEY,
+  isChatDestinationLocal,
+} from "../services/chatDestinationService";
 import { isChatSecretOwner } from "../services/chatSecretAccessService";
 // 261205-hp8 (D-01/D-06): multi-document attachment resolver + context
 // composer (workspace-scoped silent filter, per-file ingest notice).
@@ -473,13 +476,17 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
     const userRoleNames = req.user?.roles?.map((ur: { role: { name: string } }) => ur.role.name) ?? [];
     const dlpEnabled = (await getSetting("DLP_ENABLED")).value === "true";
     const dlpScanEnabled = dlpEnabled && (await getDlpBypassRoles(userRoleNames)).length === 0;
+    // WR-12: the effective selection for THIS turn (request override wins over
+    // the chat's saved values) — used for vault eligibility AND recorded on
+    // the message so reveal/revealable evaluate the same destination later.
+    const effectiveSelection = {
+      providerId: providerId || chat.providerId || null,
+      model: model || chat.model,
+    };
     const vaultEligible = dlpScanEnabled
       && !isWidgetSource
       && isChatSecretOwner(chat, req.userId!)
-      && await isChatDestinationLocal(chat, req.userId!, {
-        providerId: providerId || chat.providerId,
-        model: model || chat.model,
-      });
+      && await isChatDestinationLocal(chat, req.userId!, effectiveSelection);
 
     // 261205-hp8 (D-06): ground the turn in EVERY resolved document. Documents
     // still ingesting (or failed/cancelled) contribute the truthful per-file
@@ -515,15 +522,24 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
 
     // Save user message — Phase 281 (D-05): persist the MASKED canonical form
     // produced by the vault-aware inlet (placeholder or [REDACTED]).
+    const userMessageMetadata: Record<string, unknown> = {
+      ...(effectiveDocumentIds.length > 0
+        ? { attachedDocumentIds: effectiveDocumentIds }
+        : {}),
+      ...(userSecretEntries.length > 0
+        ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+        : {}),
+    };
     const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
       chatId: chat.id,
       role: "user",
       content: processedMessage,
       // Legacy read-through: the column keeps the first effective id.
       ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-      // D-05: the array is the canonical per-message record.
-      ...(effectiveDocumentIds.length > 0
-        ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
+      // D-05: the array is the canonical per-message record; WR-12 adds the
+      // effective turn selection alongside vault rows.
+      ...(Object.keys(userMessageMetadata).length > 0
+        ? { metadata: JSON.stringify(userMessageMetadata) }
         : {}),
       // CR-03 (185-05, D-04): explicit org stamp.
       organizationId: req.organizationId!,
@@ -705,6 +721,9 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         cost: result.cost ?? null,
         modelUsed: result.resolvedModel ?? null,
         modelProvider: result.providerType ?? null,
+        ...(assistantSecretEntries.length > 0
+          ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+          : {}),
       }),
       // CR-03 (185-05, D-04): explicit org stamp.
       organizationId: req.organizationId!,
@@ -1164,13 +1183,16 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // Phase 281 (DLP-02, D-01/D-05): vault eligibility for THIS turn — DLP
     // scanning on, non-widget JWT turn, explicit chat owner, local non-:cloud
     // destination resolved through the turn chain.
+    // WR-12: effective selection for this turn (request/widget override wins
+    // over chat defaults); reused for vault eligibility, metadata and recompose.
+    const effectiveSelection = {
+      providerId: effectiveProviderId || chat.providerId || null,
+      model: effectiveModel || chat.model,
+    };
     const vaultEligible = dlpScanEnabled
       && !isWidgetSource
       && isChatSecretOwner(chat, req.userId!)
-      && await isChatDestinationLocal(chat, req.userId!, {
-        providerId: effectiveProviderId || chat.providerId,
-        model: effectiveModel || chat.model,
-      });
+      && await isChatDestinationLocal(chat, req.userId!, effectiveSelection);
 
     // Phase 100-01: FilterChain inlet — pre-LLM filter plugins (DLP redaction
     // at priority -1). Replaces the direct scanContent inlet call; chat
@@ -1205,15 +1227,24 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
     // vault-aware inlet (placeholder or [REDACTED]), never the raw message.
     let persistedUserMessage: { id: string; content: string } | null = null;
     if (!isRegeneration) {
+      const userMessageMetadata: Record<string, unknown> = {
+        ...(effectiveDocumentIds.length > 0
+          ? { attachedDocumentIds: effectiveDocumentIds }
+          : {}),
+        ...(userSecretEntries.length > 0
+          ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+          : {}),
+      };
       const userMessageData: Prisma.ChatMessageUncheckedCreateInput = {
         chatId: chat.id,
         role: "user",
         content: processedMessage,
         // Legacy read-through: the column keeps the first effective id.
         ...(firstEffectiveDocumentId ? { attachedDocumentId: firstEffectiveDocumentId } : {}),
-        // D-05: the array is the canonical per-message record.
-        ...(effectiveDocumentIds.length > 0
-          ? { metadata: JSON.stringify({ attachedDocumentIds: effectiveDocumentIds }) }
+        // D-05: the array is the canonical per-message record; WR-12 records
+        // the effective turn selection with the vault rows.
+        ...(Object.keys(userMessageMetadata).length > 0
+          ? { metadata: JSON.stringify(userMessageMetadata) }
           : {}),
         // CR-03 (185-05, D-04): explicit org stamp (widget stream path).
         organizationId: req.organizationId!,
@@ -1399,6 +1430,9 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
           modelProvider: agentResultForPersistence?.providerType ?? null,
           dlpMatches: finalDlpMatchesForPersistence.length > 0 ? finalDlpMatchesForPersistence : undefined,
           privacy: privacyRunSummaryForPersistence,
+          ...(vaultEligible && assistantSecretEntries.length > 0
+            ? { [CHAT_SECRET_DESTINATION_METADATA_KEY]: effectiveSelection }
+            : {}),
         }),
         // CR-03 (185-05, D-04): explicit org stamp.
         organizationId: req.organizationId!,

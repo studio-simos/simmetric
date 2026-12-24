@@ -61,9 +61,12 @@ jest.mock("../services/systemConfigService", () => ({
     value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
   })),
 }));
-jest.mock("../services/chatDestinationService", () => ({
-  isChatDestinationLocal: jest.fn(),
-}));
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return { ...actual, isChatDestinationLocal: jest.fn() };
+});
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../services/chatSearchService", () => ({
   indexChatMessageVector: jest.fn().mockResolvedValue(undefined),
@@ -1096,7 +1099,10 @@ function expectNoFragmentsInEmittedFrames(
 
 function storedRows() {
   return (prisma.chatMessage.create as jest.Mock).mock.calls.map(
-    (call) => (call[0] as { data: { role: string; content: string } }).data,
+    (call) =>
+      (call[0] as {
+        data: { role: string; content: string; metadata?: string | null };
+      }).data,
   );
 }
 
@@ -1445,6 +1451,40 @@ describe("chatSecretStreaming — route-level SSE contract (Phase 281 plan 04 Ta
       placeholder: "[SECRET_1]",
     });
     expect(decryptValue(vault[0]!.originalEncrypted)).toBe(SENTINEL);
+  });
+
+  it("records the effective per-request selection alongside vault rows (WR-12)", async () => {
+    mockAgentStream({ tokens: [`Answer ${SENTINEL} end.`] });
+    const raw = await routePostSSE(`/api/workspaces/${WORKSPACE_ID}/chat/stream`, token, {
+      message: `Question ${SENTINEL} end.`,
+      chatId: CHAT_ID,
+      providerId: "11111111-1111-4111-8111-111111111111",
+      model: "llama3",
+    });
+    expect(routeParseSse(raw).some((frame) => frame.event === "done")).toBe(true);
+    expect(isChatDestinationLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ id: CHAT_ID }),
+      "admin-001",
+      {
+        providerId: "11111111-1111-4111-8111-111111111111",
+        model: "llama3",
+      },
+    );
+    const rows = storedRows();
+    const userMetadata = JSON.parse(
+      rows.find((row) => row.role === "user")!.metadata ?? "{}",
+    );
+    const assistantMetadata = JSON.parse(
+      rows.find((row) => row.role === "assistant")!.metadata ?? "{}",
+    );
+    expect(userMetadata.secretDestination).toEqual({
+      providerId: "11111111-1111-4111-8111-111111111111",
+      model: "llama3",
+    });
+    expect(assistantMetadata.secretDestination).toEqual({
+      providerId: "11111111-1111-4111-8111-111111111111",
+      model: "llama3",
+    });
   });
 
   it("done payload carries the masked userMessage and omits it on regeneration", async () => {

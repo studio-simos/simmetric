@@ -79,9 +79,12 @@ jest.mock("../filters/plugins/dlp", () => {
 });
 // Phase 281: DLP-enabled paths now resolve destination eligibility; this
 // bypass suite is not about vaulting — force the non-local arm ([REDACTED]).
-jest.mock("../services/chatDestinationService", () => ({
-  isChatDestinationLocal: jest.fn().mockResolvedValue(false),
-}));
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return { ...actual, isChatDestinationLocal: jest.fn().mockResolvedValue(false) };
+});
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 // Phase 276 (SEARCH-01, D-02): mock the shared search helper so the streaming
 // chat writes never depend on ftsService constants or $executeRaw.

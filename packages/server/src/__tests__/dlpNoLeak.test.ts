@@ -72,9 +72,12 @@ jest.mock("../services/dlpFilter", () => {
 });
 // Phase 281: this suite is not about vaulting — force the non-local arm so
 // the canonical masked fallback ([REDACTED]) stays deterministic.
-jest.mock("../services/chatDestinationService", () => ({
-  isChatDestinationLocal: jest.fn().mockResolvedValue(false),
-}));
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return { ...actual, isChatDestinationLocal: jest.fn().mockResolvedValue(false) };
+});
 jest.mock("../services/ftsService", () => ({ initPostgreSQLFTS: jest.fn() }));
 jest.mock("../agent/mcpServer", () => ({ mountMCPServer: jest.fn() }));
 jest.mock("../services/eventLogService", () => ({ logEvent: jest.fn().mockResolvedValue(undefined) }));

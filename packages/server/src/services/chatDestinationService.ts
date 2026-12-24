@@ -37,6 +37,52 @@ export interface ChatDestinationSelection {
 }
 
 /**
+ * WR-12: metadata key recording the effective provider/model selection of a
+ * turn that wrote vault rows. A request-level override can differ from the
+ * chat's saved selection; persisting it next to the vault rows lets the
+ * reveal/revealable gates re-evaluate the SAME destination the turn used.
+ * Non-secret (ids only) and absent on messages with no vault rows.
+ */
+export const CHAT_SECRET_DESTINATION_METADATA_KEY = "secretDestination";
+
+/**
+ * Read the effective turn selection recorded on a message's metadata (accepts
+ * a parsed object or the raw JSON string). Malformed/absent data returns
+ * undefined so callers fall back to the chat's saved selection.
+ */
+export function readSecretDestinationFromMetadata(
+  metadata: unknown,
+): ChatDestinationSelection | undefined {
+  let parsed: unknown = metadata;
+  if (typeof metadata === "string") {
+    try {
+      parsed = JSON.parse(metadata) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const raw = (parsed as Record<string, unknown>)[
+    CHAT_SECRET_DESTINATION_METADATA_KEY
+  ];
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  const providerId = record["providerId"];
+  const model = record["model"];
+  if (providerId !== undefined && providerId !== null && typeof providerId !== "string") {
+    return undefined;
+  }
+  if (model !== undefined && model !== null && typeof model !== "string") {
+    return undefined;
+  }
+  if (providerId === undefined && model === undefined) return undefined;
+  return {
+    ...(providerId === undefined ? {} : { providerId }),
+    ...(model === undefined ? {} : { model }),
+  };
+}
+
+/**
  * Resolve the chat's destination through the turn model chain and classify it
  * with `classifyDlpModelCloud`. Returns true ONLY for a local, non-`:cloud`
  * ollama destination. Fail-closed on every other arm.

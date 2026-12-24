@@ -82,10 +82,16 @@ jest.mock("../middleware/rbac", () => {
 });
 
 const mockIsChatDestinationLocal = jest.fn();
-jest.mock("../services/chatDestinationService", () => ({
-  isChatDestinationLocal: (...args: unknown[]) =>
-    mockIsChatDestinationLocal(...(args as [])),
-}));
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return {
+    ...actual,
+    isChatDestinationLocal: (...args: unknown[]) =>
+      mockIsChatDestinationLocal(...(args as [])),
+  };
+});
 
 import request from "supertest";
 import { createApp } from "../index";
@@ -557,8 +563,10 @@ describe("POST .../reveal — 403 gate matrix is one byte-identical generic body
     expectForbidden(unresolvable);
     bodies.push(unresolvable.text);
 
-    // Destination check happens before message/vault lookups.
-    expect(prisma.chatMessage.findFirst).not.toHaveBeenCalled();
+    // WR-12: the message row is read first so its recorded turn selection can
+    // feed the destination gate, but a denied destination never touches the
+    // vault lookup or the audit trail.
+    expect(prisma.chatSecret.findMany).not.toHaveBeenCalled();
     expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
 
     expect(new Set(bodies).size).toBe(1);
@@ -583,6 +591,58 @@ describe("POST .../reveal — 403 gate matrix is one byte-identical generic body
       PARITY_403_REQUEST_ID,
     );
     expectForbidden(second);
+    expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("uses the effective turn selection recorded on the message for a cloud-pinned chat (WR-12)", async () => {
+    chats = [{ ...baseChat, model: "llama3:cloud" }];
+    messages = [
+      {
+        ...baseMessage,
+        metadata: JSON.stringify({
+          secretDestination: { providerId: null, model: "llama3" },
+        }),
+      },
+    ];
+    secrets = [vaultRow("[SECRET_1]", "api_key", "secret-local")];
+    mockIsChatDestinationLocal.mockImplementation(
+      async (_chat: unknown, _user: unknown, selection?: { model?: string | null }) =>
+        selection?.model === "llama3",
+    );
+
+    const res = await postReveal(OWNER_ID, { placeholders: ["[SECRET_1]"] });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      values: [{ placeholder: "[SECRET_1]", value: "secret-local" }],
+    });
+    expect(mockIsChatDestinationLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "llama3:cloud" }),
+      OWNER_ID,
+      { providerId: null, model: "llama3" },
+    );
+  });
+
+  it("denies when the message's recorded selection resolves to a cloud destination (WR-12 inverse)", async () => {
+    chats = [{ ...baseChat, model: "llama3" }];
+    messages = [
+      {
+        ...baseMessage,
+        metadata: JSON.stringify({
+          secretDestination: { providerId: null, model: "llama3:cloud" },
+        }),
+      },
+    ];
+    secrets = [vaultRow("[SECRET_1]", "api_key", "secret-local")];
+    mockIsChatDestinationLocal.mockImplementation(
+      async (_chat: unknown, _user: unknown, selection?: { model?: string | null }) =>
+        selection?.model === "llama3",
+    );
+
+    const res = await postReveal(OWNER_ID, { placeholders: ["[SECRET_1]"] });
+
+    expectForbidden(res);
+    expect(prisma.chatSecret.findMany).not.toHaveBeenCalled();
     expect(prisma.dlpUnmaskEvent.create).not.toHaveBeenCalled();
   });
 });

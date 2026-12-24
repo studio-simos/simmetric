@@ -17,8 +17,9 @@
  *   4. explicit owner/author check (`chat.createdBy === req.userId`, NULL
  *      fails closed, no admin bypass) → generic 403;
  *   5. DLP_ENABLED → generic 403;
- *   6. reveal-time local non-`:cloud` destination → generic 403;
- *   7. message exists in this chat/org and is not soft-deleted → 404;
+ *   6. message exists in this chat/org and is not soft-deleted → 404;
+ *   7. reveal-time local non-`:cloud` destination (effective turn selection
+ *      recorded on the message, fallback chat saved selection) → generic 403;
  *   8. all-or-nothing vault resolution for every requested placeholder → 404;
  *   9. primitive-only `chat_reveal` audit row (fail-open);
  *  10. `Cache-Control: no-store` + only the requested `{ placeholder, value }`.
@@ -39,7 +40,10 @@ import {
   isChatSecretOwner,
   isDlpEnabledForChatSecrets,
 } from "../services/chatSecretAccessService";
-import { isChatDestinationLocal } from "../services/chatDestinationService";
+import {
+  isChatDestinationLocal,
+  readSecretDestinationFromMetadata,
+} from "../services/chatDestinationService";
 import { resolveChatSecretValues } from "../services/chatSecretService";
 import { recordUnmaskEvent } from "../services/dlpUnmaskEventService";
 import prisma from "../utils/prisma";
@@ -113,13 +117,9 @@ router.post(
         return;
       }
 
-      // 6. Reveal-time destination (local, non-:cloud).
-      if (!(await isChatDestinationLocal(chat, req.userId!))) {
-        sendSecretRevealForbidden(res);
-        return;
-      }
-
-      // 7. Exact message in this chat/org, not soft-deleted.
+      // 6. Exact message in this chat/org, not soft-deleted. Loaded before the
+      // destination gate so WR-12 can evaluate the effective selection the
+      // turn recorded alongside its vault rows (fallback: chat saved selection).
       const message = await prisma.chatMessage.findFirst({
         where: {
           id: messageId,
@@ -130,6 +130,16 @@ router.post(
       });
       if (!message) {
         sendChatSecretNotFound(res);
+        return;
+      }
+
+      // 7. Reveal-time destination (local, non-:cloud) using the recorded
+      // turn selection when present.
+      const recordedSelection = readSecretDestinationFromMetadata(
+        (message as { metadata?: unknown }).metadata,
+      );
+      if (!(await isChatDestinationLocal(chat, req.userId!, recordedSelection))) {
+        sendSecretRevealForbidden(res);
         return;
       }
 

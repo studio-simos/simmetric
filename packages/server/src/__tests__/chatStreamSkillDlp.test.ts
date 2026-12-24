@@ -81,9 +81,12 @@ jest.mock("../services/dlpFilter", () => {
 });
 // Phase 281: DLP-enabled paths now resolve destination eligibility; this suite
 // is not about vaulting — force the non-local arm ([REDACTED]).
-jest.mock("../services/chatDestinationService", () => ({
-  isChatDestinationLocal: jest.fn().mockResolvedValue(false),
-}));
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return { ...actual, isChatDestinationLocal: jest.fn().mockResolvedValue(false) };
+});
 jest.mock("../filters/plugins/dlp", () => {
   // Real bypass readers (getDlpBypassRoles runs inline in handleChatStream);
   // neutralize the per-chat match buffer helpers the route imports.

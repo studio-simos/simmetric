@@ -24,7 +24,10 @@ import { getSetting } from "./systemConfigService";
 import { isChatDestinationLocal } from "./chatDestinationService";
 import { resolveWorkspaceRole } from "../middleware/rbac";
 import { getEffectivePermissions } from "../utils/auth";
-import type { ChatDestinationTarget } from "./chatDestinationService";
+import type {
+  ChatDestinationSelection,
+  ChatDestinationTarget,
+} from "./chatDestinationService";
 
 /** Chat fields needed by the reveal gate (owner + destination target). */
 export interface ChatSecretRevealChat extends ChatDestinationTarget {
@@ -37,6 +40,8 @@ export interface ChatSecretRevealAllowedInput {
   userId: string;
   workspaceId: string;
   user: unknown;
+  /** WR-12: effective turn selection recorded on the message (optional). */
+  selection?: ChatDestinationSelection;
 }
 
 /**
@@ -71,6 +76,26 @@ export async function isDlpEnabledForChatSecrets(): Promise<boolean> {
 }
 
 /**
+ * Owner/author AND `dlp:unmask` AND DLP enabled — the destination-independent
+ * gates. Exported so the chat-list revealability pass can check a per-message
+ * recorded selection (WR-12) without forking or skipping the base gates.
+ */
+export async function isChatSecretRevealBaseAllowed(
+  input: Omit<ChatSecretRevealAllowedInput, "selection">,
+): Promise<boolean> {
+  try {
+    const { chat, userId, workspaceId, user } = input;
+    if (!isChatSecretOwner(chat, userId)) return false;
+    if (!chat) return false;
+    if (!(await hasDlpUnmaskPermission(userId, workspaceId, user))) return false;
+    if (!(await isDlpEnabledForChatSecrets())) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Combined fail-closed revealability predicate: owner/author AND
  * `dlp:unmask` AND DLP enabled AND a local non-`:cloud` destination resolved
  * at evaluation time. Any thrown error is treated as false (deny).
@@ -79,12 +104,10 @@ export async function isChatSecretRevealAllowed(
   input: ChatSecretRevealAllowedInput,
 ): Promise<boolean> {
   try {
-    const { chat, userId, workspaceId, user } = input;
-    if (!isChatSecretOwner(chat, userId)) return false;
+    if (!(await isChatSecretRevealBaseAllowed(input))) return false;
+    const { chat, userId, selection } = input;
     if (!chat) return false;
-    if (!(await hasDlpUnmaskPermission(userId, workspaceId, user))) return false;
-    if (!(await isDlpEnabledForChatSecrets())) return false;
-    return await isChatDestinationLocal(chat, userId);
+    return await isChatDestinationLocal(chat, userId, selection);
   } catch {
     return false;
   }

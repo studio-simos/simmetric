@@ -16,7 +16,15 @@ import {
 import prisma from "../utils/prisma";
 import { parseMetadata } from "../utils/parseMetadata";
 import { logger } from "../utils/logger";
-import { isChatSecretRevealAllowed } from "../services/chatSecretAccessService";
+import {
+  isChatSecretRevealAllowed,
+  isChatSecretRevealBaseAllowed,
+} from "../services/chatSecretAccessService";
+import {
+  isChatDestinationLocal,
+  readSecretDestinationFromMetadata,
+  type ChatDestinationSelection,
+} from "../services/chatDestinationService";
 import { listChatSecretsByMessages } from "../services/chatSecretService";
 import { chatListQuerySchema, messagesQuerySchema } from "@simmetric-chat/shared";
 import {
@@ -270,19 +278,78 @@ router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Res
     // DLP_ENABLED + local non-:cloud destination); when it fails the vault is
     // never queried at all. Token/patternType only — never values, never
     // persisted into ChatMessage.metadata.
-    const revealAllowed = await isChatSecretRevealAllowed({
+    //
+    // WR-12: a turn run with a request-level provider/model override records
+    // that effective selection next to its vault rows. Evaluate destination
+    // per message with the recorded selection when present, falling back to
+    // the chat's saved selection; base gates are still required in every arm.
+    const storedSelections = new Map<string, ChatDestinationSelection | undefined>();
+    let hasStoredSelection = false;
+    for (const entry of parsedWithIds) {
+      const selection = readSecretDestinationFromMetadata(entry.metadata);
+      if (selection) {
+        hasStoredSelection = true;
+        storedSelections.set(entry.message.id, selection);
+      }
+    }
+    const chatLevelRevealAllowed = await isChatSecretRevealAllowed({
       chat,
       userId: req.userId!,
       workspaceId,
       user: req.user,
     });
-    const secretsByMessage = revealAllowed
+    let allowedMessageIds: Set<string> | null = null;
+    let shouldQueryVault = chatLevelRevealAllowed;
+    if (hasStoredSelection) {
+      if (chatLevelRevealAllowed) {
+        allowedMessageIds = new Set();
+      } else if (await isChatSecretRevealBaseAllowed({
+        chat,
+        userId: req.userId!,
+        workspaceId,
+        user: req.user,
+      })) {
+        allowedMessageIds = new Set();
+      }
+      if (allowedMessageIds) {
+        const destinationCache = new Map<string, Promise<boolean>>();
+        const isLocalSelection = (selection: ChatDestinationSelection) => {
+          const key = `${selection.providerId ?? ""}\u0000${selection.model ?? ""}`;
+          let cached = destinationCache.get(key);
+          if (!cached) {
+            cached = isChatDestinationLocal(chat, req.userId!, selection);
+            destinationCache.set(key, cached);
+          }
+          return cached;
+        };
+        for (const entry of parsedWithIds) {
+          const selection = storedSelections.get(entry.message.id);
+          if (
+            selection
+              ? await isLocalSelection(selection)
+              : chatLevelRevealAllowed
+          ) {
+            allowedMessageIds.add(entry.message.id);
+          }
+        }
+        shouldQueryVault = allowedMessageIds.size > 0;
+      }
+    }
+    const fetchedSecrets = shouldQueryVault
       ? await listChatSecretsByMessages(messages.map((m) => m.id), {
           organizationId: chat.organizationId || req.organizationId!,
           workspaceId,
           chatId,
         })
       : null;
+    const secretsByMessage =
+      fetchedSecrets && allowedMessageIds
+        ? new Map(
+            Array.from(fetchedSecrets.entries()).filter(([id]) =>
+              allowedMessageIds.has(id),
+            ),
+          )
+        : fetchedSecrets;
 
     const allIds = Array.from(new Set(parsedWithIds.flatMap((entry) => entry.ids)));
     const docs = allIds.length > 0

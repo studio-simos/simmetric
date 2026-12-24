@@ -91,10 +91,15 @@ jest.mock("../services/dlpPatternService", () => {
 });
 
 const mockIsChatDestinationLocal = jest.fn();
-jest.mock("../services/chatDestinationService", () => ({
-  __esModule: true,
-  isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
-}));
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return {
+    ...actual,
+    isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
+  };
+});
 
 jest.mock("../services/dlpFilter", () => {
   const actual = jest.requireActual("../services/dlpFilter");

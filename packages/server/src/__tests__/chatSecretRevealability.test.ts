@@ -68,10 +68,25 @@ jest.mock("../services/systemConfigService", () => ({
 const mockGetSetting = require("../services/systemConfigService").getSetting as jest.Mock;
 
 const mockIsChatSecretRevealAllowed = jest.fn();
+const mockIsChatSecretRevealBaseAllowed = jest.fn();
 jest.mock("../services/chatSecretAccessService", () => ({
   isChatSecretRevealAllowed: (...args: unknown[]) =>
     mockIsChatSecretRevealAllowed(...(args as [])),
+  isChatSecretRevealBaseAllowed: (...args: unknown[]) =>
+    mockIsChatSecretRevealBaseAllowed(...(args as [])),
 }));
+
+const mockIsChatDestinationLocal = jest.fn();
+jest.mock("../services/chatDestinationService", () => {
+  const actual = jest.requireActual(
+    "../services/chatDestinationService",
+  ) as Record<string, unknown>;
+  return {
+    ...actual,
+    isChatDestinationLocal: (...args: unknown[]) =>
+      mockIsChatDestinationLocal(...(args as [])),
+  };
+});
 
 const mockListChatSecretsByMessages = jest.fn();
 jest.mock("../services/chatSecretService", () => ({
@@ -132,6 +147,8 @@ beforeEach(() => {
   mockResolveWorkspaceRole.mockImplementation(async () => workspaceRole);
   mockGetSetting.mockResolvedValue({ value: "explicit" });
   mockIsChatSecretRevealAllowed.mockResolvedValue(true);
+  mockIsChatSecretRevealBaseAllowed.mockResolvedValue(true);
+  mockIsChatDestinationLocal.mockResolvedValue(true);
   mockListChatSecretsByMessages.mockResolvedValue(new Map());
 
   (mockPrisma.workspaceAccess.findFirst as jest.Mock).mockResolvedValue(null);
@@ -206,6 +223,57 @@ describe("GET /messages — response-only metadata.revealableSecrets (D-06/D-10)
       expect(mockListChatSecretsByMessages).not.toHaveBeenCalled();
     },
   );
+
+  it("attaches revealableSecrets using the recorded per-message selection when the chat-level gate is cloud (WR-12)", async () => {
+    mockIsChatSecretRevealAllowed.mockResolvedValue(false);
+    mockIsChatSecretRevealBaseAllowed.mockResolvedValue(true);
+    mockIsChatDestinationLocal.mockImplementation(
+      async (_chat: unknown, _user: unknown, selection?: { model?: string | null }) =>
+        selection?.model === "llama3",
+    );
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      messageRow(
+        "m1",
+        "2026-01-01T00:00:00Z",
+        JSON.stringify({ secretDestination: { providerId: null, model: "llama3" } }),
+      ),
+    ]);
+    mockListChatSecretsByMessages.mockResolvedValue(
+      new Map([["m1", [{ placeholder: "[SECRET_1]", patternType: "api_key" }]]]),
+    );
+
+    const res = await request(buildApp()).get(pageUrl());
+
+    expect(res.status).toBe(200);
+    expect(mockIsChatSecretRevealBaseAllowed).toHaveBeenCalledTimes(1);
+    expect(mockIsChatDestinationLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ id: CHAT_ID }),
+      USER_ID,
+      { providerId: null, model: "llama3" },
+    );
+    expect(res.body[0].metadata).toEqual({
+      secretDestination: { providerId: null, model: "llama3" },
+      revealableSecrets: [{ placeholder: "[SECRET_1]", patternType: "api_key" }],
+    });
+  });
+
+  it("hides revealableSecrets when the recorded selection resolves cloud even if the chat gate passes (WR-12 inverse)", async () => {
+    mockIsChatSecretRevealAllowed.mockResolvedValue(true);
+    mockIsChatDestinationLocal.mockResolvedValue(false);
+    (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
+      messageRow(
+        "m1",
+        "2026-01-01T00:00:00Z",
+        JSON.stringify({ secretDestination: { providerId: null, model: "llama3:cloud" } }),
+      ),
+    ]);
+
+    const res = await request(buildApp()).get(pageUrl());
+
+    expect(res.status).toBe(200);
+    expect(res.body[0].metadata).not.toHaveProperty("revealableSecrets");
+    expect(mockListChatSecretsByMessages).not.toHaveBeenCalled();
+  });
 
   it("queries the vault only for the returned page message ids (one batch query)", async () => {
     (mockPrisma.chatMessage.findMany as jest.Mock).mockResolvedValue([
