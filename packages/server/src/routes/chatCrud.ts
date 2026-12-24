@@ -260,8 +260,11 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
       where: { id: messageId },
     });
     // T-185-10 org assertion (Pitfall-2 grep-gate, option b): cross-org
-    // message hides as 404 — fail-closed.
-    if (!message || message.chatId !== chatId || message.organizationId !== req.organizationId) {
+    // message hides as 404 — fail-closed. Compare against the chat's owning
+    // org (the resolved, accessible chat) so a platform admin acting
+    // cross-org edits the chat's own tenant and never an unrelated message.
+    const chatOrganizationId = chat.organizationId || req.organizationId!;
+    if (!message || message.chatId !== chatId || message.organizationId !== chatOrganizationId) {
       res.status(404).json({ error: "Message not found" });
       return;
     }
@@ -313,7 +316,9 @@ router.put("/:workspaceId/chats/:chatId/messages/:messageId", requireWorkspaceWr
       if (entries.length > 0) {
         await tx.chatSecret.createMany({
           data: entries.map((entry) => ({
-            organizationId: req.organizationId!,
+            // WR-01: stamp the chat's owning org, matching every other vault
+            // write site (tenantDataPurger deletes chat_secret by org).
+            organizationId: chatOrganizationId,
             workspaceId,
             chatId,
             messageId,

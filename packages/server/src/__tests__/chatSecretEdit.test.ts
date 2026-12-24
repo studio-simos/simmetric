@@ -312,6 +312,28 @@ describe("PUT edits — local owner vault-eligible edit (D-05/D-12)", () => {
     expect(indexChatMessageVector).toHaveBeenCalledWith(MESSAGE_ID);
   });
 
+  it("stamps vault rows with the chat's owning organization, not the actor's membership org (WR-01)", async () => {
+    const ACTOR_ORG = "00000000-0000-0000-0000-000000000099";
+    seedEdit();
+    (prisma.organizationMember.findFirst as jest.Mock).mockResolvedValue({ organizationId: ACTOR_ORG });
+    const raw = `Scrivi a ${SENTINEL} oggi.`;
+
+    const res = await editMessage(raw);
+    expect(res.status).toBe(200);
+
+    const createManyCall = (prisma.chatSecret.createMany as jest.Mock).mock.calls[0]?.[0] as {
+      data: Array<{ organizationId: string; workspaceId: string; chatId: string; messageId: string }>;
+    };
+    expect(createManyCall.data).toHaveLength(1);
+    expect(createManyCall.data[0]).toMatchObject({
+      organizationId: ORG_ID,
+      workspaceId: WORKSPACE_ID,
+      chatId: CHAT_ID,
+      messageId: MESSAGE_ID,
+    });
+    expect(createManyCall.data[0]!.organizationId).not.toBe(ACTOR_ORG);
+  });
+
   it("literal [SECRET_1] in the edited text forces the allocated token to [SECRET_2]", async () => {
     seedEdit();
     const raw = `Ho [SECRET_1] e poi ${SENTINEL}`;
