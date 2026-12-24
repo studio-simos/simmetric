@@ -379,6 +379,54 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
     ]);
   });
 
+  it("holds every unresolved prefix occurrence, not only the last (CR-01)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "aws_custom", regex: /AKIA[A-Z0-9]+:/g },
+    ];
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    const p1 = scanner.push("AKIA123AKIA456X");
+    expect(p1.safePrefix).toBe("");
+    expect(p1.remaining).toBe("AKIA123AKIA456X");
+
+    const p2 = scanner.push(":foo");
+    expect(p2.safePrefix).toBe("[SECRET_1]foo");
+    expect(p2.remaining).toBe("");
+    expect(scanner.entries()).toEqual([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "aws_custom",
+        original: "AKIA123AKIA456X:",
+        occurrences: 1,
+      },
+    ]);
+  });
+
+  it("holds an earlier prefix occurrence when a later one already terminates (CR-01)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "password_token", regex: /password=[^\s]+!/g },
+    ];
+    const scanner = createStreamingSecretScanner({
+      patterns,
+      allowVault: true,
+    });
+
+    const p1 = scanner.push("password=abcpassword=defX");
+    expect(p1.safePrefix).toBe("");
+    expect(p1.remaining).toBe("password=abcpassword=defX");
+
+    const p2 = scanner.push("!");
+    expect(p2.safePrefix).toBe("");
+    expect(p2.remaining).toBe("password=abcpassword=defX!");
+
+    const flushed = scanner.flush();
+    expect(flushed.text).toBe("[SECRET_1]");
+    expect(scanner.entries()[0]?.original).toBe("password=abcpassword=defX!");
+  });
+
   it("fails closed for an unbounded custom pattern with no derivable prefix", () => {
     // /Q[A-Z]+/ has only one leading literal (no >=2 literal prefix) and an
     // unbounded quantifier — the scanner must hold the whole pending buffer

@@ -854,17 +854,26 @@ function buildCustomProfile(pattern: ScanPattern): CustomProfile {
   };
 }
 
-function lastPrefixIndex(profile: CustomProfile, buffer: string): number {
+/**
+ * Earliest literal-prefix occurrence whose sticky match is still unresolved.
+ * Evaluates EVERY occurrence (not only the last): an earlier prefix that can
+ * still grow into a complete match must be held too, otherwise a later prefix
+ * would let maskChatSecrets emit the earlier fragment raw (CR-01).
+ */
+function firstUnresolvedPrefixIndex(
+  profile: CustomProfile,
+  buffer: string,
+): number {
   const re = profile.prefixSearch;
   if (!re) return -1;
   re.lastIndex = 0;
-  let last = -1;
   let match: RegExpExecArray | null;
   while ((match = re.exec(buffer)) !== null) {
-    last = match.index;
+    const idx = match.index;
+    if (isUnresolvedOccurrence(profile, buffer.slice(idx))) return idx;
     if (match[0].length === 0) re.lastIndex += 1;
   }
-  return last;
+  return -1;
 }
 
 function partialPrefixStart(
@@ -909,12 +918,9 @@ function customHoldStart(profile: CustomProfile, buffer: string): number {
   }
   if (profile.literalPrefix) {
     let hold = buffer.length;
-    const idx = lastPrefixIndex(profile, buffer);
+    const idx = firstUnresolvedPrefixIndex(profile, buffer);
     if (idx >= 0) {
-      const suffix = buffer.slice(idx);
-      if (isUnresolvedOccurrence(profile, suffix)) {
-        hold = Math.min(hold, idx);
-      }
+      hold = Math.min(hold, idx);
     }
     const partial = partialPrefixStart(
       buffer,
