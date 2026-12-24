@@ -202,7 +202,35 @@ export function maskChatSecrets(
   allocator: SecretAllocator | null,
   opts: MaskChatSecretsOptions,
 ): MaskChatSecretsResult {
+  return maskChatSecretsWithPrefix(
+    text,
+    text.length,
+    patterns,
+    allocator,
+    opts,
+  );
+}
+
+/**
+ * Mask only the first `keepLength` code units of `text`, leaving the trailing
+ * lookahead untouched and returned only as a prefix-sized masked string.
+ *
+ * WR-13: the streaming scanner evaluates the mask pass on `safeChunk` plus the
+ * first held code point. A match that lies entirely inside the emitted prefix
+ * is masked; a match that reaches into the held lookahead is left raw (it will
+ * be decided by the next push/flush). This keeps right-edge assertions (`\b`,
+ * negative lookahead/lookbehind) evaluated against the real next character
+ * instead of a phantom end-of-string.
+ */
+function maskChatSecretsWithPrefix(
+  text: string,
+  keepLength: number,
+  patterns: ScanPattern[],
+  allocator: SecretAllocator | null,
+  opts: MaskChatSecretsOptions,
+): MaskChatSecretsResult {
   let maskedText = text;
+  let boundary = Math.max(0, Math.min(keepLength, text.length));
   const matches: ChatSecretMaskMatch[] = [];
   const countMap = new Map<string, number>();
   const touched = new Map<string, ChatSecretEntry>();
@@ -213,10 +241,19 @@ export function maskChatSecrets(
     // is masked and a regex stored without `g` cannot leave later matches raw.
     const regex = normalizeScanPatternRegex(pattern.regex);
     regex.lastIndex = 0;
-    maskedText = maskedText.replace(regex, (match: string) => {
+    const currentBoundary = boundary;
+    let delta = 0;
+    maskedText = maskedText.replace(regex, (...args: unknown[]) => {
+      const match = args[0] as string;
       if (match.length === 0) return "";
+      const offsetArg = args[args.length - 2];
+      const offset = typeof offsetArg === "number" ? offsetArg : 0;
+      // A match reaching into the held lookahead is not part of the prefix
+      // being emitted — leave it raw for the next push/flush.
+      if (offset + match.length > currentBoundary) return match;
       matches.push({ type: pattern.type, index: 0, length: match.length });
       countMap.set(pattern.type, (countMap.get(pattern.type) ?? 0) + 1);
+      let replacement = pattern.replacement ?? "[REDACTED]";
       if (opts.allowVault && allocator) {
         const allocation = allocator.next(pattern.type, match);
         if (allocation) {
@@ -235,18 +272,18 @@ export function maskChatSecrets(
           }
           // Function replacer: the token is returned literally (no `$&`/`$1`
           // interpretation) and the replaced output is never re-scanned.
-          return allocation.placeholder;
+          replacement = allocation.placeholder;
         }
-        // Allocation exhausted — fail closed to the irreversible replacement.
-        return pattern.replacement ?? "[REDACTED]";
       }
-      return pattern.replacement ?? "[REDACTED]";
+      delta += replacement.length - match.length;
+      return replacement;
     });
     regex.lastIndex = 0;
+    boundary = currentBoundary + delta;
   }
 
   return {
-    maskedText,
+    maskedText: maskedText.slice(0, boundary),
     entries: touchedOrder.map((key) => {
       const entry = touched.get(key) as ChatSecretEntry;
       return { ...entry };
@@ -344,6 +381,20 @@ function isUnicodeWordAt(buffer: string, index: number): boolean {
 function holdFromPartialPrefix(buffer: string, index: number): number {
   if (index === 0 || !isAsciiWordAt(buffer, index - 1)) return index;
   return index - 1;
+}
+
+/** Move an index back by one full code point (never splits a surrogate pair). */
+function backOneCodePoint(text: string, index: number): number {
+  if (index <= 0) return 0;
+  let next = index - 1;
+  if (next > 0) {
+    const unit = text.charCodeAt(next);
+    const prev = text.charCodeAt(next - 1);
+    if (unit >= 0xdc00 && unit <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+      next -= 1;
+    }
+  }
+  return next;
 }
 
 /** Scan backward over full code points while charTest matches; returns the run start. */
@@ -1619,6 +1670,16 @@ export function createStreamingSecretScanner(
         nextUnit <= 0xdfff
       ) {
         safeEnd -= 1;
+      } else if (nextUnit >= 0xd800 && nextUnit <= 0xdbff) {
+        // WR-13: an unpaired high surrogate could pair with the next chunk
+        // into an astral code point (\p{L}), so it must not act as the
+        // lookahead terminator of a match ending at the boundary. Hold the
+        // preceding code point as real lookahead instead.
+        const following =
+          safeEnd + 1 < buffer.length ? buffer.charCodeAt(safeEnd + 1) : -1;
+        if (!(following >= 0xdc00 && following <= 0xdfff)) {
+          safeEnd = backOneCodePoint(buffer, safeEnd);
+        }
       }
     } else if (safeEnd >= buffer.length && buffer.length > 0) {
       const lastUnit = buffer.charCodeAt(buffer.length - 1);
@@ -1630,6 +1691,17 @@ export function createStreamingSecretScanner(
     return safeEnd;
   }
 
+  /** First full code point of held text, used as WR-13 lookahead context. */
+  function nextCodePointPrefix(text: string): string {
+    if (text.length === 0) return "";
+    const first = text.charCodeAt(0);
+    if (first >= 0xd800 && first <= 0xdbff && text.length > 1) {
+      const second = text.charCodeAt(1);
+      if (second >= 0xdc00 && second <= 0xdfff) return text.slice(0, 2);
+    }
+    return text.slice(0, 1);
+  }
+
   function push(chunk: string): StreamingSecretPushResult {
     buffer += chunk;
     const safeEnd = computeSafeEnd();
@@ -1639,9 +1711,20 @@ export function createStreamingSecretScanner(
     if (safeChunk.length === 0) {
       return { safePrefix: "", remaining, matches: [] };
     }
-    const masked = maskChatSecrets(safeChunk, patterns, allocator, {
-      allowVault,
-    });
+    // WR-13: mask with the first held code point as lookahead so right-edge
+    // assertions see the real next character instead of a phantom end-of-
+    // string (a value that the full-text pass does not mask must stay raw).
+    const lookahead = nextCodePointPrefix(remaining);
+    const masked =
+      lookahead.length > 0
+        ? maskChatSecretsWithPrefix(
+            safeChunk + lookahead,
+            safeChunk.length,
+            patterns,
+            allocator,
+            { allowVault },
+          )
+        : maskChatSecrets(safeChunk, patterns, allocator, { allowVault });
     return {
       safePrefix: masked.maskedText,
       remaining,

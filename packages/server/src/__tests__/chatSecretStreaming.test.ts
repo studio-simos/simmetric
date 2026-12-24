@@ -484,6 +484,53 @@ describe("chatSecretStreaming — boundary-aware builtin holdback (WR-07)", () =
       });
     }
   });
+
+  it("does not fabricate a match when a word character terminates the value (WR-13)", () => {
+    const samples: Array<{ type: string; text: string }> = [
+      { type: "credit_card", text: "4111111111111111a" },
+      { type: "credit_card", text: "4111111111111111\u{10400}" },
+      { type: "api_key", text: "sk-" + "A".repeat(32) + "_" },
+      { type: "aws_key", text: "x AKIA" + "A".repeat(16) + "y" },
+      { type: "ssn", text: "123-45-6789a" },
+      { type: "eu_phone", text: "1234567890a" },
+      { type: "iban", text: "AB1234567890123456a" },
+      { type: "it_vat_iva", text: "Partita IVA 12345678901a" },
+      { type: "it_codice_fiscale", text: "ABCDEF12G34H567a" },
+    ];
+    for (const { type, text } of samples) {
+      const patterns = [patternOf(type)];
+      const full = maskChatSecrets(text, patterns, createSecretAllocator({ patterns }), {
+        allowVault: true,
+      });
+      // Single push must agree with full-text masking (no fabricated secret).
+      const single = createStreamingSecretScanner({ patterns, allowVault: true });
+      const singleRun = runStream(single, [text]);
+      expect({ type, single: singleRun.output, entries: single.entries() }).toEqual({
+        type,
+        single: full.maskedText,
+        entries: [],
+      });
+      // Every split point must also agree with full-text masking.
+      for (let split = 0; split <= text.length; split++) {
+        const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+        const { output } = runStream(scanner, [text.slice(0, split), text.slice(split)]);
+        expect({ type, split, output, entries: scanner.entries() }).toEqual({
+          type,
+          split,
+          output: full.maskedText,
+          entries: full.entries,
+        });
+      }
+      // Per-character streaming must agree too.
+      const perChar = createStreamingSecretScanner({ patterns, allowVault: true });
+      const perCharOut = runStream(perChar, Array.from(text));
+      expect({ type, output: perCharOut.output, entries: perChar.entries() }).toEqual({
+        type,
+        output: full.maskedText,
+        entries: full.entries,
+      });
+    }
+  });
 });
 
 describe("chatSecretStreaming — custom pattern holdback", () => {
