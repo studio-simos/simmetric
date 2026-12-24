@@ -525,6 +525,8 @@ export function ChatView({
   const displayMessages = reconcileAdoptedMessages(
     threadId === undefined ? localMessages : messages,
   );
+  // D-10: a new turn or a streaming transition clears any open secret reveal.
+  const secretResetKey = `${displayMessages[displayMessages.length - 1]?.id ?? ""}:${sendChat.isStreaming ? "streaming" : "idle"}`;
   // D-01: an optimistic/streaming/seeded turn must stay visible through id
   // adoption; LoadingState may only cover a cold history load.
   const hasVisibleTurn =
@@ -914,6 +916,9 @@ export function ChatView({
                     <ChatMessageItem
                       message={entry.message}
                       onSelectPrivacy={openPrivacyFor}
+                      {...(workspaceId !== null ? { workspaceId } : {})}
+                      {...(threadId !== undefined ? { chatId: threadId } : {})}
+                      resetKey={secretResetKey}
                       {...(highlightedMessageId === entry.message.id
                         ? { highlighted: true }
                         : {})}

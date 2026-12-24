@@ -3,7 +3,8 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
+import { CHAT_SECRET_PLACEHOLDER_PATTERN } from "@simmetric-chat/shared";
 import { AlertCircle, Check, Copy, Paperclip, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -13,6 +14,12 @@ import { cn } from "@/lib/utils";
 import { ChatCitations } from "./chat-citations";
 import { ChatCostBadge } from "./chat-cost-badge";
 import { ChatPrivacyBadge } from "./chat-privacy-badge";
+import {
+  ChatSecretChip,
+  ChatSecretProvider,
+  decorateRevealableTokens,
+  splitSecretSegments,
+} from "./chat-secret-chip";
 import { DlpNotice } from "./dlp-notice";
 import { Markdown } from "./markdown";
 import { SimmetricLogo } from "./simmetric-logo";
@@ -67,22 +74,44 @@ function formatTime(iso: string, locale: string): string | null {
   return new Date(ts).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
 }
 
+function buildRevealableMap(message: ChatMessage): Map<string, string> {
+  const revealable = new Map<string, string>();
+  for (const secret of message.metadata?.revealableSecrets ?? []) {
+    // Only valid chat-secret placeholder tokens can become actionable chips.
+    if (CHAT_SECRET_PLACEHOLDER_PATTERN.test(secret.placeholder)) {
+      revealable.set(secret.placeholder, secret.patternType);
+    }
+  }
+  return revealable;
+}
+
 export function ChatMessageItem({
   message,
   onRetry,
   onSelectPrivacy,
   highlighted,
+  workspaceId,
+  chatId,
+  resetKey,
 }: {
   message: ChatMessage;
   onRetry?: () => void;
   onSelectPrivacy?: (message: ChatMessage) => void;
   highlighted?: boolean;
+  workspaceId?: string;
+  chatId?: string;
+  resetKey?: string;
 }) {
   const { t, i18n } = useTranslation();
   const [copied, setCopied] = useState(false);
   // The conditional spread keeps `exactOptionalPropertyTypes` honest: an
   // absent handler is an absent prop, never `onSelect={undefined}`.
   const privacyProps = onSelectPrivacy ? { onSelect: () => onSelectPrivacy(message) } : {};
+  const revealable = buildRevealableMap(message);
+  const revealContext =
+    workspaceId !== undefined && chatId !== undefined && revealable.size > 0
+      ? { workspaceId, chatId, revealable }
+      : null;
 
   if (message.role === "user") {
     const attachedIds = message.metadata?.attachedDocumentIds;
@@ -98,7 +127,24 @@ export function ChatMessageItem({
         )}
       >
         <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl bg-bubble px-5 py-2.5 text-bubble-foreground">
-          {message.content}
+          {revealContext
+            ? splitSecretSegments(message.content, revealContext.revealable).map(
+                (segment, index) =>
+                  segment.kind === "secret" ? (
+                    <ChatSecretChip
+                      key={`${segment.placeholder}-${index}`}
+                      workspaceId={revealContext.workspaceId}
+                      chatId={revealContext.chatId}
+                      messageId={message.id}
+                      placeholder={segment.placeholder}
+                      patternType={segment.patternType}
+                      {...(resetKey !== undefined ? { resetKey } : {})}
+                    />
+                  ) : (
+                    <Fragment key={`text-${index}`}>{segment.text}</Fragment>
+                  ),
+              )
+            : message.content}
         </div>
         {hasAttachedArray ? (
           <div className="flex flex-wrap items-center justify-end gap-1">
@@ -145,7 +191,26 @@ export function ChatMessageItem({
       <SimmetricLogo className="mt-0.5 h-8 w-8" />
       <div className="min-w-0 flex-1">
         {streaming && !message.content ? <TypingIndicator /> : null}
-        {message.content ? <Markdown content={message.content} /> : null}
+        {message.content ? (
+          revealContext ? (
+            <ChatSecretProvider
+              workspaceId={revealContext.workspaceId}
+              chatId={revealContext.chatId}
+              messageId={message.id}
+              revealable={revealContext.revealable}
+              {...(resetKey !== undefined ? { resetKey } : {})}
+            >
+              <Markdown
+                content={decorateRevealableTokens(
+                  message.content,
+                  revealContext.revealable,
+                )}
+              />
+            </ChatSecretProvider>
+          ) : (
+            <Markdown content={message.content} />
+          )
+        ) : null}
         <ChatCitations sources={message.metadata?.sources ?? []} />
         <DlpNotice matches={message.metadata?.dlpMatches} />
         {streaming && message.content ? (
