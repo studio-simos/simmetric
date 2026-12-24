@@ -277,6 +277,8 @@ const ALLOWLIST_RAW = {
   'packages/shared/src/constants/license.ts': 'the tier catalog: FEATURE_FLAGS + community/enterprise defaults',
   'packages/shared/src/constants/permissions.ts': 'permission + menu catalog (incl. webstudio:read/write and webStudio — TB-08)',
   'packages/shared/src/schemas/index.ts': 'knip-barrel notes naming the plugin contract consumers',
+  'packages/shared/src/schemas/envEditor.schema.ts':
+    'env key classification table must cover the WEBSTUDIO_* keys documented in .env.example (deployment contract)',
   'packages/shared/src/schemas/plugin.schema.ts': 'THE plugin contract: PluginContext, EnterprisePlugin/SaaSPlugin/WebStudioPlugin',
   'packages/shared/src/schemas/widget.schema.ts': 'white_label field on the widget settings schema (enterprise-gated)',
 

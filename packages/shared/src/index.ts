@@ -45,3 +45,13 @@ export * from "./utils/formatSpend";
 export { loadRootEnv, findRepoRoot, resolveRootEnvPath } from "./config/loadEnv";
 export type { RootEnvResult } from "./config/loadEnv";
 
+// Phase 282 (CFG-01, D-06) — pure loader-grammar parser and deterministic
+// value serializer reused by the atomic .env writer (no node:fs here).
+export {
+  EnvValueSerializationError,
+  parseEnvContent,
+  parseEnvLine,
+  serializeEnvValue,
+  formatEnvAssignment,
+} from "./config/envFileFormat";
+

@@ -631,3 +631,30 @@ export {
 } from "./runtimeSettings.schema";
 export type { RuntimeSettingKey } from "./runtimeSettings.schema";
 
+// Phase 282 (CFG-01, D-03) — single .env key classification, editable
+// allowlist, per-key validators and the write/response contracts.
+export {
+  ENV_EDITOR_CLASSES,
+  EDITABLE_ENV_KEYS,
+  ENV_ALWAYS_READONLY_KEYS,
+  ENV_EDITOR_KEYS,
+  ENV_EDITOR_CLASSIFICATION,
+  ENV_KEY_VALIDATORS,
+  ENV_MASK,
+  ENV_EDITOR_ERROR_CODES,
+  envUpdateBodySchema,
+  isEditableEnvKey,
+  validateEditableEnvValue,
+  validateEnvUpdateMap,
+  isEditorUnavailableReason,
+} from "./envEditor.schema";
+export type {
+  EnvEditorClass,
+  EditableEnvKey,
+  EnvEditorKey,
+  EditorUnavailableReason,
+  SystemEnvEntry,
+  SystemEnvResponse,
+  EnvUpdateResponse,
+} from "./envEditor.schema";
+
