@@ -1649,62 +1649,86 @@ export function createStreamingSecretScanner(
       safeEnd = backOneCodePoint(buffer, safeEnd);
     }
 
-    // A complete private-key block is atomic: never let another detector's
-    // holdback cut inside it.
-    const privateKeySpans = findPrivateKeySpans(buffer);
-    for (const span of privateKeySpans) {
-      if (safeEnd > span.start && safeEnd < span.end) {
-        safeEnd = span.start;
-      }
-    }
+    // Complete-span protection and UTF-16 discipline must hold together:
+    // - a complete private-key block is atomic: never let another detector's
+    //   holdback cut inside it;
+    // - never cut through a match that is already complete in the buffer
+    //   (e.g. a context-blind digit-run holdback landing inside a terminated
+    //   api_key);
+    // - never split a surrogate pair at the boundary, and never let an
+    //   unpaired high surrogate act as the lookahead terminator of a match
+    //   ending at the boundary (WR-13).
+    // UTF-16 back-offs move the boundary backward and can land inside a
+    // complete span (CR-08), while pulling back to a span start can in turn
+    // land on a surrogate boundary. Every adjustment only moves safeEnd
+    // backward, so iterate to a fixed point.
+    let completeSpans: Array<{ start: number; end: number }> | null = null;
+    let previousEnd = -1;
+    let guard = 0;
+    while (safeEnd !== previousEnd && guard++ < 1000) {
+      previousEnd = safeEnd;
 
-    // Never cut through a match that is already complete in the buffer
-    // (e.g. a context-blind digit-run holdback landing inside a terminated
-    // api_key). Move the boundary back to the earliest intersected match.
-    if (safeEnd > 0) {
-      const spans = collectMatchSpans();
-      let changed = true;
-      let guard = 0;
-      while (changed && guard++ < 1000) {
-        changed = false;
-        for (const span of spans) {
-          if (span.start < safeEnd && span.end > safeEnd) {
-            safeEnd = span.start;
-            changed = true;
+      if (safeEnd > 0 && safeEnd < buffer.length) {
+        const prevUnit = buffer.charCodeAt(safeEnd - 1);
+        const nextUnit = buffer.charCodeAt(safeEnd);
+        if (
+          prevUnit >= 0xd800 &&
+          prevUnit <= 0xdbff &&
+          nextUnit >= 0xdc00 &&
+          nextUnit <= 0xdfff
+        ) {
+          safeEnd -= 1;
+        } else if (nextUnit >= 0xd800 && nextUnit <= 0xdbff) {
+          // WR-13: an unpaired high surrogate could pair with the next chunk
+          // into an astral code point (\p{L}), so it must not act as the
+          // lookahead terminator of a match ending at the boundary. Hold the
+          // preceding code point as real lookahead instead.
+          const following =
+            safeEnd + 1 < buffer.length ? buffer.charCodeAt(safeEnd + 1) : -1;
+          if (!(following >= 0xdc00 && following <= 0xdfff)) {
+            safeEnd = backOneCodePoint(buffer, safeEnd);
           }
         }
-      }
-    }
-
-    // UTF-16 discipline: never split a surrogate pair at the boundary.
-    // Moving backward keeps both code units in the held tail (and guarantees
-    // the boundary cannot enter a match); a trailing lone high surrogate is
-    // held for the next chunk.
-    if (safeEnd > 0 && safeEnd < buffer.length) {
-      const prevUnit = buffer.charCodeAt(safeEnd - 1);
-      const nextUnit = buffer.charCodeAt(safeEnd);
-      if (
-        prevUnit >= 0xd800 &&
-        prevUnit <= 0xdbff &&
-        nextUnit >= 0xdc00 &&
-        nextUnit <= 0xdfff
-      ) {
-        safeEnd -= 1;
-      } else if (nextUnit >= 0xd800 && nextUnit <= 0xdbff) {
-        // WR-13: an unpaired high surrogate could pair with the next chunk
-        // into an astral code point (\p{L}), so it must not act as the
-        // lookahead terminator of a match ending at the boundary. Hold the
-        // preceding code point as real lookahead instead.
-        const following =
-          safeEnd + 1 < buffer.length ? buffer.charCodeAt(safeEnd + 1) : -1;
-        if (!(following >= 0xdc00 && following <= 0xdfff)) {
-          safeEnd = backOneCodePoint(buffer, safeEnd);
+      } else if (safeEnd >= buffer.length && buffer.length > 0) {
+        // A trailing lone high surrogate is held for the next chunk.
+        const lastUnit = buffer.charCodeAt(buffer.length - 1);
+        if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+          safeEnd = buffer.length - 1;
         }
       }
-    } else if (safeEnd >= buffer.length && buffer.length > 0) {
-      const lastUnit = buffer.charCodeAt(buffer.length - 1);
-      if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
-        safeEnd = buffer.length - 1;
+
+      if (safeEnd > 0) {
+        if (!completeSpans) {
+          completeSpans = [
+            ...findPrivateKeySpans(buffer),
+            ...collectMatchSpans(),
+          ];
+        }
+        let changed = true;
+        let spanGuard = 0;
+        while (changed && spanGuard++ < 1000) {
+          changed = false;
+          for (const span of completeSpans) {
+            if (span.start < safeEnd && span.end > safeEnd) {
+              let cut = span.start;
+              // Pulling back to a span start must not split a surrogate pair.
+              if (cut > 0 && cut < buffer.length) {
+                const before = buffer.charCodeAt(cut - 1);
+                const at = buffer.charCodeAt(cut);
+                if (
+                  before >= 0xd800 &&
+                  before <= 0xdbff &&
+                  at >= 0xdc00 &&
+                  at <= 0xdfff
+                ) {
+                  cut -= 1;
+                }
+              }
+              safeEnd = cut;
+              changed = true;
+            }
+          }
+        }
       }
     }
 

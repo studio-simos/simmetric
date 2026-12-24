@@ -958,6 +958,174 @@ describe("chatSecretStreaming — custom named capture groups (CR-07)", () => {
   });
 });
 
+describe("chatSecretStreaming — unpaired high surrogate holds complete matches (CR-08)", () => {
+  function patternOf(type: string): ScanPattern {
+    const raw = DLP_PATTERNS.find((pattern) => pattern.type === type);
+    if (!raw) throw new Error(`missing builtin pattern ${type}`);
+    return { type: raw.type, regex: new RegExp(raw.regex.source, raw.regex.flags) };
+  }
+
+  const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----";
+  const samples: Array<{ type: string; secret: string }> = [
+    { type: "api_key", secret: "sk-" + "A".repeat(32) },
+    { type: "email", secret: "alice.smith@example.com" },
+    { type: "credit_card", secret: "4111111111111111" },
+    { type: "ssn", secret: "123-45-6789" },
+    { type: "aws_key", secret: "AKIA" + "A".repeat(16) },
+    { type: "private_key", secret: pem },
+    { type: "it_vat_iva", secret: "Partita IVA 12345678901" },
+    { type: "it_codice_fiscale", secret: "ABCDEF12G34H567Z" },
+    { type: "iban", secret: "AB1234567890123456" },
+    { type: "eu_phone", secret: "1234567890" },
+  ];
+
+  it("masks every builtin for trailing and mid-buffer unpaired high surrogates", () => {
+    for (const { type, secret } of samples) {
+      const patterns = [patternOf(type)];
+      for (const [label, raw, suffix] of [
+        ["trailing", `${secret}\uD800`, ""],
+        ["middle", `${secret}\uD800 tail`, " tail"],
+      ] as const) {
+        const full = maskChatSecrets(
+          raw,
+          patterns,
+          createSecretAllocator({ patterns }),
+          { allowVault: true },
+        );
+        expect({ type, label, full: full.maskedText }).toEqual({
+          type,
+          label,
+          full: `[SECRET_1]\uD800${suffix}`,
+        });
+
+        const single = createStreamingSecretScanner({ patterns, allowVault: true });
+        const singleRun = runStream(single, [raw]);
+        expect({
+          type,
+          label,
+          mode: "single",
+          output: singleRun.output,
+          entries: single.entries(),
+        }).toEqual({
+          type,
+          label,
+          mode: "single",
+          output: full.maskedText,
+          entries: full.entries,
+        });
+
+        for (let split = 0; split <= raw.length; split++) {
+          const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+          const { output } = runStream(scanner, [
+            raw.slice(0, split),
+            raw.slice(split),
+          ]);
+          expect({ type, label, split, output, entries: scanner.entries() }).toEqual({
+            type,
+            label,
+            split,
+            output: full.maskedText,
+            entries: full.entries,
+          });
+        }
+
+        const perChar = createStreamingSecretScanner({ patterns, allowVault: true });
+        const perCharRun = runStream(perChar, Array.from(raw));
+        expect({
+          type,
+          label,
+          mode: "perChar",
+          output: perCharRun.output,
+          entries: perChar.entries(),
+        }).toEqual({
+          type,
+          label,
+          mode: "perChar",
+          output: full.maskedText,
+          entries: full.entries,
+        });
+      }
+    }
+  });
+
+  it("holds a bounded custom match when an unpaired high surrogate follows it", () => {
+    const patterns: ScanPattern[] = [
+      { type: "custom_bounded", regex: /ZZ[0-9]{1}/g, replacement: "[REDACTED]" },
+    ];
+    const raw = "ZZ1\uD83Dab";
+    const full = maskChatSecrets(
+      raw,
+      patterns,
+      createSecretAllocator({ patterns }),
+      { allowVault: true },
+    );
+    expect(full.maskedText).toBe("[SECRET_1]\uD83Dab");
+
+    const single = createStreamingSecretScanner({ patterns, allowVault: true });
+    expect(runStream(single, [raw]).output).toBe(full.maskedText);
+    expect(single.entries()).toEqual(full.entries);
+
+    for (let split = 0; split <= raw.length; split++) {
+      const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+      const { output } = runStream(scanner, [
+        raw.slice(0, split),
+        raw.slice(split),
+      ]);
+      expect({ split, output, entries: scanner.entries() }).toEqual({
+        split,
+        output: full.maskedText,
+        entries: full.entries,
+      });
+    }
+
+    const perChar = createStreamingSecretScanner({ patterns, allowVault: true });
+    expect(runStream(perChar, Array.from(raw)).output).toBe(full.maskedText);
+
+    const redacted = createStreamingSecretScanner({ patterns, allowVault: false });
+    const redactedRun = runStream(redacted, [raw]);
+    expect(redactedRun.output).toBe("[REDACTED]\uD83Dab");
+    expect(redacted.entries()).toEqual([]);
+  });
+
+  it("holds a literal custom match when a bounded hold cuts at an unpaired high surrogate", () => {
+    // The bounded pattern's max-width hold lands exactly at the end of the
+    // literal match; UTF-16 back-off must not drop the boundary inside it.
+    const patterns: ScanPattern[] = [
+      { type: "custom_literal", regex: /TOKEN-[A-Z]+/g, replacement: "[REDACTED]" },
+      { type: "custom_bounded", regex: /ZZ[0-9]{1}/g, replacement: "[REDACTED]" },
+    ];
+    const raw = "TOKEN-ABC\uD83Dab";
+    const full = maskChatSecrets(
+      raw,
+      patterns,
+      createSecretAllocator({ patterns }),
+      { allowVault: true },
+    );
+    expect(full.maskedText).toBe("[SECRET_1]\uD83Dab");
+    expect(full.entries.map((entry) => entry.original)).toEqual(["TOKEN-ABC"]);
+
+    const single = createStreamingSecretScanner({ patterns, allowVault: true });
+    expect(runStream(single, [raw]).output).toBe(full.maskedText);
+    expect(single.entries()).toEqual(full.entries);
+
+    for (let split = 0; split <= raw.length; split++) {
+      const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+      const { output } = runStream(scanner, [
+        raw.slice(0, split),
+        raw.slice(split),
+      ]);
+      expect({ split, output, entries: scanner.entries() }).toEqual({
+        split,
+        output: full.maskedText,
+        entries: full.entries,
+      });
+    }
+
+    const perChar = createStreamingSecretScanner({ patterns, allowVault: true });
+    expect(runStream(perChar, Array.from(raw)).output).toBe(full.maskedText);
+  });
+});
+
 describe("chatSecretStreaming — thinking arm, determinism and UTF-16", () => {
   it("thinking-style scanner with allowVault=false returns [REDACTED] and no entries", () => {
     const apiKey = "sk-" + "Q7w8E9r0T1y2U3i4O5p6A7s8D9f0G1h2";
