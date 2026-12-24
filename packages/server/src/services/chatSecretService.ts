@@ -40,6 +40,9 @@ export interface ChatSecretScope {
   chatId: string;
 }
 
+/** Explicit org/workspace/chat scope for vault READS (WR-06). */
+export type ChatSecretReadScope = ChatSecretScope;
+
 /** Token/type-only projection returned by the list helper (no values). */
 export interface ChatSecretTokenView {
   placeholder: string;
@@ -116,11 +119,17 @@ export async function writeChatSecrets(
  */
 export async function listChatSecretsByMessages(
   messageIds: string[],
+  scope: ChatSecretReadScope,
 ): Promise<Map<string, ChatSecretTokenView[]>> {
   const grouped = new Map<string, ChatSecretTokenView[]>();
   if (messageIds.length === 0) return grouped;
   const rows = await prisma.chatSecret.findMany({
-    where: { messageId: { in: messageIds } },
+    where: {
+      messageId: { in: messageIds },
+      organizationId: scope.organizationId,
+      workspaceId: scope.workspaceId,
+      chatId: scope.chatId,
+    },
     select: { messageId: true, placeholder: true, patternType: true },
     orderBy: { placeholder: "asc" },
   });
@@ -134,15 +143,23 @@ export async function listChatSecretsByMessages(
 
 /**
  * Load the encrypted vault rows for an exact messageId + placeholder set
- * (reveal gate step 6). Scoped by the message — never a cross-chat lookup.
+ * (reveal gate step 6). Scoped by the message AND its owning chat/workspace/org
+ * — never a cross-chat or cross-tenant lookup (WR-06).
  */
 export async function findChatSecretRows(
   messageId: string,
   placeholders: string[],
+  scope: ChatSecretReadScope,
 ): Promise<ChatSecretRow[]> {
   if (placeholders.length === 0) return [];
   return prisma.chatSecret.findMany({
-    where: { messageId, placeholder: { in: placeholders } },
+    where: {
+      messageId,
+      placeholder: { in: placeholders },
+      organizationId: scope.organizationId,
+      workspaceId: scope.workspaceId,
+      chatId: scope.chatId,
+    },
     select: {
       placeholder: true,
       patternType: true,
@@ -165,10 +182,11 @@ export async function findChatSecretRows(
 export async function resolveChatSecretValues(
   messageId: string,
   placeholders: string[],
+  scope: ChatSecretReadScope,
 ): Promise<ResolvedChatSecret[] | null> {
   const unique = Array.from(new Set(placeholders));
   if (unique.length === 0) return [];
-  const rows = await findChatSecretRows(messageId, unique);
+  const rows = await findChatSecretRows(messageId, unique, scope);
   if (rows.length !== unique.length) return null;
   const byPlaceholder = new Map(
     rows.map((row) => [row.placeholder, row] as const),

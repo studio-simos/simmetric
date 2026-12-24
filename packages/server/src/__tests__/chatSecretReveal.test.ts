@@ -656,6 +656,9 @@ describe("POST .../reveal — 404 not-found parity (D-06)", () => {
         where: {
           messageId: MESSAGE_ID,
           placeholder: { in: ["[SECRET_1]", "[SECRET_2]"] },
+          organizationId: ORG_ID,
+          workspaceId: WS_ID,
+          chatId: CHAT_ID,
         },
       }),
     );

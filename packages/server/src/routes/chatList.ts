@@ -277,7 +277,11 @@ router.get("/:workspaceId/chats/:chatId/messages", async (req: Request, res: Res
       user: req.user,
     });
     const secretsByMessage = revealAllowed
-      ? await listChatSecretsByMessages(messages.map((m) => m.id))
+      ? await listChatSecretsByMessages(messages.map((m) => m.id), {
+          organizationId: chat.organizationId || req.organizationId!,
+          workspaceId,
+          chatId,
+        })
       : null;
 
     const allIds = Array.from(new Set(parsedWithIds.flatMap((entry) => entry.ids)));

@@ -194,10 +194,11 @@ describe("ChatSecret vault integration twin (real Postgres, D-03/D-12)", () => {
       expect(row.chatId).toBe(chatId);
     }
 
-    const resolved = await resolveChatSecretValues(messageId, [
-      "[SECRET_2]",
-      "[SECRET_1]",
-    ]);
+    const resolved = await resolveChatSecretValues(
+      messageId,
+      ["[SECRET_2]", "[SECRET_1]"],
+      scope,
+    );
     expect(resolved).toEqual([
       { placeholder: "[SECRET_2]", value: PLAINTEXT_2, patternType: "email", occurrences: 2 },
       { placeholder: "[SECRET_1]", value: PLAINTEXT_1, patternType: "api_key", occurrences: 1 },

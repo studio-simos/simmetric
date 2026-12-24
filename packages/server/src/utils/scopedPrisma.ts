@@ -109,6 +109,11 @@ export const TENANT_READ_MODELS = new Set<string>([
   // organizationId; the request-path reads (status, serving, cancel) AND-merge
   // the caller's org. The worker runs outside ALS and asserts org explicitly.
   "GeneratedImage",
+  // Phase 281 (DLP-02, WR-06): encrypted chat-secret vault rows carry a direct
+  // non-null organizationId (plus workspaceId/chatId); tenant reads AND-merge
+  // the active org in addition to the explicit scope filters in
+  // chatSecretService.
+  "ChatSecret",
   // Phase 202 (research Open Q 1): PluginInstall stays OUT — instance-scoped
   // admin surface (nullable org seam column, null = instance-scoped),
   // mirroring the ProviderPreset/McpCatalogEntry documented class exemption.

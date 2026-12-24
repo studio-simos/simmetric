@@ -200,7 +200,7 @@ describe("chatSecretService — listChatSecretsByMessages", () => {
       { messageId: "m2", placeholder: "[SECRET_1]", patternType: "iban" },
     ]);
 
-    const grouped = await listChatSecretsByMessages(["m1", "m2"]);
+    const grouped = await listChatSecretsByMessages(["m1", "m2"], SCOPE);
     expect(grouped.get("m1")).toEqual([
       { placeholder: "[SECRET_1]", patternType: "api_key" },
       { placeholder: "[SECRET_2]", patternType: "email" },
@@ -214,7 +214,12 @@ describe("chatSecretService — listChatSecretsByMessages", () => {
       select: Record<string, unknown>;
       orderBy: unknown;
     };
-    expect(args.where).toEqual({ messageId: { in: ["m1", "m2"] } });
+    expect(args.where).toEqual({
+      messageId: { in: ["m1", "m2"] },
+      organizationId: "org-1",
+      workspaceId: "ws-1",
+      chatId: "chat-1",
+    });
     expect(args.select).toEqual({
       messageId: true,
       placeholder: true,
@@ -226,7 +231,7 @@ describe("chatSecretService — listChatSecretsByMessages", () => {
 
   it("returns an empty Map and does not query for empty input", async () => {
     const p = prismaHolder.prisma!;
-    const grouped = await listChatSecretsByMessages([]);
+    const grouped = await listChatSecretsByMessages([], SCOPE);
     expect(grouped.size).toBe(0);
     expect(p.chatSecret.findMany).not.toHaveBeenCalled();
   });
@@ -235,10 +240,10 @@ describe("chatSecretService — listChatSecretsByMessages", () => {
 // ─── Vault: findChatSecretRows ────────────────────────────────────────────────
 
 describe("chatSecretService — findChatSecretRows", () => {
-  it("scopes by exact messageId and placeholder list", async () => {
+  it("scopes by exact messageId, placeholder list and org/workspace/chat (WR-06)", async () => {
     const p = prismaHolder.prisma!;
     p.chatSecret.findMany.mockResolvedValue([]);
-    await findChatSecretRows("msg-1", ["[SECRET_1]", "[SECRET_2]"]);
+    await findChatSecretRows("msg-1", ["[SECRET_1]", "[SECRET_2]"], SCOPE);
     const args = p.chatSecret.findMany.mock.calls[0]![0] as {
       where: unknown;
       select: unknown;
@@ -246,6 +251,9 @@ describe("chatSecretService — findChatSecretRows", () => {
     expect(args.where).toEqual({
       messageId: "msg-1",
       placeholder: { in: ["[SECRET_1]", "[SECRET_2]"] },
+      organizationId: "org-1",
+      workspaceId: "ws-1",
+      chatId: "chat-1",
     });
     expect(args.select).toEqual({
       placeholder: true,
@@ -257,7 +265,7 @@ describe("chatSecretService — findChatSecretRows", () => {
 
   it("returns [] without querying for an empty placeholder list", async () => {
     const p = prismaHolder.prisma!;
-    const rows = await findChatSecretRows("msg-1", []);
+    const rows = await findChatSecretRows("msg-1", [], SCOPE);
     expect(rows).toEqual([]);
     expect(p.chatSecret.findMany).not.toHaveBeenCalled();
   });
@@ -287,10 +295,11 @@ describe("chatSecretService — resolveChatSecretValues", () => {
       vaultRow("[SECRET_2]", "val-two", "email", 3),
     ]);
 
-    const resolved = await resolveChatSecretValues("msg-1", [
-      "[SECRET_2]",
-      "[SECRET_1]",
-    ]);
+    const resolved = await resolveChatSecretValues(
+      "msg-1",
+      ["[SECRET_2]", "[SECRET_1]"],
+      SCOPE,
+    );
     expect(resolved).toEqual([
       { placeholder: "[SECRET_2]", value: "val-two", patternType: "email", occurrences: 3 },
       { placeholder: "[SECRET_1]", value: "val-one", patternType: "api_key", occurrences: 1 },
@@ -299,6 +308,9 @@ describe("chatSecretService — resolveChatSecretValues", () => {
     expect(args.where).toEqual({
       messageId: "msg-1",
       placeholder: { in: ["[SECRET_2]", "[SECRET_1]"] },
+      organizationId: "org-1",
+      workspaceId: "ws-1",
+      chatId: "chat-1",
     });
   });
 
@@ -306,7 +318,7 @@ describe("chatSecretService — resolveChatSecretValues", () => {
     const p = prismaHolder.prisma!;
     p.chatSecret.findMany.mockResolvedValue([vaultRow("[SECRET_1]", "val-one")]);
     await expect(
-      resolveChatSecretValues("msg-1", ["[SECRET_1]", "[SECRET_2]"]),
+      resolveChatSecretValues("msg-1", ["[SECRET_1]", "[SECRET_2]"], SCOPE),
     ).resolves.toBeNull();
   });
 
@@ -317,7 +329,7 @@ describe("chatSecretService — resolveChatSecretValues", () => {
       vaultRow("[SECRET_2]", "val-two"),
     ]);
     await expect(
-      resolveChatSecretValues("msg-1", ["[SECRET_1]"]),
+      resolveChatSecretValues("msg-1", ["[SECRET_1]"], SCOPE),
     ).resolves.toBeNull();
   });
 
@@ -334,10 +346,11 @@ describe("chatSecretService — resolveChatSecretValues", () => {
       },
     ]);
 
-    const resolved = await resolveChatSecretValues("msg-1", [
-      "[SECRET_1]",
-      "[SECRET_2]",
-    ]);
+    const resolved = await resolveChatSecretValues(
+      "msg-1",
+      ["[SECRET_1]", "[SECRET_2]"],
+      SCOPE,
+    );
     expect(resolved).toBeNull();
     expect(mockLogger.error).toHaveBeenCalled();
     const logged = JSON.stringify(mockLogger.error.mock.calls);

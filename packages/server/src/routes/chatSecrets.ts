@@ -137,6 +137,11 @@ router.post(
       const values = await resolveChatSecretValues(
         messageId,
         parsed.data.placeholders,
+        {
+          organizationId: chat.organizationId || req.organizationId!,
+          workspaceId,
+          chatId,
+        },
       );
       if (!values) {
         sendChatSecretNotFound(res);

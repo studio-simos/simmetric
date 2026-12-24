@@ -172,7 +172,11 @@ describe("GET /messages — response-only metadata.revealableSecrets (D-06/D-10)
       user: PLAIN_USER,
     });
     expect(mockListChatSecretsByMessages).toHaveBeenCalledTimes(1);
-    expect(mockListChatSecretsByMessages).toHaveBeenCalledWith(["m1", "m2"]);
+    expect(mockListChatSecretsByMessages).toHaveBeenCalledWith(["m1", "m2"], {
+      organizationId: "org-1",
+      workspaceId: WS_ID,
+      chatId: CHAT_ID,
+    });
 
     // Ascending response order: m1 (user) then m2 (assistant).
     expect(res.body[0].id).toBe("m1");
@@ -216,7 +220,11 @@ describe("GET /messages — response-only metadata.revealableSecrets (D-06/D-10)
     expect(res.body.items.map((m: { id: string }) => m.id)).toEqual(["m3", "m4"]);
     // m2 is the look-ahead row and must never reach the vault query.
     expect(mockListChatSecretsByMessages).toHaveBeenCalledTimes(1);
-    expect(mockListChatSecretsByMessages).toHaveBeenCalledWith(["m3", "m4"]);
+    expect(mockListChatSecretsByMessages).toHaveBeenCalledWith(["m3", "m4"], {
+      organizationId: "org-1",
+      workspaceId: WS_ID,
+      chatId: CHAT_ID,
+    });
   });
 
   it("a legacy message with null metadata gets metadata containing only revealableSecrets", async () => {
