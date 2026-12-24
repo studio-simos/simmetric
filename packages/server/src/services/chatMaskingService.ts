@@ -187,14 +187,17 @@ export interface MaskChatSecretsResult {
 }
 
 /**
- * Mask one text in a single sequential pass over the active pattern list.
+ * Mask one text in a single pass over the active pattern list.
  *
- * The pattern order and replacement semantics mirror scanWithPatterns: the
- * first pattern that matches wins on a given span and its replacement is
- * inserted before later patterns run (replaced output is never re-scanned).
- * Entries are recorded from the ACTUAL function-replacer calls only — never
- * from matches against the pristine original — so overlapping spans cannot
- * leave unreachable vault rows (Pitfall 4).
+ * Precedence mirrors scanWithPatterns: patterns are evaluated in list order
+ * and the first pattern that matches wins on an overlapping span (matched
+ * spans are never re-scanned). D-04 numbering is assigned in first-appearance
+ * order in the text (ascending offset), NOT pattern-list order, so the
+ * full-text pass and the streaming scanner — which emits and allocates in
+ * text order — produce the same [SECRET_N] numbering for the same message.
+ * Entries are recorded from the accepted spans only — never from a match an
+ * earlier pattern swallowed — so overlapping spans cannot leave unreachable
+ * vault rows (Pitfall 4).
  */
 export function maskChatSecrets(
   text: string,
@@ -210,6 +213,13 @@ export function maskChatSecrets(
     allocator,
     opts,
   );
+}
+
+interface AcceptedSecretSpan {
+  start: number;
+  end: number;
+  pattern: ScanPattern;
+  original: string;
 }
 
 /**
@@ -233,71 +243,85 @@ function maskChatSecretsWithPrefix(
   allocator: SecretAllocator | null,
   opts: MaskChatSecretsOptions,
 ): MaskChatSecretsResult {
-  let maskedText = text;
   const prefixStart = Math.max(0, Math.min(skipBefore, text.length));
-  let boundary = Math.max(prefixStart, Math.min(keepLength, text.length));
+  const boundary = Math.max(prefixStart, Math.min(keepLength, text.length));
   const matches: ChatSecretMaskMatch[] = [];
   const countMap = new Map<string, number>();
   const touched = new Map<string, ChatSecretEntry>();
   const touchedOrder: string[] = [];
 
+  // 1. Candidate spans are collected per pattern in list order (precedence:
+  // the first pattern wins on an overlap) against the ORIGINAL text, so a
+  // prior replacement can never be re-scanned or shift later offsets.
+  // CR-06: normalizeScanPatternRegex guarantees a global, non-sticky regex.
+  const accepted: AcceptedSecretSpan[] = [];
   for (const pattern of patterns) {
-    // CR-06: always scan with a global, non-sticky regex so every occurrence
-    // is masked and a regex stored without `g` cannot leave later matches raw.
     const regex = normalizeScanPatternRegex(pattern.regex);
     regex.lastIndex = 0;
-    const currentBoundary = boundary;
-    let delta = 0;
-    maskedText = maskedText.replace(regex, (...args: unknown[]) => {
-      const match = args[0] as string;
-      if (match.length === 0) return "";
-      // CR-07: with named capture groups the replacer args end with the
-      // `groups` object ([match, ...captures, offset, string, groups]), so
-      // the offset is third-to-last; without named groups it is second-to-last.
-      const tail = args[args.length - 1];
-      const offsetArg =
-        typeof tail === "object" && tail !== null
-          ? args[args.length - 3]
-          : args[args.length - 2];
-      const offset = typeof offsetArg === "number" ? offsetArg : 0;
-      // A match touching the leading context or reaching into the held
-      // lookahead is not part of the emitted region — leave it raw.
-      if (offset < prefixStart || offset + match.length > currentBoundary) {
-        return match;
+    let match: RegExpExecArray | null;
+    let guard = 0;
+    while ((match = regex.exec(text)) !== null) {
+      if (match[0].length === 0) {
+        regex.lastIndex += 1;
+        if (regex.lastIndex > text.length) break;
+        continue;
       }
-      matches.push({ type: pattern.type, index: 0, length: match.length });
-      countMap.set(pattern.type, (countMap.get(pattern.type) ?? 0) + 1);
-      let replacement = pattern.replacement ?? "[REDACTED]";
-      if (opts.allowVault && allocator) {
-        const allocation = allocator.next(pattern.type, match);
-        if (allocation) {
-          const key = `${pattern.type}\u0000${match}`;
-          const prior = touched.get(key);
-          if (prior) {
-            prior.occurrences = allocation.occurrences;
-          } else {
-            touched.set(key, {
-              placeholder: allocation.placeholder,
-              patternType: pattern.type,
-              original: match,
-              occurrences: allocation.occurrences,
-            });
-            touchedOrder.push(key);
+      const start = match.index;
+      const end = start + match[0].length;
+      if (start >= prefixStart && end <= boundary) {
+        let overlaps = false;
+        for (const span of accepted) {
+          if (start < span.end && end > span.start) {
+            overlaps = true;
+            break;
           }
-          // Function replacer: the token is returned literally (no `$&`/`$1`
-          // interpretation) and the replaced output is never re-scanned.
-          replacement = allocation.placeholder;
+        }
+        if (!overlaps) {
+          accepted.push({ start, end, pattern, original: match[0] });
         }
       }
-      delta += replacement.length - match.length;
-      return replacement;
-    });
+      if (++guard > 100000) break;
+    }
     regex.lastIndex = 0;
-    boundary = currentBoundary + delta;
   }
 
+  // 2. D-04: allocate placeholders in ascending offset order (first
+  // appearance in the text), then rebuild the window from the original text.
+  accepted.sort((a, b) => a.start - b.start || a.end - b.end);
+  const parts: string[] = [];
+  let cursor = prefixStart;
+  for (const span of accepted) {
+    matches.push({ type: span.pattern.type, index: 0, length: span.original.length });
+    countMap.set(span.pattern.type, (countMap.get(span.pattern.type) ?? 0) + 1);
+    parts.push(text.slice(cursor, span.start));
+    let replacement = span.pattern.replacement ?? "[REDACTED]";
+    if (opts.allowVault && allocator) {
+      const allocation = allocator.next(span.pattern.type, span.original);
+      if (allocation) {
+        const key = `${span.pattern.type}\u0000${span.original}`;
+        const prior = touched.get(key);
+        if (prior) {
+          prior.occurrences = allocation.occurrences;
+        } else {
+          touched.set(key, {
+            placeholder: allocation.placeholder,
+            patternType: span.pattern.type,
+            original: span.original,
+            occurrences: allocation.occurrences,
+          });
+          touchedOrder.push(key);
+        }
+        // Inserted literally (no `$&`/`$1` interpretation) and never re-scanned.
+        replacement = allocation.placeholder;
+      }
+    }
+    parts.push(replacement);
+    cursor = span.end;
+  }
+  parts.push(text.slice(cursor, boundary));
+
   return {
-    maskedText: maskedText.slice(prefixStart, boundary),
+    maskedText: parts.join(""),
     entries: touchedOrder.map((key) => {
       const entry = touched.get(key) as ChatSecretEntry;
       return { ...entry };

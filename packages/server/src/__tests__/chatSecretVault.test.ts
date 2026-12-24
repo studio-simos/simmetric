@@ -584,6 +584,33 @@ describe("chatMaskingService — maskChatSecrets", () => {
     ]);
   });
 
+  it("numbers placeholders by first appearance in the text, not pattern-list order (D-04)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "aaa", regex: /AAA/g },
+      { type: "bbb", regex: /BBB/g },
+    ];
+    const allocator = createSecretAllocator({ patterns });
+    const result = maskChatSecrets("BBB then AAA", patterns, allocator, {
+      allowVault: true,
+    });
+
+    expect(result.maskedText).toBe("[SECRET_1] then [SECRET_2]");
+    expect(result.entries).toEqual([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "bbb",
+        original: "BBB",
+        occurrences: 1,
+      },
+      {
+        placeholder: "[SECRET_2]",
+        patternType: "aaa",
+        original: "AAA",
+        occurrences: 1,
+      },
+    ]);
+  });
+
   it("reuses one placeholder with occurrences=2 for identical repeated values", () => {
     const patterns = builtinScanPatterns();
     const allocator = createSecretAllocator({ patterns });

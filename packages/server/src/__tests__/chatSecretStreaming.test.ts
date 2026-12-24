@@ -1173,6 +1173,40 @@ describe("chatSecretStreaming — thinking arm, determinism and UTF-16", () => {
     ]);
   });
 
+  it("numbers by first appearance identically to full-text for reversed pattern-list order (D-04)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "aaa", regex: /AAA/g },
+      { type: "bbb", regex: /BBB/g },
+    ];
+    const raw = "BBB then AAA";
+    const full = maskChatSecrets(
+      raw,
+      patterns,
+      createSecretAllocator({ patterns }),
+      { allowVault: true },
+    );
+    expect(full.maskedText).toBe("[SECRET_1] then [SECRET_2]");
+    expect(full.entries.map((entry) => entry.placeholder)).toEqual([
+      "[SECRET_1]",
+      "[SECRET_2]",
+    ]);
+
+    for (let split = 0; split <= raw.length; split++) {
+      const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+      const { output } = runStream(scanner, [raw.slice(0, split), raw.slice(split)]);
+      expect({ split, output, entries: scanner.entries() }).toEqual({
+        split,
+        output: full.maskedText,
+        entries: full.entries,
+      });
+    }
+
+    const perChar = createStreamingSecretScanner({ patterns, allowVault: true });
+    const perCharRun = runStream(perChar, Array.from(raw));
+    expect(perCharRun.output).toBe(full.maskedText);
+    expect(perChar.entries()).toEqual(full.entries);
+  });
+
   it("never splits a surrogate pair across safePrefix and remaining", () => {
     const patterns: ScanPattern[] = [{ type: "z_pair", regex: /Z{2}/g }];
     const scanner = createStreamingSecretScanner({
