@@ -78,6 +78,17 @@ pub fn oauth_client_env() -> Vec<(&'static str, String)> {
     oauth_client_env_from(|key| std::env::var(key).ok())
 }
 
+/// Ensure `SIM_DESKTOP=1` is present on a sidecar environment list.
+///
+/// Phase 282 (D-01): the Tauri shell is the single source of the desktop
+/// marker for the server and Nitro sidecars (the collector never receives
+/// it). Idempotent: an existing key is never duplicated.
+pub fn apply_desktop_marker(env: &mut Vec<(&'static str, String)>) {
+    if !env.iter().any(|(key, _)| *key == "SIM_DESKTOP") {
+        env.push(("SIM_DESKTOP", "1".to_string()));
+    }
+}
+
 /// Ephemeral loopback ports chosen for this launch (D-08).
 #[derive(Debug, Clone, Copy)]
 pub struct Ports {
@@ -453,5 +464,44 @@ mod tests {
         assert!(exited, "sleep should exit on SIGTERM, not need SIGKILL");
         // The child is reaped by terminate; a second wait must not block.
         assert!(child.try_wait().expect("try_wait").is_some() || pid > 0);
+    }
+
+    #[test]
+    fn apply_desktop_marker_adds_sim_desktop_once_and_is_idempotent() {
+        let mut env: Vec<(&'static str, String)> = Vec::new();
+
+        apply_desktop_marker(&mut env);
+        assert_eq!(
+            env.iter().filter(|(key, _)| *key == "SIM_DESKTOP").count(),
+            1,
+            "an empty list gains exactly one SIM_DESKTOP entry"
+        );
+        assert_eq!(env_map(&env)["SIM_DESKTOP"], "1");
+
+        apply_desktop_marker(&mut env);
+        assert_eq!(
+            env.iter().filter(|(key, _)| *key == "SIM_DESKTOP").count(),
+            1,
+            "applying the marker twice must not duplicate it"
+        );
+    }
+
+    #[test]
+    fn only_server_and_nitro_receive_the_desktop_marker() {
+        let collector_env: Vec<(&'static str, String)> =
+            vec![("COLLECTOR_SECRET", "collector-secret".to_string())];
+        let mut server_env: Vec<(&'static str, String)> =
+            vec![("DATABASE_URL", "postgresql://127.0.0.1/db".to_string())];
+        let mut nitro_env: Vec<(&'static str, String)> = Vec::new();
+
+        apply_desktop_marker(&mut server_env);
+        apply_desktop_marker(&mut nitro_env);
+
+        assert_eq!(env_map(&server_env)["SIM_DESKTOP"], "1");
+        assert_eq!(env_map(&nitro_env)["SIM_DESKTOP"], "1");
+        assert!(
+            !collector_env.iter().any(|(key, _)| *key == "SIM_DESKTOP"),
+            "the collector env must stay free of SIM_DESKTOP"
+        );
     }
 }

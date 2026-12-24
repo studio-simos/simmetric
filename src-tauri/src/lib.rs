@@ -470,6 +470,8 @@ fn boot(
     // Secrets are scoped to the sidecar that reads them (security review):
     //   server    — JWT/ENCRYPTION/API_KEY_HMAC/COLLECTOR + DSN + setup token
     //               + the operator's OAuth provider client credentials
+    //               + SIM_DESKTOP (Phase 282 D-01: the shell is the single
+    //               source of the desktop marker for deployment detection)
     //   collector — COLLECTOR_SECRET only (validates X-Collector-Secret)
     //   nitro     — SIM_DESKTOP only (marks the desktop document so its CSP can
     //               grant the IPC transport; consumed by the frontend CSP arm)
@@ -487,9 +489,10 @@ fn boot(
     // the provider stays `configured: false` and the UI shows the
     // unconfigured posture with the web fallback.
     server_env.extend(sidecars::oauth_client_env());
+    sidecars::apply_desktop_marker(&mut server_env);
 
     let mut nitro_env = child_env.clone();
-    nitro_env.push(("SIM_DESKTOP", "1".to_string()));
+    sidecars::apply_desktop_marker(&mut nitro_env);
 
     let specs = [
         sidecars::SidecarSpec {
