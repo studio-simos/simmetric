@@ -73,6 +73,8 @@ export interface MessageMetadata {
   tags?: string[];
   followUps?: string[];
   dlpMatches?: Array<{ type: string; count: number }>;
+  /** Phase 281 (D-10): response-only revealability signal (never persisted). */
+  revealableSecrets?: Array<{ placeholder: string; patternType: string }>;
   privacy?: { online: boolean; counted: number };
   pipeline?: {
     toolsCalled: string[];
