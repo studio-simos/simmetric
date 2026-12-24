@@ -230,18 +230,37 @@ export function scanWithPatterns(text: string, patterns: ScanPattern[]): DLPResu
  * v1 decision); this async variant applies to the dlp plugin inlet/outlet and
  * the end-of-stream final flush.
  */
-export async function scanContentAsync(text: string): Promise<DLPResult> {
-  let patterns: ScanPattern[];
+/**
+ * Phase 281 (DLP-02, D-09) — resolve the active scan pattern list ONCE per
+ * message/stream. Shared by the final scan (scanContentAsync) and the
+ * pattern-aware streaming scanner so mid-stream holdback and end-of-stream
+ * masking see the exact same DB-or-builtin pattern set (Pitfall 15).
+ *
+ * Resolution mirrors scanContentAsync's historical contract:
+ * 1. Compiled DB patterns via dlpPatternService.getActiveCompiledPatterns().
+ * 2. On ANY service error: lazy-log via logDbFallback and fall back to the
+ *    built-in DLP_PATTERNS (disabled entries filtered, mirroring their DB
+ *    isEnabled=false seed).
+ * 3. An explicit orgId wins; otherwise the ambient tenant org is threaded
+ *    (CR-02 185-05), undefined outside a tenant ALS window.
+ */
+export async function resolveActiveScanPatterns(
+  orgId?: string,
+): Promise<ScanPattern[]> {
   try {
     const { getActiveCompiledPatterns } = await import("./dlpPatternService");
-    // CR-02 (185-05): thread the AMBIENT tenant org into the DB read — the
-    // scan only ever runs inside chat/widget stream requests, which are
-    // inside the ALS window. An org-scoped read keeps the built-ins (global
-    // safety rails) AND the org's customs; a call outside any tenant window
-    // (getTenantContext() undefined) passes undefined → the pre-185
-    // unscoped isEnabled-only read (absent-store equivalence).
-    const { getTenantContext } = await import("../utils/tenantContext");
-    patterns = await getActiveCompiledPatterns(getTenantContext()?.organizationId);
+    let effectiveOrgId = orgId;
+    if (effectiveOrgId === undefined) {
+      // CR-02 (185-05): thread the AMBIENT tenant org into the DB read — the
+      // scan only ever runs inside chat/widget stream requests, which are
+      // inside the ALS window. An org-scoped read keeps the built-ins (global
+      // safety rails) AND the org's customs; a call outside any tenant window
+      // (getTenantContext() undefined) passes undefined → the pre-185
+      // unscoped isEnabled-only read (absent-store equivalence).
+      const { getTenantContext } = await import("../utils/tenantContext");
+      effectiveOrgId = getTenantContext()?.organizationId;
+    }
+    return await getActiveCompiledPatterns(effectiveOrgId);
   } catch (err: unknown) {
     // Lazy import keeps the unit-test surface (dlpPlugin.test.ts mocks the
     // service module wholesale) and avoids a module-load cycle.
@@ -252,13 +271,16 @@ export async function scanContentAsync(text: string): Promise<DLPResult> {
       // Service module itself unresolvable (should never happen) — stay silent,
       // the built-in fallback below is the behavior that matters.
     }
-    void err;
     // 260829-xxx: filter disabled entries (eu_phone mirrors its DB
     // isEnabled=false seed) so the DB-down fallback matches DB-up behavior.
-    patterns = DLP_PATTERNS
+    return DLP_PATTERNS
       .filter((p) => p.enabled !== false)
       .map((p) => ({ type: p.type, regex: p.regex }));
   }
+}
+
+export async function scanContentAsync(text: string): Promise<DLPResult> {
+  const patterns = await resolveActiveScanPatterns();
   return scanWithPatterns(text, patterns);
 }
 
