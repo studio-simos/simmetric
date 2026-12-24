@@ -612,6 +612,51 @@ it("restores the draft for a new-chat failure using the chat id from the SSE cha
   expect(readMessages(client, "w1", "c9")).toEqual([]);
 });
 
+it("restores the draft when the stream closes without done or error (WR-17)", async () => {
+  type Handlers = {
+    onmessage?: (e: { event: string; data: string }) => void;
+    onclose?: () => void;
+  };
+  let handlers: Handlers = {};
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  fetchEventSource.mockImplementation((_url: string, options: Record<string, unknown>) => {
+    handlers = options as Handlers;
+    return gate;
+  });
+  const client = createQueryClient();
+  const onDraftRestore = vi.fn();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { result } = renderHook(
+    () => useSendChatMessage({ workspaceId: "w1", chatId: "c1", onDraftRestore }),
+    { wrapper },
+  );
+
+  let sending!: Promise<void>;
+  act(() => {
+    sending = result.current.send({ content: "RAW_SECRET_SENTINEL" });
+  });
+  act(() => {
+    handlers.onmessage?.({ event: "token", data: "Parziale" });
+    handlers.onclose?.();
+  });
+
+  await waitFor(() =>
+    expect(onDraftRestore).toHaveBeenCalledWith("RAW_SECRET_SENTINEL"),
+  );
+  const messages = readMessages(client, "w1", "c1");
+  expect(JSON.stringify(messages)).not.toContain("RAW_SECRET_SENTINEL");
+  expect(messages.some((message) => message.role === "user")).toBe(false);
+  await act(async () => {
+    finish();
+    await sending;
+  });
+});
+
 it("leaves user bubbles unchanged when done carries no userMessage (regeneration)", async () => {
   type Handlers = {
     onmessage?: (e: { event: string; data: string }) => void;

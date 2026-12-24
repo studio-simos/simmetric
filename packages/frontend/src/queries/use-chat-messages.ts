@@ -554,7 +554,10 @@ export function useSendChatMessage({
     const stopped = ended && state.done === null;
     if (!errorTerminal && !stopped) return;
     optimisticPendingRef.current = null;
-    void finalizePendingRun(pending, state.chatId, errorTerminal);
+    // WR-17: both the error and the clean-close-without-done arms can leave
+    // the user row unpersisted; the refetch check inside finalizePendingRun
+    // already prevents a false restore when the server did persist it.
+    void finalizePendingRun(pending, state.chatId, errorTerminal || stopped);
   }, [
     client,
     finalizePendingRun,
