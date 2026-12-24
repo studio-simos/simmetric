@@ -138,6 +138,7 @@ import templateRoutes from "./routes/templates";
 import settingsRoutes from "./routes/settings";
 import healthRoutes from "./routes/health";
 import systemRoutes from "./routes/system";
+import systemEnvRoutes from "./routes/systemEnv";
 import chatRetentionRoutes from "./routes/chatRetention";
 import dlpPatternsRoutes from "./routes/dlpPatterns";
 import internalWidgetRoutes from "./routes/internalWidget";
@@ -947,6 +948,10 @@ export function createApp(): Express {
   app.use("/api/templates", templateRoutes);
   app.use("/api/system/settings", settingsRoutes);
   app.use("/api/system", systemRoutes);
+  // Phase 282 (D-05/D-07): per-route auth admin router for /api/system/env and
+  // /api/system/restart, mounted AFTER systemRoutes so the public setup/health
+  // routes keep matching first and are never shadowed.
+  app.use("/api/system", systemEnvRoutes);
   // Quick 260829-ony — DLP pattern configuration CRUD + test (admin:settings).
   app.use("/api/system/dlp", dlpPatternsRoutes);
   // Phase 84 — dedicated audited write path for chat_message_retention_days
