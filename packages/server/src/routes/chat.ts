@@ -659,6 +659,7 @@ router.post("/:workspaceId/chat", requireWorkspaceWriteAccess(), async (req: Req
         attachedDocumentIds: effectiveDocumentIds,
         userId: req.userId!,
         workspaceId,
+        chatId: chat.id,
         user: req.user,
         isWidgetSource: false,
       });
@@ -1599,6 +1600,7 @@ export async function handleChatStream(req: Request, res: Response, workspaceId:
         attachedDocumentIds: effectiveDocumentIds,
         userId: req.userId!,
         workspaceId,
+        chatId: chat.id,
         user: req.user,
         isWidgetSource,
       });

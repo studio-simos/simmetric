@@ -34,6 +34,7 @@ jest.mock("../utils/logger", () => ({
 // initializers; the factory must not dereference the holder eagerly).
 interface MockPrismaShape {
   workspace: { findUnique: jest.Mock };
+  chat: { findFirst: jest.Mock };
   userSponsorship: { findMany: jest.Mock };
   document: { findMany: jest.Mock };
   documentRoleAccess: { findMany: jest.Mock };
@@ -42,6 +43,7 @@ const prismaHolder: { prisma?: MockPrismaShape } = {};
 function buildMockPrisma(): MockPrismaShape {
   return {
     workspace: { findUnique: jest.fn() },
+    chat: { findFirst: jest.fn() },
     userSponsorship: { findMany: jest.fn() },
     document: { findMany: jest.fn() },
     documentRoleAccess: { findMany: jest.fn() },
@@ -62,6 +64,14 @@ const mockResolveWorkspaceRole = jest.fn();
 jest.mock("../middleware/rbac", () => ({
   __esModule: true,
   resolveWorkspaceRole: (...args: unknown[]) => mockResolveWorkspaceRole(...args),
+}));
+
+// Phase 281 (D-08): destination eligibility is mocked at the service seam —
+// the real predicate is pinned by chatSecretVault.test.ts.
+const mockIsChatDestinationLocal = jest.fn();
+jest.mock("../services/chatDestinationService", () => ({
+  __esModule: true,
+  isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
 }));
 
 const mockBuildRecompositionMap = jest.fn();
@@ -91,6 +101,7 @@ import {
 
 const WS_ID = "c0000000-1000-4000-8000-000000000001";
 const USER_ID = "c0000000-1000-4000-8000-000000000002";
+const CHAT_ID = "c0000000-1000-4000-8000-000000000003";
 const DOC_A = "c0000000-1000-4000-8000-00000000000a";
 const DOC_B = "c0000000-1000-4000-8000-00000000000b";
 
@@ -112,6 +123,7 @@ function baseOpts(overrides: Partial<RecomposeOptions> = {}): RecomposeOptions {
     attachedDocumentIds: [],
     userId: USER_ID,
     workspaceId: WS_ID,
+    chatId: CHAT_ID,
     user: unmaskUser,
     isWidgetSource: false,
     ...overrides,
@@ -140,6 +152,14 @@ beforeEach(() => {
     return Promise.resolve(ids.map((id: string) => ({ id })));
   });
   mockBuildRecompositionMap.mockResolvedValue(new Map([["[PERSON_1]", "Mario Rossi"]]));
+  mockIsChatDestinationLocal.mockResolvedValue(true);
+  mockPrisma.chat.findFirst.mockResolvedValue({
+    createdBy: USER_ID,
+    workspaceId: WS_ID,
+    providerId: null,
+    model: "",
+    deletedAt: null,
+  });
   gateOn();
 });
 

@@ -442,12 +442,147 @@ describe("Row 7 — Widget chat stream (chat.ts handleChatStream, X-Widget-Id)",
       attachedDocumentIds: [],
       userId: "u",
       workspaceId: WS_ID,
+      chatId: "c0000000-1000-4000-8000-000000000007",
       user: { roles: [{ role: { name: "admin", permissions: [{ permissionName: "admin:settings" }, { permissionName: "dlp:unmask" }] } }] },
       isWidgetSource: true,
     });
     expect(out).toBe(MASKED_CHUNK);
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
     expectMaskedArtifact(out);
+  });
+});
+
+// ─── Row 7b — D-08 recompose narrowing (Phase 281) ───────────────────────
+
+describe("Row 7b — D-08 recompose gate narrowing (cloud destination, non-owner, legacy NULL createdBy)", () => {
+  const CHAT_ID = "c0000000-1000-4000-8000-000000000007";
+  const OWNER_ID = "c0000000-1000-4000-8000-000000000002";
+  const unmaskUser = {
+    id: OWNER_ID,
+    roles: [{ role: { name: "editor", permissions: [{ permissionName: "dlp:unmask" }] } }],
+  };
+
+  let rowPrisma: {
+    workspace: { findUnique: jest.Mock };
+    chat: { findFirst: jest.Mock };
+    userSponsorship: { findMany: jest.Mock };
+    document: { findMany: jest.Mock };
+    documentRoleAccess: { findMany: jest.Mock };
+  };
+  let rowIsChatDestinationLocal: jest.Mock;
+
+  function rowOpts() {
+    return {
+      citedDocumentIds: [DOC_ID],
+      attachedDocumentIds: [] as string[],
+      userId: OWNER_ID,
+      workspaceId: WS_ID,
+      chatId: CHAT_ID,
+      user: unmaskUser,
+      isWidgetSource: false,
+    };
+  }
+
+  beforeEach(() => {
+    jest.resetModules();
+    rowIsChatDestinationLocal = jest.fn().mockResolvedValue(true);
+    rowPrisma = {
+      workspace: {
+        findUnique: jest.fn().mockResolvedValue({
+          dlpDocumentScanEnabled: true,
+          organizationId: "org-test",
+        }),
+      },
+      chat: {
+        findFirst: jest.fn().mockResolvedValue({
+          createdBy: OWNER_ID,
+          workspaceId: WS_ID,
+          providerId: null,
+          model: "",
+          deletedAt: null,
+        }),
+      },
+      userSponsorship: { findMany: jest.fn().mockResolvedValue([]) },
+      document: { findMany: jest.fn() },
+      documentRoleAccess: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    rowPrisma.document.findMany.mockImplementation((args: any) => {
+      const ids = Array.isArray(args?.where?.id?.in)
+        ? args.where.id.in
+        : Array.isArray(args?.where?.AND)
+          ? (args.where.AND.find((m: any) => Array.isArray(m?.id?.in))?.id.in ?? [])
+          : [];
+      return Promise.resolve(ids.map((id: string) => ({ id })));
+    });
+    jest.doMock("../utils/prisma", () => ({
+      __esModule: true,
+      default: rowPrisma,
+      withSoftDelete: (w: Record<string, unknown>) => w,
+    }));
+    jest.doMock("../middleware/rbac", () => ({
+      __esModule: true,
+      resolveWorkspaceRole: jest.fn().mockResolvedValue("editor"),
+    }));
+    jest.doMock("../services/chatDestinationService", () => ({
+      __esModule: true,
+      isChatDestinationLocal: (...args: unknown[]) => rowIsChatDestinationLocal(...args),
+    }));
+    jest.doMock("../services/systemConfigService", () => ({
+      __esModule: true,
+      getSetting: jest.fn(async (key: string) => ({
+        value: key === "ADMIN_PRIVACY_MODE" ? "explicit" : "false",
+      })),
+    }));
+  });
+
+  afterEach(() => {
+    jest.dontMock("../utils/prisma");
+    jest.dontMock("../middleware/rbac");
+    jest.dontMock("../services/chatDestinationService");
+    jest.dontMock("../services/systemConfigService");
+    jest.resetModules();
+  });
+
+  it("cloud/online/unresolvable destination → unchanged text, report null, zero entity-map loads", async () => {
+    rowIsChatDestinationLocal.mockResolvedValue(false);
+    const { recomposeForUserWithReport } = await import("../services/dlpRecomposeService");
+    const out = await recomposeForUserWithReport(MASKED_CHUNK, rowOpts());
+    expect(out.text).toBe(MASKED_CHUNK);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    expectMaskedArtifact(out.text);
+  });
+
+  it("non-owner chat → unchanged text, report null, zero entity-map loads", async () => {
+    rowPrisma.chat.findFirst.mockResolvedValue({
+      createdBy: "c0000000-1000-4000-8000-000000000099",
+      workspaceId: WS_ID,
+      providerId: null,
+      model: "",
+      deletedAt: null,
+    });
+    const { recomposeForUserWithReport } = await import("../services/dlpRecomposeService");
+    const out = await recomposeForUserWithReport(MASKED_CHUNK, rowOpts());
+    expect(out.text).toBe(MASKED_CHUNK);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    expectMaskedArtifact(out.text);
+  });
+
+  it("legacy NULL createdBy → unchanged text, report null, zero entity-map loads", async () => {
+    rowPrisma.chat.findFirst.mockResolvedValue({
+      createdBy: null,
+      workspaceId: WS_ID,
+      providerId: null,
+      model: "",
+      deletedAt: null,
+    });
+    const { recomposeForUserWithReport } = await import("../services/dlpRecomposeService");
+    const out = await recomposeForUserWithReport(MASKED_CHUNK, rowOpts());
+    expect(out.text).toBe(MASKED_CHUNK);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+    expectMaskedArtifact(out.text);
   });
 });
 

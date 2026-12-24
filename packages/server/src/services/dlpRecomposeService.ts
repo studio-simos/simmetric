@@ -20,9 +20,10 @@
  *   2. workspace DLP toggle (dlpDocumentScanEnabled off → unchanged)
  *   3. permission (resolveWorkspaceRole + dlp:unmask via the single
  *      resolver — Phase 189 D-07, never a parallel role check)
- *   4. cited/attached documentIds (empty → unchanged, no map load)
- *   5. entity map load (buildRecompositionMap over the deduped union)
- *   6. tolerant per-placeholder substitution
+ *   4. explicit owner/author + local non-:cloud destination (Phase 281 D-08)
+ *   5. cited/attached documentIds (empty → unchanged, no map load)
+ *   6. entity map load (buildRecompositionMap over the deduped union)
+ *   7. tolerant per-placeholder substitution
  *
  * Any gate failure returns the input text UNCHANGED — masking stays; a
  * re-composition failure never breaks the chat (fail-closed, never throws).
@@ -53,6 +54,11 @@ import {
   partitionDocumentIdsByAccess,
   resolveAccessContext,
 } from "./accessService";
+// Phase 281 (DLP-02, D-08): the recompose gate is narrowed with the same
+// owner/author and local non-:cloud destination rules as the secret reveal
+// path. Recompose NEVER reads ChatSecret rows (document [CLASS_N] only).
+import { isChatDestinationLocal } from "./chatDestinationService";
+import { isChatSecretOwner } from "./chatSecretAccessService";
 
 // Plan-03 public surface kept: dlpRecompose.test.ts (and any consumer) can
 // keep importing buildPlaceholderRegex from THIS module — the single
@@ -67,6 +73,8 @@ export interface RecomposeOptions {
   attachedDocumentIds: string[];
   userId: string;
   workspaceId: string;
+  /** Chat being recomposed — D-08 owner/author and local-destination gate inputs. */
+  chatId: string;
   /** req.user — threaded to resolveWorkspaceRole + getEffectivePermissions. */
   user: unknown;
   /** D-08 hard never — widget requests are structurally excluded. */
@@ -259,6 +267,31 @@ async function runRecompositionLadder(
 
     // Gate 4 — permission (Phase 189 D-07 single resolver + dlp:unmask).
     if (!(await canUnmask(opts.userId, opts.workspaceId, opts.user))) {
+      return { text, report: null };
+    }
+
+    // Gate 4a — explicit owner/author + local non-:cloud destination
+    // (Phase 281 D-08): only the chat owner receives stream-end document
+    // recompose, and only while the chat resolves to a local destination.
+    // Missing/soft-deleted chat, NULL legacy createdBy and any non-owner
+    // (including admins) fail closed with the masked text unchanged.
+    const chat = await prisma.chat.findFirst({
+      where: { id: opts.chatId, workspaceId: opts.workspaceId },
+      select: {
+        createdBy: true,
+        workspaceId: true,
+        providerId: true,
+        model: true,
+        deletedAt: true,
+      },
+    });
+    if (!chat || chat.deletedAt !== null) {
+      return { text, report: null };
+    }
+    if (!isChatSecretOwner(chat, opts.userId)) {
+      return { text, report: null };
+    }
+    if (!(await isChatDestinationLocal(chat, opts.userId))) {
       return { text, report: null };
     }
 

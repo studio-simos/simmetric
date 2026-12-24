@@ -44,6 +44,7 @@ jest.mock("../utils/logger", () => ({
 // Prisma mock — lazy holder (jest.mock factories hoist above const init).
 interface MockPrismaShape {
   workspace: { findUnique: jest.Mock };
+  chat: { findFirst: jest.Mock };
   userSponsorship: { findMany: jest.Mock };
   document: { findMany: jest.Mock };
   documentRoleAccess: { findMany: jest.Mock };
@@ -52,6 +53,7 @@ const prismaHolder: { prisma?: MockPrismaShape } = {};
 function buildMockPrisma(): MockPrismaShape {
   return {
     workspace: { findUnique: jest.fn() },
+    chat: { findFirst: jest.fn() },
     userSponsorship: { findMany: jest.fn() },
     document: { findMany: jest.fn() },
     documentRoleAccess: { findMany: jest.fn() },
@@ -75,6 +77,14 @@ jest.mock("../middleware/rbac", () => ({
   resolveWorkspaceRole: (...args: unknown[]) => mockResolveWorkspaceRole(...args),
 }));
 
+// Phase 281 (D-08): destination eligibility is mocked at the service seam —
+// the real predicate is pinned by chatSecretVault.test.ts.
+const mockIsChatDestinationLocal = jest.fn();
+jest.mock("../services/chatDestinationService", () => ({
+  __esModule: true,
+  isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
+}));
+
 const mockBuildRecompositionMap = jest.fn();
 jest.mock("../services/dlpEntityService", () => {
   const actual = jest.requireActual("../services/dlpEntityService");
@@ -94,6 +104,7 @@ import { recomposeForUser, extractCitedDocumentIds } from "../services/dlpRecomp
 
 const WS_ID = "c0000000-1000-4000-8000-000000000001";
 const USER_ID = "c0000000-1000-4000-8000-000000000002";
+const CHAT_ID = "c0000000-1000-4000-8000-000000000003";
 const DOC_ID = "c0000000-1000-4000-8000-00000000000a";
 
 // The IDENTICAL masked-document fixture both arms consume.
@@ -121,6 +132,7 @@ function baseOptions(isWidgetSource: boolean) {
     attachedDocumentIds: [],
     userId: USER_ID,
     workspaceId: WS_ID,
+    chatId: CHAT_ID,
     user: chatUser,
     isWidgetSource,
   };
@@ -130,6 +142,14 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockResolveWorkspaceRole.mockResolvedValue("editor");
   mockBuildRecompositionMap.mockResolvedValue(entityMap);
+  mockIsChatDestinationLocal.mockResolvedValue(true);
+  prisma.chat.findFirst.mockResolvedValue({
+    createdBy: USER_ID,
+    workspaceId: WS_ID,
+    providerId: null,
+    model: "",
+    deletedAt: null,
+  });
   (prisma as any).userSponsorship.findMany.mockResolvedValue([]);
   (prisma as any).documentRoleAccess.findMany.mockResolvedValue([]);
   (prisma as any).document.findMany.mockImplementation((args: any) => {

@@ -39,6 +39,7 @@ jest.mock("../utils/logger", () => ({
 // initializers; the factory must not dereference the holder eagerly).
 interface MockPrismaShape {
   workspace: { findUnique: jest.Mock };
+  chat: { findFirst: jest.Mock };
   userSponsorship: { findMany: jest.Mock };
   document: { findMany: jest.Mock };
   documentRoleAccess: { findMany: jest.Mock };
@@ -47,6 +48,7 @@ const prismaHolder: { prisma?: MockPrismaShape } = {};
 function buildMockPrisma(): MockPrismaShape {
   return {
     workspace: { findUnique: jest.fn() },
+    chat: { findFirst: jest.fn() },
     userSponsorship: { findMany: jest.fn() },
     document: { findMany: jest.fn() },
     documentRoleAccess: { findMany: jest.fn() },
@@ -74,6 +76,14 @@ const mockResolveWorkspaceRole = jest.fn();
 jest.mock("../middleware/rbac", () => ({
   __esModule: true,
   resolveWorkspaceRole: (...args: unknown[]) => mockResolveWorkspaceRole(...args),
+}));
+
+// Phase 281 (D-08): destination eligibility is mocked at the service seam —
+// the real predicate is pinned by chatSecretVault.test.ts.
+const mockIsChatDestinationLocal = jest.fn();
+jest.mock("../services/chatDestinationService", () => ({
+  __esModule: true,
+  isChatDestinationLocal: (...args: unknown[]) => mockIsChatDestinationLocal(...args),
 }));
 
 const mockBuildRecompositionMap = jest.fn();
@@ -105,6 +115,7 @@ import {
 
 const WS_ID = "c0000000-1000-4000-8000-000000000001";
 const USER_ID = "c0000000-1000-4000-8000-000000000002";
+const CHAT_ID = "c0000000-1000-4000-8000-000000000003";
 const DOC_A = "c0000000-1000-4000-8000-00000000000a";
 const DOC_B = "c0000000-1000-4000-8000-00000000000b";
 
@@ -180,6 +191,15 @@ beforeEach(() => {
   missingDocIds.clear();
   mockResolveWorkspaceRole.mockResolvedValue("editor");
   mockBuildRecompositionMap.mockResolvedValue(maskedReader.map);
+  mockIsChatDestinationLocal.mockResolvedValue(true);
+  mockPrisma.chat.findFirst.mockResolvedValue({
+    createdBy: USER_ID,
+    workspaceId: WS_ID,
+    chatId: CHAT_ID,
+    providerId: null,
+    model: "",
+    deletedAt: null,
+  });
   gateOn();
 });
 
@@ -190,6 +210,7 @@ describe("recomposeForUser — gate ladder (D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -203,6 +224,7 @@ describe("recomposeForUser — gate ladder (D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -217,6 +239,7 @@ describe("recomposeForUser — gate ladder (D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: plainUser,
       isWidgetSource: false,
     });
@@ -231,6 +254,7 @@ describe("recomposeForUser — gate ladder (D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: adminUser,
       isWidgetSource: false,
     });
@@ -244,6 +268,7 @@ describe("recomposeForUser — gate ladder (D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -259,6 +284,7 @@ describe("recomposeForUser — gate ladder (D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -272,6 +298,7 @@ describe("recomposeForUser — gate ladder (D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -286,14 +313,119 @@ describe("recomposeForUser — widget hard-never (T-192-12, D-08)", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: adminUser, // even full permissions cannot override the widget gate
       isWidgetSource: true,
     });
     expect(out).toBe(maskedReader.text);
     expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
     expect(mockPrisma.workspace.findUnique).not.toHaveBeenCalled();
+    // Phase 281 (D-08): no chat read either — gate 1 precedes every DB touch.
+    expect(mockPrisma.chat.findFirst).not.toHaveBeenCalled();
     // Phase 278 (D-08): widget hard-never stays FIRST — no ACL query either.
     expect(mockPrisma.document.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("Phase 281 (D-08) — owner/author + local destination gate", () => {
+  const baseOpts = () => ({
+    citedDocumentIds: [DOC_A],
+    attachedDocumentIds: [] as string[],
+    userId: USER_ID,
+    workspaceId: WS_ID,
+    chatId: CHAT_ID,
+    user: unmaskUser,
+    isWidgetSource: false,
+  });
+
+  it("loads the chat scoped to the workspace and returns unchanged with report null on destination cloud/online/unresolvable", async () => {
+    mockIsChatDestinationLocal.mockResolvedValue(false);
+    const out = await recomposeForUserWithReport(maskedReader.text, baseOpts());
+
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockIsChatDestinationLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ createdBy: USER_ID, workspaceId: WS_ID }),
+      USER_ID,
+    );
+    expect(mockPrisma.chat.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: CHAT_ID, workspaceId: WS_ID },
+      }),
+    );
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+  });
+
+  it("non-owner chat (different createdBy) returns unchanged — even for an admin/workspace owner", async () => {
+    mockPrisma.chat.findFirst.mockResolvedValue({
+      createdBy: "c0000000-1000-4000-8000-000000000009",
+      workspaceId: WS_ID,
+      providerId: null,
+      model: "",
+      deletedAt: null,
+    });
+    const out = await recomposeForUserWithReport(maskedReader.text, {
+      ...baseOpts(),
+      user: adminUser,
+    });
+
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+  });
+
+  it("legacy chat with NULL createdBy fails closed — unchanged and no map load", async () => {
+    mockPrisma.chat.findFirst.mockResolvedValue({
+      createdBy: null,
+      workspaceId: WS_ID,
+      providerId: null,
+      model: "",
+      deletedAt: null,
+    });
+    const out = await recomposeForUserWithReport(maskedReader.text, baseOpts());
+
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+  });
+
+  it("missing chat returns unchanged with report null", async () => {
+    mockPrisma.chat.findFirst.mockResolvedValue(null);
+    const out = await recomposeForUserWithReport(maskedReader.text, baseOpts());
+
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+  });
+
+  it("soft-deleted chat (deletedAt non-null) returns unchanged with report null", async () => {
+    mockPrisma.chat.findFirst.mockResolvedValue({
+      createdBy: USER_ID,
+      workspaceId: WS_ID,
+      providerId: null,
+      model: "",
+      deletedAt: new Date("2026-12-24T00:00:00Z"),
+    });
+    const out = await recomposeForUserWithReport(maskedReader.text, baseOpts());
+
+    expect(out.text).toBe(maskedReader.text);
+    expect(out.report).toBeNull();
+    expect(mockBuildRecompositionMap).not.toHaveBeenCalled();
+  });
+
+  it("recompose service never queries or decrypts ChatSecret rows (source assertion)", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const svc = fs.readFileSync(
+      path.resolve(__dirname, "../services/dlpRecomposeService.ts"),
+      "utf8",
+    );
+    // Only the pure owner helper is imported; the vault service / prisma
+    // delegate must never appear in this module (D-08/T-281-27).
+    expect(svc).not.toMatch(/prisma\.chatSecret\b/);
+    expect(svc).not.toMatch(/chatSecretService/);
+    expect(svc).not.toMatch(/writeChatSecrets|resolveChatSecretValues|findChatSecretRows/);
+    expect(svc).toContain("isChatSecretOwner");
   });
 });
 
@@ -303,6 +435,7 @@ describe("Phase 278 (D-08) — ACL filtering before the recomposition map", () =
     attachedDocumentIds: [] as string[],
     userId: USER_ID,
     workspaceId: WS_ID,
+    chatId: CHAT_ID,
     user: unmaskUser,
     isWidgetSource: false,
   };
@@ -358,6 +491,7 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -371,6 +505,7 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -383,6 +518,7 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       attachedDocumentIds: [DOC_A, DOC_B],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -396,6 +532,7 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -424,6 +561,7 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: adminUser,
       isWidgetSource: false,
     });
@@ -449,6 +587,7 @@ describe("recomposeForUser — citation gating + tolerant substitution (D-08/Pit
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: adminUser,
       isWidgetSource: false,
     });
@@ -490,6 +629,7 @@ describe("buildPlaceholderRegex — tolerant substitution (Pitfall 3(a))", () =>
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -526,6 +666,7 @@ describe("V7 no-PII discipline — logs carry counts only", () => {
       attachedDocumentIds: [],
       userId: USER_ID,
       workspaceId: WS_ID,
+      chatId: CHAT_ID,
       user: unmaskUser,
       isWidgetSource: false,
     });
@@ -627,6 +768,7 @@ describe("recomposeForUserWithReport — report contract (UNMASK-03, D-15/D-16/D
     attachedDocumentIds: [],
     userId: USER_ID,
     workspaceId: WS_ID,
+    chatId: CHAT_ID,
     user: unmaskUser,
     isWidgetSource: false,
   };
