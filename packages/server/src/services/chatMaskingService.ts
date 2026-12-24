@@ -1306,7 +1306,11 @@ function firstUnresolvedPrefixIndex(
   while ((match = re.exec(buffer)) !== null) {
     const idx = match.index;
     if (isUnresolvedOccurrence(profile, buffer.slice(idx))) return idx;
-    if (match[0].length === 0) re.lastIndex += 1;
+    // CR-04: advance by ONE character, not past the whole match. Overlapping
+    // occurrences of a self-overlapping literal prefix (e.g. "AKIA" inside
+    // "AKIAKIA12:") must still be evaluated — otherwise the earlier dead
+    // occurrence hides a later completable one and the fragment leaks raw.
+    re.lastIndex = idx + 1;
   }
   return -1;
 }

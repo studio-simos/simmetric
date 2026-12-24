@@ -557,6 +557,32 @@ describe("chatSecretStreaming — custom pattern holdback", () => {
     expect(scanner.entries()[0]?.original).toBe(secret);
   });
 
+  it("holds overlapping literal-prefix occurrences so no fragment leaks raw (CR-04)", () => {
+    const patterns: ScanPattern[] = [
+      { type: "aws_digit", regex: /AKIA[0-9]+:/g },
+    ];
+    const scanner = createStreamingSecretScanner({ patterns, allowVault: true });
+    const { output, safePrefixes } = runStream(scanner, ["AKIA", "KIA12", ":", " tail"]);
+
+    for (const prefix of safePrefixes) {
+      expect(prefix).not.toContain("AKIA");
+      expect(prefix).not.toContain("KIA12");
+    }
+    expect(output).toBe("AKI[SECRET_1] tail");
+    expect(scanner.entries()).toEqual([
+      {
+        placeholder: "[SECRET_1]",
+        patternType: "aws_digit",
+        original: "AKIA12:",
+        occurrences: 1,
+      },
+    ]);
+
+    const aaPatterns: ScanPattern[] = [{ type: "aa", regex: /aa[0-9]+:/g }];
+    const aaScanner = createStreamingSecretScanner({ patterns: aaPatterns, allowVault: true });
+    expect(runStream(aaScanner, ["aaa12:"]).output).toBe("a[SECRET_1]");
+  });
+
   it("releases a provably terminated prefix candidate so the stream continues (WR-08)", () => {
     const patterns: ScanPattern[] = [
       { type: "aws_custom", regex: /AKIA[A-Z0-9]+:/g },
