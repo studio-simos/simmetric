@@ -222,18 +222,45 @@ describe("EnvEditorPanel", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
   });
 
-  it("a cleared dirty input sends the empty string", async () => {
+  it("a cleared dirty input keeps the current value and is not sent (WR-04)", async () => {
     stubFetch();
     renderPanel();
 
     const input = await screen.findByLabelText("LOG_LEVEL");
     fireEvent.change(input, { target: { value: "debug" } });
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
     fireEvent.change(input, { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(envCalls("PUT")).toHaveLength(0);
+  });
 
+  it("a cleared input on a key that accepts empty values is omitted, not written as empty (WR-04)", async () => {
+    stubFetch({
+      envReply: {
+        status: 200,
+        body: {
+          ...HOST_NATIVE,
+          entries: [
+            { key: "WEBSTUDIO_ROOT_DIR", class: "editable", configured: true },
+            { key: "LOG_LEVEL", class: "editable", configured: true },
+          ],
+        },
+      },
+    });
+    renderPanel();
+
+    const studio = await screen.findByLabelText("WEBSTUDIO_ROOT_DIR");
+    fireEvent.change(studio, { target: { value: "/srv/studio" } });
+    fireEvent.change(studio, { target: { value: "" } });
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(envCalls("PUT")).toHaveLength(0);
+
+    // Another dirty key still saves only itself; the cleared key stays omitted.
+    fireEvent.change(screen.getByLabelText("LOG_LEVEL"), { target: { value: "debug" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(envCalls("PUT")).toHaveLength(1));
     const [, init] = envCalls("PUT")[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body))).toEqual({ updates: { LOG_LEVEL: "" } });
+    expect(JSON.parse(String(init.body))).toEqual({ updates: { LOG_LEVEL: "debug" } });
   });
 
   it.each([

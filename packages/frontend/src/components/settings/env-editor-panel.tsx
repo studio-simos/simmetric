@@ -236,7 +236,16 @@ function EnvEditorPanelBody() {
                     autoComplete="off"
                     onChange={(event) => {
                       const value = event.target.value;
-                      setDrafts((previous) => ({ ...previous, [entry.key]: value }));
+                      setDrafts((previous) => {
+                        // WR-04: an empty field means "keep the current value"
+                        // (the placeholder promise), so clearing a draft drops
+                        // it instead of sending `""` and wiping the key.
+                        if (value !== "") return { ...previous, [entry.key]: value };
+                        if (!(entry.key in previous)) return previous;
+                        const next = { ...previous };
+                        delete next[entry.key];
+                        return next;
+                      });
                       setSaveState({ kind: "idle" });
                     }}
                   />
