@@ -58,10 +58,10 @@ const REDISTRIBUTED_HEADING = '## Redistributed binary components'
 const REDISTRIBUTED_SECTION = [
   REDISTRIBUTED_HEADING,
   '',
-  'The desktop bundle (`.deb` / AppImage) redistributes the following binaries.',
+  'The desktop bundles (`.deb`, AppImage and the Windows NSIS installer) redistribute the following binaries.',
   'They are not npm packages, so the auto-generated dependency table below cannot',
   'list them; their licenses are recorded here. The jammy library closure is staged',
-  'into both artifacts (`stageRuntimeLibs`), not only on hosts that lack a soname.',
+  'into both Linux artifacts (`stageRuntimeLibs`), not only on hosts that lack a soname.',
   '',
   '| Component | Version | License | Source |',
   '|-----------|---------|---------|--------|',
@@ -78,6 +78,14 @@ const REDISTRIBUTED_SECTION = [
   '| `libsasl2-2` | 2.1.27+dfsg2-3ubuntu1.4 | CMU Cyrus SASL License | https://archive.ubuntu.com/ubuntu/ (jammy) |',
   '| `libatomic1` | 12.3.0-1ubuntu1~22.04.5 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://archive.ubuntu.com/ubuntu/ (jammy) |',
   '| `libssl3` | 3.0.2-0ubuntu1.31 | Apache-2.0 | https://archive.ubuntu.com/ubuntu/ (jammy) |',
+  '| PostgreSQL (EDB Windows binaries zip) | 19.0-4 | PostgreSQL License | https://www.postgresql.org/ |',
+  '| pgvector (built from v0.8.7 source) | 0.8.7 | PostgreSQL License | https://github.com/pgvector/pgvector |',
+  '| Node.js (official win-x64 zip) | 26.13.1 | MIT, plus the third-party notices bundled in the archive | https://nodejs.org/dist/v26.13.1/ |',
+  '| Microsoft Visual C++ 2015-2022 Redistributable (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`) | 14.x (from the runner VS 2022 redist at build time) | Microsoft Visual C++ Redistributable terms | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |',
+  '| Microsoft Edge WebView2 Runtime (offline installer) | bundled by Tauri at build time (`offlineInstaller`, ~127 MB; hash recorded in the dated evidence) | Microsoft Edge WebView2 Runtime license terms | https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution |',
+  '| `@img/sharp-win32-x64` (Windows installer redistributes the win32 binary) | 0.35.6 | Apache-2.0 | https://www.npmjs.com/package/@img/sharp-win32-x64 |',
+  '| `@lancedb/lancedb-win32-x64-msvc` (Windows installer redistributes the win32 binary) | 0.42.1 | Apache-2.0 | https://www.npmjs.com/package/@lancedb/lancedb-win32-x64-msvc |',
+  '| `onnxruntime-node` (Windows installer redistributes the win32-x64 native binary) | 1.30.0 | MIT | https://www.npmjs.com/package/onnxruntime-node |',
   '',
   'PostgreSQL, pgvector and the client tools are redistributed under the',
   'PostgreSQL License (a permissive, BSD-style license). Node.js is MIT-licensed',
@@ -86,6 +94,16 @@ const REDISTRIBUTED_SECTION = [
   '`libatomic1`, `libnuma1`, `liburing2`), the corresponding source is offered at',
   'the exact Ubuntu jammy version recorded above from the Ubuntu archive; this',
   'notice is the written offer required by those licenses.',
+  '',
+  'On Windows, the NSIS installer redistributes the EDB PostgreSQL 19.0 binaries,',
+  'pgvector built from pinned v0.8.7 source, the Node.js win-x64 runtime, the',
+  'Microsoft Visual C++ runtime DLLs staged from the build runner, and the',
+  'Microsoft Edge WebView2 Runtime offline installer. Tauri downloads the',
+  'WebView2 offline installer at build time and its hash is recorded in the dated',
+  'evidence, not pinned in this script; the Microsoft Edge WebView2 Runtime',
+  'license terms therefore apply to the embedded runtime. The win32 optional npm',
+  'packages above are redistributed inside the Windows installer as their native',
+  'win32-x64 binaries.',
   '',
 ].join('\n')
 
@@ -284,11 +302,13 @@ function renderAuditFile(rows, total, generatedAt) {
   lines.push('')
   lines.push('## Redistributed binary components (not npm packages)')
   lines.push('')
-  lines.push('The desktop bundle (`.deb` / AppImage) redistributes PostgreSQL 19.0,')
-  lines.push('pgvector 0.8.7 and Node.js 26.13.1, plus the jammy compatibility')
-  lines.push('libraries. They are not npm packages, so the table below cannot')
-  lines.push('enumerate them; versions, licenses and source URLs are recorded in the')
-  lines.push('"Redistributed binary components" section of')
+  lines.push('The desktop bundles (`.deb`, AppImage and the Windows NSIS installer)')
+  lines.push('redistribute PostgreSQL 19.0, pgvector 0.8.7 and Node.js 26.13.1; the')
+  lines.push('Linux artifacts add the jammy compatibility libraries, while the Windows')
+  lines.push('installer adds the Microsoft Visual C++ runtime DLLs and the Microsoft')
+  lines.push('Edge WebView2 Runtime offline installer. They are not npm packages, so')
+  lines.push('the table below cannot enumerate them; versions, licenses and source')
+  lines.push('URLs are recorded in the "Redistributed binary components" section of')
   lines.push('[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).')
   lines.push('')
   lines.push('| License | Package | Version(s) | Homepage | Author |')
