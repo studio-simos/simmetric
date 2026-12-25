@@ -449,12 +449,24 @@ try {
     console.log('PASS (p) Linux-only .deb and usr/lib/postgresql artifacts in a Windows tree fail');
   }
 
-  // (q) NSIS listing parser and WebView2 offline entry requirement.
+  // (q) NSIS listing parser, 7-Zip resolution and WebView2 offline entry requirement.
   {
+    assert.strictEqual(
+      tool.resolveSevenZip({ '7Z': 'D:\\tools\\7z.exe' }, 'linux'),
+      'D:\\tools\\7z.exe',
+    );
+    assert.strictEqual(
+      tool.resolveSevenZip({}, 'win32', (candidate) => candidate === 'C:\\Program Files\\7-Zip\\7z.exe'),
+      'C:\\Program Files\\7-Zip\\7z.exe',
+    );
+    assert.strictEqual(tool.resolveSevenZip({}, 'win32', () => false), '7z');
+    assert.strictEqual(tool.resolveSevenZip({}, 'linux'), '7z');
+
     const root = makeWindowsTree('win-webview');
     const webviewPath = String.raw`$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe`;
+    const sevenZip = tool.resolveSevenZip();
     const entries = tool.listNsisEntries('/tmp/fake-setup.exe', (command, args) => {
-      assert.strictEqual(command, '7z');
+      assert.strictEqual(command, sevenZip);
       assert.deepStrictEqual(args.slice(0, 2), ['l', '-slt']);
       return { status: 0, stdout: `Path = simmetric-chat.exe\nPath = ${webviewPath}\n` };
     });
@@ -463,6 +475,17 @@ try {
       tool.inspectWindowsPayload(root, { label: 'win-webview', nsisEntries: entries }).failures,
       [],
     );
+
+    let explicitCommand = null;
+    tool.listNsisEntries(
+      '/tmp/fake-setup.exe',
+      (command) => {
+        explicitCommand = command;
+        return { status: 0, stdout: 'Path = simmetric-chat.exe\n' };
+      },
+      { sevenZip: 'C:\\Program Files\\7-Zip\\7z.exe' },
+    );
+    assert.strictEqual(explicitCommand, 'C:\\Program Files\\7-Zip\\7z.exe');
 
     const entriesWithout = tool.listNsisEntries('/tmp/fake-setup.exe', () => ({
       status: 0,
@@ -478,7 +501,7 @@ try {
       () => tool.listNsisEntries('/tmp/fake-setup.exe', () => ({ status: 2, stderr: 'bad archive' })),
       /failed to list/,
     );
-    console.log('PASS (q) listNsisEntries parses 7z -slt and the WebView2 offline entry is required');
+    console.log('PASS (q) listNsisEntries resolves 7-Zip, parses 7z -slt and requires the WebView2 offline entry');
   }
 
   // (r) installer size budget passes under and fails over the threshold.
@@ -507,9 +530,10 @@ try {
 
   // (t) NSIS extraction: 7z first, silent-install fallback, fail when neither yields the exe.
   {
+    const sevenZip = tool.resolveSevenZip();
     const seven = tempRoot('win-nsis-7z');
     const resultSeven = tool.extractNsisInstaller('/tmp/fake-setup.exe', seven, (command) => {
-      if (command === '7z') {
+      if (command === sevenZip) {
         writeFile(path.join(seven, 'simmetric-chat.exe'), '');
         return { status: 0 };
       }
@@ -523,7 +547,7 @@ try {
       '/tmp/fake-setup.exe',
       fallback,
       (command, args) => {
-        if (command === '7z') return { status: 1, stderr: 'not a 7z archive' };
+        if (command === sevenZip) return { status: 1, stderr: 'not a 7z archive' };
         silentCalls += 1;
         const installDir = args
           .map((arg) => (arg.startsWith('/D=') ? arg.slice(3) : null))

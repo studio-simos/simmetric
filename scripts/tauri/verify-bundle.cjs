@@ -848,11 +848,25 @@ function containsSimmetricChatExe(treeRoot) {
 }
 
 /**
+ * Resolve the 7-Zip executable the same way `prepare-desktop.cjs` does:
+ * `7Z` env override, the default Windows installation path, then `7z` on PATH.
+ * Without this a Windows host with 7-Zip installed off PATH passes payload
+ * staging and fails the artifact gate (WR-03).
+ */
+function resolveSevenZip(env = process.env, platform = process.platform, exists = fs.existsSync) {
+  if (env && env['7Z']) return env['7Z'];
+  const windowsDefault = 'C:\\Program Files\\7-Zip\\7z.exe';
+  if (platform === 'win32' && exists(windowsDefault)) return windowsDefault;
+  return '7z';
+}
+
+/**
  * List the entries of a Windows NSIS installer with `7z l -slt` (T-284-02).
  * The runner is injectable so fixture tests exercise the parser without 7-Zip.
  */
-function listNsisEntries(installerPath, run = spawnSync) {
-  const result = run('7z', ['l', '-slt', installerPath], {
+function listNsisEntries(installerPath, run = spawnSync, options = {}) {
+  const sevenZip = options.sevenZip || resolveSevenZip();
+  const result = run(sevenZip, ['l', '-slt', installerPath], {
     encoding: 'utf8',
     timeout: 300_000,
     maxBuffer: 64 << 20,
@@ -879,11 +893,12 @@ function listNsisEntries(installerPath, run = spawnSync) {
  * 7-Zip fails or produces no `simmetric-chat.exe` (Pitfall 13); fails when
  * neither path yields a directory containing `simmetric-chat.exe`.
  */
-function extractNsisInstaller(installerPath, workDir, run = spawnSync) {
+function extractNsisInstaller(installerPath, workDir, run = spawnSync, options = {}) {
   fs.mkdirSync(workDir, { recursive: true });
   const reasons = [];
+  const sevenZipCommand = options.sevenZip || resolveSevenZip();
 
-  const sevenZip = run('7z', ['x', '-y', `-o${workDir}`, installerPath], {
+  const sevenZip = run(sevenZipCommand, ['x', '-y', `-o${workDir}`, installerPath], {
     encoding: 'utf8',
     timeout: 300_000,
   });
@@ -1161,6 +1176,7 @@ module.exports = {
   webView2EntryFailures,
   extractDeb,
   extractAppImage,
+  resolveSevenZip,
   listNsisEntries,
   extractNsisInstaller,
   checkWindowsInstallerSize,
