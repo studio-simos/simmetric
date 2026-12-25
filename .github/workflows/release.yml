@@ -458,24 +458,166 @@ jobs:
           name: tauri-linux-bundles
           path: dist/
 
+  # ─────────────────────────────────────────────────────────────
+  # 5. Windows desktop bundle → GitHub Release asset
+  # ─────────────────────────────────────────────────────────────
+  # Tag-only release workflow: this job never runs on pull_request or fork
+  # runs. Signing credentials live in the protected `windows-signing`
+  # environment; when the owner has not configured them the installer is
+  # built unsigned and explicitly labelled in dist/UNSIGNED.txt (D-10).
+  tauri-bundles-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    needs: [github-release, audit-prod]
+    environment: windows-signing
+    timeout-minutes: 120
+    env:
+      # Rehome Rust source paths: the bundle gate refuses D:/a or D:\a build
+      # paths inside the runtime. Cover forward- and backslash spellings.
+      RUSTFLAGS: '--remap-path-prefix=D:/a=/build --remap-path-prefix=D:\a=\build'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4
+        # version is sourced from package.json `packageManager` (corepack).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - name: Set up Rust toolchain (wasm + the Tauri shell)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      - run: pnpm --filter @simmetric-chat/shared build
+      - run: pnpm --filter @simmetric-chat/wasm-core-node build
+      - run: pnpm build
+      - name: Stage and prune the Windows x64 payload
+        run: node scripts/tauri/prepare-desktop.cjs --target windows-x64
+      - name: Clean any cached bundle output before building
+        shell: bash
+        # The rust-cache restores `target/`; a stale bundle must never be
+        # published as if it were built from this tag.
+        run: rm -rf src-tauri/target/release/bundle
+      - name: Build the NSIS installer with the conditional signing hook
+        id: windows-build
+        shell: bash
+        env:
+          # Signing secrets are mapped ONLY in this tag-only release job's
+          # build step, under the protected windows-signing environment.
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+        run: |
+          set -euo pipefail
+          SIGN_ARGS=()
+          if [ -n "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ] || [ -n "${WINDOWS_SIGN_COMMAND:-}" ]; then
+            # Write the signing config to a temp file from the env, so
+            # certificateThumbprint and signCommand never reach a command line
+            # or the log.
+            CONFIG="$RUNNER_TEMP/tauri-signing.conf.json"
+            node -e '
+              const fs = require("node:fs");
+              const windows = {};
+              if (process.env.WINDOWS_CERTIFICATE_THUMBPRINT) windows.certificateThumbprint = process.env.WINDOWS_CERTIFICATE_THUMBPRINT;
+              if (process.env.WINDOWS_SIGN_COMMAND) windows.signCommand = process.env.WINDOWS_SIGN_COMMAND;
+              fs.writeFileSync(process.argv[1], JSON.stringify({ bundle: { windows } }), { mode: 0o600 });
+            ' "$CONFIG"
+            SIGN_ARGS=(--config "$CONFIG")
+            echo "signing=signed" >> "$GITHUB_OUTPUT"
+            echo "WINDOWS_SIGNING=enabled"
+          else
+            echo "signing=unsigned" >> "$GITHUB_OUTPUT"
+            echo "WINDOWS_SIGNING=unsigned"
+          fi
+          pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' "${SIGN_ARGS[@]}" --bundles nsis
+      - name: Gate the produced installer (content, manifest pins, leaks, WebView2, size)
+        run: node scripts/tauri/verify-bundle.cjs --platform windows
+      - name: Assert the installer carries the release version
+        shell: bash
+        env:
+          VERSION: ${{ needs.github-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          INSTALLER=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -n 1)
+          case "$(basename "$INSTALLER")" in
+            *"$VERSION"*) echo "installer $(basename "$INSTALLER") carries release version $VERSION" ;;
+            *) echo "::error::$(basename "$INSTALLER") does not carry the release version $VERSION"; exit 1 ;;
+          esac
+      - name: Stage the installer, label unsigned builds and write checksums
+        shell: bash
+        env:
+          SIGNING: ${{ steps.windows-build.outputs.signing }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe dist/
+          cd dist
+          for f in *-setup.exe; do
+            safe=$(printf '%s' "$f" | tr ' ' '.')
+            [ "$f" = "$safe" ] || mv -- "$f" "$safe"
+          done
+          if [ "$SIGNING" != "signed" ]; then
+            printf '%s\n' \
+              "UNSIGNED: this NSIS installer was built without Windows code signing credentials." \
+              "Configure the protected windows-signing environment secrets to sign it." > UNSIGNED.txt
+            echo "ARTIFACT_LABEL=unsigned"
+          else
+            echo "ARTIFACT_LABEL=signed"
+          fi
+          sha256sum *-setup.exe > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: tauri-windows-bundles
+          path: dist/
+          if-no-files-found: error
+
   # Write-scope publish job: it downloads the built bundles and only uploads
-  # them. The build job above runs checkout/install/build with `contents: read`,
+  # them. The build jobs above run checkout/install/build with `contents: read`,
   # preserving the repo's read-only-cannot-publish invariant.
   tauri-bundles-publish:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    needs: [github-release, tauri-bundles]
+    needs: [github-release, tauri-bundles, tauri-bundles-windows]
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: tauri-linux-bundles
-          path: dist
+          path: dist-linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: tauri-windows-bundles
+          path: dist-windows
+      - name: Stage both platforms and combine the checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp dist-linux/*.deb dist-linux/*.AppImage dist/
+          cp dist-windows/*.exe dist/
+          if [ -f dist-windows/UNSIGNED.txt ]; then
+            cp dist-windows/UNSIGNED.txt dist/
+          fi
+          cd dist
+          sha256sum *.deb *.AppImage *.exe > SHA256SUMS
+          if [ -f UNSIGNED.txt ]; then
+            sha256sum UNSIGNED.txt >> SHA256SUMS
+          fi
       - name: Attach the desktop bundles to the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.github-release.outputs.tag }}
         run: |
-          # This job has no checkout (it only downloads the artifact), so `gh`
+          # This job has no checkout (it only downloads the artifacts), so `gh`
           # cannot infer the repository from a git remote — pass it explicitly.
-          gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          # UNSIGNED.txt is uploaded when present so the default unsigned Windows
+          # installer is labelled on the release page (D-10).
+          if [ -f dist/UNSIGNED.txt ]; then
+            gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/*.exe dist/UNSIGNED.txt dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/*.exe dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          fi

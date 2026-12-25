@@ -309,6 +309,143 @@ try {
     );
     console.log('PASS ci.yml defines the Windows build/smoke jobs, invariants and knip entry');
   }
+
+  // ── Group 7: release.yml Windows job, protected signing, publish ─────────
+  {
+    const release = fs.readFileSync(
+      path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'),
+      'utf8',
+    );
+    const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const win = jobBlock(release, 'tauri-bundles-windows');
+    assert.ok(win, 'release.yml must define the tauri-bundles-windows job');
+    assertFiniteJobTimeout(win, 'tauri-bundles-windows');
+    assert.match(
+      win,
+      /^ {4}runs-on: windows-latest$/m,
+      'tauri-bundles-windows must run on windows-latest',
+    );
+    assert.match(
+      win,
+      /^ {4}permissions:\n {6}contents: read$/m,
+      'tauri-bundles-windows must declare read-only contents permission',
+    );
+    assert.match(
+      win,
+      /^ {4}environment: windows-signing$/m,
+      'tauri-bundles-windows must use the protected windows-signing environment',
+    );
+    assert.match(
+      win,
+      /^ {4}needs:.*github-release.*audit-prod/m,
+      'tauri-bundles-windows must need github-release and audit-prod',
+    );
+    assert.ok(
+      win.includes('node scripts/tauri/prepare-desktop.cjs --target windows-x64'),
+      'tauri-bundles-windows must stage the Windows x64 payload',
+    );
+    assert.match(
+      win,
+      /pnpm tauri build[\s\S]*?--bundles nsis/,
+      'tauri-bundles-windows must build the NSIS bundle',
+    );
+    assert.ok(
+      win.includes('node scripts/tauri/verify-bundle.cjs --platform windows'),
+      'tauri-bundles-windows must gate the installer with verify-bundle --platform windows',
+    );
+    assert.ok(
+      win.includes('name: tauri-windows-bundles'),
+      'tauri-bundles-windows must upload the tauri-windows-bundles artifact',
+    );
+    assert.ok(
+      /if-no-files-found:\s*error/.test(win),
+      'tauri-bundles-windows artifact upload must fail when the installer is missing',
+    );
+
+    // Signing secrets are mapped only in the tag-only release Windows job.
+    const secretExprs = [
+      'secrets.WINDOWS_CERTIFICATE_THUMBPRINT',
+      'secrets.WINDOWS_CERTIFICATE_PASSWORD',
+      'secrets.WINDOWS_SIGN_COMMAND',
+    ];
+    for (const expr of secretExprs) {
+      assert.ok(win.includes(expr), `release.yml must map ${expr} inside tauri-bundles-windows`);
+      const total = release.split(expr).length - 1;
+      const inside = win.split(expr).length - 1;
+      assert.strictEqual(
+        total,
+        inside,
+        `${expr} must appear ONLY inside the tauri-bundles-windows job`,
+      );
+      assert.ok(!ci.includes(expr), `ci.yml must not reference ${expr}`);
+    }
+    for (const line of win.split('\n')) {
+      if (
+        /\becho\b/.test(line) &&
+        /WINDOWS_CERTIFICATE_THUMBPRINT|WINDOWS_CERTIFICATE_PASSWORD|WINDOWS_SIGN_COMMAND/.test(line)
+      ) {
+        assert.fail(`signing value must not be echoed: ${line.trim()}`);
+      }
+    }
+
+    // Conditional signing config; unsigned build is labelled explicitly.
+    assert.ok(
+      win.includes(
+        'if [ -n "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ] || [ -n "${WINDOWS_SIGN_COMMAND:-}" ]',
+      ),
+      'tauri-bundles-windows must enable signing only when a signing variable is non-empty',
+    );
+    assert.match(win, /tauri-signing\.conf\.json/, 'signing config must be a generated temp file');
+    assert.match(
+      win,
+      /SIGN_ARGS=\(--config "\$CONFIG"\)/,
+      'signing config must be passed conditionally via --config',
+    );
+    assert.ok(win.includes('certificateThumbprint'), 'signing config must write certificateThumbprint');
+    assert.ok(win.includes('signCommand'), 'signing config must write signCommand');
+    assert.ok(win.includes('UNSIGNED.txt'), 'tauri-bundles-windows must write UNSIGNED.txt');
+    assert.match(
+      win,
+      /UNSIGNED: this NSIS installer was built without Windows code signing credentials/,
+      'UNSIGNED.txt must state that the installer is unsigned',
+    );
+    assert.match(win, /signing=unsigned/, 'unsigned build state must be recorded');
+    assert.match(
+      win,
+      /if \[ "\$SIGNING" != "signed" \]/,
+      'UNSIGNED.txt must be written when no signing variables are configured',
+    );
+
+    // Publish job combines both platforms and uploads the Windows installer.
+    const publish = jobBlock(release, 'tauri-bundles-publish');
+    assert.ok(publish, 'release.yml must define the tauri-bundles-publish job');
+    assert.match(
+      publish,
+      /needs:.*tauri-bundles-windows/m,
+      'tauri-bundles-publish must need tauri-bundles-windows',
+    );
+    assert.match(publish, /needs:.*tauri-bundles\b/m, 'tauri-bundles-publish must need tauri-bundles');
+    assert.ok(
+      publish.includes('name: tauri-linux-bundles') && /path: dist-linux/.test(publish),
+      'tauri-bundles-publish must download tauri-linux-bundles into dist-linux',
+    );
+    assert.ok(
+      publish.includes('name: tauri-windows-bundles') && /path: dist-windows/.test(publish),
+      'tauri-bundles-publish must download tauri-windows-bundles into dist-windows',
+    );
+    assert.match(
+      publish,
+      /sha256sum \*\.deb \*\.AppImage \*\.exe > SHA256SUMS/,
+      'tauri-bundles-publish must combine the checksums into dist/SHA256SUMS',
+    );
+    assert.match(
+      publish,
+      /gh release upload[^\n]*\.exe[^\n]*SHA256SUMS/,
+      'tauri-bundles-publish must upload dist/*.exe and dist/SHA256SUMS',
+    );
+    assert.ok(publish.includes('UNSIGNED.txt'), 'tauri-bundles-publish must carry the unsigned label');
+    console.log('PASS release.yml adds the Windows bundle job, protected signing hook and publish assets');
+  }
 } finally {
   for (const dir of fixtures) {
     fs.rmSync(dir, { recursive: true, force: true });
