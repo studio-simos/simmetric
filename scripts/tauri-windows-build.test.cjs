@@ -432,6 +432,7 @@ try {
     // Publish job combines both platforms and uploads the Windows installer.
     const publish = jobBlock(release, 'tauri-bundles-publish');
     assert.ok(publish, 'release.yml must define the tauri-bundles-publish job');
+    assertFiniteJobTimeout(publish, 'tauri-bundles-publish');
     assert.match(
       publish,
       /needs:.*tauri-bundles-windows/m,

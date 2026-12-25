@@ -17,6 +17,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   github-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # The audit comes first: a release page (and its auto-generated source
     # archives) must not exist if the tagged tree carries a high/critical
     # production advisory. `docker-images` needs both jobs.
@@ -112,6 +113,7 @@ jobs:
   # registry, same fail-closed JSON contract (no exit-code-only pass).
   audit-prod:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
@@ -149,6 +151,7 @@ jobs:
   # enterprise tarball into node_modules upgrades them to enterprise.
   docker-images:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -252,6 +255,7 @@ jobs:
   # manual owner decision.
   verify-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       # The job logs into ghcr.io and pulls a PRIVATE package: without
@@ -593,6 +597,7 @@ jobs:
   # preserving the repo's read-only-cannot-publish invariant.
   tauri-bundles-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     needs: [github-release, tauri-bundles, tauri-bundles-windows]
