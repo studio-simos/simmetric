@@ -41,16 +41,11 @@ import {
 import { MULTI_CONFIG_TSVECTOR } from "../services/ftsService";
 import { parseMetadata } from "../utils/parseMetadata";
 import { sendInternalServerError } from "../utils/httpError";
+import { BOOT_ID } from "../utils/processIdentity";
 
 const router = Router();
 
 const SALT_ROUNDS = 12;
-
-// Phase 282 (CR-01): per-boot identity so the restart poll can distinguish the
-// new process from the old one still draining `gracefulShutdown`. A module-
-// level random UUID (new on every process start) — deliberately NOT derived
-// from INSTANCE_ID, which an operator may pin across restarts.
-const BOOT_ID = crypto.randomUUID();
 
 async function isInitialized(): Promise<boolean> {
   const adminRole = await prisma.role.findFirst({ where: { name: "admin" } });

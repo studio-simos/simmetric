@@ -90,10 +90,11 @@ jest.mock("../middleware/rbac", () => {
 import express from "express";
 import request from "supertest";
 
-import systemEnvRoutes from "../routes/systemEnv";
+import systemEnvRoutes, { __resetRestartInFlightForTest } from "../routes/systemEnv";
 import { gracefulShutdown } from "../services/shutdownSequence";
 import { logEvent } from "../services/eventLogService";
 import { logger } from "../utils/logger";
+import { BOOT_ID } from "../utils/processIdentity";
 
 const mockAuthState = require("../middleware/auth").__mockState as {
   authMode: AuthMode;
@@ -108,7 +109,14 @@ const app = express();
 app.use(express.json());
 app.use("/api/system", systemEnvRoutes);
 
+function expectAcceptedRestartBody(body: Record<string, unknown>): void {
+  expect(body).toEqual({ restarting: true, bootId: BOOT_ID });
+  expect(typeof body["bootId"]).toBe("string");
+  expect((body["bootId"] as string).length).toBeGreaterThan(0);
+}
+
 beforeEach(() => {
+  __resetRestartInFlightForTest();
   mockAuthState.authMode = "ok";
   mockAuthState.userId = "admin-user-id";
   mockAuthState.authCalls = 0;
@@ -141,7 +149,7 @@ describe("POST /api/system/restart", () => {
     const res = await request(app).post("/api/system/restart");
 
     expect(res.status).toBe(202);
-    expect(res.body).toEqual({ restarting: true });
+    expectAcceptedRestartBody(res.body);
     expect(logEvent).toHaveBeenCalledTimes(1);
     expect(logEvent).toHaveBeenCalledWith(
       "system_config",
@@ -178,7 +186,50 @@ describe("POST /api/system/restart", () => {
     releaseAudit?.();
     const res = await pending;
     expect(res.status).toBe(202);
-    expect(res.body).toEqual({ restarting: true });
+    expectAcceptedRestartBody(res.body);
+    expect(gracefulShutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it("a concurrent second POST is rejected with 409 — one audit, one teardown (CR-01)", async () => {
+    let releaseAudit: (() => void) | null = null;
+    (logEvent as jest.Mock).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseAudit = resolve;
+        }),
+    );
+
+    const first = request(app)
+      .post("/api/system/restart")
+      .then((response) => response);
+
+    for (let attempt = 0; attempt < 100 && (logEvent as jest.Mock).mock.calls.length === 0; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(logEvent).toHaveBeenCalledTimes(1);
+
+    const second = await request(app).post("/api/system/restart");
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe("restart_in_progress");
+    expect(logEvent).toHaveBeenCalledTimes(1);
+
+    releaseAudit?.();
+    const firstRes = await first;
+    expect(firstRes.status).toBe(202);
+    expectAcceptedRestartBody(firstRes.body);
+    expect(gracefulShutdown).toHaveBeenCalledTimes(1);
+    expect(gracefulShutdown).toHaveBeenCalledWith("restart");
+  });
+
+  it("a failed audit releases the single-flight latch so the request can be retried", async () => {
+    (logEvent as jest.Mock).mockRejectedValueOnce(new Error("audit down"));
+    const failed = await request(app).post("/api/system/restart");
+    expect(failed.status).toBe(500);
+    expect(gracefulShutdown).not.toHaveBeenCalled();
+
+    const retried = await request(app).post("/api/system/restart");
+    expect(retried.status).toBe(202);
+    expectAcceptedRestartBody(retried.body);
     expect(gracefulShutdown).toHaveBeenCalledTimes(1);
   });
 
@@ -204,7 +255,7 @@ describe("POST /api/system/restart", () => {
     try {
       const res = await request(app).post("/api/system/restart");
       expect(res.status).toBe(202);
-      expect(res.body).toEqual({ restarting: true });
+      expectAcceptedRestartBody(res.body);
       expect(gracefulShutdown).toHaveBeenCalledTimes(1);
       expect(gracefulShutdown).toHaveBeenCalledWith("restart");
       expect(mockDetectionState.detectCalls).toBe(0);

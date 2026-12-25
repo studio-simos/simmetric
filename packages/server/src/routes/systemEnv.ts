@@ -44,8 +44,21 @@ import { logEvent } from "../services/eventLogService";
 import { gracefulShutdown } from "../services/shutdownSequence";
 import { sendError, sendInternalServerError } from "../utils/httpError";
 import { logger } from "../utils/logger";
+import { BOOT_ID } from "../utils/processIdentity";
 
 const router = Router();
+
+// Phase 282 (CR-01): module-level single-flight latch for POST /restart. A
+// second concurrent request (double-click, retry racing teardown) gets 409
+// and neither writes a duplicate audit event nor starts a second teardown.
+// Reset only when the request failed BEFORE the 202 was sent (audit failure);
+// once accepted the process is tearing down and the latch stays closed.
+let restartInFlight = false;
+
+/** Test-only reset for the module-level single-flight latch. */
+export function __resetRestartInFlightForTest(): void {
+  restartInFlight = false;
+}
 
 function sendEditorUnavailable(res: Response, reason?: string): void {
   sendError(
@@ -252,9 +265,20 @@ router.post(
   tenantContextMiddleware,
   requireAdmin,
   async (req: Request, res: Response) => {
+    // Single-flight guard (Phase 282 CR-01): a concurrent second POST must not
+    // write another audit event or run a second teardown sequence.
+    if (restartInFlight) {
+      sendError(res, 409, "restart_in_progress", "A restart is already in progress");
+      return;
+    }
+    restartInFlight = true;
+    let accepted = false;
     try {
       await logEvent("system_config", "restart", "config.restart_requested", req.userId ?? null);
-      res.status(202).json({ restarting: true });
+      // Phase 282 (CR-01): the 202 carries the old process's boot identity so
+      // the UI can poll for a NEW process without a separate pre-POST read.
+      res.status(202).json({ restarting: true, bootId: BOOT_ID });
+      accepted = true;
       void gracefulShutdown("restart").catch((err: unknown) => {
         logger.error("[restart] shutdown failed", {
           error: err instanceof Error ? err.message : String(err),
@@ -262,6 +286,7 @@ router.post(
         process.exit(1);
       });
     } catch (err: unknown) {
+      if (!accepted) restartInFlight = false;
       sendInternalServerError(res, err);
     }
   },

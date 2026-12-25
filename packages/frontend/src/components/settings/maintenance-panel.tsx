@@ -114,7 +114,12 @@ export function MaintenancePanel() {
   const envState = systemEnv.data ?? null;
   const [restartPhase, setRestartPhase] = useState<RestartPhase>("idle");
   const [restartFailure, setRestartFailure] = useState<"forbidden" | "error" | null>(null);
-  // Phase 282 (CR-01): the boot marker observed before POSTing the restart.
+  // Phase 282 (CR-01): single-flight guard for the confirm action. The ref is
+  // set synchronously so a second click in the same tick cannot fire a second
+  // POST before React re-renders the disabled button.
+  const restartStartingRef = useRef(false);
+  const [restartStarting, setRestartStarting] = useState(false);
+  // Phase 282 (CR-01): the old process's boot marker carried by the 202 body.
   // A post-202 200 with the SAME marker is the old process still draining
   // `gracefulShutdown`, not the new one.
   const bootIdBeforeRestart = useRef<string | null>(null);
@@ -150,15 +155,14 @@ export function MaintenancePanel() {
 
   // After the 202, poll the public lightweight endpoint until the server is
   // back or the deadline passes (honest manual-restart warning). "Back" means
-  // a NEW process answered: when the pre-restart boot marker is known, the
-  // response must carry a different one; without a marker, at least one
-  // teardown/failure probe must have been observed first. A plain 200 from the
-  // old process still draining shutdown is never enough (CR-01). Network
-  // errors are tolerated: the server is expected to vanish.
+  // a NEW process answered: the old process's boot marker comes from the 202
+  // itself, and the response must carry a different one. Without a baseline
+  // marker there is no way to prove a new process, so an unobserved 200 from
+  // the draining old process can never flip the UI (CR-01). Network errors
+  // are tolerated: the server is expected to vanish.
   useEffect(() => {
     if (restartPhase !== "restarting") return;
     let cancelled = false;
-    let sawFailure = false;
     let intervalId: ReturnType<typeof setInterval> | null = null;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const stop = () => {
@@ -174,13 +178,11 @@ export function MaintenancePanel() {
         const bootId = readBootId(body);
         const baseline = bootIdBeforeRestart.current;
         const newProcessConfirmed = baseline !== null && bootId !== null && bootId !== baseline;
-        const teardownObserved = sawFailure && (baseline === null || bootId === null);
-        if (!newProcessConfirmed && !teardownObserved) return;
+        if (!newProcessConfirmed) return;
         stop();
         setRestartPhase("backOnline");
       } catch {
         // Still shutting down or coming back up — keep polling until timeout.
-        sawFailure = true;
       }
     };
     intervalId = setInterval(() => {
@@ -212,22 +214,32 @@ export function MaintenancePanel() {
   };
 
   const confirmRestart = async () => {
+    // Single-flight: the ref is set synchronously before any await so a
+    // double-click (or a second click before React disables the button) can
+    // never send two POST /system/restart requests.
+    if (restartStartingRef.current || restart.isPending) return;
+    restartStartingRef.current = true;
+    setRestartStarting(true);
     setRestartFailure(null);
     try {
-      // Capture the OLD process's boot marker before the POST tears it down.
-      // The baseline read is best-effort: on failure the polling falls back to
-      // requiring an observed teardown probe before accepting a 200.
-      try {
-        bootIdBeforeRestart.current = readBootId(await apiGet<unknown>("/system/is-initialized"));
-      } catch {
-        bootIdBeforeRestart.current = null;
-      }
-      await restart.mutateAsync();
+      // Synchronous POST: the 202 carries the old process's boot marker, so
+      // there is no pre-POST read that Cancel/Escape could race (CR-01).
+      const result = await restart.mutateAsync();
+      bootIdBeforeRestart.current = result.bootId;
       setRestartPhase("restarting");
     } catch (error) {
       setRestartFailure(error instanceof ApiError && error.status === 403 ? "forbidden" : "error");
       setRestartPhase("error");
+    } finally {
+      restartStartingRef.current = false;
+      setRestartStarting(false);
     }
+  };
+
+  const restartDialogBusy = restartStarting || restart.isPending;
+  const cancelRestartDialog = () => {
+    if (restartStartingRef.current) return;
+    setRestartPhase("idle");
   };
 
   const start = async (endpoint: MaintenanceEndpoint) => {
@@ -414,7 +426,9 @@ export function MaintenancePanel() {
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) setRestartPhase("idle");
+            // Closing while the request is in flight cannot undo the server
+            // restart, so the dialog stays put until the outcome is known.
+            if (!open && !restartStartingRef.current) setRestartPhase("idle");
           }}
         >
           <DialogContent>
@@ -426,14 +440,20 @@ export function MaintenancePanel() {
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setRestartPhase("idle")}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={restartDialogBusy}
+                onClick={cancelRestartDialog}
+              >
                 {t("common.cancel")}
               </Button>
               <Button
                 type="button"
                 size="sm"
                 variant="destructive"
-                disabled={restart.isPending}
+                disabled={restartDialogBusy}
                 onClick={() => void confirmRestart()}
               >
                 {t("settings.maintenance.restartDialogConfirm")}

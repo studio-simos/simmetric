@@ -45,12 +45,22 @@ import { shutdownEnterprisePlugin } from "./enterpriseLoader";
 // keeps accepting upgrades after shutdown has begun.
 import { detachUpgradeDispatcher } from "./upgradeDispatcher";
 
+// Phase 282 (CR-01): a second signal or a concurrent restart trigger while a
+// teardown is already running must not start a parallel sequence (double
+// plugin onShutdown, double disconnect). First caller owns teardown.
+let shutdownInFlight = false;
+
 // Graceful shutdown — stop backup jobs before disconnecting.
 // WR-02: race the shutdown sequence against a 5s hard timeout so a hanging
 // `client.close()` on an unresponsive external MCP server cannot keep the
 // process alive past the container runtime's grace period. On timeout we
 // force-exit rather than waiting indefinitely for the SDK to settle.
 export const gracefulShutdown = async (signal: string): Promise<void> => {
+  if (shutdownInFlight) {
+    logger.warn(`[server] ${signal} received — shutdown already in progress`);
+    return;
+  }
+  shutdownInFlight = true;
   logger.info(`[server] ${signal} received — shutting down gracefully`);
   const shutdownSequence = (async () => {
     // Phase 198 (198-03, D-15): stop the connector poll scheduler — the

@@ -91,7 +91,8 @@ let systemEnvReply: Reply;
 let holdSystemEnv: boolean;
 let systemEnvDeferred: { resolve: () => void } | null;
 let restartReply: Reply;
-let initializedBaseline: InitializedReply;
+let holdRestart: boolean;
+let releaseRestart: (() => void) | null;
 let initializedReply: InitializedReply;
 let holdInitialized: boolean;
 let initializedDeferred: { resolve: () => void } | null;
@@ -114,6 +115,11 @@ function respond(permissions: string[] = ["admin:settings"]) {
     }
     if (String(url).endsWith("/system/restart") && init?.method === "POST") {
       restartPostSeen = true;
+      if (holdRestart) {
+        return new Promise<Response>((resolve) => {
+          releaseRestart = () => resolve(json(restartReply.body, restartReply.status));
+        });
+      }
       return Promise.resolve(json(restartReply.body, restartReply.status));
     }
     if (String(url).endsWith("/system/is-initialized")) {
@@ -130,11 +136,10 @@ function respond(permissions: string[] = ["admin:settings"]) {
           };
         });
       }
-      const reply = restartPostSeen ? initializedReply : initializedBaseline;
-      if (reply.kind === "reject") {
+      if (initializedReply.kind === "reject") {
         return Promise.reject(new TypeError("network down"));
       }
-      return Promise.resolve(json(reply.body, reply.status));
+      return Promise.resolve(json(initializedReply.body, initializedReply.status));
     }
     if (String(url).endsWith("/system/reindex-documents") && init?.method === "POST") {
       if (holdReindex) {
@@ -202,12 +207,9 @@ beforeEach(() => {
   systemEnvReply = { status: 200, body: HOST_NATIVE_ENV };
   holdSystemEnv = false;
   systemEnvDeferred = null;
-  restartReply = { status: 202, body: { restarting: true } };
-  initializedBaseline = {
-    kind: "ok",
-    status: 200,
-    body: { initialized: true, setupWizardMode: "completed", bootId: "boot-before" },
-  };
+  restartReply = { status: 202, body: { restarting: true, bootId: "boot-before" } };
+  holdRestart = false;
+  releaseRestart = null;
   initializedReply = {
     kind: "ok",
     status: 200,
@@ -612,12 +614,7 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(pollCalls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("senza bootId serve un fallimento osservato prima di dichiarare backOnline", async () => {
-    initializedBaseline = {
-      kind: "ok",
-      status: 200,
-      body: { initialized: true, setupWizardMode: "completed" },
-    };
+  it("senza bootId nella risposta non dichiara backOnline (baseline dal 202)", async () => {
     initializedReply = {
       kind: "ok",
       status: 200,
@@ -639,6 +636,64 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(
       screen.queryByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
     ).toBeNull();
+  });
+
+  it("un doppio clic su Riavvia ora invia una sola POST /system/restart (CR-01)", async () => {
+    holdRestart = true;
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    const confirm = await screen.findByRole("button", { name: "Riavvia ora" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(releaseRestart).not.toBeNull());
+    releaseRestart?.();
+    await screen.findByText("Riavvio in corso…");
+
+    const restartCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).endsWith("/system/restart") && init?.method === "POST",
+    );
+    expect(restartCalls).toHaveLength(1);
+  });
+
+  it("Annulla ed Esc durante la richiesta in corso non chiudono il dialog né annullano il riavvio (CR-01)", async () => {
+    holdRestart = true;
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    await waitFor(() => expect(releaseRestart).not.toBeNull());
+    const cancel = screen.getByRole("button", { name: "Annulla" });
+    expect(cancel).toBeDisabled();
+    fireEvent.click(cancel);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.getByText("Riavviare l'applicazione?")).toBeInTheDocument();
+
+    releaseRestart?.();
+    await screen.findByText("Riavvio in corso…");
+    const restartCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).endsWith("/system/restart") && init?.method === "POST",
+    );
+    expect(restartCalls).toHaveLength(1);
+  });
+
+  it("non legge is-initialized prima della POST di riavvio (CR-01)", async () => {
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    await screen.findByText("Riavvio in corso…");
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    const restartIndex = urls.findIndex((url) => url.endsWith("/system/restart"));
+    const initializedIndex = urls.findIndex((url) => url.endsWith("/system/is-initialized"));
+    expect(restartIndex).toBeGreaterThan(-1);
+    expect(initializedIndex === -1 || initializedIndex > restartIndex).toBe(true);
   });
 
   it("blocco e avviso del riavvio non traboccano a 320px", async () => {

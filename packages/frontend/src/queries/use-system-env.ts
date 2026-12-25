@@ -65,23 +65,33 @@ export function useUpdateSystemEnv() {
 
 export interface RestartResult {
   restarting: true;
+  /** Old process boot marker carried by the 202 (null when unreadable). */
+  bootId: string | null;
+}
+
+/** Read the old-process boot marker from the 202 body; untrusted input. */
+function readRestartBootId(raw: unknown): string | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const bootId = (raw as { bootId?: unknown }).bootId;
+  return typeof bootId === "string" && bootId.length > 0 ? bootId : null;
 }
 
 /**
- * `POST /system/restart` — the server answers 202 and then tears down. A
- * subsequent connection failure means the shutdown may already be underway,
- * so it is not surfaced as a failure; only a real `ApiError` is.
+ * `POST /system/restart` — the server answers 202 with the old process's boot
+ * marker and then tears down. A subsequent connection failure means the
+ * shutdown may already be underway, so it is not surfaced as a failure; only
+ * a real `ApiError` is.
  */
 export function useRestartApp() {
   const client = useQueryClient();
   return useMutation<RestartResult, ApiError | Error, void>({
     mutationFn: async () => {
       try {
-        await apiPost<unknown>("/system/restart", {});
-        return { restarting: true as const };
+        const raw = await apiPost<unknown>("/system/restart", {});
+        return { restarting: true as const, bootId: readRestartBootId(raw) };
       } catch (error) {
         if (error instanceof ApiError) throw error;
-        return { restarting: true as const };
+        return { restarting: true as const, bootId: null };
       }
     },
     onSuccess: () => {
