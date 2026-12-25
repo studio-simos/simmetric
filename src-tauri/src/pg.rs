@@ -385,15 +385,17 @@ fn percent_encode(value: &str) -> String {
 /// PG tools and by the Prisma schema engine (linked against OpenSSL 3, which
 /// Fedora 45 no longer ships).
 pub fn library_path(layout: &PgLayout) -> OsString {
-    let lib_dir = layout.lib_dir();
-    match std::env::var_os("LD_LIBRARY_PATH") {
-        Some(existing) if !existing.is_empty() => std::env::join_paths([
-            lib_dir.as_os_str(),
-            existing.as_os_str(),
-        ])
-        .unwrap_or_else(|_| lib_dir.clone().into_os_string()),
-        _ => lib_dir.into_os_string(),
-    }
+    library_path_from(
+        &layout.lib_dir(),
+        std::env::var_os("LD_LIBRARY_PATH").as_deref(),
+    )
+}
+
+/// Pure `LD_LIBRARY_PATH` composition: prepend `lib_dir` to the inherited value
+/// without `join_paths`' per-entry validation. An inherited multi-entry value
+/// like `/usr/lib:/opt/lib` must be preserved, not silently dropped (WR-09).
+pub fn library_path_from(lib_dir: &Path, inherited: Option<&OsStr>) -> OsString {
+    search_path_env_value(TargetOs::Linux, lib_dir, inherited)
 }
 
 /// Join a directory with an inherited search-path value for `target`.
@@ -1335,6 +1337,23 @@ mod tests {
             }
         }
         assert!(found, "LD_LIBRARY_PATH set for Linux children");
+    }
+
+    #[test]
+    fn library_path_preserves_multi_entry_inherited_ld_library_path() {
+        let lib = Path::new("/runtime/pg/usr/lib/x86_64-linux-gnu");
+        assert_eq!(
+            library_path_from(lib, Some(OsStr::new("/usr/lib:/opt/lib"))),
+            OsString::from("/runtime/pg/usr/lib/x86_64-linux-gnu:/usr/lib:/opt/lib")
+        );
+        assert_eq!(
+            library_path_from(lib, None),
+            OsString::from("/runtime/pg/usr/lib/x86_64-linux-gnu")
+        );
+        assert_eq!(
+            library_path_from(lib, Some(OsStr::new(""))),
+            OsString::from("/runtime/pg/usr/lib/x86_64-linux-gnu")
+        );
     }
 
     #[test]
