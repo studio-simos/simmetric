@@ -244,7 +244,9 @@ export async function upsertSystemConfigRow(
  * function (the settings-UI GET path). getSetting()'s Redis-cached payload
  * intentionally omits it (no cache-format change) and the ALWAYS_READONLY
  * push (ENV-only keys) never carries it — the flag is set exclusively for
- * non-readonly keys whose env value is present and non-empty.
+ * non-readonly keys whose env value is present and non-empty AND whose
+ * non-empty DB row shadows it (WR-03: the empty sentinel leaves ENV in
+ * effect, so it is not an override).
  *
  * Phase 183 (SAAS-02, D-07): optional organizationId switches to the
  * org-scoped view — the existing global computation runs unchanged, then
@@ -364,7 +366,13 @@ export async function getAllSettings(organizationId?: string): Promise<SettingsE
         // the UI can show the muted presence hint instead of letting
         // operators believe the env var is effective. Boolean-only — never
         // carries the env value (T-176-01).
-        ...(hasEnvOverride ? { envOverridden: true } : {}),
+        // WR-03: only a NON-EMPTY DB row actually shadows the env var; the
+        // seeded empty sentinel leaves ENV in effect (value = dbValue || env)
+        // and must not be flagged, or the runtime-params note ("stored value
+        // takes precedence") would say the opposite of what happens.
+        ...(hasEnvOverride && dbValue !== undefined && dbValue !== ""
+          ? { envOverridden: true }
+          : {}),
       });
     }
   }

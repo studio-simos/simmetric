@@ -11,8 +11,9 @@
  *   2. readonly     + ENV present + no DB row  → env value,  readOnly:true
  *   3. readonly     + no ENV     + DB row     → CONFIG_DEFAULTS ?? "" (DB ignored!), readOnly:true
  *   4. readonly     + no ENV     + no DB row  → CONFIG_DEFAULTS ?? "", readOnly:true
- *   5. non-readonly + ENV present + DB row     → DB value,   readOnly:false, envOverridden:true
- *   6. non-readonly + ENV present + no DB row  → env value,  readOnly:false, envOverridden:true
+ *   5. non-readonly + ENV present + non-empty DB row → DB value, readOnly:false, envOverridden:true
+ *   5b. non-readonly + ENV present + empty DB sentinel → env value, readOnly:false, no flag (WR-03)
+ *   6. non-readonly + ENV present + no DB row  → env value,  readOnly:false, no flag (WR-03)
  *   7. non-readonly + no ENV     + DB row     → DB value,   readOnly:false, no flag
  *   8. non-readonly + no ENV     + no DB row  → CONFIG_DEFAULTS, readOnly:false, no flag
  *
@@ -221,7 +222,19 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
     ]); // payload shape pin (flag rides only when set)
   });
 
-  it("Case 6: non-readonly + ENV present + no DB row → env value acts as default, envOverridden:true", async () => {
+  it("Case 5b (WR-03): non-readonly + ENV present + empty-sentinel DB row → ENV wins, no envOverridden flag", async () => {
+    scMockFindMany.mockResolvedValue([{ key: LLM_KEY, value: "" }]);
+    process.env[LLM_KEY] = "env-wins-over-sentinel";
+
+    const { getAllSettings } = freshSystemConfig();
+    const entry = findEntry(await getAllSettings(), LLM_KEY);
+
+    expect(entry.value).toBe("env-wins-over-sentinel"); // empty sentinel falls through to ENV
+    expect(entry.readOnly).toBe(false);
+    expect(entry.envOverridden).toBeUndefined();
+  });
+
+  it("Case 6 (WR-03): non-readonly + ENV present + no DB row → env value acts as default, no envOverridden flag", async () => {
     scMockFindMany.mockResolvedValue([]);
     process.env[LLM_KEY] = "env-acts-as-default";
 
@@ -230,7 +243,7 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
 
     expect(entry.value).toBe("env-acts-as-default");
     expect(entry.readOnly).toBe(false);
-    expect(entry.envOverridden).toBe(true);
+    expect(entry.envOverridden).toBeUndefined();
   });
 
   it("Case 7: non-readonly + no ENV + DB row → DB value, flag omitted (toBeUndefined)", async () => {
