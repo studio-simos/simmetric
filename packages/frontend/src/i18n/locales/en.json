@@ -1247,7 +1247,7 @@
   "settings.maintenance.reaperLoadError": "Could not read the reaper settings.",
   "settings.maintenance.reaperReadOnly": "The server reports this setting as read-only: it is changed in its own configuration.",
   "settings.maintenance.restartTitle": "Restart application",
-  "settings.maintenance.restartDesc": "Restart the API process through the single graceful shutdown path. The action is confirmed first and the page waits for the server to come back.",
+  "settings.maintenance.restartDesc": "Stops the API process cleanly and waits for the server to come back. You confirm the restart first.",
   "settings.maintenance.restartButton": "Restart application",
   "settings.maintenance.restartDialogTitle": "Restart the application?",
   "settings.maintenance.restartDialogBody": "The API process will stop gracefully and start again only if an external supervisor brings it back. Unsaved work in open chats may be interrupted.",

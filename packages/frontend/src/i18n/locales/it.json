@@ -1247,7 +1247,7 @@
   "settings.maintenance.reaperLoadError": "Non è stato possibile leggere le impostazioni del ripulino.",
   "settings.maintenance.reaperReadOnly": "Il server dichiara questa impostazione in sola lettura: si cambia nella sua configurazione.",
   "settings.maintenance.restartTitle": "Riavvia applicazione",
-  "settings.maintenance.restartDesc": "Riavvia il processo API attraverso l'unico percorso di arresto controllato. L'azione viene prima confermata e la pagina attende il ritorno del server.",
+  "settings.maintenance.restartDesc": "Arresta in modo controllato il processo API e attende il ritorno del server. Prima confermi il riavvio.",
   "settings.maintenance.restartButton": "Riavvia applicazione",
   "settings.maintenance.restartDialogTitle": "Riavviare l'applicazione?",
   "settings.maintenance.restartDialogBody": "Il processo API si arresterà in modo controllato e ripartirà solo se un supervisore esterno lo riavvia. Il lavoro non salvato nelle chat aperte potrebbe essere interrotto.",

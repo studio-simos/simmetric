@@ -1283,7 +1283,7 @@
   "settings.maintenance.reaperLoadError": "Не удалось прочитать настройки очистки.",
   "settings.maintenance.reaperReadOnly": "Сервер сообщает, что этот параметр доступен только для чтения: он меняется в собственной конфигурации.",
   "settings.maintenance.restartTitle": "Перезапустить приложение",
-  "settings.maintenance.restartDesc": "Перезапускает процесс API через единственный путь контролируемого завершения. Действие сначала подтверждается, затем страница ждёт возвращения сервера.",
+  "settings.maintenance.restartDesc": "Корректно останавливает процесс API и ждёт возвращения сервера. Сначала вы подтверждаете перезапуск.",
   "settings.maintenance.restartButton": "Перезапустить приложение",
   "settings.maintenance.restartDialogTitle": "Перезапустить приложение?",
   "settings.maintenance.restartDialogBody": "Процесс API корректно остановится и снова запустится только если внешний супервизор его вернёт. Несохранённая работа в открытых чатах может быть прервана.",

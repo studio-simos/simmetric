@@ -1247,7 +1247,7 @@
   "settings.maintenance.reaperLoadError": "无法读取清理器设置。",
   "settings.maintenance.reaperReadOnly": "服务器将此设置报告为只读：需在其自身配置中更改。",
   "settings.maintenance.restartTitle": "重启应用",
-  "settings.maintenance.restartDesc": "通过唯一的受控关闭路径重启 API 进程。操作会先确认，然后页面等待服务器恢复。",
+  "settings.maintenance.restartDesc": "正常停止 API 进程并等待服务器恢复。重启前会先请求确认。",
   "settings.maintenance.restartButton": "重启应用",
   "settings.maintenance.restartDialogTitle": "重启应用？",
   "settings.maintenance.restartDialogBody": "API 进程将受控停止，只有在外部监管程序将其拉起时才会重新启动。打开的聊天中未保存的工作可能会中断。",

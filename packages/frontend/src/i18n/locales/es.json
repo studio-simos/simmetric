@@ -1265,7 +1265,7 @@
   "settings.maintenance.reaperLoadError": "No se pudo leer la configuración del limpiador.",
   "settings.maintenance.reaperReadOnly": "El servidor indica que esta configuración es de solo lectura: se cambia en su propia configuración.",
   "settings.maintenance.restartTitle": "Reiniciar aplicación",
-  "settings.maintenance.restartDesc": "Reinicia el proceso de la API mediante el único camino de apagado controlado. La acción se confirma primero y la página espera a que vuelva el servidor.",
+  "settings.maintenance.restartDesc": "Detiene el proceso de la API de forma controlada y espera a que vuelva el servidor. Primero confirmas el reinicio.",
   "settings.maintenance.restartButton": "Reiniciar aplicación",
   "settings.maintenance.restartDialogTitle": "¿Reiniciar la aplicación?",
   "settings.maintenance.restartDialogBody": "El proceso de la API se detendrá de forma controlada y solo volverá a arrancar si un supervisor externo lo recupera. El trabajo sin guardar en los chats abiertos puede interrumpirse.",

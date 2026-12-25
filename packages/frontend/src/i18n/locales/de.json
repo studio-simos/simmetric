@@ -1247,7 +1247,7 @@
   "settings.maintenance.reaperLoadError": "Einstellungen des Löschlaufs konnten nicht gelesen werden.",
   "settings.maintenance.reaperReadOnly": "Der Server meldet diese Einstellung als schreibgeschützt: Sie wird in der eigenen Konfiguration geändert.",
   "settings.maintenance.restartTitle": "Anwendung neu starten",
-  "settings.maintenance.restartDesc": "Startet den API-Prozess über den einzigen kontrollierten Beendigungspfad neu. Die Aktion wird zuerst bestätigt, danach wartet die Seite auf die Rückkehr des Servers.",
+  "settings.maintenance.restartDesc": "Beendet den API-Prozess kontrolliert und wartet auf die Rückkehr des Servers. Sie bestätigen den Neustart zuerst.",
   "settings.maintenance.restartButton": "Anwendung neu starten",
   "settings.maintenance.restartDialogTitle": "Anwendung neu starten?",
   "settings.maintenance.restartDialogBody": "Der API-Prozess wird kontrolliert beendet und nur dann neu gestartet, wenn ein externer Supervisor ihn zurückholt. Nicht gespeicherte Arbeit in offenen Chats kann unterbrochen werden.",

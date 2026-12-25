@@ -1265,7 +1265,7 @@
   "settings.maintenance.reaperLoadError": "Impossible de lire les paramètres du nettoyeur.",
   "settings.maintenance.reaperReadOnly": "Le serveur indique que ce paramètre est en lecture seule : il se modifie dans sa propre configuration.",
   "settings.maintenance.restartTitle": "Redémarrer l'application",
-  "settings.maintenance.restartDesc": "Redémarre le processus API via l'unique chemin d'arrêt contrôlé. L'action est d'abord confirmée, puis la page attend le retour du serveur.",
+  "settings.maintenance.restartDesc": "Arrête proprement le processus API et attend le retour du serveur. Vous confirmez d'abord le redémarrage.",
   "settings.maintenance.restartButton": "Redémarrer l'application",
   "settings.maintenance.restartDialogTitle": "Redémarrer l'application ?",
   "settings.maintenance.restartDialogBody": "Le processus API s'arrêtera proprement et ne repartira que si un superviseur externe le relance. Le travail non enregistré dans les chats ouverts peut être interrompu.",

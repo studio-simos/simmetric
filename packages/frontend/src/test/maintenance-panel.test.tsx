@@ -942,7 +942,7 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(warning).toHaveClass("min-w-0");
     expect(warning).toHaveClass("break-words");
 
-    const description = screen.getByText(/Riavvia il processo API attraverso l'unico percorso/);
+    const description = screen.getByText(/Arresta in modo controllato il processo API e attende il ritorno del server/);
     expect(description).toHaveClass("min-w-0");
     expect(description).toHaveClass("break-words");
   });
