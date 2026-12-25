@@ -54,6 +54,47 @@ function requiredRuntimePaths(resourceRel) {
   ];
 }
 
+/**
+ * The files and directories an extracted Windows payload root must carry
+ * (D-03/D-11). `resourceRel` prefixes the list; tests pass ''.
+ */
+function requiredWindowsPaths(resourceRel = '') {
+  const join = (...parts) => path.join(resourceRel, ...parts);
+  return [
+    join('simmetric-chat.exe'),
+    join('simmetric-node.exe'),
+    join('MANIFEST.json'),
+    join('pg', 'bin', 'postgres.exe'),
+    join('pg', 'bin', 'initdb.exe'),
+    join('pg', 'bin', 'pg_ctl.exe'),
+    join('pg', 'bin', 'psql.exe'),
+    join('pg', 'bin', 'pg_isready.exe'),
+    join('pg', 'bin', 'vcruntime140.dll'),
+    join('pg', 'bin', 'vcruntime140_1.dll'),
+    join('pg', 'bin', 'msvcp140.dll'),
+    join('pg', 'lib', 'vector.dll'),
+    join('pg', 'share', 'extension', 'vector.control'),
+    join('pg', 'share', 'extension', 'vector--0.8.7.sql'),
+    join('server', 'native', 'rrf.node'),
+    join('server', 'assets', 'ocr', 'tessdata', 'ita.traineddata'),
+    join('server', 'node_modules', 'prisma', 'build', 'index.js'),
+    join('server', 'node_modules', '.prisma', 'client'),
+    join('server', 'prisma-engine', 'schema-engine-windows.exe'),
+    join('server', 'node_modules', 'sharp', 'package.json'),
+    join(
+      'collector',
+      'node_modules',
+      'onnxruntime-node',
+      'bin',
+      'napi-v6',
+      'win32',
+      'x64',
+      'onnxruntime.dll',
+    ),
+    join('models', 'MANIFEST.json'),
+  ];
+}
+
 function isFile(p) {
   try {
     return fs.statSync(p).isFile();
@@ -360,6 +401,102 @@ function inspectTree(treeRoot, options = {}) {
   return { failures: fail, resourceDir: discovered.dir };
 }
 
+/** BFS for the first directory carrying both the app exe and MANIFEST.json. */
+function findWindowsRootDir(treeRoot) {
+  const queue = [treeRoot];
+  while (queue.length > 0) {
+    const dir = queue.shift();
+    if (isFile(path.join(dir, 'simmetric-chat.exe')) && isFile(path.join(dir, 'MANIFEST.json'))) {
+      return dir;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) queue.push(path.join(dir, entry.name));
+    }
+  }
+  return null;
+}
+
+/**
+ * Locate the Windows payload root under an extracted installer tree. Fails
+ * closed when no directory carries both `simmetric-chat.exe` and `MANIFEST.json`.
+ */
+function discoverWindowsRoot(treeRoot) {
+  const dir = findWindowsRootDir(treeRoot);
+  if (!dir) {
+    throw new Error(
+      `no Windows payload root containing simmetric-chat.exe and MANIFEST.json under ${treeRoot}`,
+    );
+  }
+  return dir;
+}
+
+function windowsPathExists(p) {
+  return isFile(p) || isDir(p);
+}
+
+const WINDOWS_MANIFEST_EXPECTATIONS = {
+  os: 'windows',
+  arch: 'x64',
+  targetTriple: 'x86_64-pc-windows-msvc',
+};
+
+/**
+ * Inspect an extracted Windows payload tree (D-11): every required path exists
+ * and MANIFEST.json records the Windows target identity. Failures are
+ * collected, never thrown, so fixtures can assert named failures.
+ * @param {string} treeRoot extracted payload root (or a parent containing it)
+ * @param {{label?: string}} options
+ * @returns {{failures: string[], resourceDir: string|null}}
+ */
+function inspectWindowsPayload(treeRoot, options = {}) {
+  const label = options.label || treeRoot;
+  const fail = [];
+  const add = (message) => fail.push(message);
+  console.log(`SCAN ${label}`);
+
+  // Prefer the tree root itself; fall back to a nested payload root when the
+  // fixture/installer extracts into a subdirectory.
+  let root = treeRoot;
+  if (!isFile(path.join(root, 'simmetric-chat.exe'))) {
+    const nested = findWindowsRootDir(treeRoot);
+    if (nested) root = nested;
+  }
+
+  for (const required of requiredWindowsPaths('')) {
+    if (!windowsPathExists(path.join(root, required))) {
+      add(`[missing] ${label}: ${required}`);
+    }
+  }
+
+  const manifestPath = path.join(root, 'MANIFEST.json');
+  if (isFile(manifestPath)) {
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch (error) {
+      add(`[manifest] ${label}: MANIFEST.json is not valid JSON: ${error.message}`);
+    }
+    if (manifest) {
+      for (const [key, expected] of Object.entries(WINDOWS_MANIFEST_EXPECTATIONS)) {
+        if (manifest[key] !== expected) {
+          add(
+            `[manifest] ${label}: MANIFEST.json ${key} is ${JSON.stringify(manifest[key])}, expected ${JSON.stringify(expected)}`,
+          );
+        }
+      }
+    }
+  }
+
+  return { failures: fail, resourceDir: root };
+}
+
 function filesWithSuffix(dir, suffix) {
   if (!isDir(dir)) return [];
   return fs
@@ -415,6 +552,27 @@ function extractAppImage(appImagePath) {
   return { work, tree };
 }
 
+/**
+ * Extract a Windows NSIS installer into `workDir` with 7-Zip and return the
+ * directory; fails with a clear message when 7z exits non-zero (T-284-02).
+ */
+function extractNsisInstaller(installerPath, workDir, run = spawnSync) {
+  fs.mkdirSync(workDir, { recursive: true });
+  const result = run('7z', ['x', '-y', `-o${workDir}`, installerPath], {
+    encoding: 'utf8',
+    timeout: 300_000,
+  });
+  if (result.error) {
+    throw new Error(`7z is required to extract the NSIS installer: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `7z failed to extract ${installerPath}: ${result.stderr || result.stdout || `exit ${result.status}`}`,
+    );
+  }
+  return workDir;
+}
+
 function runCheck(appImagePath) {
   const result = spawnSync(appImagePath, [], {
     encoding: 'utf8',
@@ -431,14 +589,31 @@ function runCheck(appImagePath) {
   return [];
 }
 
+function resolvePlatform(platform = 'auto') {
+  const value = platform === undefined || platform === null || platform === '' ? 'auto' : platform;
+  if (value === 'auto') {
+    return process.platform === 'win32' ? 'windows' : 'linux';
+  }
+  if (value === 'linux' || value === 'windows') return value;
+  throw new Error(`unknown platform "${value}" (expected linux, windows or auto)`);
+}
+
 function parseArgs(argv) {
-  const opts = { bundleDir: DEFAULT_BUNDLE_DIR, runCheck: false };
+  const opts = { bundleDir: DEFAULT_BUNDLE_DIR, runCheck: false, platform: 'auto' };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--bundle-dir') {
       const value = argv[i + 1];
       if (!value || value.startsWith('--')) throw new Error('--bundle-dir requires a directory');
       opts.bundleDir = path.resolve(value);
+      i += 1;
+    } else if (arg === '--platform') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        throw new Error('--platform requires linux, windows or auto');
+      }
+      resolvePlatform(value);
+      opts.platform = value;
       i += 1;
     } else if (arg === '--run-check') {
       opts.runCheck = true;
@@ -451,8 +626,10 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2)) {
   let opts;
+  let platform;
   try {
     opts = parseArgs(argv);
+    platform = resolvePlatform(opts.platform, opts.bundleDir);
   } catch (error) {
     console.error(`FAIL [args] ${error instanceof Error ? error.message : String(error)}`);
     return 1;
@@ -460,6 +637,51 @@ function main(argv = process.argv.slice(2)) {
 
   const failures = [];
   const workDirs = [];
+
+  if (platform === 'windows') {
+    const nsisDir = path.join(opts.bundleDir, 'nsis');
+    const installers = filesWithSuffix(nsisDir, '-setup.exe');
+    if (installers.length !== 1) {
+      failures.push(
+        `[artifact] expected exactly one *-setup.exe under ${nsisDir}, found ${installers.length}` +
+          (installers.length ? ` (${installers.map((p) => path.basename(p)).join(', ')})` : ''),
+      );
+    } else {
+      console.log(`ARTIFACT ${path.basename(installers[0])} ${fs.statSync(installers[0]).size} bytes`);
+      try {
+        console.log(`EXTRACT ${path.basename(installers[0])}`);
+        const work = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-nsis-'));
+        workDirs.push(work);
+        const tree = extractNsisInstaller(installers[0], work);
+        const root = discoverWindowsRoot(tree);
+        const result = inspectWindowsPayload(root, { label: path.basename(installers[0]) });
+        if (result.resourceDir) {
+          console.log(
+            `RESOURCE_DIR ${path.basename(installers[0])} ${path.relative(tree, result.resourceDir)}`,
+          );
+        }
+        failures.push(...result.failures);
+      } catch (error) {
+        failures.push(`[nsis] ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    for (const work of workDirs) {
+      try {
+        fs.rmSync(work, { recursive: true, force: true });
+      } catch {
+        // Temporary tree cleanup is best-effort.
+      }
+    }
+
+    if (failures.length > 0) {
+      for (const failure of failures) console.error(`FAIL ${failure}`);
+      return 1;
+    }
+    console.log('BUNDLE_OK');
+    return 0;
+  }
+
   const debDir = path.join(opts.bundleDir, 'deb');
   const appImageDir = path.join(opts.bundleDir, 'appimage');
   const debs = filesWithSuffix(debDir, '.deb');
@@ -529,6 +751,8 @@ module.exports = {
   DEFAULT_BUNDLE_DIR,
   PG_BINARIES,
   requiredRuntimePaths,
+  requiredWindowsPaths,
+  discoverWindowsRoot,
   discoverResourceDir,
   schemaEngines,
   findBytes,
@@ -540,8 +764,11 @@ module.exports = {
   rpathFailures,
   appImageExtractCommand,
   inspectTree,
+  inspectWindowsPayload,
   extractDeb,
   extractAppImage,
+  extractNsisInstaller,
+  resolvePlatform,
   parseArgs,
   main,
 };

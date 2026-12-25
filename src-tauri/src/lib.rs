@@ -20,6 +20,7 @@ mod migrate;
 mod oauth_loopback;
 mod paths;
 mod pg;
+mod platform;
 mod ports;
 mod readiness;
 mod secrets;
@@ -217,7 +218,7 @@ fn node_executable() -> Result<PathBuf, String> {
     let dir = exe
         .parent()
         .ok_or_else(|| "the application executable has no parent directory".to_string())?;
-    let node = dir.join("simmetric-node");
+    let node = dir.join(platform::exe_name("simmetric-node"));
     if node.is_file() {
         Ok(node)
     } else {

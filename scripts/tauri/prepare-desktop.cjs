@@ -81,6 +81,29 @@ const PG_ARTIFACTS = [
   },
 ];
 
+// Windows x64 payload pins (verified 2026-12-25, 284-RESEARCH.md).
+// Node win-x64 is the official nodejs.org zip; the PostgreSQL binaries are the
+// EDB 19.0-4 Windows x64 zip; pgvector 0.8.7 is built from the pinned source
+// tarball by the Windows staging path.
+const WINDOWS_NODE_VERSION = '26.13.1';
+const WINDOWS_NODE_SHA256 = 'e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7';
+const WINDOWS_NODE_URL = `https://nodejs.org/dist/v${WINDOWS_NODE_VERSION}/node-v${WINDOWS_NODE_VERSION}-win-x64.zip`;
+
+const WINDOWS_PINS = [
+  {
+    id: 'postgresql-19-windows',
+    version: '19.0-4',
+    sha256: 'f46b3a4e94a932a3627e0ebc88935a13ed61cee9f6c476b6860635a76eb37e80',
+    url: 'https://get.enterprisedb.com/postgresql/postgresql-19.0-4-windows-x64-binaries.zip',
+  },
+  {
+    id: 'pgvector-0.8.7-source',
+    version: '0.8.7',
+    sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+    url: 'https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz',
+  },
+];
+
 // Sonames Fedora 45 lacks, verified with `ldconfig -p` in 265-RESEARCH.md.
 // The minimal ubuntu:22.04 image lacks the same set plus a few more (xml2,
 // numa, uring, readline); the pinned library payload below supplies the whole
@@ -220,31 +243,25 @@ function checksumMatches(file, expected) {
 
 /* ─────────────────────────── pin validation ─────────────────────────── */
 
-function pinFailures() {
+function pinFailures(targetId = 'linux-x64') {
+  const target = targetDescriptor(targetId);
   const failures = [];
-  for (const artifact of PG_ARTIFACTS) {
-    if (!/^[0-9a-f]{64}$/.test(artifact.sha256)) {
-      failures.push(`pin ${artifact.id}: sha256 is not 64 lowercase hex characters`);
+  const validate = (label, pin) => {
+    if (!/^[0-9a-f]{64}$/.test(pin.sha256 || '')) {
+      failures.push(`pin ${label}: sha256 is not 64 lowercase hex characters`);
     }
-    if (!artifact.url.startsWith('https://')) {
-      failures.push(`pin ${artifact.id}: url is not https`);
+    if (!String(pin.url || '').startsWith('https://')) {
+      failures.push(`pin ${label}: url is not https`);
     }
-  }
-  if (!/^[0-9a-f]{64}$/.test(NODE_SHA256)) {
-    failures.push('pin node: sha256 is not 64 lowercase hex characters');
-  }
-  if (!NODE_URL.startsWith('https://')) {
-    failures.push('pin node: url is not https');
-  }
-  for (const artifact of RUNTIME_LIB_ARTIFACTS) {
-    if (!/^[0-9a-f]{64}$/.test(artifact.sha256)) {
-      failures.push(`pin ${artifact.id}: sha256 is not 64 lowercase hex characters`);
-    }
-    if (!artifact.url.startsWith('https://')) {
-      failures.push(`pin ${artifact.id}: url is not https`);
-    }
-  }
+  };
+  for (const artifact of target.pins) validate(artifact.id, artifact);
+  validate('node', target.node);
+  for (const artifact of target.runtimeLibs || []) validate(artifact.id, artifact);
   return failures;
+}
+
+function pinFailuresFor(targetId = 'linux-x64') {
+  return pinFailures(targetId);
 }
 
 function gitignoreFailures(root = REPO_ROOT) {
@@ -921,6 +938,122 @@ const PRUNE_RUNTIME_DIRS = [
 const PRUNE_ONNX_PLATFORMS = ['darwin', 'win32', path.join('linux', 'arm64')];
 
 /**
+ * Declarative target table (D-01). Every staging, pin validation and check
+ * entry point resolves its target through this single descriptor, so unknown
+ * targets fail closed instead of silently falling back to Linux.
+ */
+const TARGETS = {
+  'linux-x64': {
+    id: 'linux-x64',
+    os: 'linux',
+    arch: 'x64',
+    targetTriple: 'x86_64-unknown-linux-gnu',
+    nodeBinaryName: NODE_BIN_NAME,
+    node: {
+      version: NODE_VERSION,
+      sha256: NODE_SHA256,
+      url: NODE_URL,
+    },
+    pins: PG_ARTIFACTS,
+    runtimeLibs: RUNTIME_LIB_ARTIFACTS,
+    pgLayout: {
+      root: 'runtime/pg',
+      bin: 'usr/lib/postgresql/19/bin',
+      share: 'usr/share/postgresql/19',
+      lib: 'usr/lib/x86_64-linux-gnu',
+    },
+    pruneOnnx: PRUNE_ONNX_PLATFORMS,
+  },
+  'windows-x64': {
+    id: 'windows-x64',
+    os: 'windows',
+    arch: 'x64',
+    targetTriple: 'x86_64-pc-windows-msvc',
+    nodeBinaryName: 'simmetric-node-x86_64-pc-windows-msvc.exe',
+    node: {
+      version: WINDOWS_NODE_VERSION,
+      sha256: WINDOWS_NODE_SHA256,
+      url: WINDOWS_NODE_URL,
+    },
+    pins: WINDOWS_PINS,
+    runtimeLibs: [],
+    pgLayout: {
+      root: 'runtime/pg',
+      bin: 'bin',
+      share: 'share',
+      lib: 'lib',
+    },
+    pruneOnnx: ['darwin', 'linux'],
+  },
+};
+
+const HOST_TARGETS = {
+  linux: 'linux-x64',
+  win32: 'windows-x64',
+};
+
+function supportedTargetIds() {
+  return Object.keys(TARGETS).join(', ');
+}
+
+function targetDescriptor(targetId) {
+  const target = TARGETS[targetId];
+  if (!target) {
+    throw new Error(`unknown target "${targetId}" (supported: ${supportedTargetIds()})`);
+  }
+  return target;
+}
+
+/**
+ * Resolve the selected target from `--target <os>-<arch>` or `--os` + `--arch`.
+ * With no target flags the host platform maps fail-closed (linux → linux-x64,
+ * win32 → windows-x64); any other host fails naming the platform.
+ */
+function resolveTarget(argv = []) {
+  let targetId;
+  let os;
+  let arch;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const value = argv[i + 1];
+    if (arg === '--target') {
+      if (!value || value.startsWith('--')) throw new Error('--target requires an id (<os>-<arch>)');
+      targetId = value;
+      i += 1;
+    } else if (arg === '--os') {
+      if (!value || value.startsWith('--')) throw new Error('--os requires an operating system');
+      os = value;
+      i += 1;
+    } else if (arg === '--arch') {
+      if (!value || value.startsWith('--')) throw new Error('--arch requires an architecture');
+      arch = value;
+      i += 1;
+    }
+  }
+
+  if (targetId !== undefined) {
+    if (os !== undefined || arch !== undefined) {
+      throw new Error('choose either --target or --os/--arch, not both');
+    }
+  } else if (os !== undefined || arch !== undefined) {
+    if (os === undefined || arch === undefined) {
+      throw new Error('--os and --arch must be given together');
+    }
+    targetId = `${os}-${arch}`;
+  } else {
+    const mapped = HOST_TARGETS[process.platform];
+    if (!mapped) {
+      throw new Error(
+        `unsupported host platform "${process.platform}" (supported targets: ${supportedTargetIds()})`,
+      );
+    }
+    targetId = mapped;
+  }
+
+  return targetDescriptor(targetId);
+}
+
+/**
  * The nested `@lancedb/lancedb` copy only; the TOP-LEVEL `onnxruntime-web` must
  * stay. `@huggingface/transformers` imports `onnxruntime-web/webgpu`
  * unconditionally at module load (its onnx backend imports both backends in a
@@ -1245,19 +1378,35 @@ function runSpike() {
 
 /* ─────────────────────────────── check ───────────────────────────────── */
 
-function runCheck(root = SRC_TAURI) {
-  const failures = [...pinFailures(), ...gitignoreFailures()];
+function runCheck(root = SRC_TAURI, targetId = 'linux-x64') {
+  const target = targetDescriptor(targetId);
+  const failures = [...pinFailures(targetId), ...gitignoreFailures()];
 
-  for (const artifact of PG_ARTIFACTS) {
-    console.log(`artifact ${artifact.id} ${artifact.version} sha256:${artifact.sha256}`);
+  if (targetId === 'linux-x64') {
+    // Byte-identical to the pre-target-table Linux output (D-14).
+    for (const artifact of PG_ARTIFACTS) {
+      console.log(`artifact ${artifact.id} ${artifact.version} sha256:${artifact.sha256}`);
+    }
+    console.log(`node ${NODE_VERSION} sha256:${NODE_SHA256}`);
+    console.log('runtime-destination src-tauri/runtime/pg');
+    for (const entry of planRuntimeStaging(root)) {
+      console.log(`runtime-destination ${rel(entry.to)}`);
+    }
+    console.log('runtime-required src-tauri/runtime/server/node_modules/sharp');
+    console.log('runtime-required src-tauri/runtime/server/prisma-engine/schema-engine-*');
+  } else {
+    console.log(`target ${target.id}`);
+    console.log(`target-triple ${target.targetTriple}`);
+    for (const artifact of target.pins) {
+      console.log(`artifact ${artifact.id} ${artifact.version} sha256:${artifact.sha256}`);
+    }
+    console.log(`node ${target.node.version} sha256:${target.node.sha256}`);
+    console.log(`runtime-destination ${rel(path.join(root, target.pgLayout.root))}`);
+    console.log(`runtime-destination ${rel(path.join(root, target.pgLayout.root, target.pgLayout.bin))}`);
+    console.log(`runtime-destination ${rel(path.join(root, target.pgLayout.root, target.pgLayout.share))}`);
+    console.log(`runtime-destination ${rel(path.join(root, target.pgLayout.root, target.pgLayout.lib))}`);
+    console.log(`external-bin ${target.nodeBinaryName}`);
   }
-  console.log(`node ${NODE_VERSION} sha256:${NODE_SHA256}`);
-  console.log('runtime-destination src-tauri/runtime/pg');
-  for (const entry of planRuntimeStaging(root)) {
-    console.log(`runtime-destination ${rel(entry.to)}`);
-  }
-  console.log('runtime-required src-tauri/runtime/server/node_modules/sharp');
-  console.log('runtime-required src-tauri/runtime/server/prisma-engine/schema-engine-*');
 
   if (failures.length > 0) {
     for (const failure of failures) console.error(`FAIL ${failure}`);
@@ -1269,26 +1418,54 @@ function runCheck(root = SRC_TAURI) {
 
 /* ─────────────────────────────── main ────────────────────────────────── */
 
-function parseArgs(argv) {
-  const flags = argv.filter((arg) => arg.startsWith('--'));
-  const unknown = flags.filter((arg) => !['--check', '--payload', '--spike', '--prune'].includes(arg));
-  if (unknown.length > 0) throw new Error(`unknown argument(s): ${unknown.join(', ')}`);
-  if (flags.length > 1) throw new Error(`choose exactly one mode: ${flags.join(' ')}`);
-  if (flags.length === 0) return 'default';
-  return flags[0].slice(2);
+const MODES = ['check', 'payload', 'spike', 'prune'];
+
+function parseArgs(argv = []) {
+  const modes = [];
+  const targetFlags = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (MODES.includes(arg.slice(2)) && arg.startsWith('--')) {
+      modes.push(arg.slice(2));
+    } else if (arg === '--target' || arg === '--os' || arg === '--arch') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`);
+      targetFlags.push(arg, value);
+      i += 1;
+    } else if (arg.startsWith('--')) {
+      throw new Error(`unknown argument(s): ${arg}`);
+    } else {
+      throw new Error(`unexpected argument: ${arg}`);
+    }
+  }
+  if (modes.length > 1) {
+    throw new Error(`choose exactly one mode: ${modes.map((mode) => `--${mode}`).join(' ')}`);
+  }
+  const target = resolveTarget(targetFlags);
+  const mode = modes.length === 0 ? 'default' : modes[0];
+  if (mode === 'spike' && target.os === 'windows') {
+    throw new Error('--spike runs only in the Linux container target');
+  }
+  return { mode, targetId: target.id };
 }
 
 function main(argv = process.argv.slice(2)) {
-  let mode;
+  let parsed;
   try {
-    mode = parseArgs(argv);
+    parsed = parseArgs(argv);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;
   }
+  const { mode, targetId } = parsed;
 
   try {
-    if (mode === 'check') return runCheck();
+    if (mode === 'check') return runCheck(SRC_TAURI, targetId);
+    if (targetId !== 'linux-x64') {
+      throw new Error(
+        `target ${targetId} is not implemented for --${mode === 'default' ? 'payload' : mode} yet (Windows staging lands in the follow-up plan)`,
+      );
+    }
     if (mode === 'payload') {
       payload();
       return 0;
@@ -1320,6 +1497,11 @@ module.exports = {
   NODE_SHA256,
   NODE_BIN_NAME,
   NODE_URL,
+  WINDOWS_NODE_VERSION,
+  WINDOWS_NODE_SHA256,
+  WINDOWS_NODE_URL,
+  WINDOWS_PINS,
+  TARGETS,
   MODEL_ID,
   MODEL_RERANKER_ID,
   FEDORA_MISSING_SONAMES,
@@ -1327,7 +1509,9 @@ module.exports = {
   RUNTIME_LIB_ARTIFACTS,
   GITIGNORE_CONTRACT,
   parseArgs,
+  resolveTarget,
   pinFailures,
+  pinFailuresFor,
   gitignoreFailures,
   sha256File,
   checksumMatches,
