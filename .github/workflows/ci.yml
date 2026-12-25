@@ -394,7 +394,7 @@ jobs:
             exit 1
           fi
           echo "OK: no raw internal error text in 500 response bodies."
-      - name: Test-count guard (community suite ≤ 13257, recalibrated 2026-12-23)
+      - name: Test-count guard (community suite ≤ 13789, recalibrated 2026-12-25)
         # Phase 148 SC-3 / D-07: cap community suite growth. Both globs are
         # passed through `--glob` and `.` is the positional path: ripgrep treats
         # path arguments literally, so a shell-style glob there counts nothing
@@ -521,6 +521,7 @@ jobs:
         #    mfaRateLimiter and mfa.integration tests; frontend MFA
         #    normalizers/hooks/login/settings/policy tests. None padding.
         #    New cap 13257 = ceil(12870 × 1.03) ≈ 3% headroom.
+        #  - 2026-12-25 audit (Phase 282 — .env editor, restart and promoted runtime keys): cap 13257 red/close — measured 13387 with this exact command on HEAD (server 9367 + frontend 4020), +517 over the 12870 baseline. Feature-bearing: Phase 282 env editor/deployment/restart/runtime settings suites and parity tests, plus UI panel and locale parity tests. None padding. New cap 13789 = ceil(13387 × 1.03) ≈ 3% headroom.
         run: |
           COUNT=$(rg -c '^\s*(it|test|describe)\(' \
             --glob 'packages/server/src/__tests__/*.test.ts' \
@@ -530,12 +531,12 @@ jobs:
             echo "::error::Community suite test count is empty — the tripwire glob is broken (ripgrep does not expand globs in path arguments; use --glob)."
             exit 1
           fi
-          echo "Community suite test count: $COUNT (cap: 13257, recalibrated baseline: 12870)"
-          if [ "$COUNT" -gt 13257 ]; then
-            echo "::error::Test count $COUNT exceeds cap 13257 (recalibrated 2026-12-23 over the measured 12870). Suite bloat — add tests only when the behavior demands it."
+          echo "Community suite test count: $COUNT (cap: 13789, recalibrated baseline: 13387)"
+          if [ "$COUNT" -gt 13789 ]; then
+            echo "::error::Test count $COUNT exceeds cap 13789 (recalibrated 2026-12-25 over the measured 13387). Suite bloat — add tests only when the behavior demands it."
             exit 1
           fi
-          echo "OK: $COUNT tests under cap 13257"
+          echo "OK: $COUNT tests under cap 13789"
     env:
       JWT_SECRET: ci-test-secret-key-32chars-long!!
       DATABASE_URL: postgresql://simmetricchat:simmetricchat@127.0.0.1:5432/simmetricchat_test
