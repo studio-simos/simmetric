@@ -23,6 +23,7 @@ import type { AgentPlan, ProviderConfig } from "@simmetric-chat/shared";
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { getOllamaClient } from "../services/ollamaClient";
+import { getLlmTimeout } from "../services/runtimeSettingsService";
 import { buildProviderUrl } from "../services/providerUrl";
 import { buildGeminiRequestBody, extractGeminiText } from "../services/geminiRequest";
 import { parsePlan } from "./planParser";
@@ -129,13 +130,17 @@ async function callLLM(
   let promptTokens = 0;
   let completionTokens = 0;
 
+  // Phase 282 (CFG-03, D-04): resolve the promoted LLM_TIMEOUT once per call
+  // and thread it through every provider arm.
+  const llmTimeoutMs = await getLlmTimeout();
+
   switch (providerConfig.type) {
     case "ollama": {
       logger.debug(`[orchestrator] Ollama call: model=${providerConfig.model}, baseUrl=${providerConfig.baseUrl}, hasApiKey=${!!providerConfig.apiKey}, isCloud=${providerConfig.isLocal === false}`);
       try {
         // D-02: shared factory — the cache key carries auth-ness (Pitfall 4).
         const client = getOllamaClient(providerConfig.baseUrl, {
-          timeoutMs: getEnv().LLM_TIMEOUT,
+          timeoutMs: llmTimeoutMs,
           apiKey: providerConfig.apiKey ?? undefined,
         }, { pipeline: "plan" });
         const response = await client.chat({
@@ -207,7 +212,7 @@ async function callLLM(
           headers: {
             ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
           },
-          timeout: getEnv().LLM_TIMEOUT,
+          timeout: llmTimeoutMs,
         });
 
         const choice = response.data.choices?.[0];
@@ -269,7 +274,7 @@ async function callLLM(
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
           },
-          timeout: getEnv().LLM_TIMEOUT,
+          timeout: llmTimeoutMs,
         });
 
         responseText = response.data.content?.[0]?.text || "";
@@ -308,7 +313,7 @@ async function callLLM(
             "x-goog-api-key": apiKey,
             "Content-Type": "application/json",
           },
-          timeout: getEnv().LLM_TIMEOUT,
+          timeout: llmTimeoutMs,
         },
       );
 

@@ -17,6 +17,13 @@
 
 import "../../__tests__/helpers/setupEnv";
 
+jest.mock("../../services/runtimeSettingsService", () =>
+  require("../../__tests__/helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 30000,
+    CHAT_MAX_CONCURRENT_PER_USER: 5,
+  }),
+);
+
 jest.mock("../../utils/prisma", () => {
   const { createMockPrisma } = jest.requireActual("../../__tests__/helpers/mockPrisma");
   const { prisma } = createMockPrisma();

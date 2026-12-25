@@ -9,9 +9,9 @@
 
 import axios, { type AxiosRequestConfig } from "axios";
 import type { ProviderConfig } from "@simmetric-chat/shared";
-import { getEnv } from "../../config/env";
 import type { OnThinkingCallback, OnTokenCallback, StreamingLLMResult } from "./types";
 import { parseSSEStream } from "./openaiParser";
+import { getLlmTimeout } from "../../services/runtimeSettingsService";
 // Phase 258 (PROV-05, D-04): one URL-building rule for every outbound call.
 import { buildProviderUrl } from "../../services/providerUrl";
 
@@ -41,6 +41,9 @@ export async function streamAnthropic(
   const systemMessage = messages.find((m) => m.role === "system")?.content;
   const nonSystemMessages = messages.filter((m) => m.role !== "system");
 
+  // Phase 282 (CFG-03, D-04): resolve the promoted LLM_TIMEOUT once per stream.
+  const llmTimeoutMs = await getLlmTimeout();
+
   const response = await axios.post(
     // Phase 258 (PROV-05, D-04): a base ending in /v1 stays /v1/messages.
     buildProviderUrl(providerConfig.baseUrl, "anthropic", "/messages"),
@@ -64,7 +67,7 @@ export async function streamAnthropic(
         "Content-Type": "application/json",
       },
       responseType: "stream",
-      timeout: getEnv().LLM_TIMEOUT,
+      timeout: llmTimeoutMs,
       signal,
     } as AxiosRequestConfig,
   );

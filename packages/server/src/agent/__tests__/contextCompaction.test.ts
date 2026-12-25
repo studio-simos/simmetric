@@ -20,6 +20,12 @@
 
 import "../../__tests__/helpers/setupEnv";
 
+jest.mock("../../services/runtimeSettingsService", () =>
+  require("../../__tests__/helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 30000,
+  }),
+);
+
 jest.mock("../../services/providerService", () => ({
   callNonStreamingLLM: jest.fn(),
 }));

@@ -29,6 +29,13 @@
  */
 import "./helpers/setupEnv";
 
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 5000,
+    CHAT_MAX_CONCURRENT_PER_USER: 5,
+  }),
+);
+
 // Mock env so getEnv() returns deterministic values for the streaming layer.
 // Phase 235 (HARD-01 root-fix; connectors.test.ts canon): requireActual-partial
 // spread + the suite's deterministic literal overrides, PLUS DATABASE_URL —

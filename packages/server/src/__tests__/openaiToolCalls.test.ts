@@ -32,6 +32,13 @@
  */
 import "./helpers/setupEnv";
 
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 5000,
+    CHAT_MAX_CONCURRENT_PER_USER: 5,
+  }),
+);
+
 import { EventEmitter } from "events";
 import type { Readable } from "stream";
 

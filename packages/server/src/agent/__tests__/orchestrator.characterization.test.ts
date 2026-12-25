@@ -32,6 +32,13 @@
  */
 import "../../__tests__/helpers/setupEnv";
 
+jest.mock("../../services/runtimeSettingsService", () =>
+  require("../../__tests__/helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 30000,
+    CHAT_MAX_CONCURRENT_PER_USER: 5,
+  }),
+);
+
 // --- Mocks (mirror orchestrator.implicitToolCall.test.ts:13-60) --------------
 
 jest.mock("../../utils/prisma", () => {

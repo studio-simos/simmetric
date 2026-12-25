@@ -10,6 +10,7 @@ import type { Tool } from "ollama";
 import type { ProviderConfig } from "@simmetric-chat/shared";
 import { getOllamaClient } from "../../services/ollamaClient";
 import { getEnv } from "../../config/env";
+import { getLlmTimeout } from "../../services/runtimeSettingsService";
 import { logger } from "../../utils/logger";
 import type { DoneReason, OnThinkingCallback, OnTokenCallback, StreamingLLMResult } from "./types";
 import { parseOllamaThinking } from "./reasoningParsers";
@@ -88,13 +89,16 @@ export async function streamOllama(
   const model = providerConfig.model;
   const isCloudModel = providerConfig.type === "ollama" && providerConfig.isLocal === false;
 
+  // Phase 282 (CFG-03, D-04): resolve the promoted LLM_TIMEOUT once per stream.
+  const llmTimeoutMs = await getLlmTimeout();
+
   try {
     logger.debug(`[llmStreaming] Ollama stream: model=${model}, baseUrl=${ollamaUrl}, hasApiKey=${!!providerConfig.apiKey}, isCloud=${isCloudModel}`);
 
     // D-02: shared factory — the cache key carries auth-ness (Pitfall 4).
     // Phase 221: the ledgerCtx threads through (client-method wrapper row).
     const client = getOllamaClient(providerConfig.baseUrl, {
-      timeoutMs: getEnv().LLM_TIMEOUT,
+      timeoutMs: llmTimeoutMs,
       apiKey: providerConfig.apiKey ?? undefined,
     }, ledgerCtx);
     // 92-05: advertise active skills as native tools when non-empty. The

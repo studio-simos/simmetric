@@ -21,6 +21,12 @@
  */
 import "./helpers/setupEnv";
 
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 5000,
+  }),
+);
+
 jest.mock("../utils/logger", () => ({
   logger: {
     info: jest.fn(),

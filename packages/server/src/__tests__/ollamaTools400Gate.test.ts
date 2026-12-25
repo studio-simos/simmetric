@@ -25,6 +25,12 @@
 
 import "./helpers/setupEnv";
 
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 5000,
+  }),
+);
+
 jest.mock("../config/env", () => ({
   getEnv: jest.fn().mockReturnValue({
     LLM_PROVIDER: "ollama",

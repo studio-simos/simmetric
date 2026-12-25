@@ -10,8 +10,8 @@
 import axios, { type AxiosRequestConfig } from "axios";
 import type { Tool } from "ollama";
 import type { ProviderConfig } from "@simmetric-chat/shared";
-import { getEnv } from "../../config/env";
 import { logger } from "../../utils/logger";
+import { getLlmTimeout } from "../../services/runtimeSettingsService";
 import type { DoneReason, OnThinkingCallback, OnTokenCallback, StreamingLLMResult } from "./types";
 import { parseOpenAIReasoning, parseAnthropicThinkingDelta } from "./reasoningParsers";
 import { parseToolCall } from "./toolCallParser";
@@ -41,6 +41,9 @@ export async function streamOpenAI(
   // keyed requests stay byte-identical (same header/body shape).
   const apiKey = providerConfig.apiKey;
 
+  // Phase 282 (CFG-03, D-04): resolve the promoted LLM_TIMEOUT once per stream.
+  const llmTimeoutMs = await getLlmTimeout();
+
   let response;
   try {
     response = await axios.post(
@@ -67,7 +70,7 @@ export async function streamOpenAI(
         "Content-Type": "application/json",
       },
       responseType: "stream",
-      timeout: getEnv().LLM_TIMEOUT,
+      timeout: llmTimeoutMs,
       signal,
     } as AxiosRequestConfig,
   );

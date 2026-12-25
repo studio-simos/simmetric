@@ -14,6 +14,7 @@ import { Agent as HttpsAgent } from "node:https";
 import { isIP } from "node:net";
 import { getEnv } from "../config/env";
 import { getOllamaClient } from "./ollamaClient";
+import { getLlmTimeout } from "./runtimeSettingsService";
 // Phase 263 (IMG-01, D-04/D-08): the local A1111 discovery probe reuses the
 // repo's single SSRF guard and pinned-agent posture — never a second policy.
 import { assertSafeProbeUrl, createPinnedLookup } from "../utils/ssrfGuard";
@@ -1597,7 +1598,7 @@ export async function callNonStreamingLLM(
   // so URL-based classification stays unchanged (Pitfall 3).
   ledgerCtx?: NonStreamingLedgerCtx,
 ): Promise<NonStreamingResult> {
-  const timeout = timeoutMs ?? getEnv().LLM_TIMEOUT;
+  const timeout = timeoutMs ?? (await getLlmTimeout());
 
   switch (providerConfig.type) {
     // ── Ollama ──────────────────────────────────────────────────

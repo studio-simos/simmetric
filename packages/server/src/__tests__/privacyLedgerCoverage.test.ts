@@ -10,6 +10,14 @@
  */
 import "./helpers/setupEnv";
 
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    LLM_TIMEOUT: 0,
+    OCR_TIMEOUT: 10,
+    PRIVACY_LEDGER_RETENTION_DAYS: 30,
+  }),
+);
+
 jest.mock("uuid", () => ({ v4: jest.fn(() => "pl-gen-1"), validate: jest.fn(() => true) }));
 
 jest.mock("../utils/prisma", () => {

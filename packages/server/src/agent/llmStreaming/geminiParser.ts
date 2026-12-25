@@ -10,8 +10,8 @@
 
 import axios, { type AxiosRequestConfig } from "axios";
 import type { ProviderConfig } from "@simmetric-chat/shared";
-import { getEnv } from "../../config/env";
 import { buildGeminiRequestBody, extractGeminiText } from "../../services/geminiRequest";
+import { getLlmTimeout } from "../../services/runtimeSettingsService";
 import type { ChatMessageEntry, OnTokenCallback, StreamingLLMResult } from "./types";
 import { parseToolCall } from "./toolCallParser";
 // Phase 258 (PROV-05, D-04): one URL-building rule for every outbound call.
@@ -55,7 +55,7 @@ export async function streamGemini(
       "Content-Type": "application/json",
     },
     responseType: "stream",
-    timeout: getEnv().LLM_TIMEOUT,
+    timeout: await getLlmTimeout(),
     signal,
   } as AxiosRequestConfig);
 

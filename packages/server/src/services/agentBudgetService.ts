@@ -147,6 +147,9 @@ export class AgentBudgetTracker {
         config?.maxSkillExecutionMs ?? env.AGENT_MAX_SKILL_EXECUTION_MS,
       loopDetectionWindow:
         config?.loopDetectionWindow ?? env.AGENT_LOOP_DETECTION_WINDOW,
+      // Phase 282 (CFG-03, D-04): orchestrator resolves CHAT_MAX_CONCURRENT_PER_USER
+      // through runtimeSettingsService and passes it in; this constructor keeps
+      // the sync env fallback for direct callers/tests only.
       maxConcurrentPerUser:
         config?.maxConcurrentPerUser ?? env.CHAT_MAX_CONCURRENT_PER_USER,
     };

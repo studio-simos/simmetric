@@ -63,6 +63,7 @@ import { getModelPricingForUser, calculateCost, type ComputedCost } from "../ser
 // on the next run; the empty slot returns the core stamp reference unchanged.
 import { resolveBilledCostStamper } from "../services/billedCostStamperRegistry";
 import { getEnv } from "../config/env";
+import { getChatMaxConcurrentPerUser } from "../services/runtimeSettingsService";
 import { logger } from "../utils/logger";
 import { resolveSystemPrompt, resolveSkills, getTemplateForWorkspace } from "../services/templateService";
 import { isModelEnabledForUser } from "../services/userModelService";
@@ -610,7 +611,10 @@ export async function runAgent(params: AgentRunParams): Promise<AgentRunResult> 
 
   // Agent budget tracker (replaces the old maxIterations cap).
   // The ReAct loop runs `while (true)` and exits via the budget watchdogs.
-  const budget = new AgentBudgetTracker();
+  // Phase 282 (CFG-03, D-04): resolve the promoted concurrency limit once
+  // before construction; the tracker keeps its env fallback for direct callers.
+  const maxConcurrentPerUser = await getChatMaxConcurrentPerUser();
+  const budget = new AgentBudgetTracker({ maxConcurrentPerUser });
   budget.acquireSlot(userId);
   // D-04 (Phase 94): captured from the final-answer streamResult on the
   // "done" branch. Stays undefined when the loop exits via watchdog/abort.
@@ -1392,7 +1396,10 @@ export async function runAgentStreaming(
   }
 
   // Agent budget tracker (replaces the old maxIterations cap).
-  const budget = new AgentBudgetTracker();
+  // Phase 282 (CFG-03, D-04): resolve the promoted concurrency limit once
+  // before construction; the tracker keeps its env fallback for direct callers.
+  const maxConcurrentPerUser = await getChatMaxConcurrentPerUser();
+  const budget = new AgentBudgetTracker({ maxConcurrentPerUser });
   budget.acquireSlot(userId);
   // D-04 (Phase 94): captured from the final-answer streamResult on the
   // "done" branch. Stays undefined when the loop exits via watchdog/abort

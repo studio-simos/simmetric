@@ -28,7 +28,7 @@
  */
 import { getOllamaClient } from "./ollamaClient";
 import { callNonStreamingLLM } from "./providerService";
-import { getEnv } from "../config/env";
+import { getLlmTimeout } from "./runtimeSettingsService";
 import { logger } from "../utils/logger";
 import { isImageEgressBlocked } from "./images/egressGuard";
 import type { ResolvedDlpModel } from "./dlpModelService";
@@ -113,7 +113,7 @@ export async function runNerOnChunk(
     { role: "system" as const, content: NER_SYSTEM_PROMPT },
     { role: "user" as const, content: chunkText },
   ];
-  const timeoutMs = getEnv().LLM_TIMEOUT;
+  const timeoutMs = await getLlmTimeout();
 
   let raw: string;
   try {

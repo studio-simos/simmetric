@@ -42,6 +42,7 @@ import {
 import { callNonStreamingLLM } from "../services/providerService";
 import type { ProviderConfig } from "@simmetric-chat/shared";
 import { getEnv } from "../config/env";
+import { getLlmTimeout } from "../services/runtimeSettingsService";
 import { logger } from "../utils/logger";
 
 /**
@@ -238,7 +239,7 @@ export async function compact_messages_for_request(
         { role: "user", content: oldMessagesText },
       ],
       // Bounded summarizer timeout — don't block the chat indefinitely.
-      Math.min(getEnv().LLM_TIMEOUT || 30000, 30000),
+      Math.min((await getLlmTimeout()) || 30000, 30000),
     );
     summaryText = result.content;
     tokensUsed = result.tokensUsed;
