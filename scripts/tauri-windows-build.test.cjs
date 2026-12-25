@@ -241,6 +241,11 @@ try {
       build.includes('node scripts/tauri/prepare-desktop.cjs --target windows-x64'),
       'tauri-build-windows must stage the Windows x64 payload',
     );
+    assert.ok(
+      build.indexOf('node scripts/tauri/prepare-desktop.cjs --target windows-x64') <
+        build.indexOf('cargo test --manifest-path src-tauri/Cargo.toml'),
+      'tauri-build-windows must stage the payload before cargo test (tauri-build validates externalBin/resources)',
+    );
     assert.match(
       build,
       /pnpm tauri build[\s\S]*?--bundles nsis/,

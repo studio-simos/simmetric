@@ -1531,10 +1531,13 @@ jobs:
       - run: pnpm --filter @simmetric-chat/shared build
       - run: pnpm --filter @simmetric-chat/wasm-core-node build
       - run: pnpm build
+      - name: Stage and prune the Windows x64 payload
+        # Must run BEFORE cargo test: tauri-build validates the externalBin
+        # sidecar (`binaries/simmetric-node-x86_64-pc-windows-msvc.exe`) and
+        # the resources at build.rs time, and prepare-desktop stages them.
+        run: node scripts/tauri/prepare-desktop.cjs --target windows-x64
       - name: Rust tests (native Windows)
         run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Stage and prune the Windows x64 payload
-        run: node scripts/tauri/prepare-desktop.cjs --target windows-x64
       - name: Clean any cached bundle output before building
         shell: bash
         # The rust-cache restores `target/`, including a previous `bundle/` —
