@@ -1276,6 +1276,9 @@ if (isMainModule) {
     // POST /api/plugins/restart route (202-03) share the ONE shutdown path.
     process.on("SIGTERM", () => { void gracefulShutdown("SIGTERM"); });
     process.on("SIGINT", () => { void gracefulShutdown("SIGINT"); });
+    // SIGBREAK is the Windows console Ctrl-Break signal. A GUI Tauri process
+    // has no console, so the Job Object termination remains the guaranteed rung.
+    process.on("SIGBREAK", () => { void gracefulShutdown("SIGBREAK"); });
   };
 
   // Phase 31 (FLOW-02, D-02): the `'listening'` callback. `[server] Listening

@@ -134,5 +134,8 @@ export function shutdownCollector(signal: string): void {
 
 process.on("SIGTERM", () => shutdownCollector("SIGTERM"));
 process.on("SIGINT", () => shutdownCollector("SIGINT"));
+// SIGBREAK is the Windows console Ctrl-Break signal. A GUI Tauri process has
+// no console, so the Job Object termination remains the guaranteed rung.
+process.on("SIGBREAK", () => shutdownCollector("SIGBREAK"));
 
 export default app;
