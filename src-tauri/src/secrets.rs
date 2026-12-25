@@ -366,9 +366,9 @@ fn generate_vapid_keys_with_node(
         .arg(SCRIPT)
         .current_dir(server_dir)
         .env_clear();
-    for (key, value) in vapid_env_from(TargetOs::current(), |key| {
-        Some(std::env::var_os(key).unwrap_or_default())
-    }) {
+    // Absent allowlisted variables stay absent (never empty strings), matching
+    // the OAuth env contract (WR-10).
+    for (key, value) in vapid_env_from(TargetOs::current(), |key| std::env::var_os(key)) {
         cmd.env(key, value);
     }
     let output = cmd.output().map_err(|err| SecretError::VapidProvisioning {
@@ -689,5 +689,21 @@ mod tests {
         });
         let names: Vec<&str> = env.iter().map(|(key, _)| *key).collect();
         assert_eq!(names, windows.to_vec());
+    }
+
+    #[test]
+    fn vapid_env_from_omits_absent_variables() {
+        let env = vapid_env_from(TargetOs::Linux, |key| {
+            if key == "PATH" {
+                Some(std::ffi::OsString::from("/usr/bin"))
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            env,
+            vec![("PATH", std::ffi::OsString::from("/usr/bin"))],
+            "absent allowlisted variables must be omitted, not exported as empty strings"
+        );
     }
 }
