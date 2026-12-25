@@ -636,6 +636,13 @@ describe("DELETE /:workspaceId/break-glass — audited break-glass revoke (D-01/
     return req;
   }
 
+  it("no token → 401, no deleteMany and no audit", async () => {
+    const res = await deleteBreakGlass(null);
+    expect(res.status).toBe(401);
+    expect(prisma.workspaceAccess.deleteMany).not.toHaveBeenCalled();
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
   it("non-admin → 403, no deleteMany and no audit", async () => {
     const res = await deleteBreakGlass(userAuth());
     expect(res.status).toBe(403);
