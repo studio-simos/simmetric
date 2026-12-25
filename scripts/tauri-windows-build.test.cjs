@@ -446,6 +446,63 @@ try {
     assert.ok(publish.includes('UNSIGNED.txt'), 'tauri-bundles-publish must carry the unsigned label');
     console.log('PASS release.yml adds the Windows bundle job, protected signing hook and publish assets');
   }
+
+  // ── Group 8: Cargo.toml adds only target-scoped windows-sys (284-04) ─────
+  {
+    const cargo = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri', 'Cargo.toml'), 'utf8');
+    const section = (name) => {
+      const marker = `[${name}]`;
+      const start = cargo.indexOf(marker);
+      assert.ok(start !== -1, `Cargo.toml must define ${marker}`);
+      const rest = cargo.slice(start + marker.length);
+      const next = rest.search(/\n\[[^\]]+\]\n/);
+      return next === -1 ? rest : rest.slice(0, next);
+    };
+
+    const dependencies = section('dependencies');
+    const dependencyKeys = [...dependencies.matchAll(/^([A-Za-z0-9_-]+)\s*=/gm)].map((m) => m[1]);
+    assert.deepStrictEqual(
+      dependencyKeys.sort(),
+      [
+        'dirs',
+        'keyring',
+        'libc',
+        'rand',
+        'serde',
+        'serde_json',
+        'tauri',
+        'tauri-plugin-single-instance',
+      ],
+      'Phase 284 must not add any dependency beyond the target-scoped windows-sys crate',
+    );
+    assert.ok(
+      !/^windows-sys\s*=/m.test(dependencies),
+      'windows-sys must be target-scoped, never a plain [dependencies] entry',
+    );
+    assert.match(
+      dependencies,
+      /^keyring = "4\.2\.0"\s*$/m,
+      'keyring must stay 4.2.0 on its default features',
+    );
+
+    const windowsDeps = section("target.'cfg(windows)'.dependencies");
+    assert.match(
+      windowsDeps,
+      /^windows-sys = \{ version = "0\.61\.2"/m,
+      'windows-sys must be pinned at 0.61.2 under cfg(windows)',
+    );
+    for (const feature of [
+      'Win32_Foundation',
+      'Win32_Security',
+      'Win32_System_JobObjects',
+      'Win32_System_Threading',
+      'Win32_System_Console',
+      'Win32_UI_Shell',
+    ]) {
+      assert.ok(windowsDeps.includes(`"${feature}"`), `windows-sys features missing ${feature}`);
+    }
+    console.log('PASS Cargo.toml adds only target-scoped windows-sys 0.61.2 with the approved features');
+  }
 } finally {
   for (const dir of fixtures) {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -39,6 +39,7 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+(async () => {
 try {
   // ── liveness: process.kill(pid, 0), never /proc ─────────────────────────
   {
@@ -166,6 +167,140 @@ try {
     assert.ok(!/FAIL|AssertionError/.test(`${result.stdout}${result.stderr}`), '--self-test reported a failure');
     console.log('PASS --self-test exits 0 with the OK marker');
   }
+
+  // ── tasklist CSV parsing is name-filtered case-insensitively ────────────
+  {
+    const entries = harness.parseTasklistCsv(
+      '"simmetric-node.exe","42","Console","1","1 K"\r\n' +
+        '"POSTGRES.EXE","99","Console","1","2 K"\r\n' +
+        'INFO: No tasks are running which match the specified criteria.\r\n',
+      'postgres.exe',
+    );
+    assert.deepStrictEqual(entries, [{ name: 'POSTGRES.EXE', pid: 99 }]);
+    console.log('PASS parseTasklistCsv filters process names case-insensitively');
+  }
+
+  // ── pgEnv prepends the installed bin/lib dirs and never adds PGPASSWORD ──
+  {
+    const root = makeFixture();
+    const savedPassword = process.env.PGPASSWORD;
+    delete process.env.PGPASSWORD;
+    try {
+      const env = harness.pgEnv(root);
+      const prefix = [
+        path.join(root, 'pg', 'bin'),
+        path.join(root, 'pg', 'lib'),
+      ].join(path.delimiter);
+      assert.ok(
+        env.PATH.startsWith(prefix + path.delimiter),
+        `pgEnv PATH must start with bin+lib; got ${env.PATH}`,
+      );
+      assert.strictEqual('PGPASSWORD' in env, false, 'pgEnv must not invent PGPASSWORD');
+    } finally {
+      if (savedPassword !== undefined) process.env.PGPASSWORD = savedPassword;
+    }
+    console.log('PASS pgEnv prepends installed pg bin/lib and carries no password');
+  }
+
+  // ── main refuses to run the Windows smoke on a non-win32 host ────────────
+  if (process.platform !== 'win32') {
+    const result = spawnSync(process.execPath, [harnessPath, '--bundle-dir', makeFixture()], {
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stderr}`);
+    assert.ok(
+      String(result.stderr).includes('must run on Windows'),
+      `non-win32 guard message missing: ${result.stderr}`,
+    );
+    console.log('PASS main refuses to run the Windows smoke on a non-win32 host');
+  }
+
+  // ── health/nonce verification primitives against a real loopback server ──
+  {
+    const http = require('node:http');
+    const server = http.createServer((request, response) => {
+      if (request.url === '/healthz') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: true, nonce: 'nonce-abc123' }));
+      } else if (request.url === '/plain') {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('nonce-abc123');
+      } else if (request.url === '/text') {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('not json');
+      } else {
+        response.writeHead(404, { 'content-type': 'text/plain' });
+        response.end('missing');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    try {
+      const health = await harness.apiJson({ port, path: '/healthz' });
+      assert.strictEqual(health.status, 200);
+      assert.deepStrictEqual(health.json, { ok: true, nonce: 'nonce-abc123' });
+      assert.ok(health.text.includes('nonce-abc123'), 'health JSON must echo the nonce');
+
+      const plain = await harness.apiJson({ port, path: '/plain' });
+      assert.strictEqual(plain.status, 200);
+      assert.strictEqual(plain.json, null, 'non-JSON body must decode to null');
+      assert.ok(plain.text.includes('nonce-abc123'));
+
+      const missing = await harness.apiJson({ port, path: '/missing' });
+      assert.strictEqual(missing.status, 404);
+
+      const raw = await harness.httpRequest({ port, path: '/plain', method: 'GET' });
+      assert.strictEqual(raw.status, 200);
+      assert.strictEqual(raw.body.toString('utf8'), 'nonce-abc123');
+
+      const immediate = await harness.waitFor(async () => 'ready', {
+        timeoutMs: 200,
+        intervalMs: 10,
+      });
+      assert.strictEqual(immediate, 'ready');
+      const timedOut = await harness.waitFor(async () => null, {
+        timeoutMs: 60,
+        intervalMs: 10,
+      });
+      assert.strictEqual(timedOut, null, 'waitFor must return null when the deadline expires');
+      let attempts = 0;
+      const polled = await harness.waitFor(async () => (++attempts >= 3 ? 'third' : null), {
+        timeoutMs: 1000,
+        intervalMs: 10,
+      });
+      assert.strictEqual(polled, 'third', 'waitFor must poll until the predicate is truthy');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    console.log('PASS apiJson/httpRequest/waitFor verify health status, nonce text and polling');
+  }
+
+  // ── Windows-only runtime arm: source contract for what cannot run here ───
+  {
+    const source = fs.readFileSync(harnessPath, 'utf8');
+    for (const marker of [
+      'GUI_VERIFICATION=manual-uat',
+      'CREATE EXTENSION IF NOT EXISTS vector',
+      'USING hnsw',
+      'ORDER BY embedding <->',
+      'fs.rmSync(pwfile, { force: true })',
+    ]) {
+      assert.ok(source.includes(marker), `Windows runtime arm is missing: ${marker}`);
+    }
+    assert.match(
+      source,
+      /finally \{[\s\S]*?fs\.rmSync\(pwfile/,
+      'the temporary initdb pwfile must be removed in a finally block',
+    );
+    assert.ok(!source.includes('/proc'), 'the harness must never read /proc');
+    assert.ok(
+      !/report\.pass\(\s*['"`][^'"`]*GUI/i.test(source),
+      'the harness must never claim GUI PASS (only GUI_VERIFICATION=manual-uat)',
+    );
+    assert.ok(source.includes("report.pass('orphans'"), 'the harness must assert no orphan processes');
+    console.log('PASS Windows-only runtime arm pins GUI honesty, pgvector/HNSW, pwfile cleanup and orphans');
+  }
 } finally {
   for (const dir of fixtures) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -173,3 +308,7 @@ try {
 }
 
 console.log('\nsmoke-desktop-windows self-test: OK');
+})().catch((error) => {
+  console.error(error && error.stack ? error.stack : String(error));
+  process.exit(1);
+});

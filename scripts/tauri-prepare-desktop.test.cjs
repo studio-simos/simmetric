@@ -1088,6 +1088,84 @@ try {
     pass('target-aware pnpm/sharp/prune and Linux/Windows manifest schema hold');
   }
 
+  // ── Group 19: malformed, missing and non-https pins fail closed (284-01/02) ─
+  {
+    const win = tool.TARGETS['windows-x64'];
+    const originalPins = win.pins;
+    const originalNode = win.node;
+    const failuresFor = (targetId) => tool.pinFailuresFor(targetId);
+    try {
+      // Malformed sha256 and a non-https URL are both rejected by name.
+      win.pins = [
+        ...originalPins,
+        { id: 'bad-sha', version: '1', sha256: 'not-hex', url: 'https://example.com/a' },
+        { id: 'http-url', version: '1', sha256: 'a'.repeat(64), url: 'http://example.com/b' },
+      ];
+      const failures = failuresFor('windows-x64');
+      assert.ok(
+        failures.some((line) => line.includes('bad-sha') && line.includes('64 lowercase hex')),
+        `malformed sha256 pin was not rejected: ${failures.join('; ')}`,
+      );
+      assert.ok(
+        failures.some((line) => line.includes('http-url') && line.includes('not https')),
+        `non-https pin URL was not rejected: ${failures.join('; ')}`,
+      );
+    } finally {
+      win.pins = originalPins;
+    }
+
+    try {
+      // A pin with a missing sha256 and a missing/non-https URL fails named.
+      win.node = { version: originalNode.version, url: 'http://example.com/node.zip' };
+      const failures = failuresFor('windows-x64');
+      assert.ok(
+        failures.some((line) => line.includes('pin node') && line.includes('64 lowercase hex')),
+        `missing node sha256 was not rejected: ${failures.join('; ')}`,
+      );
+      assert.ok(
+        failures.some((line) => line.includes('pin node') && line.includes('not https')),
+        `node non-https URL was not rejected: ${failures.join('; ')}`,
+      );
+    } finally {
+      win.node = originalNode;
+    }
+
+    assertThrowsMessage(() => failuresFor('windows-arm64'), ['unknown target', 'windows-arm64']);
+
+    // payloadFor checks pins before any download: a malformed pin and a missing
+    // PostgreSQL pin both abort with zero download calls.
+    let downloads = 0;
+    const download = () => {
+      downloads += 1;
+      return 'archive';
+    };
+    try {
+      win.pins = [
+        ...originalPins,
+        { id: 'bad-sha', version: '1', sha256: 'xyz', url: 'https://example.com/a' },
+      ];
+      assertThrowsMessage(
+        () => tool.payloadFor('windows-x64', makeFixture(), { platform: 'win32', download }),
+        ['invalid pins', 'bad-sha'],
+      );
+      assert.strictEqual(downloads, 0, 'malformed pins must fail before any download');
+    } finally {
+      win.pins = originalPins;
+    }
+
+    try {
+      win.pins = originalPins.filter((pin) => pin.id !== 'postgresql-19-windows');
+      assertThrowsMessage(
+        () => tool.payloadFor('windows-x64', makeFixture(), { platform: 'win32', download }),
+        ['pin postgresql-19-windows is missing'],
+      );
+      assert.strictEqual(downloads, 0, 'a missing pin must fail before any download');
+    } finally {
+      win.pins = originalPins;
+    }
+    pass('malformed, missing and non-https pins fail closed before any download');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {
