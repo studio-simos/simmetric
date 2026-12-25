@@ -3,16 +3,21 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-//! Private PostgreSQL 19 lifecycle (TAURI-01/02/03, D-01, D-02, D-08).
+//! Private PostgreSQL 19 lifecycle (TAURI-01/02/03, D-01, D-02, D-05, D-06, D-08).
 //!
-//! The desktop never adopts a system cluster (D-02). It runs the bundled jammy
-//! PGDG binaries out of the staged layout
+//! The desktop never adopts a system cluster (D-02). On Linux it runs the
+//! bundled jammy PGDG binaries out of the staged layout
 //! `usr/lib/postgresql/19/bin` + `usr/share/postgresql/19` (Pitfall 4),
 //! with `LD_LIBRARY_PATH` pointing at the staged Fedora-missing sonames
-//! (Pitfall 3). TCP loopback + `scram-sha-256` feeds Prisma through
-//! `DATABASE_URL`; the local Unix socket with `trust` is used by `pg_isready`,
-//! `psql` and the HNSW probe, so no admin tool ever receives the password
-//! (research OQ6).
+//! (Pitfall 3); TCP loopback + `scram-sha-256` feeds Prisma through
+//! `DATABASE_URL` and the local Unix socket with `trust` is used by
+//! `pg_isready`, `psql` and the HNSW probe, so no admin tool ever receives the
+//! password (research OQ6).
+//!
+//! Windows has no Unix socket: it uses the EDB layout
+//! `bin`/`share`/`lib` under the runtime root, binds `127.0.0.1` only, uses
+//! `scram-sha-256` for local and host connections with the builtin locale
+//! provider, and passes `PGPASSWORD` through the child environment (D-06).
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -20,6 +25,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+use crate::platform::{self, TargetOs};
 
 /// PostgreSQL major shipped by the bundle.
 pub const PG_MAJOR: &str = "19";
@@ -43,41 +50,70 @@ impl PgLayout {
         &self.root
     }
 
+    pub fn bin_dir_for(&self, os: TargetOs) -> PathBuf {
+        match os {
+            TargetOs::Linux => self.root.join("usr/lib/postgresql/19/bin"),
+            TargetOs::Windows => self.root.join("bin"),
+        }
+    }
+
+    pub fn share_dir_for(&self, os: TargetOs) -> PathBuf {
+        match os {
+            TargetOs::Linux => self.root.join("usr/share/postgresql/19"),
+            TargetOs::Windows => self.root.join("share"),
+        }
+    }
+
+    /// Staged Ubuntu jammy sonames Fedora 45 lacks (Pitfall 3); the Windows
+    /// layout keeps the bundled DLLs in `lib` under the runtime root.
+    pub fn lib_dir_for(&self, os: TargetOs) -> PathBuf {
+        match os {
+            TargetOs::Linux => self.root.join("usr/lib/x86_64-linux-gnu"),
+            TargetOs::Windows => self.root.join("lib"),
+        }
+    }
+
     pub fn bin_dir(&self) -> PathBuf {
-        self.root.join("usr/lib/postgresql/19/bin")
+        self.bin_dir_for(TargetOs::current())
     }
 
     pub fn share_dir(&self) -> PathBuf {
-        self.root.join("usr/share/postgresql/19")
+        self.share_dir_for(TargetOs::current())
     }
 
-    /// Staged Ubuntu jammy sonames Fedora 45 lacks (Pitfall 3).
     pub fn lib_dir(&self) -> PathBuf {
-        self.root.join("usr/lib/x86_64-linux-gnu")
+        self.lib_dir_for(TargetOs::current())
+    }
+
+    /// Resolve a PostgreSQL executable for `os` (`.exe` on Windows).
+    pub fn exe_for(&self, os: TargetOs, name: &str) -> PathBuf {
+        self.bin_dir_for(os)
+            .join(platform::exe_name_for(os, name))
     }
 
     pub fn initdb(&self) -> PathBuf {
-        self.bin_dir().join("initdb")
+        self.exe_for(TargetOs::current(), "initdb")
     }
 
     pub fn pg_ctl(&self) -> PathBuf {
-        self.bin_dir().join("pg_ctl")
+        self.exe_for(TargetOs::current(), "pg_ctl")
     }
 
     pub fn pg_isready(&self) -> PathBuf {
-        self.bin_dir().join("pg_isready")
+        self.exe_for(TargetOs::current(), "pg_isready")
     }
 
     pub fn postgres(&self) -> PathBuf {
-        self.bin_dir().join("postgres")
+        self.exe_for(TargetOs::current(), "postgres")
     }
 
     pub fn psql(&self) -> PathBuf {
-        self.bin_dir().join("psql")
+        self.exe_for(TargetOs::current(), "psql")
     }
 
     /// Every PG child is built through [`pg_command`] so it inherits the
-    /// bundled library path.
+    /// bundled library path (Linux) or the staged `bin` directory on `PATH`
+    /// (Windows).
     pub fn command(&self, exe: &Path, args: &[OsString]) -> Command {
         pg_command(self, exe, args)
     }
@@ -98,6 +134,9 @@ pub enum PgError {
     /// immediate stop and SIGKILL. Stopping is best-effort, but the caller must
     /// record a loud error rather than leave an orphan silently (TAURI-03).
     StillRunning { pgdata: PathBuf },
+    /// The cluster's `pg_hba.conf` grants `trust` authentication; Windows
+    /// must use `scram-sha-256` for every connection (D-06, T-284-07).
+    InsecureAuth { pg_hba: PathBuf, line: String },
 }
 
 impl std::fmt::Display for PgError {
@@ -123,6 +162,12 @@ impl std::fmt::Display for PgError {
                  The postmaster is still alive; kill it manually (see logs/postgres.log) \
                  before starting Simmetric Chat again.",
                 pgdata.display()
+            ),
+            PgError::InsecureAuth { pg_hba, line } => write!(
+                f,
+                "Refusing to start PostgreSQL: {} grants trust authentication ({line}). \
+                 Windows clusters must use scram-sha-256 for both local and host connections.",
+                pg_hba.display()
             ),
         }
     }
@@ -195,39 +240,74 @@ pub fn check_major(pgdata: &Path) -> Result<(), PgError> {
     }
 }
 
-/// `initdb` arguments for a private cluster.
+/// `initdb` arguments for a private cluster on `target`.
 ///
 /// The superuser password arrives through a `0600 --pwfile` (never argv, never
 /// a log), so no `postgres --single` step is needed and the password never
-/// reaches `pg_hba.conf`.
+/// reaches `pg_hba.conf`. Linux keeps the Unix-socket `trust` local line;
+/// Windows has no Unix socket, so both local and host use `scram-sha-256` and
+/// the builtin locale provider avoids glibc-only locale names (D-06, Pitfall 1).
+pub fn initdb_args_for(
+    target: TargetOs,
+    pgdata: &Path,
+    user: &str,
+    share_dir: &Path,
+    pwfile: &Path,
+) -> Vec<OsString> {
+    let auth_local = match target {
+        TargetOs::Linux => "--auth-local=trust",
+        TargetOs::Windows => "--auth-local=scram-sha-256",
+    };
+    let mut args = vec![
+        os("-D"),
+        os(pgdata),
+        os("-U"),
+        os(user),
+        os(auth_local),
+        os("--auth-host=scram-sha-256"),
+        os(format!("--pwfile={}", pwfile.display())),
+        os("--encoding=UTF8"),
+    ];
+    match target {
+        TargetOs::Linux => args.push(os("--locale=C.UTF-8")),
+        TargetOs::Windows => {
+            args.push(os("--locale-provider=builtin"));
+            args.push(os("--builtin-locale=C.UTF-8"));
+        }
+    }
+    args.push(os("--no-instructions"));
+    args.push(os("-L"));
+    args.push(os(share_dir));
+    args
+}
+
+/// `initdb` arguments for the host OS.
 pub fn initdb_args(
     pgdata: &Path,
     user: &str,
     share_dir: &Path,
     pwfile: &Path,
 ) -> Vec<OsString> {
-    vec![
-        os("-D"),
-        os(pgdata),
-        os("-U"),
-        os(user),
-        os("--auth-local=trust"),
-        os("--auth-host=scram-sha-256"),
-        os(format!("--pwfile={}", pwfile.display())),
-        os("--encoding=UTF8"),
-        os("--locale=C.UTF-8"),
-        os("--no-instructions"),
-        os("-L"),
-        os(share_dir),
-    ]
+    initdb_args_for(TargetOs::current(), pgdata, user, share_dir, pwfile)
 }
 
-/// `pg_ctl start` arguments: loopback TCP plus a private Unix socket.
-pub fn start_args(pgdata: &Path, port: u16, socket_dir: &Path) -> Vec<OsString> {
-    let options = format!(
-        "-c listen_addresses=127.0.0.1 -p {port} -c unix_socket_directories={}",
-        pg_ctl_quote(&socket_dir.to_string_lossy())
-    );
+/// `pg_ctl start` arguments for `target`: loopback TCP only.
+///
+/// Linux adds a private Unix socket directory; Windows has no Unix sockets, so
+/// its `-o` string carries only `listen_addresses=127.0.0.1` and the port (D-06).
+pub fn start_args_for(
+    target: TargetOs,
+    pgdata: &Path,
+    port: u16,
+    socket_dir: &Path,
+) -> Vec<OsString> {
+    let options = match target {
+        TargetOs::Linux => format!(
+            "-c listen_addresses=127.0.0.1 -p {port} -c unix_socket_directories={}",
+            pg_ctl_quote(&socket_dir.to_string_lossy())
+        ),
+        TargetOs::Windows => format!("-c listen_addresses=127.0.0.1 -p {port}"),
+    };
     vec![
         os("-D"),
         os(pgdata),
@@ -238,6 +318,11 @@ pub fn start_args(pgdata: &Path, port: u16, socket_dir: &Path) -> Vec<OsString> 
         os("60"),
         os("start"),
     ]
+}
+
+/// `pg_ctl start` arguments for the host OS.
+pub fn start_args(pgdata: &Path, port: u16, socket_dir: &Path) -> Vec<OsString> {
+    start_args_for(TargetOs::current(), pgdata, port, socket_dir)
 }
 
 /// `pg_ctl stop` arguments with an explicit shutdown mode, waiting up to 30 s.
@@ -311,13 +396,61 @@ pub fn library_path(layout: &PgLayout) -> OsString {
     }
 }
 
-/// Build a PostgreSQL child command, always with `LD_LIBRARY_PATH` pointing at
-/// the staged `usr/lib/x86_64-linux-gnu` (prepended to any inherited value).
-pub fn pg_command(layout: &PgLayout, exe: &Path, args: &[OsString]) -> Command {
+/// Join a directory with an inherited search-path value for `target`.
+///
+/// Windows separates `PATH` entries with `;`; Linux separates the library path
+/// composition with `:`. An absent or empty inherited value collapses to `dir`.
+pub fn search_path_env_value(
+    target: TargetOs,
+    dir: &Path,
+    inherited: Option<&OsStr>,
+) -> OsString {
+    let separator = match target {
+        TargetOs::Windows => ";",
+        TargetOs::Linux => ":",
+    };
+    match inherited {
+        Some(existing) if !existing.is_empty() => {
+            let mut out = dir.as_os_str().to_os_string();
+            out.push(separator);
+            out.push(existing);
+            out
+        }
+        _ => dir.as_os_str().to_os_string(),
+    }
+}
+
+/// Build a PostgreSQL child command for `target`.
+///
+/// Linux prepends the staged soname directory through `LD_LIBRARY_PATH`
+/// (composition unchanged); Windows prepends the staged `bin` directory to
+/// `PATH` so the bundled DLLs resolve, and never sets `LD_LIBRARY_PATH` (D-06).
+pub fn pg_command_for(
+    target: TargetOs,
+    layout: &PgLayout,
+    exe: &Path,
+    args: &[OsString],
+) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(args);
-    cmd.env("LD_LIBRARY_PATH", library_path(layout));
+    match target {
+        TargetOs::Linux => {
+            cmd.env("LD_LIBRARY_PATH", library_path(layout));
+        }
+        TargetOs::Windows => {
+            let inherited = std::env::var_os("PATH");
+            cmd.env(
+                "PATH",
+                search_path_env_value(target, &layout.bin_dir_for(target), inherited.as_deref()),
+            );
+        }
+    }
     cmd
+}
+
+/// Build a PostgreSQL child command for the host OS.
+pub fn pg_command(layout: &PgLayout, exe: &Path, args: &[OsString]) -> Command {
+    pg_command_for(TargetOs::current(), layout, exe, args)
 }
 
 /// Spawn `pg_ctl ... start`. The returned child is the `pg_ctl` wrapper; wait
@@ -329,7 +462,11 @@ pub fn start_pg(
     socket_dir: &Path,
     log_file: &Path,
 ) -> io::Result<Child> {
-    fs::create_dir_all(socket_dir)?;
+    // Windows binds TCP loopback only (D-06): there is no Unix socket
+    // directory to create and `start_args_for` omits unix_socket_directories.
+    if TargetOs::current() == TargetOs::Linux {
+        fs::create_dir_all(socket_dir)?;
+    }
     if let Some(parent) = log_file.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -352,16 +489,25 @@ pub fn start_pg(
     cmd.spawn()
 }
 
-/// `pg_isready` arguments for server readiness.
+/// Connection host for `target`: the private Unix socket directory on Linux,
+/// loopback TCP on Windows (D-06).
+pub fn connection_host_for(target: TargetOs, socket_dir: &Path) -> OsString {
+    match target {
+        TargetOs::Linux => socket_dir.as_os_str().to_os_string(),
+        TargetOs::Windows => OsString::from("127.0.0.1"),
+    }
+}
+
+/// `pg_isready` arguments for server readiness on `target`.
 ///
 /// The probe targets the `postgres` maintenance database, which `initdb`
 /// always creates. Probing the application database would fail on a fresh
 /// cluster (it is created afterwards by [`ensure_database`]) even though the
 /// server is healthy.
-pub fn readiness_args(socket_dir: &Path, port: u16) -> Vec<OsString> {
+pub fn readiness_args_for(target: TargetOs, socket_dir: &Path, port: u16) -> Vec<OsString> {
     vec![
         os("-h"),
-        os(socket_dir),
+        connection_host_for(target, socket_dir),
         os("-p"),
         os(port.to_string()),
         os("-U"),
@@ -371,18 +517,25 @@ pub fn readiness_args(socket_dir: &Path, port: u16) -> Vec<OsString> {
     ]
 }
 
-/// Poll `pg_isready` over the trust Unix socket every 250 ms.
+/// `pg_isready` arguments for the host OS.
+pub fn readiness_args(socket_dir: &Path, port: u16) -> Vec<OsString> {
+    readiness_args_for(TargetOs::current(), socket_dir, port)
+}
+
+/// Poll `pg_isready` over the trust Unix socket (Linux) or loopback TCP
+/// (Windows) every 250 ms.
 pub fn wait_ready(
     layout: &PgLayout,
     socket_dir: &Path,
     port: u16,
     timeout: Duration,
 ) -> io::Result<()> {
+    let target = TargetOs::current();
     let start = Instant::now();
     let mut last = String::new();
     while start.elapsed() < timeout {
-        let args = readiness_args(socket_dir, port);
-        match pg_command(layout, &layout.pg_isready(), &args).output() {
+        let args = readiness_args_for(target, socket_dir, port);
+        match pg_command_for(target, layout, &layout.pg_isready(), &args).output() {
             Ok(out) if out.status.success() => return Ok(()),
             Ok(out) => {
                 last = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -394,12 +547,13 @@ pub fn wait_ready(
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+    let host = connection_host_for(target, socket_dir);
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
         format!(
-            "PostgreSQL did not become ready on socket {} port {} within {}s. \
+            "PostgreSQL did not become ready on {} port {} within {}s. \
              Last pg_isready result: {}",
-            socket_dir.display(),
+            host.to_string_lossy(),
             port,
             timeout.as_secs(),
             if last.is_empty() { "no output" } else { &last }
@@ -407,28 +561,78 @@ pub fn wait_ready(
     ))
 }
 
-/// Create the application database if `initdb` did not.
-///
-/// `initdb` creates `postgres`, `template0` and `template1` only; the DSN
-/// targets `simmetricchat`, so the first boot must create it (the Docker
-/// entrypoint does the same with `createdb`). Runs over the trust Unix socket,
-/// never with a password.
-pub fn ensure_database(layout: &PgLayout, socket_dir: &Path, port: u16) -> io::Result<()> {
-    let check = vec![
+/// `psql` connection arguments for `target`, with `extra` appended after the
+/// database selection.
+pub fn psql_connection_args_for(
+    target: TargetOs,
+    socket_dir: &Path,
+    port: u16,
+    extra: &[OsString],
+) -> Vec<OsString> {
+    let mut args = vec![
         os("-h"),
-        os(socket_dir),
+        connection_host_for(target, socket_dir),
         os("-p"),
         os(port.to_string()),
         os("-U"),
         os(PG_SUPERUSER),
         os("-d"),
         os("postgres"),
+    ];
+    args.extend_from_slice(extra);
+    args
+}
+
+/// Build a `psql` child for `target`.
+///
+/// On Windows the superuser password travels through `PGPASSWORD` in the
+/// process environment, never argv (D-06, T-284-10).
+pub fn psql_command_for(
+    target: TargetOs,
+    layout: &PgLayout,
+    socket_dir: &Path,
+    port: u16,
+    extra: &[OsString],
+    password: &str,
+) -> Command {
+    let args = psql_connection_args_for(target, socket_dir, port, extra);
+    let exe = layout.exe_for(target, "psql");
+    let mut cmd = pg_command_for(target, layout, &exe, &args);
+    if target == TargetOs::Windows {
+        cmd.env("PGPASSWORD", password);
+    }
+    cmd
+}
+
+/// Create the application database if `initdb` did not.
+///
+/// `initdb` creates `postgres`, `template0` and `template1` only; the DSN
+/// targets `simmetricchat`, so the first boot must create it (the Docker
+/// entrypoint does the same with `createdb`). Linux runs over the trust Unix
+/// socket; Windows connects to loopback TCP and receives the superuser password
+/// through `PGPASSWORD` in the environment (D-06).
+pub fn ensure_database(
+    layout: &PgLayout,
+    socket_dir: &Path,
+    port: u16,
+    password: &str,
+) -> io::Result<()> {
+    let target = TargetOs::current();
+    let check_extra = vec![
         os("-tAc"),
         os(format!(
             "SELECT 1 FROM pg_database WHERE datname = '{PG_DATABASE}'"
         )),
     ];
-    let out = pg_command(layout, &layout.psql(), &check).output()?;
+    let out = psql_command_for(
+        target,
+        layout,
+        socket_dir,
+        port,
+        &check_extra,
+        password,
+    )
+    .output()?;
     if !out.status.success() {
         return Err(io::Error::other(format!(
             "psql could not query pg_database: {}",
@@ -439,21 +643,21 @@ pub fn ensure_database(layout: &PgLayout, socket_dir: &Path, port: u16) -> io::R
         return Ok(());
     }
 
-    let create = vec![
-        os("-h"),
-        os(socket_dir),
-        os("-p"),
-        os(port.to_string()),
-        os("-U"),
-        os(PG_SUPERUSER),
-        os("-d"),
-        os("postgres"),
+    let create_extra = vec![
         os("-v"),
         os("ON_ERROR_STOP=1"),
         os("-c"),
         os(format!("CREATE DATABASE {PG_DATABASE}")),
     ];
-    let out = pg_command(layout, &layout.psql(), &create).output()?;
+    let out = psql_command_for(
+        target,
+        layout,
+        socket_dir,
+        port,
+        &create_extra,
+        password,
+    )
+    .output()?;
     if !out.status.success() {
         return Err(io::Error::other(format!(
             "could not create the {PG_DATABASE} database: {}",
@@ -476,10 +680,92 @@ pub fn postmaster_pid(pgdata: &Path) -> Option<i32> {
         .and_then(|raw| raw.lines().next()?.trim().parse::<i32>().ok())
 }
 
+#[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
     // Signal 0 performs the permission/existence check without delivering a
     // signal. EPERM means the process exists but belongs to another user.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: i32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid <= 0 {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
+    if handle.is_null() {
+        // A failed OpenProcess (exited process or access denied) is not alive.
+        return false;
+    }
+    let mut code: u32 = 0;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && code == STILL_ACTIVE as u32
+}
+
+/// Terminate `pid`: SIGKILL on Unix, `TerminateProcess` on Windows (D-06).
+#[cfg(unix)]
+fn kill_process(pid: i32) -> bool {
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) == 0 }
+}
+
+#[cfg(windows)]
+fn kill_process(pid: i32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+    };
+    if pid <= 0 {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid as u32) };
+    if handle.is_null() {
+        return false;
+    }
+    let ok = unsafe { TerminateProcess(handle, 1) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0
+}
+
+/* ───────────────────────────── auth guard ────────────────────────────── */
+
+/// Return the first `pg_hba.conf` rule line granting `trust` authentication.
+///
+/// Comments (whole-line and trailing) are ignored; matching is on the
+/// whitespace-delimited token so `trust` cannot hide inside a rule.
+pub fn pg_hba_trust_line(contents: &str) -> Option<&str> {
+    contents.lines().find(|line| {
+        let rule = line.split('#').next().unwrap_or("").trim();
+        if rule.is_empty() {
+            return false;
+        }
+        rule.split_whitespace()
+            .any(|token| token.eq_ignore_ascii_case("trust"))
+    })
+}
+
+/// Fail closed when a cluster's `pg_hba.conf` contains a `trust` rule (D-06).
+///
+/// Called after `initdb` on Windows, where every connection must use
+/// `scram-sha-256`; an absent or unreadable file is an error.
+pub fn check_pg_hba_no_trust(pgdata: &Path) -> Result<(), PgError> {
+    let pg_hba = pgdata.join("pg_hba.conf");
+    let contents = fs::read_to_string(&pg_hba)?;
+    if let Some(line) = pg_hba_trust_line(&contents) {
+        return Err(PgError::InsecureAuth {
+            pg_hba,
+            line: line.trim().to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Run the stop ladder, returning the first rung that made PostgreSQL exit.
@@ -522,9 +808,7 @@ pub fn stop_pg(layout: &PgLayout, pgdata: &Path) -> Result<StopOutcome, PgError>
         let Some(pid) = postmaster_pid(pgdata) else {
             return false;
         };
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGKILL);
-        }
+        let _ = kill_process(pid);
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if !process_alive(pid) {
@@ -591,6 +875,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn initdb_args_keep_share_and_pwfile_and_never_the_password() {
         let args = initdb_args(
@@ -607,6 +892,7 @@ mod tests {
         assert!(!joined.contains("hunter2"), "no password in argv");
     }
 
+    #[cfg(unix)]
     #[test]
     fn readiness_probes_the_postgres_database_not_the_app_database() {
         // A fresh cluster has no `simmetricchat` database yet; probing it makes
@@ -620,6 +906,7 @@ mod tests {
         assert!(joined.contains("-p 55432"), "{joined}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn start_args_bind_only_loopback() {
         let args = start_args(Path::new("/data/pgdata"), 55432, Path::new("/data/pgdata/sock"));
@@ -633,6 +920,7 @@ mod tests {
         assert!(!joined.contains("0.0.0.0"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn start_args_quote_a_socket_dir_with_spaces_or_quotes() {
         let args = start_args(
@@ -778,6 +1066,7 @@ mod tests {
         assert!(url.contains("sslmode=disable"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn pg_command_sets_ld_library_path_for_every_binary() {
         let layout = layout();
@@ -804,5 +1093,300 @@ mod tests {
             }
             assert!(found, "LD_LIBRARY_PATH set for {}", exe.display());
         }
+    }
+
+    #[test]
+    fn pg_layout_resolves_per_os_with_linux_values_unchanged() {
+        let layout = layout();
+        assert_eq!(
+            layout.bin_dir_for(TargetOs::Linux),
+            layout.root().join("usr/lib/postgresql/19/bin")
+        );
+        assert_eq!(
+            layout.share_dir_for(TargetOs::Linux),
+            layout.root().join("usr/share/postgresql/19")
+        );
+        assert_eq!(
+            layout.lib_dir_for(TargetOs::Linux),
+            layout.root().join("usr/lib/x86_64-linux-gnu")
+        );
+        assert_eq!(
+            layout.bin_dir_for(TargetOs::Windows),
+            layout.root().join("bin")
+        );
+        assert_eq!(
+            layout.share_dir_for(TargetOs::Windows),
+            layout.root().join("share")
+        );
+        assert_eq!(
+            layout.lib_dir_for(TargetOs::Windows),
+            layout.root().join("lib")
+        );
+        assert_eq!(
+            layout.exe_for(TargetOs::Linux, "postgres"),
+            layout.root().join("usr/lib/postgresql/19/bin/postgres")
+        );
+        assert_eq!(
+            layout.exe_for(TargetOs::Windows, "postgres"),
+            layout.root().join("bin").join("postgres.exe")
+        );
+        for name in ["initdb", "pg_ctl", "pg_isready", "postgres", "psql"] {
+            let resolved = layout.exe_for(TargetOs::Windows, name);
+            assert!(
+                resolved.ends_with(format!("{name}.exe")),
+                "{} ends with .exe",
+                resolved.display()
+            );
+        }
+    }
+
+    #[test]
+    fn initdb_args_for_windows_uses_scram_builtin_locale_and_no_trust() {
+        let args = initdb_args_for(
+            TargetOs::Windows,
+            Path::new("/data/pgdata"),
+            PG_SUPERUSER,
+            Path::new("/runtime/share"),
+            Path::new("/data/.pg-init-pw"),
+        );
+        let strings = args_strings(&args);
+        let joined = strings.join(" ");
+        assert!(joined.contains("--locale-provider=builtin"), "{joined}");
+        assert!(joined.contains("--builtin-locale=C.UTF-8"), "{joined}");
+        assert!(joined.contains("--auth-host=scram-sha-256"), "{joined}");
+        assert!(joined.contains("--auth-local=scram-sha-256"), "{joined}");
+        assert!(!joined.contains("trust"), "{joined}");
+        assert!(
+            !strings.iter().any(|arg| arg == "--locale=C.UTF-8"),
+            "no libc locale name on Windows: {joined}"
+        );
+        assert!(joined.contains("--encoding=UTF8"), "{joined}");
+        assert!(joined.contains("--pwfile=/data/.pg-init-pw"), "{joined}");
+        assert!(joined.contains("-L /runtime/share"), "{joined}");
+    }
+
+    #[test]
+    fn start_args_for_windows_binds_loopback_without_unix_socket_directories() {
+        let args = start_args_for(
+            TargetOs::Windows,
+            Path::new("/data/pgdata"),
+            55432,
+            Path::new("/data/pgdata/sock"),
+        );
+        let strings = args_strings(&args);
+        let joined = strings.join(" ");
+        assert!(joined.contains("listen_addresses=127.0.0.1"), "{joined}");
+        assert!(joined.contains("-p 55432"), "{joined}");
+        assert!(!joined.contains("unix_socket_directories"), "{joined}");
+        assert!(!joined.contains("0.0.0.0"), "{joined}");
+        assert_eq!(strings.last().map(String::as_str), Some("start"));
+    }
+
+    #[test]
+    fn readiness_args_for_windows_targets_loopback_tcp() {
+        let args = args_strings(&readiness_args_for(
+            TargetOs::Windows,
+            Path::new("/data/pgdata/sock"),
+            55432,
+        ));
+        assert_eq!(args[0], "-h");
+        assert_eq!(args[1], "127.0.0.1");
+        assert!(args.contains(&"55432".to_string()));
+        assert!(!args.iter().any(|arg| arg.contains("/data/pgdata/sock")));
+    }
+
+    #[test]
+    fn pg_command_for_windows_sets_path_and_never_ld_library_path() {
+        let layout = layout();
+        let exe = layout.exe_for(TargetOs::Windows, "postgres");
+        assert!(exe.ends_with("postgres.exe"));
+        let cmd = pg_command_for(TargetOs::Windows, &layout, &exe, &[]);
+        let mut path_value = None;
+        for (key, value) in cmd.get_envs() {
+            assert_ne!(key, "LD_LIBRARY_PATH", "Windows sets PATH, not LD_LIBRARY_PATH");
+            if key == "PATH" {
+                path_value = value.map(|v| v.to_os_string());
+            }
+        }
+        let path_value = path_value.expect("PATH is set for Windows children");
+        let prefix = layout
+            .bin_dir_for(TargetOs::Windows)
+            .to_string_lossy()
+            .to_string();
+        let value = path_value.to_string_lossy();
+        assert!(value.starts_with(&prefix), "{value} starts with {prefix}");
+        assert!(
+            value == prefix || value.starts_with(&format!("{prefix};")),
+            "staged bin dir is followed by the platform separator: {value}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pg_command_for_linux_sets_ld_library_path_and_leaves_path_inherited() {
+        let layout = layout();
+        let cmd = pg_command_for(TargetOs::Linux, &layout, &layout.postgres(), &[]);
+        let expected = layout
+            .lib_dir_for(TargetOs::Linux)
+            .to_string_lossy()
+            .to_string();
+        let mut found = false;
+        for (key, value) in cmd.get_envs() {
+            assert_ne!(key, "PATH", "Linux inherits PATH");
+            if key == "LD_LIBRARY_PATH" {
+                let value = value.expect("LD_LIBRARY_PATH has a value");
+                assert!(
+                    value.to_string_lossy().starts_with(&expected),
+                    "{} starts with the staged lib dir",
+                    value.to_string_lossy()
+                );
+                found = true;
+            }
+        }
+        assert!(found, "LD_LIBRARY_PATH set for Linux children");
+    }
+
+    #[test]
+    fn search_path_env_value_separates_with_the_platform_separator() {
+        let win = search_path_env_value(
+            TargetOs::Windows,
+            Path::new("/runtime/bin"),
+            Some(OsStr::new("C:\\Windows\\System32")),
+        );
+        assert_eq!(win.to_string_lossy(), "/runtime/bin;C:\\Windows\\System32");
+        let linux = search_path_env_value(
+            TargetOs::Linux,
+            Path::new("/runtime/lib"),
+            Some(OsStr::new("/usr/lib")),
+        );
+        assert_eq!(linux.to_string_lossy(), "/runtime/lib:/usr/lib");
+        assert_eq!(
+            search_path_env_value(TargetOs::Windows, Path::new("/runtime/bin"), None),
+            OsString::from("/runtime/bin")
+        );
+        assert_eq!(
+            search_path_env_value(
+                TargetOs::Windows,
+                Path::new("/runtime/bin"),
+                Some(OsStr::new(""))
+            ),
+            OsString::from("/runtime/bin")
+        );
+    }
+
+    #[test]
+    fn psql_command_for_windows_uses_loopback_and_pgpassword_env_only() {
+        let layout = layout();
+        let extra = vec![os("-tAc"), os("SELECT 1")];
+        let cmd = psql_command_for(
+            TargetOs::Windows,
+            &layout,
+            Path::new("/data/pgdata/sock"),
+            55432,
+            &extra,
+            "pg-SECRET-123",
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args[0], "-h");
+        assert_eq!(args[1], "127.0.0.1");
+        assert!(args.contains(&"55432".to_string()));
+        assert!(args.contains(&"-tAc".to_string()));
+        assert!(args.iter().all(|arg| !arg.contains("pg-SECRET-123")));
+        assert!(!args.iter().any(|arg| arg.contains("/data/pgdata/sock")));
+        let mut env_value = None;
+        for (key, value) in cmd.get_envs() {
+            if key == "PGPASSWORD" {
+                env_value = value.map(|v| v.to_os_string());
+            }
+        }
+        assert_eq!(env_value, Some(OsString::from("pg-SECRET-123")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn psql_command_for_linux_uses_the_socket_and_never_sets_pgpassword() {
+        let layout = layout();
+        let cmd = psql_command_for(
+            TargetOs::Linux,
+            &layout,
+            Path::new("/data/pgdata/sock"),
+            55432,
+            &[],
+            "pg-SECRET-123",
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args[0], "-h");
+        assert_eq!(args[1], "/data/pgdata/sock");
+        for (key, _) in cmd.get_envs() {
+            assert_ne!(key, "PGPASSWORD");
+        }
+    }
+
+    #[test]
+    fn pg_hba_trust_check_rejects_a_trust_line_and_accepts_scram_lines() {
+        let dir = temp_dir("pg-hba");
+        fs::write(
+            dir.join("pg_hba.conf"),
+            "# local all all trust is only a comment\nhost all all 127.0.0.1/32 scram-sha-256\nlocal all all scram-sha-256\n",
+        )
+        .unwrap();
+        assert!(check_pg_hba_no_trust(&dir).is_ok());
+
+        fs::write(
+            dir.join("pg_hba.conf"),
+            "host all all 127.0.0.1/32 scram-sha-256\nhost all all 0.0.0.0/0 trust\n",
+        )
+        .unwrap();
+        let err = check_pg_hba_no_trust(&dir).expect_err("trust must fail closed");
+        let message = err.to_string();
+        assert!(message.contains("pg_hba.conf"), "{message}");
+        assert!(message.contains("trust"), "{message}");
+        assert!(message.contains("0.0.0.0/0 trust"), "{message}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pg_hba_trust_line_ignores_comments_and_matches_case_insensitively() {
+        assert_eq!(pg_hba_trust_line("# trust\n"), None);
+        assert_eq!(
+            pg_hba_trust_line("host all all 127.0.0.1/32 scram-sha-256 # trust\n"),
+            None
+        );
+        assert_eq!(pg_hba_trust_line("  \n"), None);
+        assert!(pg_hba_trust_line("local all all TRUST\n").is_some());
+        assert!(pg_hba_trust_line("host all all 127.0.0.1/32 trust # local dev\n").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_alive_reports_the_current_process() {
+        assert!(process_alive(std::process::id() as i32));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_alive_sees_the_current_process_and_a_spawned_child() {
+        assert!(process_alive(std::process::id() as i32));
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn ping");
+        let pid = child.id() as i32;
+        assert!(process_alive(pid), "a running child is alive");
+        let _ = child.kill();
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && process_alive(pid) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!process_alive(pid), "a reaped child is not alive");
     }
 }

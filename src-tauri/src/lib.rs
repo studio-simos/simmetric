@@ -106,7 +106,7 @@ fn stop_postgres(state: &PgProcess, root: &Path) {
             log_line(root, "[shutdown] PostgreSQL stopped (immediate)")
         }
         Ok(pg::StopOutcome::Killed) => {
-            log_line(root, "[shutdown] PostgreSQL stopped (SIGKILL postmaster)")
+            log_line(root, "[shutdown] PostgreSQL stopped (killed postmaster)")
         }
         Err(err) => log_line(
             root,
@@ -273,6 +273,12 @@ fn run_initdb(
             layout.root().display()
         ));
     }
+    // Windows has no Unix socket trust line: refuse a cluster that grants
+    // password-less trust authentication (D-06, T-284-07).
+    #[cfg(windows)]
+    {
+        pg::check_pg_hba_no_trust(&dirs.pgdata).map_err(|err| err.to_string())?;
+    }
     Ok(())
 }
 
@@ -393,7 +399,7 @@ fn boot(
     }
     pg::wait_ready(&layout, &socket_dir, ports.pg, Duration::from_secs(60))
         .map_err(|err| format!("{err}. See {}", pg_log.display()))?;
-    pg::ensure_database(&layout, &socket_dir, ports.pg)
+    pg::ensure_database(&layout, &socket_dir, ports.pg, &bundle.pg_password)
         .map_err(|err| format!("could not create the application database: {err}"))?;
 
     // ── Migrations and seed ──────────────────────────────────────────────
