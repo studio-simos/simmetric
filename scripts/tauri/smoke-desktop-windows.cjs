@@ -277,6 +277,11 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Poll `predicate` until it returns a truthy value or `timeoutMs` expires.
+ * A thrown predicate error propagates immediately (an explicit abort signal
+ * for terminal failures such as an app that exited during boot, WR-08).
+ */
 async function waitFor(predicate, { timeoutMs, intervalMs = 500 }) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -549,7 +554,10 @@ async function runShellArm({
     // so a thrown spawn cannot leak it (WR-07).
     fs.closeSync(fd);
   }
-  child.on('error', () => {});
+  let spawnError = null;
+  child.on('error', (error) => {
+    spawnError = error;
+  });
   const pgdata = path.join(dataRoot, 'pgdata');
   if (session) {
     // Register cleanup state as soon as it exists so an exception after spawn
@@ -559,17 +567,34 @@ async function runShellArm({
     session.pgdata = pgdata;
   }
   const runtimePath = path.join(dataRoot, 'runtime.json');
-  const manifest = await waitFor(
-    async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return null;
-      try {
-        return decodeRuntimeManifest(fs.readFileSync(runtimePath, 'utf8'));
-      } catch {
-        return null;
-      }
-    },
-    { timeoutMs, intervalMs: 500 },
-  );
+  let manifest = null;
+  try {
+    manifest = await waitFor(
+      async () => {
+        if (spawnError) {
+          throw new Error(`the app failed to launch: ${spawnError.message}`);
+        }
+        if (child.exitCode !== null || child.signalCode !== null) {
+          // Throw so waitFor aborts immediately instead of burning the full
+          // timeout on a crash-on-launch (WR-08).
+          const reason =
+            child.exitCode !== null ? `exit ${child.exitCode}` : `signal ${child.signalCode}`;
+          throw new Error(
+            `the app exited before runtime.json appeared (${reason}); ${tailLog(appLogPath, 20) || 'no app log'}`,
+          );
+        }
+        try {
+          return decodeRuntimeManifest(fs.readFileSync(runtimePath, 'utf8'));
+        } catch {
+          return null;
+        }
+      },
+      { timeoutMs, intervalMs: 500 },
+    );
+  } catch (error) {
+    report.fail('runtime-manifest', error.message);
+    return { appPid: child.pid, manifest: null, child };
+  }
   if (!manifest) {
     report.fail(
       'runtime-manifest',

@@ -270,6 +270,20 @@ try {
         intervalMs: 10,
       });
       assert.strictEqual(polled, 'third', 'waitFor must poll until the predicate is truthy');
+      let abortedAttempts = 0;
+      await assert.rejects(
+        () =>
+          harness.waitFor(
+            async () => {
+              abortedAttempts += 1;
+              throw new Error('the app exited before runtime.json appeared');
+            },
+            { timeoutMs: 60_000, intervalMs: 10 },
+          ),
+        /app exited/,
+        'a throwing predicate must abort waitFor immediately (WR-08)',
+      );
+      assert.strictEqual(abortedAttempts, 1, 'waitFor must not keep polling after a terminal error');
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -303,6 +317,10 @@ try {
     assert.ok(
       source.includes('session.child = child'),
       'the spawned child must be registered for cleanup before any throwing check (WR-07)',
+    );
+    assert.ok(
+      source.includes('the app exited before runtime.json appeared'),
+      'the manifest wait must abort when the launched app exits (WR-08)',
     );
     console.log('PASS Windows-only runtime arm pins GUI honesty, pgvector/HNSW, pwfile cleanup and orphans');
   }
