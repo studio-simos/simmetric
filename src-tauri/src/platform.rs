@@ -49,9 +49,106 @@ pub fn exe_name(name: &str) -> String {
     exe_name_for(TargetOs::current(), name)
 }
 
+/// Environment variables a sidecar may inherit on Linux (D-05).
+///
+/// This is the original `sidecars.rs` allowlist verbatim (T-265-06): anything
+/// not listed is scrubbed before the child starts.
+const LINUX_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TZDIR",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+];
+
+/// Environment variables a sidecar may inherit on Windows (D-05).
+///
+/// Windows keeps the system/profile variables Node and the bundled
+/// PostgreSQL need; `XDG_*` is Unix-only and deliberately absent.
+const WINDOWS_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "SystemRoot",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ComSpec",
+    "PATHEXT",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+];
+
+/// Return the sidecar environment allowlist for `os`.
+///
+/// Production callers pass `TargetOs::current()`; tests pass both variants.
+pub fn env_allowlist_for(os: TargetOs) -> &'static [&'static str] {
+    match os {
+        TargetOs::Linux => LINUX_ENV_ALLOWLIST,
+        TargetOs::Windows => WINDOWS_ENV_ALLOWLIST,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_allowlist_for_linux_keeps_the_existing_fifteen_variables() {
+        assert_eq!(
+            env_allowlist_for(TargetOs::Linux),
+            &[
+                "PATH",
+                "HOME",
+                "USER",
+                "LOGNAME",
+                "SHELL",
+                "TMPDIR",
+                "LANG",
+                "LC_ALL",
+                "LC_CTYPE",
+                "TZ",
+                "TZDIR",
+                "XDG_RUNTIME_DIR",
+                "XDG_DATA_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+            ]
+        );
+        assert!(env_allowlist_for(TargetOs::Linux).contains(&"HOME"));
+        assert!(env_allowlist_for(TargetOs::Linux).contains(&"TMPDIR"));
+        assert!(!env_allowlist_for(TargetOs::Linux).contains(&"SystemRoot"));
+    }
+
+    #[test]
+    fn env_allowlist_for_windows_adds_system_and_profile_variables() {
+        let windows = env_allowlist_for(TargetOs::Windows);
+        for key in [
+            "PATH",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ComSpec",
+            "PATHEXT",
+        ] {
+            assert!(windows.contains(&key), "Windows allowlist missing {key}");
+        }
+        assert!(!windows.contains(&"XDG_RUNTIME_DIR"));
+    }
 
     #[test]
     fn exe_name_for_appends_the_windows_suffix() {
