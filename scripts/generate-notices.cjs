@@ -391,7 +391,10 @@ function checkArtifacts(noticeRows, auditRows, total, generatedAt) {
   const drifted = []
 
   const currentNotices = fs.readFileSync(NOTICE_FILE, 'utf8')
-  const expectedNotices = composeNotices(currentNotices, noticeRows)
+  // Normalize the manual redistributed-binary section first, exactly as
+  // updateNotices does: otherwise drift inside that section (outside the
+  // sentinels) is invisible to --check (WR-06).
+  const expectedNotices = composeNotices(ensureRedistributedSection(currentNotices), noticeRows)
   if (expectedNotices === null) {
     console.error(`Sentinel markers not found in ${NOTICE_FILE}`)
     console.error(`Expected:\n${BEGIN}\n...\n${END}`)
@@ -418,7 +421,51 @@ function checkArtifacts(noticeRows, auditRows, total, generatedAt) {
   )
 }
 
+/**
+ * Self-test for the `--check` normalization (WR-06): an edited manual
+ * redistributed-binary section must compare unequal, while a canonical file
+ * must compare equal. Pure string work, no pnpm or git.
+ */
+function selfTest() {
+  const rows = [
+    { license: 'MIT', name: 'pkg', versions: '1.0.0', homepage: 'https://example.test/' },
+  ]
+  const driftedNotices = [
+    REDISTRIBUTED_HEADING,
+    '',
+    'stale redistributed component entry',
+    '',
+    '## Dependency Licenses',
+    '',
+    BEGIN,
+    '| stale |',
+    END,
+    '',
+  ].join('\n')
+  const expectedDrifted = composeNotices(ensureRedistributedSection(driftedNotices), rows)
+  if (expectedDrifted === null) {
+    console.error('self-test: sentinel markers were not found')
+    return 1
+  }
+  if (driftedNotices === expectedDrifted) {
+    console.error('self-test: manual redistributed-section drift was not detected')
+    return 1
+  }
+  const currentNotices = `${REDISTRIBUTED_SECTION}\n## Dependency Licenses\n\n${BEGIN}\n${renderNoticeTable(rows)}\n${END}\n`
+  const expectedCurrent = composeNotices(ensureRedistributedSection(currentNotices), rows)
+  if (currentNotices !== expectedCurrent) {
+    console.error('self-test: a current notices file was reported as drifted')
+    return 1
+  }
+  console.log('generate-notices self-test: OK')
+  return 0
+}
+
 function main() {
+  if (process.argv.includes('--self-test')) {
+    process.exitCode = selfTest()
+    return
+  }
   const checkMode = process.argv.includes('--check')
   const generatedAt = stableGeneratedAt()
   const licenses = fetchLicenses()
@@ -436,4 +483,6 @@ function main() {
   console.log(`\nDone. ${total} production dependencies enumerated.`)
 }
 
-main()
+if (require.main === module) {
+  main()
+}
