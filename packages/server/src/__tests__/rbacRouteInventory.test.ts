@@ -6,10 +6,10 @@
 // @ts-nocheck
 // Phase 283 (RBAC-07, D-01..D-04) — static RBAC route inventory gate.
 //
-// This tracer proves the audit mechanism end-to-end on the chat-search route:
+// Part A proves the audit mechanism end-to-end on all 19 v0.41 endpoints:
 // manifest row -> route source chain -> handler markers -> evidence test title
-// -> docs/RBAC_AUDIT.md section 2 parity. 283-02 grows the manifest to the 19
-// v0.41 endpoints and adds Parts B/C.
+// -> docs/RBAC_AUDIT.md section 2 parity. Part B pins the per-file route
+// baseline and Part C self-tests the scanner with synthetic sources.
 //
 // The scanner is string-aware and comment-aware: comments are stripped before
 // token checks (so prose cannot satisfy a guard), multi-line registrations
@@ -43,6 +43,114 @@ export const LICENSE_NONE_RATIONALE = "core feature, not license-gated";
 
 export const RBAC_MANIFEST = [
   {
+    file: "routes/auth.ts",
+    mount: "/api/auth",
+    method: "GET",
+    path: "/mfa/status",
+    guardClass: "self-service-auth",
+    middleware: ["mfaRateLimiter", "authMiddleware"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 401, error: "Missing or invalid authorization header" },
+    evidence: [
+      {
+        file: "mfaRoutes.test.ts",
+        test: "returns 401 without a session on all three routes",
+        status: 401,
+      },
+    ],
+  },
+  {
+    file: "routes/auth.ts",
+    mount: "/api/auth",
+    method: "POST",
+    path: "/mfa/enroll/start",
+    guardClass: "enrollment-auth",
+    middleware: ["mfaRateLimiter", "enrollmentTokenOrSessionAuth"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 401, error: "Missing or invalid authorization header" },
+    evidence: [
+      {
+        file: "mfaRoutes.test.ts",
+        test: "returns 401 without a session on all three routes",
+        status: 401,
+      },
+    ],
+  },
+  {
+    file: "routes/auth.ts",
+    mount: "/api/auth",
+    method: "POST",
+    path: "/mfa/enroll/confirm",
+    guardClass: "enrollment-auth",
+    middleware: ["mfaRateLimiter", "enrollmentTokenOrSessionAuth"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 401, error: "Missing or invalid authorization header" },
+    evidence: [
+      {
+        file: "mfaRoutes.test.ts",
+        test: "returns 401 without a session on all three routes",
+        status: 401,
+      },
+    ],
+  },
+  {
+    file: "routes/auth.ts",
+    mount: "/api/auth",
+    method: "POST",
+    path: "/mfa/disable",
+    guardClass: "self-service-auth",
+    middleware: ["mfaRateLimiter", "authMiddleware"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 401, error: "Missing or invalid authorization header" },
+    evidence: [
+      {
+        file: "mfaRoutes.test.ts",
+        test: "returns 401 without a session on both routes",
+        status: 401,
+      },
+    ],
+  },
+  {
+    file: "routes/auth.ts",
+    mount: "/api/auth",
+    method: "POST",
+    path: "/mfa/recovery-codes/regenerate",
+    guardClass: "self-service-auth",
+    middleware: ["mfaRateLimiter", "authMiddleware"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 401, error: "Missing or invalid authorization header" },
+    evidence: [
+      {
+        file: "mfaRoutes.test.ts",
+        test: "returns 401 without a session on both routes",
+        status: 401,
+      },
+    ],
+  },
+  {
+    file: "routes/auth.ts",
+    mount: "/api/auth",
+    method: "POST",
+    path: "/mfa/verify",
+    guardClass: "public-challenge",
+    middleware: ["mfaRateLimiter"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 400, error: "Invalid request body" },
+    evidence: [
+      {
+        file: "mfaRoutes.test.ts",
+        test: "is public and rejects malformed bodies with 400 { error, details }",
+        status: 400,
+      },
+    ],
+  },
+  {
     file: "routes/chatSearch.ts",
     mount: "/api/workspaces",
     method: "GET",
@@ -62,6 +170,289 @@ export const RBAC_MANIFEST = [
         file: "chatSearch.routes.test.ts",
         test: "returns 401 without an Authorization header",
         status: 401,
+      },
+    ],
+  },
+  {
+    file: "routes/chatSecrets.ts",
+    mount: "/api/workspaces",
+    method: "POST",
+    path: "/:workspaceId/chats/:chatId/messages/:messageId/reveal",
+    guardClass: "handler-permission",
+    middleware: ["authMiddleware", "tenantContextMiddleware"],
+    handlerMarkers: ["hasDlpUnmaskPermission"],
+    license: "none",
+    expectedDenial: { status: 403, error: "secret_reveal_forbidden" },
+    evidence: [
+      {
+        file: "chatSecretReveal.test.ts",
+        test: "permission, non-owner, admin non-owner, NULL owner, DLP off and non-local destination all match byte-for-byte",
+        status: 403,
+      },
+      {
+        file: "chatSecretReveal.test.ts",
+        test: "all not-found outcomes return the same byte-identical 404 body with zero audit rows",
+        status: 404,
+      },
+      {
+        file: "chatSecretReveal.test.ts",
+        test: "returns 401 without an Authorization header",
+        status: 401,
+      },
+    ],
+  },
+  {
+    file: "routes/documents.ts",
+    mount: "/api/documents",
+    method: "GET",
+    path: "/:documentId/acl",
+    guardClass: "permission-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", 'requirePermission("document:read")'],
+    permission: "document:read",
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Insufficient permissions" },
+    evidence: [
+      {
+        file: "documentAclRoutes.test.ts",
+        test: "requires authentication (401 without a token)",
+        status: 401,
+      },
+      {
+        file: "documentAclRoutes.test.ts",
+        test: "rejects a caller without document:read with the legacy 403 body",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/documents.ts",
+    mount: "/api/documents",
+    method: "PUT",
+    path: "/:documentId/acl",
+    guardClass: "permission-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", 'requirePermission("document:write")'],
+    permission: "document:write",
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Insufficient permissions" },
+    evidence: [
+      {
+        file: "documentAclRoutes.test.ts",
+        test: "requires authentication (401 without a token)",
+        status: 401,
+      },
+      {
+        file: "documentAclRoutes.test.ts",
+        test: "rejects a caller without document:write with 403 and writes nothing",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/settings.ts",
+    mount: "/api/system/settings",
+    method: "PUT",
+    path: "/admin-privacy",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "settings.test.ts",
+        test: "no token gets 401",
+        status: 401,
+      },
+      {
+        file: "settings.test.ts",
+        test: "non-admin gets 403 and nothing is written",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/settings.ts",
+    mount: "/api/system/settings",
+    method: "PUT",
+    path: "/two-factor-policy",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "settings.test.ts",
+        test: "no token gets 401",
+        status: 401,
+      },
+      {
+        file: "settings.test.ts",
+        test: "non-admin gets 403 and nothing is written",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/settings.ts",
+    mount: "/api/system/settings",
+    method: "GET",
+    path: "/dlp-model",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "settings.test.ts",
+        test: "GET no token gets 401",
+        status: 401,
+      },
+      {
+        file: "settings.test.ts",
+        test: "GET non-admin gets 403",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/settings.ts",
+    mount: "/api/system/settings",
+    method: "PUT",
+    path: "/dlp-model",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "settings.test.ts",
+        test: "no token PUT gets 401 and writes nothing",
+        status: 401,
+      },
+      {
+        file: "settings.test.ts",
+        test: "non-admin PUT gets 403 and writes nothing",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/systemEnv.ts",
+    mount: "/api/system",
+    method: "GET",
+    path: "/env",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "systemEnvRoutes.test.ts",
+        test: "401 without authentication — detection and read are not consulted",
+        status: 401,
+      },
+      {
+        file: "systemEnvRoutes.test.ts",
+        test: "403 for a non-admin — detection and read are not consulted",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/systemEnv.ts",
+    mount: "/api/system",
+    method: "PUT",
+    path: "/env",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "systemEnvRoutes.test.ts",
+        test: "401 without authentication — no write, no audit",
+        status: 401,
+      },
+      {
+        file: "systemEnvRoutes.test.ts",
+        test: "403 for a non-admin — no write, no audit",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/systemEnv.ts",
+    mount: "/api/system",
+    method: "POST",
+    path: "/restart",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "systemRestartRoutes.test.ts",
+        test: "401 without authentication — no audit, no shutdown",
+        status: 401,
+      },
+      {
+        file: "systemRestartRoutes.test.ts",
+        test: "403 for a non-admin — no audit, no shutdown",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/workspaces.ts",
+    mount: "/api/workspaces",
+    method: "POST",
+    path: "/:workspaceId/break-glass",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "workspaceAccess.routes.test.ts",
+        test: "no token → 401, no create and no audit",
+        status: 401,
+      },
+      {
+        file: "workspaceAccess.routes.test.ts",
+        test: "non-admin token → 403, no create and no audit",
+        status: 403,
+      },
+    ],
+  },
+  {
+    file: "routes/workspaces.ts",
+    mount: "/api/workspaces",
+    method: "DELETE",
+    path: "/:workspaceId/break-glass",
+    guardClass: "admin-middleware",
+    middleware: ["authMiddleware", "tenantContextMiddleware", "requireAdmin"],
+    handlerMarkers: [],
+    license: "none",
+    expectedDenial: { status: 403, error: "Admin access required" },
+    evidence: [
+      {
+        file: "workspaceAccess.routes.test.ts",
+        test: "no token → 401, no deleteMany and no audit",
+        status: 401,
+      },
+      {
+        file: "workspaceAccess.routes.test.ts",
+        test: "non-admin → 403, no deleteMany and no audit",
+        status: 403,
       },
     ],
   },
