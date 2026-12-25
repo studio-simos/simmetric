@@ -122,9 +122,9 @@ never for `vite dev`.
 - `src/i18n/resources.ts` is the single list of bundled locales — both i18next
   and the language menu read it, so adding a bundle and its endonym there is
   the only way to offer a new language.
-- German UI copy addresses the user with the formal **Sie** form; keep new
-  German keys consistent with it. `i18n:check` validates parity and plural
-  forms only, not tone.
+- New or changed German UI copy uses the formal **Sie** form; the existing
+  catalogue is mixed (du and Sie), so do not sweep unrelated keys.
+  `i18n:check` validates parity, plural forms and literal key usage, not tone.
 
 ## Versions not to bump blindly
 
