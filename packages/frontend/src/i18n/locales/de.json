@@ -1925,6 +1925,8 @@
   "settings.visibility.section.connectors": "Konnektoren",
   "settings.visibility.section.htmlSnippets": "HTML-Snippets",
   "settings.visibility.section.maintenance": "Wartung",
+  "settings.visibility.section.configurazione-env": "Umgebungskonfiguration",
+  "settings.visibility.section.parametri-runtime": "Laufzeitparameter",
   "settings.visibility.section.backups": "Sicherungen",
   "settings.visibility.section.dlp": "DLP",
   "settings.visibility.section.quotaPresets": "Kontingent-Voreinstellungen",

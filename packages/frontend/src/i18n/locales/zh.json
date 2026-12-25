@@ -1925,6 +1925,8 @@
   "settings.visibility.section.connectors": "连接器",
   "settings.visibility.section.htmlSnippets": "HTML 片段",
   "settings.visibility.section.maintenance": "维护",
+  "settings.visibility.section.configurazione-env": "环境配置",
+  "settings.visibility.section.parametri-runtime": "运行时参数",
   "settings.visibility.section.backups": "备份",
   "settings.visibility.section.dlp": "DLP",
   "settings.visibility.section.quotaPresets": "配额预设",

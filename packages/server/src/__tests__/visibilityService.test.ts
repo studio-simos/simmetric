@@ -29,6 +29,9 @@ import {
   SETTINGS_SECTION_MODIFY_PERMISSIONS,
   SETTINGS_TAB_PERMISSIONS,
   SETTINGS_SUBSECTION_KEYS,
+  SETTINGS_SUBSECTION_MODIFY_DOMAIN,
+  SETTINGS_SUBSECTION_PARENT,
+  SETTINGS_SUBSECTION_PERMISSIONS,
 } from "@simmetric-chat/shared";
 
 const ALL_TABS = ["profile", "llm", "appearance", "security", "advanced", "team"];
@@ -315,4 +318,18 @@ describe("visibilityService — Phase 219 modify domain (D-10 matrix)", () => {
       expect((match[0] ?? "")).not.toContain("readOnly=");
     }
   });
+});
+
+// Phase 282 (WR-08): the two new admin surfaces join the visibility/modify
+// lattice so the roles dialog can list and hide them and PUT /roles/:id/visibility
+// accepts their keys (unknown keys are rejected with 400).
+describe("Phase 282 settings subsections in the visibility/modify lattice (WR-08)", () => {
+  it.each(["configurazione-env", "parametri-runtime"])(
+    "%s is admin:settings-gated, under advanced, with the advanced modify domain",
+    (slug) => {
+      expect(SETTINGS_SUBSECTION_PERMISSIONS[slug]).toEqual(["admin:settings"]);
+      expect(SETTINGS_SUBSECTION_PARENT[slug]).toBe("advanced");
+      expect(SETTINGS_SUBSECTION_MODIFY_DOMAIN[slug]).toBe("advanced");
+    },
+  );
 });

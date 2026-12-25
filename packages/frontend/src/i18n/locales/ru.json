@@ -1977,6 +1977,8 @@
   "settings.visibility.section.connectors": "Коннекторы",
   "settings.visibility.section.htmlSnippets": "HTML-фрагменты",
   "settings.visibility.section.maintenance": "Обслуживание",
+  "settings.visibility.section.configurazione-env": "Конфигурация окружения",
+  "settings.visibility.section.parametri-runtime": "Параметры выполнения",
   "settings.visibility.section.backups": "Резервные копии",
   "settings.visibility.section.dlp": "DLP",
   "settings.visibility.section.quotaPresets": "Шаблоны квот",
