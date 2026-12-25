@@ -145,6 +145,18 @@ describe("GET /api/workspaces/:workspaceId/chats/search — auth and tenant chai
     expect(authMiddleware).toHaveBeenCalled();
     expect(tenantContextMiddleware).toHaveBeenCalled();
   });
+
+  it("returns 401 without an Authorization header", async () => {
+    const actual = jest.requireActual("../middleware/auth") as typeof import("../middleware/auth");
+    (authMiddleware as unknown as jest.Mock).mockImplementationOnce(actual.authMiddleware);
+
+    const res = await request(buildApp())
+      .get(`/api/workspaces/${WS_ID}/chats/search`)
+      .query({ q: "hello" });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "Missing or invalid authorization header" });
+  });
 });
 
 describe("GET /api/workspaces/:workspaceId/chats/search — query validation (400)", () => {
