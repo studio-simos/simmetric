@@ -202,8 +202,9 @@ function leakUsers() {
 
 /**
  * Windows build-path markers (D-11, Pitfall 7): user profiles under either
- * separator, the GitHub Actions workspace (`D:\a\`, `C:/a/`) and the build
- * checkout with both separators, matched case-insensitively.
+ * separator, the GitHub Actions workspace under any drive and either separator
+ * (`D:\a\`, `D:/a/`, `C:\a\`, `C:/a/`) and the build checkout with both
+ * separators, matched case-insensitively (WR-04).
  */
 function windowsBuildPathHit(file, content, repoRoot, users = []) {
   const name = path.basename(file);
@@ -228,10 +229,9 @@ function windowsBuildPathHit(file, content, repoRoot, users = []) {
   if (profileMatch) {
     return `${name} contains ${profileMatch[0]}`;
   }
-  for (const marker of ['D:\\a\\', 'C:/a/']) {
-    if (lower.includes(marker.toLowerCase())) {
-      return `${name} contains ${marker}`;
-    }
+  const workspaceMatch = content.match(/[A-Za-z]:[\\/]a[\\/]/i);
+  if (workspaceMatch) {
+    return `${name} contains ${workspaceMatch[0]}`;
   }
   return null;
 }
