@@ -490,12 +490,15 @@ function readPostmasterPid(pgdata) {
 }
 
 /** Best-effort forced cleanup for shell, sidecars and the app's PostgreSQL. */
-function cleanupShellProcesses(child, manifest) {
+function cleanupShellProcesses(child, manifest, fallbackPgdata = null) {
   const pids = new Set();
   if (child && Number.isInteger(child.pid)) pids.add(child.pid);
   if (manifest) {
     for (const pid of manifest.pids || []) pids.add(pid);
-    const postmaster = readPostmasterPid(manifest.pgdata);
+  }
+  const pgdata = (manifest && manifest.pgdata) || fallbackPgdata;
+  if (pgdata) {
+    const postmaster = readPostmasterPid(pgdata);
     if (postmaster) pids.add(postmaster);
   }
   for (const pid of pids) {
@@ -511,7 +514,15 @@ function cleanupShellProcesses(child, manifest) {
   }
 }
 
-async function runShellArm({ exePath, appDataRoot, timeoutMs, report, workDir, appLogPath }) {
+async function runShellArm({
+  exePath,
+  appDataRoot,
+  timeoutMs,
+  report,
+  workDir,
+  appLogPath,
+  session,
+}) {
   const dataRoot = path.join(appDataRoot, APP_DIR_NAME);
   if (fs.existsSync(dataRoot)) {
     report.fail('fresh-data-dir', `${dataRoot} exists before launch on a fresh runner`);
@@ -530,8 +541,23 @@ async function runShellArm({ exePath, appDataRoot, timeoutMs, report, workDir, a
   report.pass('clean-machine-processes', 'no simmetric-node.exe or postgres.exe before install/launch');
 
   const fd = fs.openSync(appLogPath, 'a');
-  const child = spawn(exePath, [], { env: process.env, detached: false, stdio: ['ignore', fd, fd] });
+  let child;
+  try {
+    child = spawn(exePath, [], { env: process.env, detached: false, stdio: ['ignore', fd, fd] });
+  } finally {
+    // The child inherited its own duplicate of the log fd; close the parent's
+    // so a thrown spawn cannot leak it (WR-07).
+    fs.closeSync(fd);
+  }
   child.on('error', () => {});
+  const pgdata = path.join(dataRoot, 'pgdata');
+  if (session) {
+    // Register cleanup state as soon as it exists so an exception after spawn
+    // still lets runSmoke's finally kill the app, sidecars and PostgreSQL
+    // (WR-07).
+    session.child = child;
+    session.pgdata = pgdata;
+  }
   const runtimePath = path.join(dataRoot, 'runtime.json');
   const manifest = await waitFor(
     async () => {
@@ -551,6 +577,7 @@ async function runShellArm({ exePath, appDataRoot, timeoutMs, report, workDir, a
     );
     return { appPid: child.pid, manifest: null, child };
   }
+  if (session) session.manifest = manifest;
   report.pass(
     'runtime-manifest',
     `${manifest.pids.length} sidecars, pgdata ${manifest.pgdata}`,
@@ -781,6 +808,7 @@ async function runSmoke(opts) {
   const appLogPath = path.join(workDir, 'app.log');
   let shell = null;
   let child = null;
+  const session = { child: null, manifest: null, pgdata: null };
 
   try {
     const installer = locateInstaller(opts);
@@ -839,12 +867,13 @@ async function runSmoke(opts) {
       report,
       workDir,
       appLogPath,
+      session,
     });
     child = shell.child || null;
 
     // Clean up any forced-kill survivors before the runtime arm so its
     // process inventory is isolated.
-    cleanupShellProcesses(child, shell.manifest);
+    cleanupShellProcesses(child, shell.manifest, session.pgdata);
 
     await runRuntimeArm({ payloadRoot, workDir, report });
 
@@ -855,7 +884,11 @@ async function runSmoke(opts) {
     report.fail('smoke', error && error.message ? error.message : String(error));
     return 1;
   } finally {
-    cleanupShellProcesses(child, shell ? shell.manifest : null);
+    cleanupShellProcesses(
+      session.child || child,
+      session.manifest || (shell ? shell.manifest : null),
+      session.pgdata,
+    );
     try {
       fs.rmSync(workDir, { recursive: true, force: true });
     } catch {

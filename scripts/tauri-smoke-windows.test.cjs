@@ -299,6 +299,11 @@ try {
       'the harness must never claim GUI PASS (only GUI_VERIFICATION=manual-uat)',
     );
     assert.ok(source.includes("report.pass('orphans'"), 'the harness must assert no orphan processes');
+    assert.ok(source.includes('fs.closeSync(fd)'), 'the app log fd must be closed after spawn (WR-07)');
+    assert.ok(
+      source.includes('session.child = child'),
+      'the spawned child must be registered for cleanup before any throwing check (WR-07)',
+    );
     console.log('PASS Windows-only runtime arm pins GUI honesty, pgvector/HNSW, pwfile cleanup and orphans');
   }
 } finally {
