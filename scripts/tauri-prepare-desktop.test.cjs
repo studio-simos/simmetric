@@ -983,7 +983,8 @@ try {
     assert.strictEqual(sharpOut, 'SHARP_OK');
     assert.strictEqual(sharpCalls[0].command, winNode);
 
-    // pnpm deploy uses pnpm.cmd on win32.
+    // pnpm deploy on win32 goes through cmd.exe as one verbatim command
+    // (Node 22+/26 refuses `pnpm.cmd` without a shell; CR-04).
     const deployRoot = makeFixture();
     const deployTo = path.join(deployRoot, 'runtime', 'server');
     const deployCalls = [];
@@ -998,8 +999,41 @@ try {
         return { status: 0, stdout: '', stderr: '' };
       },
     });
-    assert.strictEqual(deployCalls[0].command, 'pnpm.cmd');
-    assert.ok(deployCalls[0].args.includes('--node-linker=hoisted'));
+    assert.ok(
+      isWindowsCmdCommand(deployCalls[0].command),
+      `win32 pnpm deploy must run through cmd.exe, got ${deployCalls[0].command}`,
+    );
+    assert.deepStrictEqual(deployCalls[0].args.slice(0, 3), ['/d', '/s', '/c']);
+    assert.strictEqual(deployCalls[0].options.windowsVerbatimArguments, true);
+    assert.ok(
+      deployCalls[0].args[3].includes(
+        'pnpm --filter @simmetric-chat/server deploy --prod --node-linker=hoisted',
+      ),
+      deployCalls[0].args[3],
+    );
+    assert.ok(
+      deployCalls[0].args[3].includes(`"${deployTo}"`),
+      `deploy target must be quoted: ${deployCalls[0].args[3]}`,
+    );
+
+    // Linux keeps the direct pnpm argv (byte-identical behavior).
+    const linuxDeployRoot = makeFixture();
+    const linuxDeployTo = path.join(linuxDeployRoot, 'runtime', 'server');
+    const linuxDeployCalls = [];
+    tool.stageRuntime(linuxDeployRoot, {
+      platform: 'linux',
+      target: tool.TARGETS['linux-x64'],
+      entries: [{ kind: 'deploy', package: '@simmetric-chat/server', to: linuxDeployTo }],
+      postDeploy: false,
+      run: (command, args, options) => {
+        linuxDeployCalls.push({ command, args, options });
+        fs.mkdirSync(linuxDeployTo, { recursive: true });
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.strictEqual(linuxDeployCalls[0].command, 'pnpm');
+    assert.ok(linuxDeployCalls[0].args.includes('--node-linker=hoisted'));
+    assert.strictEqual(linuxDeployCalls[0].options.windowsVerbatimArguments, undefined);
 
     // pruneRuntime for windows-x64 keeps win32/x64 and drops foreign payloads.
     const pruneRoot = makeFixture();

@@ -1910,15 +1910,27 @@ function stageRuntime(root = SRC_TAURI, options = {}) {
     if (entry.kind === 'deploy') {
       fs.rmSync(entry.to, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(entry.to), { recursive: true });
-      const result = run(
-        pnpmCommand(platform),
-        // Hoisted, not isolated: Tauri's resource copier does not follow
-        // symlinks, so a pnpm-store `node_modules` arrives in the AppDir empty
-        // (express, prisma, sharp all missing). `hoisted` produces a flat tree
-        // of real directories the bundler can copy.
-        ['--filter', entry.package, 'deploy', '--prod', '--node-linker=hoisted', entry.to],
-        { cwd: REPO_ROOT },
-      );
+      // Hoisted, not isolated: Tauri's resource copier does not follow
+      // symlinks, so a pnpm-store `node_modules` arrives in the AppDir empty
+      // (express, prisma, sharp all missing). `hoisted` produces a flat tree
+      // of real directories the bundler can copy.
+      let result;
+      if (platform === 'win32') {
+        // Node 22+/26 refuses to spawn a `.cmd` file without a shell
+        // (CVE-2024-27980), and cmd.exe needs the whole deploy command as one
+        // verbatim argument (CR-04).
+        const command = `pnpm --filter ${entry.package} deploy --prod --node-linker=hoisted "${entry.to}"`;
+        result = run(windowsCmdCommand(options.env), ['/d', '/s', '/c', command], {
+          cwd: REPO_ROOT,
+          windowsVerbatimArguments: true,
+        });
+      } else {
+        result = run(
+          pnpmCommand(platform),
+          ['--filter', entry.package, 'deploy', '--prod', '--node-linker=hoisted', entry.to],
+          { cwd: REPO_ROOT },
+        );
+      }
       if (result.error) throw result.error;
       if (result.status !== 0) {
         throw new Error(`pnpm deploy failed for ${entry.package}\n${result.stderr || ''}`);
