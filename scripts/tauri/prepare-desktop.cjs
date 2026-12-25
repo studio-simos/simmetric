@@ -1837,6 +1837,24 @@ function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
  * rewrite it relative so the shipped desktop tree carries no build-machine
  * path (the verify-bundle gate refuses them).
  */
+function stripBuildRootPrefixes(text, root = REPO_ROOT) {
+  if (!root) return text;
+  // TanStack/Vite manifests emit forward-slash paths even on a Windows runner,
+  // where REPO_ROOT is backslash-form: strip both separator representations.
+  const variants = new Set([
+    root + path.sep,
+    root + '/',
+    root + '\\',
+    root.split('\\').join('/') + '/',
+    root.split('/').join('\\') + '\\',
+  ]);
+  let out = text;
+  for (const variant of variants) {
+    if (variant.length > 1) out = out.split(variant).join('');
+  }
+  return out;
+}
+
 function scrubFrontendBuildPaths(outputDir) {
   const serverDir = path.join(outputDir, 'server');
   if (!fs.existsSync(serverDir)) return 0;
@@ -1845,7 +1863,7 @@ function scrubFrontendBuildPaths(outputDir) {
     if (!name.startsWith('_tanstack-start-manifest') || !name.endsWith('.mjs')) continue;
     const file = path.join(serverDir, name);
     const before = fs.readFileSync(file, 'utf8');
-    const after = before.split(REPO_ROOT + path.sep).join('');
+    const after = stripBuildRootPrefixes(before);
     if (after !== before) {
       fs.writeFileSync(file, after);
       changed += 1;
@@ -2180,6 +2198,7 @@ module.exports = {
   planRuntimeStaging,
   assertSource,
   scrubFrontendBuildPaths,
+  stripBuildRootPrefixes,
   flattenRevisionDirs,
   stageSharp,
   stageRuntimeLibs,

@@ -14,7 +14,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-const { scrubFrontendBuildPaths, flattenRevisionDirs, REPO_ROOT } = require('./tauri/prepare-desktop.cjs')
+const { scrubFrontendBuildPaths, stripBuildRootPrefixes, flattenRevisionDirs, REPO_ROOT } = require('./tauri/prepare-desktop.cjs')
 
 function withTempManifest(contents, fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-desktop-test-'))
@@ -61,6 +61,18 @@ try {
 } finally {
   fs.rmSync(empty, { recursive: true, force: true })
 }
+
+// 3b. Both separator representations of the checkout root are stripped
+// (a Windows runner has a backslash REPO_ROOT while Vite emits forward slashes).
+assert.strictEqual(
+  stripBuildRootPrefixes('C:/a/packages/frontend/src/routes/x.tsx', 'C:\\a'),
+  'packages/frontend/src/routes/x.tsx',
+)
+assert.strictEqual(
+  stripBuildRootPrefixes('C:\\a\\packages\\frontend\\src\\routes\\x.tsx', 'C:\\a'),
+  'packages\\frontend\\src\\routes\\x.tsx',
+)
+assert.strictEqual(stripBuildRootPrefixes('/repo/packages/x.ts', '/repo'), 'packages/x.ts')
 
 // 4. A revision-pinned download is flattened to the layout the runtime loads.
 const modelRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prepare-desktop-test-'))
