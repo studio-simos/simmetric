@@ -64,6 +64,7 @@ function requiredWindowsPaths(resourceRel = '') {
     join('simmetric-chat.exe'),
     join('simmetric-node.exe'),
     join('MANIFEST.json'),
+    join('frontend'),
     join('pg', 'bin', 'postgres.exe'),
     join('pg', 'bin', 'initdb.exe'),
     join('pg', 'bin', 'pg_ctl.exe'),
@@ -81,6 +82,7 @@ function requiredWindowsPaths(resourceRel = '') {
     join('server', 'node_modules', '.prisma', 'client'),
     join('server', 'prisma-engine', 'schema-engine-windows.exe'),
     join('server', 'node_modules', 'sharp', 'package.json'),
+    join('server', 'node_modules', '@img', 'sharp-win32-x64', 'package.json'),
     join(
       'collector',
       'node_modules',
@@ -91,6 +93,7 @@ function requiredWindowsPaths(resourceRel = '') {
       'x64',
       'onnxruntime.dll',
     ),
+    join('collector', 'node_modules', '@lancedb', 'lancedb-win32-x64-msvc', 'package.json'),
     join('models', 'MANIFEST.json'),
   ];
 }
@@ -138,13 +141,37 @@ function discoverResourceDir(treeRoot) {
 /** Schema-engine files under `<resource>/server/prisma-engine`. */
 function schemaEngines(resourceDir) {
   const dir = path.join(resourceDir, 'server', 'prisma-engine');
-  if (!isDir(dir)) return { dir, engines: [] };
+  if (!isDir(dir)) return { dir, engines: [], names: [] };
   const engines = fs
     .readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.startsWith('schema-engine-'))
     .map((entry) => entry.name)
     .sort();
-  return { dir, engines };
+  return { dir, engines, names: engines };
+}
+
+/** Every `schema-engine-*` file under `dir`, recursively, as relative paths. */
+function schemaEngineFiles(dir) {
+  const found = [];
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && entry.name.startsWith('schema-engine-')) {
+        found.push(path.relative(dir, full));
+      }
+    }
+  }
+  return found.sort();
 }
 
 /**
@@ -174,11 +201,51 @@ function leakUsers() {
 }
 
 /**
+ * Windows build-path markers (D-11, Pitfall 7): user profiles under either
+ * separator, the GitHub Actions workspace (`D:\a\`, `C:/a/`) and the build
+ * checkout with both separators, matched case-insensitively.
+ */
+function windowsBuildPathHit(file, content, repoRoot, users = []) {
+  const name = path.basename(file);
+  const lower = content.toLowerCase();
+
+  if (repoRoot) {
+    const variants = new Set([repoRoot.replace(/\\/g, '/'), repoRoot.replace(/\//g, '\\')]);
+    for (const variant of variants) {
+      if (variant && lower.includes(variant.toLowerCase())) {
+        return `${name} contains the build checkout ${variant}`;
+      }
+    }
+  }
+  for (const user of users) {
+    for (const marker of [`C:\\Users\\${user}\\`, `C:/Users/${user}/`]) {
+      if (lower.includes(marker.toLowerCase())) {
+        return `${name} contains ${marker}`;
+      }
+    }
+  }
+  const profileMatch = content.match(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"'<>]+[\\/]/i);
+  if (profileMatch) {
+    return `${name} contains ${profileMatch[0]}`;
+  }
+  for (const marker of ['D:\\a\\', 'C:/a/']) {
+    if (lower.includes(marker.toLowerCase())) {
+      return `${name} contains ${marker}`;
+    }
+  }
+  return null;
+}
+
+/**
  * Read `path` and report whether it embeds the current checkout or a
  * `/home/<build-user>/` path. Vendor example paths such as
- * `/home/ops/.local/...` in a code comment are not a leak.
+ * `/home/ops/.local/...` in a code comment are not a leak. With
+ * `options.platform === 'windows'` the Windows markers above apply instead.
  */
-function buildPathHit(file, content, repoRoot, users) {
+function buildPathHit(file, content, repoRoot, users, options = {}) {
+  if (options.platform === 'windows') {
+    return windowsBuildPathHit(file, content, repoRoot, users);
+  }
   if (repoRoot && content.includes(repoRoot)) {
     return `${path.basename(file)} contains the build checkout ${repoRoot}`;
   }
@@ -214,6 +281,48 @@ function buildPathLeaks(resourceDir, repoRoot, users = leakUsers()) {
         continue;
       }
       const hit = buildPathHit(target, content, repoRoot, users);
+      if (hit) hits.push({ file: target, hit });
+      continue;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(target, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(target, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) stack.push(full);
+    }
+  }
+  return hits;
+}
+
+/** Scan the Windows runtime trees plus MANIFEST files for Windows build paths. */
+function checkWindowsLeaks(resourceDir, repoRoot = REPO_ROOT, users = leakUsers()) {
+  const targets = SCANNED_RUNTIME_DIRS.map((rel) => path.join(resourceDir, rel)).filter(isDir);
+  for (const manifest of [
+    path.join(resourceDir, 'MANIFEST.json'),
+    path.join(resourceDir, 'models', 'MANIFEST.json'),
+    path.join(resourceDir, 'server', 'MANIFEST.json'),
+  ]) {
+    if (isFile(manifest)) targets.push(manifest);
+  }
+
+  const hits = [];
+  const stack = targets.slice();
+  while (stack.length > 0) {
+    const target = stack.pop();
+    if (isFile(target)) {
+      let content;
+      try {
+        content = fs.readFileSync(target, 'utf8');
+      } catch {
+        continue;
+      }
+      const hit = buildPathHit(target, content, repoRoot, users, { platform: 'windows' });
       if (hit) hits.push({ file: target, hit });
       continue;
     }
@@ -447,12 +556,153 @@ const WINDOWS_MANIFEST_EXPECTATIONS = {
   targetTriple: 'x86_64-pc-windows-msvc',
 };
 
+const WEBVIEW2_OFFLINE_ENTRY = 'MicrosoftEdgeWebView2RuntimeInstaller.exe';
+
+/** The pinned Windows payload hashes the manifest must record (D-02/D-11). */
+const WINDOWS_PINNED_SHA256 = [
+  {
+    id: 'Node win-x64',
+    sha256: 'e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7',
+  },
+  {
+    id: 'EDB PostgreSQL 19.0 zip',
+    sha256: 'f46b3a4e94a932a3627e0ebc88935a13ed61cee9f6c476b6860635a76eb37e80',
+  },
+  {
+    id: 'pgvector 0.8.7 source',
+    sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+  },
+];
+
 /**
- * Inspect an extracted Windows payload tree (D-11): every required path exists
- * and MANIFEST.json records the Windows target identity. Failures are
- * collected, never thrown, so fixtures can assert named failures.
+ * Validate the Windows MANIFEST.json schema, pinned hashes and schema engine
+ * identity (D-03/D-11). Returns failure messages without a label prefix.
+ */
+function validateWindowsManifest(manifest) {
+  const failures = [];
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return ['MANIFEST.json must be a JSON object'];
+  }
+
+  for (const [key, expected] of Object.entries(WINDOWS_MANIFEST_EXPECTATIONS)) {
+    if (manifest[key] !== expected) {
+      failures.push(`${key} is ${JSON.stringify(manifest[key])}, expected ${JSON.stringify(expected)}`);
+    }
+  }
+
+  const artifacts = manifest.artifacts;
+  if (!Array.isArray(artifacts) || artifacts.length === 0) {
+    failures.push('artifacts must be a non-empty array');
+  } else {
+    artifacts.forEach((entry, index) => {
+      const name =
+        entry && typeof entry === 'object' && entry.artifact
+          ? String(entry.artifact)
+          : `artifacts[${index}]`;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        failures.push(`${name} must be a JSON object`);
+        return;
+      }
+      if (typeof entry.version !== 'string' || entry.version.trim() === '') {
+        failures.push(`${name}: version is missing or empty`);
+      }
+      if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
+        failures.push(`${name}: sha256 is not 64 lowercase hex characters`);
+      }
+      if (typeof entry.extractedTo !== 'string' || entry.extractedTo.trim() === '') {
+        failures.push(`${name}: extractedTo is missing or empty`);
+      }
+      for (const [key, expected] of Object.entries(WINDOWS_MANIFEST_EXPECTATIONS)) {
+        if (entry[key] !== undefined && entry[key] !== expected) {
+          failures.push(
+            `${name}: ${key} is ${JSON.stringify(entry[key])}, expected ${JSON.stringify(expected)}`,
+          );
+        }
+      }
+    });
+  }
+
+  const recorded = new Set();
+  if (Array.isArray(artifacts)) {
+    for (const entry of artifacts) {
+      if (entry && typeof entry === 'object' && typeof entry.sha256 === 'string') {
+        recorded.add(entry.sha256);
+      }
+    }
+  }
+  if (manifest.node && typeof manifest.node === 'object' && typeof manifest.node.sha256 === 'string') {
+    recorded.add(manifest.node.sha256);
+  }
+  for (const pin of WINDOWS_PINNED_SHA256) {
+    if (!recorded.has(pin.sha256)) {
+      failures.push(`MANIFEST.json does not record the ${pin.id} sha256 ${pin.sha256}`);
+    }
+  }
+
+  const engine = manifest.schemaEngine;
+  if (typeof engine !== 'string' || engine.trim() === '') {
+    failures.push('schemaEngine is missing; expected schema-engine-windows.exe');
+  } else if (engine.split(/[\\/]/).pop() !== 'schema-engine-windows.exe') {
+    failures.push(`schemaEngine is ${JSON.stringify(engine)}, expected schema-engine-windows.exe`);
+  }
+
+  return failures;
+}
+
+/** Require the embedded offline WebView2 installer entry in an NSIS listing. */
+function webView2EntryFailures(entries, label = 'installer') {
+  if (!Array.isArray(entries)) {
+    return [
+      `[webview2] ${label}: no NSIS entry listing available to prove the offline WebView2 installer`,
+    ];
+  }
+  const needle = WEBVIEW2_OFFLINE_ENTRY.toLowerCase();
+  const found = entries.some((entry) => String(entry).toLowerCase().includes(needle));
+  if (found) return [];
+  return [
+    `[webview2] ${label}: NSIS installer has no ${WEBVIEW2_OFFLINE_ENTRY} entry (offline WebView2 installer missing)`,
+  ];
+}
+
+/** Fail when a Windows payload contains Linux-only `.deb` or PG layout paths. */
+function linuxOnlyArtifactFailures(treeRoot, label = treeRoot) {
+  const failures = [];
+  const stack = [treeRoot];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      const relFwd = path.relative(treeRoot, full).split(path.sep).join('/');
+      if (relFwd.includes('usr/lib/postgresql')) {
+        failures.push(`[linux-artifact] ${label}: ${relFwd} is a Linux-only usr/lib/postgresql path`);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.deb')) {
+        failures.push(`[linux-artifact] ${label}: ${relFwd} is a Linux-only .deb artifact`);
+      }
+    }
+  }
+  return failures.sort();
+}
+
+/**
+ * Inspect an extracted Windows payload tree (D-11): every required path exists,
+ * MANIFEST.json passes schema/pin validation, exactly one Windows schema engine
+ * is present, no Windows build-path leaks remain, no Linux-only artifacts ride
+ * along and (when supplied) the NSIS listing embeds the offline WebView2
+ * installer. Failures are collected, never thrown, so fixtures can assert named
+ * failures.
  * @param {string} treeRoot extracted payload root (or a parent containing it)
- * @param {{label?: string}} options
+ * @param {{label?: string, repoRoot?: string, nsisEntries?: string[]}} options
  * @returns {{failures: string[], resourceDir: string|null}}
  */
 function inspectWindowsPayload(treeRoot, options = {}) {
@@ -476,22 +726,46 @@ function inspectWindowsPayload(treeRoot, options = {}) {
   }
 
   const manifestPath = path.join(root, 'MANIFEST.json');
-  if (isFile(manifestPath)) {
+  if (!isFile(manifestPath)) {
+    add(`[manifest] ${label}: MANIFEST.json is missing`);
+  } else {
     let manifest;
+    let parsed = true;
     try {
       manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     } catch (error) {
+      parsed = false;
       add(`[manifest] ${label}: MANIFEST.json is not valid JSON: ${error.message}`);
     }
-    if (manifest) {
-      for (const [key, expected] of Object.entries(WINDOWS_MANIFEST_EXPECTATIONS)) {
-        if (manifest[key] !== expected) {
-          add(
-            `[manifest] ${label}: MANIFEST.json ${key} is ${JSON.stringify(manifest[key])}, expected ${JSON.stringify(expected)}`,
-          );
-        }
+    if (parsed) {
+      for (const failure of validateWindowsManifest(manifest)) {
+        add(`[manifest] ${label}: ${failure}`);
       }
     }
+  }
+
+  const engineDir = path.join(root, 'server', 'prisma-engine');
+  const engines = schemaEngineFiles(engineDir);
+  if (engines.length !== 1 || path.basename(engines[0]) !== 'schema-engine-windows.exe') {
+    const engineRel = path.relative(root, engineDir).split(path.sep).join('/') || '.';
+    add(
+      `[schema-engine] ${label}: expected exactly one schema-engine-windows.exe under ${engineRel}, ` +
+        `found ${engines.length}` +
+        (engines.length ? ` (${engines.map((entry) => path.basename(entry)).join(', ')})` : ''),
+    );
+  }
+
+  const leaks = checkWindowsLeaks(root, options.repoRoot || REPO_ROOT, leakUsers());
+  for (const leak of leaks) {
+    add(
+      `[build-path] ${label}: ${path.relative(root, leak.file).split(path.sep).join('/')} — ${leak.hit}`,
+    );
+  }
+
+  for (const failure of linuxOnlyArtifactFailures(root, label)) add(failure);
+
+  if (options.nsisEntries !== undefined) {
+    for (const failure of webView2EntryFailures(options.nsisEntries, label)) add(failure);
   }
 
   return { failures: fail, resourceDir: root };
@@ -552,25 +826,119 @@ function extractAppImage(appImagePath) {
   return { work, tree };
 }
 
+/** Recursively report whether `treeRoot` contains a `simmetric-chat.exe`. */
+function containsSimmetricChatExe(treeRoot) {
+  const stack = [treeRoot];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && entry.name === 'simmetric-chat.exe') return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Extract a Windows NSIS installer into `workDir` with 7-Zip and return the
- * directory; fails with a clear message when 7z exits non-zero (T-284-02).
+ * List the entries of a Windows NSIS installer with `7z l -slt` (T-284-02).
+ * The runner is injectable so fixture tests exercise the parser without 7-Zip.
  */
-function extractNsisInstaller(installerPath, workDir, run = spawnSync) {
-  fs.mkdirSync(workDir, { recursive: true });
-  const result = run('7z', ['x', '-y', `-o${workDir}`, installerPath], {
+function listNsisEntries(installerPath, run = spawnSync) {
+  const result = run('7z', ['l', '-slt', installerPath], {
     encoding: 'utf8',
     timeout: 300_000,
+    maxBuffer: 64 << 20,
   });
   if (result.error) {
-    throw new Error(`7z is required to extract the NSIS installer: ${result.error.message}`);
+    throw new Error(`7z is required to list the NSIS installer: ${result.error.message}`);
   }
   if (result.status !== 0) {
     throw new Error(
-      `7z failed to extract ${installerPath}: ${result.stderr || result.stdout || `exit ${result.status}`}`,
+      `7z failed to list ${installerPath}: ${result.stderr || result.stdout || `exit ${String(result.status)}`}`,
     );
   }
-  return workDir;
+  const entries = [];
+  for (const line of String(result.stdout || '').split(/\r?\n/)) {
+    const match = line.match(/^\s*Path\s*=\s*(.+?)\s*$/);
+    if (match && match[1]) entries.push(match[1]);
+  }
+  return entries;
+}
+
+/**
+ * Extract a Windows NSIS installer into `workDir` and return the directory.
+ * Tries 7-Zip first and falls back to a silent NSIS install (`/S /D=`) when
+ * 7-Zip fails or produces no `simmetric-chat.exe` (Pitfall 13); fails when
+ * neither path yields a directory containing `simmetric-chat.exe`.
+ */
+function extractNsisInstaller(installerPath, workDir, run = spawnSync) {
+  fs.mkdirSync(workDir, { recursive: true });
+  const reasons = [];
+
+  const sevenZip = run('7z', ['x', '-y', `-o${workDir}`, installerPath], {
+    encoding: 'utf8',
+    timeout: 300_000,
+  });
+  if (sevenZip.error) {
+    reasons.push(`7z: ${sevenZip.error.message}`);
+  } else if (sevenZip.status !== 0) {
+    reasons.push(
+      `7z exited ${String(sevenZip.status)}: ${sevenZip.stderr || sevenZip.stdout || 'no output'}`,
+    );
+  }
+  if (containsSimmetricChatExe(workDir)) return workDir;
+
+  const silent = run(installerPath, ['/S', `/D=${workDir}`], {
+    encoding: 'utf8',
+    timeout: 300_000,
+    windowsVerbatimArguments: true,
+  });
+  if (silent.error) {
+    reasons.push(`silent install: ${silent.error.message}`);
+  } else if (silent.status !== 0) {
+    reasons.push(
+      `silent install exited ${String(silent.status)}: ${silent.stderr || silent.stdout || 'no output'}`,
+    );
+  }
+  if (containsSimmetricChatExe(workDir)) return workDir;
+
+  throw new Error(
+    `could not extract the NSIS installer ${installerPath} into a directory containing simmetric-chat.exe` +
+      (reasons.length > 0 ? ` (${reasons.join('; ')})` : ''),
+  );
+}
+
+/** Fail-closed Windows installer size budget: 1.5 GiB (D-11). */
+const WINDOWS_INSTALLER_MAX_BYTES = 1610612736;
+
+/**
+ * Stat the Windows installer and fail closed when it exceeds `maxBytes`.
+ * Logs the measured size and returns failure messages (empty when in budget).
+ */
+function checkWindowsInstallerSize(installerPath, maxBytes = WINDOWS_INSTALLER_MAX_BYTES) {
+  const name = path.basename(installerPath);
+  let size;
+  try {
+    size = fs.statSync(installerPath).size;
+  } catch (error) {
+    return [
+      `[size] ${name}: cannot stat installer: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  const limit = Number.isFinite(maxBytes) ? maxBytes : WINDOWS_INSTALLER_MAX_BYTES;
+  console.log(`SIZE ${name} ${size} bytes (budget ${limit} bytes)`);
+  if (size > limit) {
+    return [`[size] ${name} is ${size} bytes, over the ${limit} byte budget`];
+  }
+  return [];
 }
 
 function runCheck(appImagePath) {
@@ -647,17 +1015,39 @@ function main(argv = process.argv.slice(2)) {
           (installers.length ? ` (${installers.map((p) => path.basename(p)).join(', ')})` : ''),
       );
     } else {
-      console.log(`ARTIFACT ${path.basename(installers[0])} ${fs.statSync(installers[0]).size} bytes`);
+      const installer = installers[0];
+      const installerName = path.basename(installer);
+      let installerSize = null;
       try {
-        console.log(`EXTRACT ${path.basename(installers[0])}`);
+        installerSize = fs.statSync(installer).size;
+      } catch {
+        installerSize = null;
+      }
+      if (installerSize !== null) {
+        console.log(`ARTIFACT ${installerName} ${installerSize} bytes`);
+      }
+      failures.push(...checkWindowsInstallerSize(installer, WINDOWS_INSTALLER_MAX_BYTES));
+
+      let nsisEntries;
+      try {
+        nsisEntries = listNsisEntries(installer);
+      } catch (error) {
+        failures.push(`[nsis] ${error instanceof Error ? error.message : String(error)}`);
+      }
+
+      try {
+        console.log(`EXTRACT ${installerName}`);
         const work = fs.mkdtempSync(path.join(os.tmpdir(), 'simmetric-nsis-'));
         workDirs.push(work);
-        const tree = extractNsisInstaller(installers[0], work);
+        const tree = extractNsisInstaller(installer, work);
         const root = discoverWindowsRoot(tree);
-        const result = inspectWindowsPayload(root, { label: path.basename(installers[0]) });
+        const result = inspectWindowsPayload(root, {
+          label: installerName,
+          nsisEntries,
+        });
         if (result.resourceDir) {
           console.log(
-            `RESOURCE_DIR ${path.basename(installers[0])} ${path.relative(tree, result.resourceDir)}`,
+            `RESOURCE_DIR ${installerName} ${path.relative(tree, result.resourceDir)}`,
           );
         }
         failures.push(...result.failures);
@@ -755,9 +1145,11 @@ module.exports = {
   discoverWindowsRoot,
   discoverResourceDir,
   schemaEngines,
+  schemaEngineFiles,
   findBytes,
   buildPathLeaks,
   buildPathHit,
+  checkWindowsLeaks,
   leakUsers,
   SCANNED_RUNTIME_DIRS,
   rpathEntries,
@@ -765,9 +1157,14 @@ module.exports = {
   appImageExtractCommand,
   inspectTree,
   inspectWindowsPayload,
+  validateWindowsManifest,
+  webView2EntryFailures,
   extractDeb,
   extractAppImage,
+  listNsisEntries,
   extractNsisInstaller,
+  checkWindowsInstallerSize,
+  WINDOWS_INSTALLER_MAX_BYTES,
   resolvePlatform,
   parseArgs,
   main,

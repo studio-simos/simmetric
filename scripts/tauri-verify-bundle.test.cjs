@@ -141,9 +141,22 @@ function windowsManifest(overrides = {}) {
     targetTriple: 'x86_64-pc-windows-msvc',
     artifacts: [
       {
+        artifact: 'node',
         version: '26.13.1',
         sha256: 'e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7',
         extractedTo: 'binaries/simmetric-node-x86_64-pc-windows-msvc.exe',
+      },
+      {
+        artifact: 'postgresql-19-windows',
+        version: '19.0-4',
+        sha256: 'f46b3a4e94a932a3627e0ebc88935a13ed61cee9f6c476b6860635a76eb37e80',
+        extractedTo: 'runtime/pg',
+      },
+      {
+        artifact: 'pgvector-0.8.7-source',
+        version: '0.8.7',
+        sha256: 'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+        extractedTo: 'runtime/pg',
       },
     ],
     schemaEngine: 'schema-engine-windows.exe',
