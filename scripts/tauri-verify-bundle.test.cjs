@@ -164,14 +164,28 @@ function windowsManifest(overrides = {}) {
   };
 }
 
-/** Build a minimal extracted Windows payload fixture. */
-function makeWindowsTree(name, { remove = null, manifest = null } = {}) {
+/**
+ * Build a complete extracted Windows payload fixture from
+ * `requiredWindowsPaths('')` plus a valid MANIFEST.json. Supports removing a
+ * named path, overriding the manifest (object or raw text) and adding extra
+ * files for rejection fixtures.
+ */
+function makeWindowsTree(
+  name,
+  { remove = null, manifest = null, manifestRaw = null, extraFiles = {} } = {},
+) {
   const root = tempRoot(name);
   for (const rel of tool.requiredWindowsPaths('')) {
     if (rel === 'MANIFEST.json') continue;
     writeFile(path.join(root, rel), rel.endsWith('.exe') ? '' : 'x');
   }
-  writeFile(path.join(root, 'MANIFEST.json'), JSON.stringify(manifest || windowsManifest()));
+  writeFile(
+    path.join(root, 'MANIFEST.json'),
+    manifestRaw !== null ? manifestRaw : JSON.stringify(manifest || windowsManifest()),
+  );
+  for (const [rel, content] of Object.entries(extraFiles)) {
+    writeFile(path.join(root, rel), content);
+  }
   if (remove) {
     fs.rmSync(path.join(root, remove), { recursive: true, force: true });
   }
@@ -297,6 +311,8 @@ try {
       ['win-no-manifest', 'MANIFEST.json'],
       ['win-no-postgres', path.join('pg', 'bin', 'postgres.exe')],
       ['win-no-vector', path.join('pg', 'lib', 'vector.dll')],
+      ['win-no-vcruntime', path.join('pg', 'bin', 'vcruntime140.dll')],
+      ['win-no-msvcp', path.join('pg', 'bin', 'msvcp140.dll')],
       ['win-no-engine', path.join('server', 'prisma-engine', 'schema-engine-windows.exe')],
     ]) {
       const fails = tool.inspectWindowsPayload(makeWindowsTree(name, { remove: item }), {
@@ -327,6 +343,223 @@ try {
     assert.strictEqual(tool.parseArgs(['--platform', 'windows']).platform, 'windows');
     assert.throws(() => tool.parseArgs(['--platform', 'darwin']), /unknown platform/);
     console.log('PASS (l) resolvePlatform/--platform accept linux/windows/auto and reject unknown platforms');
+  }
+
+  // (m) a second schema-engine-windows.exe yields an ambiguity failure.
+  {
+    const root = makeWindowsTree('win-two-engines', {
+      extraFiles: {
+        [path.join('server', 'prisma-engine', 'nested', 'schema-engine-windows.exe')]: '',
+      },
+    });
+    const fails = tool.inspectWindowsPayload(root, { label: 'win-two-engines' }).failures;
+    contains(fails, 'found 2');
+    contains(fails, 'schema-engine-windows.exe');
+    console.log('PASS (m) a second schema-engine-windows.exe fails with an ambiguity failure');
+  }
+
+  // (n) manifest pin/schema failures and the production schemaEngine path.
+  {
+    const noNodeHash = windowsManifest();
+    noNodeHash.artifacts = noNodeHash.artifacts.filter((entry) => entry.artifact !== 'node');
+    const missingPin = tool.inspectWindowsPayload(
+      makeWindowsTree('win-no-node-hash', { manifest: noNodeHash }),
+      { label: 'win-no-node-hash' },
+    ).failures;
+    contains(missingPin, 'Node win-x64');
+
+    const malformed = windowsManifest({
+      artifacts: [{ artifact: 'node', version: '26.13.1', sha256: 'ABC', extractedTo: '' }],
+    });
+    const malformedFails = tool.inspectWindowsPayload(
+      makeWindowsTree('win-malformed-manifest', { manifest: malformed }),
+      { label: 'win-malformed-manifest' },
+    ).failures;
+    contains(malformedFails, 'sha256');
+    contains(malformedFails, 'extractedTo');
+
+    const wrongEngine = windowsManifest({ schemaEngine: 'schema-engine-debian-openssl-3.0.x' });
+    assert.ok(
+      tool.validateWindowsManifest(wrongEngine).some((line) => line.includes('schemaEngine')),
+      'a non-Windows schemaEngine must fail validation',
+    );
+
+    const productionEngine = windowsManifest({
+      schemaEngine: 'runtime/server/prisma-engine/schema-engine-windows.exe',
+    });
+    assert.deepStrictEqual(tool.validateWindowsManifest(productionEngine), []);
+    console.log(
+      'PASS (n) missing pins, malformed manifest entries and wrong schemaEngine fail; production path passes',
+    );
+  }
+
+  // (o) Windows build-path markers fail case-insensitively; clean files pass.
+  {
+    const repoRoot = String.raw`C:\build\simmetric`;
+    const root = makeWindowsTree('win-leaks', {
+      extraFiles: {
+        'server/dist/user-back.js': String.raw`const p = "C:\Users\runneradmin\repo";`,
+        'server/dist/user-fwd.js': 'const p = "C:/Users/alice/app";',
+        'server/dist/actions.js': String.raw`const p = "D:\a\simmetric\file";`,
+        'server/dist/ca.js': 'const p = "C:/a/simmetric/file";',
+        'server/dist/repo-back.js': String.raw`const p = "C:\build\simmetric\x";`,
+        'server/dist/repo-fwd.js': 'const p = "C:/build/simmetric/x";',
+        'server/dist/case-insensitive.js': String.raw`const p = "c:\users\bob\app";`,
+        'server/dist/clean.js': 'const p = "runtime/pg/bin/postgres.exe";',
+      },
+    });
+    const hits = tool.checkWindowsLeaks(root, repoRoot);
+    const hitNames = hits.map((entry) => path.basename(entry.file));
+    for (const name of [
+      'user-back.js',
+      'user-fwd.js',
+      'actions.js',
+      'ca.js',
+      'repo-back.js',
+      'repo-fwd.js',
+      'case-insensitive.js',
+    ]) {
+      assert.ok(
+        hitNames.includes(name),
+        `expected checkWindowsLeaks to report ${name}; got ${hitNames.join(', ') || '(none)'}`,
+      );
+    }
+    assert.ok(!hitNames.includes('clean.js'), 'clean.js must not be reported as a leak');
+    assert.deepStrictEqual(tool.checkWindowsLeaks(makeWindowsTree('win-leaks-clean'), repoRoot), []);
+    const payloadFails = tool.inspectWindowsPayload(root, { label: 'win-leaks', repoRoot }).failures;
+    contains(payloadFails, '[build-path]');
+    console.log('PASS (o) Windows build-path markers fail case-insensitively; clean files pass');
+  }
+
+  // (p) Linux-only artifacts inside the Windows tree fail.
+  {
+    const debRoot = makeWindowsTree('win-deb', {
+      extraFiles: { 'simmetric-chat_0.1.0_amd64.deb': 'deb' },
+    });
+    const debFails = tool.inspectWindowsPayload(debRoot, { label: 'win-deb' }).failures;
+    contains(debFails, '[linux-artifact]');
+    contains(debFails, '.deb');
+
+    const pgRoot = makeWindowsTree('win-usr-lib-pg', {
+      extraFiles: { [path.join('pg', 'usr', 'lib', 'postgresql', '19', 'bin', 'postgres')]: '' },
+    });
+    const pgFails = tool.inspectWindowsPayload(pgRoot, { label: 'win-usr-lib-pg' }).failures;
+    contains(pgFails, '[linux-artifact]');
+    contains(pgFails, 'usr/lib/postgresql');
+    console.log('PASS (p) Linux-only .deb and usr/lib/postgresql artifacts in a Windows tree fail');
+  }
+
+  // (q) NSIS listing parser and WebView2 offline entry requirement.
+  {
+    const root = makeWindowsTree('win-webview');
+    const webviewPath = String.raw`$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe`;
+    const entries = tool.listNsisEntries('/tmp/fake-setup.exe', (command, args) => {
+      assert.strictEqual(command, '7z');
+      assert.deepStrictEqual(args.slice(0, 2), ['l', '-slt']);
+      return { status: 0, stdout: `Path = simmetric-chat.exe\nPath = ${webviewPath}\n` };
+    });
+    assert.deepStrictEqual(entries, ['simmetric-chat.exe', webviewPath]);
+    assert.deepStrictEqual(
+      tool.inspectWindowsPayload(root, { label: 'win-webview', nsisEntries: entries }).failures,
+      [],
+    );
+
+    const entriesWithout = tool.listNsisEntries('/tmp/fake-setup.exe', () => ({
+      status: 0,
+      stdout: 'Path = simmetric-chat.exe\n',
+    }));
+    const missing = tool.inspectWindowsPayload(root, {
+      label: 'win-webview',
+      nsisEntries: entriesWithout,
+    }).failures;
+    contains(missing, 'MicrosoftEdgeWebView2RuntimeInstaller.exe');
+    contains(missing, 'offline');
+    assert.throws(
+      () => tool.listNsisEntries('/tmp/fake-setup.exe', () => ({ status: 2, stderr: 'bad archive' })),
+      /failed to list/,
+    );
+    console.log('PASS (q) listNsisEntries parses 7z -slt and the WebView2 offline entry is required');
+  }
+
+  // (r) installer size budget passes under and fails over the threshold.
+  {
+    assert.strictEqual(tool.WINDOWS_INSTALLER_MAX_BYTES, 1610612736);
+    const root = tempRoot('win-size');
+    const installer = path.join(root, 'Simmetric Chat_0.1.0_x64-setup.exe');
+    writeFile(installer, 'x'.repeat(100));
+    assert.deepStrictEqual(tool.checkWindowsInstallerSize(installer, 1000), []);
+    const over = tool.checkWindowsInstallerSize(installer, 50);
+    contains(over, 'over the 50 byte budget');
+    const missing = tool.checkWindowsInstallerSize(path.join(root, 'absent.exe'), 1000);
+    contains(missing, 'cannot stat');
+    console.log('PASS (r) checkWindowsInstallerSize passes under and fails over the budget');
+  }
+
+  // (s) --platform auto resolves by host; missing values are rejected.
+  {
+    assert.strictEqual(
+      tool.resolvePlatform('auto'),
+      process.platform === 'win32' ? 'windows' : 'linux',
+    );
+    assert.throws(() => tool.parseArgs(['--platform']), /--platform requires/);
+    console.log('PASS (s) --platform auto resolves by host and missing --platform values are rejected');
+  }
+
+  // (t) NSIS extraction: 7z first, silent-install fallback, fail when neither yields the exe.
+  {
+    const seven = tempRoot('win-nsis-7z');
+    const resultSeven = tool.extractNsisInstaller('/tmp/fake-setup.exe', seven, (command) => {
+      if (command === '7z') {
+        writeFile(path.join(seven, 'simmetric-chat.exe'), '');
+        return { status: 0 };
+      }
+      return { status: 0 };
+    });
+    assert.strictEqual(resultSeven, seven);
+
+    const fallback = tempRoot('win-nsis-fallback');
+    let silentCalls = 0;
+    const resultFallback = tool.extractNsisInstaller(
+      '/tmp/fake-setup.exe',
+      fallback,
+      (command, args) => {
+        if (command === '7z') return { status: 1, stderr: 'not a 7z archive' };
+        silentCalls += 1;
+        const installDir = args
+          .map((arg) => (arg.startsWith('/D=') ? arg.slice(3) : null))
+          .find(Boolean);
+        assert.ok(installDir, 'silent install must receive /D=<workDir>');
+        writeFile(path.join(installDir, 'simmetric-chat.exe'), '');
+        return { status: 0 };
+      },
+    );
+    assert.strictEqual(resultFallback, fallback);
+    assert.strictEqual(silentCalls, 1);
+
+    const failed = tempRoot('win-nsis-failed');
+    assert.throws(
+      () =>
+        tool.extractNsisInstaller('/tmp/fake-setup.exe', failed, () => ({
+          status: 1,
+          stderr: 'nope',
+        })),
+      /could not extract the NSIS installer .*simmetric-chat\.exe/,
+    );
+    console.log(
+      'PASS (t) extractNsisInstaller tries 7z, falls back to /S /D= and fails when neither works',
+    );
+  }
+
+  // (u) main() rejects zero or multiple Windows installers.
+  {
+    const zero = tempRoot('win-main-zero');
+    fs.mkdirSync(path.join(zero, 'nsis'), { recursive: true });
+    assert.strictEqual(tool.main(['--platform', 'windows', '--bundle-dir', zero]), 1);
+    const two = tempRoot('win-main-two');
+    writeFile(path.join(two, 'nsis', 'a-setup.exe'), '');
+    writeFile(path.join(two, 'nsis', 'b-setup.exe'), '');
+    assert.strictEqual(tool.main(['--platform', 'windows', '--bundle-dir', two]), 1);
+    console.log('PASS (u) main() rejects zero or multiple Windows installers');
   }
 } finally {
   for (const root of TEMP_ROOTS) {
