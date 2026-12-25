@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
-# Desktop application (Linux)
+# Desktop application (Linux and Windows)
 
-Simmetric Chat ships as a standalone Linux desktop application: a Tauri shell
+Simmetric Chat ships as a standalone Linux and Windows desktop application: a Tauri shell
 that starts PostgreSQL 19 + pgvector, runs the Prisma migrations, seeds the
 local model cache and launches the API server, the collector and the Nitro
 gateway as bundled Node sidecars. No Docker, no external database and no
@@ -20,7 +20,8 @@ is in [TAURI_SPIKE.md](TAURI_SPIKE.md).
 
 Ubuntu 24.04 does **not** replace the Ubuntu 22.04 baseline: the artifacts are
 built against glibc 2.35 and WebKitGTK 4.1, and both baselines are exercised by
-the phase matrix. There is no Windows or macOS artifact in this phase.
+the phase matrix. The Windows x64 NSIS installer ships from Phase 284; macOS
+remains in Phase 285.
 
 ## Install
 
@@ -52,10 +53,23 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./Simmetric\ Chat_<version>_amd64.AppImage
 The application mounts read-only; all state is written to the data directory,
 never under `/usr` or the mounted AppDir.
 
+## Windows
+
+Download `Simmetric Chat_<version>_x64-setup.exe` and run it. The installer is
+an NSIS per-user install (no elevation required). It embeds the Microsoft Edge
+WebView2 Runtime offline installer, so installation does not need internet
+access. Builds are unsigned by default and Windows may show a SmartScreen
+warning; the dated evidence is in [TAURI_SPIKE.md](TAURI_SPIKE.md). No
+auto-updater ships, so updates are manual (download and run the newer
+installer). User data lives under `%APPDATA%\simmetric-chat`; PostgreSQL binds
+to `127.0.0.1` loopback TCP only (no Unix sockets).
+
 ## Data directory and first run
 
 Everything the desktop owns lives under a single user-scoped root (D-07),
-independent of the Tauri identifier:
+independent of the Tauri identifier. On Windows the same tree lives under
+`%APPDATA%\simmetric-chat`, relying on the per-user profile ACL rather than
+POSIX permission bits:
 
 ```text
 ~/.local/share/simmetric-chat/
@@ -107,10 +121,11 @@ and provider consent opens in the system browser.
   unreachable sidecar or non-relative redirect fails closed to
   `<nitro-origin>/mcp-connections?oauth=error`. Query strings and codes are
   never logged.
-- **System browser**: consent opens with `xdg-open` through the
-  capability-scoped `open_system_browser` command (http/https URLs only, app
-  origin checked, argument array rather than a shell string). The Tauri webview
-  is never used for consent.
+- **System browser**: consent opens with `xdg-open` on Linux and
+  `cmd /C start "" <url>` on Windows through the capability-scoped
+  `open_system_browser` command (http/https URLs only, app origin checked,
+  argument array rather than a shell string). The Tauri webview is never used
+  for consent.
 - **Native OAuth client registration**:
   - **Google**: register a **Desktop app** client (public client). Loopback IP
     redirect URIs on `127.0.0.1` are supported for this client type and exact
@@ -200,8 +215,9 @@ manual AppImage replacement preserve the admin session.
 ## Models and air gap
 
 The bundle ships the q8 ONNX cache for the embedding model and the reranker.
-The first boot copies it to `~/.local/share/simmetric-chat/models` once; later
-boots are a no-op. The sidecars run with `HF_ALLOW_REMOTE_MODELS=false` and
+The first boot copies it to the data root's `models` directory once
+(`~/.local/share/simmetric-chat/models` on Linux,
+`%APPDATA%\simmetric-chat/models` on Windows); later boots are a no-op. The sidecars run with `HF_ALLOW_REMOTE_MODELS=false` and
 `HF_CACHE_DIR` pointing at that writable copy, so document ingest (including
 LanceDB and the local ONNX providers) works with egress blocked.
 

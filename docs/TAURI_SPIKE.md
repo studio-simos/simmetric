@@ -114,3 +114,69 @@ owner's GO ratifies TAURI-01 on the four PASS machine rows (both distros, both
 vector arms) plus the reported Fedora 45 manual checks. The dated D-03 risk
 acceptance stands; 265-05..265-08 are unblocked and proceed under their own
 gates.
+
+## Windows x64 (Node 26.13.1 / PostgreSQL 19.0 / pgvector 0.8.7)
+
+Dated: 2026-12-25
+
+Target: `x86_64-pc-windows-msvc` (Windows x64 only; arm64 and macOS are out of
+scope — macOS belongs to Phase 285). This is the dated Windows evidence record
+for Phase 284 (DESK-01, DESK-02). The Windows runner has **not** executed yet:
+the agent never pushes (HART), so every runtime cell below stays PENDING until
+the first `windows-latest` run fills it with measured values.
+
+### Pinned inputs
+
+| Component | Pinned artifact | sha256 |
+|-----------|-----------------|--------|
+| Node.js 26.13.1 (win-x64) | `node-v26.13.1-win-x64.zip` — https://nodejs.org/dist/v26.13.1/ | `e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7` |
+| PostgreSQL 19.0 (EDB binaries) | `postgresql-19.0-4-windows-x64-binaries.zip` — https://www.postgresql.org/ (EDB binaries) | `f46b3a4e94a932a3627e0ebc88935a13ed61cee9f6c476b6860635a76eb37e80` |
+| pgvector 0.8.7 (source) | `https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz` — built with `nmake /F Makefile.win` against the staged PostgreSQL 19 root | `cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85` |
+
+The pins above are the constants in `scripts/tauri/prepare-desktop.cjs`
+(`TARGETS['windows-x64']` and `WINDOWS_PINS`); downloads are sha256-verified
+before extraction. The installer embeds the Microsoft Edge WebView2 Runtime
+through Tauri's `webviewInstallMode: offlineInstaller` (about 127 MB), so no
+internet access is needed at install time. Prisma 7.10.1 resolves its
+`schema-engine-windows.exe` on Windows.
+
+### Artifact status
+
+**Unsigned:** the Windows installer is built unsigned by default. No signing
+credentials exist in CI or the release path until the owner configures the
+protected `windows-signing` environment; an unsigned release bundle is labelled
+with `UNSIGNED.txt` next to the installer. SmartScreen may warn on an unsigned
+download. The installer file name, size and sha256 are PENDING until the first
+`windows-latest` run.
+
+### Windows matrix
+
+Runtime cells that require the first `windows-latest` run (initdb, migrations,
+wizard, chat, RAG ingest, search, HNSW, shutdown) and the interactive Windows
+10/11 GUI + offline WebView2 check are PENDING. The static payload checks and
+pure tests are executed locally and PASS.
+
+| Distro | Provider | Node | PostgreSQL | pgvector | initdb | migrations | wizard `/setup` | chat | RAG ingest | search | HNSW | shutdown | Result |
+|--------|----------|------|------------|----------|--------|------------|-----------------|------|------------|--------|------|----------|--------|
+| windows-latest (CI, first run pending) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| Windows 10/11 clean machine (manual UAT) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+
+### Static evidence and pure tests (executed locally, 2026-12-25)
+
+| Check | Result | Source |
+|-------|--------|--------|
+| Target table, Windows pins and fail-closed CLI | PASS | `node scripts/tauri-prepare-desktop.test.cjs` |
+| Windows payload staging, traversal-safe archives, VC runtime and pgvector build contract | PASS (fixtures) | `node scripts/tauri-prepare-desktop.test.cjs`, `node scripts/tauri-windows-build.test.cjs` |
+| Windows verify-bundle payload/manifest/leak/WebView2/size fixtures | PASS (fixtures) | `node scripts/tauri-verify-bundle.test.cjs` |
+| Clean-machine smoke harness pure contracts | PASS | `node scripts/tauri-smoke-windows.test.cjs`, `node scripts/tauri/smoke-desktop-windows.cjs --self-test` |
+| Rust platform, paths, PostgreSQL args/liveness, browser, keyring and migrate tests | PASS (Linux host, `cargo test --lib`: 89 passed) | `bash scripts/tauri/cargo-test.sh --lib` |
+| Secret scan and cargo license gate | PASS | `node scripts/tauri-secret-scan.test.cjs`, `node scripts/cargo-license-check.cjs` |
+| Windows NSIS build, installer size/sha256, runtime smoke, GUI + offline WebView2 | PENDING (first `windows-latest` run and dated manual Windows 10/11 UAT) | `.github/workflows/ci.yml` `tauri-build-windows`/`tauri-smoke-windows` |
+
+The smoke harness records `GUI_VERIFICATION=manual-uat` and never claims GUI
+proof; WebView2 GUI and offline install remain a dated manual Windows 10/11
+UAT. The first Windows CI run must replace the PENDING cells with measured
+values (including the installer sha256 and size against the 1.5 GiB budget)
+without changing the pinned inputs above.
+
+Windows verdict: PENDING — first `windows-latest` run and dated manual Windows 10/11 UAT.
