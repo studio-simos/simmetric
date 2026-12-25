@@ -1691,6 +1691,39 @@ const PRUNE_ONNX_WEB = [
 ];
 
 /**
+ * Lancedb's nested OPTIONAL embedding stack (`@huggingface/transformers` 3 +
+ * its onnxruntime-node, ~208 MiB). It serves lancedb's `EmbeddingFunction`
+ * helpers only; the collector computes embeddings with its own top-level
+ * `@huggingface/transformers` v4 and passes vectors to lancedb. Verified: an
+ * ESM import of `@lancedb/lancedb` + `connect()` works without these dirs.
+ * Pruning them is what keeps the Windows NSIS datablock under NSIS's 32-bit
+ * 2 GiB limit (with the 295 MiB WebView2 offline installer in the bundle).
+ */
+const PRUNE_NESTED_LANCEDB_DEPS = [
+  'runtime/collector/node_modules/@lancedb/lancedb/node_modules/@huggingface',
+  'runtime/collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-node',
+  'runtime/collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-common',
+];
+
+/**
+ * Prisma 7 ships a WASM query compiler per database provider in three shapes:
+ * plain `.js`/`.mjs`, the raw `.wasm`, and the base64-embedded
+ * `.wasm-base64.{js,mjs}` used by `@prisma/client/runtime`. The desktop
+ * datasource is PostgreSQL only, so every non-PostgreSQL variant is dead data.
+ */
+const PRISMA_FOREIGN_COMPILER_RE =
+  /^query_compiler_(?:fast|small)_bg\.(?:mysql|sqlite|cockroachdb|sqlserver)(?:\.wasm-base64)?\.(?:js|mjs|wasm)$/;
+
+/**
+ * `@prisma/studio-core/dist/ui` (~29 MiB) is the browser UI of `prisma studio`,
+ * which the desktop never runs (its CLI surface is migrate/seed only). The
+ * CLI's eager requires target `studio-core/data/*`, which is kept.
+ */
+const PRUNE_PRISMA_STUDIO_UI = [
+  'runtime/server/node_modules/@prisma/studio-core/dist/ui',
+];
+
+/**
  * Prune the staged runtime down to what the desktop boot path reads (Pitfall
  * 14, the 600 MiB `.deb` / 1.0 GiB AppImage budget). Every removal is a
  * dev-only tree, a foreign-platform binary, a source map/type declaration or a
@@ -1721,6 +1754,8 @@ function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
 
   for (const rel of PRUNE_RUNTIME_DIRS) remove(path.join(root, rel));
   for (const rel of PRUNE_ONNX_WEB) remove(path.join(root, rel));
+  for (const rel of PRUNE_NESTED_LANCEDB_DEPS) remove(path.join(root, rel));
+  for (const rel of PRUNE_PRISMA_STUDIO_UI) remove(path.join(root, rel));
 
   if (target.os === 'windows') {
     // Build-only PostgreSQL inputs: headers served the pgvector build, doc and
@@ -1774,23 +1809,18 @@ function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
   // is what `PRISMA_SCHEMA_ENGINE_BINARY` points at. Removing one of the two
   // risks an engine-less CLI for a ~10 MiB saving.
 
-  // Prisma 7 ships a WASM query compiler per database provider. The desktop
-  // datasource is PostgreSQL only (D-01/D-02); keep postgresql and drop the
-  // others (each provider has fast+small, .js+.mjs variants).
-  const prismaRuntime = path.join(
-    root,
-    'runtime',
-    'server',
-    'node_modules',
-    '@prisma',
-    'client',
-    'runtime',
-  );
-  if (fs.existsSync(prismaRuntime)) {
-    for (const name of fs.readdirSync(prismaRuntime)) {
-      if (/^query_compiler_(?:fast|small)_bg\.(?:mysql|sqlite|cockroachdb|sqlserver)\.(?:js|mjs)$/.test(name)) {
-        remove(path.join(prismaRuntime, name));
-      }
+  // Prisma 7 ships a WASM query compiler per database provider (plain, raw
+  // wasm and base64-embedded shapes). The desktop datasource is PostgreSQL
+  // only (D-01/D-02): keep postgresql and drop every other provider variant in
+  // the client runtime AND in the bundled CLI build.
+  for (const dirRel of [
+    path.join('runtime', 'server', 'node_modules', '@prisma', 'client', 'runtime'),
+    path.join('runtime', 'server', 'node_modules', 'prisma', 'build'),
+  ]) {
+    const dir = path.join(root, dirRel);
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir)) {
+      if (PRISMA_FOREIGN_COMPILER_RE.test(name)) remove(path.join(dir, name));
     }
   }
 

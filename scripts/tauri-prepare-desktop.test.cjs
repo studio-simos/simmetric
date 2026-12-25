@@ -401,6 +401,15 @@ try {
       'collector/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs',
       // PostgreSQL is the only desktop datasource: its compiler stays.
       'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.js',
+      'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.wasm-base64.js',
+      'server/node_modules/prisma/build/query_compiler_fast_bg.postgresql.wasm',
+      // Lancedb itself and its tiny non-embedding deps stay.
+      'collector/node_modules/@lancedb/lancedb/dist/index.js',
+      'collector/node_modules/@lancedb/lancedb/node_modules/flatbuffers/package.json',
+      // The collector's own top-level transformers stack stays.
+      'collector/node_modules/@huggingface/transformers/package.json',
+      // Prisma studio's data modules are eagerly required by the CLI; keep.
+      'server/node_modules/@prisma/studio-core/dist/data/bff.js',
       // The Prisma CLI eagerly loads these; never prune them.
       'server/node_modules/@prisma/dev/index.js',
       'server/node_modules/@electric-sql/pglite/index.js',
@@ -417,11 +426,20 @@ try {
       'server/node_modules/pkg/index.d.ts',
       'server/node_modules/esbuild/bin/esbuild',
       'collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-web/dist/x.js',
+      // Lancedb's nested optional embedding stack is dead (208 MiB).
+      'collector/node_modules/@lancedb/lancedb/node_modules/@huggingface/transformers/package.json',
+      'collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-node/bin/napi-v3/win32/x64/onnxruntime.dll',
+      'collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-common/index.js',
       'collector/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/darwin/x.dylib',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/win32/x.dll',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/linux/arm64/x.so',
       'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.mysql.js',
+      'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.mysql.wasm-base64.mjs',
+      'server/node_modules/@prisma/client/runtime/query_compiler_small_bg.cockroachdb.wasm-base64.js',
+      'server/node_modules/prisma/build/query_compiler_fast_bg.mysql.wasm',
+      'server/node_modules/prisma/build/query_compiler_small_bg.sqlite.js',
+      'server/node_modules/@prisma/studio-core/dist/ui/index.js',
     ];
     for (const rel of [...keep, ...drop]) {
       fs.mkdirSync(path.dirname(path.join(runtime, rel)), { recursive: true });
@@ -1049,6 +1067,8 @@ try {
       'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.js',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll',
       'server/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll',
+      'collector/node_modules/@lancedb/lancedb/dist/index.js',
+      'server/node_modules/@prisma/studio-core/dist/data/postgresjs.js',
     ];
     const drop = [
       'pg/include/server/postgres.h',
@@ -1057,6 +1077,11 @@ try {
       'pg/bin/postgres.pdb',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/darwin/x.dylib',
       'collector/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1',
+      'collector/node_modules/@lancedb/lancedb/node_modules/@huggingface/transformers/package.json',
+      'collector/node_modules/@lancedb/lancedb/node_modules/onnxruntime-node/bin/napi-v3/win32/x64/onnxruntime.dll',
+      'server/node_modules/@prisma/client/runtime/query_compiler_small_bg.mysql.wasm-base64.js',
+      'server/node_modules/prisma/build/query_compiler_small_bg.sqlserver.wasm',
+      'server/node_modules/@prisma/studio-core/dist/ui/index.cjs',
       'server/src/a.ts',
       'server/coverage/lcov.info',
       'server/node_modules/.bin/foo',
