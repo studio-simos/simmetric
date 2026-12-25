@@ -6,6 +6,7 @@
 import { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { getOllamaClient } from "../services/ollamaClient";
+import { getOcrTimeout } from "../services/runtimeSettingsService";
 
 /**
  * Result of a model pre-warm operation.
@@ -37,7 +38,7 @@ export interface PrewarmResult {
 export async function prewarmModel(modelName: string): Promise<PrewarmResult> {
   try {
     const response = await getOllamaClient(getEnv().OLLAMA_BASE_URL, {
-      timeoutMs: getEnv().OCR_TIMEOUT,
+      timeoutMs: await getOcrTimeout(),
     }).pull({ model: modelName, stream: false });
 
     // ollama-js pull takes `model` (not `name`) and returns a

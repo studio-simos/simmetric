@@ -20,11 +20,14 @@
  * Key design decisions (per RESEARCH.md / 92-PATTERNS.md):
  * - Shared client from getOllamaClient(host, { timeoutMs: OCR_TIMEOUT }) — the
  *   factory's timeout-wrapped fetch is the ONLY timeout mechanism (Pitfall 1:
- *   ollama-js has NO timeout option).
+ *   ollama-js has NO timeout option). OCR_TIMEOUT is resolved through the
+ *   runtimeSettingsService seam (DB > ENV > default 600000).
  * - Temperature: 0 inside `options` object (NOT top-level — Pitfall 3).
  * - keep_alive: from getEnv().OLLAMA_KEEP_ALIVE (default 10m from 92-01,
  *   D-04 — replaces the pre-migration hardcoded 5m).
- * - num_predict: from getEnv().OCR_NUM_PREDICT (default 8192), num_ctx: modelConfig.contextWindow.
+ * - num_predict and num_ctx are resolved through the runtimeSettingsService
+ *   getters (OCR_NUM_PREDICT default 8192; OCR_NUM_CTX 0 = registry
+ *   modelConfig.contextWindow fallback) — Phase 282 CFG-03.
  * - images: base64 string arrays ONLY — never file paths (ollama-js
  *   encodeImage sniffs existing paths and reads disk — Pitfall 9).
  * - Per-request abort: bridge the caller's AbortSignal to THIS stream's
@@ -46,6 +49,11 @@ import {
   type OcrPrompt,
 } from "./promptTemplates";
 import { getOllamaClient } from "../services/ollamaClient";
+import {
+  getOcrNumCtx,
+  getOcrNumPredict,
+  getOcrTimeout,
+} from "../services/runtimeSettingsService";
 import { preprocessForOcr } from "./preprocessing";
 
 // ---------------------------------------------------------------------------
@@ -220,17 +228,23 @@ export async function ocrPage(
   // Determine API endpoint based on model config (modelRegistry untouched)
   const useChatEndpoint = modelConfig.apiEndpoint === "chat";
 
+  // Phase 282 (CFG-03, D-04): resolve OCR_TIMEOUT, OCR_NUM_CTX and
+  // OCR_NUM_PREDICT once per call through the runtimeSettingsService seam.
+  const ocrTimeoutMs = await getOcrTimeout();
+  const ocrNumCtx = await getOcrNumCtx();
+  const ocrNumPredict = await getOcrNumPredict();
+
   // Shared ollama-js client — the factory's timeout-wrapped fetch is the
   // ONLY timeout mechanism (Pitfall 1: ollama-js has NO timeout option).
   const client = getOllamaClient(getEnv().OLLAMA_BASE_URL, {
-    timeoutMs: getEnv().OCR_TIMEOUT,
+    timeoutMs: ocrTimeoutMs,
   }, { pipeline: "ocr" });
 
   // Runtime num_ctx resolution (Phase 205, OCR-02 / D-09): the boundary is
   // exact — 0 means "registry fallback" (modelConfig.contextWindow), any
   // value >= 1 wins over the registry request.
   const requestedNumCtx =
-    getEnv().OCR_NUM_CTX > 0 ? getEnv().OCR_NUM_CTX : modelConfig.contextWindow;
+    ocrNumCtx > 0 ? ocrNumCtx : modelConfig.contextWindow;
 
   // D-08 effective-cap audit (best-effort — NEVER fails the OCR call):
   // read the trained GGUF context_length via client.show() and warn when the
@@ -299,11 +313,11 @@ export async function ocrPage(
   // paths (Pitfall 9). keep_alive flows from OLLAMA_KEEP_ALIVE (D-04).
   const options = {
     temperature: 0,
-    // num_predict flows from OCR_NUM_PREDICT env var (default 8192) — admins
-    // raise the cap for dense documents that trip the default cap (the resulting
-    // truncation is surfaced via OcrPageResult.truncated). Min 256 guards
-    // against pathological typos.
-    num_predict: getEnv().OCR_NUM_PREDICT,
+    // num_predict flows from the OCR_NUM_PREDICT runtime setting (default
+    // 8192) — admins raise the cap for dense documents that trip the default
+    // cap (the resulting truncation is surfaced via OcrPageResult.truncated).
+    // Min 256 guards against pathological typos.
+    num_predict: ocrNumPredict,
     // Phase 205 (OCR-02 / D-09): num_ctx = OCR_NUM_CTX when > 0, else the
     // registry's modelConfig.contextWindow (D-08 logs the trained cap).
     num_ctx: requestedNumCtx,

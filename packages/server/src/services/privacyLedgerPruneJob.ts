@@ -20,7 +20,7 @@
 import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import { getBoss, createQueue, schedule } from "./jobQueue";
-import { getEnv } from "../config/env";
+import { getPrivacyLedgerRetentionDays } from "./runtimeSettingsService";
 
 // Phase 221 (D-08): queue name (charset regex /^[a-zA-Z0-9_.\-/]+$/ — never
 // colons, the jobQueue Pitfall 7); hourly cadence off-peak minute.
@@ -29,16 +29,13 @@ const CRON_EXPRESSION = "7 * * * *";
 const BATCH_SIZE = 1000;
 
 /** Resolve the retention window in days (default 30; 0 = never prune). */
-export function resolveRetentionDays(): number {
-  const raw = getEnv().PRIVACY_LEDGER_RETENTION_DAYS;
-  const parsed = typeof raw === "string" ? Number.parseInt(raw, 10) : Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) return 30;
-  return parsed;
+export async function resolveRetentionDays(): Promise<number> {
+  return getPrivacyLedgerRetentionDays();
 }
 
 /** Prune ONE batch of expired rows; returns how many were deleted. */
 export async function pruneExpiredBatch(): Promise<number> {
-  const days = resolveRetentionDays();
+  const days = await resolveRetentionDays();
   if (days === 0) return 0; // explicit no-prune posture
   const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   const result = await prisma.privacyLedger.deleteMany({

@@ -46,19 +46,21 @@ jest.mock("../preprocessing", () => ({
   preprocessForOcr: (...args: any[]) => mockPreprocessForOcr(...args),
 }));
 
-// Mock getEnv (OLLAMA_KEEP_ALIVE required by D-04; OCR_NUM_PREDICT flows into
-// the request options.num_predict — default 8192 mirrors the env schema;
-// OCR_NUM_CTX: 0 = registry fallback per Phase 205 D-09 — Pitfall 6: every
-// options-reading test breaks without it)
+// Mock getEnv (OLLAMA_KEEP_ALIVE required by D-04; OLLAMA_BASE_URL is the
+// env-only host). Phase 282 (CFG-03): OCR_TIMEOUT, OCR_NUM_PREDICT and
+// OCR_NUM_CTX resolve through runtimeSettingsService (mocked below).
 jest.mock("../../config/env", () => ({
   getEnv: jest.fn().mockReturnValue({
     OLLAMA_BASE_URL: "http://ollama:11434",
-    OCR_TIMEOUT: 600000,
     OLLAMA_KEEP_ALIVE: "10m",
-    OCR_NUM_PREDICT: 8192,
-    OCR_NUM_CTX: 0,
   }),
 }));
+
+// Phase 282 (CFG-03): the shared runtime-settings mock drives OCR_TIMEOUT,
+// OCR_NUM_PREDICT and OCR_NUM_CTX (defaults 600000 / 8192 / 0).
+jest.mock("../../services/runtimeSettingsService", () =>
+  require("../../__tests__/helpers/runtimeSettingsMock").runtimeSettingsMock(),
+);
 
 // Mock modelRegistry (OcrModelConfig type import only)
 jest.mock("../modelRegistry", () => ({}));
@@ -92,6 +94,15 @@ const mockChat = ollamaClientMock.__mockChat as jest.Mock;
 const mockShow = ollamaClientMock.__mockShow as jest.Mock;
 
 import { ocrPage } from "../ollamaVisionClient";
+
+const runtimeSettingsMocked = require("../../services/runtimeSettingsService") as {
+  getOcrTimeout: jest.Mock;
+  getOcrNumPredict: jest.Mock;
+  getOcrNumCtx: jest.Mock;
+};
+const mockGetOcrTimeout = runtimeSettingsMocked.getOcrTimeout;
+const mockGetOcrNumPredict = runtimeSettingsMocked.getOcrNumPredict;
+const mockGetOcrNumCtx = runtimeSettingsMocked.getOcrNumCtx;
 
 // Helper: create an async-generator fake stream yielding PARSED chunk
 // objects (ollama-js delivers parsed objects, not NDJSON strings). The
@@ -298,23 +309,12 @@ describe("ocrPage", () => {
     );
   });
 
-  // Test: num_predict flows from OCR_NUM_PREDICT env var (override to 16384)
+  // Test: num_predict flows from OCR_NUM_PREDICT runtime setting (override to 16384)
   it("uses OCR_NUM_PREDICT from env for num_predict", async () => {
-    // ocrPage calls getEnv() multiple times (OLLAMA_BASE_URL, OCR_TIMEOUT,
-    // OCR_NUM_PREDICT, OLLAMA_KEEP_ALIVE) — queue enough mockReturnValueOnce
-    // overrides so every call within this invocation sees the raised cap.
-    // mockReturnValueOnce is consumed before the default mockReturnValue, so
-    // later tests still get the default 8192 env.
-    const overrideEnv = {
-      OLLAMA_BASE_URL: "http://ollama:11434",
-      OCR_TIMEOUT: 600000,
-      OLLAMA_KEEP_ALIVE: "10m",
-      OCR_NUM_PREDICT: 16384,
-      OCR_NUM_CTX: 0,
-    };
-    for (let i = 0; i < 6; i++) {
-      (getEnv as jest.Mock).mockReturnValueOnce(overrideEnv);
-    }
+    // Phase 282 (CFG-03): OCR_NUM_PREDICT resolves through the mocked
+    // runtimeSettingsService getter — override once for this invocation; the
+    // helper mock's default 8192 stays intact for later tests.
+    mockGetOcrNumPredict.mockResolvedValueOnce(16384);
 
     mockShow.mockResolvedValueOnce({ model_info: {} });
     mockGenerate.mockResolvedValueOnce(
@@ -573,18 +573,15 @@ describe("ocrPage", () => {
 describe("ocrPage — num_ctx override + effective-cap audit (Phase 205)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    // Replace the Once-queue with a deterministic default so leftover
-    // mockReturnValueOnce entries from sibling tests can't leak into these
-    // tests' getEnv() reads.
-    (getEnv as jest.Mock).mockImplementation(
-      () => ({
-        OLLAMA_BASE_URL: "http://ollama:11434",
-        OCR_TIMEOUT: 600000,
-        OLLAMA_KEEP_ALIVE: "10m",
-        OCR_NUM_PREDICT: 8192,
-        OCR_NUM_CTX: 0,
-      }),
-    );
+    // Deterministic defaults for both the env host mock and the runtime
+    // settings getters so leftover Once entries from sibling tests cannot leak.
+    (getEnv as jest.Mock).mockImplementation(() => ({
+      OLLAMA_BASE_URL: "http://ollama:11434",
+      OLLAMA_KEEP_ALIVE: "10m",
+    }));
+    mockGetOcrTimeout.mockResolvedValue(600000);
+    mockGetOcrNumPredict.mockResolvedValue(8192);
+    mockGetOcrNumCtx.mockResolvedValue(0);
   });
 
   const testImageBuffer2 = Buffer.from("fake-image-data");
@@ -600,8 +597,8 @@ describe("ocrPage — num_ctx override + effective-cap audit (Phase 205)", () =>
     contextWindow: 4096,
   };
 
-  // Helper: override specific env values for every getEnv() call within one
-  // ocrPage invocation (mockImplementation — immune to Once-queue leakage).
+  // Helper: override specific env/runtime values for one ocrPage invocation
+  // (env via mockImplementation; OCR_* runtime getters via a consumed Once).
   function queueEnvOverride(overrides: Partial<{
     OCR_NUM_CTX: number;
     OLLAMA_BASE_URL: string;
@@ -610,14 +607,19 @@ describe("ocrPage — num_ctx override + effective-cap audit (Phase 205)", () =>
     OCR_NUM_PREDICT: number;
   }>) {
     const env = {
-      OLLAMA_BASE_URL: "http://ollama:11434",
-      OCR_TIMEOUT: 600000,
-      OLLAMA_KEEP_ALIVE: "10m",
-      OCR_NUM_PREDICT: 8192,
-      OCR_NUM_CTX: 0,
-      ...overrides,
+      OLLAMA_BASE_URL: overrides.OLLAMA_BASE_URL ?? "http://ollama:11434",
+      OLLAMA_KEEP_ALIVE: overrides.OLLAMA_KEEP_ALIVE ?? "10m",
     };
     (getEnv as jest.Mock).mockImplementation(() => env);
+    if (overrides.OCR_TIMEOUT !== undefined) {
+      mockGetOcrTimeout.mockResolvedValueOnce(overrides.OCR_TIMEOUT);
+    }
+    if (overrides.OCR_NUM_PREDICT !== undefined) {
+      mockGetOcrNumPredict.mockResolvedValueOnce(overrides.OCR_NUM_PREDICT);
+    }
+    if (overrides.OCR_NUM_CTX !== undefined) {
+      mockGetOcrNumCtx.mockResolvedValueOnce(overrides.OCR_NUM_CTX);
+    }
   }
 
   // (a) OCR_NUM_CTX 0 → registry contextWindow (4096 for the glm-ocr config)
@@ -990,10 +992,7 @@ describe("ocrPage — preprocessing entry hook (Phase 205 OCR-03)", () => {
     jest.clearAllMocks();
     (getEnv as jest.Mock).mockImplementation(() => ({
       OLLAMA_BASE_URL: "http://ollama:11434",
-      OCR_TIMEOUT: 600000,
       OLLAMA_KEEP_ALIVE: "10m",
-      OCR_NUM_PREDICT: 8192,
-      OCR_NUM_CTX: 0,
     }));
   });
 

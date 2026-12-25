@@ -11,6 +11,7 @@ import prisma from "../utils/prisma";
 import { logger } from "../utils/logger";
 import crypto from "crypto";
 import { getSetting } from "./systemConfigService";
+import { getWikiEmbedTimeoutMs } from "./runtimeSettingsService";
 import { MULTI_CONFIG_TSVECTOR } from "./ftsService";
 // quick 20261006-ingest-hold-channels (QT-2): the wiki/archive-page embed
 // dispatch consumes PAID embedding tokens when the provider is cloud — the
@@ -85,7 +86,7 @@ export async function indexWikiPage(archiveId: string, pageId: string, slug: str
   // "[consistency] Reindex failed ... timeout of 60000ms exceeded" log
   // spam with 0 pages healed. WIKI_EMBED_TIMEOUT_MS (default 30 min;
   // 0 = no cap) mirrors COLLECTOR_INGEST_TIMEOUT_MS's operator posture.
-  const wikiTimeoutMs = getEnv().WIKI_EMBED_TIMEOUT_MS;
+  const wikiTimeoutMs = await getWikiEmbedTimeoutMs();
 
   const embedResponse = await axios.post(`${env.COLLECTOR_URL}/api/ingest/wiki-pages`, {
     archiveId, pageId, slug, title, bodyText, contentHash, embeddingModel,

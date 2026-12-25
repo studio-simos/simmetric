@@ -34,11 +34,19 @@ jest.mock("@tavily/core", () => ({
   tavily: mockTavilyFactory,
 }));
 
-// Mock env — default ALLOW_WEB_SEARCH=true so gate 1 passes; individual tests
-// override as needed.
+// Mock runtimeSettingsService — default ALLOW_WEB_SEARCH=true so gate 1 passes;
+// the disabled case overrides getAllowWebSearch per test.
+jest.mock("../../services/runtimeSettingsService", () =>
+  require("../helpers/runtimeSettingsMock").runtimeSettingsMock({
+    ALLOW_WEB_SEARCH: true,
+  }),
+);
+const mockGetAllowWebSearch = require("../../services/runtimeSettingsService")
+  .getAllowWebSearch as jest.Mock;
+
+// Mock env — SEARXNG_URL and TAVILY_API_KEY stay env-only.
 jest.mock("../../config/env", () => ({
   getEnv: jest.fn(() => ({
-    ALLOW_WEB_SEARCH: true,
     SEARXNG_URL: "http://localhost:8888",
     TAVILY_API_KEY: undefined,
   })),
@@ -90,6 +98,7 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     mockAxiosGet.mockReset();
     mockGetEnv.mockReset();
     mockGetSetting.mockReset();
+    mockGetAllowWebSearch.mockReset();
     mockLogEvent.mockReset();
     mockTavilySearch.mockReset();
     mockTavilyFactory.mockReset();
@@ -97,10 +106,10 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
 
     // Re-establish defaults after reset
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: undefined,
     });
+    mockGetAllowWebSearch.mockResolvedValue(true);
     mockGetSetting.mockImplementation(async (key: string) => {
       if (key === "web_search_provider") return { key, value: "searxng", readOnly: false };
       if (key === "searxng_url") return { key, value: "", readOnly: false };
@@ -108,13 +117,9 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
     });
   });
 
-  // (1) env gate — ALLOW_WEB_SEARCH=false → returns error, no axios call
+  // (1) runtime gate — ALLOW_WEB_SEARCH=false → returns error, no axios call
   it("env gate: ALLOW_WEB_SEARCH=false returns { success: false, error: 'Web search disabled' } with no axios call", async () => {
-    mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: false,
-      SEARXNG_URL: "http://localhost:8888",
-      TAVILY_API_KEY: undefined,
-    });
+    mockGetAllowWebSearch.mockResolvedValueOnce(false);
     const { query, params } = baseParams();
     const result = await searchWeb(query, params);
 
@@ -354,7 +359,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   //      with maxResults:5 → SourceCitation[] with source:"web"
   it("Tavily happy path: key set + provider tavily → search called with maxResults:5, returns sources with source:'web'", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: "test-key",
     });
@@ -384,7 +388,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   //      (TavilyClient NOT instantiated — no DNS leak)
   it("Tavily air-gap: key unset + provider tavily → error 'Tavily API key not configured', TavilyClient NOT called", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: undefined,
     });
@@ -407,7 +410,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   // (15) Tavily SDK not installed — import throws → graceful error
   it("Tavily SDK not installed: import throws → { success: false, error: 'Tavily SDK not installed' }", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: "test-key",
     });
@@ -432,7 +434,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   // (16) Tavily [untrusted] marker — tool response data contains [untrusted]
   it("Tavily [untrusted]: tool response data contains [untrusted] marker on each snippet", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: "test-key",
     });
@@ -457,7 +458,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   // (17) Tavily audit — logEvent called with provider:"tavily" in metadata
   it("Tavily audit: logEvent called with provider 'tavily' in metadata", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: "test-key",
     });
@@ -486,7 +486,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   // (18) Tavily snippet truncation — content > 200 chars → chunkText is 200 chars
   it("Tavily snippet truncation: content > 200 chars → chunkText truncated to 200 chars", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: "test-key",
     });
@@ -516,7 +515,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   //      NOT be touched (proves the code path never branches to the cloud SDK).
   it("SearXNG offline (air-gap): provider searxng + mocked axios + no TAVILY_API_KEY → success via mocked axios only, Tavily untouched", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: undefined,
     });
@@ -553,7 +551,6 @@ describe("webSearchService (Phase 99, WEB-01)", () => {
   //      path honors the DB-configured searxng_url, not just the ENV fallback.
   it("SearXNG offline (air-gap): SystemConfig searxng_url override is used by the mocked axios call", async () => {
     mockGetEnv.mockReturnValue({
-      ALLOW_WEB_SEARCH: true,
       SEARXNG_URL: "http://localhost:8888",
       TAVILY_API_KEY: undefined,
     });

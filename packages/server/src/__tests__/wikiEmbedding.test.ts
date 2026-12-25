@@ -13,12 +13,17 @@ jest.mock("../utils/prisma", () => {
   return { __esModule: true, default: createMockPrisma().prisma };
 });
 
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    WIKI_EMBED_TIMEOUT_MS: 1800000,
+  }),
+);
+
 jest.mock("../config/env", () => ({
   getEnv: jest.fn(() => ({
     COLLECTOR_URL: "http://localhost:3210",
     COLLECTOR_SECRET: "test-collector-secret",
     VECTOR_DB_PROVIDER: "lancedb",
-    WIKI_EMBED_TIMEOUT_MS: 1800000,
   })),
 }));
 

@@ -23,6 +23,7 @@ import axios from "axios";
 import type { SourceCitation } from "@simmetric-chat/shared";
 import { getEnv } from "../config/env";
 import { getSetting } from "./systemConfigService";
+import { getAllowWebSearch } from "./runtimeSettingsService";
 import { logEvent } from "./eventLogService";
 import { logger } from "../utils/logger";
 import type { SkillResult } from "../agent/skills";
@@ -65,8 +66,8 @@ export async function searchWeb(
   const startTime = Date.now();
   const { userId, chatId } = params;
 
-  // Gate 1: env hard gate (D-06 — default OFF)
-  if (!getEnv().ALLOW_WEB_SEARCH) {
+  // Gate 1: runtime setting hard gate (D-06 — default OFF)
+  if (!(await getAllowWebSearch())) {
     return { success: false, error: "Web search disabled" };
   }
 

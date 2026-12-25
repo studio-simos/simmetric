@@ -13,8 +13,14 @@ jest.mock("../utils/prisma", () => {
   return { __esModule: true, default: createMockPrisma().prisma, withSoftDelete: (w: unknown) => w };
 });
 
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    PRIVACY_LEDGER_RETENTION_DAYS: 7,
+  }),
+);
+
 jest.mock("../config/env", () => ({
-  getEnv: jest.fn(() => ({ PRIVACY_LEDGER_RETENTION_DAYS: "7" })),
+  getEnv: jest.fn(() => ({})),
 }));
 
 jest.mock("../utils/logger", () => ({
@@ -32,6 +38,9 @@ import {
   truncateHead,
 } from "../services/privacyLedgerService";
 import { pruneExpiredBatch, resolveRetentionDays } from "../services/privacyLedgerPruneJob";
+import { getPrivacyLedgerRetentionDays } from "../services/runtimeSettingsService";
+
+const getRetentionMock = getPrivacyLedgerRetentionDays as jest.Mock;
 
 const createMock = prisma.privacyLedger.create as jest.Mock;
 const deleteManyMock = prisma.privacyLedger.deleteMany as jest.Mock;
@@ -84,8 +93,9 @@ describe("record fire-and-forget (PRIVLOG-04 — D-01)", () => {
 });
 
 describe("retention prune (PRIVLOG-03 — D-08)", () => {
-  it("resolveRetentionDays: default 30 / parsed / malformed → 30", () => {
-    expect(resolveRetentionDays()).toBe(7); // env mock above says "7"
+  it("resolveRetentionDays: default 30 / parsed / malformed → 30", async () => {
+    expect(await resolveRetentionDays()).toBe(7); // runtimeSettingsMock above configures 7
+    expect(getRetentionMock).toHaveBeenCalled();
   });
 
   it("pruneExpiredBatch: deleteMany with cutoff = now − days", async () => {
@@ -98,8 +108,7 @@ describe("retention prune (PRIVLOG-03 — D-08)", () => {
   });
 
   it("retention = 0 → explicit skip (no deleteMany call)", async () => {
-    const { getEnv } = require("../config/env") as { getEnv: jest.Mock };
-    (getEnv as jest.Mock).mockReturnValueOnce({ PRIVACY_LEDGER_RETENTION_DAYS: "0" });
+    getRetentionMock.mockResolvedValueOnce(0);
     expect(await pruneExpiredBatch()).toBe(0);
     expect(deleteManyMock).not.toHaveBeenCalled();
   });
