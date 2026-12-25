@@ -30,6 +30,7 @@
 
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -177,6 +178,10 @@ function makeWindowsTree(
   const root = tempRoot(name);
   for (const rel of tool.requiredWindowsPaths('')) {
     if (rel === 'MANIFEST.json') continue;
+    if (rel === 'frontend') {
+      fs.mkdirSync(path.join(root, rel), { recursive: true });
+      continue;
+    }
     writeFile(path.join(root, rel), rel.endsWith('.exe') ? '' : 'x');
   }
   writeFile(
@@ -314,6 +319,14 @@ try {
       ['win-no-vcruntime', path.join('pg', 'bin', 'vcruntime140.dll')],
       ['win-no-msvcp', path.join('pg', 'bin', 'msvcp140.dll')],
       ['win-no-engine', path.join('server', 'prisma-engine', 'schema-engine-windows.exe')],
+      ['win-no-nitro-entry', path.join('frontend', '.output', 'server', 'index.mjs')],
+      ['win-no-collector-entry', path.join('collector', 'dist', 'index.js')],
+      ['win-no-server-entry', path.join('server', 'dist', 'index.js')],
+      ['win-no-seed', path.join('server', 'dist', 'prisma', 'seed.js')],
+      [
+        'win-no-model-config',
+        path.join('models', 'Xenova', 'all-MiniLM-L6-v2', 'config.json'),
+      ],
     ]) {
       const fails = tool.inspectWindowsPayload(makeWindowsTree(name, { remove: item }), {
         label: name,
@@ -588,6 +601,55 @@ try {
     writeFile(path.join(two, 'nsis', 'b-setup.exe'), '');
     assert.strictEqual(tool.main(['--platform', 'windows', '--bundle-dir', two]), 1);
     console.log('PASS (u) main() rejects zero or multiple Windows installers');
+  }
+
+  // (v) manifest output hashes are recomputed against the extracted payload.
+  {
+    const xHash = crypto.createHash('sha256').update('x').digest('hex');
+    const withVectorOutput = (sha256) =>
+      windowsManifest({
+        artifacts: [
+          ...windowsManifest().artifacts,
+          {
+            artifact: 'pgvector-vector.dll',
+            version: '0.8.7',
+            sha256,
+            extractedTo: 'runtime/pg/lib/vector.dll',
+          },
+        ],
+      });
+    const good = makeWindowsTree('win-output-hash-ok', { manifest: withVectorOutput(xHash) });
+    assert.deepStrictEqual(
+      tool.inspectWindowsPayload(good, { label: 'win-output-hash-ok' }).failures,
+      [],
+    );
+
+    const bad = makeWindowsTree('win-output-hash-bad', {
+      manifest: withVectorOutput('0'.repeat(64)),
+    });
+    const badFails = tool.inspectWindowsPayload(bad, { label: 'win-output-hash-bad' }).failures;
+    contains(badFails, 'on-disk sha256');
+    contains(badFails, 'vector.dll');
+
+    const absent = makeWindowsTree('win-output-hash-absent', {
+      manifest: windowsManifest({
+        artifacts: [
+          ...windowsManifest().artifacts,
+          {
+            artifact: 'native-rrf-node',
+            version: '0.1.0',
+            sha256: '1'.repeat(64),
+            extractedTo: 'runtime/server/native/absent.node',
+          },
+        ],
+      }),
+    });
+    const absentFails = tool.inspectWindowsPayload(absent, {
+      label: 'win-output-hash-absent',
+    }).failures;
+    contains(absentFails, 'absent.node');
+    contains(absentFails, 'missing');
+    console.log('PASS (v) manifest output hashes are recomputed against the extracted payload');
   }
 } finally {
   for (const root of TEMP_ROOTS) {

@@ -31,6 +31,7 @@
  *   node scripts/tauri/verify-bundle.cjs --bundle-dir <dir> [--run-check]
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -65,6 +66,13 @@ function requiredWindowsPaths(resourceRel = '') {
     join('simmetric-node.exe'),
     join('MANIFEST.json'),
     join('frontend'),
+    // Entrypoints the boot path and migrate::seed_command actually execute;
+    // checking them here makes a missing entrypoint fail the gate, not first
+    // launch (WR-05).
+    join('frontend', '.output', 'server', 'index.mjs'),
+    join('collector', 'dist', 'index.js'),
+    join('server', 'dist', 'index.js'),
+    join('server', 'dist', 'prisma', 'seed.js'),
     join('pg', 'bin', 'postgres.exe'),
     join('pg', 'bin', 'initdb.exe'),
     join('pg', 'bin', 'pg_ctl.exe'),
@@ -95,6 +103,7 @@ function requiredWindowsPaths(resourceRel = '') {
     ),
     join('collector', 'node_modules', '@lancedb', 'lancedb-win32-x64-msvc', 'package.json'),
     join('models', 'MANIFEST.json'),
+    join('models', 'Xenova', 'all-MiniLM-L6-v2', 'config.json'),
   ];
 }
 
@@ -550,6 +559,43 @@ function windowsPathExists(p) {
   return isFile(p) || isDir(p);
 }
 
+function sha256File(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+/**
+ * Recompute the on-disk sha256 of every manifest artifact whose `extractedTo`
+ * points at a staged runtime file (`runtime/...`). Directory entries (the
+ * pinned archives extracted into `runtime/pg`) are schema-checked only; the
+ * sha256File-recorded outputs are verified against the bytes actually shipped
+ * (WR-05, D-11).
+ */
+function verifyManifestFileHashes(root, manifest) {
+  const failures = [];
+  if (!manifest || !Array.isArray(manifest.artifacts)) return failures;
+  for (const entry of manifest.artifacts) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) continue;
+    if (typeof entry.extractedTo !== 'string') continue;
+    const normalized = entry.extractedTo.replace(/\\/g, '/');
+    if (!normalized.startsWith('runtime/')) continue;
+    const rel = normalized.slice('runtime/'.length);
+    const target = path.join(root, ...rel.split('/'));
+    if (isDir(target)) continue;
+    if (!isFile(target)) {
+      failures.push(`${entry.artifact || 'artifact'}: extractedTo ${entry.extractedTo} is missing`);
+      continue;
+    }
+    const actual = sha256File(target);
+    if (actual !== entry.sha256) {
+      failures.push(
+        `${entry.artifact || 'artifact'}: on-disk sha256 ${actual} does not match MANIFEST.json ${entry.sha256}`,
+      );
+    }
+  }
+  return failures;
+}
+
 const WINDOWS_MANIFEST_EXPECTATIONS = {
   os: 'windows',
   arch: 'x64',
@@ -739,6 +785,9 @@ function inspectWindowsPayload(treeRoot, options = {}) {
     }
     if (parsed) {
       for (const failure of validateWindowsManifest(manifest)) {
+        add(`[manifest] ${label}: ${failure}`);
+      }
+      for (const failure of verifyManifestFileHashes(root, manifest)) {
         add(`[manifest] ${label}: ${failure}`);
       }
     }
