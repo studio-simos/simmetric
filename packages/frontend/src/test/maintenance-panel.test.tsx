@@ -93,6 +93,8 @@ let systemEnvDeferred: { resolve: () => void } | null;
 let restartReply: Reply;
 let holdRestart: boolean;
 let releaseRestart: (() => void) | null;
+let restartTransportFailure: boolean;
+let oldIdentityReply: InitializedReply;
 let initializedReply: InitializedReply;
 let initializedReplyQueue: InitializedReply[];
 let initializedFailuresBeforeReply: number;
@@ -117,6 +119,7 @@ function respond(permissions: string[] = ["admin:settings"]) {
     }
     if (String(url).endsWith("/system/restart") && init?.method === "POST") {
       restartPostSeen = true;
+      if (restartTransportFailure) return Promise.reject(new TypeError("network down"));
       if (holdRestart) {
         return new Promise<Response>((resolve) => {
           releaseRestart = () => resolve(json(restartReply.body, restartReply.status));
@@ -125,6 +128,13 @@ function respond(permissions: string[] = ["admin:settings"]) {
       return Promise.resolve(json(restartReply.body, restartReply.status));
     }
     if (String(url).endsWith("/system/is-initialized")) {
+      // Pre-POST read: the dialog-open identity capture (WR-01).
+      if (!restartPostSeen) {
+        if (oldIdentityReply.kind === "reject") {
+          return Promise.reject(new TypeError("network down"));
+        }
+        return Promise.resolve(json(oldIdentityReply.body, oldIdentityReply.status));
+      }
       if (holdInitialized && restartPostSeen) {
         return new Promise<Response>((resolve) => {
           initializedDeferred = {
@@ -204,6 +214,16 @@ function renderPanel(permissions?: string[], browserHistory = false) {
   return router;
 }
 
+/** Count post-restart `/system/is-initialized` polls (excluding dialog-open capture). */
+function initializedCallsAfterRestart(): number {
+  const urls = fetchMock.mock.calls.map(([url]) => String(url));
+  const restartIndex = urls.findIndex((url) => url.endsWith("/system/restart"));
+  if (restartIndex === -1) return 0;
+  return urls
+    .slice(restartIndex + 1)
+    .filter((url) => url.endsWith("/system/is-initialized")).length;
+}
+
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
@@ -226,6 +246,17 @@ beforeEach(() => {
   };
   holdRestart = false;
   releaseRestart = null;
+  restartTransportFailure = false;
+  oldIdentityReply = {
+    kind: "ok",
+    status: 200,
+    body: {
+      initialized: true,
+      setupWizardMode: "completed",
+      bootId: "boot-before",
+      startedAt: 1000,
+    },
+  };
   initializedReply = {
     kind: "ok",
     status: 200,
@@ -444,10 +475,7 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(restartCalls).toHaveLength(1);
 
     await waitFor(() => expect(initializedDeferred).not.toBeNull());
-    const pollCalls = fetchMock.mock.calls.filter(([url]) =>
-      String(url).endsWith("/system/is-initialized"),
-    );
-    expect(pollCalls.length).toBeGreaterThanOrEqual(1);
+    expect(initializedCallsAfterRestart()).toBeGreaterThanOrEqual(1);
 
     initializedDeferred?.resolve();
 
@@ -636,10 +664,7 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(
       screen.queryByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
     ).toBeNull();
-    const pollCalls = fetchMock.mock.calls.filter(([url]) =>
-      String(url).endsWith("/system/is-initialized"),
-    );
-    expect(pollCalls.length).toBeGreaterThanOrEqual(2);
+    expect(initializedCallsAfterRestart()).toBeGreaterThanOrEqual(2);
   });
 
   it("senza marker nella risposta non dichiara backOnline (nessuna prova di nuovo processo)", async () => {
@@ -749,10 +774,7 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
         "Il server è di nuovo online. Ricarica la pagina per continuare.",
       ),
     ).toBeInTheDocument();
-    const pollCalls = fetchMock.mock.calls.filter(([url]) =>
-      String(url).endsWith("/system/is-initialized"),
-    );
-    expect(pollCalls.length).toBeGreaterThanOrEqual(2);
+    expect(initializedCallsAfterRestart()).toBeGreaterThanOrEqual(2);
   });
 
   it("legacy fallback: senza timestamp nel 202 accetta un bootId diverso (WR-01)", async () => {
@@ -818,19 +840,91 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(restartCalls).toHaveLength(1);
   });
 
-  it("non legge is-initialized prima della POST di riavvio (CR-01)", async () => {
+  it("cattura l'identità del vecchio processo all'apertura del dialog, prima della POST (WR-01)", async () => {
     renderPanel();
 
     await screen.findByText("Host-native");
-    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).endsWith("/system/is-initialized")),
+    ).toBe(false);
 
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    await screen.findByText("Riavviare l'applicazione?");
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).endsWith("/system/is-initialized")),
+      ).toBe(true),
+    );
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) => String(url).endsWith("/system/restart") && init?.method === "POST",
+      ),
+    ).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia ora" }));
     await screen.findByText("Riavvio in corso…");
     const urls = fetchMock.mock.calls.map(([url]) => String(url));
     const restartIndex = urls.findIndex((url) => url.endsWith("/system/restart"));
-    const initializedIndex = urls.findIndex((url) => url.endsWith("/system/is-initialized"));
+    const captureIndex = urls.findIndex((url) => url.endsWith("/system/is-initialized"));
     expect(restartIndex).toBeGreaterThan(-1);
-    expect(initializedIndex === -1 || initializedIndex > restartIndex).toBe(true);
+    expect(captureIndex).toBeGreaterThan(-1);
+    expect(captureIndex).toBeLessThan(restartIndex);
+  });
+
+  async function openRestartDialogCaptured(): Promise<void> {
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    await screen.findByText("Riavviare l'applicazione?");
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).endsWith("/system/is-initialized")),
+      ).toBe(true),
+    );
+    // Let the best-effort capture promise settle before confirming.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  it("fallimento di trasporto della POST: il fallback catturato conferma il nuovo processo (WR-01)", async () => {
+    restartTransportFailure = true;
+    renderPanel();
+
+    await openRestartDialogCaptured();
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia ora" }));
+
+    expect(await screen.findByText("Riavvio in corso…")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("La richiesta di riavvio non è riuscita.")).toBeNull();
+  });
+
+  it("proxy 504 durante il teardown: polling con il fallback catturato fino a backOnline (WR-01)", async () => {
+    restartReply = { status: 504, body: { error: "gateway timeout" } };
+    renderPanel();
+
+    await openRestartDialogCaptured();
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia ora" }));
+
+    expect(await screen.findByText("Riavvio in corso…")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("La richiesta di riavvio non è riuscita.")).toBeNull();
+  });
+
+  it("202 senza identità: il fallback catturato riconosce il nuovo processo (WR-01)", async () => {
+    restartReply = { status: 202, body: { restarting: true } };
+    renderPanel();
+
+    await openRestartDialogCaptured();
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia ora" }));
+
+    expect(await screen.findByText("Riavvio in corso…")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
+    ).toBeInTheDocument();
   });
 
   it("blocco e avviso del riavvio non traboccano a 320px", async () => {

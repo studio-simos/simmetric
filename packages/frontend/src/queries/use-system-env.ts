@@ -6,8 +6,9 @@
 /**
  * Phase 282 (CFG-02, D-07/D-08) — deployment/env state and the app restart
  * mutation. The restart POST may drop the connection as the server begins its
- * graceful shutdown: only an explicit `ApiError` is a server refusal; any
- * transport failure is reported as "restart started" so the UI enters its
+ * graceful shutdown (or a reverse proxy may answer 502/503/504 while the
+ * process tears down): only a definite server refusal is an `ApiError`; a
+ * lost response is reported as "restart started" so the UI enters its
  * persistent restarting state and polls for the server to come back.
  */
 
@@ -77,36 +78,69 @@ function asFiniteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** Read the old-process identity from the 202 body; untrusted input. */
-function readRestartResult(raw: unknown): Pick<RestartResult, "bootId" | "startedAt" | "requestedAt"> {
+/** Per-process identity of the old process, captured before the POST (WR-01). */
+export interface RestartIdentity {
+  bootId: string | null;
+  startedAt: number | null;
+}
+
+/** Lazily read the old-process identity captured when the dialog opened. */
+export type RestartIdentityReader = () => RestartIdentity | null;
+
+/**
+ * Read the old-process identity from the 202 body; untrusted input. When the
+ * response lost fields (or was lost entirely), the captured old identity fills
+ * `bootId`/`startedAt`; a server-supplied `requestedAt` is always preferred
+ * and never synthesized from the fallback.
+ */
+function readRestartResult(
+  raw: unknown,
+  fallback: RestartIdentity | null = null,
+): Pick<RestartResult, "bootId" | "startedAt" | "requestedAt"> {
   const record = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : null;
   const bootId = record?.["bootId"];
   return {
-    bootId: typeof bootId === "string" && bootId.length > 0 ? bootId : null,
-    startedAt: asFiniteNumber(record?.["startedAt"]),
+    bootId:
+      typeof bootId === "string" && bootId.length > 0 ? bootId : (fallback?.bootId ?? null),
+    startedAt: asFiniteNumber(record?.["startedAt"]) ?? fallback?.startedAt ?? null,
     requestedAt: asFiniteNumber(record?.["requestedAt"]),
   };
 }
 
 /**
+ * Reverse-proxy statuses that do not prove the restart POST was refused: the
+ * old process may already be tearing down behind the proxy when it answers
+ * 502/503/504. They are treated like a lost response so polling can still
+ * confirm the new process against the captured identity.
+ */
+const INDETERMINATE_RESTART_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/**
  * `POST /system/restart` — the server answers 202 with the old process's boot
- * marker and then tears down. A subsequent connection failure means the
- * shutdown may already be underway, so it is not surfaced as a failure; only
- * a real `ApiError` is.
+ * marker and then tears down. A subsequent connection failure or a proxy
+ * 502/503/504 means the shutdown may already be underway, so it is not
+ * surfaced as a failure; the caller-supplied old identity keeps the polling
+ * baseline usable when the 202 body is lost. Only a definite server refusal
+ * (e.g. 403, 409, 500) rejects.
  */
 export function useRestartApp() {
   const client = useQueryClient();
-  return useMutation<RestartResult, ApiError | Error, void>({
-    mutationFn: async () => {
+  return useMutation<RestartResult, ApiError | Error, RestartIdentityReader | undefined>({
+    mutationFn: async (readCaptured) => {
       try {
         const raw = await apiPost<unknown>("/system/restart", {});
-        return { restarting: true as const, ...readRestartResult(raw) };
+        return { restarting: true as const, ...readRestartResult(raw, readCaptured?.() ?? null) };
       } catch (error) {
-        if (error instanceof ApiError) throw error;
+        if (error instanceof ApiError && !INDETERMINATE_RESTART_STATUSES.has(error.status)) {
+          throw error;
+        }
+        // Read the capture lazily: it may have settled while the POST was in
+        // flight and the response was lost.
+        const captured = readCaptured?.() ?? null;
         return {
           restarting: true as const,
-          bootId: null,
-          startedAt: null,
+          bootId: captured?.bootId ?? null,
+          startedAt: captured?.startedAt ?? null,
           requestedAt: null,
         };
       }

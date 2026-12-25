@@ -35,6 +35,7 @@ import {
   RESTART_POLL_TIMEOUT_MS,
   useRestartApp,
   useSystemEnv,
+  type RestartIdentity,
   type RestartResult,
 } from "@/queries/use-system-env";
 
@@ -80,7 +81,7 @@ const DEPLOYMENT_LABEL_KEYS: Record<DeploymentModeValue, string> = {
 };
 
 /** Per-process identity carried by `/system/is-initialized` (Phase 282, CR-01/WR-01). */
-function readProcessIdentity(raw: unknown): { bootId: string | null; startedAt: number | null } {
+function readProcessIdentity(raw: unknown): RestartIdentity {
   if (typeof raw !== "object" || raw === null) return { bootId: null, startedAt: null };
   const record = raw as { bootId?: unknown; startedAt?: unknown };
   const bootId = record.bootId;
@@ -96,15 +97,21 @@ function readProcessIdentity(raw: unknown): { bootId: string | null; startedAt: 
  * WR-01: "back online" requires proof the responding process started AFTER
  * the restart request. Timestamp comparison is authoritative (multi-replica
  * safe: an untouched older replica is rejected even with a different bootId).
- * A changed bootId is only a legacy fallback for servers that omit timestamps.
+ * When the server supplied no `requestedAt` (lost 202 response, proxy
+ * 502/503/504, or legacy server), fall back to the old process identity
+ * captured before the POST: a newer `startedAt`, or a changed `bootId` when
+ * start times are unavailable (legacy fallback).
  */
 function isRestartConfirmed(
-  identity: { bootId: string | null; startedAt: number | null },
+  identity: RestartIdentity,
   baseline: RestartResult | null,
 ): boolean {
   if (baseline === null) return false;
   if (baseline.requestedAt !== null && identity.startedAt !== null) {
     return identity.startedAt > baseline.requestedAt;
+  }
+  if (baseline.startedAt !== null && identity.startedAt !== null) {
+    return identity.startedAt > baseline.startedAt;
   }
   if (baseline.bootId !== null && identity.bootId !== null) {
     return identity.bootId !== baseline.bootId;
@@ -150,6 +157,10 @@ export function MaintenancePanel() {
   // body. A post-202 200 from the old process (same bootId / startedAt before
   // requestedAt) or from an untouched older replica is not the restarted one.
   const restartBaseline = useRef<RestartResult | null>(null);
+  // Phase 282 (WR-01): best-effort identity capture when the confirm dialog
+  // opens. If the restart response is lost (transport failure or proxy
+  // 502/503/504), this baseline still lets polling recognize the new process.
+  const restartOldIdentity = useRef<RestartIdentity | null>(null);
 
   // Shared across mounts: leaving the page does not stop the server job, so a
   // remount must not offer a second concurrent pass over the same documents.
@@ -233,6 +244,20 @@ export function MaintenancePanel() {
     if (!envState || !restartRetryable) return;
     if (envState.deployment.mode === "desktop") return;
     if (envState.deployment.supervision.restart === "disabled") return;
+    restartBaseline.current = null;
+    restartOldIdentity.current = null;
+    // WR-01: capture the old process identity once the dialog is open. It is
+    // only a fallback for a lost 202 response; Cancel/Escape cannot close the
+    // dialog while the POST is in flight (CR-01), so this read cannot race a
+    // restart request.
+    void apiGet<unknown>("/system/is-initialized")
+      .then((body) => {
+        restartOldIdentity.current = readProcessIdentity(body);
+      })
+      .catch(() => {
+        // Best-effort: without a capture the poll relies on the 202 body or
+        // ends in the honest manual-restart timeout.
+      });
     setRestartFailure(null);
     setRestartPhase("confirm");
   };
@@ -247,9 +272,9 @@ export function MaintenancePanel() {
     setRestartFailure(null);
     try {
       // Synchronous POST: the 202 carries the old process's identity and the
-      // request timestamp, so there is no pre-POST read that Cancel/Escape
-      // could race (CR-01).
-      const result = await restart.mutateAsync();
+      // request timestamp. The lazily-read capture covers a lost response
+      // (transport failure or proxy 502/503/504) without delaying the POST.
+      const result = await restart.mutateAsync(() => restartOldIdentity.current);
       restartBaseline.current = result;
       setRestartPhase("restarting");
     } catch (error) {
