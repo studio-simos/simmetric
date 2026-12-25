@@ -281,6 +281,28 @@ impl JobHandle {
     pub fn close(self) {}
 }
 
+/// Force-terminate a spawned child and its descendants without relying on Job
+/// Object membership. Windows uses `taskkill /T /F` (the Job assign may have
+/// failed after the child already spawned grandchildren, WR-02); Unix kills
+/// the child directly.
+#[cfg(windows)]
+pub fn kill_child_tree(child: &mut Child) {
+    let pid = child.id().to_string();
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid, "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(not(windows))]
+pub fn kill_child_tree(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Spawn a Node child with its own process group and log redirection.
 pub fn spawn_sidecar(
     node: &Path,
@@ -322,8 +344,7 @@ pub fn spawn_sidecar(
     if let Some(job) = job {
         if let Err(err) = job.assign(&child) {
             let mut failed = child;
-            let _ = failed.kill();
-            let _ = failed.wait();
+            kill_child_tree(&mut failed);
             return Err(err);
         }
     }
@@ -342,8 +363,7 @@ pub fn spawn_and_wait(
     #[cfg(windows)]
     if let Some(job) = job {
         if let Err(err) = job.assign(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_child_tree(&mut child);
             return Err(err);
         }
     }

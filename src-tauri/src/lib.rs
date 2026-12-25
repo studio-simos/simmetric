@@ -415,8 +415,11 @@ fn boot(
     // job membership (D-07). On Unix this is a no-op.
     if let Some(job) = job.as_ref() {
         if let Err(err) = job.assign(&pgctl) {
-            let _ = pgctl.kill();
-            let _ = pgctl.wait();
+            // pg_ctl may already have spawned the postmaster before the job
+            // assignment failed; kill the wrapper's tree and any started
+            // postmaster so it cannot escape the shell (WR-02).
+            sidecars::kill_child_tree(&mut pgctl);
+            pg::terminate_started_postmaster(&dirs.pgdata);
             return Err(format!(
                 "could not assign pg_ctl to the process job object: {err}"
             ));
@@ -426,6 +429,8 @@ fn boot(
         .wait()
         .map_err(|err| format!("pg_ctl did not exit cleanly: {err}"))?;
     if !status.success() {
+        // A failed pg_ctl start can still leave a postmaster behind.
+        pg::terminate_started_postmaster(&dirs.pgdata);
         return Err(format!(
             "pg_ctl start failed (see {}). The bundled PostgreSQL layout at {} may be incomplete.",
             pg_log.display(),

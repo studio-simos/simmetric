@@ -769,6 +769,33 @@ fn kill_process(pid: i32) -> bool {
     ok != 0
 }
 
+/// Best-effort cleanup after a `pg_ctl start` failure: if a postmaster was
+/// already spawned for `pgdata` (for example before the Job Object assignment
+/// failed, WR-02), terminate it so it cannot outlive the shell. On Windows the
+/// recorded PID must still belong to `postgres.exe`. Returns `true` when a
+/// live postmaster was terminated.
+pub fn terminate_started_postmaster(pgdata: &Path) -> bool {
+    let Some(pid) = postmaster_pid(pgdata) else {
+        return false;
+    };
+    if !process_alive(pid) {
+        return false;
+    }
+    #[cfg(windows)]
+    if !process_is_postgres(pid) {
+        return false;
+    }
+    let _ = kill_process(pid);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if !process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 /* ───────────────────────────── auth guard ────────────────────────────── */
 
 /// Return the first `pg_hba.conf` rule line granting `trust` authentication.
@@ -1096,6 +1123,15 @@ mod tests {
 
         fs::write(dir.join("postmaster.pid"), "not-a-pid\n").unwrap();
         assert_eq!(postmaster_pid(&dir), None, "a malformed first line is not a pid");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminate_started_postmaster_ignores_absent_or_dead_pid() {
+        let dir = temp_dir("terminate-postmaster");
+        assert!(!terminate_started_postmaster(&dir));
+        fs::write(dir.join("postmaster.pid"), "2147483647\n").unwrap();
+        assert!(!terminate_started_postmaster(&dir));
         let _ = fs::remove_dir_all(&dir);
     }
 
