@@ -13,9 +13,16 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { ApiError, apiGet, apiPost } from "@/lib/api";
+import { ApiError, apiGet, apiPost, apiPut } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
-import { normalizeSystemEnv, type SystemEnvState } from "@/lib/system-env-normalize";
+import {
+  normalizeEnvUpdateResult,
+  normalizeSystemEnv,
+  type EnvUpdateResult,
+  type SystemEnvState,
+} from "@/lib/system-env-normalize";
+
+export type { EnvUpdateResult };
 
 /** Post-202 polling cadence and give-up deadline for the lightweight health read. */
 export const RESTART_POLL_INTERVAL_MS = 2000;
@@ -28,6 +35,31 @@ export function useSystemEnv(enabled = true) {
     queryFn: async () => normalizeSystemEnv(await apiGet<unknown>("/system/env")),
     enabled,
     staleTime: 30_000,
+  });
+}
+
+/** `PUT /system/env` — partial write of the editable allowlist (D-06). */
+export interface EnvUpdateInput {
+  updates: Record<string, string>;
+}
+
+/**
+ * The masked env editor write. A 200 whose body does not prove the write
+ * (`restartRequired: true`, boolean backup flag, non-empty key list) is not a
+ * success, so the mutation rejects with `env_update_unreadable` and the panel
+ * shows its fixed save error.
+ */
+export function useUpdateSystemEnv() {
+  const client = useQueryClient();
+  return useMutation<EnvUpdateResult, ApiError | Error, EnvUpdateInput>({
+    mutationFn: async (input) => {
+      const result = normalizeEnvUpdateResult(await apiPut<unknown>("/system/env", input));
+      if (result === null) throw new Error("env_update_unreadable");
+      return result;
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.systemEnv.all });
+    },
   });
 }
 

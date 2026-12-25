@@ -45,6 +45,13 @@ export interface SystemEnvState {
   entries: SystemEnvEntry[];
 }
 
+/** Strict 200 echo of `PUT /system/env` (D-06): never trust the payload. */
+export interface EnvUpdateResult {
+  updated: string[];
+  backupCreated: boolean;
+  restartRequired: true;
+}
+
 const DEPLOYMENT_MODES: readonly DeploymentModeValue[] = [
   "host-native",
   "docker",
@@ -135,4 +142,22 @@ export function normalizeSystemEnv(raw: unknown): SystemEnvState | null {
     editor,
     entries,
   };
+}
+
+/**
+ * Normalize the `PUT /system/env` success body strictly: `updated` must be a
+ * list of non-empty strings, `backupCreated` a boolean and `restartRequired`
+ * literally `true`. Anything else is unreadable (`null`) so the caller shows a
+ * fixed error instead of claiming a write that cannot be proven.
+ */
+export function normalizeEnvUpdateResult(raw: unknown): EnvUpdateResult | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const updatedRaw = record["updated"];
+  if (!Array.isArray(updatedRaw)) return null;
+  if (!updatedRaw.every((item) => typeof item === "string" && item.length > 0)) return null;
+  const backupCreated = record["backupCreated"];
+  if (typeof backupCreated !== "boolean") return null;
+  if (record["restartRequired"] !== true) return null;
+  return { updated: [...(updatedRaw as string[])], backupCreated, restartRequired: true };
 }
