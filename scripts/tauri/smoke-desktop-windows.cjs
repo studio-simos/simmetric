@@ -471,12 +471,44 @@ function requestGracefulClose(pid) {
 function requestCloseMainWindow(pid) {
   const script =
     `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; ` +
-    'if ($p) { [void]$p.CloseMainWindow() }';
+    "if ($p -and $p.CloseMainWindow()) { Write-Output 'closed' } else { exit 3 }";
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
     timeout: 30_000,
   });
-  return { ok: !result.error && result.status === 0, detail: (result.stderr || '').trim() };
+  const closed = !result.error && result.status === 0 && String(result.stdout || '').trim() === 'closed';
+  return { ok: closed, detail: (result.stderr || '').trim() };
+}
+
+function readPostmasterPid(pgdata) {
+  try {
+    const pid = Number(fs.readFileSync(path.join(pgdata, 'postmaster.pid'), 'utf8').split(/\r?\n/)[0]);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort forced cleanup for shell, sidecars and the app's PostgreSQL. */
+function cleanupShellProcesses(child, manifest) {
+  const pids = new Set();
+  if (child && Number.isInteger(child.pid)) pids.add(child.pid);
+  if (manifest) {
+    for (const pid of manifest.pids || []) pids.add(pid);
+    const postmaster = readPostmasterPid(manifest.pgdata);
+    if (postmaster) pids.add(postmaster);
+  }
+  for (const pid of pids) {
+    if (!isAlive(pid)) continue;
+    try {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+    } catch {
+      // Already gone.
+    }
+  }
 }
 
 async function runShellArm({ exePath, appDataRoot, timeoutMs, report, workDir, appLogPath }) {
@@ -578,15 +610,7 @@ async function runShellArm({ exePath, appDataRoot, timeoutMs, report, workDir, a
   );
 
   // ── orderly shutdown ────────────────────────────────────────────────
-  let postmasterPid = null;
-  try {
-    postmasterPid = Number(
-      fs.readFileSync(path.join(manifest.pgdata, 'postmaster.pid'), 'utf8').split(/\r?\n/)[0],
-    );
-    if (!Number.isInteger(postmasterPid) || postmasterPid <= 0) postmasterPid = null;
-  } catch {
-    postmasterPid = null;
-  }
+  const postmasterPid = readPostmasterPid(manifest.pgdata);
   const trackedPids = [child.pid, ...manifest.pids, postmasterPid].filter(
     (pid) => Number.isInteger(pid) && pid > 0,
   );
@@ -650,10 +674,10 @@ async function runRuntimeArm({ payloadRoot, workDir, report }) {
   // Test-only superuser password: memory -> temp --pwfile -> removed in
   // finally. It never reaches argv, logs or runtime.json.
   const password = crypto.randomBytes(24).toString('base64url');
-  fs.writeFileSync(pwfile, password, { mode: 0o600 });
   const env = pgEnv(payloadRoot);
   let started = false;
   let postmasterPid = null;
+  let port = null;
 
   const runSql = (sql) => {
     const result = spawnSync(psql, psqlArgs({ port, sql }), {
@@ -668,22 +692,15 @@ async function runRuntimeArm({ payloadRoot, workDir, report }) {
     return String(result.stdout || '').trim();
   };
 
-  let port = null;
   try {
+    fs.writeFileSync(pwfile, password, { mode: 0o600 });
     runChecked('initdb.exe', initdb, initdbArgs({ pgdata, shareDir, pwfile }), { env });
     report.pass('runtime-initdb', 'throwaway PostgreSQL 19 cluster initialised');
 
     port = await getFreePort();
     runChecked('pg_ctl.exe start', pgctl, pgCtlStartArgs({ pgdata, port, logFile: pgLog }), { env });
     started = true;
-    try {
-      postmasterPid = Number(
-        fs.readFileSync(path.join(pgdata, 'postmaster.pid'), 'utf8').split(/\r?\n/)[0],
-      );
-      if (!Number.isInteger(postmasterPid) || postmasterPid <= 0) postmasterPid = null;
-    } catch {
-      postmasterPid = null;
-    }
+    postmasterPid = readPostmasterPid(pgdata);
     const version = fs.readFileSync(path.join(pgdata, 'PG_VERSION'), 'utf8').trim();
     if (version !== PG_MAJOR) {
       report.fail('runtime-pg-start', `PG_VERSION is ${version}, expected ${PG_MAJOR}`);
@@ -768,8 +785,9 @@ async function runSmoke(opts) {
   try {
     const installer = locateInstaller(opts);
     report.pass('installer', path.basename(installer));
+    const installDir = opts.installDir ? path.resolve(opts.installDir) : undefined;
 
-    const install = spawnSync(installer, installerArgs(opts.installDir), {
+    const install = spawnSync(installer, installerArgs(installDir), {
       encoding: 'utf8',
       timeout: 600_000,
       windowsVerbatimArguments: true,
@@ -785,13 +803,13 @@ async function runSmoke(opts) {
       );
       return 1;
     }
-    report.pass('install', `silent install ${installerArgs(opts.installDir).join(' ')}`);
+    report.pass('install', `silent install ${installerArgs(installDir).join(' ')}`);
 
-    const expectedInstallRoot = opts.installDir
-      ? path.resolve(opts.installDir)
-      : process.env.LOCALAPPDATA
+    const expectedInstallRoot =
+      installDir ||
+      (process.env.LOCALAPPDATA
         ? path.join(process.env.LOCALAPPDATA, PRODUCT_NAME)
-        : null;
+        : null);
     if (!expectedInstallRoot) {
       report.fail('install-root', 'LOCALAPPDATA is not set; pass --install-dir');
       return 1;
@@ -826,20 +844,7 @@ async function runSmoke(opts) {
 
     // Clean up any forced-kill survivors before the runtime arm so its
     // process inventory is isolated.
-    if (child && isAlive(child.pid)) {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-        encoding: 'utf8',
-        timeout: 30_000,
-      });
-    }
-    for (const pid of shell.manifest ? shell.manifest.pids : []) {
-      if (isAlive(pid)) {
-        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
-          encoding: 'utf8',
-          timeout: 30_000,
-        });
-      }
-    }
+    cleanupShellProcesses(child, shell.manifest);
 
     await runRuntimeArm({ payloadRoot, workDir, report });
 
@@ -850,16 +855,7 @@ async function runSmoke(opts) {
     report.fail('smoke', error && error.message ? error.message : String(error));
     return 1;
   } finally {
-    if (child && isAlive(child.pid)) {
-      try {
-        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-          encoding: 'utf8',
-          timeout: 30_000,
-        });
-      } catch {
-        // Already gone.
-      }
-    }
+    cleanupShellProcesses(child, shell ? shell.manifest : null);
     try {
       fs.rmSync(workDir, { recursive: true, force: true });
     } catch {
