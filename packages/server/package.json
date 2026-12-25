@@ -4,7 +4,7 @@
   "private": true,
   "license": "AGPL-3.0-or-later",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && mkdir -p dist/templates && cp src/templates/*.json dist/templates/ && mkdir -p dist/__tests__/fixtures/dlp-eval && cp src/__tests__/fixtures/dlp-eval/* dist/__tests__/fixtures/dlp-eval/",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-build-assets.cjs",
     "dev": "tsx watch src/index.ts",
     "lint": "eslint src/",
     "typecheck": "tsc --noEmit",
