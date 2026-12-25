@@ -703,9 +703,12 @@ mod tests {
         assert_eq!(linux_args, vec![url.to_string()]);
 
         let windows = browser_command_for(TargetOs::Windows, url).expect("windows command");
+        // Compare against the same host resolution the command uses: on
+        // Windows the runner's ComSpec casing differs (system32 vs System32),
+        // so the canonical fallback literal is not a stable expectation.
         assert_eq!(
             windows.get_program(),
-            windows_cmd_program(None, None).to_string_lossy().as_ref()
+            resolved_cmd_program().to_string_lossy().as_ref()
         );
         let windows_args: Vec<String> = windows
             .get_args()

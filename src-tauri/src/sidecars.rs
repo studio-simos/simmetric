@@ -594,8 +594,20 @@ mod tests {
         assert_eq!(env["COLLECTOR_URL"], "http://127.0.0.1:31002");
         assert_eq!(env["SIM_INSTANCE_NONCE"], "nonce-abc");
         assert_eq!(env["HF_ALLOW_REMOTE_MODELS"], "false");
-        assert!(env["RRF_NATIVE_PATH"].ends_with("server/native/rrf.node"));
-        assert!(env["OCR_TESSDATA_PATH"].ends_with("server/assets/ocr/tessdata"));
+        // Path::ends_with compares components, so the same assertions hold
+        // with the `\` separators Windows produces.
+        assert!(
+            Path::new(&env["RRF_NATIVE_PATH"])
+                .ends_with(Path::new("server").join("native").join("rrf.node"))
+        );
+        assert!(
+            Path::new(&env["OCR_TESSDATA_PATH"]).ends_with(
+                Path::new("server")
+                    .join("assets")
+                    .join("ocr")
+                    .join("tessdata")
+            )
+        );
 
         // The shared child env never carries the DSN; only the server spec gets
         // it (scoped in lib.rs), so the collector and Nitro cannot reach the DB.
