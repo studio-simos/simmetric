@@ -60,10 +60,19 @@ const baseEntries = [
   { key: "upload_draft_reaper_cron", value: "0 3 * * *", readOnly: false },
 ];
 
+const HOST_NATIVE_ENV = {
+  deployment: { mode: "host-native", supervision: { supervised: true, restart: "available" } },
+  editor: { writable: true, fileName: ".env" },
+  entries: [],
+};
+
 function respond(fixture: Fixture) {
   let settingsReads = 0;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     if (String(url).endsWith("/auth/me")) return Promise.resolve(json(ADMIN));
+    if (String(url).endsWith("/system/env") && (init?.method ?? "GET") === "GET") {
+      return Promise.resolve(json(HOST_NATIVE_ENV));
+    }
     if (String(url).endsWith("/system/settings") && init?.method === "PUT") {
       const answer = fixture.onSave?.() ?? {
         body: { updated: [{ key: "x" }], rejected: [] },
