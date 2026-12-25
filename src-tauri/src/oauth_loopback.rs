@@ -28,6 +28,8 @@ use std::time::Duration;
 
 use tauri::Manager;
 
+use crate::platform::TargetOs;
+
 /// Fixed loopback port owned by the Tauri shell (D-14).
 pub const OAUTH_LOOPBACK_PORT: u16 = 17421;
 
@@ -74,6 +76,110 @@ pub fn validate_browser_url(url: &str) -> bool {
         }
         Err(_) => false,
     }
+}
+
+/// Windows `CREATE_NO_WINDOW` creation flag (0x0800_0000).
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// True when `url` contains a cmd.exe percent-variable reference such as
+/// `%PATH%`. Percent-encoded hex escapes (`%20`, `%2F`) are not references:
+/// the first character after `%` must be an ASCII letter or underscore.
+pub fn url_has_cmd_env_reference(url: &str) -> bool {
+    let bytes = url.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let first = index + 1;
+            if first < bytes.len()
+                && (bytes[first].is_ascii_alphabetic() || bytes[first] == b'_')
+            {
+                let mut end = first + 1;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                if end < bytes.len() && bytes[end] == b'%' {
+                    return true;
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+/// A pure browser invocation plan for `os`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserInvocation {
+    pub program: &'static str,
+    pub args: Vec<String>,
+    /// Windows raw command-line token for the URL (double-quoted so `&` and
+    /// `=` survive cmd.exe parsing without becoming command separators).
+    pub raw_args: Vec<String>,
+    /// Windows creation flags (`CREATE_NO_WINDOW`); `None` on Linux.
+    pub creation_flags: Option<u32>,
+}
+
+/// Build the per-OS browser invocation.
+///
+/// Linux keeps `xdg-open <url>`. Windows uses `cmd /C start "" "<url>"`; cmd
+/// expands `%VAR%` even inside quotes, so a URL with a percent-variable
+/// reference is rejected before the command is constructed (D-08).
+pub fn browser_invocation_for(os: TargetOs, url: &str) -> Result<BrowserInvocation, String> {
+    match os {
+        TargetOs::Linux => Ok(BrowserInvocation {
+            program: "xdg-open",
+            args: vec![url.to_string()],
+            raw_args: Vec::new(),
+            creation_flags: None,
+        }),
+        TargetOs::Windows => {
+            if url_has_cmd_env_reference(url) {
+                return Err(
+                    "browser command rejected: URL contains a cmd environment-variable reference"
+                        .to_string(),
+                );
+            }
+            Ok(BrowserInvocation {
+                program: "cmd",
+                args: vec!["/C".to_string(), "start".to_string(), String::new()],
+                raw_args: vec![format!("\"{url}\"")],
+                creation_flags: Some(CREATE_NO_WINDOW),
+            })
+        }
+    }
+}
+
+/// Build the browser `Command` for `os` with null stdio.
+pub fn browser_command_for(os: TargetOs, url: &str) -> Result<Command, String> {
+    let invocation = browser_invocation_for(os, url)?;
+    let mut cmd = Command::new(invocation.program);
+    cmd.args(&invocation.args);
+    for raw in &invocation.raw_args {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(raw);
+        }
+        #[cfg(not(windows))]
+        {
+            // Non-Windows builds have no `raw_arg`; keep the token observable
+            // for the pure tests while the Windows target uses `raw_arg` above.
+            cmd.arg(raw);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(flags) = invocation.creation_flags {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(flags);
+    }
+    #[cfg(not(windows))]
+    let _ = invocation.creation_flags;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(cmd)
 }
 
 /// Rewrite the sidecar's relative redirect onto the current Nitro origin.
@@ -301,8 +407,9 @@ pub fn oauth_loopback_ready(
 }
 
 /// Open a validated provider consent URL in the system browser. Only the app
-/// window may call it, only http/https URLs with a host are accepted, and
-/// `xdg-open` receives the URL as an argument array (never a shell string).
+/// window may call it, only http/https URLs with a host are accepted, and the
+/// per-OS builder (D-08) supplies the opener: `xdg-open` on Linux and
+/// `cmd /C start "" "<url>"` with raw-arg quoting on Windows.
 #[tauri::command]
 pub fn open_system_browser(
     app: tauri::AppHandle,
@@ -313,11 +420,7 @@ pub fn open_system_browser(
     if !validate_browser_url(&url) {
         return Err("browser command rejected: URL is not an allowed http(s) address".to_string());
     }
-    Command::new("xdg-open")
-        .arg(&url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    browser_command_for(TargetOs::current(), &url)?
         .spawn()
         .map(|_| ())
         .map_err(|_| "could not open the system browser".to_string())
@@ -443,5 +546,86 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn url_has_cmd_env_reference_matches_variables_but_not_percent_escapes() {
+        assert!(url_has_cmd_env_reference("https://example.com/?q=%PATH%"));
+        assert!(url_has_cmd_env_reference(
+            "https://example.com/%SystemRoot%/x"
+        ));
+        assert!(url_has_cmd_env_reference("https://example.com/%_FOO1%"));
+        assert!(!url_has_cmd_env_reference("https://example.com/a%20b?x=%2F"));
+        assert!(!url_has_cmd_env_reference("https://example.com/?q=100%25"));
+        assert!(!url_has_cmd_env_reference(
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y"
+        ));
+    }
+
+    #[test]
+    fn browser_invocation_for_linux_keeps_xdg_open_with_the_url_argument() {
+        let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y%20z";
+        let invocation = browser_invocation_for(TargetOs::Linux, url).expect("linux invocation");
+        assert_eq!(invocation.program, "xdg-open");
+        assert_eq!(invocation.args, vec![url.to_string()]);
+        assert!(invocation.raw_args.is_empty());
+        assert_eq!(invocation.creation_flags, None);
+    }
+
+    #[test]
+    fn browser_invocation_for_windows_uses_cmd_start_raw_arg_and_no_window() {
+        let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y%20z";
+        let invocation =
+            browser_invocation_for(TargetOs::Windows, url).expect("windows invocation");
+        assert_eq!(invocation.program, "cmd");
+        assert_eq!(invocation.args, vec!["/C", "start", ""]);
+        assert_eq!(invocation.raw_args, vec![format!("\"{url}\"")]);
+        assert_eq!(invocation.creation_flags, Some(CREATE_NO_WINDOW));
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[test]
+    fn browser_invocation_for_windows_rejects_cmd_env_references() {
+        let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=%PATH%";
+        let err = browser_invocation_for(TargetOs::Windows, url).expect_err("must reject");
+        assert!(err.contains("rejected"), "{err}");
+        assert!(browser_command_for(TargetOs::Windows, url).is_err());
+    }
+
+    #[test]
+    fn browser_command_for_builds_the_per_os_program_and_arguments() {
+        let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y%20z";
+
+        let linux = browser_command_for(TargetOs::Linux, url).expect("linux command");
+        assert_eq!(linux.get_program(), "xdg-open");
+        let linux_args: Vec<String> = linux
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(linux_args, vec![url.to_string()]);
+
+        let windows = browser_command_for(TargetOs::Windows, url).expect("windows command");
+        assert_eq!(windows.get_program(), "cmd");
+        let windows_args: Vec<String> = windows
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            windows_args
+                .iter()
+                .take(3)
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["/C", "start", ""]
+        );
+    }
+
+    #[test]
+    fn validate_browser_url_still_rejects_controls_after_the_builder_split() {
+        assert!(!validate_browser_url("https://example.com/\u{0001}"));
+        assert!(!validate_browser_url("https://example.com/a b"));
+        assert!(!validate_browser_url("ftp://example.com/file"));
+        assert!(browser_command_for(TargetOs::Linux, "https://example.com/?a=1&b=2").is_ok());
+        assert!(browser_command_for(TargetOs::Windows, "https://example.com/?a=1&b=2").is_ok());
     }
 }

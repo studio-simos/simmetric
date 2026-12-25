@@ -220,7 +220,7 @@ mod tests {
         assert!(schema_engine(&runtime).expect("empty dir").is_none());
 
         let cmd = migrate_command(
-            Path::new("/runtime/simmetric-node"),
+            Path::new("simmetric-node"),
             &runtime,
             "postgresql://simmetricchat:secret@127.0.0.1:55432/simmetricchat",
         )
@@ -253,15 +253,16 @@ mod tests {
         write_engine(&runtime, "schema-engine-debian-openssl-3.0.x");
         let dsn = "postgresql://simmetricchat:hunter2@127.0.0.1:55432/simmetricchat";
 
-        let cmd = migrate_command(Path::new("/runtime/simmetric-node"), &runtime, dsn)
+        let cmd = migrate_command(Path::new("simmetric-node"), &runtime, dsn)
             .expect("migrate command");
 
         let argv: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect();
+        let expected_cli = prisma_cli(&runtime).to_string_lossy().to_string();
         assert!(
-            argv.iter().any(|a| a.ends_with("prisma/build/index.js")),
+            argv.iter().any(|a| a.as_str() == expected_cli.as_str()),
             "runs the shipped CLI: {argv:?}"
         );
         assert!(argv.iter().any(|a| a == "migrate"));
@@ -272,7 +273,8 @@ mod tests {
         );
         assert_eq!(env_value(&cmd, "DATABASE_URL").as_deref(), Some(dsn));
         let expected_engine = runtime
-            .join("prisma-engine/schema-engine-debian-openssl-3.0.x")
+            .join("prisma-engine")
+            .join("schema-engine-debian-openssl-3.0.x")
             .to_string_lossy()
             .to_string();
         assert_eq!(
@@ -294,9 +296,10 @@ mod tests {
 
     #[test]
     fn seed_script_is_the_compiled_prisma_seed() {
+        let root = Path::new("runtime-server");
         assert_eq!(
-            seed_script(Path::new("/runtime/server")),
-            PathBuf::from("/runtime/server/dist/prisma/seed.js")
+            seed_script(root),
+            root.join("dist").join("prisma").join("seed.js")
         );
     }
 
@@ -305,10 +308,10 @@ mod tests {
         let runtime = temp_runtime("seed");
         assert!(
             seed_command(
-                Path::new("/runtime/simmetric-node"),
+                Path::new("simmetric-node"),
                 &runtime,
                 "postgresql://simmetricchat:secret@127.0.0.1:55432/simmetricchat",
-                Path::new("/data/bootstrap"),
+                &runtime.join("bootstrap"),
             )
             .is_none(),
             "no seed.js means no seed command"
@@ -319,11 +322,12 @@ mod tests {
         fs::write(seed_dir.join("seed.js"), b"// seed").unwrap();
 
         let dsn = "postgresql://simmetricchat:hunter2@127.0.0.1:55432/simmetricchat";
+        let bootstrap = runtime.join("bootstrap");
         let cmd = seed_command(
-            Path::new("/runtime/simmetric-node"),
+            Path::new("simmetric-node"),
             &runtime,
             dsn,
-            Path::new("/data/bootstrap"),
+            &bootstrap,
         )
         .expect("seed command");
 
@@ -331,8 +335,9 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect();
+        let expected_seed = seed_script(&runtime).to_string_lossy().to_string();
         assert!(
-            argv.iter().any(|a| a.ends_with("dist/prisma/seed.js")),
+            argv.iter().any(|a| a.as_str() == expected_seed.as_str()),
             "runs the compiled seed: {argv:?}"
         );
         assert!(
@@ -340,8 +345,32 @@ mod tests {
             "the secret never reaches argv"
         );
         assert_eq!(env_value(&cmd, "NODE_ENV").as_deref(), Some("production"));
-        assert_eq!(env_value(&cmd, "SIM_BOOTSTRAP_DIR").as_deref(), Some("/data/bootstrap"));
+        let bootstrap_str = bootstrap.to_string_lossy().to_string();
+        assert_eq!(
+            env_value(&cmd, "SIM_BOOTSTRAP_DIR").as_deref(),
+            Some(bootstrap_str.as_str())
+        );
         assert_eq!(env_value(&cmd, "DATABASE_URL").as_deref(), Some(dsn));
+        let _ = fs::remove_dir_all(&runtime);
+    }
+
+    #[test]
+    fn schema_engine_finds_the_windows_engine_binary() {
+        let runtime = temp_runtime("windows");
+        write_engine(&runtime, "schema-engine-windows.exe");
+
+        let found = schema_engine(&runtime).expect("resolve").expect("one match");
+        assert!(
+            found.ends_with("schema-engine-windows.exe"),
+            "resolved path ends with the Windows engine name: {}",
+            found.display()
+        );
+        assert_eq!(
+            found,
+            runtime
+                .join("prisma-engine")
+                .join("schema-engine-windows.exe")
+        );
         let _ = fs::remove_dir_all(&runtime);
     }
 }

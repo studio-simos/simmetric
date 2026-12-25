@@ -17,6 +17,8 @@ use rand::TryRngCore;
 
 use std::path::Path;
 
+use crate::platform::TargetOs;
+
 /// Keyring service name.
 pub const KEYRING_SERVICE: &str = "simmetric-chat";
 
@@ -49,15 +51,39 @@ pub enum SecretError {
     },
 }
 
+/// OS-aware guidance for an unavailable keyring (D-08). Both variants keep
+/// the fail-closed sentence: Simmetric Chat never falls back to plaintext.
+pub fn keyring_guidance_for(os: TargetOs) -> &'static str {
+    match os {
+        TargetOs::Linux => {
+            "Start the Secret Service (GNOME Keyring or KWallet) and retry; \
+             Simmetric Chat never falls back to a plaintext file"
+        }
+        TargetOs::Windows => {
+            "Make sure Windows Credential Manager is available in the current user session \
+             and retry; Simmetric Chat never falls back to a plaintext file"
+        }
+    }
+}
+
+/// Fallback boot-log hint for `os` when no data root could be resolved.
+fn boot_log_hint_for(os: TargetOs, data_root: Option<&Path>) -> String {
+    match data_root {
+        Some(root) => crate::paths::log_path(root, "desktop.log")
+            .display()
+            .to_string(),
+        None => match os {
+            TargetOs::Linux => "~/.local/share/simmetric-chat/logs/desktop.log".to_string(),
+            TargetOs::Windows => "%APPDATA%\\simmetric-chat\\logs\\desktop.log".to_string(),
+        },
+    }
+}
+
 /// Where the boot error is recorded, named in the fail-closed message so the
 /// user has somewhere actionable to look.
 fn boot_log_hint() -> String {
-    match crate::paths::data_root() {
-        Ok(root) => crate::paths::log_path(&root, "desktop.log")
-            .display()
-            .to_string(),
-        Err(_) => "~/.local/share/simmetric-chat/logs/desktop.log".to_string(),
-    }
+    let root = crate::paths::data_root().ok();
+    boot_log_hint_for(TargetOs::current(), root.as_deref())
 }
 
 impl std::fmt::Display for SecretError {
@@ -65,10 +91,9 @@ impl std::fmt::Display for SecretError {
         match self {
             SecretError::KeyringUnavailable { service, detail } => write!(
                 f,
-                "System keyring unavailable for service '{service}': {detail}. \
-                 Start the Secret Service (GNOME Keyring or KWallet) and retry; \
-                 Simmetric Chat never falls back to a plaintext file. \
+                "System keyring unavailable for service '{service}': {detail}. {}. \
                  Boot log: {}",
+                keyring_guidance_for(TargetOs::current()),
                 boot_log_hint()
             ),
             SecretError::Random(message) => {
@@ -299,6 +324,35 @@ fn parse_vapid_pair(json: &str) -> Result<(String, String), String> {
     Ok((public_key.to_string(), private_key.to_string()))
 }
 
+/// Environment variables the bundled Node VAPID generator inherits per OS
+/// (D-08). Only OS variables; never a secret.
+fn vapid_env_keys_for(os: TargetOs) -> &'static [&'static str] {
+    match os {
+        TargetOs::Linux => &["PATH", "HOME", "TMPDIR"],
+        TargetOs::Windows => &[
+            "PATH",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+        ],
+    }
+}
+
+/// Build the allowlisted VAPID generator environment from `lookup`, keeping
+/// the allowlist order.
+fn vapid_env_from<F>(os: TargetOs, lookup: F) -> Vec<(&'static str, std::ffi::OsString)>
+where
+    F: Fn(&str) -> Option<std::ffi::OsString>,
+{
+    vapid_env_keys_for(os)
+        .iter()
+        .filter_map(|&key| lookup(key).map(|value| (key, value)))
+        .collect()
+}
+
 /// Generate a fresh VAPID pair with the bundled Node runtime and the server's
 /// existing `web-push` dependency (no new dependency, no network). Runs only
 /// when the keyring has no complete pair.
@@ -307,21 +361,22 @@ fn generate_vapid_keys_with_node(
     server_dir: &Path,
 ) -> Result<(String, String), SecretError> {
     const SCRIPT: &str = r#"const { generateVAPIDKeys } = require(require.resolve("web-push", { paths: [process.cwd()] })); process.stdout.write(JSON.stringify(generateVAPIDKeys()));"#;
-    let output = std::process::Command::new(node)
-        .arg("-e")
+    let mut cmd = std::process::Command::new(node);
+    cmd.arg("-e")
         .arg(SCRIPT)
         .current_dir(server_dir)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", std::env::var_os("HOME").unwrap_or_default())
-        .env("TMPDIR", std::env::var_os("TMPDIR").unwrap_or_default())
-        .output()
-        .map_err(|err| SecretError::VapidProvisioning {
-            detail: format!(
-                "could not run the bundled Node runtime at {}: {err}",
-                node.display()
-            ),
-        })?;
+        .env_clear();
+    for (key, value) in vapid_env_from(TargetOs::current(), |key| {
+        Some(std::env::var_os(key).unwrap_or_default())
+    }) {
+        cmd.env(key, value);
+    }
+    let output = cmd.output().map_err(|err| SecretError::VapidProvisioning {
+        detail: format!(
+            "could not run the bundled Node runtime at {}: {err}",
+            node.display()
+        ),
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(SecretError::VapidProvisioning {
@@ -524,6 +579,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn keyring_error_names_the_service_secret_service_and_log_path() {
         let err = SecretError::KeyringUnavailable {
@@ -547,5 +603,91 @@ mod tests {
             message.contains("plaintext"),
             "states there is no plaintext fallback: {message}"
         );
+    }
+
+    #[test]
+    fn keyring_guidance_is_os_aware_and_fail_closed() {
+        let linux = keyring_guidance_for(TargetOs::Linux);
+        assert!(linux.contains("Secret Service"), "{linux}");
+        assert!(linux.contains("GNOME Keyring"), "{linux}");
+        assert!(linux.contains("KWallet"), "{linux}");
+        assert!(linux.contains("plaintext"), "{linux}");
+
+        let windows = keyring_guidance_for(TargetOs::Windows);
+        assert!(windows.contains("Credential Manager"), "{windows}");
+        assert!(windows.contains("current user session"), "{windows}");
+        assert!(windows.contains("plaintext"), "{windows}");
+        assert!(!windows.contains("GNOME Keyring"), "{windows}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keyring_error_on_windows_names_credential_manager() {
+        let err = SecretError::KeyringUnavailable {
+            service: KEYRING_SERVICE,
+            detail: "the credential store could not be reached".to_string(),
+        };
+        let message = err.to_string();
+        assert!(message.contains("Credential Manager"), "{message}");
+        assert!(message.contains("plaintext"), "{message}");
+        assert!(message.contains("desktop.log"), "{message}");
+    }
+
+    #[test]
+    fn boot_log_hint_is_os_appropriate_and_prefers_a_resolved_root() {
+        assert_eq!(
+            boot_log_hint_for(TargetOs::Linux, None),
+            "~/.local/share/simmetric-chat/logs/desktop.log"
+        );
+        assert_eq!(
+            boot_log_hint_for(TargetOs::Windows, None),
+            "%APPDATA%\\simmetric-chat\\logs\\desktop.log"
+        );
+        let root = Path::new("/data/simmetric-chat");
+        assert_eq!(
+            boot_log_hint_for(TargetOs::Windows, Some(root)),
+            crate::paths::log_path(root, "desktop.log")
+                .display()
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn vapid_generator_env_is_os_aware_and_never_carries_secrets() {
+        assert_eq!(
+            vapid_env_keys_for(TargetOs::Linux),
+            &["PATH", "HOME", "TMPDIR"]
+        );
+        let windows = vapid_env_keys_for(TargetOs::Windows);
+        for key in [
+            "PATH",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+        ] {
+            assert!(windows.contains(&key), "Windows VAPID env missing {key}");
+        }
+        for secret in [
+            "JWT_SECRET",
+            "COLLECTOR_SECRET",
+            "ENCRYPTION_KEY",
+            "API_KEY_HMAC_SECRET",
+            "VAPID_PUBLIC_KEY",
+            "VAPID_PRIVATE_KEY",
+            "PGPASSWORD",
+            "DATABASE_URL",
+        ] {
+            assert!(!windows.contains(&secret));
+            assert!(!vapid_env_keys_for(TargetOs::Linux).contains(&secret));
+        }
+
+        let env = vapid_env_from(TargetOs::Windows, |key| {
+            Some(std::ffi::OsString::from(format!("value-{key}")))
+        });
+        let names: Vec<&str> = env.iter().map(|(key, _)| *key).collect();
+        assert_eq!(names, windows.to_vec());
     }
 }
