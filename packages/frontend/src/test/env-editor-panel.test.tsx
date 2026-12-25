@@ -271,4 +271,22 @@ describe("EnvEditorPanel", () => {
     );
     expect(screen.queryByText(/Environment saved/)).toBeNull();
   });
+
+  it("a 200 with an empty updated list is an error, not a success (WR-01)", async () => {
+    stubFetch({
+      putReply: {
+        status: 200,
+        body: { updated: [], backupCreated: true, restartRequired: true },
+      },
+    });
+    renderPanel();
+
+    await typeAndSave();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The environment file could not be saved.",
+    );
+    expect(screen.queryByText(/Environment saved/)).toBeNull();
+    // The draft is not discarded on a failed write: the input still holds it.
+    expect(screen.getByLabelText("LOG_LEVEL")).toHaveValue("debug");
+  });
 });

@@ -154,7 +154,9 @@ export function normalizeEnvUpdateResult(raw: unknown): EnvUpdateResult | null {
   const record = asRecord(raw);
   if (!record) return null;
   const updatedRaw = record["updated"];
-  if (!Array.isArray(updatedRaw)) return null;
+  // A 200 proves the write only through a NON-EMPTY key list: `[].every(...)`
+  // is `true`, so the length guard must come before the element check.
+  if (!Array.isArray(updatedRaw) || updatedRaw.length === 0) return null;
   if (!updatedRaw.every((item) => typeof item === "string" && item.length > 0)) return null;
   const backupCreated = record["backupCreated"];
   if (typeof backupCreated !== "boolean") return null;
