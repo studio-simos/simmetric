@@ -122,10 +122,21 @@ for (const handler of [
 }
 assert.match(
   libRs,
-  /nitro_env\.push\s*\(\s*\(\s*"SIM_DESKTOP"\s*,\s*"1"\.to_string\s*\(\s*\)\s*\)\s*\)/,
-  'lib.rs must push SIM_DESKTOP=1 onto the Nitro child env',
+  /sidecars::apply_desktop_marker\s*\(\s*&mut\s+nitro_env\s*\)/,
+  'lib.rs must apply the SIM_DESKTOP=1 desktop marker to the Nitro child env',
 );
-console.log('PASS (d) lib.rs registers the three handlers and pushes SIM_DESKTOP=1 to Nitro');
+assert.match(
+  libRs,
+  /sidecars::apply_desktop_marker\s*\(\s*&mut\s+server_env\s*\)/,
+  'lib.rs must apply the SIM_DESKTOP=1 desktop marker to the server child env',
+);
+const sidecarsRs = read('src-tauri', 'src', 'sidecars.rs');
+assert.match(
+  sidecarsRs,
+  /pub fn apply_desktop_marker[\s\S]{0,300}?env\.push\s*\(\s*\(\s*"SIM_DESKTOP"\s*,\s*"1"\.to_string\s*\(\s*\)\s*\)\s*\)/,
+  'sidecars.rs apply_desktop_marker must push SIM_DESKTOP=1 onto the sidecar env',
+);
+console.log('PASS (d) lib.rs registers the three handlers and applies SIM_DESKTOP=1 to server/Nitro');
 
 /* ── (e) session.rs guards the origin and validates the token shape ────── */
 
