@@ -23,6 +23,22 @@ describe("normalizeSettingsEntries", () => {
     ]);
   });
 
+  it("porta envShadowedByDb solo quando il server lo segnala vero", () => {
+    const entries = normalizeSettingsEntries([
+      { key: "LLM_TIMEOUT", value: "30", readOnly: false, envOverridden: true, envShadowedByDb: true },
+      { key: "ALLOW_REGISTRATION", value: "", readOnly: false, envOverridden: true },
+    ]);
+
+    expect(entries[0]).toEqual({
+      key: "LLM_TIMEOUT",
+      value: "30",
+      readOnly: false,
+      envOverridden: true,
+      envShadowedByDb: true,
+    });
+    expect(entries[1]?.envShadowedByDb).toBeUndefined();
+  });
+
   it("scarta una voce senza chiave", () => {
     expect(normalizeSettingsEntries([{ value: "x" }, null, "nope"])).toEqual([]);
   });

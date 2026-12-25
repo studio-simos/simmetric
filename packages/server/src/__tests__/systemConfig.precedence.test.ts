@@ -11,9 +11,9 @@
  *   2. readonly     + ENV present + no DB row  → env value,  readOnly:true
  *   3. readonly     + no ENV     + DB row     → CONFIG_DEFAULTS ?? "" (DB ignored!), readOnly:true
  *   4. readonly     + no ENV     + no DB row  → CONFIG_DEFAULTS ?? "", readOnly:true
- *   5. non-readonly + ENV present + non-empty DB row → DB value, readOnly:false, envOverridden:true
- *   5b. non-readonly + ENV present + empty DB sentinel → env value, readOnly:false, no flag (WR-03)
- *   6. non-readonly + ENV present + no DB row  → env value,  readOnly:false, no flag (WR-03)
+ *   5. non-readonly + ENV present + non-empty DB row → DB value, readOnly:false, envOverridden:true, envShadowedByDb:true
+ *   5b. non-readonly + ENV present + empty DB sentinel → env value, readOnly:false, envOverridden:true (presence), no envShadowedByDb (WR-02/WR-03)
+ *   6. non-readonly + ENV present + no DB row  → env value,  readOnly:false, envOverridden:true (presence), no envShadowedByDb
  *   7. non-readonly + no ENV     + DB row     → DB value,   readOnly:false, no flag
  *   8. non-readonly + no ENV     + no DB row  → CONFIG_DEFAULTS, readOnly:false, no flag
  *
@@ -99,7 +99,13 @@ function freshSystemConfig() {
 }
 
 function findEntry(
-  settings: Array<{ key: string; value?: string; readOnly?: boolean; envOverridden?: boolean }>,
+  settings: Array<{
+    key: string;
+    value?: string;
+    readOnly?: boolean;
+    envOverridden?: boolean;
+    envShadowedByDb?: boolean;
+  }>,
   key: string,
 ) {
   const entry = settings.find((s) => s.key === key);
@@ -202,7 +208,7 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
     expect(entry.readOnly).toBe(true);
   });
 
-  it("Case 5: non-readonly + ENV present + DB row → DB value wins, envOverridden:true", async () => {
+  it("Case 5: non-readonly + ENV present + DB row → DB value wins, envOverridden + envShadowedByDb", async () => {
     scMockFindMany.mockResolvedValue([
       { key: LLM_KEY, value: "db-provider-wins" },
     ]);
@@ -213,16 +219,18 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
 
     expect(entry.value).toBe("db-provider-wins"); // D-04: DB > ENV
     expect(entry.readOnly).toBe(false);
-    expect(entry.envOverridden).toBe(true); // flag present: ineffective env var exists
+    expect(entry.envOverridden).toBe(true); // presence flag: env var exists
+    expect(entry.envShadowedByDb).toBe(true); // env var is currently ineffective
     expect(Object.keys(entry).sort()).toEqual([
       "envOverridden",
+      "envShadowedByDb",
       "key",
       "readOnly",
       "value",
-    ]); // payload shape pin (flag rides only when set)
+    ]); // payload shape pin (flags ride only when set)
   });
 
-  it("Case 5b (WR-03): non-readonly + ENV present + empty-sentinel DB row → ENV wins, no envOverridden flag", async () => {
+  it("Case 5b (WR-02/WR-03): non-readonly + ENV present + empty-sentinel DB row → ENV wins, presence flag only", async () => {
     scMockFindMany.mockResolvedValue([{ key: LLM_KEY, value: "" }]);
     process.env[LLM_KEY] = "env-wins-over-sentinel";
 
@@ -231,10 +239,11 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
 
     expect(entry.value).toBe("env-wins-over-sentinel"); // empty sentinel falls through to ENV
     expect(entry.readOnly).toBe(false);
-    expect(entry.envOverridden).toBeUndefined();
+    expect(entry.envOverridden).toBe(true); // presence contract: env var exists
+    expect(entry.envShadowedByDb).toBeUndefined(); // ENV is in effect, not shadowed
   });
 
-  it("Case 6 (WR-03): non-readonly + ENV present + no DB row → env value acts as default, no envOverridden flag", async () => {
+  it("Case 6 (WR-02): non-readonly + ENV present + no DB row → env value acts as default, presence flag only", async () => {
     scMockFindMany.mockResolvedValue([]);
     process.env[LLM_KEY] = "env-acts-as-default";
 
@@ -243,7 +252,47 @@ describe("systemConfig.precedence — 8-case matrix (D-04/D-05)", () => {
 
     expect(entry.value).toBe("env-acts-as-default");
     expect(entry.readOnly).toBe(false);
-    expect(entry.envOverridden).toBeUndefined();
+    expect(entry.envOverridden).toBe(true); // presence contract: env var exists
+    expect(entry.envShadowedByDb).toBeUndefined();
+  });
+
+  it("ALLOW_REGISTRATION empty-sentinel + ENV still reports the env gate (WR-02)", async () => {
+    const ORIGINAL_ALLOW = process.env["ALLOW_REGISTRATION"];
+    try {
+      scMockFindMany.mockResolvedValue([{ key: "ALLOW_REGISTRATION", value: "" }]);
+      process.env["ALLOW_REGISTRATION"] = "false";
+
+      const { getAllSettings } = freshSystemConfig();
+      const entry = findEntry(await getAllSettings(), "ALLOW_REGISTRATION");
+
+      // The registration route treats process.env.ALLOW_REGISTRATION as
+      // authoritative even with a DB row; the UI gate must still see the env
+      // presence when the DB row is the empty sentinel.
+      expect(entry.value).toBe("false");
+      expect(entry.envOverridden).toBe(true);
+      expect(entry.envShadowedByDb).toBeUndefined();
+    } finally {
+      if (ORIGINAL_ALLOW === undefined) delete process.env["ALLOW_REGISTRATION"];
+      else process.env["ALLOW_REGISTRATION"] = ORIGINAL_ALLOW;
+    }
+  });
+
+  it("ALLOW_REGISTRATION non-empty DB row + ENV reports both presence and shadowing (WR-02)", async () => {
+    const ORIGINAL_ALLOW = process.env["ALLOW_REGISTRATION"];
+    try {
+      scMockFindMany.mockResolvedValue([{ key: "ALLOW_REGISTRATION", value: "true" }]);
+      process.env["ALLOW_REGISTRATION"] = "false";
+
+      const { getAllSettings } = freshSystemConfig();
+      const entry = findEntry(await getAllSettings(), "ALLOW_REGISTRATION");
+
+      expect(entry.value).toBe("true");
+      expect(entry.envOverridden).toBe(true);
+      expect(entry.envShadowedByDb).toBe(true);
+    } finally {
+      if (ORIGINAL_ALLOW === undefined) delete process.env["ALLOW_REGISTRATION"];
+      else process.env["ALLOW_REGISTRATION"] = ORIGINAL_ALLOW;
+    }
   });
 
   it("Case 7: non-readonly + no ENV + DB row → DB value, flag omitted (toBeUndefined)", async () => {

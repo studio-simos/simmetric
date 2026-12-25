@@ -235,7 +235,7 @@ export function RuntimeParamsPanel() {
                   >
                     {t(`settings.runtimeParams.${key}.description`)}
                   </p>
-                  {entry?.envOverridden ? (
+                  {entry?.envShadowedByDb ? (
                     <p className="min-w-0 break-words text-xs text-muted-foreground">
                       {t("settings.runtimeParams.envOverridden")}
                     </p>

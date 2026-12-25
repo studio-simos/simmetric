@@ -23,6 +23,7 @@ interface Entry {
   value: string;
   readOnly?: boolean;
   envOverridden?: boolean;
+  envShadowedByDb?: boolean;
 }
 
 interface Reply {
@@ -270,9 +271,17 @@ describe("RuntimeParamsPanel", () => {
     },
   );
 
-  it("envOverridden entries show their note", async () => {
+  it("envShadowedByDb entries show the stored-value-precedence note", async () => {
     stubFetch({
-      entries: [{ key: "LLM_TIMEOUT", value: "30", readOnly: false, envOverridden: true }],
+      entries: [
+        {
+          key: "LLM_TIMEOUT",
+          value: "30",
+          readOnly: false,
+          envOverridden: true,
+          envShadowedByDb: true,
+        },
+      ],
     });
     renderPanel();
 
@@ -281,6 +290,20 @@ describe("RuntimeParamsPanel", () => {
         "An environment variable is also set; the stored value takes precedence.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("presence-only envOverridden (empty sentinel + ENV in effect) does not claim the stored value wins (WR-02)", async () => {
+    stubFetch({
+      entries: [{ key: "LLM_TIMEOUT", value: "30", readOnly: false, envOverridden: true }],
+    });
+    renderPanel();
+
+    expect(await screen.findByLabelText("LLM_TIMEOUT")).toHaveValue("30");
+    expect(
+      screen.queryByText(
+        "An environment variable is also set; the stored value takes precedence.",
+      ),
+    ).toBeNull();
   });
 
   it("inputs carry bound ids and containers carry min-w-0 and break-words", async () => {

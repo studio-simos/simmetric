@@ -52,6 +52,7 @@ export function normalizeSettingsEntries(raw: unknown): SettingsEntry[] {
       value: typeof record["value"] === "string" ? record["value"] : "",
       readOnly: record["readOnly"] === true,
       envOverridden: record["envOverridden"] === true,
+      ...(record["envShadowedByDb"] === true ? { envShadowedByDb: true } : {}),
     });
   }
   return entries;

@@ -15,10 +15,17 @@ export interface SettingsEntry {
   /** Set for infrastructure keys the server refuses to write; read from ENV or defaults. */
   readOnly: boolean;
   /**
-   * A variable exists in the environment but loses to the database value.
-   * Presence only — the environment value is never sent to the client.
+   * A non-empty variable exists in the environment for this key. Presence
+   * only — the environment value is never sent to the client. The DB value
+   * still wins when a non-empty row exists.
    */
   envOverridden: boolean;
+  /**
+   * A non-empty environment variable exists but is currently shadowed by a
+   * non-empty DB row (the stored value takes precedence). Absent when ENV is
+   * in effect (e.g. seeded empty sentinel) or when no env var exists.
+   */
+  envShadowedByDb?: boolean;
 }
 
 export interface SettingsConfig {

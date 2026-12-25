@@ -327,6 +327,29 @@ describe("MailRegistrationPanel", () => {
     expect(putConfigs().map((config) => config.key)).not.toContain("ALLOW_REGISTRATION");
   });
 
+  it("ALLOW_REGISTRATION con riga vuota (sentinel) ed ENV presente resta un gate d'ambiente (WR-02)", async () => {
+    stubFetch({
+      entries: DEFAULT_ENTRIES.map((entry) =>
+        entry.key === "ALLOW_REGISTRATION"
+          ? { ...entry, value: "", envOverridden: true }
+          : entry,
+      ),
+      putReply: { updated: ["SMTP_HOST"], rejected: [] },
+    });
+    renderPanel();
+
+    expect(
+      await screen.findByText(/ALLOW_REGISTRATION è presente nell'ambiente del server/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Consenti la registrazione autonoma" })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Host SMTP"), { target: { value: "smtp.nuovo.it" } });
+    await save();
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(putConfigs().map((config) => config.key)).not.toContain("ALLOW_REGISTRATION");
+  });
+
   it("spiega che cosa significano registrazione spenta e recupero spento", async () => {
     stubFetch({
       entries: DEFAULT_ENTRIES.map((entry) =>

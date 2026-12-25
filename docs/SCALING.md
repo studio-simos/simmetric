@@ -541,8 +541,9 @@ Restart the server after changing any of the 6 infrastructure keys
 Every other UI-editable key resolves **DB > ENV > default** (code-verified,
 `systemConfigService.ts`): a DB row written by the admin UI wins over any env
 var, the env var only acts as the pre-DB default, and UI edits take effect
-immediately without restart. The settings UI marks such ineffective env vars
-with an `envOverridden` hint.
+immediately without restart. The settings API marks such ineffective env vars
+with the `envOverridden` presence hint plus `envShadowedByDb: true` when a
+non-empty DB row shadows the env var.
 
 ---
 

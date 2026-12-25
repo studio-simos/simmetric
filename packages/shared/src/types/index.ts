@@ -231,10 +231,18 @@ export interface SettingsEntry {
   key: string;
   value: string;
   readOnly: boolean;
-  // D-08 (Phase 176): presence-only flag — set when an env var exists for a
-  // non-readonly key; the DB value still wins. Never carries a value
-  // (T-176-01: display-only presence hint; the env VALUE is never exposed).
+  // D-08 (Phase 176): presence-only flag — set when a non-empty env var
+  // exists for a non-readonly key. The DB value still wins when a non-empty
+  // row exists; consumers that need "ENV is currently ineffective" must read
+  // `envShadowedByDb` instead (WR-02). Never carries a value (T-176-01:
+  // display-only presence hint; the env VALUE is never exposed).
   envOverridden?: boolean;
+  // Phase 282 (WR-02): set only when a non-empty env var exists AND a
+  // non-empty DB row actually shadows it (value = DB; env ignored). The
+  // seeded empty sentinel leaves ENV in effect and does NOT set this flag.
+  // Rides the global settings view only (org-scoped view keeps its existing
+  // source-tier contract).
+  envShadowedByDb?: boolean;
   // Phase 183 (SAAS-02, D-05): which cascade tier resolved this entry —
   // "tenant" (org override row), "global" (global row), "env" (ENV var), or
   // "default" (CONFIG_DEFAULTS). Org-scoped-only emission (Pitfall P2 /

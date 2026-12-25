@@ -267,8 +267,8 @@ describe("ProfilePanel", () => {
       if (url === "/api/auth/auth-config") return ok({ maxAvatarBytes: 524288 });
       // WR-259-01: the live settings view serves the RESOLVED value (DB || ENV
       // || default), so with ENV set the field shows the effective ENV cap and
-      // envOverridden is true. (An empty value with envOverridden is not a
-      // payload this endpoint can emit.)
+      // envOverridden is true. (An empty value WITH envOverridden is also a
+      // valid payload after WR-02: the empty sentinel leaves ENV in effect.)
       if (url === "/api/system/settings")
         return ok([{ key: "AVATAR_MAX_SIZE_KB", value: "1024", readOnly: false, envOverridden: true }]);
       return undefined;
