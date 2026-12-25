@@ -51,22 +51,35 @@ export function buildFallbackConfig(
   // gating applies whether the provider came from DB resolution or env
   // defaults. First-class providers (ollama/openai/anthropic NOT in
   // PROVIDER_PRESETS per RESEARCH A3) → preset flag `undefined` (registry-only).
-  // Phase 282 (CFG-03): modelChain resolves the two promoted OpenRouter keys
-  // through runtimeSettingsService and passes them as explicit overrides; the
-  // env fallback stays for direct pure callers.
+  // Phase 282 (CFG-03 / CR-02): select the provider branch FIRST and apply its
+  // defaults only inside that branch. Reading `env.OLLAMA_BASE_URL` or
+  // `env.LLM_MODEL` up front shadowed every provider-specific value — both
+  // have always-truthy schema defaults — and sent OpenRouter requests (with
+  // the OpenRouter API key) to the Ollama URL. `modelChain` resolves the two
+  // promoted OpenRouter keys through runtimeSettingsService and rides them in
+  // as explicit overrides; the env tier stays for direct pure callers.
   const baseUrl =
-    env.OLLAMA_BASE_URL ||
-    (type === "openai" ? "https://api.openai.com"
-      : type === "anthropic" ? "https://api.anthropic.com"
-      : type === "openrouter" ? (overrides.openrouterBaseUrl ?? env.OPENROUTER_BASE_URL)
-      : isOllamaCloud ? "https://ollama.com"
-      : "http://ollama:11434");
+    type === "ollama"
+      ? env.OLLAMA_BASE_URL || (isOllamaCloud ? "https://ollama.com" : "http://ollama:11434")
+      : type === "openai"
+        ? "https://api.openai.com"
+        : type === "anthropic"
+          ? "https://api.anthropic.com"
+          : type === "openrouter"
+            ? overrides.openrouterBaseUrl || env.OPENROUTER_BASE_URL || "https://openrouter.ai/api"
+            : env.OLLAMA_BASE_URL || "http://ollama:11434";
   const nativeToolsReliable = deriveCapabilities(model, type, isOllamaCloud).includes("nativeTools");
   return {
     type,
     baseUrl,
     apiKey: type === "openai" ? (env.OPENAI_API_KEY || env.LLM_API_KEY || null) : type === "anthropic" ? (env.ANTHROPIC_API_KEY || env.LLM_API_KEY || null) : type === "openrouter" ? (env.OPENROUTER_API_KEY || env.LLM_API_KEY || null) : (env.OLLAMA_API_KEY || null),
-    model: model || env.LLM_MODEL || (type === "openrouter" ? (overrides.openrouterModel ?? env.OPENROUTER_MODEL) : null) || "gemma4:latest",
+    model:
+      model ||
+      (type === "openrouter"
+        ? overrides.openrouterModel || env.OPENROUTER_MODEL || ""
+        : "") ||
+      env.LLM_MODEL ||
+      "gemma4:latest",
     displayName: undefined,
     temperature,
     isLocal: type === "ollama" ? !isOllamaCloud : false,

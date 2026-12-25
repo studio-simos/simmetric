@@ -122,6 +122,7 @@ import {
   normalizeModelSelection,
   resolveTurnProviderConfig,
 } from "../agent/modelChain";
+import { buildFallbackConfig } from "../agent/modelFallback";
 import { runAgent, runAgentStreaming } from "../agent/orchestrator";
 import {
   resolveProviderConfig,
@@ -394,12 +395,16 @@ describe("resolveTurnProviderConfig — chain order", () => {
     expect(result.config?.type).toBe("openai");
   });
 
-  it("env fallback threads runtimeSettingsService OpenRouter overrides (Phase 282 CFG-03)", async () => {
+  it("env fallback threads runtimeSettingsService OpenRouter overrides with the real env defaults in place (Phase 282 CFG-03)", async () => {
     resolveMock.mockResolvedValue(null);
+    // Real schema defaults, NOT blanked out: OLLAMA_BASE_URL and LLM_MODEL are
+    // always truthy in production and used to shadow the OpenRouter branch.
     const openrouterEnv = {
       LLM_PROVIDER: "openrouter",
-      LLM_MODEL: "",
-      OLLAMA_BASE_URL: "",
+      LLM_MODEL: "gemma4:latest",
+      OLLAMA_BASE_URL: "http://ollama:11434",
+      OPENROUTER_BASE_URL: "https://openrouter.ai/api",
+      OPENROUTER_API_KEY: "sk-or-test",
     } as unknown as Env;
 
     const result = await resolveTurnProviderConfig({
@@ -413,6 +418,9 @@ describe("resolveTurnProviderConfig — chain order", () => {
     expect(result.config?.type).toBe("openrouter");
     expect(result.config?.baseUrl).toBe("https://openrouter.test/api");
     expect(result.config?.model).toBe("openrouter-runtime-model");
+    expect(result.config?.model).not.toBe("gemma4:latest");
+    expect(result.config?.baseUrl).not.toBe("http://ollama:11434");
+    expect(result.config?.apiKey).toBe("sk-or-test");
   });
 
   it("env fallback never receives an unresolved workspace model", async () => {
@@ -445,6 +453,75 @@ describe("resolveTurnProviderConfig — chain order", () => {
     expect(strictMock).not.toHaveBeenCalled();
     expect(resolveMock).toHaveBeenCalledTimes(1);
     expect(resolveMock).toHaveBeenCalledWith(undefined, undefined, "user-1");
+  });
+});
+
+describe("buildFallbackConfig — provider-first resolution (CR-02)", () => {
+  const baseEnv = {
+    LLM_PROVIDER: "ollama",
+    LLM_MODEL: "gemma4:latest",
+    OLLAMA_BASE_URL: "http://ollama:11434",
+    OPENROUTER_BASE_URL: "https://openrouter.ai/api",
+    OPENROUTER_API_KEY: "sk-or",
+    OPENAI_API_KEY: "sk-openai",
+    ANTHROPIC_API_KEY: "sk-ant",
+    OLLAMA_API_KEY: "sk-ollama",
+  } as unknown as Env;
+
+  it("openrouter uses override/env URL and model even with the always-truthy Ollama/LLM defaults set", () => {
+    const openrouterEnv = {
+      ...baseEnv,
+      LLM_PROVIDER: "openrouter",
+      OPENROUTER_MODEL: "env/or-model",
+    } as unknown as Env;
+
+    const withOverride = buildFallbackConfig(openrouterEnv, "", 0.7, {
+      openrouterBaseUrl: "https://override.example/api",
+      openrouterModel: "override/model",
+    });
+    expect(withOverride.type).toBe("openrouter");
+    expect(withOverride.baseUrl).toBe("https://override.example/api");
+    expect(withOverride.model).toBe("override/model");
+    expect(withOverride.apiKey).toBe("sk-or");
+
+    const envOnly = buildFallbackConfig(openrouterEnv, "", 0.7);
+    expect(envOnly.baseUrl).toBe("https://openrouter.ai/api");
+    expect(envOnly.model).toBe("env/or-model");
+    expect(envOnly.apiKey).toBe("sk-or");
+  });
+
+  it("openai/anthropic keep their own baseUrl and API key (never the Ollama URL)", () => {
+    const openai = buildFallbackConfig(
+      { ...baseEnv, LLM_PROVIDER: "openai" } as unknown as Env,
+      "",
+      0.7,
+    );
+    expect(openai.baseUrl).toBe("https://api.openai.com");
+    expect(openai.apiKey).toBe("sk-openai");
+
+    const anthropic = buildFallbackConfig(
+      { ...baseEnv, LLM_PROVIDER: "anthropic" } as unknown as Env,
+      "",
+      0.7,
+    );
+    expect(anthropic.baseUrl).toBe("https://api.anthropic.com");
+    expect(anthropic.apiKey).toBe("sk-ant");
+  });
+
+  it("ollama keeps OLLAMA_BASE_URL and falls back to the Ollama default when empty", () => {
+    const withUrl = buildFallbackConfig(
+      { ...baseEnv, LLM_PROVIDER: "ollama" } as unknown as Env,
+      "",
+      0.7,
+    );
+    expect(withUrl.baseUrl).toBe("http://ollama:11434");
+
+    const empty = buildFallbackConfig(
+      { ...baseEnv, LLM_PROVIDER: "ollama", OLLAMA_BASE_URL: "" } as unknown as Env,
+      "",
+      0.7,
+    );
+    expect(empty.baseUrl).toBe("http://ollama:11434");
   });
 });
 
