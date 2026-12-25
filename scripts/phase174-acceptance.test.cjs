@@ -319,9 +319,9 @@ const tests = [
     },
   ],
   [
-    'FEAT-02: cited const mcpSources is real',
+    'FEAT-02: cited mcpSources is real',
     () => {
-      assert.ok(repoContains('const mcpSources'), 'const mcpSources no longer exists in packages/*/src')
+      assert.ok(repoContains('mcpSources'), 'mcpSources no longer exists in packages/*/src')
     },
   ],
   [

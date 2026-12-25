@@ -30,7 +30,7 @@ import type {
 } from "./chatDestinationService";
 
 /** Chat fields needed by the reveal gate (owner + destination target). */
-export interface ChatSecretRevealChat extends ChatDestinationTarget {
+interface ChatSecretRevealChat extends ChatDestinationTarget {
   createdBy?: string | null;
 }
 

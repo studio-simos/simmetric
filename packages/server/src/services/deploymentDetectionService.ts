@@ -17,9 +17,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export type DeploymentMode = "host-native" | "docker" | "coolify" | "desktop";
+type DeploymentMode = "host-native" | "docker" | "coolify" | "desktop";
 
-export type EditorUnavailableReason =
+type EditorUnavailableReason =
   | "no_root_marker"
   | "no_env_file"
   | "env_symlink"
@@ -42,13 +42,13 @@ export interface DetectInput {
   fs: FsProbe;
 }
 
-export interface DeploymentEditor {
+interface DeploymentEditor {
   writable: boolean;
   reason?: EditorUnavailableReason;
   fileName?: string;
 }
 
-export interface DeploymentSupervision {
+interface DeploymentSupervision {
   supervised: boolean | null;
   restart: "available" | "disabled";
 }

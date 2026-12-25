@@ -20,8 +20,9 @@
  * `widget-origin-allowlist`), Phase 256's two header-preference specs
  * (`header-language-pref`, `theme-header-pref`), the Phase 263 images UAT
  * spec, Phase 269's G-269-1 card-grid overflow guard, Phase 277-12's
- * 320px settings mobile-menu overflow guard, and Phase 279's core TOTP
- * enrollment/disable journeys. An undeclared extra
+ * 320px settings mobile-menu overflow guard, Phase 279's core TOTP
+ * enrollment/disable journeys, and Phase 281's local-chat secret reveal
+ * flow. An undeclared extra
  * still fails by name.
  *
  * Three assertions:
@@ -63,6 +64,7 @@ const ADDITIVE_SPECS = Object.freeze([
   'settings-mobile-menu-overflow.spec.ts',
   'mfa.spec.ts',
   'mfa-disable-dialog-overflow.spec.ts',
+  'chat-secret-reveal.spec.ts',
 ]);
 
 /**

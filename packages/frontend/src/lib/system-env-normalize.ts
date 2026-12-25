@@ -23,7 +23,7 @@ export type EditorUnavailableReasonValue =
   | "coolify_deployment"
   | "desktop_packaged";
 
-export type SystemEnvEntryClass = "editable" | "readonly" | "system-config";
+type SystemEnvEntryClass = "editable" | "readonly" | "system-config";
 
 export interface SystemEnvEntry {
   key: string;

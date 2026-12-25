@@ -37,7 +37,7 @@ import { logger } from "../utils/logger";
 export type { ChatSecretEntry } from "./chatSecretService";
 
 /** Per-message allocation budget before failing closed to [REDACTED]. */
-export const MAX_SECRET_ALLOCATION_ATTEMPTS = 10000;
+const MAX_SECRET_ALLOCATION_ATTEMPTS = 10000;
 
 /** Largest placeholder number accepted by the shared [SECRET_N] contract. */
 const MAX_SECRET_PLACEHOLDER_NUMBER = 99999;
@@ -47,7 +47,7 @@ export function formatChatSecretPlaceholder(n: number): string {
   return `[SECRET_${n}]`;
 }
 
-export interface SecretAllocationResult {
+interface SecretAllocationResult {
   placeholder: string;
   occurrences: number;
 }
@@ -168,13 +168,13 @@ export interface MaskChatSecretsOptions {
   allowVault: boolean;
 }
 
-export interface ChatSecretMaskMatch {
+interface ChatSecretMaskMatch {
   type: string;
   index: number;
   length: number;
 }
 
-export interface ChatSecretMaskCount {
+interface ChatSecretMaskCount {
   type: string;
   count: number;
 }
@@ -1532,13 +1532,13 @@ export interface StreamingSecretScannerOptions {
   reservedText?: string;
 }
 
-export interface StreamingSecretPushResult {
+interface StreamingSecretPushResult {
   safePrefix: string;
   remaining: string;
   matches: Array<{ type: string; length: number }>;
 }
 
-export interface StreamingSecretFlushResult {
+interface StreamingSecretFlushResult {
   text: string;
   entries: ChatSecretEntry[];
   matches: Array<{ type: string; length: number }>;

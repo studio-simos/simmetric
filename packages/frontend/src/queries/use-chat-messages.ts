@@ -260,7 +260,7 @@ function removeOptimisticUserMessage(
  * the cache, and attachments/metadata are preserved. A no-op when no such
  * bubble exists (e.g. regeneration).
  */
-export function reconcileOptimisticUserMessage(
+function reconcileOptimisticUserMessage(
   client: QueryClient,
   workspaceId: string,
   chatId: string,

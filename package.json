@@ -43,7 +43,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:prepare": "node scripts/tauri/prepare-desktop.cjs",
-    "knip": "knip --exclude duplicates --no-tag-hints",
+    "knip": "knip --exclude duplicates --no-tag-hints --no-config-hints",
     "audit:secrets": "node scripts/audit-publication-secrets.cjs",
     "history:replay": "node scripts/replay-public-history.cjs",
     "check:hygiene": "node scripts/check-tracked-generated.cjs && node scripts/check-windows-ledger.cjs && node scripts/debt-disposition-check.cjs",
