@@ -106,6 +106,30 @@ The gate runs inside `pnpm --filter @simmetric-chat/server test` and the CI `tes
 
 It fails when: an undeclared new route is registered in a route file (baseline drift or manifest mismatch); a baseline route is removed or renamed; a middleware token or handler marker declared in the manifest is missing from the route source; a `license: "none"` route calls `requireFeature(...)`; an evidence title is missing from its test file; or the section 2 matrix drifts from the manifest.
 
+## 5. Default compatibility
+
+No production route behavior, middleware chain or 403/404/402 error contract changed in Phase 283: the phase adds only tests and documentation. Default admin, agency, community and legacy-token flows therefore behave identically.
+
+Observed evidence from the final tree (measured 2026-12-25):
+
+- Full server suite (`pnpm --filter @simmetric-chat/server test`): **530/530 test suites passed**; **8949 passed, 3 skipped, 8952 total tests**.
+- Named compatibility suites (11 suites, 422/422 tests passed with `--runInBand`):
+  - `adminPrivacyMatrix.test.ts` — 87/87 passed
+  - `workspaceAccess.routes.test.ts` — 71/71 passed
+  - `chatAccessRoutes.test.ts` — 28/28 passed
+  - `chatAuxAccess.test.ts` — 44/44 passed
+  - `chatSecondaryAccess.test.ts` — 72/72 passed
+  - `licenseConvergence.test.ts` — 5/5 passed
+  - `license.test.ts` — 62/62 passed
+  - `widgetCreditsService.test.ts` — 18/18 passed
+  - `apiKeyService.test.ts` — 14/14 passed
+  - `apiKeyMiddlewareCap.test.ts` — 6/6 passed
+  - `rbac.test.ts` — 15/15 passed
+- Community suite count (the CI command over `packages/server/src/__tests__/*.test.ts` and `packages/frontend/src/**/*.test.{ts,tsx}`): **13443** test declarations, under the CI cap **13789**.
+- No Prisma migration was added in Phase 283, and `docs/MIGRATION_AUDIT.md` is unchanged by this phase.
+
+`pnpm check:docs` is green after the final edit.
+
 ## 6. Open findings
 
 None. All 19 v0.41 endpoints are inventoried with their guard class, middleware/handler marker, license class and negative-test evidence, and no enforcement gap is open.
