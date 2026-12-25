@@ -1211,7 +1211,7 @@ describe("Phase 277 admin privacy route (RBAC-03, D-03)", () => {
     expect(prisma.systemConfig.create).not.toHaveBeenCalled();
   });
 
-  it("non-admin gets 403 and nothing is written", async () => {
+  it("PUT /api/system/settings/admin-privacy: non-admin gets 403 and nothing is written", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
     const token = generateTestToken(regularUser.id);
     const res = await request(app)
@@ -1224,7 +1224,7 @@ describe("Phase 277 admin privacy route (RBAC-03, D-03)", () => {
     expect(prisma.systemConfig.update).not.toHaveBeenCalled();
   });
 
-  it("no token gets 401", async () => {
+  it("PUT /api/system/settings/admin-privacy: no token gets 401", async () => {
     const res = await request(app)
       .put("/api/system/settings/admin-privacy")
       .send({ mode: "full" });
@@ -1451,7 +1451,7 @@ describe("Phase 279 two-factor policy route (SEC-04, D-16/D-17)", () => {
     expect(prisma.systemConfig.create).not.toHaveBeenCalled();
   });
 
-  it("non-admin gets 403 and nothing is written", async () => {
+  it("PUT /api/system/settings/two-factor-policy: non-admin gets 403 and nothing is written", async () => {
     (prisma.user.findUnique as jest.Mock).mockResolvedValue(regularUser);
     const token = generateTestToken(regularUser.id);
     const res = await request(app)
@@ -1464,7 +1464,7 @@ describe("Phase 279 two-factor policy route (SEC-04, D-16/D-17)", () => {
     expect(prisma.systemConfig.update).not.toHaveBeenCalled();
   });
 
-  it("no token gets 401", async () => {
+  it("PUT /api/system/settings/two-factor-policy: no token gets 401", async () => {
     const res = await request(app)
       .put("/api/system/settings/two-factor-policy")
       .send({ requirement: "instance", roleIds: [] });

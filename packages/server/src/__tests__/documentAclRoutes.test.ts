@@ -171,7 +171,7 @@ afterEach(() => {
 });
 
 describe("GET /api/documents/:documentId/acl — read contract", () => {
-  it("requires authentication (401 without a token)", async () => {
+  it("GET /api/documents/:documentId/acl requires authentication (401 without a token)", async () => {
     const res = await request(app).get(ACL_PATH);
     expect(res.status).toBe(401);
   });
@@ -280,7 +280,7 @@ describe("GET /api/documents/:documentId/acl — read contract", () => {
 });
 
 describe("PUT /api/documents/:documentId/acl — write contract", () => {
-  it("requires authentication (401 without a token)", async () => {
+  it("PUT /api/documents/:documentId/acl requires authentication (401 without a token)", async () => {
     const res = await request(app).put(ACL_PATH).send({ mode: "workspace", roles: [] });
     expect(res.status).toBe(401);
   });
