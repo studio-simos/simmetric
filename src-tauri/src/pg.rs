@@ -709,6 +709,40 @@ fn process_alive(pid: i32) -> bool {
     ok != 0 && code == STILL_ACTIVE as u32
 }
 
+/// True when `pid` is still a live `postgres.exe` process.
+///
+/// Windows reuses PIDs, so a stale `postmaster.pid` after a hard-killed cluster
+/// can name an unrelated process; never `TerminateProcess` it (CR-01).
+#[cfg(windows)]
+fn process_is_postgres(pid: i32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid <= 0 {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut buffer = [0u16; 260];
+    let mut size = buffer.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size)
+    };
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 || size == 0 {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buffer[..size as usize]);
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+    name.eq_ignore_ascii_case("postgres.exe")
+}
+
 /// Terminate `pid`: SIGKILL on Unix, `TerminateProcess` on Windows (D-06).
 #[cfg(unix)]
 fn kill_process(pid: i32) -> bool {
@@ -806,8 +840,29 @@ pub fn stop_pg(layout: &PgLayout, pgdata: &Path) -> Result<StopOutcome, PgError>
     };
     let kill = || -> bool {
         let Some(pid) = postmaster_pid(pgdata) else {
-            return false;
+            // Windows: a hard-killed or already-stopped cluster may leave no
+            // postmaster.pid; both pg_ctl rungs already failed, so a missing
+            // PID file means "not running" rather than an orphan (CR-01).
+            // Linux keeps the original strict behavior.
+            #[cfg(windows)]
+            {
+                return true;
+            }
+            #[cfg(not(windows))]
+            {
+                return false;
+            }
         };
+        #[cfg(windows)]
+        {
+            if !process_alive(pid) {
+                return true;
+            }
+            // Never TerminateProcess a reused PID that is not postgres.exe.
+            if !process_is_postgres(pid) {
+                return true;
+            }
+        }
         let _ = kill_process(pid);
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {

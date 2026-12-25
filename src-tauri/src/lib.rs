@@ -69,9 +69,10 @@ impl BootState {
     }
 
     fn shutdown(&self) {
-        // Take the Job Object handle (Windows) so the ordered teardown can give
-        // each child the graceful break rung; the job closes only after the
-        // PostgreSQL stop below (D-07). On Unix this is a no-op.
+        // Take the Job Object handle (Windows) for the graceful break rung and
+        // the emergency terminate; the job is never killed while sidecars or
+        // PostgreSQL are still being stopped in order (D-07, CR-01). On Unix
+        // this is a no-op.
         let job = self.job.lock().ok().and_then(|mut slot| slot.take());
         if let Ok(mut children) = self.children.lock() {
             for name in sidecars::SHUTDOWN_ORDER {
@@ -105,9 +106,11 @@ impl BootState {
             }
         }
 
-        // Close the Job Object only after PostgreSQL stopped: a crash or early
-        // exit then still kills any remaining process tree via KILL_ON_JOB_CLOSE.
+        // Emergency rung only after PostgreSQL stopped (D-07): terminate any
+        // process still in the job, then close the handle. A crash or early
+        // exit still kills the remaining tree via KILL_ON_JOB_CLOSE.
         if let Some(job) = job {
+            job.terminate_job();
             job.close();
         }
     }

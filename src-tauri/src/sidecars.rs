@@ -146,9 +146,12 @@ impl JobHandle {
         request_graceful_break(process_group_id)
     }
 
-    /// Force the whole job down after the grace window.
-    pub fn terminate_job(&self, process_group_id: u32) {
-        terminate_job(self.inner.raw, process_group_id);
+    /// Emergency rung: terminate every process in the job. Only called after
+    /// the ordered per-child teardown and PostgreSQL stop (D-07); the shared
+    /// job also owns PostgreSQL, so calling this earlier would break the
+    /// shutdown order (CR-01).
+    pub fn terminate_job(&self) {
+        terminate_job(self.inner.raw);
     }
 
     /// Close this handle. When the last clone drops, the kernel closes the job
@@ -211,6 +214,8 @@ pub fn assign_child(
 
 /// Dispatch `CTRL_BREAK_EVENT` to `process_group_id` when this process has a
 /// console; a GUI Tauri process normally has none, so this is best-effort only.
+/// The caller uses the `false` return to skip the grace wait instead of
+/// sleeping for a signal that cannot be delivered (WR-01).
 #[cfg(windows)]
 pub fn request_graceful_break(process_group_id: u32) -> bool {
     use windows_sys::Win32::System::Console::{
@@ -223,13 +228,13 @@ pub fn request_graceful_break(process_group_id: u32) -> bool {
     unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, process_group_id) != 0 }
 }
 
-/// Windows teardown fallback: best-effort `CTRL_BREAK_EVENT` grace rung, then
-/// `TerminateJobObject` so the whole tree is guaranteed to die.
+/// Emergency Windows teardown: `TerminateJobObject` so every remaining member
+/// of the shared job dies. Called only after the ordered teardown and
+/// PostgreSQL stop (D-07, CR-01).
 #[cfg(windows)]
-pub fn terminate_job(job: windows_sys::Win32::Foundation::HANDLE, process_group_id: u32) {
+pub fn terminate_job(job: windows_sys::Win32::Foundation::HANDLE) {
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
-    let _ = request_graceful_break(process_group_id);
     if !job.is_null() {
         unsafe {
             TerminateJobObject(job, 1);
@@ -271,7 +276,7 @@ impl JobHandle {
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn terminate_job(&self, _process_group_id: u32) {}
+    pub fn terminate_job(&self) {}
 
     pub fn close(self) {}
 }
@@ -349,36 +354,36 @@ pub fn spawn_and_wait(
 
 /// Ordered teardown for one child. Unix: SIGTERM the process group, wait up to
 /// `grace`, then SIGKILL. Windows: best-effort `CTRL_BREAK_EVENT` grace rung
-/// when a console exists, then `TerminateJobObject` when the child did not
-/// exit. Returns `true` when the child exited within the grace period.
+/// only when a console can deliver it (a GUI Tauri process has none, so the
+/// wait is skipped), then terminate only this child. Never `TerminateJobObject`:
+/// the shared job also owns PostgreSQL and the not-yet-stopped sidecars, so a
+/// job-wide kill here breaks the ordered teardown (D-07, CR-01). The job-wide
+/// emergency terminate runs once after PostgreSQL stops (`BootState::shutdown`).
+/// Returns `true` when the child exited within the grace period.
 pub fn terminate_with_job(child: &mut Child, grace: Duration, job: Option<&JobHandle>) -> bool {
     #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM);
     }
     #[cfg(windows)]
-    if let Some(job) = job {
-        // Best-effort: a GUI Tauri process has no console, so TerminateJobObject
-        // below is the guaranteed rung (D-07).
-        job.signal_break(child.id());
-    }
+    let graceful = job.map(|job| job.signal_break(child.id())).unwrap_or(false);
     #[cfg(not(windows))]
+    let graceful = true;
+    #[cfg(unix)]
     let _ = job;
 
-    let start = Instant::now();
-    while start.elapsed() < grace {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) => {}
-            Err(_) => break,
+    if graceful {
+        let start = Instant::now();
+        while start.elapsed() < grace {
+            match child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) => {}
+                Err(_) => break,
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
 
-    #[cfg(windows)]
-    if let Some(job) = job {
-        job.terminate_job(child.id());
-    }
     let _ = child.kill();
     let _ = child.wait();
     false
@@ -741,7 +746,7 @@ mod tests {
         let mut child = cmd.spawn().expect("spawn ping");
         job.assign(&child).expect("assign child to job");
 
-        job.terminate_job(child.id());
+        job.terminate_job();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match child.try_wait() {
