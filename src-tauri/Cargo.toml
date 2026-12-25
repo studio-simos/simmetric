@@ -26,3 +26,17 @@ libc = "0.2"
 keyring = "4.2.0"
 rand = "0.9"
 tauri-plugin-single-instance = "2.5.5"
+
+# Phase 284 (D-07): Windows Job Object ownership for the sidecar/PG process
+# tree. Target-scoped and already present transitively in Cargo.lock; the
+# feature set is the minimum for CreateJobObjectW, AssignProcessToJobObject,
+# TerminateJobObject, CTRL_BREAK_EVENT and (if ever needed) ShellExecuteW.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_System_Console",
+  "Win32_UI_Shell",
+] }

@@ -9,6 +9,8 @@
 //! picks `TargetOs::current()` behind `cfg`, while unit tests pass both
 //! variants explicitly.
 
+use std::path::Path;
+
 /// The operating systems the desktop shell builds for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetOs {
@@ -100,6 +102,18 @@ pub fn env_allowlist_for(os: TargetOs) -> &'static [&'static str] {
     }
 }
 
+/// Value for the `pgSocketDir` runtime-manifest key for `os`.
+///
+/// Linux records the private Unix socket directory; Windows binds PostgreSQL
+/// on TCP loopback only and has no Unix socket directory, so the key is kept
+/// with an empty string (D-06).
+pub fn pg_socket_dir_manifest_for(os: TargetOs, socket_dir: &Path) -> String {
+    match os {
+        TargetOs::Linux => socket_dir.display().to_string(),
+        TargetOs::Windows => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +191,15 @@ mod tests {
             TargetOs::Linux => "simmetric-node",
         };
         assert_eq!(exe_name("simmetric-node"), expected);
+    }
+
+    #[test]
+    fn pg_socket_dir_is_empty_on_windows_and_the_socket_dir_on_linux() {
+        let socket = Path::new("/data/pg/sock");
+        assert_eq!(
+            pg_socket_dir_manifest_for(TargetOs::Linux, socket),
+            socket.display().to_string()
+        );
+        assert_eq!(pg_socket_dir_manifest_for(TargetOs::Windows, socket), "");
     }
 }

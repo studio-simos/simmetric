@@ -17,27 +17,12 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::paths::DataDirs;
+use crate::platform::{self, TargetOs};
 
-/// The only parent environment variables inherited by a sidecar. Everything
-/// else is scrubbed, so an ambient secret in the launching shell cannot reach
-/// the children. `NODE_OPTIONS` is deliberately absent.
-const INHERITED_ENV: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "TMPDIR",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "TZ",
-    "TZDIR",
-    "XDG_RUNTIME_DIR",
-    "XDG_DATA_HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-];
+/// The only parent environment variables inherited by a sidecar come from
+/// `platform::env_allowlist_for(TargetOs::current())`. Everything else is
+/// scrubbed, so an ambient secret in the launching shell cannot reach the
+/// children. `NODE_OPTIONS` is deliberately absent.
 
 /// OAuth provider client credentials the operator supplies to the desktop
 /// server sidecar (Phase 270 follow-up). Read from the launching environment
@@ -110,20 +95,202 @@ pub struct SidecarSpec {
 /// PostgreSQL stops last.
 pub const SHUTDOWN_ORDER: [&str; 3] = ["nitro", "collector", "server"];
 
+/// A process-tree job on Windows (D-07). Children assigned to the job inherit
+/// its limits, and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` makes the kernel kill
+/// the whole tree when the last job handle closes — the orphan guard for a
+/// crash or an early shell exit.
+///
+/// On Unix this is a no-op handle: the process-group + SIGTERM path below is
+/// the lifecycle mechanism there.
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct JobHandle {
+    inner: std::sync::Arc<JobInner>,
+}
+
+#[cfg(windows)]
+struct JobInner {
+    raw: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for JobInner {}
+#[cfg(windows)]
+unsafe impl Sync for JobInner {}
+
+#[cfg(windows)]
+impl Drop for JobInner {
+    fn drop(&mut self) {
+        close_job(self.raw);
+    }
+}
+
+#[cfg(windows)]
+impl JobHandle {
+    /// Create a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    pub fn create() -> io::Result<Self> {
+        let raw = create_kill_on_close_job()?;
+        Ok(Self {
+            inner: std::sync::Arc::new(JobInner { raw }),
+        })
+    }
+
+    /// Assign an already-spawned child (and therefore its descendants) to the job.
+    pub fn assign(&self, child: &Child) -> io::Result<()> {
+        assign_child(self.inner.raw, child)
+    }
+
+    /// Best-effort graceful rung: `CTRL_BREAK_EVENT` to the child's process
+    /// group when this process has a console (a GUI Tauri process may not).
+    pub fn signal_break(&self, process_group_id: u32) -> bool {
+        request_graceful_break(process_group_id)
+    }
+
+    /// Force the whole job down after the grace window.
+    pub fn terminate_job(&self, process_group_id: u32) {
+        terminate_job(self.inner.raw, process_group_id);
+    }
+
+    /// Close this handle. When the last clone drops, the kernel closes the job
+    /// and `KILL_ON_JOB_CLOSE` terminates any remaining process.
+    pub fn close(self) {
+        drop(self);
+    }
+}
+
+/// Create a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+#[cfg(windows)]
+pub fn create_kill_on_close_job() -> io::Result<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let ok = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        unsafe {
+            CloseHandle(job);
+        }
+        return Err(err);
+    }
+    Ok(job)
+}
+
+/// Assign a spawned child to `job`; its future descendants inherit membership.
+#[cfg(windows)]
+pub fn assign_child(
+    job: windows_sys::Win32::Foundation::HANDLE,
+    child: &Child,
+) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    let handle: windows_sys::Win32::Foundation::HANDLE = child.as_raw_handle();
+    let ok = unsafe { AssignProcessToJobObject(job, handle) };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Dispatch `CTRL_BREAK_EVENT` to `process_group_id` when this process has a
+/// console; a GUI Tauri process normally has none, so this is best-effort only.
+#[cfg(windows)]
+pub fn request_graceful_break(process_group_id: u32) -> bool {
+    use windows_sys::Win32::System::Console::{
+        GenerateConsoleCtrlEvent, GetConsoleWindow, CTRL_BREAK_EVENT,
+    };
+
+    if unsafe { GetConsoleWindow() }.is_null() {
+        return false;
+    }
+    unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, process_group_id) != 0 }
+}
+
+/// Windows teardown fallback: best-effort `CTRL_BREAK_EVENT` grace rung, then
+/// `TerminateJobObject` so the whole tree is guaranteed to die.
+#[cfg(windows)]
+pub fn terminate_job(job: windows_sys::Win32::Foundation::HANDLE, process_group_id: u32) {
+    use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+    let _ = request_graceful_break(process_group_id);
+    if !job.is_null() {
+        unsafe {
+            TerminateJobObject(job, 1);
+        }
+    }
+}
+
+/// Close a job handle; `KILL_ON_JOB_CLOSE` terminates any surviving member.
+#[cfg(windows)]
+pub fn close_job(job: windows_sys::Win32::Foundation::HANDLE) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+
+    if !job.is_null() {
+        unsafe {
+            CloseHandle(job);
+        }
+    }
+}
+
+/// No-op Job Object stand-in on Unix; shared boot/shutdown code can own a
+/// `JobHandle` without cfg noise.
+#[cfg(not(windows))]
+#[derive(Clone)]
+pub struct JobHandle;
+
+#[cfg(not(windows))]
+impl JobHandle {
+    pub fn create() -> io::Result<Self> {
+        Ok(JobHandle)
+    }
+
+    pub fn assign(&self, _child: &Child) -> io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn signal_break(&self, _process_group_id: u32) -> bool {
+        false
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn terminate_job(&self, _process_group_id: u32) {}
+
+    pub fn close(self) {}
+}
+
 /// Spawn a Node child with its own process group and log redirection.
 pub fn spawn_sidecar(
     node: &Path,
     spec: &SidecarSpec,
     cwd: &Path,
     log: File,
+    job: Option<&JobHandle>,
 ) -> io::Result<Child> {
     let mut cmd = Command::new(node);
     cmd.arg(&spec.script)
         .current_dir(cwd)
         .env_clear();
     // Allowlist, never `std::env::vars()`: the ambient environment of whatever
-    // launched the app must not leak into the sidecars.
-    for key in INHERITED_ENV {
+    // launched the app must not leak into the sidecars. The list is per-OS.
+    for key in platform::env_allowlist_for(TargetOs::current()) {
         if let Some(value) = std::env::var_os(key) {
             cmd.env(key, value);
         }
@@ -139,16 +306,64 @@ pub fn spawn_sidecar(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn()
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    let child = cmd.spawn()?;
+    #[cfg(windows)]
+    if let Some(job) = job {
+        if let Err(err) = job.assign(&child) {
+            let mut failed = child;
+            let _ = failed.kill();
+            let _ = failed.wait();
+            return Err(err);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = job;
+    Ok(child)
 }
 
-/// SIGTERM the child's process group, wait up to `grace`, then SIGKILL.
-/// Returns `true` when the child exited within the grace period.
-pub fn terminate(child: &mut Child, grace: Duration) -> bool {
+/// Spawn `cmd`, give the child to `job` when present (Windows, before it can
+/// outlive the shell), then wait for it. Unix ignores the job.
+pub fn spawn_and_wait(
+    cmd: &mut Command,
+    job: Option<&JobHandle>,
+) -> io::Result<std::process::ExitStatus> {
+    let mut child = cmd.spawn()?;
+    #[cfg(windows)]
+    if let Some(job) = job {
+        if let Err(err) = job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = job;
+    child.wait()
+}
+
+/// Ordered teardown for one child. Unix: SIGTERM the process group, wait up to
+/// `grace`, then SIGKILL. Windows: best-effort `CTRL_BREAK_EVENT` grace rung
+/// when a console exists, then `TerminateJobObject` when the child did not
+/// exit. Returns `true` when the child exited within the grace period.
+pub fn terminate_with_job(child: &mut Child, grace: Duration, job: Option<&JobHandle>) -> bool {
     #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM);
     }
+    #[cfg(windows)]
+    if let Some(job) = job {
+        // Best-effort: a GUI Tauri process has no console, so TerminateJobObject
+        // below is the guaranteed rung (D-07).
+        job.signal_break(child.id());
+    }
+    #[cfg(not(windows))]
+    let _ = job;
 
     let start = Instant::now();
     while start.elapsed() < grace {
@@ -160,9 +375,19 @@ pub fn terminate(child: &mut Child, grace: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    #[cfg(windows)]
+    if let Some(job) = job {
+        job.terminate_job(child.id());
+    }
     let _ = child.kill();
     let _ = child.wait();
     false
+}
+
+/// SIGTERM the child's process group, wait up to `grace`, then SIGKILL.
+/// Returns `true` when the child exited within the grace period.
+pub fn terminate(child: &mut Child, grace: Duration) -> bool {
+    terminate_with_job(child, grace, None)
 }
 
 /// Environment shared by all three children.
@@ -268,6 +493,45 @@ mod tests {
     #[test]
     fn shutdown_order_is_nitro_collector_server() {
         assert_eq!(SHUTDOWN_ORDER, ["nitro", "collector", "server"]);
+    }
+
+    #[test]
+    fn env_allowlist_keeps_linux_and_adds_windows_variables() {
+        // Linux must stay byte-identical to the pre-portability INHERITED_ENV.
+        assert_eq!(
+            platform::env_allowlist_for(TargetOs::Linux),
+            &[
+                "PATH",
+                "HOME",
+                "USER",
+                "LOGNAME",
+                "SHELL",
+                "TMPDIR",
+                "LANG",
+                "LC_ALL",
+                "LC_CTYPE",
+                "TZ",
+                "TZDIR",
+                "XDG_RUNTIME_DIR",
+                "XDG_DATA_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+            ]
+        );
+        let windows = platform::env_allowlist_for(TargetOs::Windows);
+        for key in [
+            "PATH",
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ComSpec",
+            "PATHEXT",
+        ] {
+            assert!(windows.contains(&key), "Windows allowlist missing {key}");
+        }
     }
 
     #[test]
@@ -464,6 +728,32 @@ mod tests {
         assert!(exited, "sleep should exit on SIGTERM, not need SIGKILL");
         // The child is reaped by terminate; a second wait must not block.
         assert!(child.try_wait().expect("try_wait").is_some() || pid > 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_object_terminates_an_assigned_child() {
+        let job = JobHandle::create().expect("create kill-on-close job");
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = cmd.spawn().expect("spawn ping");
+        job.assign(&child).expect("assign child to job");
+
+        job.terminate_job(child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                _ if Instant::now() >= deadline => {
+                    panic!("child survived TerminateJobObject")
+                }
+                _ => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        assert!(child.try_wait().expect("try_wait").is_some());
+        job.close();
     }
 
     #[test]

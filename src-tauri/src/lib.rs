@@ -52,6 +52,8 @@ struct BootState {
     data_root: PathBuf,
     children: Mutex<Vec<(&'static str, Child)>>,
     pg: Mutex<Option<PgProcess>>,
+    /// Windows Job Object handle owning every child (D-07); a no-op on Unix.
+    job: Mutex<Option<sidecars::JobHandle>>,
     shutting_down: AtomicBool,
 }
 
@@ -61,17 +63,26 @@ impl BootState {
             data_root,
             children: Mutex::new(Vec::new()),
             pg: Mutex::new(None),
+            job: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
         }
     }
 
     fn shutdown(&self) {
+        // Take the Job Object handle (Windows) so the ordered teardown can give
+        // each child the graceful break rung; the job closes only after the
+        // PostgreSQL stop below (D-07). On Unix this is a no-op.
+        let job = self.job.lock().ok().and_then(|mut slot| slot.take());
         if let Ok(mut children) = self.children.lock() {
             for name in sidecars::SHUTDOWN_ORDER {
                 if let Some(index) = children.iter().position(|(child_name, _)| *child_name == name)
                 {
                     let (_, mut child) = children.remove(index);
-                    let exited = sidecars::terminate(&mut child, Duration::from_secs(10));
+                    let exited = sidecars::terminate_with_job(
+                        &mut child,
+                        Duration::from_secs(10),
+                        job.as_ref(),
+                    );
                     log_line(
                         &self.data_root,
                         &format!(
@@ -92,6 +103,12 @@ impl BootState {
             if let Some(state) = slot.take() {
                 stop_postgres(&state, &self.data_root);
             }
+        }
+
+        // Close the Job Object only after PostgreSQL stopped: a crash or early
+        // exit then still kills any remaining process tree via KILL_ON_JOB_CLOSE.
+        if let Some(job) = job {
+            job.close();
         }
     }
 }
@@ -249,6 +266,7 @@ fn run_initdb(
     dirs: &paths::DataDirs,
     pwfile: &Path,
     root: &Path,
+    job: Option<&sidecars::JobHandle>,
 ) -> Result<(), String> {
     let log = open_log(root, "initdb.log")?;
     let args = pg::initdb_args(
@@ -263,8 +281,7 @@ fn run_initdb(
             .map_err(|err| format!("could not clone the initdb log: {err}"))?,
     ));
     cmd.stderr(Stdio::from(log));
-    let status = cmd
-        .status()
+    let status = sidecars::spawn_and_wait(&mut cmd, job)
         .map_err(|err| format!("could not run initdb: {err}"))?;
     if !status.success() {
         return Err(format!(
@@ -324,6 +341,17 @@ fn boot(
 ) -> Result<(), String> {
     let root = &dirs.root;
 
+    // ── Windows Job Object ──────────────────────────────────────────────
+    // Created before the first child so PostgreSQL tools and the Node sidecars
+    // all inherit/job-join and closing the shell cannot orphan them (D-07).
+    // On Unix this is a no-op handle.
+    let job = sidecars::JobHandle::create()
+        .map_err(|err| format!("could not create the process job object: {err}"))?;
+    if let Ok(mut slot) = state.job.lock() {
+        *slot = Some(job.clone());
+    }
+    let job = Some(job);
+
     // ── Runtime payload and secrets ─────────────────────────────────────
     splash::set_step(splash, "postgres").ok();
     let runtime_root = paths::resource_root(app).map_err(|err| err.to_string())?;
@@ -370,7 +398,7 @@ fn boot(
         let pwfile = root.join(".pg-init-pw");
         write_private_file(&pwfile, bundle.pg_password.as_bytes())?;
         // Delete the password file on success and on error alike.
-        let initdb_result = run_initdb(&layout, dirs, &pwfile, root);
+        let initdb_result = run_initdb(&layout, dirs, &pwfile, root, job.as_ref());
         let _ = fs::remove_file(&pwfile);
         initdb_result?;
     }
@@ -380,6 +408,17 @@ fn boot(
     let pg_log = paths::log_path(root, "postgres.log");
     let mut pgctl = pg::start_pg(&layout, &dirs.pgdata, ports.pg, &socket_dir, &pg_log)
         .map_err(|err| format!("could not start PostgreSQL: {err}"))?;
+    // Assign the pg_ctl wrapper to the job so the postmaster it spawns inherits
+    // job membership (D-07). On Unix this is a no-op.
+    if let Some(job) = job.as_ref() {
+        if let Err(err) = job.assign(&pgctl) {
+            let _ = pgctl.kill();
+            let _ = pgctl.wait();
+            return Err(format!(
+                "could not assign pg_ctl to the process job object: {err}"
+            ));
+        }
+    }
     let status = pgctl
         .wait()
         .map_err(|err| format!("pg_ctl did not exit cleanly: {err}"))?;
@@ -421,6 +460,8 @@ fn boot(
         .map_err(|err| err.to_string())?;
     // The Prisma schema engine is linked against OpenSSL 3; Fedora 45 ships
     // OpenSSL 4, so the bundled libssl3/libcrypto3 must be on its search path.
+    // Windows resolves its DLLs through the inherited environment (D-06).
+    #[cfg(unix)]
     migrate_cmd.env("LD_LIBRARY_PATH", pg::library_path(&layout));
     migrate_cmd.stdout(Stdio::from(
         migrate_log
@@ -428,8 +469,7 @@ fn boot(
             .map_err(|err| format!("could not clone the migrate log: {err}"))?,
     ));
     migrate_cmd.stderr(Stdio::from(migrate_log));
-    let status = migrate_cmd
-        .status()
+    let status = sidecars::spawn_and_wait(&mut migrate_cmd, job.as_ref())
         .map_err(|err| format!("could not run prisma migrate deploy: {err}"))?;
     if !status.success() {
         return Err(format!(
@@ -443,6 +483,7 @@ fn boot(
     if let Some(mut seed_cmd) =
         migrate::seed_command(&node, &server_dir, &database_url, &dirs.root.join("bootstrap"))
     {
+        #[cfg(unix)]
         seed_cmd.env("LD_LIBRARY_PATH", pg::library_path(&layout));
         let seed_log = open_log(root, "seed.log")?;
         seed_cmd.stdout(Stdio::from(
@@ -451,7 +492,7 @@ fn boot(
                 .map_err(|err| format!("could not clone the seed log: {err}"))?,
         ));
         seed_cmd.stderr(Stdio::from(seed_log));
-        match seed_cmd.status() {
+        match sidecars::spawn_and_wait(&mut seed_cmd, job.as_ref()) {
             Ok(status) if status.success() => {}
             _ => log_line(root, "[boot] WARNING: seed failed, continuing boot"),
         }
@@ -530,7 +571,7 @@ fn boot(
             ));
         }
         let log = open_log(root, &format!("{}.log", spec.name))?;
-        let child = sidecars::spawn_sidecar(&node, spec, root, log)
+        let child = sidecars::spawn_sidecar(&node, spec, root, log, job.as_ref())
             .map_err(|err| format!("could not start {}: {err}", spec.name))?;
         if let Ok(mut children) = state.children.lock() {
             children.push((spec.name, child));
@@ -559,7 +600,12 @@ fn boot(
         "collectorPort": ports.collector,
         "nitroPort": ports.nitro,
         "pgdata": dirs.pgdata.display().to_string(),
-        "pgSocketDir": socket_dir.display().to_string(),
+        // Empty on Windows (TCP loopback only, no Unix socket dir); Linux keeps
+        // the socket directory value unchanged (D-06).
+        "pgSocketDir": platform::pg_socket_dir_manifest_for(
+            platform::TargetOs::current(),
+            &socket_dir,
+        ),
         "nonce": nonce,
         "pids": pids,
     });
