@@ -270,6 +270,22 @@ Manual steps (rsync the enterprise tree to `/opt/simmetric-enterprise`, the SaaS
 
 The repository also ships a paste-into-Coolify Docker Compose template at `templates/compose/simmetric-chat.yaml` — the catalog-shaped path for installs that do **not** mount the private plugins. It is a different artifact from `docker/docker-compose.coolify.yml`: exactly six services (`frontend`, `server`, `collector`, `widget`, `postgres`, `redis`), prebuilt GHCR images pinned to the release version (`ghcr.io/studio-simos/simmetric-chat-*-<version>`, no `build:` context, no `:latest`, no `docker.sock`), and no Ollama, vector-database or plugin service. Coolify owns the domain/TLS, the Postgres and Redis passwords and the shared service secrets through its `SERVICE_*` variables; the operator pastes the file, assigns the domain to `frontend` port `8080`, deploys, then completes `/setup` and connects an LLM provider from the UI. `NODE_ENV=production` plus `SEED_BOOTSTRAP_ADMIN=false` keep the development admin credential off a fresh install, and `ENCRYPTION_KEY`/`API_KEY_HMAC_SECRET` are provisioned by the entrypoint — never interpolated into the template. The step-by-step runbook is [docs/COOLIFY_TEMPLATE.md](COOLIFY_TEMPLATE.md); the catalog-entry rules and dated evidence are in [docs/COOLIFY_SUBMISSION.md](COOLIFY_SUBMISSION.md). The template's project-image pins are bumped by `pnpm version:bump` and validated in CI by `scripts/coolify-template-check.cjs` together with the PG16-preflight smoke.
 
+### Restarting the application
+
+Phase 282 (CFG-02) adds an admin restart button in **Settings → Maintenance** backed by `POST /api/system/restart` (admin-gated). The route awaits a content-free `config.restart_requested` audit event, answers **`202 { restarting: true }` first**, then calls the single `gracefulShutdown("restart")` path (the same 5-second teardown used by SIGTERM/SIGINT and `/api/plugins/restart`). A teardown failure logs and exits with `1`; there is no second shutdown variant and the route accepts no parameters.
+
+The route can only tear the API process down; bringing it back is the supervisor's job. The deployment mode is detected server-side (`GET /api/system/env` exposes it) and the Maintenance UI renders the matching honest warning:
+
+| Deployment | Supervision and restart behavior |
+|---|---|
+| **host-native** | **Supervised** when the process carries a supervisor marker (`INVOCATION_ID` for systemd or `SUPERVISOR_ENABLED` for supervisord); otherwise the warning states that the process stops and must be restarted manually. |
+| **Docker (multi-container compose)** | The API container terminates and its return depends on the orchestration restart policy (`restart: unless-stopped` in the stock compose). Other services are not restarted and keep their previous environment. |
+| **Docker (single-container all-in-one)** | `supervisord` runs the server with `autorestart=true`, so only the API process restarts; the other services in the container keep the previous environment. |
+| **Coolify** | `supervised: true` by the platform default, but only the API service restarts; the other services keep their previous environment. |
+| **Tauri desktop** | The **restart button is disabled** with a close-and-reopen instruction because the shell does not respawn a dead sidecar. The server route remains the authority if invoked directly. The Tauri shell passes `SIM_DESKTOP=1` to the server sidecar (as well as Nitro), which is how the server detects `desktop` mode. |
+
+After the `202`, the UI enters a persistent "restarting" state (`role="status"`) and polls the light public `GET /api/system/is-initialized` endpoint until the API answers again (then shows "back online" and invites a reload) or an honest timeout expires and instructs a manual restart.
+
 ## Tauri desktop shell
 
 Simmetric Chat ships as a standalone Linux desktop application (Tauri v2, `com.simmetric-chat.desktop`, bundle targets `deb` and `appimage`). The installer bundles the whole runtime — Node, PostgreSQL 19 + pgvector, the Prisma CLI, the model cache, the server/collector/Nitro sidecars — so the target needs no Docker, external database or package repository. Install, data directory, backup, the manual AppImage update and the known limits are in [TAURI_DESKTOP.md](TAURI_DESKTOP.md); the TAURI-01 go/no-go evidence and the per-distro matrix are in [TAURI_SPIKE.md](TAURI_SPIKE.md).

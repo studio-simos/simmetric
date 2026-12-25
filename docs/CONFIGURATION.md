@@ -313,7 +313,7 @@ Note: `STORAGE_PROVIDER` / `S3_*` are a related-but-different class — they are
 
 ## DB-backed system settings (Settings UI)
 
-Beyond env vars, admins configure **99** settings keys at runtime through the Settings UI (`PUT /api/system/settings` is admin-only; `GET` is open to any authenticated user but returns only the `NON_ADMIN_SETTINGS_READ_KEYS` whitelist with `readOnly` forced — the org-scoped branch is the one that 403s). The canonical key list is the `configKeySchema` enum in `packages/shared/src/schemas/config.schema.ts` (LLM, embedding, vector DB, storage provider + S3, agent watchdogs, branding, DLP, feature flags, OCR enable/engine/language/prompt, synthesis, upload drafts, retention, generated-image retention/quota, RAG reranker, auto title/tags, web search, quota/cost presets, SMTP, and more). Fallback values for the keys that define one live in `CONFIG_DEFAULTS` (`packages/shared/src/constants/permissions.ts`) and are seeded into the DB on first boot; a key without a default resolves to the empty string until an admin writes it.
+Beyond env vars, admins configure **114** settings keys at runtime through the Settings UI (`PUT /api/system/settings` is admin-only; `GET` is open to any authenticated user but returns only the `NON_ADMIN_SETTINGS_READ_KEYS` whitelist with `readOnly` forced — the org-scoped branch is the one that 403s). The canonical key list is the `configKeySchema` enum in `packages/shared/src/schemas/config.schema.ts` (LLM, embedding, vector DB, storage provider + S3, agent watchdogs, branding, DLP, feature flags, OCR enable/engine/language/prompt, synthesis, upload drafts, retention, generated-image retention/quota, RAG reranker, auto title/tags, web search, quota/cost presets, SMTP, and more). Fallback values for the keys that define one live in `CONFIG_DEFAULTS` (`packages/shared/src/constants/permissions.ts`) and are seeded into the DB on first boot; a key without a default resolves to the empty string until an admin writes it.
 
 ### Admin privacy mode (Phase 277, RBAC-03)
 
@@ -351,6 +351,68 @@ Behavioral rules (verified in `systemConfigService.ts` and `routes/settings.ts`)
 - An `organizationId` that does not resolve to a live organization is rejected with 400 `Organization not found` on both the GET and PUT routes, so a uuid-shaped unknown tenant never surfaces as a driver-level 500.
 - Rejected keys include: keys not in `configKeySchema`, `ALWAYS_READONLY` infra keys, `chat_message_retention_days` (it has a dedicated write route in `routes/chatRetention.ts` enforcing data-loss confirmation), `INSTANCE_LICENSE` (dedicated route `PUT /api/license/instance`, which verifies before persisting and encrypts the JWT), `UI_LANGUAGES_ENABLED` / `UI_DEFAULT_LANGUAGE` (dedicated route `PUT /api/system/settings/languages`, rejected at the bulk-schema boundary), `AVATAR_MAX_SIZE_KB` (dedicated route `PUT /api/system/settings/avatar-cap`, rejected at the bulk-schema boundary and again in the service), `image_retention_days` / `image_quota_mb` (dedicated route `PUT /api/system/settings/images`, rejected at the bulk-schema boundary and again in the service), `ADMIN_PRIVACY_MODE` (dedicated route `PUT /api/system/settings/admin-privacy`, rejected at the bulk-schema boundary and again in the service), `DLP_MODEL` (dedicated route `PUT /api/system/settings/dlp-model`, rejected at the bulk-schema boundary and again in the service), and `BRANDING_*` keys when no Enterprise plugin is loaded (the config-key-validator hook rejects them when the plugin registers a validator; community builds reject unconditionally).
 - When Redis is configured, changed keys invalidate the `config:{key}` cache so other instances see the new value immediately (5-minute TTL as secondary expiry). Per-service caches are separate: the DLP-pattern and widget-origin caches use the `cache:invalidate` pub/sub bus described under `REDIS_URL` (topic-only payloads; their 5-minute / 60-second TTLs remain the fallback).
+
+### Promoted runtime settings (Phase 282, CFG-03)
+
+Twelve runtime-normal keys previously read env-only are promoted to `SystemConfig` (`configKeySchema`) and the admin Settings UI (`parametri-runtime` section). They resolve as **DB > ENV > default** through `getSetting`: each key seeds `CONFIG_DEFAULTS` with the empty-string sentinel, so an empty stored value keeps the `process.env` tier reachable until an admin writes a concrete value. They are **global-only** — an `organizationId`-scoped write is rejected (key-name-only warning, no row written) — and the sole write path is the generic admin bulk `PUT /api/system/settings`, which validates with the shared per-key validators (`packages/shared/src/schemas/runtimeSettings.schema.ts`). All twelve remain declared in the server env schema for boot validation.
+
+| Key | Shared default | Validator / semantics |
+|---|---|---|
+| `LLM_TIMEOUT` | `0` | Non-negative number; `0` = no timeout. |
+| `CHAT_MAX_CONCURRENT_PER_USER` | `5` | Integer >= 1 (concurrent chat requests per user). |
+| `OCR_TIMEOUT` | `600000` | Non-negative number (ms, 10 min). |
+| `OCR_NUM_PREDICT` | `8192` | Integer >= 256 (max output tokens). |
+| `OCR_NUM_CTX` | `0` | Integer >= 0; `0` = registry `contextWindow` fallback. |
+| `PRIVACY_LEDGER_RETENTION_DAYS` | `30` | Integer >= 0; `0` = never prune. |
+| `COLLECTOR_INGEST_TIMEOUT_MS` | `""` (unset → no cap) | Integer >= 0; empty or `0` = no wait cap. |
+| `WIKI_EMBED_TIMEOUT_MS` | `1800000` | Integer >= 0; `0` = no cap. |
+| `CONNECTOR_POLL_INTERVAL_MS` | `3000` | Integer >= 100 (documented 100 ms floor). |
+| `ALLOW_WEB_SEARCH` | `false` | `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off`; invalid values fall back to the default. |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api` | Valid URL; invalid values fall back to the default. |
+| `OPENROUTER_MODEL` | `""` | Trimmed string; empty falls back to the model chain. |
+
+Consumers read the keys through `packages/server/src/services/runtimeSettingsService.ts`, which awaits `getSetting(key)` and feeds the raw string through the matching shared resolver; an invalid non-empty stored or env value is logged by key name only and resolves to the documented default.
+
+## Environment editor (.env)
+
+Phase 282 (CFG-01) adds a host-native `.env` editor behind the admin settings API (`GET`/`PUT /api/system/env`) and the `configurazione-env` admin section. The server is the authority on every request: deployment mode and editor availability are recomputed server-side from process env and filesystem probes, never from a request field.
+
+### Deployment detection
+
+Deterministic order **desktop > coolify > docker > host-native**:
+
+1. **`desktop`** — `SIM_DESKTOP=1`. The Tauri shell passes this marker to both the server sidecar and the Nitro process (the collector stays free of it).
+2. **`coolify`** — any environment variable prefixed `COOLIFY_` (for example `COOLIFY_FQDN`, `COOLIFY_URL`, `COOLIFY_RESOURCE_UUID`, `COOLIFY_CONTAINER_NAME`).
+3. **`docker`** — `/.dockerenv` or `/.containerenv` present, or `/proc/self/cgroup` (fallback `/proc/1/cgroup`) contains `docker`, `containerd`, `kubepods` or `podman`.
+4. **`host-native`** — otherwise (a checkout with the `pnpm-workspace.yaml` root marker).
+
+Detection never throws: an unreadable or absent marker counts as not present.
+
+### Editor availability matrix
+
+| Deployment | Writable | Reason when unavailable |
+|---|---|---|
+| `host-native` | Only when the `pnpm-workspace.yaml` root marker resolves, the root `.env` exists as a regular readable/writable file (not a symlink), and access succeeds. The UI never creates a missing `.env`. | `no_root_marker`, `no_env_file`, `env_symlink`, `not_writable` |
+| `docker` | No | `container_deployment` (env comes from compose; the container filesystem is not the source of truth) |
+| `coolify` | No | `coolify_deployment` (env is managed in the Coolify UI) |
+| `desktop` | No | `desktop_packaged` (packaged layout has no root `.env`; secrets live in the OS keyring) |
+
+The masked read stays available in host-native even when the editor is not writable (`entries` show only what is configured); a write is refused with `403 env_editor_unavailable`. Outside host-native (or on a symlink) `GET` returns `entries: []` and never reads or creates the root `.env`.
+
+### Key classification and editable allowlist
+
+Every one of the **149** keys documented in root `.env.example` has exactly one class (`packages/shared/src/schemas/envEditor.schema.ts`). Classification precedence is: **editable allowlist → six always-readonly keys → `configKeySchema` membership → readonly**. Counts: **26 editable / 59 system-config / 64 readonly**.
+
+- **`editable`** — non-secret, env-only keys writable from the host-native editor (each has a per-key Zod validator). The exact 26-key allowlist: `LOG_LEVEL`, `OLLAMA_KEEP_ALIVE`, `OCR_MODEL`, `RERANKER_MODEL`, `WEBSTUDIO_ROOT_DIR`, `WEBSTUDIO_PREVIEW_PORT_RANGE`, `WEBSTUDIO_MAX_CONCURRENT_PREVIEWS`, `WEBSTUDIO_PREVIEW_IDLE_TTL_MS`, `WEBSTUDIO_CHAT_LOCALE`, `OLLAMA_CONTAINER_NAME`, `GDRIVE_API_BASE_URL`, `GRAPH_API_BASE_URL`, `GMAIL_API_BASE_URL`, `TELEGRAM_API_URL`, `DISCORD_API_URL`, `DISCORD_GATEWAY_URL`, `SLACK_API_URL`, `WHATSAPP_API_URL`, `OAUTH_SLACK_AUTH_URL`, `OAUTH_SLACK_TOKEN_URL`, `OAUTH_GOOGLE_AUTH_URL`, `OAUTH_GOOGLE_TOKEN_URL`, `OAUTH_MICROSOFT_AUTH_URL`, `OAUTH_MICROSOFT_TOKEN_URL`, `OAUTH_MICROSOFT_TENANT`, `MCP_OAUTH_REDIRECT_URI`.
+- **`system-config`** — keys already in `configKeySchema` and managed from Settings (DB > ENV); not writable from the `.env` editor because the DB row would win silently.
+- **`readonly`** — bootstrap secrets, provider/OAuth/LDAP/OIDC/SCIM/MCP/VAPID credentials, infrastructure/topology keys, seed values and security/air-gap switches. There is no break-glass write path in this phase; the operator edits the file on disk. The six **always-readonly** infra keys are `JWT_SECRET`, `DATABASE_URL`, `SERVER_PORT`, `COLLECTOR_PORT`, `SERVER_URL`, `COLLECTOR_URL` — classified `readonly` even though they sit in `configKeySchema`.
+
+### Masked read and atomic write
+
+- **Masked read (`GET /api/system/env`)** — response `{ deployment: { mode, supervision }, editor: { writable, reason?, fileName? }, entries: [{ key, class, configured, masked? }] }`. No value ever leaves the server (even for non-secret keys): `configured` is presence only and `masked` is the fixed `********` string when configured, with no length, prefix or suffix (no oracle). `fileName` is the basename `.env` only.
+- **Atomic write (`PUT /api/system/env`)** — strict body `{ updates: Record<string, string> }` with at least one key. Unknown or non-editable keys answer `400 env_key_not_editable`, invalid values `400 env_value_invalid` (key names only in `details`), duplicated active keys `400 env_duplicate_key`, and a non-writable deployment `403 env_editor_unavailable`. The writer re-reads the root `.env` and rewrites line by line, preserving comments, blank lines, order, the `export ` prefix, CRLF/LF and trailing-newline state; missing keys are appended sorted. Newline, CR, NUL and `${` are rejected in every value; the serializer quotes only when required and refuses values that cannot round-trip.
+- **Backup and atomicity** — before replacement the current bytes are copied to `.env.bak.<YYYYMMDDTHHMMSSZ>` (same directory, mode `0600`, collision suffix, newest 5 retained). The replacement is a temp file `.env.tmp.<random>` in the same directory opened with `0600` and `O_EXCL | O_NOFOLLOW`, written, `fsync`ed, then atomically `rename`d over `.env` (with best-effort directory fsync). Any pre-rename failure leaves the original `.env` untouched and removes the temp file. A symlink or non-regular `.env` is refused, and an in-process mutex serializes concurrent writes.
+- **Audit and restart** — a successful write records the `system_config` `config.env_updated` audit event with sorted **key names only** (never values) and returns `200 { updated, backupCreated, restartRequired: true }`. Changing the file on disk does not change the running process, so the UI marks the change as requiring a restart. `.gitignore` ignores `.env.bak.*` and `.env.tmp.*` alongside the existing `.env` rules.
 
 ## Fail-loud behavior and diagnostics
 
