@@ -48,7 +48,13 @@ try { fs.rmSync(symlinkPath, { recursive: true, force: true }); } catch { /* not
 fs.symlinkSync(symlinkTarget, symlinkPath, 'dir');
 
 // ── 2. Compute relative path for patches ──────────────────────────────
-const relativeGenerated = path.relative(prismaClientDir, GENERATED_CLIENT);
+// Normalize to POSIX separators: the emitted `export * from '<path>'` lands in
+// a .d.ts type specifier (and a JS path.resolve), where Windows backslashes
+// are escape characters, not separators — TS then resolves no exports.
+const relativeGenerated = path
+  .relative(prismaClientDir, GENERATED_CLIENT)
+  .split(path.sep)
+  .join('/');
 
 // ── 3. Patch .js entry files ──────────────────────────────────────────
 const jsOverride = [

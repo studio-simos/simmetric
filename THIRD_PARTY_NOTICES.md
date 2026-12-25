@@ -908,8 +908,7 @@ drift-gates the committed copy so a stale notices file fails the build.
 | MIT | ms | 2.1.3 | https://github.com/vercel/ms#readme |
 | MIT | multer | 2.5.0 | https://github.com/expressjs/multer#readme |
 | MIT | mustache | 4.2.0 | https://github.com/janl/mustache.js |
-| MIT | mysql2 | 3.24.4 | https://sidorares.github.io/node-mysql2/docs |
-| MIT | named-placeholders | 1.1.6 | https://github.com/mysqljs/named-placeholders#readme |
+| MIT | mysql2 | 3.25.0 | https://sidorares.github.io/node-mysql2/docs |
 | MIT | nanoid | 3.3.20 | https://github.com/ai/nanoid#readme |
 | MIT | negotiator | 1.1.0 | https://github.com/jshttp/negotiator#readme |
 | MIT | node-abort-controller | 3.1.1 | https://github.com/southpolesteve/node-abort-controller#readme |

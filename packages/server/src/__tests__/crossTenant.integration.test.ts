@@ -1001,10 +1001,12 @@ describe("cross-tenant isolation matrix (org-b — SAAS-04d, Pitfall 8 doctrine:
         .set(auth(orgBToken))
         .send({ message: "xt-dlp-probe" });
       expect(res.status).toBe(200);
-      // THE PROBE: the built-in email pattern redacted the org-b stream —
-      // the raw email NEVER reached the wire and [REDACTED] did.
+      // THE PROBE: the built-in email pattern masked the org-b stream —
+      // the raw email NEVER reached the wire. Phase 281 D-01: a local
+      // non-:cloud turn (the test env resolves to loopback ollama) allocates
+      // a numbered vault placeholder; cloud/online turns keep [REDACTED].
       expect(res.text).not.toContain("dlp-probe@example.com");
-      expect(res.text).toContain("[REDACTED]");
+      expect(res.text).toContain("[SECRET_1]");
       // AUDIT-ARM NOTE (WINDOWS #4 / 185-03 precedent): the community
       // logEvent() shim no-ops without the enterprise plugin — the
       // dlp.output_match row never reaches event_logs in community builds

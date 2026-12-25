@@ -68,6 +68,10 @@ regexes = [
   # `#[cfg(test)]` SecretBundle (src-tauri/src/sidecars.rs). Exact string — a
   # real key elsewhere is still flagged.
   "vapid-priv-SECRET-777",
+  # 2026-12-25: synthetic ephemeral password for the Phase 279 MFA policy user
+  # in e2e/mfa.spec.ts (generic-api-key entropy false positive). Exact string —
+  # a real secret elsewhere is still flagged.
+  "mfa-e2e-policy-pass-1",
 ]
 paths = [
   "packages/server/\\.env\\.test",

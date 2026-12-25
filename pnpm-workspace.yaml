@@ -153,6 +153,11 @@ overrides:
   # one under glob (swagger-jsdoc) and readdir-glob (archiver); 11 keeps the
   # `Minimatch` class both consumers instantiate with `new`.
   minimatch@10.2.6: 11.0.10
+  # SECURITY (2026-12-25, GHSA-f763-mv98-7rv9 / advisory 1253786): mysql2
+  # <=3.24.6 SQL injection under the server's NO_BACKSLASH_ESCAPES mode, fixed
+  # 3.25.0. Prisma 7.10.1 pins mysql2 3.24.4 exactly (prisma CLI / studio,
+  # production tree via @prisma/client>prisma>mysql2); same major, minimal fix.
+  mysql2: 3.25.0
   # quick 260831-sqr (CI fix): nwsapi 2.2.27 (pulled by jsdom 26.1.0 via
   # jest-environment-jsdom@30.5.0, lockfile bump f46604ec) blocks the jsdom
   # event loop ~14-17s SYNCHRONOUSLY in the Radix popover-open selector path
