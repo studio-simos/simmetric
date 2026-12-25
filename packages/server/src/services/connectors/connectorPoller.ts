@@ -129,6 +129,14 @@ export async function initConnectorPollScheduler(): Promise<void> {
     return;
   }
   const intervalMs = await getConnectorPollIntervalMs();
+  // WR-07: re-check after the await — a concurrent init that resumed first may
+  // already have armed the ticker (the check-then-await race would otherwise
+  // overwrite its handle and leak an interval stopConnectorPollScheduler can no
+  // longer clear).
+  if (ticker) {
+    logger.debug("[connectors] poll scheduler already initialized — skipping");
+    return;
+  }
   armTicker(intervalMs);
   logger.info("[connectors] poll scheduler initialized", { intervalMs });
 }

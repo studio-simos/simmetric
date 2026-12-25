@@ -524,6 +524,30 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
     }
   });
 
+  it("concurrent init calls do not stack tickers across the awaited settings read (WR-07)", async () => {
+    const settings = jest.requireMock("../services/runtimeSettingsService") as {
+      getConnectorPollIntervalMs: jest.Mock;
+    };
+    let releaseFirst: (() => void) | null = null;
+    settings.getConnectorPollIntervalMs.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          releaseFirst = () => resolve(3000);
+        }),
+    );
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([]);
+
+    const first = initConnectorPollScheduler();
+    const second = initConnectorPollScheduler();
+    await second; // second caller resumes first and arms the one ticker
+    expect(releaseFirst).not.toBeNull();
+    releaseFirst!();
+    await first; // first caller sees the ticker and stays a no-op
+
+    await driveTick();
+    expect(prisma.chatConnector.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it("stopConnectorPollScheduler stops the ticker (no further ticks fire)", async () => {
     const adapter = fakeAdapter();
     registerAdapter("telegram", adapter);
