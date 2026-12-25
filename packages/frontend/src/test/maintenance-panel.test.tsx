@@ -88,6 +88,8 @@ let reembedReply: { status: number; body: unknown };
 let holdReindex: boolean;
 let releaseReindex: (() => void) | null;
 let systemEnvReply: Reply;
+let holdSystemEnv: boolean;
+let systemEnvDeferred: { resolve: () => void } | null;
 let restartReply: Reply;
 let initializedBaseline: InitializedReply;
 let initializedReply: InitializedReply;
@@ -101,6 +103,13 @@ function respond(permissions: string[] = ["admin:settings"]) {
       return Promise.resolve(json({ ...ADMIN, permissions }));
     }
     if (String(url).endsWith("/system/env") && (init?.method ?? "GET") === "GET") {
+      if (holdSystemEnv) {
+        return new Promise<Response>((resolve) => {
+          systemEnvDeferred = {
+            resolve: () => resolve(json(systemEnvReply.body, systemEnvReply.status)),
+          };
+        });
+      }
       return Promise.resolve(json(systemEnvReply.body, systemEnvReply.status));
     }
     if (String(url).endsWith("/system/restart") && init?.method === "POST") {
@@ -191,6 +200,8 @@ beforeEach(() => {
   holdReindex = false;
   releaseReindex = null;
   systemEnvReply = { status: 200, body: HOST_NATIVE_ENV };
+  holdSystemEnv = false;
+  systemEnvDeferred = null;
   restartReply = { status: 202, body: { restarting: true } };
   initializedBaseline = {
     kind: "ok",
@@ -499,6 +510,22 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(button).toBeDisabled();
     fireEvent.click(button);
     expect(screen.queryByText("Riavviare l'applicazione?")).toBeNull();
+  });
+
+  it("durante il caricamento non mostra l'avviso distruttivo di deployment illeggibile (WR-06)", async () => {
+    holdSystemEnv = true;
+    renderPanel();
+
+    await screen.findByText("Riavvia applicazione", { selector: "p" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Il riavvio non è disponibile/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Riavvia applicazione" })).toBeDisabled();
+
+    await waitFor(() => expect(systemEnvDeferred).not.toBeNull());
+    systemEnvDeferred?.resolve();
+
+    expect(await screen.findByText("Host-native")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("403 mappa restartForbidden senza mostrare il testo del server", async () => {

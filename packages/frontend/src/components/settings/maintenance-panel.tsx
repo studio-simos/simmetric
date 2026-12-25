@@ -341,7 +341,14 @@ export function MaintenancePanel() {
           </p>
         </div>
 
-        {envState ? (
+        {systemEnv.isLoading ? (
+          // WR-06: loading is not an error — a neutral status placeholder, not
+          // the destructive "deployment unreadable" alert.
+          <div role="status" aria-label={t("common.loading")} className="min-w-0 space-y-2">
+            <Skeleton className="h-5 w-40" />
+            <Skeleton className="h-4 w-full" />
+          </div>
+        ) : envState ? (
           <div className="min-w-0 space-y-1">
             <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium">
               {t(DEPLOYMENT_LABEL_KEYS[envState.deployment.mode])}
