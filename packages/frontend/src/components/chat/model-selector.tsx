@@ -120,7 +120,7 @@ export function ModelSelector({
     : t("chat.model.select");
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -141,7 +141,11 @@ export function ModelSelector({
             <span className="min-w-0 truncate">
               {value ? labelOf(value) : t("chat.model.select")}
             </span>
-            {value ? <ModelLocalityBadge model={value} /> : null}
+            {/* Literal space: without it the visible text concatenates the
+                model name and the badge into one word ("llama3Locale") that is
+                not a token subsequence of the aria-label — axe
+                label-content-name-mismatch (WCAG 2.5.3). */}
+            {value ? <>{" "}<ModelLocalityBadge model={value} /></> : null}
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-72 p-0">

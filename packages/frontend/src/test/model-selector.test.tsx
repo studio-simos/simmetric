@@ -163,6 +163,9 @@ describe("ModelSelector", () => {
     expect(trigger.getAttribute("aria-label")).toBe("Scegli il modello: llama3, Locale");
     expect(trigger).toHaveTextContent("llama3");
     expect(trigger).toHaveTextContent("Locale");
+    // The label span and the badge are whitespace-separated so the visible
+    // text stays token-aligned with the aria-label (axe 2.5.3).
+    expect(trigger.textContent).toBe("llama3 Locale");
   });
 
   it("non mostra il badge di località sul trigger per un modello non Ollama", () => {

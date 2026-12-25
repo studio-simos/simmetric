@@ -427,13 +427,35 @@ test.describe("E2E workspace access grants (WSIS-04, D-13 duality)", () => {
     // so <header> never mounts; the API probes carry the per-request
     // resolution proof without that UI gate in the way.
     const revokedToken = await adminLoginToken2(FIXTURE_USERNAME, FIXTURE_PASSWORD);
+    // Phase 274 (D-04/D-07): a revoked grantee keeps access to the chats they
+    // CREATED (creator arm). GET chats is therefore 200 with only
+    // creator-scoped rows — never the rest of the workspace's chats.
     const chatsAfterRes = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}/chats`, {
       headers: { Authorization: `Bearer ${revokedToken}` },
       timeout: 10000,
     });
-    expect(chatsAfterRes.status(), "GET chats after revoke must be 404 (Phase 215 D-05 — non-enumerating)").toBe(404);
-    const chatsAfterBody = (await chatsAfterRes.json()) as { error?: string };
-    expect(chatsAfterBody.error, "byte shape must be the surface's not-found error (Phase 215 D-05 flip)").toBe("Workspace not found");
+    expect(chatsAfterRes.status(), "GET chats after revoke is creator-scoped 200 (Phase 274 D-04)").toBe(200);
+    const chatsAfterBody = (await chatsAfterRes.json()) as Array<{ createdBy?: string | null }>;
+    expect(
+      chatsAfterBody.length,
+      "the probe chat created in (b3) stays visible to its creator",
+    ).toBeGreaterThan(0);
+    for (const row of chatsAfterBody) {
+      expect(
+        row.createdBy,
+        "GET chats after revoke must expose only the caller's own chats",
+      ).toBe(fixtureUserId);
+    }
+
+    // The workspace itself is no longer accessible: the non-enumerating 404
+    // (Phase 215 D-05) answers on the workspace detail route.
+    const wsAfterRes = await request.get(`${SERVER_ORIGIN}/api/workspaces/${WORKSPACE_ID}`, {
+      headers: { Authorization: `Bearer ${revokedToken}` },
+      timeout: 10000,
+    });
+    expect(wsAfterRes.status(), "GET workspace after revoke must be 404 (non-enumerating)").toBe(404);
+    const wsAfterBody = (await wsAfterRes.json()) as { error?: string };
+    expect(wsAfterBody.error, "byte shape must be the surface's not-found error (Phase 215 D-05 flip)").toBe("Workspace not found");
 
     // The workspace list no longer contains the revoked workspace.
     const listAfterRes = await request.get(`${SERVER_ORIGIN}/api/workspaces`, {

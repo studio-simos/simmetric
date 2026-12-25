@@ -534,7 +534,11 @@ export function useSendChatMessage({
       reconcileOptimisticUserMessage(client, workspaceId, chatId, state.done.userMessage);
     }
     void client.invalidateQueries({ queryKey: queryKeys.chats.list(workspaceId) });
-    if (chatId) {
+    // Refresh the persisted rows only when the server reported the masked
+    // user row (a normal persisted send). Regeneration omits `userMessage`,
+    // and a done payload without it (mock/partial) must not wipe the
+    // streamed turn from the cache.
+    if (chatId && state.done.userMessage) {
       void client.invalidateQueries({ queryKey: queryKeys.chats.messages(workspaceId, chatId) });
     }
   }, [client, workspaceId, chatId, state.done]);

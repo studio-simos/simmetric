@@ -706,6 +706,7 @@ it("leaves user bubbles unchanged when done carries no userMessage (regeneration
     handlers = options as Handlers;
   });
   const client = createQueryClient();
+  const invalidateSpy = vi.spyOn(client, "invalidateQueries");
   client.setQueryData(queryKeys.chats.messages("w1", "c1"), {
     pages: [
       {
@@ -740,6 +741,12 @@ it("leaves user bubbles unchanged when done carries no userMessage (regeneration
   const users = readMessages(client, "w1", "c1").filter((message) => message.role === "user");
   expect(users).toHaveLength(1);
   expect(users[0]).toMatchObject({ id: "u1", content: "Domanda" });
+  // No persisted-user-row signal → the streamed turn is not refreshed away.
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.chats.list("w1") });
+  expect(invalidateSpy).not.toHaveBeenCalledWith({
+    queryKey: queryKeys.chats.messages("w1", "c1"),
+  });
+  invalidateSpy.mockRestore();
 });
 
 it("seeds the adopted chat with the masked done.userMessage when present", () => {
