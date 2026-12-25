@@ -491,6 +491,39 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
     expect(prisma.chatConnector.findMany).toHaveBeenCalledTimes(1);
   });
 
+  it("re-reads CONNECTOR_POLL_INTERVAL_MS at runtime and reschedules the ticker (WR-02)", async () => {
+    const settings = jest.requireMock("../services/runtimeSettingsService") as {
+      getConnectorPollIntervalMs: jest.Mock;
+    };
+    const original = settings.getConnectorPollIntervalMs.getMockImplementation();
+    (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([]);
+
+    await initConnectorPollScheduler(); // armed at the default 3000ms
+    settings.getConnectorPollIntervalMs.mockResolvedValue(5000);
+
+    try {
+      await jest.advanceTimersByTimeAsync(3000); // tick observes 5000 and reschedules
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+      (prisma.chatConnector.findMany as jest.Mock).mockClear();
+
+      await jest.advanceTimersByTimeAsync(3000); // t=6000: old cadence would fire
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prisma.chatConnector.findMany).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(2000); // t=8000: new cadence fires
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(prisma.chatConnector.findMany).toHaveBeenCalledTimes(1);
+    } finally {
+      settings.getConnectorPollIntervalMs.mockImplementation(original);
+    }
+  });
+
   it("stopConnectorPollScheduler stops the ticker (no further ticks fire)", async () => {
     const adapter = fakeAdapter();
     registerAdapter("telegram", adapter);

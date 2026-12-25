@@ -72,6 +72,16 @@ const pollErrorCounts = new Map<string, number>();
 
 /** The module-level ticker handle (stopConnectorPollScheduler clears it). */
 let ticker: ReturnType<typeof setInterval> | null = null;
+/** The cadence the live ticker was armed with (WR-02 reschedule comparison). */
+let tickerIntervalMs: number | null = null;
+
+function armTicker(intervalMs: number): void {
+  if (ticker !== null) clearInterval(ticker);
+  ticker = setInterval(() => {
+    void tick();
+  }, intervalMs);
+  tickerIntervalMs = intervalMs;
+}
 
 /* ------------------------------------------------------------------ */
 /*  Owner election across replicas (scaling step 3)                    */
@@ -119,9 +129,7 @@ export async function initConnectorPollScheduler(): Promise<void> {
     return;
   }
   const intervalMs = await getConnectorPollIntervalMs();
-  ticker = setInterval(() => {
-    void tick();
-  }, intervalMs);
+  armTicker(intervalMs);
   logger.info("[connectors] poll scheduler initialized", { intervalMs });
 }
 
@@ -135,13 +143,38 @@ export function stopConnectorPollScheduler(): void {
   if (ticker) {
     clearInterval(ticker);
     ticker = null;
+    tickerIntervalMs = null;
     logger.info("[connectors] poll scheduler stopped");
   }
+}
+
+/**
+ * WR-02 (Phase 282 CFG-03): re-read the promoted CONNECTOR_POLL_INTERVAL_MS
+ * once per tick and reschedule the ticker when it changed, so an admin change
+ * reaches the scheduler without a restart. A transient read failure keeps the
+ * current cadence; the settings service supplies the DB > ENV > default value.
+ */
+async function refreshTickerInterval(): Promise<void> {
+  let intervalMs: number;
+  try {
+    intervalMs = await getConnectorPollIntervalMs();
+  } catch (err: unknown) {
+    logger.warn("[connectors] poll interval refresh failed — keeping current cadence", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+  if (ticker === null) return; // stopped while the read was in flight
+  if (tickerIntervalMs === intervalMs) return;
+  const previous = tickerIntervalMs;
+  armTicker(intervalMs);
+  logger.info("[connectors] poll scheduler interval updated", { previous, intervalMs });
 }
 
 /** One ticker pass: iterate enabled polling-mode connectors sequentially. */
 async function tick(): Promise<void> {
   try {
+    await refreshTickerInterval();
     const connectors = (await prisma.chatConnector.findMany({
       where: {
         platform: TELEGRAM_PLATFORM,
