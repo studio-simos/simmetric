@@ -503,6 +503,21 @@ describe("POST .../reveal — success path (D-06/D-07)", () => {
   });
 });
 
+describe("POST .../reveal — 401 unauthenticated (Phase 283)", () => {
+  it("returns 401 without an Authorization header", async () => {
+    const res = await request(app)
+      .post(
+        `/api/workspaces/${WS_ID}/chats/${CHAT_ID}/messages/${MESSAGE_ID}/reveal`,
+      )
+      .send({ placeholders: ["[SECRET_1]"] });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({
+      error: "Missing or invalid authorization header",
+    });
+  });
+});
+
 describe("POST .../reveal — 403 gate matrix is one byte-identical generic body (D-06)", () => {
   it("permission, non-owner, admin non-owner, NULL owner, DLP off and non-local destination all match byte-for-byte", async () => {
     const bodies: string[] = [];
