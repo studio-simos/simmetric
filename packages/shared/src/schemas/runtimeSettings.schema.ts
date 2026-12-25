@@ -34,37 +34,58 @@ export const RUNTIME_SETTING_KEYS = [
 
 export type RuntimeSettingKey = (typeof RUNTIME_SETTING_KEYS)[number];
 
+// ── Numeric upper bounds (WR-03) ─────────────────────────────────────────────
+//
+// Node clamps timer delays above the signed 32-bit limit to 1 ms
+// (TimeoutOverflowWarning), and Date arithmetic with an unbounded day count can
+// produce Invalid Date. Bound every numeric key so neither the DB write seam
+// nor the ENV tier can persist a value the runtime silently clamps/breaks.
+
+/** Largest delay Node's timers accept (2^31 - 1 ms, ~24.8 days). */
+const MAX_TIMER_MS = 2_147_483_647;
+/** Practical cap for the connector poll cadence (1 hour). */
+const MAX_CONNECTOR_POLL_INTERVAL_MS = 3_600_000;
+/** 100 years of ledger retention. */
+const MAX_PRIVACY_LEDGER_RETENTION_DAYS = 36_500;
+/** Upper bound for OCR generation tokens / context window. */
+const MAX_OCR_NUM_PREDICT = 1_048_576;
+const MAX_OCR_NUM_CTX = 1_048_576;
+/** Upper bound for the per-user concurrent-chat cap. */
+const MAX_CHAT_MAX_CONCURRENT_PER_USER = 1_000;
+
+const INTEGER_RE = /^-?\d+$/;
+
 // ── Per-key validators (match packages/server/src/config/env.ts constraints) ─
 
 /**
- * Numeric parsing trims and rejects NaN/Infinity; integer keys also reject
- * decimal strings (`1.0`, `1.5`) and scientific notation. The empty string
- * (and whitespace-only) is the load-bearing empty sentinel.
+ * Numeric parsing trims and rejects NaN/Infinity/out-of-range values; integer
+ * keys also reject decimal strings (`1.0`, `1.5`) and scientific notation. The
+ * empty string (and whitespace-only) is the load-bearing empty sentinel.
  */
-function integerAtLeastSchema(min: number): z.ZodType<string> {
+function integerInRangeSchema(min: number, max: number): z.ZodType<string> {
   return z.string().refine(
     (raw) => {
       if (raw === "") return true;
       const trimmed = raw.trim();
       if (trimmed === "") return true;
-      if (!/^-?\d+$/.test(trimmed)) return false;
+      if (!INTEGER_RE.test(trimmed)) return false;
       const parsed = Number(trimmed);
-      return Number.isSafeInteger(parsed) && parsed >= min;
+      return Number.isSafeInteger(parsed) && parsed >= min && parsed <= max;
     },
-    { message: `Expected an integer >= ${min} or the empty sentinel` },
+    { message: `Expected an integer between ${min} and ${max} or the empty sentinel` },
   );
 }
 
-function nonNegativeNumberSchema(): z.ZodType<string> {
+function boundedNonNegativeNumberSchema(max: number): z.ZodType<string> {
   return z.string().refine(
     (raw) => {
       if (raw === "") return true;
       const trimmed = raw.trim();
       if (trimmed === "") return true;
       const parsed = Number(trimmed);
-      return Number.isFinite(parsed) && parsed >= 0;
+      return Number.isFinite(parsed) && parsed >= 0 && parsed <= max;
     },
-    { message: "Expected a non-negative finite number or the empty sentinel" },
+    { message: `Expected a finite number between 0 and ${max} or the empty sentinel` },
   );
 }
 
@@ -90,15 +111,15 @@ export const RUNTIME_SETTING_VALIDATORS: Record<
   RuntimeSettingKey,
   z.ZodType<string>
 > = {
-  LLM_TIMEOUT: nonNegativeNumberSchema(),
-  CHAT_MAX_CONCURRENT_PER_USER: integerAtLeastSchema(1),
-  OCR_TIMEOUT: nonNegativeNumberSchema(),
-  OCR_NUM_PREDICT: integerAtLeastSchema(256),
-  OCR_NUM_CTX: integerAtLeastSchema(0),
-  PRIVACY_LEDGER_RETENTION_DAYS: integerAtLeastSchema(0),
-  COLLECTOR_INGEST_TIMEOUT_MS: integerAtLeastSchema(0),
-  WIKI_EMBED_TIMEOUT_MS: integerAtLeastSchema(0),
-  CONNECTOR_POLL_INTERVAL_MS: integerAtLeastSchema(100),
+  LLM_TIMEOUT: boundedNonNegativeNumberSchema(MAX_TIMER_MS),
+  CHAT_MAX_CONCURRENT_PER_USER: integerInRangeSchema(1, MAX_CHAT_MAX_CONCURRENT_PER_USER),
+  OCR_TIMEOUT: boundedNonNegativeNumberSchema(MAX_TIMER_MS),
+  OCR_NUM_PREDICT: integerInRangeSchema(256, MAX_OCR_NUM_PREDICT),
+  OCR_NUM_CTX: integerInRangeSchema(0, MAX_OCR_NUM_CTX),
+  PRIVACY_LEDGER_RETENTION_DAYS: integerInRangeSchema(0, MAX_PRIVACY_LEDGER_RETENTION_DAYS),
+  COLLECTOR_INGEST_TIMEOUT_MS: integerInRangeSchema(0, MAX_TIMER_MS),
+  WIKI_EMBED_TIMEOUT_MS: integerInRangeSchema(0, MAX_TIMER_MS),
+  CONNECTOR_POLL_INTERVAL_MS: integerInRangeSchema(100, MAX_CONNECTOR_POLL_INTERVAL_MS),
   ALLOW_WEB_SEARCH: allowWebSearchSchema,
   OPENROUTER_BASE_URL: openrouterBaseUrlSchema,
   OPENROUTER_MODEL: z.string(),
@@ -142,7 +163,7 @@ export function validateRuntimeSettingValue(
 
 function parseInteger(raw: string): number | null {
   const trimmed = raw.trim();
-  if (trimmed === "" || !/^-?\d+$/.test(trimmed)) return null;
+  if (trimmed === "" || !INTEGER_RE.test(trimmed)) return null;
   const parsed = Number(trimmed);
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
@@ -154,63 +175,71 @@ function parseNonNegativeNumber(raw: string): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-/** LLM_TIMEOUT: empty/malformed/negative -> 0 (no timeout). */
+/** LLM_TIMEOUT: empty/malformed/negative -> 0 (no timeout); capped at MAX_TIMER_MS. */
 export function resolveLlmTimeout(raw: string): number {
   const parsed = parseNonNegativeNumber(raw);
-  return parsed === null ? 0 : parsed;
+  return parsed === null ? 0 : Math.min(parsed, MAX_TIMER_MS);
 }
 
-/** CHAT_MAX_CONCURRENT_PER_USER: empty/invalid/<1 -> 5. */
+/** CHAT_MAX_CONCURRENT_PER_USER: empty/invalid/<1 -> 5; capped at 1000. */
 export function resolveChatMaxConcurrentPerUser(raw: string): number {
   const parsed = parseInteger(raw);
-  return parsed !== null && parsed >= 1 ? parsed : 5;
+  return parsed !== null && parsed >= 1
+    ? Math.min(parsed, MAX_CHAT_MAX_CONCURRENT_PER_USER)
+    : 5;
 }
 
-/** OCR_TIMEOUT: empty/invalid/negative -> 600000 ms (10 min). */
+/** OCR_TIMEOUT: empty/invalid/negative -> 600000 ms (10 min); capped at MAX_TIMER_MS. */
 export function resolveOcrTimeout(raw: string): number {
   const parsed = parseNonNegativeNumber(raw);
-  return parsed === null ? 600000 : parsed;
+  return parsed === null ? 600000 : Math.min(parsed, MAX_TIMER_MS);
 }
 
-/** OCR_NUM_PREDICT: empty/invalid/<256 -> 8192. */
+/** OCR_NUM_PREDICT: empty/invalid/<256 -> 8192; capped at MAX_OCR_NUM_PREDICT. */
 export function resolveOcrNumPredict(raw: string): number {
   const parsed = parseInteger(raw);
-  return parsed !== null && parsed >= 256 ? parsed : 8192;
+  return parsed !== null && parsed >= 256
+    ? Math.min(parsed, MAX_OCR_NUM_PREDICT)
+    : 8192;
 }
 
-/** OCR_NUM_CTX: empty/invalid/<0 -> 0 (registry modelConfig fallback). */
+/** OCR_NUM_CTX: empty/invalid/<0 -> 0 (registry fallback); capped at MAX_OCR_NUM_CTX. */
 export function resolveOcrNumCtx(raw: string): number {
   const parsed = parseInteger(raw);
-  return parsed !== null && parsed >= 0 ? parsed : 0;
+  return parsed !== null && parsed >= 0 ? Math.min(parsed, MAX_OCR_NUM_CTX) : 0;
 }
 
-/** PRIVACY_LEDGER_RETENTION_DAYS: 0 = never prune; invalid/negative -> 30. */
+/** PRIVACY_LEDGER_RETENTION_DAYS: 0 = never prune; invalid/negative -> 30; capped at 36500. */
 export function resolvePrivacyLedgerRetentionDays(raw: string): number {
   const parsed = parseInteger(raw);
-  return parsed !== null && parsed >= 0 ? parsed : 30;
+  return parsed !== null && parsed >= 0
+    ? Math.min(parsed, MAX_PRIVACY_LEDGER_RETENTION_DAYS)
+    : 30;
 }
 
 /**
  * COLLECTOR_INGEST_TIMEOUT_MS: empty/0/negative/malformed -> undefined (no cap);
- * a positive integer is the wait cap in ms.
+ * a positive integer is the wait cap in ms, capped at MAX_TIMER_MS.
  */
 export function resolveCollectorIngestTimeoutMs(
   raw: string,
 ): number | undefined {
   const parsed = parseInteger(raw);
-  return parsed !== null && parsed > 0 ? parsed : undefined;
+  return parsed !== null && parsed > 0 ? Math.min(parsed, MAX_TIMER_MS) : undefined;
 }
 
-/** WIKI_EMBED_TIMEOUT_MS: 0 = no cap; empty/invalid/negative -> 1800000. */
+/** WIKI_EMBED_TIMEOUT_MS: 0 = no cap; empty/invalid/negative -> 1800000; capped at MAX_TIMER_MS. */
 export function resolveWikiEmbedTimeoutMs(raw: string): number {
   const parsed = parseInteger(raw);
-  return parsed !== null && parsed >= 0 ? parsed : 1800000;
+  return parsed !== null && parsed >= 0 ? Math.min(parsed, MAX_TIMER_MS) : 1800000;
 }
 
-/** CONNECTOR_POLL_INTERVAL_MS: documented 100 ms floor; invalid -> 3000. */
+/** CONNECTOR_POLL_INTERVAL_MS: 100 ms floor, 1 h cap; invalid -> 3000. */
 export function resolveConnectorPollIntervalMs(raw: string): number {
   const parsed = parseInteger(raw);
-  return parsed !== null && parsed >= 100 ? parsed : 3000;
+  return parsed !== null && parsed >= 100
+    ? Math.min(parsed, MAX_CONNECTOR_POLL_INTERVAL_MS)
+    : 3000;
 }
 
 /**

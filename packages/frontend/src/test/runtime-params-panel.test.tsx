@@ -190,6 +190,19 @@ describe("RuntimeParamsPanel", () => {
     expect(puts()).toHaveLength(0);
   });
 
+  it("a value above the Node timer bound is rejected client-side with no PUT (WR-03)", async () => {
+    stubFetch({ entries: [] });
+    renderPanel();
+
+    const input = await screen.findByLabelText("LLM_TIMEOUT");
+    fireEvent.change(input, { target: { value: "2147483648" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save parameters" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("One or more values are invalid.");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(puts()).toHaveLength(0);
+  });
+
   it("a valid edit sends only the dirty key and shows saved", async () => {
     stubFetch({
       entries: [

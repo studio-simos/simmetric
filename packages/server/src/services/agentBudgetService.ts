@@ -19,6 +19,7 @@
  * Modeled on `synthesisBudgetService.ts:39` (`class BudgetTracker`).
  */
 
+import { resolveChatMaxConcurrentPerUser } from "@simmetric-chat/shared";
 import { getEnv } from "../config/env";
 import type { ChatMessageEntry } from "../agent/agentTypes";
 
@@ -149,9 +150,12 @@ export class AgentBudgetTracker {
         config?.loopDetectionWindow ?? env.AGENT_LOOP_DETECTION_WINDOW,
       // Phase 282 (CFG-03, D-04): orchestrator resolves CHAT_MAX_CONCURRENT_PER_USER
       // through runtimeSettingsService and passes it in; this constructor keeps
-      // the sync env fallback for direct callers/tests only.
+      // the sync env fallback for direct callers/tests only. WR-03: feed the
+      // env number through the shared resolver so an out-of-range ENV value is
+      // clamped instead of becoming an unbounded concurrency cap.
       maxConcurrentPerUser:
-        config?.maxConcurrentPerUser ?? env.CHAT_MAX_CONCURRENT_PER_USER,
+        config?.maxConcurrentPerUser ??
+        resolveChatMaxConcurrentPerUser(String(env.CHAT_MAX_CONCURRENT_PER_USER)),
     };
     this.startedAt = Date.now();
     this.loopDetector = new LoopDetector(this.config.loopDetectionWindow);

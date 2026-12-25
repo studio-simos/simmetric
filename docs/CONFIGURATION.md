@@ -358,20 +358,20 @@ Twelve runtime-normal keys previously read env-only are promoted to `SystemConfi
 
 | Key | Shared default | Validator / semantics |
 |---|---|---|
-| `LLM_TIMEOUT` | `0` | Non-negative number; `0` = no timeout. |
-| `CHAT_MAX_CONCURRENT_PER_USER` | `5` | Integer >= 1 (concurrent chat requests per user). |
-| `OCR_TIMEOUT` | `600000` | Non-negative number (ms, 10 min). |
-| `OCR_NUM_PREDICT` | `8192` | Integer >= 256 (max output tokens). |
-| `OCR_NUM_CTX` | `0` | Integer >= 0; `0` = registry `contextWindow` fallback. |
-| `PRIVACY_LEDGER_RETENTION_DAYS` | `30` | Integer >= 0; `0` = never prune. |
-| `COLLECTOR_INGEST_TIMEOUT_MS` | `""` (unset → no cap) | Integer >= 0; empty or `0` = no wait cap. |
-| `WIKI_EMBED_TIMEOUT_MS` | `1800000` | Integer >= 0; `0` = no cap. |
-| `CONNECTOR_POLL_INTERVAL_MS` | `3000` | Integer >= 100 (documented 100 ms floor). |
+| `LLM_TIMEOUT` | `0` | Non-negative number, capped at `2147483647` (Node's 32-bit timer limit); `0` = no timeout. |
+| `CHAT_MAX_CONCURRENT_PER_USER` | `5` | Integer `1..1000` (concurrent chat requests per user). |
+| `OCR_TIMEOUT` | `600000` | Non-negative number (ms, 10 min), capped at `2147483647`. |
+| `OCR_NUM_PREDICT` | `8192` | Integer `256..1048576` (max output tokens). |
+| `OCR_NUM_CTX` | `0` | Integer `0..1048576`; `0` = registry `contextWindow` fallback. |
+| `PRIVACY_LEDGER_RETENTION_DAYS` | `30` | Integer `0..36500`; `0` = never prune. |
+| `COLLECTOR_INGEST_TIMEOUT_MS` | `""` (unset → no cap) | Integer `0..2147483647`; empty or `0` = no wait cap. |
+| `WIKI_EMBED_TIMEOUT_MS` | `1800000` | Integer `0..2147483647`; `0` = no cap. |
+| `CONNECTOR_POLL_INTERVAL_MS` | `3000` | Integer `100..3600000` (100 ms floor, 1 h cap). |
 | `ALLOW_WEB_SEARCH` | `false` | `true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off`; invalid values fall back to the default. |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api` | Valid URL; invalid values fall back to the default. |
 | `OPENROUTER_MODEL` | `""` | Trimmed string; empty falls back to the model chain. |
 
-Consumers read the keys through `packages/server/src/services/runtimeSettingsService.ts`, which awaits `getSetting(key)` and feeds the raw string through the matching shared resolver; an invalid non-empty stored or env value is logged by key name only and resolves to the documented default.
+Consumers read the keys through `packages/server/src/services/runtimeSettingsService.ts`, which awaits `getSetting(key)` and feeds the raw string through the matching shared resolver; an invalid non-empty stored or env value is logged by key name only and resolves to the documented default. Numeric upper bounds keep out values Node's timers silently clamp to 1 ms (`> 2147483647`) or that break `Date` arithmetic; the shared resolvers also clamp overflow values for direct callers.
 
 ## Environment editor (.env)
 

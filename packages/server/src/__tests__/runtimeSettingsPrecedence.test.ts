@@ -151,6 +151,19 @@ const INVALID_SAMPLES: Partial<Record<RuntimeSettingKey, string>> = {
   OPENROUTER_BASE_URL: "not a url",
 };
 
+/** Values above each numeric key's upper bound (WR-03). */
+const OVERFLOW_SAMPLES: Partial<Record<RuntimeSettingKey, string>> = {
+  LLM_TIMEOUT: "2147483648",
+  CHAT_MAX_CONCURRENT_PER_USER: "1001",
+  OCR_TIMEOUT: "2147483648",
+  OCR_NUM_PREDICT: "1048577",
+  OCR_NUM_CTX: "1048577",
+  PRIVACY_LEDGER_RETENTION_DAYS: "36501",
+  COLLECTOR_INGEST_TIMEOUT_MS: "2147483648",
+  WIKI_EMBED_TIMEOUT_MS: "2147483648",
+  CONNECTOR_POLL_INTERVAL_MS: "3600001",
+};
+
 const EXPECTED_DEFAULTS: Record<
   RuntimeSettingKey,
   number | boolean | string | undefined
@@ -385,6 +398,20 @@ describe("runtimeSettingsPrecedence — resolver defaults and fallbacks", () => 
       expect(logger.warn.mock.calls[0]?.[1]).toEqual({ key });
     },
   );
+
+  it.each(
+    Object.keys(OVERFLOW_SAMPLES) as RuntimeSettingKey[],
+  )(
+    "getter %s treats an out-of-range stored value as invalid and returns the default (WR-03)",
+    async (key) => {
+      scMockFindFirst.mockResolvedValue({ key, value: OVERFLOW_SAMPLES[key]! });
+      const { runtimeSettings, logger } = freshServices();
+      const getter = runtimeSettings[GETTER_BY_KEY[key]];
+
+      await expect(getter()).resolves.toEqual(EXPECTED_DEFAULTS[key]);
+      expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { key });
+    },
+  );
 });
 
 // ─── Write seam: reset, valid, invalid, org-scoped ─────────────────────────
@@ -431,6 +458,20 @@ describe("runtimeSettingsPrecedence — write seam (D-04 / T-282-12)", () => {
     const { systemConfig } = freshServices();
     const result = await systemConfig.updateSettings([
       { key, value: INVALID_SAMPLES[key]! },
+    ]);
+
+    expect(result.rejected).toContain(key);
+    expect(result.updated).toEqual([]);
+    expect(createdValue(key)).toBeUndefined();
+    expect(scMockUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    Object.keys(OVERFLOW_SAMPLES) as RuntimeSettingKey[],
+  )("%s rejects a value above its upper bound without writing a row (WR-03)", async (key) => {
+    const { systemConfig } = freshServices();
+    const result = await systemConfig.updateSettings([
+      { key, value: OVERFLOW_SAMPLES[key]! },
     ]);
 
     expect(result.rejected).toContain(key);

@@ -149,7 +149,28 @@ describe("Phase 282 runtimeSettings — promoted key contract", () => {
     }
   });
 
-  it("resolves LLM_TIMEOUT with 0 default and decimals preserved", () => {
+  it("validateRuntimeSettingValue bounds numeric keys at Node/Date-safe maxima (WR-03)", () => {
+    // 2147483648 is 2^31: Node clamps setTimeout/setInterval to 1 ms.
+    const bounds: Partial<Record<RuntimeSettingKey, [string, string]>> = {
+      LLM_TIMEOUT: ["2147483647", "2147483648"],
+      OCR_TIMEOUT: ["2147483647", "2147483648"],
+      COLLECTOR_INGEST_TIMEOUT_MS: ["2147483647", "2147483648"],
+      WIKI_EMBED_TIMEOUT_MS: ["2147483647", "2147483648"],
+      CONNECTOR_POLL_INTERVAL_MS: ["3600000", "3600001"],
+      PRIVACY_LEDGER_RETENTION_DAYS: ["36500", "36501"],
+      OCR_NUM_PREDICT: ["1048576", "1048577"],
+      OCR_NUM_CTX: ["1048576", "1048577"],
+      CHAT_MAX_CONCURRENT_PER_USER: ["1000", "1001"],
+    };
+    for (const [key, [atMax, aboveMax]] of Object.entries(bounds) as Array<
+      [RuntimeSettingKey, [string, string]]
+    >) {
+      expect(validateRuntimeSettingValue(key, atMax)).toBe(true);
+      expect(validateRuntimeSettingValue(key, aboveMax)).toBe(false);
+    }
+  });
+
+  it("resolves LLM_TIMEOUT with 0 default, decimals preserved, overflow clamped (WR-03)", () => {
     expect(resolveLlmTimeout("")).toBe(0);
     expect(resolveLlmTimeout("0")).toBe(0);
     expect(resolveLlmTimeout("0.5")).toBe(0.5);
@@ -157,62 +178,73 @@ describe("Phase 282 runtimeSettings — promoted key contract", () => {
     expect(resolveLlmTimeout("-1")).toBe(0);
     expect(resolveLlmTimeout("abc")).toBe(0);
     expect(resolveLlmTimeout("Infinity")).toBe(0);
+    expect(resolveLlmTimeout("2147483648")).toBe(2147483647);
+    expect(resolveLlmTimeout("3000000000")).toBe(2147483647);
   });
 
-  it("resolves CHAT_MAX_CONCURRENT_PER_USER with 5 default and >=1 floor", () => {
+  it("resolves CHAT_MAX_CONCURRENT_PER_USER with 5 default, >=1 floor, 1000 cap", () => {
     expect(resolveChatMaxConcurrentPerUser("")).toBe(5);
     expect(resolveChatMaxConcurrentPerUser("5")).toBe(5);
     expect(resolveChatMaxConcurrentPerUser("2")).toBe(2);
     expect(resolveChatMaxConcurrentPerUser("0")).toBe(5);
     expect(resolveChatMaxConcurrentPerUser("-1")).toBe(5);
     expect(resolveChatMaxConcurrentPerUser("1.5")).toBe(5);
+    expect(resolveChatMaxConcurrentPerUser("1000")).toBe(1000);
+    expect(resolveChatMaxConcurrentPerUser("5000")).toBe(1000);
   });
 
-  it("resolves OCR defaults and floors", () => {
+  it("resolves OCR defaults and floors with upper clamps (WR-03)", () => {
     expect(resolveOcrTimeout("")).toBe(600000);
     expect(resolveOcrTimeout("1000")).toBe(1000);
     expect(resolveOcrTimeout("-1")).toBe(600000);
+    expect(resolveOcrTimeout("3000000000")).toBe(2147483647);
 
     expect(resolveOcrNumPredict("")).toBe(8192);
     expect(resolveOcrNumPredict("256")).toBe(256);
     expect(resolveOcrNumPredict("255")).toBe(8192);
     expect(resolveOcrNumPredict("8192")).toBe(8192);
+    expect(resolveOcrNumPredict("2000000")).toBe(1048576);
 
     expect(resolveOcrNumCtx("")).toBe(0);
     expect(resolveOcrNumCtx("0")).toBe(0);
     expect(resolveOcrNumCtx("4096")).toBe(4096);
     expect(resolveOcrNumCtx("-1")).toBe(0);
+    expect(resolveOcrNumCtx("9999999")).toBe(1048576);
   });
 
-  it("resolves PRIVACY_LEDGER_RETENTION_DAYS with 0 = never prune and 30 fallback", () => {
+  it("resolves PRIVACY_LEDGER_RETENTION_DAYS with 0 = never prune, 30 fallback, 36500 cap", () => {
     expect(resolvePrivacyLedgerRetentionDays("")).toBe(30);
     expect(resolvePrivacyLedgerRetentionDays("0")).toBe(0);
     expect(resolvePrivacyLedgerRetentionDays("7")).toBe(7);
     expect(resolvePrivacyLedgerRetentionDays("-1")).toBe(30);
     expect(resolvePrivacyLedgerRetentionDays("abc")).toBe(30);
+    expect(resolvePrivacyLedgerRetentionDays("99999")).toBe(36500);
   });
 
-  it("resolves COLLECTOR_INGEST_TIMEOUT_MS with empty/0/invalid = no cap (undefined)", () => {
+  it("resolves COLLECTOR_INGEST_TIMEOUT_MS with empty/0/invalid = no cap (undefined), overflow clamped", () => {
     expect(resolveCollectorIngestTimeoutMs("")).toBeUndefined();
     expect(resolveCollectorIngestTimeoutMs("0")).toBeUndefined();
     expect(resolveCollectorIngestTimeoutMs("50")).toBe(50);
     expect(resolveCollectorIngestTimeoutMs("-5")).toBeUndefined();
     expect(resolveCollectorIngestTimeoutMs("abc")).toBeUndefined();
+    expect(resolveCollectorIngestTimeoutMs("3000000000")).toBe(2147483647);
   });
 
-  it("resolves WIKI_EMBED_TIMEOUT_MS with 1800000 default and 0 = no cap", () => {
+  it("resolves WIKI_EMBED_TIMEOUT_MS with 1800000 default, 0 = no cap, overflow clamped", () => {
     expect(resolveWikiEmbedTimeoutMs("")).toBe(1800000);
     expect(resolveWikiEmbedTimeoutMs("0")).toBe(0);
     expect(resolveWikiEmbedTimeoutMs("500")).toBe(500);
     expect(resolveWikiEmbedTimeoutMs("-1")).toBe(1800000);
+    expect(resolveWikiEmbedTimeoutMs("3000000000")).toBe(2147483647);
   });
 
-  it("resolves CONNECTOR_POLL_INTERVAL_MS with 3000 default and 100 ms floor", () => {
+  it("resolves CONNECTOR_POLL_INTERVAL_MS with 3000 default, 100 ms floor, 1 h cap", () => {
     expect(resolveConnectorPollIntervalMs("")).toBe(3000);
     expect(resolveConnectorPollIntervalMs("3000")).toBe(3000);
     expect(resolveConnectorPollIntervalMs("100")).toBe(100);
     expect(resolveConnectorPollIntervalMs("99")).toBe(3000);
     expect(resolveConnectorPollIntervalMs("1500")).toBe(1500);
+    expect(resolveConnectorPollIntervalMs("3000000000")).toBe(3600000);
   });
 
   it("resolves ALLOW_WEB_SEARCH mirroring the server envBoolean truth table", () => {
