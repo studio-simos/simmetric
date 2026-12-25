@@ -16,3 +16,11 @@ import crypto from "crypto";
 
 /** Random UUID generated once at process start. */
 export const BOOT_ID = crypto.randomUUID();
+
+/**
+ * Epoch milliseconds at module load. Returned alongside `bootId` so the
+ * restart UI can accept a post-restart answer only when the responding
+ * process started AFTER the restart request — rejecting untouched older
+ * replicas behind a load balancer (WR-01).
+ */
+export const PROCESS_STARTED_AT = Date.now();

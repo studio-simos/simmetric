@@ -67,13 +67,25 @@ export interface RestartResult {
   restarting: true;
   /** Old process boot marker carried by the 202 (null when unreadable). */
   bootId: string | null;
+  /** Old process start time (epoch ms) carried by the 202 (null when unreadable). */
+  startedAt: number | null;
+  /** Server timestamp of the restart request (epoch ms) carried by the 202. */
+  requestedAt: number | null;
 }
 
-/** Read the old-process boot marker from the 202 body; untrusted input. */
-function readRestartBootId(raw: unknown): string | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const bootId = (raw as { bootId?: unknown }).bootId;
-  return typeof bootId === "string" && bootId.length > 0 ? bootId : null;
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Read the old-process identity from the 202 body; untrusted input. */
+function readRestartResult(raw: unknown): Pick<RestartResult, "bootId" | "startedAt" | "requestedAt"> {
+  const record = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : null;
+  const bootId = record?.["bootId"];
+  return {
+    bootId: typeof bootId === "string" && bootId.length > 0 ? bootId : null,
+    startedAt: asFiniteNumber(record?.["startedAt"]),
+    requestedAt: asFiniteNumber(record?.["requestedAt"]),
+  };
 }
 
 /**
@@ -88,10 +100,15 @@ export function useRestartApp() {
     mutationFn: async () => {
       try {
         const raw = await apiPost<unknown>("/system/restart", {});
-        return { restarting: true as const, bootId: readRestartBootId(raw) };
+        return { restarting: true as const, ...readRestartResult(raw) };
       } catch (error) {
         if (error instanceof ApiError) throw error;
-        return { restarting: true as const, bootId: null };
+        return {
+          restarting: true as const,
+          bootId: null,
+          startedAt: null,
+          requestedAt: null,
+        };
       }
     },
     onSuccess: () => {

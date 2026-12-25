@@ -41,7 +41,7 @@ import {
 import { MULTI_CONFIG_TSVECTOR } from "../services/ftsService";
 import { parseMetadata } from "../utils/parseMetadata";
 import { sendInternalServerError } from "../utils/httpError";
-import { BOOT_ID } from "../utils/processIdentity";
+import { BOOT_ID, PROCESS_STARTED_AT } from "../utils/processIdentity";
 
 const router = Router();
 
@@ -71,10 +71,17 @@ router.get("/is-initialized", async (_req: Request, res: Response) => {
     // non-empty "completed" row so the fallback is never hit for them.
     const mode = await getSetting("setup_wizard_mode");
     const setupWizardMode = mode.value || "active";
-    // Phase 282 (CR-01): `bootId` changes on every process start; the restart
-    // UI accepts a post-restart answer only when this marker differs from the
-    // one observed before the POST.
-    res.json({ initialized, setupWizardMode, bootId: BOOT_ID });
+    // Phase 282 (CR-01/WR-01): `bootId` changes on every process start and
+    // `startedAt` is the process start time (epoch ms); the restart UI accepts
+    // a post-restart answer only when the responding process started after the
+    // restart request (rejecting the draining old process and untouched older
+    // replicas behind a load balancer).
+    res.json({
+      initialized,
+      setupWizardMode,
+      bootId: BOOT_ID,
+      startedAt: PROCESS_STARTED_AT,
+    });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }

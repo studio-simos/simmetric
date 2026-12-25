@@ -94,7 +94,7 @@ import systemEnvRoutes, { __resetRestartInFlightForTest } from "../routes/system
 import { gracefulShutdown } from "../services/shutdownSequence";
 import { logEvent } from "../services/eventLogService";
 import { logger } from "../utils/logger";
-import { BOOT_ID } from "../utils/processIdentity";
+import { BOOT_ID, PROCESS_STARTED_AT } from "../utils/processIdentity";
 
 const mockAuthState = require("../middleware/auth").__mockState as {
   authMode: AuthMode;
@@ -110,9 +110,17 @@ app.use(express.json());
 app.use("/api/system", systemEnvRoutes);
 
 function expectAcceptedRestartBody(body: Record<string, unknown>): void {
-  expect(body).toEqual({ restarting: true, bootId: BOOT_ID });
+  expect(body).toEqual({
+    restarting: true,
+    bootId: BOOT_ID,
+    startedAt: PROCESS_STARTED_AT,
+    requestedAt: expect.any(Number),
+  });
   expect(typeof body["bootId"]).toBe("string");
   expect((body["bootId"] as string).length).toBeGreaterThan(0);
+  expect(Number.isFinite(body["startedAt"])).toBe(true);
+  expect(Number.isFinite(body["requestedAt"])).toBe(true);
+  expect(body["requestedAt"] as number).toBeGreaterThanOrEqual(PROCESS_STARTED_AT);
 }
 
 beforeEach(() => {

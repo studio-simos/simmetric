@@ -94,6 +94,8 @@ let restartReply: Reply;
 let holdRestart: boolean;
 let releaseRestart: (() => void) | null;
 let initializedReply: InitializedReply;
+let initializedReplyQueue: InitializedReply[];
+let initializedFailuresBeforeReply: number;
 let holdInitialized: boolean;
 let initializedDeferred: { resolve: () => void } | null;
 let restartPostSeen: boolean;
@@ -136,10 +138,16 @@ function respond(permissions: string[] = ["admin:settings"]) {
           };
         });
       }
-      if (initializedReply.kind === "reject") {
+      if (initializedFailuresBeforeReply > 0) {
+        initializedFailuresBeforeReply -= 1;
         return Promise.reject(new TypeError("network down"));
       }
-      return Promise.resolve(json(initializedReply.body, initializedReply.status));
+      const reply =
+        initializedReplyQueue.length > 0 ? initializedReplyQueue.shift()! : initializedReply;
+      if (reply.kind === "reject") {
+        return Promise.reject(new TypeError("network down"));
+      }
+      return Promise.resolve(json(reply.body, reply.status));
     }
     if (String(url).endsWith("/system/reindex-documents") && init?.method === "POST") {
       if (holdReindex) {
@@ -207,14 +215,29 @@ beforeEach(() => {
   systemEnvReply = { status: 200, body: HOST_NATIVE_ENV };
   holdSystemEnv = false;
   systemEnvDeferred = null;
-  restartReply = { status: 202, body: { restarting: true, bootId: "boot-before" } };
+  restartReply = {
+    status: 202,
+    body: {
+      restarting: true,
+      bootId: "boot-before",
+      startedAt: 1000,
+      requestedAt: 2000,
+    },
+  };
   holdRestart = false;
   releaseRestart = null;
   initializedReply = {
     kind: "ok",
     status: 200,
-    body: { initialized: true, setupWizardMode: "completed", bootId: "boot-after" },
+    body: {
+      initialized: true,
+      setupWizardMode: "completed",
+      bootId: "boot-after",
+      startedAt: 5000,
+    },
   };
+  initializedReplyQueue = [];
+  initializedFailuresBeforeReply = 0;
   holdInitialized = false;
   initializedDeferred = null;
   restartPostSeen = false;
@@ -586,11 +609,16 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(timeoutMessage).toHaveAttribute("role", "alert");
   });
 
-  it("un 200 dal vecchio processo (stesso bootId) non dichiara backOnline", async () => {
+  it("un 200 dal vecchio processo (stesso bootId, startedAt precedente) non dichiara backOnline", async () => {
     initializedReply = {
       kind: "ok",
       status: 200,
-      body: { initialized: true, setupWizardMode: "completed", bootId: "boot-before" },
+      body: {
+        initialized: true,
+        setupWizardMode: "completed",
+        bootId: "boot-before",
+        startedAt: 1000,
+      },
     };
     renderPanel();
 
@@ -614,7 +642,7 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(pollCalls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("senza bootId nella risposta non dichiara backOnline (baseline dal 202)", async () => {
+  it("senza marker nella risposta non dichiara backOnline (nessuna prova di nuovo processo)", async () => {
     initializedReply = {
       kind: "ok",
       status: 200,
@@ -636,6 +664,115 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(
       screen.queryByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
     ).toBeNull();
+  });
+
+  it("un nuovo processo con startedAt > requestedAt conferma anche senza bootId (fast restart, WR-01)", async () => {
+    initializedReply = {
+      kind: "ok",
+      status: 200,
+      body: { initialized: true, setupWizardMode: "completed", startedAt: 5000 },
+    };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    expect(
+      await screen.findByText(
+        "Il server è di nuovo online. Ricarica la pagina per continuare.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("un 200 dal vecchio processo dopo un fallimento transitorio non dichiara backOnline (WR-01)", async () => {
+    initializedFailuresBeforeReply = 1;
+    initializedReply = {
+      kind: "ok",
+      status: 200,
+      body: {
+        initialized: true,
+        setupWizardMode: "completed",
+        bootId: "boot-before",
+        startedAt: 1000,
+      },
+    };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    await screen.findByText("Riavvio in corso…");
+    const timeoutMessage = await screen.findByText(
+      "Il server non è tornato entro il tempo previsto. Se resta fermo, riavvialo manualmente.",
+      {},
+      { timeout: 3000 },
+    );
+    expect(timeoutMessage).toHaveAttribute("role", "alert");
+    expect(
+      screen.queryByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
+    ).toBeNull();
+  });
+
+  it("multi-replica: una replica non riavviata con bootId diverso ma startedAt precedente non conferma (WR-01)", async () => {
+    initializedReplyQueue = [
+      {
+        kind: "ok",
+        status: 200,
+        body: {
+          initialized: true,
+          setupWizardMode: "completed",
+          bootId: "replica-other",
+          startedAt: 1500,
+        },
+      },
+      {
+        kind: "ok",
+        status: 200,
+        body: {
+          initialized: true,
+          setupWizardMode: "completed",
+          bootId: "boot-after",
+          startedAt: 5000,
+        },
+      },
+    ];
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    expect(
+      await screen.findByText(
+        "Il server è di nuovo online. Ricarica la pagina per continuare.",
+      ),
+    ).toBeInTheDocument();
+    const pollCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/system/is-initialized"),
+    );
+    expect(pollCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("legacy fallback: senza timestamp nel 202 accetta un bootId diverso (WR-01)", async () => {
+    restartReply = { status: 202, body: { restarting: true, bootId: "boot-before" } };
+    initializedReply = {
+      kind: "ok",
+      status: 200,
+      body: { initialized: true, setupWizardMode: "completed", bootId: "boot-after" },
+    };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    expect(
+      await screen.findByText(
+        "Il server è di nuovo online. Ricarica la pagina per continuare.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("un doppio clic su Riavvia ora invia una sola POST /system/restart (CR-01)", async () => {

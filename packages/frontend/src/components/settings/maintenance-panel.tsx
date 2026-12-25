@@ -35,6 +35,7 @@ import {
   RESTART_POLL_TIMEOUT_MS,
   useRestartApp,
   useSystemEnv,
+  type RestartResult,
 } from "@/queries/use-system-env";
 
 const SECTIONS: Array<{
@@ -78,11 +79,37 @@ const DEPLOYMENT_LABEL_KEYS: Record<DeploymentModeValue, string> = {
   desktop: "settings.maintenance.deploymentDesktop",
 };
 
-/** Per-boot marker carried by `/system/is-initialized` (Phase 282, CR-01). */
-function readBootId(raw: unknown): string | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const bootId = (raw as { bootId?: unknown }).bootId;
-  return typeof bootId === "string" && bootId.length > 0 ? bootId : null;
+/** Per-process identity carried by `/system/is-initialized` (Phase 282, CR-01/WR-01). */
+function readProcessIdentity(raw: unknown): { bootId: string | null; startedAt: number | null } {
+  if (typeof raw !== "object" || raw === null) return { bootId: null, startedAt: null };
+  const record = raw as { bootId?: unknown; startedAt?: unknown };
+  const bootId = record.bootId;
+  const startedAt = record.startedAt;
+  return {
+    bootId: typeof bootId === "string" && bootId.length > 0 ? bootId : null,
+    startedAt:
+      typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : null,
+  };
+}
+
+/**
+ * WR-01: "back online" requires proof the responding process started AFTER
+ * the restart request. Timestamp comparison is authoritative (multi-replica
+ * safe: an untouched older replica is rejected even with a different bootId).
+ * A changed bootId is only a legacy fallback for servers that omit timestamps.
+ */
+function isRestartConfirmed(
+  identity: { bootId: string | null; startedAt: number | null },
+  baseline: RestartResult | null,
+): boolean {
+  if (baseline === null) return false;
+  if (baseline.requestedAt !== null && identity.startedAt !== null) {
+    return identity.startedAt > baseline.requestedAt;
+  }
+  if (baseline.bootId !== null && identity.bootId !== null) {
+    return identity.bootId !== baseline.bootId;
+  }
+  return false;
 }
 
 /** Honest deployment-specific warning copy for the restart block and dialog. */
@@ -119,10 +146,10 @@ export function MaintenancePanel() {
   // POST before React re-renders the disabled button.
   const restartStartingRef = useRef(false);
   const [restartStarting, setRestartStarting] = useState(false);
-  // Phase 282 (CR-01): the old process's boot marker carried by the 202 body.
-  // A post-202 200 with the SAME marker is the old process still draining
-  // `gracefulShutdown`, not the new one.
-  const bootIdBeforeRestart = useRef<string | null>(null);
+  // Phase 282 (CR-01/WR-01): the old process's identity carried by the 202
+  // body. A post-202 200 from the old process (same bootId / startedAt before
+  // requestedAt) or from an untouched older replica is not the restarted one.
+  const restartBaseline = useRef<RestartResult | null>(null);
 
   // Shared across mounts: leaving the page does not stop the server job, so a
   // remount must not offer a second concurrent pass over the same documents.
@@ -155,11 +182,11 @@ export function MaintenancePanel() {
 
   // After the 202, poll the public lightweight endpoint until the server is
   // back or the deadline passes (honest manual-restart warning). "Back" means
-  // a NEW process answered: the old process's boot marker comes from the 202
-  // itself, and the response must carry a different one. Without a baseline
-  // marker there is no way to prove a new process, so an unobserved 200 from
-  // the draining old process can never flip the UI (CR-01). Network errors
-  // are tolerated: the server is expected to vanish.
+  // a process that started AFTER the restart request answered (WR-01): the
+  // old process still draining shutdown has an older startedAt (same bootId),
+  // and an untouched replica behind a load balancer is rejected by timestamp
+  // even though its bootId differs. A transient poll failure never counts as
+  // proof. Network errors are tolerated: the server is expected to vanish.
   useEffect(() => {
     if (restartPhase !== "restarting") return;
     let cancelled = false;
@@ -175,10 +202,7 @@ export function MaintenancePanel() {
       try {
         const body = await apiGet<unknown>("/system/is-initialized");
         if (cancelled) return;
-        const bootId = readBootId(body);
-        const baseline = bootIdBeforeRestart.current;
-        const newProcessConfirmed = baseline !== null && bootId !== null && bootId !== baseline;
-        if (!newProcessConfirmed) return;
+        if (!isRestartConfirmed(readProcessIdentity(body), restartBaseline.current)) return;
         stop();
         setRestartPhase("backOnline");
       } catch {
@@ -222,10 +246,11 @@ export function MaintenancePanel() {
     setRestartStarting(true);
     setRestartFailure(null);
     try {
-      // Synchronous POST: the 202 carries the old process's boot marker, so
-      // there is no pre-POST read that Cancel/Escape could race (CR-01).
+      // Synchronous POST: the 202 carries the old process's identity and the
+      // request timestamp, so there is no pre-POST read that Cancel/Escape
+      // could race (CR-01).
       const result = await restart.mutateAsync();
-      bootIdBeforeRestart.current = result.bootId;
+      restartBaseline.current = result;
       setRestartPhase("restarting");
     } catch (error) {
       setRestartFailure(error instanceof ApiError && error.status === 403 ? "forbidden" : "error");

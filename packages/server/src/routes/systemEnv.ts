@@ -44,7 +44,7 @@ import { logEvent } from "../services/eventLogService";
 import { gracefulShutdown } from "../services/shutdownSequence";
 import { sendError, sendInternalServerError } from "../utils/httpError";
 import { logger } from "../utils/logger";
-import { BOOT_ID } from "../utils/processIdentity";
+import { BOOT_ID, PROCESS_STARTED_AT } from "../utils/processIdentity";
 
 const router = Router();
 
@@ -274,10 +274,18 @@ router.post(
     restartInFlight = true;
     let accepted = false;
     try {
+      const requestedAt = Date.now();
       await logEvent("system_config", "restart", "config.restart_requested", req.userId ?? null);
-      // Phase 282 (CR-01): the 202 carries the old process's boot identity so
-      // the UI can poll for a NEW process without a separate pre-POST read.
-      res.status(202).json({ restarting: true, bootId: BOOT_ID });
+      // Phase 282 (CR-01/WR-01): the 202 carries the old process's identity
+      // (`bootId`/`startedAt`) plus the server-side `requestedAt` timestamp so
+      // the UI can accept only a process that started AFTER the request —
+      // without a pre-POST read and without trusting browser clock skew.
+      res.status(202).json({
+        restarting: true,
+        bootId: BOOT_ID,
+        startedAt: PROCESS_STARTED_AT,
+        requestedAt,
+      });
       accepted = true;
       void gracefulShutdown("restart").catch((err: unknown) => {
         logger.error("[restart] shutdown failed", {
