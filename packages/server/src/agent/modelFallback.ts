@@ -33,7 +33,17 @@ import { getEnv } from "../config/env";
 import { deriveCapabilities } from "../services/providerService";
 import type { DoneReason } from "./llmStreaming";
 
-export function buildFallbackConfig(env: ReturnType<typeof getEnv>, model: string, temperature: number): ProviderConfig {
+export interface BuildFallbackConfigOverrides {
+  openrouterBaseUrl?: string;
+  openrouterModel?: string;
+}
+
+export function buildFallbackConfig(
+  env: ReturnType<typeof getEnv>,
+  model: string,
+  temperature: number,
+  overrides: BuildFallbackConfigOverrides = {},
+): ProviderConfig {
   const type = (env.LLM_PROVIDER || "ollama") as ProviderConfig["type"];
   const isOllamaCloud = type === "ollama" && model.endsWith(":cloud");
   // Phase 95 (D-01) — capability flag lives in capability derivation, not DB.
@@ -41,11 +51,14 @@ export function buildFallbackConfig(env: ReturnType<typeof getEnv>, model: strin
   // gating applies whether the provider came from DB resolution or env
   // defaults. First-class providers (ollama/openai/anthropic NOT in
   // PROVIDER_PRESETS per RESEARCH A3) → preset flag `undefined` (registry-only).
+  // Phase 282 (CFG-03): modelChain resolves the two promoted OpenRouter keys
+  // through runtimeSettingsService and passes them as explicit overrides; the
+  // env fallback stays for direct pure callers.
   const baseUrl =
     env.OLLAMA_BASE_URL ||
     (type === "openai" ? "https://api.openai.com"
       : type === "anthropic" ? "https://api.anthropic.com"
-      : type === "openrouter" ? env.OPENROUTER_BASE_URL
+      : type === "openrouter" ? (overrides.openrouterBaseUrl ?? env.OPENROUTER_BASE_URL)
       : isOllamaCloud ? "https://ollama.com"
       : "http://ollama:11434");
   const nativeToolsReliable = deriveCapabilities(model, type, isOllamaCloud).includes("nativeTools");
@@ -53,7 +66,7 @@ export function buildFallbackConfig(env: ReturnType<typeof getEnv>, model: strin
     type,
     baseUrl,
     apiKey: type === "openai" ? (env.OPENAI_API_KEY || env.LLM_API_KEY || null) : type === "anthropic" ? (env.ANTHROPIC_API_KEY || env.LLM_API_KEY || null) : type === "openrouter" ? (env.OPENROUTER_API_KEY || env.LLM_API_KEY || null) : (env.OLLAMA_API_KEY || null),
-    model: model || env.LLM_MODEL || (type === "openrouter" ? env.OPENROUTER_MODEL : null) || "gemma4:latest",
+    model: model || env.LLM_MODEL || (type === "openrouter" ? (overrides.openrouterModel ?? env.OPENROUTER_MODEL) : null) || "gemma4:latest",
     displayName: undefined,
     temperature,
     isLocal: type === "ollama" ? !isOllamaCloud : false,

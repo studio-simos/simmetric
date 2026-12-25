@@ -23,6 +23,10 @@ import type { ProviderConfig } from "@simmetric-chat/shared";
 import type { getEnv } from "../config/env";
 import { logger } from "../utils/logger";
 import { resolveProviderConfig, resolveProviderConfigStrict } from "../services/providerService";
+import {
+  getOpenrouterBaseUrl,
+  getOpenrouterModel,
+} from "../services/runtimeSettingsService";
 import { buildFallbackConfig } from "./modelFallback";
 
 export interface TurnModelChainInput {
@@ -131,5 +135,14 @@ export async function resolveTurnProviderConfig(
 
   // 4. Env fallback — only the explicit requested model is forwarded (never an
   //    unresolved workspace model), so env.LLM_MODEL / LLM_PROVIDER apply.
-  return { config: buildFallbackConfig(input.env, requestModel ?? "", temperature) };
+  //    Phase 282 (CFG-03): the two promoted OpenRouter keys resolve through
+  //    runtimeSettingsService and ride explicit overrides into the pure builder.
+  const openrouterBaseUrl = await getOpenrouterBaseUrl();
+  const openrouterModel = await getOpenrouterModel();
+  return {
+    config: buildFallbackConfig(input.env, requestModel ?? "", temperature, {
+      openrouterBaseUrl,
+      openrouterModel,
+    }),
+  };
 }

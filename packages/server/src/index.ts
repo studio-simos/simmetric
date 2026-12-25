@@ -1263,7 +1263,7 @@ if (isMainModule) {
     // Phase 198 (198-03, D-15/P-10): the connector poll scheduler — dev+prod
     // (P-10: the poller must be alive in dev too — outside the pg-boss block
     // above). Long-polls run behind per-connector isRunning guards.
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     // Phase 247 (D-04): explicit community connector init — registers the
     // four in-tree platform adapters and arms the Discord gateway lifecycle
     // (immediate reconcile + the 10s tick). No module-load side effects:

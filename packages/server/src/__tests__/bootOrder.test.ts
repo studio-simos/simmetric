@@ -1058,7 +1058,7 @@ describe("index.ts boot order — explicit connectors init (Phase 247, D-04)", (
   );
   const pollInitLine = lineNumberOfFirstMatch(
     lines,
-    /^\s*initConnectorPollScheduler\s*\(\s*\)/,
+    /^\s*(?:await\s+)?initConnectorPollScheduler\s*\(\s*\)/,
   );
   const connectorsImportLine = lineNumberOfFirstMatch(
     lines,

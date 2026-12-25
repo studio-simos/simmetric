@@ -52,6 +52,20 @@ jest.mock("../utils/prisma", () => {
   return { __esModule: true, default: createMockPrisma().prisma };
 });
 
+// Phase 282 (CFG-03): COLLECTOR_INGEST_TIMEOUT_MS resolves through the runtime
+// settings seam. Mirror the env mutation below by reading process.env through
+// the shared resolver, so the existing 2000ms abort assertion stays meaningful.
+jest.mock("../services/runtimeSettingsService", () => {
+  const { resolveCollectorIngestTimeoutMs } = jest.requireActual("@simmetric-chat/shared");
+  const mock = require("./helpers/runtimeSettingsMock").runtimeSettingsMock();
+  return {
+    ...mock,
+    getCollectorIngestTimeoutMs: jest.fn(async () =>
+      resolveCollectorIngestTimeoutMs(process.env.COLLECTOR_INGEST_TIMEOUT_MS ?? ""),
+    ),
+  };
+});
+
 jest.mock("../utils/logger", () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },

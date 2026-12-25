@@ -39,6 +39,7 @@
 
 import prisma from "../../utils/prisma";
 import { getEnv } from "../../config/env";
+import { getCollectorIngestTimeoutMs } from "../../services/runtimeSettingsService";
 import { logger } from "../../utils/logger";
 import { collectorDispatchAgent } from "../../utils/collectorDispatchAgent";
 import { deriveDocumentName, DEFAULT_UPLOAD_SIZE_MB } from "@simmetric-chat/shared";
@@ -155,8 +156,8 @@ export async function createAndDispatchConnectorDocument(
 
     // Same operator OPT-IN wait cap as forwardToCollector/document_temp_process
     // (quick 260918-gxs D-1): UNSET = unbounded dispatch.
-    const ingestTimeoutMs = env.COLLECTOR_INGEST_TIMEOUT_MS;
-    const capConfigured = typeof ingestTimeoutMs === "number" && ingestTimeoutMs > 0;
+    const ingestTimeoutMs = await getCollectorIngestTimeoutMs();
+    const capConfigured = ingestTimeoutMs !== undefined;
     const controller = new AbortController();
     const timeoutId = capConfigured
       ? setTimeout(() => controller.abort(), ingestTimeoutMs)

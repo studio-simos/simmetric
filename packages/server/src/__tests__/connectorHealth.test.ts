@@ -54,11 +54,18 @@ jest.mock("../services/redisService", () => ({ getRedis: jest.fn(() => null) }))
 jest.mock("../config/env", () => ({
   getEnv: jest.fn(() => ({
     TELEGRAM_API_URL: "https://api.telegram.org",
-    CONNECTOR_POLL_INTERVAL_MS: 3000,
     JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
     NODE_ENV: "test",
   })),
 }));
+
+// Phase 282 (CFG-03): CONNECTOR_POLL_INTERVAL_MS resolves through the runtime
+// settings seam — 3000ms default drives the fake-timer ticks below.
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    CONNECTOR_POLL_INTERVAL_MS: 3000,
+  }),
+);
 
 // The factory owns the jest.fn so the hoisted mock never reads an uninitialized
 // const; this handle is the same object, resolved after the module graph loads.
@@ -180,7 +187,7 @@ describe("health flip (D-20)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     // Drive 3 consecutive failing ticks (threshold = 3).
     await driveTick();
     await driveTick();
@@ -213,7 +220,7 @@ describe("health flip (D-20)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
     await driveTick();
     await driveTick(); // threshold → error
@@ -233,7 +240,7 @@ describe("health flip (D-20)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
     await driveTick();
 
@@ -251,7 +258,7 @@ describe("health flip (D-20)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
     await driveTick();
     await driveTick(); // success (reset)
@@ -275,7 +282,7 @@ describe("health flip (D-20)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     // 4 ticks: 3 → flip; the 4th is still just the same throttled flip —
     // the poller keeps polling (no auto-disable, no throw).
     await driveTick();
@@ -301,7 +308,7 @@ describe("health flip (D-20)", () => {
       connectorRow({ healthStatus: "healthy" }),
     ]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     // updateMany is called with the not:"healthy" filter — for an already
@@ -327,7 +334,7 @@ describe("pollOffset advance (D-15/D-01/T-198-13)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     // The offset advance: update called with lastUpdateId + 1 = 12n.
@@ -354,7 +361,7 @@ describe("pollOffset advance (D-15/D-01/T-198-13)", () => {
       connectorRow({ pollOffset: 5000000000n }),
     ]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     expect(prisma.chatConnector.update).toHaveBeenCalledWith(
@@ -371,7 +378,7 @@ describe("pollOffset advance (D-15/D-01/T-198-13)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     expect(handleIncomingMessage).toHaveBeenCalledTimes(2);
@@ -388,7 +395,7 @@ describe("pollOffset advance (D-15/D-01/T-198-13)", () => {
       .mockResolvedValueOnce(undefined);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     expect(handleIncomingMessage).toHaveBeenCalledTimes(2);
@@ -412,7 +419,7 @@ describe("pollOffset advance (D-15/D-01/T-198-13)", () => {
       connectorRow({ pollOffset: 0n }),
     ]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     // The cursor ADVANCED past the group traffic — the same updates are not
@@ -451,7 +458,7 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
       connectorRow({ id: CONNECTOR_ID_2, platform: "discord" }), // fast
     ]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick(); // both connectors start a poll
 
     // The slow connector's poll is in flight; its SECOND tick must skip it
@@ -477,8 +484,8 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
-    initConnectorPollScheduler(); // second init — no-op
+    await initConnectorPollScheduler();
+    await initConnectorPollScheduler(); // second init — no-op
     await driveTick();
 
     expect(prisma.chatConnector.findMany).toHaveBeenCalledTimes(1);
@@ -489,7 +496,7 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
     expect(prisma.chatConnector.findMany).toHaveBeenCalledTimes(1);
 
@@ -504,7 +511,7 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
     registerAdapter("telegram", adapter);
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     expect(prisma.chatConnector.findMany).toHaveBeenCalledWith({
@@ -521,7 +528,7 @@ describe("per-connector in-flight guard (D-15/P-10)", () => {
   it("no adapter registered → the connector is skipped without an error (fail-closed D-03)", async () => {
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTick();
 
     expect(logger.error).not.toHaveBeenCalled();
@@ -558,7 +565,7 @@ describe("poll lease (owner election)", () => {
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
     mockPollLeaseGetRedis.mockReturnValue(leaseRedis(0, "peer"));
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTickDeep();
 
     expect(adapter.pollUpdates).not.toHaveBeenCalled();
@@ -575,7 +582,7 @@ describe("poll lease (owner election)", () => {
     (prisma.chatConnector.findMany as jest.Mock).mockResolvedValue([connectorRow()]);
     mockPollLeaseGetRedis.mockReturnValue(leaseRedis(1, "self"));
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTickDeep();
 
     expect(adapter.pollUpdates).toHaveBeenCalledTimes(1);
@@ -597,7 +604,7 @@ describe("poll lease (owner election)", () => {
     // Granted at the tick, stolen by a peer while the long-poll was running.
     mockPollLeaseGetRedis.mockReturnValue(leaseRedis(1, "peer"));
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTickDeep();
 
     expect(adapter.pollUpdates).toHaveBeenCalledTimes(1);
@@ -621,7 +628,7 @@ describe("poll lease (owner election)", () => {
       get: jest.fn(),
     });
 
-    initConnectorPollScheduler();
+    await initConnectorPollScheduler();
     await driveTickDeep();
 
     expect(adapter.pollUpdates).toHaveBeenCalledTimes(1);

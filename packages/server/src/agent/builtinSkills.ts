@@ -35,6 +35,7 @@ import { hybridSearchWithRerank, type HybridSearchResult } from "../services/hyb
 import type { HybridSearchFilters } from "@simmetric-chat/shared";
 import { DEFAULT_UPLOAD_SIZE_MB, RagMetadataFilterSchema, SLUG_MESSAGE, SLUG_PATTERN } from "@simmetric-chat/shared";
 import { getSetting, upsertSystemConfigRow } from "../services/systemConfigService";
+import { getCollectorIngestTimeoutMs } from "../services/runtimeSettingsService";
 import { getStorageProvider } from "../services/storageProvider";
 import { collectorDispatchAgent } from "../utils/collectorDispatchAgent";
 import { getPage, getPages } from "../services/archivePageService";
@@ -780,8 +781,8 @@ registerSkill({
       // as forwardToCollector (documents.ts) — one knob for both call sites.
       // UNSET = no cap (unbounded dispatch); the timeout message + connection
       // diagnostics stay intact when the operator configures a cap.
-      const ingestTimeoutMs = env.COLLECTOR_INGEST_TIMEOUT_MS;
-      const capConfigured = typeof ingestTimeoutMs === "number" && ingestTimeoutMs > 0;
+      const ingestTimeoutMs = await getCollectorIngestTimeoutMs();
+      const capConfigured = ingestTimeoutMs !== undefined;
       const controller = new AbortController();
       const timeoutId = capConfigured ? setTimeout(() => controller.abort(), ingestTimeoutMs) : null;
 

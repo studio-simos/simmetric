@@ -44,8 +44,9 @@ jest.mock("../utils/prisma", () => {
   return { __esModule: true, default: createMockPrisma().prisma };
 });
 
-// Mock env to satisfy transitive config imports (COLLECTOR_URL/SECRET) PLUS
-// the new ingest timeout key (50ms — fast enough to fire inside a unit test).
+// Mock env to satisfy transitive config imports (COLLECTOR_URL/SECRET).
+// Phase 282 (CFG-03): COLLECTOR_INGEST_TIMEOUT_MS resolves through
+// runtimeSettingsService (mocked below).
 jest.mock("../config/env", () => ({
   getEnv: jest.fn(() => ({
     JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
@@ -55,22 +56,16 @@ jest.mock("../config/env", () => ({
     ALLOW_REGISTRATION: true,
     COLLECTOR_URL: "http://localhost:3210",
     COLLECTOR_SECRET: "test-collector-secret-for-unit-tests",
-    COLLECTOR_INGEST_TIMEOUT_MS: 50,
   })),
 }));
 
-// quick 260918-p3h (D-1): env WITHOUT COLLECTOR_INGEST_TIMEOUT_MS — the
-// unlimited-default scenario. Each test overrides the getEnv mock's return
-// value and restores the capped one afterwards.
-const UNLIMITED_ENV = {
-  JWT_SECRET: "test-jwt-secret-for-unit-tests-32ch",
-  NODE_ENV: "test",
-  SERVER_PORT: 3000,
-  SESSION_EXPIRY: 86400000,
-  ALLOW_REGISTRATION: true,
-  COLLECTOR_URL: "http://localhost:3210",
-  COLLECTOR_SECRET: "test-collector-secret-for-unit-tests",
-};
+// Phase 282 (CFG-03): default 50ms cap — fast enough to fire inside a unit
+// test; the unlimited-default case overrides the getter once with undefined.
+jest.mock("../services/runtimeSettingsService", () =>
+  require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
+    COLLECTOR_INGEST_TIMEOUT_MS: 50,
+  }),
+);
 
 // Mock licenseService — transitive import of documents.ts
 jest.mock("../services/licenseService", () => ({}));
@@ -103,8 +98,10 @@ import prisma from "../utils/prisma";
 import { cleanupOcrTextFile } from "../services/ragOcrService";
 import { logger } from "../utils/logger";
 import { getEnv } from "../config/env";
+import { getCollectorIngestTimeoutMs } from "../services/runtimeSettingsService";
 
 void getEnv;
+const getCollectorIngestTimeoutMsMock = getCollectorIngestTimeoutMs as jest.Mock;
 
 // The bytes must REACH fetch (Buffer → Blob → FormData) — do NOT throw here.
 const readFileSyncSpy = jest
@@ -284,17 +281,12 @@ describe("forwardToCollector ingest timeout (quick 260918-gxs)", () => {
     }
   });
 
-  // Test 5 (quick 260918-p3h D-1 — unlimited default): env WITHOUT
-  // COLLECTOR_INGEST_TIMEOUT_MS → fetch is called with NO signal and no
-  // abort ever fires (timer-outlast pattern from Test 3); the dispatch
-  // completes with a completed write; the log line reports
-  // "timeoutMs=unlimited".
+  // Test 5 (quick 260918-p3h D-1 — unlimited default): getter returns
+  // undefined → fetch is called with NO signal and no abort ever fires
+  // (timer-outlast pattern from Test 3); the dispatch completes with a
+  // completed write; the log line reports "timeoutMs=unlimited".
   it("env without COLLECTOR_INGEST_TIMEOUT_MS → no abort timer, fetch without signal, timeoutMs=unlimited logged", async () => {
-    const { getEnv: getEnvMock } = jest.requireMock("../config/env") as {
-      getEnv: jest.Mock;
-    };
-    const originalImpl = getEnvMock.getMockImplementation();
-    getEnvMock.mockImplementation(() => ({ ...UNLIMITED_ENV }));
+    getCollectorIngestTimeoutMsMock.mockResolvedValueOnce(undefined);
 
     const infoSpy = jest.spyOn(logger, "info").mockImplementation(() => undefined as never);
     try {
@@ -330,7 +322,6 @@ describe("forwardToCollector ingest timeout (quick 260918-gxs)", () => {
       expect(dispatchLine).toContain("timeoutMs=unlimited");
     } finally {
       infoSpy.mockRestore();
-      getEnvMock.mockImplementation(originalImpl);
     }
   });
 });

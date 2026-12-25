@@ -43,7 +43,7 @@
 
 import prisma from "../../utils/prisma";
 import { logger } from "../../utils/logger";
-import { getEnv } from "../../config/env";
+import { getConnectorPollIntervalMs } from "../runtimeSettingsService";
 import { acquireConnectorLease, stillOwnsConnectorLease } from "./connectorLease";
 import { getAdapter } from "./registry";
 import { handleIncomingMessage } from "./messageRouter";
@@ -113,12 +113,12 @@ export function resetConnectorPollState(): void {
  * logged no-op — index.ts calls it once, but tests/boot-reloads must not
  * stack tickers).
  */
-export function initConnectorPollScheduler(): void {
+export async function initConnectorPollScheduler(): Promise<void> {
   if (ticker) {
     logger.debug("[connectors] poll scheduler already initialized — skipping");
     return;
   }
-  const intervalMs = getEnv().CONNECTOR_POLL_INTERVAL_MS;
+  const intervalMs = await getConnectorPollIntervalMs();
   ticker = setInterval(() => {
     void tick();
   }, intervalMs);

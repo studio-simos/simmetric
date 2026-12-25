@@ -17,6 +17,8 @@ jest.mock("../services/runtimeSettingsService", () =>
   require("./helpers/runtimeSettingsMock").runtimeSettingsMock({
     LLM_TIMEOUT: 5000,
     CHAT_MAX_CONCURRENT_PER_USER: 5,
+    OPENROUTER_BASE_URL: "https://openrouter.test/api",
+    OPENROUTER_MODEL: "openrouter-runtime-model",
   }),
 );
 
@@ -390,6 +392,27 @@ describe("resolveTurnProviderConfig — chain order", () => {
     expect(result.config?.model).toBe("env-model:latest");
     expect(result.config?.model).not.toBe("gemma4:latest");
     expect(result.config?.type).toBe("openai");
+  });
+
+  it("env fallback threads runtimeSettingsService OpenRouter overrides (Phase 282 CFG-03)", async () => {
+    resolveMock.mockResolvedValue(null);
+    const openrouterEnv = {
+      LLM_PROVIDER: "openrouter",
+      LLM_MODEL: "",
+      OLLAMA_BASE_URL: "",
+    } as unknown as Env;
+
+    const result = await resolveTurnProviderConfig({
+      model: "",
+      agentConfig: { providerId: null, model: "" },
+      principalUserId: "user-1",
+      strictModelResolution: true,
+      env: openrouterEnv,
+    });
+
+    expect(result.config?.type).toBe("openrouter");
+    expect(result.config?.baseUrl).toBe("https://openrouter.test/api");
+    expect(result.config?.model).toBe("openrouter-runtime-model");
   });
 
   it("env fallback never receives an unresolved workspace model", async () => {

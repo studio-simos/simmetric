@@ -29,6 +29,7 @@ import prisma from "../utils/prisma";
 import { getEnv } from "../config/env";
 import { logEvent } from "../services/eventLogService";
 import { getSetting } from "../services/systemConfigService";
+import { getCollectorIngestTimeoutMs } from "../services/runtimeSettingsService";
 import { extractTextFromPdf, extractTextFromImage, cleanupOcrTextFile } from "../services/ragOcrService";
 // 261205-jg3 (D-04/D-05/D-06): images are accepted ONLY as OCR-to-text.
 import {
@@ -2396,8 +2397,8 @@ export async function forwardToCollector(
     // endpoints are the relief valve). When the operator DOES configure the
     // key, the AbortController + the operator-actionable timeout message and
     // the k8n connection diagnostics keep working exactly as before.
-    const ingestTimeoutMs = env.COLLECTOR_INGEST_TIMEOUT_MS;
-    const capConfigured = typeof ingestTimeoutMs === "number" && ingestTimeoutMs > 0;
+    const ingestTimeoutMs = await getCollectorIngestTimeoutMs();
+    const capConfigured = ingestTimeoutMs !== undefined;
     const controller = new AbortController();
     const timeoutId = capConfigured ? setTimeout(() => controller.abort(), ingestTimeoutMs) : null;
 
