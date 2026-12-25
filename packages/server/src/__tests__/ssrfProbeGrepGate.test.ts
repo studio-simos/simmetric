@@ -114,14 +114,17 @@ const GUARD_IMPORT_RE =
 // inserted 6 lines above the probe block — all 7 guard calls present
 // (grep-verified), seed pin unchanged at 355 and probe pins shifted +6:
 // 534→540, 556→562, 573→579, 648→654, 659→665, 683→689.
+// Phase 282 (WR-01, df320db36): bootId/startedAt added to /is-initialized
+// shifted the pins +11/+23: seed 355→366 and probe pins 540→551, 562→573,
+// 579→590, 654→665, 665→676, 689→700 (grep-verified: all 7 calls present).
 const KNOWN_CALL_SITES: Array<{ file: string; line: number }> = [
-  { file: "system.ts", line: 355 },
-  { file: "system.ts", line: 540 },
-  { file: "system.ts", line: 562 },
-  { file: "system.ts", line: 579 },
-  { file: "system.ts", line: 654 },
+  { file: "system.ts", line: 366 },
+  { file: "system.ts", line: 551 },
+  { file: "system.ts", line: 573 },
+  { file: "system.ts", line: 590 },
   { file: "system.ts", line: 665 },
-  { file: "system.ts", line: 689 },
+  { file: "system.ts", line: 676 },
+  { file: "system.ts", line: 700 },
 ];
 
 const ROUTES_DIR = path.resolve(__dirname, "../routes");
