@@ -246,6 +246,11 @@ try {
         build.indexOf('cargo test --manifest-path src-tauri/Cargo.toml'),
       'tauri-build-windows must stage the payload before cargo test (tauri-build validates externalBin/resources)',
     );
+    assert.ok(
+      build.includes('--remap-path-prefix=C:/Users/runneradmin=/build') &&
+        build.includes('--remap-path-prefix=C:\\Users\\runneradmin=\\build'),
+      'tauri-build-windows must remap the runner profile (Cargo registry/sysroot) path too',
+    );
     assert.match(
       build,
       /pnpm tauri build[\s\S]*?--bundles nsis/,

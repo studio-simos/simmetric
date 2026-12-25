@@ -478,8 +478,10 @@ jobs:
     timeout-minutes: 120
     env:
       # Rehome Rust source paths: the bundle gate refuses D:/a or D:\a build
-      # paths inside the runtime. Cover forward- and backslash spellings.
-      RUSTFLAGS: '--remap-path-prefix=D:/a=/build --remap-path-prefix=D:\a=\build'
+      # paths inside the runtime, and the Cargo registry/sysroot live under the
+      # runner profile (C:\Users\runneradmin) — a generic C:[\]Users\[user]\
+      # marker too. Cover forward- and backslash spellings for both.
+      RUSTFLAGS: '--remap-path-prefix=D:/a=/build --remap-path-prefix=D:\a=\build --remap-path-prefix=C:/Users/runneradmin=/build --remap-path-prefix=C:\Users\runneradmin=\build'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4
