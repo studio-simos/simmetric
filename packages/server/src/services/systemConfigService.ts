@@ -13,9 +13,12 @@
 
 import { configKeySchema, type ConfigKey } from "@simmetric-chat/shared";
 import {
+  ENV_ALWAYS_READONLY_KEYS,
   OCR_MODE_VALUES,
   OCR_CUSTOM_INSTRUCTIONS_MAX,
+  isRuntimeSettingKey,
   parseUnmaskRetentionDays,
+  validateRuntimeSettingValue,
 } from "@simmetric-chat/shared";
 import { encrypt } from "./encryptionService";
 import { CONFIG_DEFAULTS } from "@simmetric-chat/shared";
@@ -36,6 +39,12 @@ const OCR_MODE_SET = new Set<string>(OCR_MODE_VALUES);
  * review, 2026-11-16). An empty value means "unset" and stays legal.
  */
 function configValueRejected(key: ConfigKey, value: string): boolean {
+  // Phase 282 (CFG-03, D-04): the 12 promoted runtime keys validate against
+  // the shared per-key validators at the write seam. The empty sentinel stays
+  // legal (it keeps the process.env tier reachable).
+  if (isRuntimeSettingKey(key)) {
+    return value.length > 0 && !validateRuntimeSettingValue(key, value);
+  }
   if (key === "OCR_DEFAULT_MODE") {
     return value.length > 0 && !OCR_MODE_SET.has(value);
   }
@@ -99,15 +108,10 @@ export function registerConfigKeyValidator(fn: ConfigKeyValidator): void {
   configKeyValidators.push(fn);
 }
 
-// Keys that are always readOnly because they control infrastructure
-const ALWAYS_READONLY: ConfigKey[] = [
-  "JWT_SECRET",
-  "DATABASE_URL",
-  "SERVER_PORT",
-  "COLLECTOR_PORT",
-  "SERVER_URL",
-  "COLLECTOR_URL",
-];
+// Keys that are always readOnly because they control infrastructure.
+// Phase 282 (CFG-01, D-03): single sourced from the shared six-key export so
+// the env-classification contract and the settings view cannot drift.
+const ALWAYS_READONLY: ConfigKey[] = [...ENV_ALWAYS_READONLY_KEYS];
 
 // D-07: Redis cache prefix and TTL for SystemConfig values.
 // Cross-instance cache makes config changes visible immediately via
@@ -726,6 +730,18 @@ async function updateSettingsInner(
     // persisting a per-tenant value the job would never apply (and the panel
     // would never show as effective).
     if (config.key === "DLP_UNMASK_RETENTION_DAYS" && config.organizationId) {
+      rejected.push(config.key);
+      logger.warn("[config] Rejected an organization-scoped write for a global key", {
+        key: config.key,
+      });
+      continue;
+    }
+
+    // Phase 282 (CFG-03, D-04, T-282-12): the 12 promoted runtime keys are
+    // GLOBAL — consumers resolve only the global row via getSetting(key).
+    // Reject an organization-scoped write instead of persisting a per-tenant
+    // value the runtime path would silently ignore.
+    if (isRuntimeSettingKey(config.key) && config.organizationId) {
       rejected.push(config.key);
       logger.warn("[config] Rejected an organization-scoped write for a global key", {
         key: config.key,
