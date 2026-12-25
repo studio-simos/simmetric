@@ -360,7 +360,7 @@ describe("Site 2 — POST /api/auth/mfa/verify", () => {
     const secret = generateTotpSecret();
     mockValidChallenge(encrypt(secret.base32));
     const code = buildTotp(secret.base32, USERNAME).generate({
-      timestamp: Date.now() - 30_000,
+      timestamp: Date.now(),
     });
 
     const res = await request(buildApp())
@@ -381,7 +381,7 @@ describe("Site 2 — POST /api/auth/mfa/verify", () => {
       uiUrl: "/saas-security",
     }));
     const code = buildTotp(secret.base32, USERNAME).generate({
-      timestamp: Date.now() - 30_000,
+      timestamp: Date.now(),
     });
 
     const res = await request(buildApp())

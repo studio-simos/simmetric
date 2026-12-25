@@ -113,9 +113,11 @@ function invalidCodeFor(secretBase32: string, label: string, nowMs: number): str
 }
 
 function currentCode(secretBase32: string): string {
-  // Generate one step in the past so the request stays inside the ±1 window
-  // even if it crosses a 30-second boundary.
-  return buildTotp(secretBase32, USERNAME).generate({ timestamp: Date.now() - 30_000 });
+  // Use the CURRENT step: the server accepts the ±1 window around its own
+  // clock, so a request that crosses a 30-second boundary after this call is
+  // still accepted (step N is N-1 for a server already in step N+1). A
+  // timestamp one step in the past went out of the window at that boundary.
+  return buildTotp(secretBase32, USERNAME).generate({ timestamp: Date.now() });
 }
 
 function userRow() {
