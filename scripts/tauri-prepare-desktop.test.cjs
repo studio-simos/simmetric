@@ -52,6 +52,10 @@ function assertThrowsMessage(fn, needles) {
   }
 }
 
+function isWindowsCmdCommand(command) {
+  return /(^|[\\/])cmd(\.exe)?$/i.test(String(command));
+}
+
 try {
   // ── Group 1: the exported pin table matches the researched constants ──────
   {
@@ -815,14 +819,16 @@ try {
       pgRoot: 'C:\\app\\runtime\\pg',
     });
     assert.strictEqual(commands.length, 2);
-    for (const args of commands) {
-      assert.strictEqual(args[0], '/C');
-      assert.ok(args[1].includes('vcvars64.bat'));
-      assert.ok(args[1].includes('PGROOT=C:\\app\\runtime\\pg'));
-      assert.ok(args[1].includes('nmake /F Makefile.win'));
+    for (const command of commands) {
+      assert.ok(command.includes('vcvars64.bat'));
+      assert.ok(command.includes('PGROOT=C:\\app\\runtime\\pg'));
+      assert.ok(command.includes('nmake /F Makefile.win'));
     }
-    assert.ok(!commands[0][1].includes('install'), 'first step is the build, not install');
-    assert.ok(commands[1][1].includes('nmake /F Makefile.win install'));
+    assert.ok(!commands[0].includes('install'), 'first step is the build, not install');
+    assert.ok(commands[1].includes('nmake /F Makefile.win install'));
+
+    assert.strictEqual(tool.windowsCmdCommand({}), 'cmd.exe');
+    assert.strictEqual(tool.windowsCmdCommand({ ComSpec: 'C:\\Windows\\system32\\cmd.exe' }), 'C:\\Windows\\system32\\cmd.exe');
 
     const installDir = makeFixture();
     fs.mkdirSync(path.join(installDir, 'VC', 'Auxiliary', 'Build'), { recursive: true });
@@ -831,9 +837,15 @@ try {
     const makeRunner = ({ root, makefile = true, cmdStatus = 0, install = false, calls }) =>
       (command, args, options) => {
         calls.push({ command, args, options });
-        if (command === 'cmd') {
+        if (isWindowsCmdCommand(command)) {
           if (cmdStatus !== 0) return { status: cmdStatus, stdout: '', stderr: 'nmake fatal' };
-          if (install && String(args[1]).includes('install')) {
+          assert.deepStrictEqual(args.slice(0, 3), ['/d', '/s', '/c']);
+          assert.strictEqual(
+            options.windowsVerbatimArguments,
+            true,
+            'cmd.exe must receive one verbatim command argument (CR-03)',
+          );
+          if (install && String(args[3]).includes('install')) {
             const libDir = path.join(root, 'runtime', 'pg', 'lib');
             const extDir = path.join(root, 'runtime', 'pg', 'share', 'extension');
             fs.mkdirSync(libDir, { recursive: true });
@@ -884,7 +896,7 @@ try {
       ['Makefile.win'],
     );
     assert.ok(
-      !missingMakefileCalls.some((call) => call.command === 'cmd'),
+      !missingMakefileCalls.some((call) => isWindowsCmdCommand(call.command)),
       'nmake must not run when Makefile.win is absent',
     );
 
@@ -902,7 +914,7 @@ try {
       ['vector.dll'],
     );
     assert.strictEqual(
-      missingOutputCalls.filter((call) => call.command === 'cmd').length,
+      missingOutputCalls.filter((call) => isWindowsCmdCommand(call.command)).length,
       2,
       'both nmake steps must run before the output check',
     );
@@ -935,12 +947,13 @@ try {
       assert.match(output.sha256, /^[0-9a-f]{64}$/);
       assert.ok(fs.existsSync(path.join(successRoot, output.extractedTo)));
     }
-    const cmdCalls = successCalls.filter((call) => call.command === 'cmd');
+    const cmdCalls = successCalls.filter((call) => isWindowsCmdCommand(call.command));
     assert.strictEqual(cmdCalls.length, 2);
     assert.ok(cmdCalls[0].options.cwd.endsWith('pgvector-0.8.7'));
-    assert.ok(cmdCalls[0].args[1].includes('vcvars64.bat'));
-    assert.ok(cmdCalls[0].args[1].includes('PGROOT='));
-    assert.ok(cmdCalls[1].args[1].includes('nmake /F Makefile.win install'));
+    assert.strictEqual(cmdCalls[0].options.windowsVerbatimArguments, true);
+    assert.ok(cmdCalls[0].args[3].includes('vcvars64.bat'));
+    assert.ok(cmdCalls[0].args[3].includes('PGROOT='));
+    assert.ok(cmdCalls[1].args[3].includes('nmake /F Makefile.win install'));
     pass('pgvector command builder, Makefile.win assertion and output checks fail closed');
   }
 

@@ -346,6 +346,18 @@ function resolveSevenZip(env = process.env, platform = process.platform) {
   return '7z';
 }
 
+/**
+ * Command interpreter for a Windows child spawn: `ComSpec` when available,
+ * otherwise the canonical `cmd.exe` name (the Windows search order resolves
+ * it under System32; never a bare relative lookup). Node 22+/26 refuses to
+ * spawn `.cmd`/`.bat` files without a shell (CVE-2024-27980), so Windows
+ * commands that must run through cmd.exe go through this helper plus
+ * `windowsVerbatimArguments: true` (CR-03, CR-04).
+ */
+function windowsCmdCommand(env = process.env) {
+  return (env && env.ComSpec) || 'cmd.exe';
+}
+
 function parseArchiveListPaths(stdout, archivePath) {
   const paths = [];
   for (const line of String(stdout || '').split(/\r?\n/)) {
@@ -706,8 +718,8 @@ function pgvectorBuildCommands({ vcvars64, pgRoot }) {
   if (!pgRoot) throw new Error('pgvector build requires the staged PostgreSQL PGROOT');
   const prefix = `call "${vcvars64}" && set "PGROOT=${pgRoot}"`;
   return [
-    ['/C', `${prefix} && nmake /F Makefile.win`],
-    ['/C', `${prefix} && nmake /F Makefile.win install`],
+    `${prefix} && nmake /F Makefile.win`,
+    `${prefix} && nmake /F Makefile.win install`,
   ];
 }
 
@@ -775,8 +787,16 @@ function buildPgvectorWindows(root, sourceTar, run = runCommand, options = {}) {
     }
 
     const commands = pgvectorBuildCommands({ vcvars64, pgRoot });
-    for (const args of commands) {
-      const result = run('cmd', args, { cwd: sourceDir });
+    for (const command of commands) {
+      // Node applies MSVC-style `\"` escaping to default spawn arguments, which
+      // cmd.exe mis-parses (vcvars64.bat always lives under "Program Files" on
+      // the Windows runner). Pass the whole command as one verbatim argument
+      // after `/d /s /c` (CR-03).
+      const result = run(
+        windowsCmdCommand(options.env),
+        ['/d', '/s', '/c', command],
+        { cwd: sourceDir, windowsVerbatimArguments: true },
+      );
       if (result.error) {
         throw new Error(`pgvector build failed: ${result.error.message || result.error}`);
       }
@@ -2174,6 +2194,7 @@ module.exports = {
   sha256File,
   checksumMatches,
   resolveSevenZip,
+  windowsCmdCommand,
   parseArchiveListPaths,
   listZipEntries,
   validateArchiveEntries,
