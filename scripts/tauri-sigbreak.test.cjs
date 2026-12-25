@@ -15,6 +15,13 @@
  * existing SIGTERM/SIGINT registrations and the idempotency guards in the one
  * shared shutdown function must stay intact.
  *
+ * Scope note (WR-01): the packaged Tauri GUI shell normally has no console, so
+ * `CTRL_BREAK_EVENT` is a best-effort rung only; the shell skips its grace
+ * wait when the break cannot be delivered and tears each sidecar down in
+ * `SHUTDOWN_ORDER` (sidecars.rs). These Node listeners are therefore the
+ * signal contract when a console is attached (e.g. a terminal launch), not the
+ * guaranteed packaged-app path.
+ *
  * The runner (scripts/run-script-selftests.cjs) auto-discovers scripts/*.test.cjs.
  */
 
