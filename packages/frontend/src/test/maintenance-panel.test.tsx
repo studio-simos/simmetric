@@ -89,9 +89,11 @@ let holdReindex: boolean;
 let releaseReindex: (() => void) | null;
 let systemEnvReply: Reply;
 let restartReply: Reply;
+let initializedBaseline: InitializedReply;
 let initializedReply: InitializedReply;
 let holdInitialized: boolean;
 let initializedDeferred: { resolve: () => void } | null;
+let restartPostSeen: boolean;
 
 function respond(permissions: string[] = ["admin:settings"]) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
@@ -102,10 +104,11 @@ function respond(permissions: string[] = ["admin:settings"]) {
       return Promise.resolve(json(systemEnvReply.body, systemEnvReply.status));
     }
     if (String(url).endsWith("/system/restart") && init?.method === "POST") {
+      restartPostSeen = true;
       return Promise.resolve(json(restartReply.body, restartReply.status));
     }
     if (String(url).endsWith("/system/is-initialized")) {
-      if (holdInitialized) {
+      if (holdInitialized && restartPostSeen) {
         return new Promise<Response>((resolve) => {
           initializedDeferred = {
             resolve: () => {
@@ -118,10 +121,11 @@ function respond(permissions: string[] = ["admin:settings"]) {
           };
         });
       }
-      if (initializedReply.kind === "reject") {
+      const reply = restartPostSeen ? initializedReply : initializedBaseline;
+      if (reply.kind === "reject") {
         return Promise.reject(new TypeError("network down"));
       }
-      return Promise.resolve(json(initializedReply.body, initializedReply.status));
+      return Promise.resolve(json(reply.body, reply.status));
     }
     if (String(url).endsWith("/system/reindex-documents") && init?.method === "POST") {
       if (holdReindex) {
@@ -188,13 +192,19 @@ beforeEach(() => {
   releaseReindex = null;
   systemEnvReply = { status: 200, body: HOST_NATIVE_ENV };
   restartReply = { status: 202, body: { restarting: true } };
+  initializedBaseline = {
+    kind: "ok",
+    status: 200,
+    body: { initialized: true, setupWizardMode: "completed", bootId: "boot-before" },
+  };
   initializedReply = {
     kind: "ok",
     status: 200,
-    body: { initialized: true, setupWizardMode: "completed" },
+    body: { initialized: true, setupWizardMode: "completed", bootId: "boot-after" },
   };
   holdInitialized = false;
   initializedDeferred = null;
+  restartPostSeen = false;
   toastSuccess.mockReset();
   toastError.mockReset();
 });
@@ -522,6 +532,63 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
       { timeout: 3000 },
     );
     expect(timeoutMessage).toHaveAttribute("role", "alert");
+  });
+
+  it("un 200 dal vecchio processo (stesso bootId) non dichiara backOnline", async () => {
+    initializedReply = {
+      kind: "ok",
+      status: 200,
+      body: { initialized: true, setupWizardMode: "completed", bootId: "boot-before" },
+    };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    await screen.findByText("Riavvio in corso…");
+    const timeoutMessage = await screen.findByText(
+      "Il server non è tornato entro il tempo previsto. Se resta fermo, riavvialo manualmente.",
+      {},
+      { timeout: 3000 },
+    );
+    expect(timeoutMessage).toHaveAttribute("role", "alert");
+    expect(
+      screen.queryByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
+    ).toBeNull();
+    const pollCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/system/is-initialized"),
+    );
+    expect(pollCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("senza bootId serve un fallimento osservato prima di dichiarare backOnline", async () => {
+    initializedBaseline = {
+      kind: "ok",
+      status: 200,
+      body: { initialized: true, setupWizardMode: "completed" },
+    };
+    initializedReply = {
+      kind: "ok",
+      status: 200,
+      body: { initialized: true, setupWizardMode: "completed" },
+    };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    fireEvent.click(screen.getByRole("button", { name: "Riavvia applicazione" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    await screen.findByText("Riavvio in corso…");
+    const timeoutMessage = await screen.findByText(
+      "Il server non è tornato entro il tempo previsto. Se resta fermo, riavvialo manualmente.",
+      {},
+      { timeout: 3000 },
+    );
+    expect(timeoutMessage).toHaveAttribute("role", "alert");
+    expect(
+      screen.queryByText("Il server è di nuovo online. Ricarica la pagina per continuare."),
+    ).toBeNull();
   });
 
   it("blocco e avviso del riavvio non traboccano a 320px", async () => {

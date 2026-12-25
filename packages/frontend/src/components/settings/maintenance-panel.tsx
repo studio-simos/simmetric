@@ -3,7 +3,7 @@
 // This file is part of the Simmetric Chat community build.
 // See LICENSE and NOTICE at the repository root for full terms.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useBlocker } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
@@ -78,6 +78,13 @@ const DEPLOYMENT_LABEL_KEYS: Record<DeploymentModeValue, string> = {
   desktop: "settings.maintenance.deploymentDesktop",
 };
 
+/** Per-boot marker carried by `/system/is-initialized` (Phase 282, CR-01). */
+function readBootId(raw: unknown): string | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const bootId = (raw as { bootId?: unknown }).bootId;
+  return typeof bootId === "string" && bootId.length > 0 ? bootId : null;
+}
+
 /** Honest deployment-specific warning copy for the restart block and dialog. */
 function restartWarningKey(state: SystemEnvState): string {
   if (state.deployment.mode === "host-native") {
@@ -107,6 +114,10 @@ export function MaintenancePanel() {
   const envState = systemEnv.data ?? null;
   const [restartPhase, setRestartPhase] = useState<RestartPhase>("idle");
   const [restartFailure, setRestartFailure] = useState<"forbidden" | "error" | null>(null);
+  // Phase 282 (CR-01): the boot marker observed before POSTing the restart.
+  // A post-202 200 with the SAME marker is the old process still draining
+  // `gracefulShutdown`, not the new one.
+  const bootIdBeforeRestart = useRef<string | null>(null);
 
   // Shared across mounts: leaving the page does not stop the server job, so a
   // remount must not offer a second concurrent pass over the same documents.
@@ -138,11 +149,16 @@ export function MaintenancePanel() {
   }, [blocked, busy, blocker]);
 
   // After the 202, poll the public lightweight endpoint until the server is
-  // back (200 → backOnline) or the deadline passes (honest manual-restart
-  // warning). Network errors are tolerated: the server is expected to vanish.
+  // back or the deadline passes (honest manual-restart warning). "Back" means
+  // a NEW process answered: when the pre-restart boot marker is known, the
+  // response must carry a different one; without a marker, at least one
+  // teardown/failure probe must have been observed first. A plain 200 from the
+  // old process still draining shutdown is never enough (CR-01). Network
+  // errors are tolerated: the server is expected to vanish.
   useEffect(() => {
     if (restartPhase !== "restarting") return;
     let cancelled = false;
+    let sawFailure = false;
     let intervalId: ReturnType<typeof setInterval> | null = null;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const stop = () => {
@@ -153,12 +169,18 @@ export function MaintenancePanel() {
     };
     const poll = async () => {
       try {
-        await apiGet<unknown>("/system/is-initialized");
+        const body = await apiGet<unknown>("/system/is-initialized");
         if (cancelled) return;
+        const bootId = readBootId(body);
+        const baseline = bootIdBeforeRestart.current;
+        const newProcessConfirmed = baseline !== null && bootId !== null && bootId !== baseline;
+        const teardownObserved = sawFailure && (baseline === null || bootId === null);
+        if (!newProcessConfirmed && !teardownObserved) return;
         stop();
         setRestartPhase("backOnline");
       } catch {
         // Still shutting down or coming back up — keep polling until timeout.
+        sawFailure = true;
       }
     };
     intervalId = setInterval(() => {
@@ -186,6 +208,14 @@ export function MaintenancePanel() {
   const confirmRestart = async () => {
     setRestartFailure(null);
     try {
+      // Capture the OLD process's boot marker before the POST tears it down.
+      // The baseline read is best-effort: on failure the polling falls back to
+      // requiring an observed teardown probe before accepting a 200.
+      try {
+        bootIdBeforeRestart.current = readBootId(await apiGet<unknown>("/system/is-initialized"));
+      } catch {
+        bootIdBeforeRestart.current = null;
+      }
       await restart.mutateAsync();
       setRestartPhase("restarting");
     } catch (error) {

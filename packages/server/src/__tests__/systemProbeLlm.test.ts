@@ -285,3 +285,27 @@ describe("POST /api/system/probe-llm — Ollama private-target opt-in", () => {
     });
   });
 });
+
+// Phase 282 (CR-01): the restart poll needs a per-boot identity so a 200 from
+// the old process still draining its shutdown cannot be mistaken for "back".
+describe("GET /api/system/is-initialized — per-boot marker (CR-01)", () => {
+  it("carries a stable non-empty bootId alongside the wizard state", async () => {
+    const prismaMock = (await import("../utils/prisma")).default as unknown as {
+      role: { findFirst: jest.Mock };
+      userRole: { count: jest.Mock };
+    };
+    prismaMock.role.findFirst.mockResolvedValue({ id: "admin-role" });
+    prismaMock.userRole.count.mockResolvedValue(1);
+    mockGetSetting.mockResolvedValue({ value: "completed" });
+
+    const first = await request(app).get("/api/system/is-initialized");
+    const second = await request(app).get("/api/system/is-initialized");
+
+    expect(first.status).toBe(200);
+    expect(first.body.initialized).toBe(true);
+    expect(first.body.setupWizardMode).toBe("completed");
+    expect(typeof first.body.bootId).toBe("string");
+    expect(first.body.bootId.length).toBeGreaterThan(0);
+    expect(second.body.bootId).toBe(first.body.bootId);
+  });
+});

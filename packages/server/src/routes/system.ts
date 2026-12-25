@@ -46,6 +46,12 @@ const router = Router();
 
 const SALT_ROUNDS = 12;
 
+// Phase 282 (CR-01): per-boot identity so the restart poll can distinguish the
+// new process from the old one still draining `gracefulShutdown`. A module-
+// level random UUID (new on every process start) — deliberately NOT derived
+// from INSTANCE_ID, which an operator may pin across restarts.
+const BOOT_ID = crypto.randomUUID();
+
 async function isInitialized(): Promise<boolean> {
   const adminRole = await prisma.role.findFirst({ where: { name: "admin" } });
   if (!adminRole) return false;
@@ -70,7 +76,10 @@ router.get("/is-initialized", async (_req: Request, res: Response) => {
     // non-empty "completed" row so the fallback is never hit for them.
     const mode = await getSetting("setup_wizard_mode");
     const setupWizardMode = mode.value || "active";
-    res.json({ initialized, setupWizardMode });
+    // Phase 282 (CR-01): `bootId` changes on every process start; the restart
+    // UI accepts a post-restart answer only when this marker differs from the
+    // one observed before the POST.
+    res.json({ initialized, setupWizardMode, bootId: BOOT_ID });
   } catch (err: unknown) {
     sendInternalServerError(res, err);
   }
