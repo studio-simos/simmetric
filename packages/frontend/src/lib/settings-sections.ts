@@ -92,6 +92,8 @@ export const settingsGroups: SettingsGroup[] = [
       item("watchdog-agente"),
       item("modelli-settore"),
       item("manutenzione"),
+      item("configurazione-env"),
+      item("parametri-runtime"),
       item("backup"),
       item("dati-chat"),
       item("immagini"),

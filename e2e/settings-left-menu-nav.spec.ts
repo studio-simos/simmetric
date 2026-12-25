@@ -24,10 +24,10 @@ import { test, expect } from "./fixtures";
 import { FRONTEND_ORIGIN } from "./lib/endpoints";
 
 /** The registry row count in `packages/frontend/src/lib/settings-sections.ts`
- *  (4 profile + 5 providers + 7 security + 22 advanced + 1 team). The rail
- *  renders one link per row; zero plugin entries leaves it byte-identical in
- *  Community (UI-SPEC §4). */
-const SETTINGS_RAIL_ROWS = 40;
+ *  (5 profile + 5 providers + 9 security + 25 advanced + 1 team rows, the two
+ *  new advanced sections included). The rail renders one link per row; zero
+ *  plugin entries leaves it byte-identical in Community (UI-SPEC §4). */
+const SETTINGS_RAIL_ROWS = 45;
 
 test("settings left menu navigates between sections and content updates", async ({ adminPage: page }) => {
   test.setTimeout(60000);

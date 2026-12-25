@@ -49,6 +49,15 @@ describe("registro delle sezioni e traduzioni", () => {
     );
   });
 
+  it("registra configurazione-env e parametri-runtime nel gruppo avanzato", () => {
+    const advanced = settingsGroups.find(
+      (group) => group.titleKey === "settings.groups.advanced",
+    );
+    const slugs = advanced?.items.map((item) => item.slug) ?? [];
+    expect(slugs).toContain("configurazione-env");
+    expect(slugs).toContain("parametri-runtime");
+  });
+
   it("ogni sezione ha titolo, nome e descrizione in entrambe le lingue", () => {
     for (const group of settingsGroups) {
       expect(ITALIAN[group.titleKey], group.titleKey).toBeTruthy();

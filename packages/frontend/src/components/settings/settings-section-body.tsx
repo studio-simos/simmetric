@@ -19,6 +19,7 @@ import { ChatRetentionPanel } from "./chat-retention-panel";
 import { DlpPanel } from "./dlp-panel";
 import { DlpPatternsPanel } from "./dlp-patterns-panel";
 import { EmbedPanel } from "./embed-panel";
+import { EnvEditorPanel } from "./env-editor-panel";
 import { FiltersPanel } from "./filters-panel";
 import { HtmlSnippetsPanel } from "./html-snippets-panel";
 import { ImagesSettingsPanel } from "./images-settings-panel";
@@ -42,6 +43,7 @@ import { QuotaPresetsPanel } from "./quota-presets-panel";
 import { RerankerPanel } from "./reranker-panel";
 import { ResetDatabasePanel } from "./reset-database-panel";
 import { RolesPanel } from "./roles-panel";
+import { RuntimeParamsPanel } from "./runtime-params-panel";
 import { TeamPanel } from "./team-panel";
 import { TemplatesPanel } from "./templates-panel";
 import { TwoFactorPolicySettingsPanel } from "./two-factor-policy-settings-panel";
@@ -88,6 +90,8 @@ const PANELS: Record<string, (props: SettingsPanelProps) => ReactNode> = {
   "reset-db": ResetDatabasePanel,
   "modelli-settore": TemplatesPanel,
   manutenzione: MaintenancePanel,
+  "configurazione-env": EnvEditorPanel,
+  "parametri-runtime": RuntimeParamsPanel,
   embed: EmbedPanel,
   "spese-widget": WidgetCostPanel,
   dlp: DlpPanel,
