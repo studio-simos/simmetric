@@ -409,6 +409,19 @@ try {
       /UNSIGNED: this NSIS installer was built without Windows code signing credentials/,
       'UNSIGNED.txt must state that the installer is unsigned',
     );
+    assert.ok(
+      win.includes('Get-AuthenticodeSignature'),
+      'tauri-bundles-windows must verify the Authenticode signature when signing is enabled (WR-11)',
+    );
+    assert.match(
+      win,
+      /if: steps\.windows-build\.outputs\.signing == 'signed'/,
+      'the signature check must run only when signing was enabled',
+    );
+    assert.ok(
+      win.includes("trap 'rm -f \"$RUNNER_TEMP/tauri-signing.conf.json\"' EXIT"),
+      'the temporary signing config must be removed on exit (WR-11)',
+    );
     assert.match(win, /signing=unsigned/, 'unsigned build state must be recorded');
     assert.match(
       win,

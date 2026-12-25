@@ -514,6 +514,7 @@ jobs:
           WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
         run: |
           set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/tauri-signing.conf.json"' EXIT
           SIGN_ARGS=()
           if [ -n "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ] || [ -n "${WINDOWS_SIGN_COMMAND:-}" ]; then
             # Write the signing config to a temp file from the env, so
@@ -535,6 +536,17 @@ jobs:
             echo "WINDOWS_SIGNING=unsigned"
           fi
           pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' "${SIGN_ARGS[@]}" --bundles nsis
+      - name: Verify the installer Authenticode signature when signing is enabled
+        if: steps.windows-build.outputs.signing == 'signed'
+        shell: powershell
+        run: |
+          $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "no NSIS installer produced to verify" }
+          $signature = Get-AuthenticodeSignature -FilePath $installer.FullName
+          if ($signature.Status -ne 'Valid') {
+            throw "signing was configured but $($installer.Name) is not validly signed (status: $($signature.Status)); refusing to publish it as signed"
+          }
+          Write-Output "$($installer.Name) has a valid Authenticode signature"
       - name: Gate the produced installer (content, manifest pins, leaks, WebView2, size)
         run: node scripts/tauri/verify-bundle.cjs --platform windows
       - name: Assert the installer carries the release version
