@@ -175,6 +175,11 @@
       "scripts/tauri/spike-matrix.cjs",
       "scripts/tauri/smoke-desktop.cjs",
       "scripts/tauri/upgrade-smoke.cjs",
+      // Phase 284 (DESK-02, D-12): the Windows clean-machine smoke harness is a
+      // CLI entry point under `scripts/tauri/` invoked by ci.yml
+      // (`tauri-smoke-windows`) and not imported by any entry; its exports are
+      // consumed only by its sibling self-test. Per-file, never a glob.
+      "scripts/tauri/smoke-desktop-windows.cjs",
       // Phase 265: check-doc-artifacts.cjs is a zero-dependency CLI gate under
       // `scripts/tauri/` (the `scripts/*` entry glob does not reach it). It
       // reads built bundle artifacts and is never imported, so knip flags it

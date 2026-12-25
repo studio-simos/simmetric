@@ -28,6 +28,22 @@ const tool = require('./tauri/prepare-desktop.cjs');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const fixtures = [];
 
+/** Extract one top-level workflow job block (2-space job key -> next job key). */
+function jobBlock(text, name) {
+  const marker = `\n  ${name}:\n`;
+  const start = text.indexOf(marker);
+  if (start === -1) return null;
+  const rest = text.slice(start + 1);
+  const next = rest.search(/\n  [A-Za-z0-9_-]+:\n/);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
+function assertFiniteJobTimeout(block, name) {
+  const match = block.match(/^ {4}timeout-minutes: (\d+)\s*$/m);
+  assert.ok(match, `${name} must declare a job-level finite timeout-minutes`);
+  assert.ok(Number(match[1]) > 0, `${name} timeout-minutes must be a positive integer`);
+}
+
 try {
   // ── Group 1: the Windows overlay selects NSIS + offline WebView2 ─────────
   {
@@ -197,6 +213,101 @@ try {
     );
     assert.ok(byArtifact['native-rrf-node'].extractedTo.includes('rrf.node'));
     console.log('PASS Windows manifest entries carry all six D-03 fields for every artifact');
+  }
+
+  // ── Group 6: ci.yml Windows build + fresh-runner smoke jobs (D-12) ───────
+  {
+    const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const build = jobBlock(ci, 'tauri-build-windows');
+    const smoke = jobBlock(ci, 'tauri-smoke-windows');
+    assert.ok(build, 'ci.yml must define the tauri-build-windows job');
+    assert.ok(smoke, 'ci.yml must define the tauri-smoke-windows job');
+
+    assertFiniteJobTimeout(build, 'tauri-build-windows');
+    assertFiniteJobTimeout(smoke, 'tauri-smoke-windows');
+    for (const [name, block] of [['tauri-build-windows', build], ['tauri-smoke-windows', smoke]]) {
+      assert.match(block, /^ {4}runs-on: windows-latest\s*$/m, `${name} must run on windows-latest`);
+      assert.ok(
+        block.includes("if: needs.changes.outputs.tauri == 'true'"),
+        `${name} must be path-filtered by changes.tauri`,
+      );
+    }
+
+    assert.ok(
+      build.includes('cargo test --manifest-path src-tauri/Cargo.toml'),
+      'tauri-build-windows must run cargo test',
+    );
+    assert.ok(
+      build.includes('node scripts/tauri/prepare-desktop.cjs --target windows-x64'),
+      'tauri-build-windows must stage the Windows x64 payload',
+    );
+    assert.match(
+      build,
+      /pnpm tauri build[\s\S]*?--bundles nsis/,
+      'tauri-build-windows must build the NSIS bundle',
+    );
+    assert.ok(
+      build.includes('node scripts/tauri/verify-bundle.cjs --platform windows'),
+      'tauri-build-windows must gate the installer with verify-bundle --platform windows',
+    );
+    assert.ok(
+      build.includes('name: tauri-windows-bundles'),
+      'tauri-build-windows must upload the tauri-windows-bundles artifact',
+    );
+    assert.ok(
+      /if-no-files-found:\s*error/.test(build),
+      'tauri-build-windows artifact upload must fail when the installer is missing',
+    );
+    assert.match(
+      build,
+      /Assert the installer carries the package version[\s\S]*?package\.json/,
+      'tauri-build-windows must assert the installer carries the package version',
+    );
+    assert.match(
+      build,
+      /sha256sum[\s\S]*SHA256SUMS/,
+      'tauri-build-windows must stage SHA256SUMS next to the installer',
+    );
+
+    assert.match(
+      smoke,
+      /needs:.*tauri-build-windows/,
+      'tauri-smoke-windows must depend on tauri-build-windows',
+    );
+    assert.ok(
+      smoke.includes('actions/download-artifact@'),
+      'tauri-smoke-windows must download the built artifact on a fresh runner',
+    );
+    assert.ok(
+      smoke.includes('name: tauri-windows-bundles') && /path: dist/.test(smoke),
+      'tauri-smoke-windows must download tauri-windows-bundles into dist',
+    );
+    assert.ok(
+      smoke.includes('node scripts/tauri/smoke-desktop-windows.cjs --bundle-dir dist'),
+      'tauri-smoke-windows must run the Windows smoke harness',
+    );
+
+    for (const forbidden of [
+      'WINDOWS_CERTIFICATE_THUMBPRINT',
+      'WINDOWS_CERTIFICATE_PASSWORD',
+      'WINDOWS_SIGN_COMMAND',
+    ]) {
+      assert.ok(
+        !ci.includes(forbidden),
+        `ci.yml must not reference the signing variable ${forbidden}`,
+      );
+    }
+    assert.ok(
+      !/secrets\.[A-Za-z0-9_]*WINDOWS/i.test(ci),
+      'ci.yml must not reference any Windows signing secret expression',
+    );
+
+    const knip = fs.readFileSync(path.join(REPO_ROOT, 'knip.json'), 'utf8');
+    assert.ok(
+      knip.includes('"scripts/tauri/smoke-desktop-windows.cjs"'),
+      'knip.json must list scripts/tauri/smoke-desktop-windows.cjs as a per-file entry',
+    );
+    console.log('PASS ci.yml defines the Windows build/smoke jobs, invariants and knip entry');
   }
 } finally {
   for (const dir of fixtures) {
