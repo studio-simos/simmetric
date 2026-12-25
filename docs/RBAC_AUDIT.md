@@ -4,6 +4,14 @@
 **Range:** v0.40.0..HEAD
 **New endpoints:** 19 · **Open findings:** 0
 
+## 1. Scope and method
+
+Audited range: `v0.40.0..HEAD`, the v0.41 milestone.
+
+The new-endpoint set was derived from `git diff v0.40.0..HEAD` over every `router.<method>` registration in `packages/server/src/routes/*.ts`: 19 registrations were added and 0 removed. Each added registration was mapped to its mount in `packages/server/src/index.ts`, its effective middleware chain (route-level middleware plus `router.use` calls that precede the registration), its handler markers for handler-level guard classes and its license class. The resulting 19-entry set is frozen as the static manifest in `packages/server/src/__tests__/rbacRouteInventory.test.ts`; the gate does not depend on `git diff` at runtime.
+
+This audit covers only the 19 new endpoints. Pre-v0.41 routes are not re-audited. Existing routes whose middleware chain or handler-level access check changed during the milestone are recorded in section 3 with their existing domain test evidence, without re-auditing them. The guard-class taxonomy, the license-none rationale and the lockout/mode-gate note follow the section 2 matrix.
+
 ## 2. New endpoints
 
 | # | Method | Full path | File | Guard class | Middleware / marker | License | Expected denial | Evidence |
@@ -41,3 +49,63 @@
 `License: none` means the endpoint is a core feature, not license-gated; its registration chain carries no `requireFeature(...)` call.
 
 Note: the MFA `403 mfa_locked` lockout responses and the break-glass `403 Break-glass is disabled` response in `none` mode are lockout/mode gates, not RBAC denials.
+
+## 3. Existing endpoints with changed guards
+
+These pre-v0.41 routes are recorded for completeness and are **not re-audited**. Each retains its existing domain test evidence; no new negative tests were added for them in this phase.
+
+### 3.1 Middleware-chain changes (13 routes)
+
+The effective middleware chain changed for 13 existing routes between `v0.40.0` and HEAD (verified against `git diff v0.40.0..HEAD -- packages/server/src/routes/`):
+
+| File | Method | Route | Middleware chain change | Existing test evidence |
+|------|--------|-------|-------------------------|------------------------|
+| `routes/documents.ts` | GET | `GET /api/documents/` | gained `requirePermission("document:read")` | `documentsReadPermission.test.ts` (document:read gate on the four document GET routes) |
+| `routes/documents.ts` | GET | `GET /api/documents/:documentId` | gained `requirePermission("document:read")` | `documentsReadPermission.test.ts` (document:read gate on the four document GET routes) |
+| `routes/documents.ts` | GET | `GET /api/documents/:documentId/attachment-status` | gained `requirePermission("document:read")` | `documentsReadPermission.test.ts` (document:read gate on the four document GET routes) |
+| `routes/documents.ts` | GET | `GET /api/documents/:documentId/text` | gained `requirePermission("document:read")` | `documentsReadPermission.test.ts` (document:read gate on the four document GET routes) |
+| `routes/chatList.ts` | GET | `GET /api/workspaces/:workspaceId/chats` (chatList) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate (`resolveAccessContext`, `canAccessChat`) | `chatAccessRoutes.test.ts`, `chatList.test.ts` |
+| `routes/chatList.ts` | GET | `GET /api/workspaces/:workspaceId/chats/:chatId/messages` (chatList) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate | `chatAccessRoutes.test.ts`, `chatList.test.ts` |
+| `routes/chatExport.ts` | GET | `GET /api/workspaces/:workspaceId/chats/export` (chatExport) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate | `chatSecondaryAccess.test.ts` (chatExport), `chatExportRoutes.test.ts` |
+| `routes/chatExport.ts` | GET | `GET /api/workspaces/:workspaceId/chats/:chatId/export` (chatExport) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate | `chatSecondaryAccess.test.ts` (chatExport), `chatExportRoutes.test.ts` |
+| `routes/chatTokens.ts` | GET | `GET /api/workspaces/:workspaceId/chats/:chatId/tokens` (chatTokens) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate | `chatTokens.test.ts`, `adminPrivacyMatrix.test.ts` |
+| `routes/chatTokens.ts` | GET | `GET /api/workspaces/:workspaceId/tokens/today` (chatTokens) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate | `chatTokens.test.ts`, `adminPrivacyMatrix.test.ts` |
+| `routes/chatCost.ts` | GET | `GET /api/workspaces/:workspaceId/chats/:chatId/cost` (chatCost) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate | `costRoutes.test.ts`, `adminPrivacyMatrix.test.ts` |
+| `routes/chatCost.ts` | GET | `GET /api/workspaces/:workspaceId/cost/today` (chatCost) | dropped `requireWorkspaceAccess`; the handler uses the `accessService` predicate | `costRoutes.test.ts`, `adminPrivacyMatrix.test.ts` |
+| `routes/images.ts` | POST | `POST /api/workspaces/:workspaceId/image-requests` | dropped `requireWorkspaceAccess`; kept `requirePermission("image:generate")` and `requireFeature("image_generation")` | `images/imagesRoutes.test.ts`, `adminPrivacyMatrix.test.ts` |
+
+One further existing route, `GET /api/workspaces/:workspaceId/chats/:chatId/privacy-ledger` (`routes/chatPrivacyLedger.ts`), also dropped `requireWorkspaceAccess` and moved the access check into its handler with `resolveAccessContext` / `canAccessChat`. It is listed with the handler-level adoption family in 3.2, so 14 existing routes in total changed their middleware chain during the milestone.
+
+### 3.2 Handler-level adoption families (no middleware-chain change)
+
+The following families adopted the shared `accessService` predicate or the handler-level privacy mode check without changing their middleware chain:
+
+| Family | File | Handler-level change | Existing test evidence |
+|--------|------|----------------------|------------------------|
+| chatCrud | `routes/chatCrud.ts` | `resolveAccessContext` / `canAccessChat` in handlers; the existing `requireWorkspaceWriteAccess()` middleware is retained | `chatSecondaryAccess.test.ts` (chatCrud) |
+| chatPrivacyLedger | `routes/chatPrivacyLedger.ts` | `resolveAccessContext` / `canAccessChat` / `assertDocumentAccess`; its chat privacy-ledger GET also dropped `requireWorkspaceAccess` (see 3.1) | `chatPrivacyLedger.test.ts` |
+| chatImport | `routes/chatImport.ts` | `resolveAccessContext` / `resolveChatWorkspaceRole`; preview and confirm **kept** `requireWorkspaceWriteAccess()` (handler-level only) | `chatAuxAccess.test.ts` (import confirm) |
+| internalWidget | `routes/internalWidget.ts` | `resolveAccessContext` / `canAccessChat` | `internalWidget.test.ts` |
+| wikiChat | `routes/wikiChat.ts` | `resolveAccessContext` / `canAccessChat` | `wikiDistillChatAccess.test.ts` |
+| workspaces | `routes/workspaces.ts` | `resolveAccessContext` / `canAccessWorkspace` | `workspaces.test.ts` |
+| images | `routes/images.ts` | `resolveAccessContext` / `canAccessChat` / `canAccessWorkspace` (the image request/read handlers) | `images/imagesRoutes.test.ts` |
+| imageGallery | `routes/imageGallery.ts` | `resolveAccessContext` | `images/imageGalleryRoutes.test.ts` |
+| chatAgentConfig GETs | `routes/chatAgentConfig.ts` | `resolveAccessContext` / `canAccessWorkspace`; the GET route kept its middleware | `adminPrivacyMatrix.test.ts` |
+| archiveImport | `routes/archiveImport.ts` | `resolveAccessContext` | `archiveImportAcl.test.ts` |
+| chat.ts | `routes/chat.ts` | `resolveAccessContext` / `canAccessChat`; `POST /api/workspaces/:workspaceId/chat/stream` already had `requireWorkspaceWriteAccess()` at `v0.40.0` (handler-level adoption only) | `chatAccessRoutes.test.ts`, `chatStreamPersistence.test.ts` |
+
+## 4. Static inventory gate
+
+The gate is `packages/server/src/__tests__/rbacRouteInventory.test.ts`, a DB-free Jest static test built on Node built-ins (`fs`, `path`, `crypto`). It has three parts:
+
+1. **Manifest ↔ source ↔ evidence ↔ doc parity** — the 19-entry `RBAC_MANIFEST` is checked against the route source: each declared route appears exactly once in its declared file, the effective middleware chain (route-level chain plus preceding `router.use` calls) contains every declared middleware token, handler-level classes carry their declared handler markers, `license: "none"` routes carry no `requireFeature(...)` call, each evidence title literal exists in its named test file, every authenticated guard class has a 401 evidence and the expected denial status is covered, and the section 2 table in this document lists exactly the same `METHOD full-path` rows as the manifest.
+2. **Inventory drift pin** — a pinned per-file baseline snapshot (`{ count, sha256 }` over the sorted duplicate-preserving multiset of route registrations, excluding manifest routes) covers every `packages/server/src/routes/*.ts` file. An added, removed or renamed route outside the manifest fails with the current baseline list printed for diagnosis.
+3. **Synthetic self-tests** — synthetic source strings prove the scanner flags an undeclared or unguarded route, accepts declared guarded routes (single-line and multi-line), accepts handler markers, strips comments, applies only preceding `router.use` calls, preserves duplicate registrations and detects baseline drift.
+
+The gate runs inside `pnpm --filter @simmetric-chat/server test` and the CI `test-unit` job. It adds no new script under `scripts/`, no new CI job and no dependency.
+
+It fails when: an undeclared new route is registered in a route file (baseline drift or manifest mismatch); a baseline route is removed or renamed; a middleware token or handler marker declared in the manifest is missing from the route source; a `license: "none"` route calls `requireFeature(...)`; an evidence title is missing from its test file; or the section 2 matrix drifts from the manifest.
+
+## 6. Open findings
+
+None. All 19 v0.41 endpoints are inventoried with their guard class, middleware/handler marker, license class and negative-test evidence, and no enforcement gap is open.

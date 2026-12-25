@@ -32,6 +32,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | Document | Description |
 |----------|-------------|
 | [API.md](API.md) | REST API reference: authentication, workspaces, chat/SSE, widgets, MCP, connectors, error shapes, pagination, rate limits |
+| [RBAC_AUDIT.md](RBAC_AUDIT.md) | v0.41 RBAC boundary audit: 19 new endpoints, guard classes, negative-test evidence, static inventory gate |
 | [CONNECTORS.md](CONNECTORS.md) | Connector setup guide: Drive/Graph/Gmail tools, chat connectors (Telegram/Discord/Slack/WhatsApp), air-gap matrix |
 | [DEPENDENCIES.md](DEPENDENCIES.md) | Dependency upgrade cadence: Renovate cohorts, exclusions, 24h release-age, how to disable |
 | [WIDGET.md](WIDGET.md) | Embeddable chat widget integration guide + `simmetric:*` postMessage protocol reference |

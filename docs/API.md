@@ -91,6 +91,8 @@ Middleware: `packages/server/src/middleware/rbac.ts`. Permission names are defin
 | `requireProjectAccess` | IDOR check against project ownership / access grants. |
 | `requireWorkspaceAccess` | IDOR check against workspace ownership, parent project ownership, or explicit access rows. |
 
+The v0.41 route audit (new endpoints, guards, negative-test evidence) is in [RBAC_AUDIT.md](RBAC_AUDIT.md).
+
 ### License gating
 
 Middleware: `packages/server/src/middleware/license.ts`.
