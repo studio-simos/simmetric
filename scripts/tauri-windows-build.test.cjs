@@ -23,6 +23,8 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const tool = require('./tauri/prepare-desktop.cjs');
+
 const REPO_ROOT = path.resolve(__dirname, '..');
 const fixtures = [];
 
@@ -81,6 +83,120 @@ try {
     assert.ok(platform.includes('TargetOs::Windows'));
     assert.ok(platform.includes('TargetOs::Linux'));
     console.log('PASS platform.rs defines TargetOs and exe_name_for');
+  }
+
+  // ── Group 4: Linux manifest entries carry the D-03 target identity ───────
+  {
+    const manifest = tool.linuxManifest();
+    assert.strictEqual(manifest.os, 'linux');
+    assert.strictEqual(manifest.arch, 'x64');
+    assert.strictEqual(manifest.targetTriple, 'x86_64-unknown-linux-gnu');
+    assert.strictEqual(manifest.artifacts.length, tool.PINS.length);
+    assert.strictEqual(manifest.runtimeLibs.length, tool.RUNTIME_LIB_ARTIFACTS.length);
+    for (const entry of [...manifest.artifacts, ...manifest.runtimeLibs, manifest.node]) {
+      assert.strictEqual(entry.os, 'linux');
+      assert.strictEqual(entry.arch, 'x64');
+      assert.strictEqual(entry.targetTriple, 'x86_64-unknown-linux-gnu');
+      assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+      assert.ok(entry.version, 'Linux manifest entry must carry version');
+      assert.ok(entry.extractedTo, 'Linux manifest entry must carry extractedTo');
+    }
+    assert.strictEqual(manifest.node.version, tool.NODE_VERSION);
+    assert.strictEqual(manifest.node.sha256, tool.NODE_SHA256);
+    assert.strictEqual(manifest.node.extractedTo, `binaries/${tool.NODE_BIN_NAME}`);
+    console.log('PASS Linux manifest entries carry os/arch/targetTriple with existing keys');
+  }
+
+  // ── Group 5: Windows manifest entries satisfy the D-03 schema ────────────
+  {
+    const target = tool.TARGETS['windows-x64'];
+    const manifest = tool.windowsManifest(target, {
+      pgvectorOutputs: [
+        {
+          artifact: 'pgvector-vector.dll',
+          sha256: '1'.repeat(64),
+          extractedTo: 'runtime/pg/lib/vector.dll',
+        },
+        {
+          artifact: 'pgvector-vector.control',
+          sha256: '2'.repeat(64),
+          extractedTo: 'runtime/pg/share/extension/vector.control',
+        },
+        {
+          artifact: 'pgvector-vector--0.8.7.sql',
+          sha256: '3'.repeat(64),
+          extractedTo: 'runtime/pg/share/extension/vector--0.8.7.sql',
+        },
+      ],
+      vcDlls: [
+        {
+          file: 'vcruntime140.dll',
+          version: '14.44.35211',
+          sha256: '4'.repeat(64),
+          extractedTo: 'runtime/pg/bin/vcruntime140.dll',
+        },
+        {
+          file: 'vcruntime140_1.dll',
+          version: '14.44.35211',
+          sha256: '5'.repeat(64),
+          extractedTo: 'runtime/pg/bin/vcruntime140_1.dll',
+        },
+        {
+          file: 'msvcp140.dll',
+          version: '14.44.35211',
+          sha256: '6'.repeat(64),
+          extractedTo: 'runtime/pg/bin/msvcp140.dll',
+        },
+      ],
+      schemaEngine: 'runtime/server/prisma-engine/schema-engine-windows.exe',
+      schemaEngineSha256: 'a'.repeat(64),
+      rrfNode: 'runtime/server/native/rrf.node',
+      rrfNodeSha256: 'b'.repeat(64),
+    });
+    assert.strictEqual(manifest.os, 'windows');
+    assert.strictEqual(manifest.arch, 'x64');
+    assert.strictEqual(manifest.targetTriple, 'x86_64-pc-windows-msvc');
+    assert.strictEqual(manifest.node.version, target.node.version);
+    assert.strictEqual(manifest.node.sha256, target.node.sha256);
+    for (const entry of [...manifest.artifacts, manifest.node]) {
+      for (const key of ['os', 'arch', 'targetTriple', 'version', 'sha256', 'extractedTo']) {
+        assert.ok(
+          entry[key] !== undefined && entry[key] !== '',
+          `${entry.artifact || 'node'} is missing the D-03 field ${key}`,
+        );
+      }
+      assert.strictEqual(entry.os, 'windows');
+      assert.strictEqual(entry.arch, 'x64');
+      assert.strictEqual(entry.targetTriple, 'x86_64-pc-windows-msvc');
+      assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+    }
+    const byArtifact = Object.fromEntries(
+      manifest.artifacts.map((entry) => [entry.artifact, entry]),
+    );
+    assert.strictEqual(byArtifact.node.sha256, target.node.sha256);
+    assert.strictEqual(
+      byArtifact['postgresql-19-windows'].sha256,
+      'f46b3a4e94a932a3627e0ebc88935a13ed61cee9f6c476b6860635a76eb37e80',
+    );
+    assert.strictEqual(
+      byArtifact['pgvector-0.8.7-source'].sha256,
+      'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+    );
+    for (const artifact of [
+      'pgvector-vector.dll',
+      'pgvector-vector.control',
+      'pgvector-vector--0.8.7.sql',
+      ...tool.VC_RUNTIME_DLLS.map((dll) => `vc-runtime-${dll}`),
+      'prisma-schema-engine-windows',
+      'native-rrf-node',
+    ]) {
+      assert.ok(byArtifact[artifact], `Windows manifest is missing ${artifact}`);
+    }
+    assert.ok(
+      byArtifact['prisma-schema-engine-windows'].extractedTo.includes('schema-engine-windows.exe'),
+    );
+    assert.ok(byArtifact['native-rrf-node'].extractedTo.includes('rrf.node'));
+    console.log('PASS Windows manifest entries carry all six D-03 fields for every artifact');
   }
 } finally {
   for (const dir of fixtures) {

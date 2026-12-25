@@ -808,6 +808,286 @@ try {
     pass('Windows Node/EDB/VC staging maps the layout; non-win32 staging fails closed before download');
   }
 
+  // ── Group 17: pgvector command builder and fail-closed build (284-02) ────
+  {
+    const commands = tool.pgvectorBuildCommands({
+      vcvars64: 'C:\\VS\\vcvars64.bat',
+      pgRoot: 'C:\\app\\runtime\\pg',
+    });
+    assert.strictEqual(commands.length, 2);
+    for (const args of commands) {
+      assert.strictEqual(args[0], '/C');
+      assert.ok(args[1].includes('vcvars64.bat'));
+      assert.ok(args[1].includes('PGROOT=C:\\app\\runtime\\pg'));
+      assert.ok(args[1].includes('nmake /F Makefile.win'));
+    }
+    assert.ok(!commands[0][1].includes('install'), 'first step is the build, not install');
+    assert.ok(commands[1][1].includes('nmake /F Makefile.win install'));
+
+    const installDir = makeFixture();
+    fs.mkdirSync(path.join(installDir, 'VC', 'Auxiliary', 'Build'), { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat'), '@echo off');
+
+    const makeRunner = ({ root, makefile = true, cmdStatus = 0, install = false, calls }) =>
+      (command, args, options) => {
+        calls.push({ command, args, options });
+        if (command === 'cmd') {
+          if (cmdStatus !== 0) return { status: cmdStatus, stdout: '', stderr: 'nmake fatal' };
+          if (install && String(args[1]).includes('install')) {
+            const libDir = path.join(root, 'runtime', 'pg', 'lib');
+            const extDir = path.join(root, 'runtime', 'pg', 'share', 'extension');
+            fs.mkdirSync(libDir, { recursive: true });
+            fs.mkdirSync(extDir, { recursive: true });
+            fs.writeFileSync(path.join(libDir, 'vector.dll'), 'dll');
+            fs.writeFileSync(path.join(extDir, 'vector.control'), 'control');
+            fs.writeFileSync(path.join(extDir, 'vector--0.8.7.sql'), 'sql');
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (args[0] === 'x' && args.some((arg) => String(arg).endsWith('.tar.gz'))) {
+          const stageDir = args.find((arg) => arg.startsWith('-o')).slice(2);
+          fs.writeFileSync(path.join(stageDir, 'pgvector-0.8.7.tar'), 'tar');
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        if (args[0] === 'l') {
+          return {
+            status: 0,
+            stdout: `Path = pgvector-0.8.7.tar\n${
+              makefile ? 'Path = pgvector-0.8.7/Makefile.win\n' : 'Path = pgvector-0.8.7/README.md\n'
+            }`,
+            stderr: '',
+          };
+        }
+        if (args[0] === 'x' && args.some((arg) => String(arg).endsWith('pgvector-0.8.7.tar'))) {
+          const destDir = args.find((arg) => arg.startsWith('-o')).slice(2);
+          fs.mkdirSync(path.join(destDir, 'pgvector-0.8.7'), { recursive: true });
+          if (makefile) {
+            fs.writeFileSync(path.join(destDir, 'pgvector-0.8.7', 'Makefile.win'), 'mk');
+          } else {
+            fs.writeFileSync(path.join(destDir, 'pgvector-0.8.7', 'README.md'), 'readme');
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        }
+        return { status: 1, stdout: '', stderr: 'unexpected' };
+      };
+
+    // Missing Makefile.win fails closed before nmake runs.
+    const missingMakefileCalls = [];
+    assertThrowsMessage(
+      () =>
+        tool.buildPgvectorWindows(
+          makeFixture(),
+          'pgvector-0.8.7.tar.gz',
+          makeRunner({ root: makeFixture(), makefile: false, calls: missingMakefileCalls }),
+          { resolveInstallPath: () => installDir },
+        ),
+      ['Makefile.win'],
+    );
+    assert.ok(
+      !missingMakefileCalls.some((call) => call.command === 'cmd'),
+      'nmake must not run when Makefile.win is absent',
+    );
+
+    // A successful nmake run without outputs fails naming the missing output.
+    const missingOutputRoot = makeFixture();
+    const missingOutputCalls = [];
+    assertThrowsMessage(
+      () =>
+        tool.buildPgvectorWindows(
+          missingOutputRoot,
+          'pgvector-0.8.7.tar.gz',
+          makeRunner({ root: missingOutputRoot, calls: missingOutputCalls }),
+          { resolveInstallPath: () => installDir },
+        ),
+      ['vector.dll'],
+    );
+    assert.strictEqual(
+      missingOutputCalls.filter((call) => call.command === 'cmd').length,
+      2,
+      'both nmake steps must run before the output check',
+    );
+
+    // A non-zero nmake step fails closed.
+    const failingRoot = makeFixture();
+    const failingCalls = [];
+    assertThrowsMessage(
+      () =>
+        tool.buildPgvectorWindows(
+          failingRoot,
+          'pgvector-0.8.7.tar.gz',
+          makeRunner({ root: failingRoot, cmdStatus: 1, calls: failingCalls }),
+          { resolveInstallPath: () => installDir },
+        ),
+      ['pgvector build failed', 'nmake fatal'],
+    );
+
+    // A successful build returns sha256 entries for vector.dll, control and SQL.
+    const successRoot = makeFixture();
+    const successCalls = [];
+    const outputs = tool.buildPgvectorWindows(
+      successRoot,
+      'pgvector-0.8.7.tar.gz',
+      makeRunner({ root: successRoot, install: true, calls: successCalls }),
+      { resolveInstallPath: () => installDir },
+    );
+    assert.strictEqual(outputs.length, 3);
+    for (const output of outputs) {
+      assert.match(output.sha256, /^[0-9a-f]{64}$/);
+      assert.ok(fs.existsSync(path.join(successRoot, output.extractedTo)));
+    }
+    const cmdCalls = successCalls.filter((call) => call.command === 'cmd');
+    assert.strictEqual(cmdCalls.length, 2);
+    assert.ok(cmdCalls[0].options.cwd.endsWith('pgvector-0.8.7'));
+    assert.ok(cmdCalls[0].args[1].includes('vcvars64.bat'));
+    assert.ok(cmdCalls[0].args[1].includes('PGROOT='));
+    assert.ok(cmdCalls[1].args[1].includes('nmake /F Makefile.win install'));
+    pass('pgvector command builder, Makefile.win assertion and output checks fail closed');
+  }
+
+  // ── Group 18: target-aware pnpm/sharp/prune and manifest schema (284-02) ─
+  {
+    assert.strictEqual(tool.pnpmCommand('win32'), 'pnpm.cmd');
+    assert.strictEqual(tool.pnpmCommand('linux'), 'pnpm');
+    assert.strictEqual(tool.pnpmCommand('darwin'), 'pnpm');
+
+    // stageSharp probes the target node executable.
+    const sharpRoot = makeFixture();
+    fs.mkdirSync(path.join(sharpRoot, 'runtime', 'server', 'node_modules', 'sharp'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(sharpRoot, 'binaries'), { recursive: true });
+    const winNode = path.join(sharpRoot, 'binaries', 'simmetric-node-x86_64-pc-windows-msvc.exe');
+    fs.writeFileSync(winNode, '');
+    const sharpCalls = [];
+    const sharpOut = tool.stageSharp(
+      sharpRoot,
+      (command, args, options) => {
+        sharpCalls.push({ command, args, options });
+        return { status: 0, stdout: 'SHARP_OK', stderr: '' };
+      },
+      tool.TARGETS['windows-x64'],
+    );
+    assert.strictEqual(sharpOut, 'SHARP_OK');
+    assert.strictEqual(sharpCalls[0].command, winNode);
+
+    // pnpm deploy uses pnpm.cmd on win32.
+    const deployRoot = makeFixture();
+    const deployTo = path.join(deployRoot, 'runtime', 'server');
+    const deployCalls = [];
+    tool.stageRuntime(deployRoot, {
+      platform: 'win32',
+      target: tool.TARGETS['windows-x64'],
+      entries: [{ kind: 'deploy', package: '@simmetric-chat/server', to: deployTo }],
+      postDeploy: false,
+      run: (command, args, options) => {
+        deployCalls.push({ command, args, options });
+        fs.mkdirSync(deployTo, { recursive: true });
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.strictEqual(deployCalls[0].command, 'pnpm.cmd');
+    assert.ok(deployCalls[0].args.includes('--node-linker=hoisted'));
+
+    // pruneRuntime for windows-x64 keeps win32/x64 and drops foreign payloads.
+    const pruneRoot = makeFixture();
+    const runtime = path.join(pruneRoot, 'runtime');
+    const keep = [
+      'pg/bin/postgres.exe',
+      'pg/bin/vcruntime140.dll',
+      'pg/bin/postgres.pdb.keep',
+      'pg/lib/vector.dll',
+      'pg/share/extension/vector.control',
+      'server/native/rrf.node',
+      'server/prisma-engine/schema-engine-windows.exe',
+      'server/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.js',
+      'collector/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll',
+      'server/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll',
+    ];
+    const drop = [
+      'pg/include/server/postgres.h',
+      'pg/doc/postgres.html',
+      'pg/StackBuilder/stackbuilder.exe',
+      'pg/bin/postgres.pdb',
+      'collector/node_modules/onnxruntime-node/bin/napi-v6/darwin/x.dylib',
+      'collector/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1',
+      'server/src/a.ts',
+      'server/coverage/lcov.info',
+      'server/node_modules/.bin/foo',
+      'server/node_modules/pkg/index.js.map',
+    ];
+    for (const rel of [...keep, ...drop]) {
+      fs.mkdirSync(path.dirname(path.join(runtime, rel)), { recursive: true });
+      fs.writeFileSync(path.join(runtime, rel), 'x');
+    }
+    const removedWin = tool.pruneRuntime(pruneRoot, 'windows-x64');
+    assert.ok(removedWin > 0, 'Windows prune must report the removed bytes');
+    for (const rel of keep) {
+      assert.ok(fs.existsSync(path.join(runtime, rel)), `windows prune must keep runtime/${rel}`);
+    }
+    for (const rel of drop) {
+      assert.ok(!fs.existsSync(path.join(runtime, rel)), `windows prune must drop runtime/${rel}`);
+    }
+
+    // Linux manifest entries gain the D-03 target identity while keys stay valid.
+    const linuxManifest = tool.linuxManifest();
+    assert.strictEqual(linuxManifest.os, 'linux');
+    assert.strictEqual(linuxManifest.arch, 'x64');
+    assert.strictEqual(linuxManifest.targetTriple, 'x86_64-unknown-linux-gnu');
+    for (const entry of [...linuxManifest.artifacts, ...linuxManifest.runtimeLibs, linuxManifest.node]) {
+      assert.strictEqual(entry.os, 'linux');
+      assert.strictEqual(entry.arch, 'x64');
+      assert.strictEqual(entry.targetTriple, 'x86_64-unknown-linux-gnu');
+      assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+      assert.ok(entry.version);
+      assert.ok(entry.extractedTo);
+    }
+
+    const winManifest = tool.windowsManifest(tool.TARGETS['windows-x64'], {
+      pgvectorOutputs: [
+        { artifact: 'pgvector-vector.dll', sha256: '1'.repeat(64), extractedTo: 'runtime/pg/lib/vector.dll' },
+        { artifact: 'pgvector-vector.control', sha256: '2'.repeat(64), extractedTo: 'runtime/pg/share/extension/vector.control' },
+        { artifact: 'pgvector-vector--0.8.7.sql', sha256: '3'.repeat(64), extractedTo: 'runtime/pg/share/extension/vector--0.8.7.sql' },
+      ],
+      vcDlls: [
+        { file: 'vcruntime140.dll', version: '14.44.35211', sha256: '4'.repeat(64), extractedTo: 'runtime/pg/bin/vcruntime140.dll' },
+        { file: 'vcruntime140_1.dll', version: '14.44.35211', sha256: '5'.repeat(64), extractedTo: 'runtime/pg/bin/vcruntime140_1.dll' },
+        { file: 'msvcp140.dll', version: '14.44.35211', sha256: '6'.repeat(64), extractedTo: 'runtime/pg/bin/msvcp140.dll' },
+      ],
+      schemaEngine: 'runtime/server/prisma-engine/schema-engine-windows.exe',
+      schemaEngineSha256: '7'.repeat(64),
+      rrfNode: 'runtime/server/native/rrf.node',
+      rrfNodeSha256: '8'.repeat(64),
+    });
+    assert.strictEqual(winManifest.os, 'windows');
+    assert.strictEqual(winManifest.arch, 'x64');
+    assert.strictEqual(winManifest.targetTriple, 'x86_64-pc-windows-msvc');
+    for (const entry of [...winManifest.artifacts, winManifest.node]) {
+      assert.strictEqual(entry.os, 'windows');
+      assert.strictEqual(entry.arch, 'x64');
+      assert.strictEqual(entry.targetTriple, 'x86_64-pc-windows-msvc');
+      assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+      assert.ok(entry.version);
+      assert.ok(entry.extractedTo);
+    }
+    const artifactIds = winManifest.artifacts.map((entry) => entry.artifact);
+    for (const expectedId of [
+      'node',
+      'postgresql-19-windows',
+      'pgvector-0.8.7-source',
+      'pgvector-vector.dll',
+      'pgvector-vector.control',
+      'pgvector-vector--0.8.7.sql',
+      'vc-runtime-vcruntime140.dll',
+      'vc-runtime-vcruntime140_1.dll',
+      'vc-runtime-msvcp140.dll',
+      'prisma-schema-engine-windows',
+      'native-rrf-node',
+    ]) {
+      assert.ok(artifactIds.includes(expectedId), `Windows manifest is missing ${expectedId}`);
+    }
+    pass('target-aware pnpm/sharp/prune and Linux/Windows manifest schema hold');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {
