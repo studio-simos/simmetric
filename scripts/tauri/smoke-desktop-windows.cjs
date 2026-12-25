@@ -438,6 +438,20 @@ function tailLog(file, lines = 25) {
   }
 }
 
+/** Tail the shell's boot logs (initdb/postgres) so a boot failure is actionable. */
+function bootLogsTail(dataRoot) {
+  const logs = [
+    ['initdb.log', 20],
+    ['postgres.log', 10],
+  ]
+    .map(([name, lines]) => {
+      const tail = tailLog(path.join(dataRoot, 'logs', name), lines);
+      return tail ? `\n--- ${name} ---\n${tail}` : '';
+    })
+    .join('');
+  return logs;
+}
+
 /* ───────────────────────────── arm (a): shell ───────────────────────── */
 
 async function checkHealth({ port, healthPath, nonce, label, report }) {
@@ -592,13 +606,13 @@ async function runShellArm({
       { timeoutMs, intervalMs: 500 },
     );
   } catch (error) {
-    report.fail('runtime-manifest', error.message);
+    report.fail('runtime-manifest', `${error.message}${bootLogsTail(dataRoot)}`);
     return { appPid: child.pid, manifest: null, child };
   }
   if (!manifest) {
     report.fail(
       'runtime-manifest',
-      `runtime.json never appeared; ${tailLog(appLogPath, 20) || 'no app log'}`,
+      `runtime.json never appeared; ${tailLog(appLogPath, 20) || 'no app log'}${bootLogsTail(dataRoot)}`,
     );
     return { appPid: child.pid, manifest: null, child };
   }
@@ -750,7 +764,13 @@ async function runRuntimeArm({ payloadRoot, workDir, report }) {
     report.pass('runtime-initdb', 'throwaway PostgreSQL 19 cluster initialised');
 
     port = await getFreePort();
-    runChecked('pg_ctl.exe start', pgctl, pgCtlStartArgs({ pgdata, port, logFile: pgLog }), { env });
+    // stdio ignored: the postmaster pg_ctl spawns inherits the runner's pipe
+    // handles on Windows, so spawnSync would wait for EOF until it times out
+    // (ETIMEDOUT) even though pg_ctl -w returned after the server was ready.
+    runChecked('pg_ctl.exe start', pgctl, pgCtlStartArgs({ pgdata, port, logFile: pgLog }), {
+      env,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
     started = true;
     postmasterPid = readPostmasterPid(pgdata);
     const version = fs.readFileSync(path.join(pgdata, 'PG_VERSION'), 'utf8').trim();

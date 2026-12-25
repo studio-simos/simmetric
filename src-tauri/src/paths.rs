@@ -97,13 +97,40 @@ pub fn data_root() -> Result<PathBuf, PathError> {
 /// falling back to the executable's directory for AppImage layouts where the
 /// resolved directory does not exist. Pure inputs, so the fallback is testable
 /// without a running Tauri app (A4).
+/// Strip a Windows verbatim (`\\?\`) prefix from a path string. The MSVC CRT
+/// and PostgreSQL's own path handling reject verbatim paths (`initdb -L
+/// \\?\...` fails on the installed bundle), and Tauri's resource dir /
+/// `current_exe()` produce them on Windows. UNC verbatim
+/// (`\\?\UNC\server\share`) becomes `\\server\share`.
+pub fn strip_verbatim_prefix(path: &str) -> Option<String> {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        Some(format!(r"\\{rest}"))
+    } else {
+        path.strip_prefix(r"\\?\").map(str::to_owned)
+    }
+}
+
+/// Simplify a path for child processes: Windows only, strips the `\\?\`
+/// prefix; a no-op on Unix and on paths without the prefix.
+pub fn simplify_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str() {
+            if let Some(simplified) = strip_verbatim_prefix(text) {
+                return PathBuf::from(simplified);
+            }
+        }
+    }
+    path
+}
+
 pub fn resource_root_from(
     resource_dir: Option<&Path>,
     exe_dir: Option<&Path>,
 ) -> Result<PathBuf, PathError> {
     resource_dir
         .or(exe_dir)
-        .map(Path::to_path_buf)
+        .map(|path| simplify_path(path.to_path_buf()))
         .ok_or(PathError::ResourceDirUnavailable)
 }
 
@@ -210,6 +237,20 @@ mod tests {
             "simmetric-chat-paths-{name}-{}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_handles_drive_and_unc_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\C:\Users\runneradmin\AppData\Local\Simmetric Chat\pg"),
+            Some(r"C:\Users\runneradmin\AppData\Local\Simmetric Chat\pg".to_string())
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\UNC\server\share\pg"),
+            Some(r"\\server\share\pg".to_string())
+        );
+        assert_eq!(strip_verbatim_prefix(r"C:\Users\runneradmin\pg"), None);
+        assert_eq!(strip_verbatim_prefix("/opt/Simmetric Chat/pg"), None);
     }
 
     #[test]

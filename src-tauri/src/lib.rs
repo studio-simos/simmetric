@@ -235,6 +235,9 @@ fn open_log(root: &Path, name: &str) -> Result<fs::File, String> {
 fn node_executable() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("could not locate the application executable: {err}"))?;
+    // current_exe() carries the Windows `\\?\` verbatim prefix; simplify so
+    // child processes (Node, Prisma CLI) never receive it.
+    let exe = paths::simplify_path(exe);
     let dir = exe
         .parent()
         .ok_or_else(|| "the application executable has no parent directory".to_string())?;
