@@ -4,47 +4,237 @@
 // See LICENSE and NOTICE at the repository root for full terms.
 
 /**
- * Phase 282 (CFG-01/CFG-02, D-05/D-07/D-08) — admin router mounted under
+ * Phase 282 (CFG-01/CFG-02, D-05/D-06/D-07/D-08) — admin router mounted under
  * /api/system.
  *
  * Auth is applied PER ROUTE (never `router.use`): mounting this router under
  * /api/system must not shadow the public setup/health routes
  * (`/api/system/is-initialized`, `/api/system/initialize`) declared by
  * routes/system.ts.
+ *
+ * Deployment detection and editor availability are recomputed on every
+ * request (the server is the authority). GET returns the masked classification
+ * table only in host-native; PUT validates through the shared allowlist and
+ * delegates the atomic write, auditing sorted key NAMES only after success.
+ * No env value, length, prefix or suffix ever leaves the server.
  */
 
 import { Router, type Request, type Response } from "express";
 
+import {
+  envUpdateBodySchema,
+  validateEnvUpdateMap,
+  type SystemEnvEntry,
+} from "@simmetric-chat/shared";
+
 import { authMiddleware } from "../middleware/auth";
 import { tenantContextMiddleware } from "../middleware/tenantContext";
 import { requireAdmin } from "../middleware/rbac";
-import { createNodeFsProbe, detectDeployment } from "../services/deploymentDetectionService";
+import {
+  EnvEditorError,
+  readMaskedEnvForRoot,
+  resolveRootEnvFile,
+  writeEnvUpdatesForRoot,
+} from "../services/envEditorService";
+import {
+  createNodeFsProbe,
+  detectDeployment,
+} from "../services/deploymentDetectionService";
 import { logEvent } from "../services/eventLogService";
 import { gracefulShutdown } from "../services/shutdownSequence";
-import { sendInternalServerError } from "../utils/httpError";
+import { sendError, sendInternalServerError } from "../utils/httpError";
 import { logger } from "../utils/logger";
 
 const router = Router();
 
-// GET /api/system/env — masked configuration shell (D-05). This plan's slice
-// returns entries: [] and plan 282-03 replaces it with the masked table. No
-// env value, length or path ever leaves the server.
+function sendEditorUnavailable(res: Response, reason?: string): void {
+  sendError(
+    res,
+    403,
+    "env_editor_unavailable",
+    "The environment editor is unavailable in this deployment",
+    reason === undefined ? undefined : { reason },
+  );
+}
+
+function handleEnvEditorError(res: Response, error: EnvEditorError): void {
+  switch (error.code) {
+    case "env_duplicate_key":
+      sendError(
+        res,
+        400,
+        "env_duplicate_key",
+        "Duplicate active environment keys cannot be updated",
+        { keys: error.keys },
+      );
+      return;
+    case "env_key_not_editable":
+      sendError(
+        res,
+        400,
+        "env_key_not_editable",
+        "Only editable environment keys may be updated",
+        { keys: error.keys },
+      );
+      return;
+    case "env_value_invalid":
+      sendError(
+        res,
+        400,
+        "env_value_invalid",
+        "One or more environment values are invalid",
+        { keys: error.keys },
+      );
+      return;
+    case "env_editor_unavailable":
+      sendError(
+        res,
+        403,
+        "env_editor_unavailable",
+        "The environment editor is unavailable in this deployment",
+        error.keys.length > 0 ? { keys: error.keys } : undefined,
+      );
+      return;
+    case "env_write_failed":
+    default:
+      logger.error("[systemEnv] environment update failed", {
+        code: error.code,
+        keys: error.keys,
+      });
+      sendInternalServerError(res, error);
+  }
+}
+
+// GET /api/system/env — masked configuration table (D-05). Entries cover every
+// classified key in host-native; outside host-native (or on a symlink) they
+// stay [] and the root .env is never read or created. A missing or unreadable
+// .env yields entries [].
 router.get(
   "/env",
   authMiddleware,
   tenantContextMiddleware,
   requireAdmin,
-  (_req: Request, res: Response) => {
+  async (_req: Request, res: Response) => {
     try {
       const state = detectDeployment({
         env: process.env,
         fromDir: __dirname,
         fs: createNodeFsProbe(),
       });
+
+      let entries: SystemEnvEntry[] = [];
+      if (state.mode === "host-native" && state.editor.reason !== "env_symlink") {
+        try {
+          const root = resolveRootEnvFile(__dirname);
+          if (root !== null) {
+            try {
+              entries = await readMaskedEnvForRoot(root.rootDir);
+            } catch {
+              entries = [];
+            }
+          }
+        } catch {
+          entries = [];
+        }
+      }
+
       res.json({
         deployment: { mode: state.mode, supervision: state.supervision },
         editor: state.editor,
-        entries: [],
+        entries,
+      });
+    } catch (err: unknown) {
+      sendInternalServerError(res, err);
+    }
+  },
+);
+
+// PUT /api/system/env — strict validated partial write (D-06). Body is
+// `{ updates: Record<string, string> }` with at least one entry; only the
+// editable allowlist is accepted. Success audits sorted key names only.
+router.put(
+  "/env",
+  authMiddleware,
+  tenantContextMiddleware,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    try {
+      const state = detectDeployment({
+        env: process.env,
+        fromDir: __dirname,
+        fs: createNodeFsProbe(),
+      });
+      if (!state.editor.writable) {
+        sendEditorUnavailable(res, state.editor.reason);
+        return;
+      }
+
+      const parsed = envUpdateBodySchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendError(res, 400, "invalid_body", "Invalid environment update body");
+        return;
+      }
+
+      const { nonEditableKeys, invalidValueKeys } = validateEnvUpdateMap(
+        parsed.data.updates,
+      );
+      if (nonEditableKeys.length > 0) {
+        sendError(
+          res,
+          400,
+          "env_key_not_editable",
+          "Only editable environment keys may be updated",
+          { keys: nonEditableKeys },
+        );
+        return;
+      }
+      if (invalidValueKeys.length > 0) {
+        sendError(
+          res,
+          400,
+          "env_value_invalid",
+          "One or more environment values are invalid",
+          { keys: invalidValueKeys },
+        );
+        return;
+      }
+
+      const root = resolveRootEnvFile(__dirname);
+      if (root === null) {
+        sendError(
+          res,
+          403,
+          "env_editor_unavailable",
+          "The environment editor is unavailable in this deployment",
+        );
+        return;
+      }
+
+      let result: { updated: string[]; backupCreated: boolean };
+      try {
+        result = await writeEnvUpdatesForRoot(root.rootDir, parsed.data.updates);
+      } catch (err: unknown) {
+        if (err instanceof EnvEditorError) {
+          handleEnvEditorError(res, err);
+          return;
+        }
+        logger.error("[systemEnv] environment update failed", { code: "unknown" });
+        sendInternalServerError(res, err);
+        return;
+      }
+
+      const sortedKeys = Object.keys(parsed.data.updates).sort();
+      await logEvent(
+        "system_config",
+        "env",
+        "config.env_updated",
+        req.userId ?? null,
+        { keys: sortedKeys },
+      );
+      res.json({
+        updated: result.updated,
+        backupCreated: result.backupCreated,
+        restartRequired: true,
       });
     } catch (err: unknown) {
       sendInternalServerError(res, err);
