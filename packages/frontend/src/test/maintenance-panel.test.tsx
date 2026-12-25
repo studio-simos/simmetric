@@ -518,6 +518,29 @@ describe("blocco di riavvio nella sezione manutenzione", () => {
     expect(screen.queryByText(/SECRET SERVER PROSE/)).toBeNull();
   });
 
+  it("dopo un errore il pulsante permette di ritentare (WR-05)", async () => {
+    restartReply = {
+      status: 500,
+      body: { error: { code: "boom", message: "SECRET SERVER PROSE" } },
+    };
+    renderPanel();
+
+    await screen.findByText("Host-native");
+    const button = screen.getByRole("button", { name: "Riavvia applicazione" });
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: "Riavvia ora" }));
+
+    expect(
+      await screen.findByText("La richiesta di riavvio non è riuscita."),
+    ).toBeInTheDocument();
+    expect(button).toBeEnabled();
+
+    fireEvent.click(button);
+    expect(await screen.findByText("Riavviare l'applicazione?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+    await waitFor(() => expect(screen.queryByText("Riavviare l'applicazione?")).toBeNull());
+  });
+
   it("timeout del polling: avviso onesto di riavvio manuale", async () => {
     initializedReply = { kind: "reject" };
     renderPanel();

@@ -197,8 +197,14 @@ export function MaintenancePanel() {
     };
   }, [restartPhase]);
 
+  // WR-05: a failed (or forbidden) restart request must not leave the button
+  // permanently dead — an explicit server refusal means the process is alive
+  // and the operator may retry. `timeout` stays deliberate (no proof of a
+  // reachable server to re-POST to).
+  const restartRetryable = restartPhase === "idle" || restartPhase === "error";
+
   const openRestartDialog = () => {
-    if (!envState || restartPhase !== "idle") return;
+    if (!envState || !restartRetryable) return;
     if (envState.deployment.mode === "desktop") return;
     if (envState.deployment.supervision.restart === "disabled") return;
     setRestartFailure(null);
@@ -358,7 +364,7 @@ export function MaintenancePanel() {
             envState === null ||
             envState.deployment.mode === "desktop" ||
             envState.deployment.supervision.restart === "disabled" ||
-            restartPhase !== "idle"
+            !restartRetryable
           }
           onClick={openRestartDialog}
         >
