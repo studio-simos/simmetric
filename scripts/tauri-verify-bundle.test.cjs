@@ -134,6 +134,37 @@ exit 7
   return appImage;
 }
 
+function windowsManifest(overrides = {}) {
+  return {
+    os: 'windows',
+    arch: 'x64',
+    targetTriple: 'x86_64-pc-windows-msvc',
+    artifacts: [
+      {
+        version: '26.13.1',
+        sha256: 'e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7',
+        extractedTo: 'binaries/simmetric-node-x86_64-pc-windows-msvc.exe',
+      },
+    ],
+    schemaEngine: 'schema-engine-windows.exe',
+    ...overrides,
+  };
+}
+
+/** Build a minimal extracted Windows payload fixture. */
+function makeWindowsTree(name, { remove = null, manifest = null } = {}) {
+  const root = tempRoot(name);
+  for (const rel of tool.requiredWindowsPaths('')) {
+    if (rel === 'MANIFEST.json') continue;
+    writeFile(path.join(root, rel), rel.endsWith('.exe') ? '' : 'x');
+  }
+  writeFile(path.join(root, 'MANIFEST.json'), JSON.stringify(manifest || windowsManifest()));
+  if (remove) {
+    fs.rmSync(path.join(root, remove), { recursive: true, force: true });
+  }
+  return root;
+}
+
 try {
   // (a) complete fixture: no failures and a discovered spaced resource dir.
   {
@@ -235,6 +266,54 @@ try {
     writeFile(path.join(root, 'nested', 'file.txt'), 'prefix /home/runner/x suffix');
     assert.deepStrictEqual(tool.findBytes(root, '/home/runner/'), [path.join(root, 'nested', 'file.txt')]);
     console.log('PASS (h) findBytes locates a needle across files');
+  }
+
+  // (i) Windows fixture: complete payload passes inspectWindowsPayload.
+  {
+    const root = makeWindowsTree('win-complete');
+    const result = tool.inspectWindowsPayload(root, { label: 'win-complete' });
+    assert.deepStrictEqual(result.failures, []);
+    assert.strictEqual(result.resourceDir, root);
+    console.log('PASS (i) a complete Windows payload tree passes inspectWindowsPayload');
+  }
+
+  // (j) every missing required item fails naming the item.
+  {
+    for (const [name, item] of [
+      ['win-no-node', 'simmetric-node.exe'],
+      ['win-no-manifest', 'MANIFEST.json'],
+      ['win-no-postgres', path.join('pg', 'bin', 'postgres.exe')],
+      ['win-no-vector', path.join('pg', 'lib', 'vector.dll')],
+      ['win-no-engine', path.join('server', 'prisma-engine', 'schema-engine-windows.exe')],
+    ]) {
+      const fails = tool.inspectWindowsPayload(makeWindowsTree(name, { remove: item }), {
+        label: name,
+      }).failures;
+      contains(fails, path.basename(item));
+    }
+    console.log('PASS (j) a missing required Windows item fails naming the item');
+  }
+
+  // (k) a manifest with the wrong target triple fails.
+  {
+    const bad = makeWindowsTree('win-bad-manifest', {
+      manifest: windowsManifest({ targetTriple: 'x86_64-unknown-linux-gnu' }),
+    });
+    const fails = tool.inspectWindowsPayload(bad, { label: 'win-bad-manifest' }).failures;
+    contains(fails, 'targetTriple');
+    console.log('PASS (k) a Windows manifest with the wrong targetTriple fails');
+  }
+
+  // (l) platform resolution and --platform parsing.
+  {
+    const dir = tempRoot('platform');
+    assert.strictEqual(tool.resolvePlatform('windows', dir), 'windows');
+    assert.strictEqual(tool.resolvePlatform('linux', dir), 'linux');
+    assert.throws(() => tool.resolvePlatform('darwin', dir), /unknown platform/);
+    assert.strictEqual(tool.parseArgs([]).platform, 'auto');
+    assert.strictEqual(tool.parseArgs(['--platform', 'windows']).platform, 'windows');
+    assert.throws(() => tool.parseArgs(['--platform', 'darwin']), /unknown platform/);
+    console.log('PASS (l) resolvePlatform/--platform accept linux/windows/auto and reject unknown platforms');
   }
 } finally {
   for (const root of TEMP_ROOTS) {

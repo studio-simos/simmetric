@@ -434,6 +434,113 @@ try {
     pass('prune removes dev trees, foreign onnx payloads and non-Postgres Prisma compilers');
   }
 
+  // ── Group 12: Windows target descriptor and pinned payloads (284-01) ─────
+  {
+    const win = tool.TARGETS['windows-x64'];
+    assert.ok(win, 'TARGETS must declare windows-x64');
+    assert.strictEqual(win.os, 'windows');
+    assert.strictEqual(win.arch, 'x64');
+    assert.strictEqual(win.targetTriple, 'x86_64-pc-windows-msvc');
+    assert.strictEqual(win.nodeBinaryName, 'simmetric-node-x86_64-pc-windows-msvc.exe');
+    assert.strictEqual(win.node.version, '26.13.1');
+    assert.strictEqual(
+      win.node.sha256,
+      'e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7',
+    );
+    assert.strictEqual(
+      win.node.url,
+      'https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip',
+    );
+    assert.strictEqual(win.pgLayout.root, 'runtime/pg');
+    assert.strictEqual(win.pgLayout.bin, 'bin');
+    assert.strictEqual(win.pgLayout.share, 'share');
+    assert.strictEqual(win.pgLayout.lib, 'lib');
+    assert.deepStrictEqual(win.pruneOnnx, ['darwin', 'linux']);
+
+    const winPins = Object.fromEntries(tool.WINDOWS_PINS.map((pin) => [pin.id, pin]));
+    assert.strictEqual(tool.WINDOWS_PINS.length, 2);
+    assert.strictEqual(
+      winPins['postgresql-19-windows'].sha256,
+      'f46b3a4e94a932a3627e0ebc88935a13ed61cee9f6c476b6860635a76eb37e80',
+    );
+    assert.strictEqual(
+      winPins['pgvector-0.8.7-source'].sha256,
+      'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+    );
+    assert.ok(winPins['postgresql-19-windows'].url.startsWith('https://'));
+    assert.ok(winPins['pgvector-0.8.7-source'].url.startsWith('https://'));
+    assert.deepStrictEqual(tool.pinFailuresFor('windows-x64'), []);
+
+    const linux = tool.TARGETS['linux-x64'];
+    assert.strictEqual(linux.targetTriple, 'x86_64-unknown-linux-gnu');
+    assert.strictEqual(linux.nodeBinaryName, tool.NODE_BIN_NAME);
+    assert.deepStrictEqual(linux.pins, tool.PINS);
+    assert.deepStrictEqual(linux.pruneOnnx, tool.PRUNE_ONNX_PLATFORMS);
+    pass('Windows target descriptor, pins and prune policy match the researched values');
+  }
+
+  // ── Group 13: target resolution and CLI parsing fail closed (284-01) ─────
+  {
+    assert.strictEqual(tool.resolveTarget(['--target', 'windows-x64']).id, 'windows-x64');
+    assert.strictEqual(tool.resolveTarget(['--os', 'windows', '--arch', 'x64']).id, 'windows-x64');
+    assert.strictEqual(tool.resolveTarget(['--target', 'linux-x64']).id, 'linux-x64');
+    assertThrowsMessage(() => tool.resolveTarget(['--target', 'windows-arm64']), [
+      'unknown target',
+      'windows-arm64',
+    ]);
+    assertThrowsMessage(() => tool.resolveTarget(['--target', 'windows-x64', '--os', 'windows']), [
+      '--target',
+      'not both',
+    ]);
+    assertThrowsMessage(() => tool.resolveTarget(['--target', 'windows-x64', '--arch', 'x64']), [
+      '--target',
+      'not both',
+    ]);
+    assertThrowsMessage(() => tool.resolveTarget(['--os', 'windows']), ['--arch']);
+    assertThrowsMessage(() => tool.resolveTarget(['--arch', 'x64']), ['--os']);
+    assertThrowsMessage(() => tool.parseArgs(['--target', 'windows-x64', '--spike']), [
+      '--spike',
+      'Linux',
+    ]);
+    assert.deepStrictEqual(tool.parseArgs(['--check', '--target', 'windows-x64']), {
+      mode: 'check',
+      targetId: 'windows-x64',
+    });
+    assertThrowsMessage(() => tool.parseArgs(['--bogus']), ['unknown argument']);
+    assertThrowsMessage(() => tool.parseArgs(['--check', '--prune']), ['choose exactly one mode']);
+    pass('resolveTarget/parseArgs select Windows fail-closed and reject bad combinations');
+  }
+
+  // ── Group 14: Windows --check CLI output and unknown-target rejection ────
+  {
+    const script = path.join(tool.REPO_ROOT, 'scripts', 'tauri', 'prepare-desktop.cjs');
+    const result = spawnSync('node', [script, '--target', 'windows-x64', '--check'], {
+      encoding: 'utf8',
+      cwd: tool.REPO_ROOT,
+    });
+    assert.strictEqual(result.status, 0, result.stderr);
+    for (const needle of [
+      'x86_64-pc-windows-msvc',
+      'e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7',
+      'f46b3a4e94a932a3627e0ebc88935a13ed61cee9f6c476b6860635a76eb37e80',
+      'cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85',
+      'TAURI_PREPARE_DESKTOP_CHECK_OK',
+    ]) {
+      assert.ok(result.stdout.includes(needle), `Windows --check output is missing ${needle}`);
+    }
+
+    const unknown = spawnSync('node', [script, '--target', 'windows-arm64', '--check'], {
+      encoding: 'utf8',
+      cwd: tool.REPO_ROOT,
+    });
+    assert.notStrictEqual(unknown.status, 0, 'an unknown target must exit non-zero');
+    assert.ok(
+      `${unknown.stderr || ''}${unknown.stdout || ''}`.includes('unknown target'),
+      `unknown target error must name the failure, got: ${unknown.stderr}`,
+    );
+    pass('--target windows-x64 --check prints the Windows triple and pins; unknown targets fail closed');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {
