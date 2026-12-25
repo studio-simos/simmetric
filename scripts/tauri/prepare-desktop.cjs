@@ -104,6 +104,10 @@ const WINDOWS_PINS = [
   },
 ];
 
+// Microsoft VC++ runtime DLLs the EDB PostgreSQL 19 binaries import (D-02).
+const VC_RUNTIME_DLLS = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'];
+const WINDOWS_PGVECTOR_VERSION = '0.8.7';
+
 // Sonames Fedora 45 lacks, verified with `ldconfig -p` in 265-RESEARCH.md.
 // The minimal ubuntu:22.04 image lacks the same set plus a few more (xml2,
 // numa, uring, readline); the pinned library payload below supplies the whole
@@ -328,6 +332,137 @@ function downloadVerified(artifact) {
   return dest;
 }
 
+/* ────────────────────── archive validation / extraction ──────────────── */
+
+/**
+ * Resolve the 7-Zip executable: `7Z` env override, the pinned Windows
+ * installation path, or `7z` from PATH. Never a download: 7-Zip is a build
+ * host tool (the Windows runner and this Linux host ship it).
+ */
+function resolveSevenZip(env = process.env, platform = process.platform) {
+  if (env && env['7Z']) return env['7Z'];
+  const windowsDefault = 'C:\\Program Files\\7-Zip\\7z.exe';
+  if (platform === 'win32' && fs.existsSync(windowsDefault)) return windowsDefault;
+  return '7z';
+}
+
+function parseArchiveListPaths(stdout, archivePath) {
+  const paths = [];
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const match = /^Path = (.*)$/.exec(line.trim());
+    if (match) paths.push(match[1]);
+  }
+  const normalize = (value) => String(value || '').replace(/\\/g, '/');
+  if (paths.length > 0) {
+    const first = normalize(paths[0]);
+    const archive = normalize(archivePath);
+    // `7z l -slt` starts with the archive itself; drop that header block.
+    if (first === archive || first === path.basename(archive)) paths.shift();
+  }
+  return paths;
+}
+
+function listZipEntries(archivePath, run = runCommand, options = {}) {
+  const sevenZip = options.sevenZip || resolveSevenZip();
+  const result = run(sevenZip, ['l', '-slt', archivePath]);
+  if (result.error) {
+    throw new Error(`7z listing failed for ${archivePath}: ${result.error.message || result.error}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(`7z listing failed for ${archivePath}\n${result.stderr || ''}`);
+  }
+  return parseArchiveListPaths(result.stdout, archivePath);
+}
+
+/**
+ * Reject archive entries that could escape the destination directory (zip-slip
+ * guard, T-284-04): empty names, absolute paths, drive-rooted paths and any
+ * `..` segment fail closed naming the offending entry.
+ */
+function validateArchiveEntries(entries) {
+  if (!Array.isArray(entries)) throw new Error('archive entry list must be an array');
+  for (const raw of entries) {
+    const entry = String(raw == null ? '' : raw);
+    const normalized = entry.replace(/\\/g, '/');
+    let problem = null;
+    if (!entry.trim()) problem = 'empty entry';
+    else if (normalized.startsWith('/')) problem = 'absolute path';
+    else if (/^[A-Za-z]:/.test(normalized)) problem = 'drive-rooted path';
+    else if (normalized.split('/').includes('..')) problem = 'parent-directory traversal';
+    if (problem) {
+      throw new Error(`unsafe archive entry (${problem}): ${JSON.stringify(entry)}`);
+    }
+  }
+  return entries;
+}
+
+function extractZipVerified(archivePath, destRoot, run = runCommand, options = {}) {
+  const entries = listZipEntries(archivePath, run, options);
+  validateArchiveEntries(entries);
+  const sevenZip = options.sevenZip || resolveSevenZip();
+  fs.mkdirSync(destRoot, { recursive: true });
+  const result = run(sevenZip, ['x', '-y', `-o${destRoot}`, archivePath]);
+  if (result.error) {
+    throw new Error(`7z extraction failed for ${archivePath}: ${result.error.message || result.error}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(`7z extraction failed for ${archivePath}\n${result.stderr || ''}`);
+  }
+  return entries;
+}
+
+/**
+ * Extract a gzip-compressed tar in two stages: 7-Zip first exposes the .tar
+ * member, whose entries are validated before the second extraction. The final
+ * destination therefore holds the source tree, never a bare .tar.
+ */
+function extractTarGzVerified(archivePath, destRoot, run = runCommand, options = {}) {
+  const sevenZip = options.sevenZip || resolveSevenZip();
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-tar-gz-'));
+  try {
+    const stageResult = run(sevenZip, ['x', '-y', `-o${stage}`, archivePath]);
+    if (stageResult.error) {
+      throw new Error(
+        `7z gzip stage failed for ${archivePath}: ${stageResult.error.message || stageResult.error}`,
+      );
+    }
+    if (stageResult.status !== 0) {
+      throw new Error(`7z gzip stage failed for ${archivePath}\n${stageResult.stderr || ''}`);
+    }
+    const members = fs
+      .readdirSync(stage)
+      .filter((name) => name.toLowerCase().endsWith('.tar'));
+    if (members.length !== 1) {
+      throw new Error(
+        `gzip archive did not yield exactly one .tar member: ${path.basename(archivePath)}`,
+      );
+    }
+    const tarPath = path.join(stage, members[0]);
+    const entries = listZipEntries(tarPath, run, options);
+    validateArchiveEntries(entries);
+    fs.mkdirSync(destRoot, { recursive: true });
+    const result = run(sevenZip, ['x', '-y', `-o${destRoot}`, tarPath]);
+    if (result.error) {
+      throw new Error(
+        `7z tar stage failed for ${path.basename(tarPath)}: ${result.error.message || result.error}`,
+      );
+    }
+    if (result.status !== 0) {
+      throw new Error(`7z tar stage failed for ${path.basename(tarPath)}\n${result.stderr || ''}`);
+    }
+    return entries;
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function extractArchiveVerified(archivePath, destRoot, run = runCommand, options = {}) {
+  if (/\.(?:tar\.gz|tgz)$/i.test(archivePath)) {
+    return extractTarGzVerified(archivePath, destRoot, run, options);
+  }
+  return extractZipVerified(archivePath, destRoot, run, options);
+}
+
 function extractDataArchive(archivePath, destRoot) {
   fs.mkdirSync(destRoot, { recursive: true });
   const result = runCommand('tar', ['-xf', archivePath, '--no-same-owner', '-C', destRoot]);
@@ -390,6 +525,297 @@ function extractNode(tarPath) {
     fs.copyFileSync(source, dest);
     fs.chmodSync(dest, 0o755);
     console.log(`staged binaries/${NODE_BIN_NAME}`);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/* ─────────────────────── Windows payload staging ────────────────────── */
+
+/**
+ * The Windows payload is assembled on Windows only: the runner supplies VS 2022
+ * (vswhere/nmake/vcvars64) and must execute the staged node/pnpm binaries.
+ * Failing closed before any download keeps a Linux/macOS host from producing a
+ * half-staged Windows tree.
+ */
+function assertWindowsHost(platform = process.platform) {
+  if (platform !== 'win32') {
+    throw new Error(`the windows-x64 target must be staged on win32 (current host: ${platform})`);
+  }
+}
+
+function stageWindowsNode(zipPath, root = SRC_TAURI, run = runCommand, options = {}) {
+  const target = options.target || targetDescriptor('windows-x64');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-win-node-'));
+  try {
+    extractZipVerified(zipPath, scratch, run, options);
+    const topDir = `node-v${WINDOWS_NODE_VERSION}-win-x64`;
+    const source = path.join(scratch, topDir, 'node.exe');
+    if (!fs.existsSync(source)) {
+      throw new Error(`Windows Node zip is missing ${topDir}/node.exe: ${path.basename(zipPath)}`);
+    }
+    const binDir = path.join(root, 'binaries');
+    fs.mkdirSync(binDir, { recursive: true });
+    const dest = path.join(binDir, target.nodeBinaryName);
+    fs.copyFileSync(source, dest);
+    console.log(`staged binaries/${target.nodeBinaryName}`);
+    return dest;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Map the EDB PostgreSQL 19 tree (single top-level `pgsql/`) into the runtime
+ * contract: `runtime/pg/{bin,lib,share}` plus `include`, which stays staged
+ * until the pgvector build consumes its headers.
+ */
+function stageWindowsPostgres(zipPath, root = SRC_TAURI, run = runCommand, options = {}) {
+  const target = options.target || targetDescriptor('windows-x64');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-win-pg-'));
+  try {
+    extractZipVerified(zipPath, scratch, run, options);
+    const pgsql = path.join(scratch, 'pgsql');
+    if (!fs.existsSync(path.join(pgsql, 'bin', 'postgres.exe'))) {
+      throw new Error(
+        `EDB PostgreSQL zip is missing pgsql/bin/postgres.exe: ${path.basename(zipPath)}`,
+      );
+    }
+    const pgRoot = path.join(root, target.pgLayout.root);
+    const mapping = [
+      ['bin', target.pgLayout.bin],
+      ['lib', target.pgLayout.lib],
+      ['share', target.pgLayout.share],
+      ['include', 'include'],
+    ];
+    const staged = [];
+    for (const [sourceName, destRel] of mapping) {
+      const from = path.join(pgsql, sourceName);
+      if (!fs.existsSync(from)) {
+        throw new Error(`EDB PostgreSQL tree is missing pgsql/${sourceName}`);
+      }
+      const to = path.join(pgRoot, destRel);
+      fs.rmSync(to, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.cpSync(from, to, { recursive: true, force: true, dereference: false });
+      staged.push(`${target.pgLayout.root}/${destRel}`);
+    }
+    console.log(`staged PostgreSQL tree: ${staged.join(', ')}`);
+    return staged;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function defaultVswherePath() {
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  return path.join(programFilesX86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+}
+
+function resolveVsInstallationPath(run = runCommand, options = {}) {
+  const vswhere = options.vswhere || process.env.VSWHERE || defaultVswherePath();
+  const result = run(vswhere, ['-latest', '-products', '*', '-property', 'installationPath']);
+  if (result.error) {
+    throw new Error(
+      `vswhere is unavailable (${vswhere}): ${result.error.message || result.error}`,
+    );
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `vswhere found no Visual Studio installation (${vswhere}): ${result.stderr || ''}`,
+    );
+  }
+  const installPath = String(result.stdout || '')
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)[0];
+  if (!installPath) {
+    throw new Error(`vswhere found no Visual Studio installation (${vswhere})`);
+  }
+  return installPath;
+}
+
+function resolveVcRedistDir(run = runCommand, options = {}) {
+  const installPath = (options.resolveInstallPath || ((r) => resolveVsInstallationPath(r, options)))(
+    run,
+  );
+  const redistRoot = path.join(installPath, 'VC', 'Redist', 'MSVC');
+  let versions;
+  try {
+    versions = fs
+      .readdirSync(redistRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  } catch {
+    throw new Error(`VC redist directory is missing: ${redistRoot}`);
+  }
+  for (const version of versions) {
+    const candidate = path.join(redistRoot, version, 'x64', 'Microsoft.VC143.CRT');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error(`Microsoft.VC143.CRT x64 redist directory not found under ${redistRoot}`);
+}
+
+function redistVersionFromDir(redistDir) {
+  const parts = path.normalize(redistDir).split(path.sep);
+  const index = parts.lastIndexOf('Microsoft.VC143.CRT');
+  if (index >= 2 && /^\d+\./.test(parts[index - 2])) return parts[index - 2];
+  return 'VC143';
+}
+
+function stageWindowsVcRuntime(
+  root,
+  resolveRedistDir = () => resolveVcRedistDir(),
+  options = {},
+) {
+  const target = options.target || targetDescriptor('windows-x64');
+  let redistDir;
+  try {
+    redistDir = resolveRedistDir();
+  } catch (error) {
+    throw new Error(`VC runtime redist could not be resolved: ${error.message}`);
+  }
+  if (!redistDir || !fs.existsSync(redistDir)) {
+    throw new Error(`VC runtime redist directory is missing: ${redistDir || '(unresolved)'}`);
+  }
+  const destDir = path.join(root, target.pgLayout.root, target.pgLayout.bin);
+  fs.mkdirSync(destDir, { recursive: true });
+  const version = redistVersionFromDir(redistDir);
+  const staged = [];
+  for (const dll of VC_RUNTIME_DLLS) {
+    const source = path.join(redistDir, dll);
+    if (!fs.existsSync(source)) {
+      throw new Error(`missing VC runtime DLL ${dll} in ${redistDir}`);
+    }
+    const dest = path.join(destDir, dll);
+    fs.copyFileSync(source, dest);
+    staged.push({
+      file: dll,
+      sha256: sha256File(dest),
+      extractedTo: `${target.pgLayout.root}/${target.pgLayout.bin}/${dll}`,
+      version,
+    });
+  }
+  console.log(`staged VC runtime DLLs: ${staged.map((entry) => entry.file).join(', ')}`);
+  return staged;
+}
+
+function pgvectorBuildCommands({ vcvars64, pgRoot }) {
+  if (!vcvars64) throw new Error('pgvector build requires vcvars64.bat');
+  if (!pgRoot) throw new Error('pgvector build requires the staged PostgreSQL PGROOT');
+  const prefix = `call "${vcvars64}" && set "PGROOT=${pgRoot}"`;
+  return [
+    ['/C', `${prefix} && nmake /F Makefile.win`],
+    ['/C', `${prefix} && nmake /F Makefile.win install`],
+  ];
+}
+
+function vcvars64ForInstallation(installPath) {
+  return path.join(installPath, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat');
+}
+
+function resolveVcvars64(run = runCommand, options = {}) {
+  const installPath = (options.resolveInstallPath || ((r) => resolveVsInstallationPath(r, options)))(
+    run,
+  );
+  const vcvars64 = vcvars64ForInstallation(installPath);
+  if (!fs.existsSync(vcvars64)) {
+    throw new Error(
+      `missing vcvars64.bat at ${vcvars64} (Visual Studio installation: ${installPath})`,
+    );
+  }
+  return vcvars64;
+}
+
+/**
+ * Build pgvector 0.8.7 from the pinned source tarball against the staged
+ * PostgreSQL 19 root. `Makefile.win` must exist before nmake runs; a build or
+ * install failure, or any missing output, stops the staging without touching
+ * the pin.
+ */
+function buildPgvectorWindows(root, sourceTar, run = runCommand, options = {}) {
+  const target = options.target || targetDescriptor('windows-x64');
+  const pgRoot = path.join(root, target.pgLayout.root);
+  const pgvectorPin = target.pins.find((pin) => pin.id === 'pgvector-0.8.7-source');
+  const version =
+    options.version || (pgvectorPin && pgvectorPin.version) || WINDOWS_PGVECTOR_VERSION;
+  const resolveInstallPath =
+    options.resolveInstallPath || ((r) => resolveVsInstallationPath(r, options));
+  const installPath = resolveInstallPath(run);
+  const vcvars64 = options.vcvars64 || vcvars64ForInstallation(installPath);
+  if (!fs.existsSync(vcvars64)) {
+    throw new Error(
+      `missing vcvars64.bat at ${vcvars64} (Visual Studio installation: ${installPath})`,
+    );
+  }
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-pgvector-'));
+  try {
+    extractTarGzVerified(sourceTar, scratch, run, options);
+    let sourceDir = path.join(scratch, `pgvector-${version}`);
+    if (!fs.existsSync(sourceDir)) {
+      const candidates = fs
+        .readdirSync(scratch, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^pgvector-/.test(entry.name))
+        .map((entry) => path.join(scratch, entry.name));
+      if (candidates.length === 0) {
+        throw new Error(
+          `pgvector source tree (pgvector-${version}) is missing from ${path.basename(sourceTar)}`,
+        );
+      }
+      if (candidates.length > 1) {
+        throw new Error(`multiple pgvector source trees found in ${path.basename(sourceTar)}`);
+      }
+      sourceDir = candidates[0];
+    }
+    const makefileWin = path.join(sourceDir, 'Makefile.win');
+    if (!fs.existsSync(makefileWin)) {
+      throw new Error(`pgvector source tree is missing Makefile.win: ${makefileWin}`);
+    }
+
+    const commands = pgvectorBuildCommands({ vcvars64, pgRoot });
+    for (const args of commands) {
+      const result = run('cmd', args, { cwd: sourceDir });
+      if (result.error) {
+        throw new Error(`pgvector build failed: ${result.error.message || result.error}`);
+      }
+      if (result.status !== 0) {
+        throw new Error(`pgvector build failed (nmake): ${result.stderr || ''}`);
+      }
+    }
+
+    const outputs = [
+      {
+        artifact: 'pgvector-vector.dll',
+        file: 'vector.dll',
+        extractedTo: `${target.pgLayout.root}/${target.pgLayout.lib}/vector.dll`,
+        full: path.join(pgRoot, target.pgLayout.lib, 'vector.dll'),
+      },
+      {
+        artifact: 'pgvector-vector.control',
+        file: 'vector.control',
+        extractedTo: `${target.pgLayout.root}/${target.pgLayout.share}/extension/vector.control`,
+        full: path.join(pgRoot, target.pgLayout.share, 'extension', 'vector.control'),
+      },
+      {
+        artifact: `pgvector-vector--${version}.sql`,
+        file: `vector--${version}.sql`,
+        extractedTo: `${target.pgLayout.root}/${target.pgLayout.share}/extension/vector--${version}.sql`,
+        full: path.join(pgRoot, target.pgLayout.share, 'extension', `vector--${version}.sql`),
+      },
+    ];
+    return outputs.map((output) => {
+      if (!fs.existsSync(output.full)) {
+        throw new Error(`pgvector build did not produce ${output.extractedTo}`);
+      }
+      return {
+        artifact: output.artifact,
+        file: output.file,
+        sha256: sha256File(output.full),
+        extractedTo: output.extractedTo,
+      };
+    });
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
@@ -501,6 +927,127 @@ function mergeManifest(root, extra) {  const manifestPath = path.join(root, 'run
   return next;
 }
 
+function targetFields(target) {
+  return { os: target.os, arch: target.arch, targetTriple: target.targetTriple };
+}
+
+/**
+ * Linux manifest payload (D-03): every artifact entry keeps its historical
+ * fields and additionally carries the target identity `{os, arch,
+ * targetTriple}` so both targets share the same manifest schema.
+ */
+function linuxManifest(target = targetDescriptor('linux-x64')) {
+  const fields = targetFields(target);
+  return {
+    ...fields,
+    artifacts: PG_ARTIFACTS.map((artifact) => ({
+      artifact: artifact.id,
+      ...fields,
+      version: artifact.version,
+      sha256: artifact.sha256,
+      extractedTo: 'runtime/pg',
+    })),
+    runtimeLibs: RUNTIME_LIB_ARTIFACTS.map((artifact) => ({
+      artifact: artifact.id,
+      ...fields,
+      version: artifact.version,
+      sha256: artifact.sha256,
+      extractedTo: 'runtime/pg/usr/lib/x86_64-linux-gnu',
+    })),
+    node: {
+      ...fields,
+      version: NODE_VERSION,
+      sha256: NODE_SHA256,
+      extractedTo: `binaries/${NODE_BIN_NAME}`,
+    },
+  };
+}
+
+/**
+ * Windows manifest payload (D-03): one `{os, arch, targetTriple, version,
+ * sha256, extractedTo}` entry per artifact — Node, EDB PostgreSQL, pgvector
+ * source and build outputs, VC runtime DLLs, Prisma schema engine and native
+ * rrf.node.
+ */
+function windowsManifest(target = targetDescriptor('windows-x64'), parts = {}) {
+  const fields = targetFields(target);
+  const edbPin = target.pins.find((pin) => pin.id === 'postgresql-19-windows');
+  const pgvectorPin = target.pins.find((pin) => pin.id === 'pgvector-0.8.7-source');
+  if (!edbPin) throw new Error('pin postgresql-19-windows is missing from the windows-x64 target');
+  if (!pgvectorPin) {
+    throw new Error('pin pgvector-0.8.7-source is missing from the windows-x64 target');
+  }
+  const artifacts = [
+    {
+      artifact: 'node',
+      ...fields,
+      version: target.node.version,
+      sha256: target.node.sha256,
+      extractedTo: `binaries/${target.nodeBinaryName}`,
+    },
+    {
+      artifact: edbPin.id,
+      ...fields,
+      version: edbPin.version,
+      sha256: edbPin.sha256,
+      extractedTo: 'runtime/pg',
+    },
+    {
+      artifact: pgvectorPin.id,
+      ...fields,
+      version: pgvectorPin.version,
+      sha256: pgvectorPin.sha256,
+      extractedTo: 'runtime/pg',
+    },
+  ];
+  for (const output of parts.pgvectorOutputs || []) {
+    artifacts.push({
+      artifact: output.artifact || output.file,
+      ...fields,
+      version: pgvectorPin.version,
+      sha256: output.sha256,
+      extractedTo: output.extractedTo,
+    });
+  }
+  for (const dll of parts.vcDlls || []) {
+    artifacts.push({
+      artifact: `vc-runtime-${dll.file}`,
+      ...fields,
+      version: dll.version || 'VC143',
+      sha256: dll.sha256,
+      extractedTo: dll.extractedTo || `runtime/pg/bin/${dll.file}`,
+    });
+  }
+  if (parts.schemaEngine) {
+    artifacts.push({
+      artifact: 'prisma-schema-engine-windows',
+      ...fields,
+      version: parts.schemaEngineVersion || '7.10.1',
+      sha256: parts.schemaEngineSha256,
+      extractedTo: parts.schemaEngine,
+    });
+  }
+  if (parts.rrfNode) {
+    artifacts.push({
+      artifact: 'native-rrf-node',
+      ...fields,
+      version: parts.rrfNodeVersion || '0.1.0',
+      sha256: parts.rrfNodeSha256,
+      extractedTo: parts.rrfNode,
+    });
+  }
+  return {
+    ...fields,
+    artifacts,
+    node: {
+      ...fields,
+      version: target.node.version,
+      sha256: target.node.sha256,
+      extractedTo: `binaries/${target.nodeBinaryName}`,
+    },
+  };
+}
+
 function payload() {
   for (const artifact of PG_ARTIFACTS) {
     const archive = downloadVerified(artifact);
@@ -519,26 +1066,83 @@ function payload() {
   stageRuntimeLibs();
   removeDanglingSymlinks(PG_ROOT);
 
-  mergeManifest(SRC_TAURI, {
-    artifacts: PG_ARTIFACTS.map((artifact) => ({
-      artifact: artifact.id,
-      version: artifact.version,
-      sha256: artifact.sha256,
-      extractedTo: 'runtime/pg',
-    })),
-    runtimeLibs: RUNTIME_LIB_ARTIFACTS.map((artifact) => ({
-      artifact: artifact.id,
-      version: artifact.version,
-      sha256: artifact.sha256,
-      extractedTo: 'runtime/pg/usr/lib/x86_64-linux-gnu',
-    })),
-    node: {
-      version: NODE_VERSION,
-      sha256: NODE_SHA256,
-      extractedTo: `binaries/${NODE_BIN_NAME}`,
-    },
-  });
+  mergeManifest(SRC_TAURI, linuxManifest());
   console.log('payload: PostgreSQL 19.0 + pgvector 0.8.7 + Node 26.13.1 assembled');
+}
+
+/**
+ * Target-dispatched payload entry point. Linux keeps the original `payload()`
+ * path byte-for-byte; Windows verifies every pinned download before
+ * extraction, stages Node/EDB/VC runtime, builds pgvector, runs the target-aware
+ * runtime staging and prune, and records the Windows manifest.
+ */
+function payloadFor(targetId, root = SRC_TAURI, deps = {}) {
+  const target = targetDescriptor(targetId);
+  if (target.id === 'linux-x64') {
+    payload();
+    return null;
+  }
+  assertWindowsHost(deps.platform || process.platform);
+  const run = deps.run || runCommand;
+  const download = deps.download || downloadVerified;
+  const failures = pinFailures(target.id);
+  if (failures.length > 0) throw new Error(`invalid pins: ${failures.join('; ')}`);
+  const edbPin = target.pins.find((pin) => pin.id === 'postgresql-19-windows');
+  const pgvectorPin = target.pins.find((pin) => pin.id === 'pgvector-0.8.7-source');
+  if (!edbPin) throw new Error('pin postgresql-19-windows is missing from the windows-x64 target');
+  if (!pgvectorPin) {
+    throw new Error('pin pgvector-0.8.7-source is missing from the windows-x64 target');
+  }
+
+  const nodeZip = download({
+    id: 'node',
+    version: target.node.version,
+    sha256: target.node.sha256,
+    url: target.node.url,
+  });
+  const edbZip = download(edbPin);
+  const pgvectorTar = download(pgvectorPin);
+
+  stageWindowsNode(nodeZip, root, run, { ...deps, target });
+  stageWindowsPostgres(edbZip, root, run, { ...deps, target });
+  const vcDlls = stageWindowsVcRuntime(
+    root,
+    deps.resolveRedistDir || (() => resolveVcRedistDir(run, deps)),
+    { ...deps, target },
+  );
+  const pgvectorOutputs = buildPgvectorWindows(root, pgvectorTar, run, { ...deps, target });
+
+  const stageOptions = deps.stageOptions || {};
+  const staged = stageRuntime(root, { ...stageOptions, target, run: stageOptions.run || run });
+  pruneRuntime(root, target.id);
+
+  const schemaEngineRel = staged && staged.schemaEngine;
+  if (!schemaEngineRel) throw new Error('runtime staging did not record a schema engine');
+  const schemaEnginePath = path.join(root, schemaEngineRel);
+  if (!fs.existsSync(schemaEnginePath)) {
+    throw new Error(`runtime staging did not produce ${schemaEngineRel}`);
+  }
+  const rrfRel = 'runtime/server/native/rrf.node';
+  const rrfPath = path.join(root, rrfRel);
+  if (!fs.existsSync(rrfPath)) {
+    throw new Error(`runtime staging is missing ${rrfRel}`);
+  }
+
+  const manifest = mergeManifest(
+    root,
+    windowsManifest(target, {
+      vcDlls,
+      pgvectorOutputs,
+      schemaEngine: schemaEngineRel,
+      schemaEngineSha256: sha256File(schemaEnginePath),
+      schemaEngineVersion: '7.10.1',
+      rrfNode: rrfRel,
+      rrfNodeSha256: sha256File(rrfPath),
+      rrfNodeVersion: '0.1.0',
+    }),
+  );
+  console.log(`payload: Windows x64 assembled (${manifest.artifacts.length} artifacts)`);
+  return manifest;
 }
 
 /* ─────────────────────────── runtime staging ────────────────────────── */
@@ -591,14 +1195,14 @@ function assertSource(from, produces) {
   throw new Error(`missing runtime input: ${rel(from)}; produce it with: ${produces}`);
 }
 
-function stageSharp(root, run = runCommand) {
+function stageSharp(root, run = runCommand, target = targetDescriptor('linux-x64')) {
   const sharpDir = path.join(root, 'runtime', 'server', 'node_modules', 'sharp');
   if (!fs.existsSync(sharpDir)) {
     throw new Error(
       'runtime/server/node_modules/sharp is missing from the deployed server tree; pnpm deploy must ship sharp',
     );
   }
-  const nodeBin = path.join(root, 'binaries', NODE_BIN_NAME);
+  const nodeBin = path.join(root, 'binaries', target.nodeBinaryName);
   if (!fs.existsSync(nodeBin)) {
     throw new Error(`missing bundled Node: ${rel(nodeBin)}; run --payload first`);
   }
@@ -704,7 +1308,7 @@ function findFile(dir, basename) {
   return undefined;
 }
 
-function stageSeed(root, run = runCommand) {
+function stageSeed(root, run = runCommand, target = targetDescriptor('linux-x64')) {
   const seedSource = path.join(REPO_ROOT, 'packages', 'server', 'prisma', 'seed.ts');
   if (!fs.existsSync(seedSource)) {
     throw new Error(`missing seed source: ${rel(seedSource)}`);
@@ -713,11 +1317,13 @@ function stageSeed(root, run = runCommand) {
   if (!fs.existsSync(tsc)) {
     throw new Error('missing TypeScript compiler: node_modules/typescript/bin/tsc (run pnpm install)');
   }
+  const targetNode = path.join(root, 'binaries', target.nodeBinaryName);
+  const node = fs.existsSync(targetNode) ? targetNode : process.execPath;
 
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-seed-'));
   try {
     const result = run(
-      process.execPath,
+      node,
       [
         tsc,
         seedSource,
@@ -1072,7 +1678,8 @@ const PRUNE_ONNX_WEB = [
  * distro matrix prove the boot path still works.
  * @param {string} root `src-tauri`
  */
-function pruneRuntime(root = SRC_TAURI) {
+function pruneRuntime(root = SRC_TAURI, targetId = 'linux-x64') {
+  const target = targetDescriptor(targetId);
   let removedBytes = 0;
   const sizeOf = (target) => {
     try {
@@ -1095,7 +1702,32 @@ function pruneRuntime(root = SRC_TAURI) {
   for (const rel of PRUNE_RUNTIME_DIRS) remove(path.join(root, rel));
   for (const rel of PRUNE_ONNX_WEB) remove(path.join(root, rel));
 
-  // Every onnxruntime-node copy: drop non-Linux-x64 platform directories.
+  if (target.os === 'windows') {
+    // Build-only PostgreSQL inputs: headers served the pgvector build, doc and
+    // StackBuilder are installer extras the runtime never reads.
+    for (const dirRel of ['runtime/pg/include', 'runtime/pg/doc', 'runtime/pg/StackBuilder']) {
+      remove(path.join(root, dirRel));
+    }
+    // Debug symbols shipped with EDB binaries are not read at runtime.
+    const pdbStack = [path.join(root, target.pgLayout.root, target.pgLayout.bin)];
+    while (pdbStack.length > 0) {
+      const dir = pdbStack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) pdbStack.push(full);
+        else if (entry.name.toLowerCase().endsWith('.pdb')) remove(full);
+      }
+    }
+  }
+
+  // Every onnxruntime-node copy: drop foreign-platform directories for the
+  // selected target (Linux keeps only linux/x64; Windows keeps win32/x64).
   const stack = [path.join(root, 'runtime')];
   while (stack.length > 0) {
     const dir = stack.pop();
@@ -1110,7 +1742,7 @@ function pruneRuntime(root = SRC_TAURI) {
       if (!entry.isDirectory()) continue;
       if (entry.name === 'onnxruntime-node') {
         const napi = path.join(full, 'bin', 'napi-v6');
-        for (const platform of PRUNE_ONNX_PLATFORMS) remove(path.join(napi, platform));
+        for (const platform of target.pruneOnnx) remove(path.join(napi, platform));
       } else {
         stack.push(full);
       }
@@ -1223,7 +1855,13 @@ function scrubFrontendBuildPaths(outputDir) {
   return changed;
 }
 
+function pnpmCommand(platform = process.platform) {
+  return platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+}
+
 function stageRuntime(root = SRC_TAURI, options = {}) {
+  const target = options.target || targetDescriptor('linux-x64');
+  const platform = options.platform || process.platform;
   const entries = options.entries || planRuntimeStaging(root);
   const run = options.run || runCommand;
   const models = options.models || resolveModels;
@@ -1235,7 +1873,7 @@ function stageRuntime(root = SRC_TAURI, options = {}) {
       fs.rmSync(entry.to, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(entry.to), { recursive: true });
       const result = run(
-        'pnpm',
+        pnpmCommand(platform),
         // Hoisted, not isolated: Tauri's resource copier does not follow
         // symlinks, so a pnpm-store `node_modules` arrives in the AppDir empty
         // (express, prisma, sharp all missing). `hoisted` produces a flat tree
@@ -1267,11 +1905,12 @@ function stageRuntime(root = SRC_TAURI, options = {}) {
 
   if (!postDeploy) return {};
 
-  stageSharp(root, run);
+  stageSharp(root, run, target);
   const schemaEngine = stagePrismaEngine(root);
-  if (seed) stageSeed(root, run);
+  if (seed) stageSeed(root, run, target);
   materializeSymlinks(root);
   const manifest = mergeManifest(root, {
+    ...targetFields(target),
     schemaEngine: path.join('runtime', 'server', 'prisma-engine', schemaEngine).split(path.sep).join('/'),
   });
   console.log('runtime staging complete');
@@ -1461,27 +2100,26 @@ function main(argv = process.argv.slice(2)) {
 
   try {
     if (mode === 'check') return runCheck(SRC_TAURI, targetId);
-    if (targetId !== 'linux-x64') {
-      throw new Error(
-        `target ${targetId} is not implemented for --${mode === 'default' ? 'payload' : mode} yet (Windows staging lands in the follow-up plan)`,
-      );
-    }
-    if (mode === 'payload') {
-      payload();
-      return 0;
-    }
     if (mode === 'spike') {
       payload();
       runSpike();
       return 0;
     }
     if (mode === 'prune') {
-      pruneRuntime(SRC_TAURI);
+      pruneRuntime(SRC_TAURI, targetId);
       return 0;
     }
-    payload();
-    stageRuntime(SRC_TAURI);
-    pruneRuntime(SRC_TAURI);
+    if (mode === 'payload') {
+      payloadFor(targetId, SRC_TAURI);
+      return 0;
+    }
+    if (targetId === 'linux-x64') {
+      payload();
+      stageRuntime(SRC_TAURI);
+      pruneRuntime(SRC_TAURI, targetId);
+      return 0;
+    }
+    payloadFor(targetId, SRC_TAURI);
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
@@ -1501,6 +2139,8 @@ module.exports = {
   WINDOWS_NODE_SHA256,
   WINDOWS_NODE_URL,
   WINDOWS_PINS,
+  VC_RUNTIME_DLLS,
+  WINDOWS_PGVECTOR_VERSION,
   TARGETS,
   MODEL_ID,
   MODEL_RERANKER_ID,
@@ -1515,6 +2155,26 @@ module.exports = {
   gitignoreFailures,
   sha256File,
   checksumMatches,
+  resolveSevenZip,
+  parseArchiveListPaths,
+  listZipEntries,
+  validateArchiveEntries,
+  extractZipVerified,
+  extractTarGzVerified,
+  extractArchiveVerified,
+  assertWindowsHost,
+  stageWindowsNode,
+  stageWindowsPostgres,
+  resolveVsInstallationPath,
+  resolveVcRedistDir,
+  redistVersionFromDir,
+  stageWindowsVcRuntime,
+  pgvectorBuildCommands,
+  resolveVcvars64,
+  buildPgvectorWindows,
+  targetFields,
+  linuxManifest,
+  windowsManifest,
   extractDataArchive,
   extractIfVerified,
   planRuntimeStaging,
@@ -1534,8 +2194,10 @@ module.exports = {
   PRUNE_ONNX_PLATFORMS,
   PRUNE_ONNX_WEB,
   stageRuntime,
+  pnpmCommand,
   runCheck,
   payload,
+  payloadFor,
   runSpike,
   main,
 };

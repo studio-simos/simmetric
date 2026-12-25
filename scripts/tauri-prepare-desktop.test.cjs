@@ -541,6 +541,273 @@ try {
     pass('--target windows-x64 --check prints the Windows triple and pins; unknown targets fail closed');
   }
 
+  // ── Group 15: archive validation and traversal-safe extraction (284-02) ──
+  {
+    const valid = [
+      'node-v26.13.1-win-x64/node.exe',
+      'pgsql/bin/postgres.exe',
+      'pgsql/lib/libpq.dll',
+      'pgvector-0.8.7/Makefile.win',
+    ];
+    assert.deepStrictEqual(tool.validateArchiveEntries(valid), valid);
+    for (const bad of ['../evil.txt', '/etc/passwd', 'C:\\evil.dll', 'foo/../../bar', '']) {
+      assertThrowsMessage(() => tool.validateArchiveEntries([bad]), [
+        'unsafe archive entry',
+        JSON.stringify(bad),
+      ]);
+    }
+
+    const listing = [
+      'Path = archive.zip',
+      'Type = zip',
+      '',
+      'Path = node-v26.13.1-win-x64/node.exe',
+      'Folder = -',
+      '',
+      'Path = pgsql/bin/postgres.exe',
+      'Folder = -',
+      '',
+    ].join('\n');
+    const entries = tool.listZipEntries('archive.zip', () => ({
+      status: 0,
+      stdout: listing,
+      stderr: '',
+    }));
+    assert.deepStrictEqual(entries, [
+      'node-v26.13.1-win-x64/node.exe',
+      'pgsql/bin/postgres.exe',
+    ]);
+
+    // A malicious entry is rejected before any extraction command runs.
+    const calls = [];
+    const maliciousRun = (command, args) => {
+      calls.push({ command, args });
+      if (args[0] === 'l') {
+        return { status: 0, stdout: 'Path = archive.zip\nPath = ../evil.txt\n', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const rejectedRoot = path.join(makeFixture(), 'dest');
+    assertThrowsMessage(() => tool.extractZipVerified('archive.zip', rejectedRoot, maliciousRun), [
+      '../evil.txt',
+    ]);
+    assert.strictEqual(fs.existsSync(rejectedRoot), false, 'rejected archive must not create dest');
+    assert.ok(!calls.some((call) => call.args[0] === 'x'), 'no extraction may run for a bad entry');
+
+    // A non-zero extraction status propagates.
+    const failedRun = (command, args) => {
+      if (args[0] === 'l') {
+        return { status: 0, stdout: 'Path = archive.zip\nPath = a/b.dll\n', stderr: '' };
+      }
+      return { status: 2, stdout: '', stderr: 'boom' };
+    };
+    assertThrowsMessage(
+      () => tool.extractZipVerified('archive.zip', path.join(makeFixture(), 'dest'), failedRun),
+      ['7z extraction failed', 'boom'],
+    );
+
+    // Valid zip extraction runs 7z x into the destination.
+    const okRoot = path.join(makeFixture(), 'dest');
+    const okCalls = [];
+    const okRun = (command, args) => {
+      okCalls.push({ command, args });
+      if (args[0] === 'l') {
+        return { status: 0, stdout: 'Path = archive.zip\nPath = a/b.dll\n', stderr: '' };
+      }
+      fs.mkdirSync(path.join(okRoot, 'a'), { recursive: true });
+      fs.writeFileSync(path.join(okRoot, 'a', 'b.dll'), 'x');
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    tool.extractZipVerified('archive.zip', okRoot, okRun);
+    assert.ok(fs.existsSync(path.join(okRoot, 'a', 'b.dll')));
+    const extractCall = okCalls.find((call) => call.args[0] === 'x');
+    assert.ok(extractCall, 'extractZipVerified must run 7z x');
+    assert.ok(extractCall.args.includes('-y'));
+    assert.ok(extractCall.args.includes(`-o${okRoot}`));
+
+    // Two-stage gzip tar extraction: gz -> validate tar -> tar extraction.
+    const gzRoot = path.join(makeFixture(), 'pgvector');
+    const gzCalls = [];
+    const gzArchive = 'pgvector-v0.8.7.tar.gz';
+    const gzRun = (command, args) => {
+      gzCalls.push({ command, args });
+      if (args[0] === 'x' && args.includes(gzArchive)) {
+        const out = args.find((arg) => arg.startsWith('-o'));
+        const stageDir = out.slice(2);
+        fs.writeFileSync(path.join(stageDir, 'pgvector-0.8.7.tar'), 'tar');
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'l' && args.some((arg) => arg.endsWith('pgvector-0.8.7.tar'))) {
+        return {
+          status: 0,
+          stdout:
+            'Path = pgvector-0.8.7.tar\nPath = pgvector-0.8.7/Makefile.win\nPath = pgvector-0.8.7/vector.control\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'x' && args.some((arg) => arg.endsWith('pgvector-0.8.7.tar'))) {
+        const out = args.find((arg) => arg.startsWith('-o'));
+        const destDir = out.slice(2);
+        fs.mkdirSync(path.join(destDir, 'pgvector-0.8.7'), { recursive: true });
+        fs.writeFileSync(path.join(destDir, 'pgvector-0.8.7', 'Makefile.win'), 'mk');
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected call' };
+    };
+    tool.extractTarGzVerified(gzArchive, gzRoot, gzRun);
+    assert.ok(fs.existsSync(path.join(gzRoot, 'pgvector-0.8.7', 'Makefile.win')));
+    assert.deepStrictEqual(
+      fs.readdirSync(gzRoot).filter((name) => name.endsWith('.tar')),
+      [],
+      'the final destination must hold the source tree, not a bare .tar',
+    );
+    const stageCalls = gzCalls.filter((call) => call.args[0] === 'x');
+    assert.strictEqual(stageCalls.length, 2, 'gzip extraction must run two 7z stages');
+    assert.ok(stageCalls[0].args.includes(gzArchive));
+    assert.ok(stageCalls[1].args.some((arg) => arg.endsWith('pgvector-0.8.7.tar')));
+    pass('archive entries are traversal-safe; zip and two-stage gzip extraction fail closed');
+  }
+
+  // ── Group 16: Windows Node/EDB/VC runtime staging and host guard (284-02) ─
+  {
+    const nodeRoot = makeFixture();
+    const nodeZip = 'node-v26.13.1-win-x64.zip';
+    const nodeZipRun = (command, args) => {
+      if (args[0] === 'l') {
+        return {
+          status: 0,
+          stdout: `Path = ${nodeZip}\nPath = node-v26.13.1-win-x64/node.exe\n`,
+          stderr: '',
+        };
+      }
+      const dest = args.find((arg) => arg.startsWith('-o')).slice(2);
+      fs.mkdirSync(path.join(dest, 'node-v26.13.1-win-x64'), { recursive: true });
+      fs.writeFileSync(path.join(dest, 'node-v26.13.1-win-x64', 'node.exe'), 'node-bytes');
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const nodeDest = tool.stageWindowsNode(nodeZip, nodeRoot, nodeZipRun);
+    assert.strictEqual(
+      nodeDest,
+      path.join(nodeRoot, 'binaries', 'simmetric-node-x86_64-pc-windows-msvc.exe'),
+    );
+    assert.strictEqual(fs.readFileSync(nodeDest, 'utf8'), 'node-bytes');
+
+    const pgRoot = makeFixture();
+    const edbZip = 'postgresql-19.0-4-windows-x64-binaries.zip';
+    const edbFiles = {
+      'pgsql/bin/postgres.exe': 'pg',
+      'pgsql/lib/libpq.dll': 'pq',
+      'pgsql/share/extension/vector.control': 'ctl',
+      'pgsql/include/server/postgres.h': 'h',
+    };
+    const edbRun = (command, args) => {
+      if (args[0] === 'l') {
+        return {
+          status: 0,
+          stdout: `Path = ${edbZip}\n${Object.keys(edbFiles)
+            .map((name) => `Path = ${name}`)
+            .join('\n')}\n`,
+          stderr: '',
+        };
+      }
+      const dest = args.find((arg) => arg.startsWith('-o')).slice(2);
+      for (const [name, content] of Object.entries(edbFiles)) {
+        const full = path.join(dest, name);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    tool.stageWindowsPostgres(edbZip, pgRoot, edbRun);
+    for (const [rel, content] of Object.entries({
+      'runtime/pg/bin/postgres.exe': 'pg',
+      'runtime/pg/lib/libpq.dll': 'pq',
+      'runtime/pg/share/extension/vector.control': 'ctl',
+      'runtime/pg/include/server/postgres.h': 'h',
+    })) {
+      assert.strictEqual(fs.readFileSync(path.join(pgRoot, rel), 'utf8'), content, `missing ${rel}`);
+    }
+
+    const vcRoot = makeFixture();
+    const redistDir = path.join(
+      makeFixture(),
+      'VC',
+      'Redist',
+      'MSVC',
+      '14.44.35211',
+      'x64',
+      'Microsoft.VC143.CRT',
+    );
+    fs.mkdirSync(redistDir, { recursive: true });
+    const dllContents = { 'vcruntime140.dll': 'a', 'vcruntime140_1.dll': 'b', 'msvcp140.dll': 'c' };
+    for (const [name, content] of Object.entries(dllContents)) {
+      fs.writeFileSync(path.join(redistDir, name), content);
+    }
+    const vcOut = tool.stageWindowsVcRuntime(vcRoot, () => redistDir);
+    assert.strictEqual(vcOut.length, 3);
+    for (const entry of vcOut) {
+      assert.strictEqual(entry.version, '14.44.35211');
+      const stagedFile = path.join(vcRoot, 'runtime', 'pg', 'bin', entry.file);
+      assert.strictEqual(entry.sha256, tool.sha256File(stagedFile));
+      assert.strictEqual(fs.readFileSync(stagedFile, 'utf8'), dllContents[entry.file]);
+    }
+
+    const partialRedist = makeFixture();
+    fs.writeFileSync(path.join(partialRedist, 'vcruntime140.dll'), 'a');
+    fs.writeFileSync(path.join(partialRedist, 'vcruntime140_1.dll'), 'b');
+    assertThrowsMessage(() => tool.stageWindowsVcRuntime(makeFixture(), () => partialRedist), [
+      'missing VC runtime DLL',
+      'msvcp140.dll',
+    ]);
+    assertThrowsMessage(
+      () => tool.resolveVcRedistDir(() => ({ status: 1, stdout: '', stderr: 'no VS' })),
+      ['vswhere', 'Visual Studio'],
+    );
+    const installDir = makeFixture();
+    const redistSuccess = path.join(
+      installDir,
+      'VC',
+      'Redist',
+      'MSVC',
+      '14.44.35211',
+      'x64',
+      'Microsoft.VC143.CRT',
+    );
+    fs.mkdirSync(redistSuccess, { recursive: true });
+    assert.strictEqual(
+      tool.resolveVcRedistDir(() => ({ status: 0, stdout: `${installDir}\n`, stderr: '' })),
+      redistSuccess,
+    );
+
+    let downloads = 0;
+    assertThrowsMessage(
+      () =>
+        tool.payloadFor('windows-x64', makeFixture(), {
+          platform: 'linux',
+          download: () => {
+            downloads += 1;
+            return 'x';
+          },
+        }),
+      ['windows-x64', 'win32'],
+    );
+    assert.strictEqual(downloads, 0, 'the host guard must run before any download');
+    const cli = spawnSync(
+      'node',
+      [
+        path.join(tool.REPO_ROOT, 'scripts', 'tauri', 'prepare-desktop.cjs'),
+        '--target',
+        'windows-x64',
+        '--payload',
+      ],
+      { encoding: 'utf8', cwd: tool.REPO_ROOT },
+    );
+    assert.notStrictEqual(cli.status, 0);
+    assert.ok(String(cli.stderr).includes('windows-x64'));
+    assert.ok(String(cli.stderr).includes('win32'));
+    pass('Windows Node/EDB/VC staging maps the layout; non-win32 staging fails closed before download');
+  }
+
   console.log('\ntauri-prepare-desktop self-test: OK');
 } finally {
   for (const dir of fixtures) {
