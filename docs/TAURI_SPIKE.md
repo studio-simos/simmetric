@@ -117,13 +117,18 @@ gates.
 
 ## Windows x64 (Node 26.13.1 / PostgreSQL 19.0 / pgvector 0.8.7)
 
-Dated: 2026-12-25
+Dated: 2026-12-26
 
 Target: `x86_64-pc-windows-msvc` (Windows x64 only; arm64 and macOS are out of
 scope — macOS belongs to Phase 285). This is the dated Windows evidence record
-for Phase 284 (DESK-01, DESK-02). The Windows runner has **not** executed yet:
-the agent never pushes (HART), so every runtime cell below stays PENDING until
-the first `windows-latest` run fills it with measured values.
+for Phase 284 (DESK-01, DESK-02). Measured on the first fully green
+`windows-latest` run, CI run `51934704622` (commit `1a03e199a`, 2026-12-26):
+`tauri-build-windows` and `tauri-smoke-windows` both PASS. The runtime arm is
+measured; the interactive Windows 10/11 clean-machine GUI + offline WebView2
+check remains PENDING (manual owner UAT) — the first `windows-latest` runs on
+2026-12-25 (run `51857979213` build green, smoke failed on the `\\?\` boot
+path; run `51866368406` failed on the `pg_ctl` log sharing violation) were
+fixed in `afd169f85` and `1a03e199a`.
 
 ### Pinned inputs
 
@@ -146,19 +151,30 @@ internet access is needed at install time. Prisma 7.10.1 resolves its
 credentials exist in CI or the release path until the owner configures the
 protected `windows-signing` environment; an unsigned release bundle is labelled
 with `UNSIGNED.txt` next to the installer. SmartScreen may warn on an unsigned
-download. The installer file name, size and sha256 are PENDING until the first
-`windows-latest` run.
+download. Measured on run `51934704622`: `Simmetric Chat_0.40.0_x64-setup.exe`,
+**826,817,584 bytes** (788.51 MiB, version 0.40.0), under the 1.5 GiB budget;
+`verify-bundle --platform windows` PASS (`BUNDLE_OK`); artifact
+`tauri-windows-bundles` ID 17908319639 (827,048,461-byte zip, digest
+sha256:`6f0bc353eb4f53315adbe31fa1fef718bfb9e4e59bacf765bb32af6c04c01f11`).
+The GitHub artifact carries the dotted name
+(`Simmetric.Chat_0.40.0_x64-setup.exe`, from the CI staging step) with sha256
+`4d47de43b6a0fbff979eea24a3eb6a78168172850106a6d02cf1243c7e005712`.
 
 ### Windows matrix
 
-Runtime cells that require the first `windows-latest` run (initdb, migrations,
-wizard, chat, RAG ingest, search, HNSW, shutdown) and the interactive Windows
-10/11 GUI + offline WebView2 check are PENDING. The static payload checks and
-pure tests are executed locally and PASS.
+Measured on run `51934704622`: `runtime-manifest` PASS proves boot steps 1–12
+(data dirs, keyring, ports, PG major guard, initdb, pg_ctl start, Prisma
+migrate deploy, seed, model cache, three sidecars, readiness nonces);
+`healthz-*` proves the Nitro/server/collector nonces; `orderly-shutdown` and
+`orphans` prove the stop ladder; the harness runtime arm proves pgvector
+0.8.7, HNSW and the vector query on a throwaway cluster. The interactive
+wizard `/setup`, chat, RAG ingest and search in the GUI are not exercised by
+the headless smoke harness (the harness records `GUI_VERIFICATION=manual-uat`)
+and stay PENDING for the manual Windows 10/11 UAT.
 
 | Distro | Provider | Node | PostgreSQL | pgvector | initdb | migrations | wizard `/setup` | chat | RAG ingest | search | HNSW | shutdown | Result |
 |--------|----------|------|------------|----------|--------|------------|-----------------|------|------------|--------|------|----------|--------|
-| windows-latest (CI, first run pending) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| windows-latest (CI run 51934704622) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PASS | PASS | PENDING (GUI, manual UAT) | PENDING (GUI, manual UAT) | PENDING (GUI, manual UAT) | PENDING (GUI, manual UAT) | PASS | PASS | PASS (runtime arm; GUI_VERIFICATION=manual-uat) |
 | Windows 10/11 clean machine (manual UAT) | pgvector | 26.13.1 | 19.0 | 0.8.7 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
 
 ### Static evidence and pure tests (executed locally, 2026-12-25)
@@ -171,12 +187,14 @@ pure tests are executed locally and PASS.
 | Clean-machine smoke harness pure contracts | PASS | `node scripts/tauri-smoke-windows.test.cjs`, `node scripts/tauri/smoke-desktop-windows.cjs --self-test` |
 | Rust platform, paths, PostgreSQL args/liveness, browser, keyring and migrate tests | PASS (Linux host, `cargo test --lib`: 89 passed) | `bash scripts/tauri/cargo-test.sh --lib` |
 | Secret scan and cargo license gate | PASS | `node scripts/tauri-secret-scan.test.cjs`, `node scripts/cargo-license-check.cjs` |
-| Windows NSIS build, installer size/sha256, runtime smoke, GUI + offline WebView2 | PENDING (first `windows-latest` run and dated manual Windows 10/11 UAT) | `.github/workflows/ci.yml` `tauri-build-windows`/`tauri-smoke-windows` |
+| Windows NSIS build, installer version/size, verify-bundle, native Rust tests | PASS (2026-12-26, run `51934704622`: 89 Rust tests, installer 826,817,584 bytes, `BUNDLE_OK`) | `.github/workflows/ci.yml` `tauri-build-windows` |
+| Windows runtime smoke (silent install, launch, health nonces, pgvector/HNSW/vector query, orderly shutdown, no orphans) | PASS (2026-12-26, run `51934704622`) | `.github/workflows/ci.yml` `tauri-smoke-windows` |
+| Windows GUI + offline WebView2 clean-machine check | PENDING (dated manual Windows 10/11 UAT) | owner manual UAT |
 
 The smoke harness records `GUI_VERIFICATION=manual-uat` and never claims GUI
 proof; WebView2 GUI and offline install remain a dated manual Windows 10/11
-UAT. The first Windows CI run must replace the PENDING cells with measured
-values (including the installer sha256 and size against the 1.5 GiB budget)
-without changing the pinned inputs above.
+UAT. The PENDING cells above (wizard `/setup`, chat, RAG ingest, search in the
+GUI, and the whole manual row) are filled by that UAT without changing the
+pinned inputs above.
 
-Windows verdict: PENDING — first `windows-latest` run and dated manual Windows 10/11 UAT.
+Windows verdict: PASS (runtime arm, 2026-12-26, run `51934704622`) — GUI + offline WebView2 remain PENDING dated manual Windows 10/11 UAT.
