@@ -455,6 +455,28 @@ pub fn pg_command(layout: &PgLayout, exe: &Path, args: &[OsString]) -> Command {
     pg_command_for(TargetOs::current(), layout, exe, args)
 }
 
+/// How `start_pg` wires `pg_ctl`'s stdout/stderr relative to `-l <log_file>`.
+///
+/// Linux lets our handles and `pg_ctl` append to the same log file. Windows
+/// must leave `pg_ctl` detached (T-284 smoke): `pg_ctl` launches the postmaster
+/// through `CMD.EXE` with a `>> log_file` redirection, and any concurrent write
+/// handle on that file fails the redirection with ERROR_SHARING_VIOLATION.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PgCtlLogStdio {
+    /// Open the log here and pass it as `pg_ctl`'s stdout/stderr.
+    AppendToLog,
+    /// Do not open the log here; `-l` alone owns the file.
+    Detached,
+}
+
+/// `pg_ctl` stdio mode for `target`.
+pub fn log_stdio_for(target: TargetOs) -> PgCtlLogStdio {
+    match target {
+        TargetOs::Linux => PgCtlLogStdio::AppendToLog,
+        TargetOs::Windows => PgCtlLogStdio::Detached,
+    }
+}
+
 /// Spawn `pg_ctl ... start`. The returned child is the `pg_ctl` wrapper; wait
 /// for it to exit before polling [`wait_ready`].
 pub fn start_pg(
@@ -472,22 +494,38 @@ pub fn start_pg(
     if let Some(parent) = log_file.parent() {
         fs::create_dir_all(parent)?;
     }
-    let log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_file)?;
 
     let mut args = start_args(pgdata, port, socket_dir);
     // Put `-l <log>` before the trailing `start` verb so the server log has a
-    // stable location, then send pg_ctl's own diagnostics there too.
+    // stable location.
     if let Some(verb) = args.pop() {
         args.push(os("-l"));
         args.push(os(log_file));
         args.push(verb);
     }
     let mut cmd = pg_command(layout, &layout.pg_ctl(), &args);
-    cmd.stdout(Stdio::from(log.try_clone()?));
-    cmd.stderr(Stdio::from(log));
+    match log_stdio_for(TargetOs::current()) {
+        PgCtlLogStdio::AppendToLog => {
+            // Linux: send pg_ctl's own diagnostics to the same log file.
+            let log = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_file)?;
+            cmd.stdout(Stdio::from(log.try_clone()?));
+            cmd.stderr(Stdio::from(log));
+        }
+        PgCtlLogStdio::Detached => {
+            // Windows: pg_ctl launches the postmaster through CMD.EXE with a
+            // `>> log_file` redirection. Any write handle this process holds on
+            // the log — open here or inherited as pg_ctl's stdio — makes that
+            // redirection fail with ERROR_SHARING_VIOLATION ("The process
+            // cannot access the file because it is being used by another
+            // process"), so pg_ctl must be the only opener: do not create the
+            // file here and send pg_ctl's own diagnostics to NUL.
+            cmd.stdout(Stdio::null());
+            cmd.stderr(Stdio::null());
+        }
+    }
     cmd.spawn()
 }
 
@@ -1256,6 +1294,20 @@ mod tests {
         assert!(joined.contains("--encoding=UTF8"), "{joined}");
         assert!(joined.contains("--pwfile=/data/.pg-init-pw"), "{joined}");
         assert!(joined.contains("-L /runtime/share"), "{joined}");
+    }
+
+    #[test]
+    fn log_stdio_detaches_pg_ctl_on_windows_so_cmd_can_open_the_log_alone() {
+        assert_eq!(
+            log_stdio_for(TargetOs::Windows),
+            PgCtlLogStdio::Detached,
+            "Windows CMD.EXE `>> log` needs sole write access"
+        );
+        assert_eq!(
+            log_stdio_for(TargetOs::Linux),
+            PgCtlLogStdio::AppendToLog,
+            "Linux keeps pg_ctl diagnostics in the shared log"
+        );
     }
 
     #[test]
