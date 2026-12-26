@@ -453,6 +453,42 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # ─── searXNG (Self-hosted Metasearch — optional web-search backend) ──
+  # Added 2026-09-09 as pure optional infrastructure: NOTHING depends on it
+  # and it depends on nothing — wire it into server env only in a future task
+  # if web-search tooling needs it (redis/qdrant pattern).
+  # Pinned `YYYY.M.D-<sha>` release tag — never :latest (pinned-tag
+  # convention, minio/pgvector precedent).
+  # The image entrypoint auto-provisions /etc/searxng/settings.yml from the
+  # image template (random secret key) on first boot when the file is
+  # absent — no settings file ships with the repo.
+  # JSON API (/search?format=json) is 403 by default (template formats =
+  # html only); operators enable it by placing their own settings.yml (with
+  # `formats: [html, json]`) in the searxng-config volume — the entrypoint
+  # never overwrites an existing file.
+  # Healthcheck: unlike ollama/qdrant (no curl/wget in those images), the
+  # searxng Alpine image SHIPS wget at /usr/sbin/wget, and /healthz returns
+  # 200 once granian is up — probe verified inside the 2026.9.8-3fdc6d753
+  # image.
+  # Data note: the image's data path is /var/cache/searxng (env
+  # __SEARXNG_DATA_PATH) — cache volume lives there, config volume at
+  # /etc/searxng (env __SEARXNG_CONFIG_PATH).
+  searxng:
+    image: searxng/searxng:2026.9.8-3fdc6d753
+    container_name: simmetric-chat-searxng
+    expose:
+      - "8080"
+    volumes:
+      - searxng-config:/etc/searxng
+      - searxng-data:/var/cache/searxng
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
 volumes:
   server-storage:
   # Web Studio project jail root — survives redeploys, never touched by the
@@ -467,3 +503,5 @@ volumes:
   ollama-data:
   redis-data:
   qdrant-storage:
+  searxng-config:
+  searxng-data:
