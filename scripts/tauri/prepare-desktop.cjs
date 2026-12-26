@@ -348,14 +348,21 @@ function resolveSevenZip(env = process.env, platform = process.platform) {
 
 /**
  * Command interpreter for a Windows child spawn: `ComSpec` when available,
- * otherwise the canonical `cmd.exe` name (the Windows search order resolves
- * it under System32; never a bare relative lookup). Node 22+/26 refuses to
+ * then `%SystemRoot%\System32\cmd.exe`, then the canonical
+ * `C:\Windows\System32\cmd.exe` — never a bare relative lookup (the Windows
+ * search order includes the current directory). Mirrors
+ * `oauth_loopback.rs` `windows_cmd_program` (IN-02). Node 22+/26 refuses to
  * spawn `.cmd`/`.bat` files without a shell (CVE-2024-27980), so Windows
  * commands that must run through cmd.exe go through this helper plus
  * `windowsVerbatimArguments: true` (CR-03, CR-04).
  */
 function windowsCmdCommand(env = process.env) {
-  return (env && env.ComSpec) || 'cmd.exe';
+  if (env && env.ComSpec) return env.ComSpec;
+  if (env && env.SystemRoot) {
+    const root = String(env.SystemRoot).replace(/[\\/]+$/, '');
+    if (root) return `${root}\\System32\\cmd.exe`;
+  }
+  return 'C:\\Windows\\System32\\cmd.exe';
 }
 
 function parseArchiveListPaths(stdout, archivePath) {

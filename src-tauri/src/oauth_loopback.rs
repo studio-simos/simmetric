@@ -61,45 +61,87 @@ impl OAuthLoopbackState {
 }
 
 /// True only for an absolute http/https URL carrying a host. Rejects file:,
-/// javascript:, relative paths, whitespace/control characters and malformed
-/// strings.
+/// javascript:, relative paths, whitespace/control characters, a raw `"` and
+/// malformed strings.
+///
+/// A literal `"` must be rejected: the `url` crate accepts it and only
+/// percent-encodes it on serialization, so the raw string would break out of
+/// the quoted `start "" "<url>"` tail on Windows (CR-01).
 pub fn validate_browser_url(url: &str) -> bool {
+    validated_browser_url(url).is_some()
+}
+
+/// Validate `url` and return its canonical percent-encoded serialization.
+///
+/// The canonical form comes from the parsed `Url` (so a raw `"` can never
+/// survive); callers that build an OS command line must use this value, not
+/// the original string. `None` means the URL is not an allowed http(s) URL.
+pub fn validated_browser_url(url: &str) -> Option<String> {
     if url.is_empty() {
-        return false;
+        return None;
     }
-    if url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
-        return false;
+    if url
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'"')
+    {
+        return None;
     }
-    match tauri::Url::parse(url) {
-        Ok(parsed) => {
-            matches!(parsed.scheme(), "http" | "https")
-                && parsed.host_str().map(|host| !host.is_empty()).unwrap_or(false)
-        }
-        Err(_) => false,
+    let parsed = tauri::Url::parse(url).ok()?;
+    let ok = matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().map(|host| !host.is_empty()).unwrap_or(false);
+    if !ok {
+        return None;
     }
+    Some(parsed.as_str().to_string())
 }
 
 /// Windows `CREATE_NO_WINDOW` creation flag (0x0800_0000).
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// cmd.exe pseudo-variables that always exist (case-insensitive), so a
+/// hex-looking name between two `%` signs is still expanded even though each
+/// `%XX` slice would pass as a percent escape on its own (WR-02).
+const CMD_PSEUDO_VARIABLES: &[&str] = &[
+    "CD",
+    "CMDCMDLINE",
+    "CMDEXTVERSION",
+    "DATE",
+    "ERRORLEVEL",
+    "RANDOM",
+    "TIME",
+];
+
 /// True when `url` contains anything `cmd.exe` could expand as a percent
-/// token: a `%` that is not followed by exactly two ASCII hex digits.
+/// token:
+/// - a `%` that is not followed by exactly two ASCII hex digits; or
+/// - a `%XY%` sequence whose two-character name is a cmd pseudo-variable or a
+///   variable present in the environment (cmd scans `%` to the next `%`, so
+///   `%CD%20` expands `%CD%` leaving `20`; CR-02, WR-02).
 ///
-/// Percent-encoded escapes (`%20`, `%2F`) are not references. This rejects not
-/// only `%PATH%` but also cmd variable modifiers (`%CMDCMDLINE:~0,1%`,
-/// `%PATH:~0,2%`) and variable names outside `[A-Za-z0-9_]`
-/// (`%ProgramFiles(x86)%`), all of which cmd.exe expands even inside quotes
-/// (CR-02, D-08).
+/// Plain percent-encoded escapes (`%20`, `%2F`, `%2F%3A`) are not references.
+/// This rejects not only `%PATH%` but also cmd variable modifiers
+/// (`%CMDCMDLINE:~0,1%`, `%PATH:~0,2%`) and variable names outside
+/// `[A-Za-z0-9_]` (`%ProgramFiles(x86)%`), all of which cmd.exe expands even
+/// inside quotes (D-08).
 pub fn url_has_cmd_env_reference(url: &str) -> bool {
     let bytes = url.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' {
-            let is_hex_escape = index + 3 <= bytes.len()
+            let hex_len = index + 3 <= bytes.len()
                 && bytes[index + 1].is_ascii_hexdigit()
                 && bytes[index + 2].is_ascii_hexdigit();
-            if !is_hex_escape {
+            if !hex_len {
                 return true;
+            }
+            if index + 3 < bytes.len() && bytes[index + 3] == b'%' {
+                let name = &url[index + 1..index + 3];
+                let is_pseudo = CMD_PSEUDO_VARIABLES
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(name));
+                if is_pseudo || std::env::var_os(name).is_some() {
+                    return true;
+                }
             }
             index += 3;
             continue;
@@ -165,6 +207,11 @@ fn browser_invocation_with_program(
             creation_flags: None,
         }),
         TargetOs::Windows => {
+            if url.contains('"') {
+                return Err(
+                    "browser command rejected: URL contains a quote character".to_string(),
+                );
+            }
             if url_has_cmd_env_reference(url) {
                 return Err(
                     "browser command rejected: URL contains a cmd percent-expansion token"
@@ -475,10 +522,10 @@ pub fn open_system_browser(
     url: String,
 ) -> Result<(), String> {
     crate::session::ensure_app_origin(&app, &window)?;
-    if !validate_browser_url(&url) {
+    let Some(canonical) = validated_browser_url(&url) else {
         return Err("browser command rejected: URL is not an allowed http(s) address".to_string());
-    }
-    browser_command_for(TargetOs::current(), &url)?
+    };
+    browser_command_for(TargetOs::current(), &canonical)?
         .spawn()
         .map(|_| ())
         .map_err(|_| "could not open the system browser".to_string())
@@ -527,6 +574,18 @@ mod tests {
         assert!(!validate_browser_url(""));
         assert!(!validate_browser_url("https://"));
         assert!(!validate_browser_url("https://evil example.com/path"));
+        // CR-01: a raw quote would close the `start "" "<url>"` tail.
+        assert!(!validate_browser_url("https://example.com/\"&calc&\""));
+        assert!(!validate_browser_url("https://example.com/?q=a\"b"));
+    }
+
+    #[test]
+    fn validated_browser_url_returns_the_canonical_serialization() {
+        assert_eq!(
+            validated_browser_url("HTTPS://Example.COM/").as_deref(),
+            Some("https://example.com/")
+        );
+        assert!(validated_browser_url("https://example.com/\"&calc&\"").is_none());
     }
 
     #[test]
@@ -618,6 +677,10 @@ mod tests {
             "https://example.com/?a=%ProgramFiles(x86)%",
             "https://example.com/?a=100%",
             "https://example.com/?a=%2F%PATH%",
+            // WR-02: cmd pairs `%` to the next `%`, so `%CD%20` expands `%CD%`.
+            "https://example.com/?q=%CD%20",
+            "https://example.com/?q=%CD%41",
+            "https://example.com/?q=%cd%2F",
         ] {
             assert!(url_has_cmd_env_reference(token), "must reject {token}");
         }
@@ -687,6 +750,19 @@ mod tests {
             let err = browser_invocation_for(TargetOs::Windows, url).expect_err("must reject");
             assert!(err.contains("rejected"), "{err}");
             assert!(browser_command_for(TargetOs::Windows, url).is_err());
+        }
+    }
+
+    #[test]
+    fn browser_invocation_for_windows_rejects_quotes_and_expanded_hex_pairs() {
+        for url in [
+            "https://example.com/\"&calc&\"",
+            "https://example.com/?q=%CD%20",
+            "https://example.com/?q=%CD%41",
+            "https://example.com/?q=%RANDOM%2F",
+        ] {
+            let err = browser_invocation_for(TargetOs::Windows, url).expect_err("must reject");
+            assert!(err.contains("rejected"), "{err}");
         }
     }
 

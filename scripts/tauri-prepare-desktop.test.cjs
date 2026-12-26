@@ -845,7 +845,9 @@ try {
     assert.ok(!commands[0].includes('install'), 'first step is the build, not install');
     assert.ok(commands[1].includes('nmake /F Makefile.win install'));
 
-    assert.strictEqual(tool.windowsCmdCommand({}), 'cmd.exe');
+    assert.strictEqual(tool.windowsCmdCommand({}), 'C:\\Windows\\System32\\cmd.exe');
+    assert.strictEqual(tool.windowsCmdCommand({ SystemRoot: 'D:\\Win' }), 'D:\\Win\\System32\\cmd.exe');
+    assert.strictEqual(tool.windowsCmdCommand({ SystemRoot: 'D:\\Win\\' }), 'D:\\Win\\System32\\cmd.exe');
     assert.strictEqual(tool.windowsCmdCommand({ ComSpec: 'C:\\Windows\\system32\\cmd.exe' }), 'C:\\Windows\\system32\\cmd.exe');
 
     const installDir = makeFixture();

@@ -711,20 +711,43 @@ pub fn ensure_database(
 
 /// Read the postmaster PID from `<pgdata>/postmaster.pid` (its first line).
 ///
-/// Returns `None` when the file is absent or malformed — for example when a
-/// failed `pg_ctl` already removed it. The caller then cannot SIGKILL and must
-/// report the surviving process instead.
+/// Returns `None` when the file is absent, malformed, or names a non-positive
+/// PID — for example when a failed `pg_ctl` already removed it. A negative PID
+/// must never reach `libc::kill`, where `-1` signals every process the user
+/// can reach (WR-01). The caller then cannot SIGKILL and must report the
+/// surviving process instead.
 pub fn postmaster_pid(pgdata: &Path) -> Option<i32> {
     fs::read_to_string(pgdata.join("postmaster.pid"))
         .ok()
         .and_then(|raw| raw.lines().next()?.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 0)
 }
 
 #[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
     // Signal 0 performs the permission/existence check without delivering a
     // signal. EPERM means the process exists but belongs to another user.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+/// True when `pid` is a live Postgres process on Unix.
+///
+/// PID reuse means a stale `postmaster.pid` can name an unrelated same-user
+/// process; only SIGKILL a PID whose `/proc/<pid>/comm` is `postgres`
+/// (WR-01, parity with the Windows image-name check). An unreadable `/proc`
+/// fails closed.
+#[cfg(unix)]
+fn process_is_postgres(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    match fs::read_to_string(format!("/proc/{pid}/comm")) {
+        Ok(comm) => comm.trim() == "postgres",
+        Err(_) => false,
+    }
 }
 
 #[cfg(windows)]
@@ -786,6 +809,9 @@ fn process_is_postgres(pid: i32) -> bool {
 /// Terminate `pid`: SIGKILL on Unix, `TerminateProcess` on Windows (D-06).
 #[cfg(unix)]
 fn kill_process(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) == 0 }
 }
 
@@ -811,18 +837,16 @@ fn kill_process(pid: i32) -> bool {
 
 /// Best-effort cleanup after a `pg_ctl start` failure: if a postmaster was
 /// already spawned for `pgdata` (for example before the Job Object assignment
-/// failed, WR-02), terminate it so it cannot outlive the shell. On Windows the
-/// recorded PID must still belong to `postgres.exe`. Returns `true` when a
-/// live postmaster was terminated.
+/// failed, WR-02), terminate it so it cannot outlive the shell. On every OS
+/// the recorded PID must be positive and still belong to Postgres
+/// (`postgres.exe` on Windows, `postgres` in `/proc/<pid>/comm` on Unix) so a
+/// stale or recycled PID is never killed (CR-01, WR-01). Returns `true` when
+/// a live postmaster was terminated.
 pub fn terminate_started_postmaster(pgdata: &Path) -> bool {
     let Some(pid) = postmaster_pid(pgdata) else {
         return false;
     };
-    if !process_alive(pid) {
-        return false;
-    }
-    #[cfg(windows)]
-    if !process_is_postgres(pid) {
+    if !process_alive(pid) || !process_is_postgres(pid) {
         return false;
     }
     let _ = kill_process(pid);
@@ -920,15 +944,12 @@ pub fn stop_pg(layout: &PgLayout, pgdata: &Path) -> Result<StopOutcome, PgError>
                 return false;
             }
         };
-        #[cfg(windows)]
-        {
-            if !process_alive(pid) {
-                return true;
-            }
-            // Never TerminateProcess a reused PID that is not postgres.exe.
-            if !process_is_postgres(pid) {
-                return true;
-            }
+        if !process_alive(pid) {
+            return true;
+        }
+        // Never kill a reused PID that is not the Postgres image.
+        if !process_is_postgres(pid) {
+            return true;
         }
         let _ = kill_process(pid);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1163,7 +1184,24 @@ mod tests {
 
         fs::write(dir.join("postmaster.pid"), "not-a-pid\n").unwrap();
         assert_eq!(postmaster_pid(&dir), None, "a malformed first line is not a pid");
+        // WR-01: a non-positive PID must never reach libc::kill (-1 signals everyone).
+        fs::write(dir.join("postmaster.pid"), "-1\n").unwrap();
+        assert_eq!(postmaster_pid(&dir), None, "a negative PID is not a postmaster");
+        fs::write(dir.join("postmaster.pid"), "0\n").unwrap();
+        assert_eq!(postmaster_pid(&dir), None, "PID 0 is not a postmaster");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_positive_pids_are_never_signalled_and_identity_is_checked() {
+        assert!(!process_alive(0));
+        assert!(!process_alive(-1));
+        assert!(!kill_process(0));
+        assert!(!kill_process(-1));
+        // The test process itself is not Postgres: the identity guard refuses it.
+        let me = std::process::id() as i32;
+        assert!(process_alive(me));
+        assert!(!process_is_postgres(me));
     }
 
     #[test]

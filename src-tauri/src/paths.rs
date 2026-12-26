@@ -93,10 +93,6 @@ pub fn data_root() -> Result<PathBuf, PathError> {
     )
 }
 
-/// Resolve a bundled resource root: Tauri's `resource_dir()` in a package,
-/// falling back to the executable's directory for AppImage layouts where the
-/// resolved directory does not exist. Pure inputs, so the fallback is testable
-/// without a running Tauri app (A4).
 /// Strip a Windows verbatim (`\\?\`) prefix from a path string. The MSVC CRT
 /// and PostgreSQL's own path handling reject verbatim paths (`initdb -L
 /// \\?\...` fails on the installed bundle), and Tauri's resource dir /
@@ -124,6 +120,10 @@ pub fn simplify_path(path: PathBuf) -> PathBuf {
     path
 }
 
+/// Resolve a bundled resource root: Tauri's `resource_dir()` in a package,
+/// falling back to the executable's directory for AppImage layouts. The
+/// resolved path is passed through [`simplify_path`] so Windows verbatim
+/// prefixes never reach bundled tools (A4).
 pub fn resource_root_from(
     resource_dir: Option<&Path>,
     exe_dir: Option<&Path>,
