@@ -1,7 +1,6 @@
 // Minimal jest config for running integration tests that don't need a DB.
 // Used by: npx jest --config jest.config.integration-nodb.js -- migrateGuard.integration
 // Same SWC transform as the main configs (Phase 89 DEP-01).
-// ts-jest is the rollback transformer — 'git revert <DEP-01 commit>' restores it (D-03).
 module.exports = {
   displayName: "server-integration-nodb",
   testEnvironment: "node",

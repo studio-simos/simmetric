@@ -12,8 +12,7 @@
 // env) + `setupFiles` (Pitfall 4 guard + PGVECTOR_TEST_URL) + `afterEach`
 // hooks inside the test file for per-test cleanup.
 //
-// ts-jest is the rollback transformer — 'git revert <DEP-01 commit>' restores
-// it (D-03). @swc/jest is the active transform (Phase 89-01 swap).
+// @swc/jest is the active transform (Phase 89-01 swap).
 module.exports = {
   displayName: "collector-integration",
   testEnvironment: "node",

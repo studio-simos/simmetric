@@ -1,4 +1,3 @@
-// ts-jest is the rollback transformer — 'git revert <DEP-01 commit>' restores it (D-03).
 module.exports = {
   displayName: "server-integration",
   testEnvironment: "node",
