@@ -120,7 +120,6 @@
         "turbo",
         "typescript",
         "jest",
-        "ts-jest",
         "vitest",
         "@swc/core",
         "@swc/jest",

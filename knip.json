@@ -86,13 +86,6 @@
     // Test trees are not production surface.
     "**/__tests__/**"
   ],
-  "ignoreDependencies": [
-    // ts-jest ×5 — the DOCUMENTED rollback transformer (Phase 89 DEP-01/D-03):
-    // every jest.config.* carries `// ts-jest is the rollback transformer —
-    // 'git revert <DEP-01 commit>' restores it`. Kept intentionally unused at
-    // runtime (all configs use @swc/jest).
-    "ts-jest"
-  ],
   "workspaces": {
     ".": {
       // quick-task-triage-check.cjs exports are consumed by its own .test.cjs (root

@@ -126,7 +126,7 @@ jobs:
       - run: pnpm typecheck
       # Phase 180 PUB-04: dead-code gate — knip fails on unused files/deps/
       # exports outside the documented allowlists (knip.json: enterprise-
-      # consumed tags + ts-jest rollback transformer + generated ui/**).
+      # consumed tags + generated ui/**).
       # ~3s, no build/DB needed. The sweep preceded the gate so the first
       # run is green; the gate only blocks NEW dead code.
       - name: Dead-code gate (knip)
