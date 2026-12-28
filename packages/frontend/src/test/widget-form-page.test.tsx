@@ -117,7 +117,7 @@ function renderEditPage(widgetId = "w1") {
 
 function bodyOf(method: string) {
   const call = fetchMock.mock.calls.find(([, init]) => init?.method === method);
-  return JSON.parse(String((call?.[1] as RequestInit).body));
+  return JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
 }
 
 beforeEach(() => {

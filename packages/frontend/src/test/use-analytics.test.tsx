@@ -101,7 +101,7 @@ describe("hook analytics di sistema", () => {
     );
     const entry = client.getQueryCache().find({ queryKey: ["analytics", "spend", 30] });
     expect(entry).toBeDefined();
-    expect((entry?.options as { staleTime?: number }).staleTime).toBe(30_000);
+    expect((entry?.options as { staleTime?: number } | undefined)?.staleTime).toBe(30_000);
     expect(result.current.data).toEqual(payload);
   });
 

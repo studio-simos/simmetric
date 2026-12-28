@@ -229,7 +229,7 @@ describe("WorkspaceAccessDialog", () => {
         String(url).endsWith("/api/workspaces/w1/access") &&
         (init as RequestInit | undefined)?.method === "POST",
     );
-    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({
+    expect(JSON.parse(String((post?.[1] as RequestInit | undefined)?.body))).toEqual({
       userId: "u2",
       role: "editor",
     });
@@ -297,7 +297,7 @@ describe("WorkspaceAccessDialog", () => {
         String(url).endsWith("/api/workspaces/w1/access/bulk") &&
         (init as RequestInit | undefined)?.method === "POST",
     );
-    expect(JSON.parse(String((bulk?.[1] as RequestInit).body))).toEqual({
+    expect(JSON.parse(String((bulk?.[1] as RequestInit | undefined)?.body))).toEqual({
       userIds: ["u2", "u3"],
       role: "viewer",
     });

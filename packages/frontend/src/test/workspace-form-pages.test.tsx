@@ -267,7 +267,7 @@ const EDIT_ROUTES = [
 
 function lastBody(method: string) {
   const call = fetchMock.mock.calls.find(([, init]) => init?.method === method);
-  return JSON.parse(String((call?.[1] as RequestInit).body));
+  return JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
 }
 
 /** The page now issues two PUTs: locate the agent-config one by exact URL. */
@@ -275,7 +275,7 @@ async function agentConfigBody() {
   const url = "/api/workspaces/w1/agent-config";
   await waitFor(() => expect(fetchMock.mock.calls.some(([called]) => called === url)).toBe(true));
   const call = fetchMock.mock.calls.find(([called]) => called === url);
-  return JSON.parse(String((call?.[1] as RequestInit).body));
+  return JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
 }
 
 /**

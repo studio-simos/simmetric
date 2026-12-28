@@ -225,7 +225,7 @@ it("senza widget:manage la ricerca non parte, ma l'editor resta usabile", async 
 
   expect(await screen.findByText("Attribuzione salvata.")).toBeInTheDocument();
   const put = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT");
-  expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+  expect(JSON.parse(String((put?.[1] as RequestInit | undefined)?.body))).toEqual({
     costAttributionUserId: null,
   });
 });
@@ -244,7 +244,7 @@ it("cerca e salva solo il campo di attribuzione, dopo la conferma del server", a
 
   expect(await screen.findByText("Attribuzione salvata.")).toBeInTheDocument();
   const put = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT");
-  expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+  expect(JSON.parse(String((put?.[1] as RequestInit | undefined)?.body))).toEqual({
     costAttributionUserId: USER,
   });
   await waitFor(() => expect(listCalls().length).toBeGreaterThanOrEqual(2));

@@ -132,7 +132,7 @@ describe("document operations", () => {
       await copy.result.current.mutateAsync({ archiveId: "a1", documentIds: ["d1"] });
     });
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/archives/a1/copy-from-doc");
-    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual({
+    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body))).toEqual({
       documentIds: ["d1"],
     });
   });
@@ -234,7 +234,7 @@ describe("useDocumentAcl / useUpdateDocumentAcl", () => {
       "/api/documents/d1/acl",
       expect.objectContaining({ method: "PUT" }),
     );
-    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual({
+    expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body))).toEqual({
       mode: "roles",
       roles: ["editor"],
     });

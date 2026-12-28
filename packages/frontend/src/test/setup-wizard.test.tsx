@@ -105,7 +105,7 @@ describe("SetupWizard", () => {
     const call = fetchMock.mock.calls.find((entry) =>
       String(entry[0]).endsWith("/system/initialize"),
     );
-    expect((call?.[1] as RequestInit).body).toBe(
+    expect((call?.[1] as RequestInit | undefined)?.body).toBe(
       JSON.stringify({
         username: "admin",
         email: "admin@example.com",
@@ -145,7 +145,7 @@ describe("SetupWizard", () => {
     const call = fetchMock.mock.calls.find((entry) =>
       String(entry[0]).endsWith("/system/initialize"),
     );
-    const body = JSON.parse((call?.[1] as RequestInit).body as string) as {
+    const body = JSON.parse((call?.[1] as RequestInit | undefined)?.body as string) as {
       config: Record<string, string | undefined>;
     };
     expect(body.config["LLM_API_BASE_URL"]).toBe("https://llm.example.com/v1");

@@ -139,7 +139,7 @@ describe("use-auth-lifecycle mutations", () => {
     const initCall = fetchMock.mock.calls.find((call) =>
       String(call[0]).endsWith("/system/initialize"),
     );
-    expect((initCall?.[1] as RequestInit).method).toBe("POST");
+    expect((initCall?.[1] as RequestInit | undefined)?.method).toBe("POST");
   });
 
   it("useSelfRegister never writes the returned token", async () => {
@@ -169,7 +169,7 @@ describe("use-auth-lifecycle mutations", () => {
     const call = fetchMock.mock.calls.find((entry) =>
       String(entry[0]).endsWith("/auth/forgot-password"),
     );
-    expect((call?.[1] as RequestInit).body).toBe(
+    expect((call?.[1] as RequestInit | undefined)?.body).toBe(
       JSON.stringify({ identifier: "admin@example.com" }),
     );
     expect(getToken()).toBeNull();
@@ -191,7 +191,7 @@ describe("use-auth-lifecycle mutations", () => {
     const call = fetchMock.mock.calls.find((entry) =>
       String(entry[0]).endsWith("/auth/reset-password"),
     );
-    expect((call?.[1] as RequestInit).body).toBe(
+    expect((call?.[1] as RequestInit | undefined)?.body).toBe(
       JSON.stringify({ token, password: "password1", confirmPassword: "password1" }),
     );
     expect(getToken()).toBeNull();
