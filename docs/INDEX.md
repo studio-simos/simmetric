@@ -24,6 +24,7 @@ This index is the hub for the project documentation: the 9 canonical docs (READM
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Local development setup, monorepo workflow, code style, adding routes/packages |
 | [TESTING.md](TESTING.md) | Test framework, commands, integration harness, E2E, CI pipeline |
 | [CONFIGURATION.md](CONFIGURATION.md) | Full environment variable reference, LLM/embedding/vector providers, license, SSO, rate limits |
+| [OXLINT_MIGRATION.md](OXLINT_MIGRATION.md) | Dated oxlint migration evidence: tech-adoption gate, rule parity, deferred React Compiler rules, pnpm catalog centralization |
 
 ---
 
