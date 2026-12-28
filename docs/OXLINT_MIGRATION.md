@@ -101,7 +101,7 @@ warnings are allowed and no `--deny-warnings` flag is set.
 
 ## Catalog centralization (CAT-01)
 
-The default `catalog:` in `pnpm-workspace.yaml` holds **173 entries**; the six
+The default `catalog:` in `pnpm-workspace.yaml` holds **175 entries**; the six
 manifests reference shared ranges as `"catalog:"` and no named catalogs are
 used.
 

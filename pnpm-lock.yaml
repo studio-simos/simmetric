@@ -492,6 +492,9 @@ catalogs:
     graphology-communities-louvain:
       specifier: 2.0.2
       version: 2.0.2
+    graphology-types:
+      specifier: ^0.24.8
+      version: 0.24.8
     gray-matter:
       specifier: ^4.0.3
       version: 4.0.3
@@ -546,6 +549,9 @@ catalogs:
     ollama:
       specifier: ^0.6.4
       version: 0.6.4
+    openapi-types:
+      specifier: ^13.1.1
+      version: 13.1.1
     otpauth:
       specifier: 9.6.0
       version: 9.6.0
@@ -733,7 +739,7 @@ overrides:
   effect@3.20.0: 3.22.1
   cross-spawn@>=7.0.0 <7.1.1: 7.1.1
   minimatch@>=11.0.0 <=11.0.9: 11.0.10
-  ws@>=5.0.0 <5.2.8: 5.2.8
+  ws@>=5.0.0 <5.2.8:prod: 5.2.8
   css-what@>=2.0.0 <8.1.0: 8.1.0
   onnxruntime-node>tar: 8.0.4
   pacote>tar: 8.0.4
@@ -1192,10 +1198,10 @@ importers:
         version: 8.7.6(express@5.3.0(supports-color@8.1.1))(supports-color@8.1.1)
       graphology:
         specifier: 'catalog:'
-        version: 0.26.0
+        version: 0.26.0(graphology-types@0.24.8)
       graphology-communities-louvain:
         specifier: 'catalog:'
-        version: 2.0.2
+        version: 2.0.2(graphology-types@0.24.8)
       gray-matter:
         specifier: 'catalog:'
         version: 4.0.3
@@ -1261,7 +1267,7 @@ importers:
         version: 1.17.5
       swagger-jsdoc:
         specifier: 'catalog:'
-        version: 6.3.0
+        version: 6.3.0(openapi-types@13.1.1)
       swagger-ui-express:
         specifier: 'catalog:'
         version: 5.0.1(express@5.3.0(supports-color@8.1.1))
@@ -1344,12 +1350,18 @@ importers:
       commander:
         specifier: 'catalog:'
         version: 15.1.0
+      graphology-types:
+        specifier: 'catalog:'
+        version: 0.24.8
       http-proxy-middleware:
         specifier: 'catalog:'
         version: 4.2.2(supports-color@8.1.1)
       jest:
         specifier: 'catalog:'
         version: 30.5.2(@types/node@26.6.12)(supports-color@8.1.1)
+      openapi-types:
+        specifier: 'catalog:'
+        version: 13.1.1
       supertest:
         specifier: 'catalog:'
         version: 7.3.2(supports-color@8.1.1)
@@ -7039,6 +7051,9 @@ packages:
     peerDependencies:
       graphology-types: '>=0.20.0'
 
+  graphology-types@0.24.8:
+    resolution: {integrity: sha512-hDRKYXa8TsoZHjgEaysSRyPdT6uB78Ci8WnjgbStlQysz7xR52PInxNsmnB7IBOM1BhikxkNyCVEFgmPKnpx3Q==}
+
   graphology-utils@2.5.2:
     resolution: {integrity: sha512-ckHg8MXrXJkOARk56ZaSCM1g1Wihe2d6iTmz1enGOz4W/l831MBCKSayeFQfowgF8wd+PQ4rlch/56Vs/VZLDQ==}
     peerDependencies:
@@ -7343,7 +7358,7 @@ packages:
   isomorphic-ws@4.0.1:
     resolution: {integrity: sha512-BhBvN2MBpWTaSHdWRb/bwdZJ1WaehQ2L1KngkCkfLUGF0mAWAT1sQUQacEmQ0jXkFw/czDXPNQSL5u2/Krsz1w==}
     peerDependencies:
-      ws: 5.2.8
+      ws: '*'
 
   istanbul-lib-coverage@3.2.2:
     resolution: {integrity: sha512-O8dpsF+r0WV/8MNRKfnmrtCWhuKjxrq2w+jpzBL5UZKTi2LeVWnWOmWRxFlesJONmc+wLAGvKQZEOanko0LFTg==}
@@ -8316,6 +8331,9 @@ packages:
   openai@4.29.2:
     resolution: {integrity: sha512-cPkT6zjEcE4qU5OW/SoDDuXEsdOLrXlAORhzmaguj5xZSPlgKvLhi27sFWhLKj07Y6WKNWxcwIbzm512FzTBNQ==}
     hasBin: true
+
+  openapi-types@13.1.1:
+    resolution: {integrity: sha512-t5nEPDFpCBY0Sz0MwZ+D8W0u/cOuYJ/xuN9RnUv76yFyKHE3b+dA//UMqJcc2wy4g+AEwcTOpdke5CLs20GddA==}
 
   opencollective-postinstall@2.0.3:
     resolution: {integrity: sha512-8AV/sCtuzUeTo8gQK5qDZzARrulB3egtLzFgteqB2tcT4Mw7B8Kt7JcDHmltjz6FOAHsvTevk70gZEbhM4ZS9Q==}
@@ -10056,7 +10074,7 @@ snapshots:
 
   '@apidevtools/swagger-methods@3.0.2': {}
 
-  '@apidevtools/swagger-parser@12.1.0':
+  '@apidevtools/swagger-parser@12.1.0(openapi-types@13.1.1)':
     dependencies:
       '@apidevtools/json-schema-ref-parser': 14.0.1
       '@apidevtools/openapi-schemas': 2.1.0
@@ -10064,6 +10082,7 @@ snapshots:
       ajv: 8.20.0
       ajv-draft-04: 1.0.0(ajv@8.20.0)
       call-me-maybe: 1.0.2
+      openapi-types: 13.1.1
 
   '@asamuzakjp/css-color@5.1.11':
     dependencies:
@@ -15570,23 +15589,30 @@ snapshots:
 
   graphmatch@1.1.1: {}
 
-  graphology-communities-louvain@2.0.2:
+  graphology-communities-louvain@2.0.2(graphology-types@0.24.8):
     dependencies:
-      graphology-indices: 0.17.1
-      graphology-utils: 2.5.2
+      graphology-indices: 0.17.1(graphology-types@0.24.8)
+      graphology-types: 0.24.8
+      graphology-utils: 2.5.2(graphology-types@0.24.8)
       mnemonist: 0.39.8
       pandemonium: 2.4.1
 
-  graphology-indices@0.17.1:
+  graphology-indices@0.17.1(graphology-types@0.24.8):
     dependencies:
-      graphology-utils: 2.5.2
+      graphology-types: 0.24.8
+      graphology-utils: 2.5.2(graphology-types@0.24.8)
       mnemonist: 0.39.8
 
-  graphology-utils@2.5.2: {}
+  graphology-types@0.24.8: {}
 
-  graphology@0.26.0:
+  graphology-utils@2.5.2(graphology-types@0.24.8):
+    dependencies:
+      graphology-types: 0.24.8
+
+  graphology@0.26.0(graphology-types@0.24.8):
     dependencies:
       events: 3.3.0
+      graphology-types: 0.24.8
 
   gray-matter@4.0.3:
     dependencies:
@@ -17263,6 +17289,8 @@ snapshots:
       - encoding
     optional: true
 
+  openapi-types@13.1.1: {}
+
   opencollective-postinstall@2.0.3: {}
 
   option@0.2.4: {}
@@ -18398,9 +18426,9 @@ snapshots:
     dependencies:
       has-flag: 4.0.0
 
-  swagger-jsdoc@6.3.0:
+  swagger-jsdoc@6.3.0(openapi-types@13.1.1):
     dependencies:
-      '@apidevtools/swagger-parser': 12.1.0
+      '@apidevtools/swagger-parser': 12.1.0(openapi-types@13.1.1)
       commander: 6.2.0
       doctrine: 3.0.0
       glob: 14.0.6

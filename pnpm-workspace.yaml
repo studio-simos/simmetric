@@ -141,6 +141,7 @@ catalog:
   express-rate-limit: ^8.7.6
   graphology: 0.26.0
   graphology-communities-louvain: 2.0.2
+  graphology-types: ^0.24.8
   gray-matter: ^4.0.3
   helmet: ^9.0.0
   http-proxy-middleware: 4.2.2
@@ -159,6 +160,7 @@ catalog:
   nodemailer: 10.6.7
   officeparser: ^8.4.1
   ollama: ^0.6.4
+  openapi-types: ^13.1.1
   otpauth: 9.6.0
   oxlint: "1.99.0"
   pdf-parse: ^1.1.1
@@ -358,7 +360,12 @@ overrides:
   # exactly) and the minimatch selector covers the whole advisory range.
   cross-spawn@>=7.0.0 <7.1.1: 7.1.1
   "minimatch@>=11.0.0 <=11.0.9": 11.0.10
-  ws@>=5.0.0 <5.2.8: 5.2.8
+  # 2026-12-28: the selector is scoped to `:prod` because the unscoped form
+  # also rewrote isomorphic-ws@4.0.1's `ws` peer range (`*`) to 5.2.8, which
+  # made `pnpm peers check` report collector's ws@8.23.1 instance as an unmet
+  # peer. The vulnerable 5.x direct dependency (thrift@0.23.0 -> ws ^5.2.3)
+  # is still pinned to the fixed 5.2.8.
+  "ws@>=5.0.0 <5.2.8:prod": 5.2.8
   # 2026-12-15 (SECURITY, Dependabot alerts 49/50/51): css-what < 8.1.0 —
   # stack overflow on deeply nested selectors/ASTs (parse/stringify) and
   # scope-escape injection in stringify. Dev-only chain of the widget build:

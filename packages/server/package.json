@@ -103,8 +103,10 @@
     "@types/web-push": "catalog:",
     "@types/ws": "catalog:",
     "commander": "catalog:",
+    "graphology-types": "catalog:",
     "http-proxy-middleware": "catalog:",
     "jest": "catalog:",
+    "openapi-types": "catalog:",
     "supertest": "catalog:",
     "typescript": "catalog:"
   },

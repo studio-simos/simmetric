@@ -318,10 +318,10 @@ for (const [rel, expected] of Object.entries(EXPECTED_LINT_SCRIPTS)) {
 assert.strictEqual(rootPkg.scripts && rootPkg.scripts.lint, 'turbo lint', 'root lint script must stay "turbo lint"');
 pass('e', 'five package lint scripts use oxlint; root lint stays turbo lint');
 
-// (f) Catalog consistency: 173 entries, every catalog: resolves, no named
+// (f) Catalog consistency: 175 entries, every catalog: resolves, no named
 // catalogs, no unused entries, literal exceptions and workspace/link seams kept.
 const catalogNames = Object.keys(catalog);
-assert.strictEqual(catalogNames.length, 173, `expected 173 catalog entries, got ${catalogNames.length}`);
+assert.strictEqual(catalogNames.length, 175, `expected 175 catalog entries, got ${catalogNames.length}`);
 
 const usedCatalog = new Set();
 for (const rel of MANIFESTS) {
@@ -402,7 +402,7 @@ for (const spec of linkSpecs) {
   );
 }
 assert.ok(linkSpecs.length <= PRIVATE_LINK_SIBLINGS.length, `too many link: sibling seams: found ${linkSpecs.length}`);
-pass('f', '173-entry catalog resolves every catalog:, no unused entry, literal/workspace/link exceptions preserved');
+pass('f', '175-entry catalog resolves every catalog:, no unused entry, literal/workspace/link exceptions preserved');
 
 // (g) Dated evidence, docs pointers and zero stale old-linter wording.
 const evidence = read('docs/OXLINT_MIGRATION.md');
