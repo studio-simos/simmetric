@@ -734,6 +734,47 @@ mod tests {
     }
 
     #[test]
+    fn browser_invocation_for_macos_uses_absolute_open_with_the_url_as_one_argv_element() {
+        let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y%20z";
+        let invocation = browser_invocation_with_program(TargetOs::MacOs, url, None)
+            .expect("macos invocation");
+        assert_eq!(invocation.program, "/usr/bin/open");
+        assert_eq!(invocation.args, vec![url.to_string()]);
+        assert!(invocation.raw_args.is_empty(), "no cmd tail on macOS");
+        assert_eq!(invocation.creation_flags, None);
+
+        let cmd = browser_command_for(TargetOs::MacOs, url).expect("macos command");
+        assert_eq!(cmd.get_program(), "/usr/bin/open");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args, vec![url.to_string()]);
+    }
+
+    #[test]
+    fn browser_command_for_macos_keeps_ampersands_in_one_argv_element() {
+        let url = "https://example.com/oauth?client_id=x&state=y&scope=a%20b";
+        assert!(validate_browser_url(url));
+        let cmd = browser_command_for(TargetOs::MacOs, url).expect("macos command");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args, vec![url.to_string()]);
+        assert_eq!(args.len(), 1, "the query string stays one argv element");
+    }
+
+    #[test]
+    fn browser_validation_on_macos_rejects_disallowed_schemes() {
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "ftp://example.com/x"] {
+            assert!(!validate_browser_url(url), "rejected on every OS: {url}");
+            assert!(validated_browser_url(url).is_none(), "no canonical form: {url}");
+        }
+        assert!(browser_command_for(TargetOs::MacOs, "https://example.com/?a=1&b=2").is_ok());
+    }
+
+    #[test]
     fn browser_invocation_for_windows_uses_cmd_d_s_c_verbatim_start_and_no_window() {
         let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y%20z";
         let invocation =

@@ -373,4 +373,44 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&runtime);
     }
+
+    #[test]
+    fn schema_engine_finds_the_darwin_arm64_engine_binary() {
+        let runtime = temp_runtime("darwin-arm64");
+        write_engine(&runtime, "schema-engine-darwin-arm64");
+
+        let found = schema_engine(&runtime).expect("resolve").expect("one match");
+        assert!(
+            found.ends_with("schema-engine-darwin-arm64"),
+            "resolved path ends with the darwin arm64 engine name: {}",
+            found.display()
+        );
+        assert_eq!(
+            found,
+            runtime
+                .join("prisma-engine")
+                .join("schema-engine-darwin-arm64")
+        );
+        let _ = fs::remove_dir_all(&runtime);
+    }
+
+    #[test]
+    fn schema_engine_finds_the_darwin_x64_engine_binary() {
+        let runtime = temp_runtime("darwin-x64");
+        write_engine(&runtime, "schema-engine-darwin");
+
+        let found = schema_engine(&runtime).expect("resolve").expect("one match");
+        assert!(
+            found.ends_with("schema-engine-darwin"),
+            "resolved path ends with the darwin x64 engine name: {}",
+            found.display()
+        );
+        assert_eq!(
+            found,
+            runtime
+                .join("prisma-engine")
+                .join("schema-engine-darwin")
+        );
+        let _ = fs::remove_dir_all(&runtime);
+    }
 }

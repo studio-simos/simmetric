@@ -1298,6 +1298,22 @@ mod tests {
             layout.root().join("lib")
         );
         assert_eq!(
+            layout.bin_dir_for(TargetOs::MacOs),
+            layout.root().join("bin")
+        );
+        assert_eq!(
+            layout.share_dir_for(TargetOs::MacOs),
+            layout.root().join("share/postgresql")
+        );
+        assert_eq!(
+            layout.lib_dir_for(TargetOs::MacOs),
+            layout.root().join("lib")
+        );
+        assert_eq!(
+            layout.exe_for(TargetOs::MacOs, "postgres"),
+            layout.root().join("bin").join("postgres")
+        );
+        assert_eq!(
             layout.exe_for(TargetOs::Linux, "postgres"),
             layout.root().join("usr/lib/postgresql/19/bin/postgres")
         );
@@ -1312,6 +1328,102 @@ mod tests {
                 "{} ends with .exe",
                 resolved.display()
             );
+            assert_eq!(layout.exe_for(TargetOs::MacOs, name), layout.bin_dir_for(TargetOs::MacOs).join(name));
+        }
+    }
+
+    #[test]
+    fn initdb_args_for_macos_uses_trust_local_and_builtin_locale() {
+        let args = initdb_args_for(
+            TargetOs::MacOs,
+            Path::new("/data/pgdata"),
+            PG_SUPERUSER,
+            Path::new("/runtime/share/postgresql"),
+            Path::new("/data/.pg-init-pw"),
+        );
+        let strings = args_strings(&args);
+        let joined = strings.join(" ");
+        assert!(joined.contains("--auth-local=trust"), "{joined}");
+        assert!(!joined.contains("--auth-local=scram-sha-256"), "{joined}");
+        assert!(joined.contains("--auth-host=scram-sha-256"), "{joined}");
+        assert!(joined.contains("--locale-provider=builtin"), "{joined}");
+        assert!(joined.contains("--builtin-locale=C.UTF-8"), "{joined}");
+        assert!(
+            !strings.iter().any(|arg| arg == "--locale=C.UTF-8"),
+            "macOS 14 lacks libc C.UTF-8; builtin locale only: {joined}"
+        );
+        assert!(joined.contains("--encoding=UTF8"), "{joined}");
+        assert!(joined.contains("--pwfile=/data/.pg-init-pw"), "{joined}");
+        assert!(joined.contains("-L /runtime/share/postgresql"), "{joined}");
+        assert!(joined.contains("--no-instructions"), "{joined}");
+    }
+
+    #[test]
+    fn start_args_for_macos_includes_unix_socket_directories() {
+        let args = start_args_for(
+            TargetOs::MacOs,
+            Path::new("/data/pgdata"),
+            55432,
+            Path::new("/data/pgdata/sock"),
+        );
+        let strings = args_strings(&args);
+        let joined = strings.join(" ");
+        assert!(joined.contains("listen_addresses=127.0.0.1"), "{joined}");
+        assert!(joined.contains("-p 55432"), "{joined}");
+        assert!(
+            joined.contains("unix_socket_directories=\"/data/pgdata/sock\""),
+            "socket dir is quoted: {joined}"
+        );
+        assert!(!joined.contains("0.0.0.0"), "{joined}");
+        assert_eq!(strings.last().map(String::as_str), Some("start"));
+    }
+
+    #[test]
+    fn pg_command_for_macos_sets_no_library_env() {
+        let layout = layout();
+        let exe = layout.exe_for(TargetOs::MacOs, "postgres");
+        let cmd = pg_command_for(TargetOs::MacOs, &layout, &exe, &[]);
+        let mut env_count = 0;
+        for (key, _) in cmd.get_envs() {
+            assert_ne!(key, "LD_LIBRARY_PATH", "macOS relies on the EDB rpath");
+            assert_ne!(key, "DYLD_LIBRARY_PATH", "macOS relies on the EDB rpath");
+            env_count += 1;
+        }
+        assert_eq!(env_count, 0, "macOS sets no child environment overrides");
+    }
+
+    #[test]
+    fn connection_host_for_macos_is_the_socket_directory() {
+        let socket = Path::new("/data/pgdata/sock");
+        assert_eq!(
+            connection_host_for(TargetOs::MacOs, socket),
+            socket.as_os_str().to_os_string()
+        );
+        let readiness = args_strings(&readiness_args_for(TargetOs::MacOs, socket, 55432));
+        assert_eq!(readiness[0], "-h");
+        assert_eq!(readiness[1], "/data/pgdata/sock");
+        assert!(!readiness.iter().any(|arg| arg == "127.0.0.1"));
+    }
+
+    #[test]
+    fn psql_command_for_macos_uses_the_socket_and_never_sets_pgpassword() {
+        let layout = layout();
+        let cmd = psql_command_for(
+            TargetOs::MacOs,
+            &layout,
+            Path::new("/data/pgdata/sock"),
+            55432,
+            &[],
+            "pg-SECRET-123",
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args[0], "-h");
+        assert_eq!(args[1], "/data/pgdata/sock");
+        for (key, _) in cmd.get_envs() {
+            assert_ne!(key, "PGPASSWORD");
         }
     }
 
@@ -1351,6 +1463,11 @@ mod tests {
             log_stdio_for(TargetOs::Linux),
             PgCtlLogStdio::AppendToLog,
             "Linux keeps pg_ctl diagnostics in the shared log"
+        );
+        assert_eq!(
+            log_stdio_for(TargetOs::MacOs),
+            PgCtlLogStdio::AppendToLog,
+            "macOS keeps pg_ctl diagnostics in the shared log like Linux"
         );
     }
 

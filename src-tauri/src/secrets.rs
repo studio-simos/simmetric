@@ -625,6 +625,12 @@ mod tests {
         assert!(windows.contains("current user session"), "{windows}");
         assert!(windows.contains("plaintext"), "{windows}");
         assert!(!windows.contains("GNOME Keyring"), "{windows}");
+
+        let macos = keyring_guidance_for(TargetOs::MacOs);
+        assert!(macos.contains("login Keychain"), "{macos}");
+        assert!(macos.contains("plaintext"), "{macos}");
+        assert!(!macos.contains("GNOME Keyring"), "{macos}");
+        assert!(!macos.contains("Credential Manager"), "{macos}");
     }
 
     #[cfg(windows)]
@@ -650,6 +656,10 @@ mod tests {
             boot_log_hint_for(TargetOs::Windows, None),
             "%APPDATA%\\simmetric-chat\\logs\\desktop.log"
         );
+        assert_eq!(
+            boot_log_hint_for(TargetOs::MacOs, None),
+            "~/Library/Application Support/simmetric-chat/logs/desktop.log"
+        );
         let root = Path::new("/data/simmetric-chat");
         assert_eq!(
             boot_log_hint_for(TargetOs::Windows, Some(root)),
@@ -663,6 +673,10 @@ mod tests {
     fn vapid_generator_env_is_os_aware_and_never_carries_secrets() {
         assert_eq!(
             vapid_env_keys_for(TargetOs::Linux),
+            &["PATH", "HOME", "TMPDIR"]
+        );
+        assert_eq!(
+            vapid_env_keys_for(TargetOs::MacOs),
             &["PATH", "HOME", "TMPDIR"]
         );
         let windows = vapid_env_keys_for(TargetOs::Windows);
@@ -689,6 +703,7 @@ mod tests {
         ] {
             assert!(!windows.contains(&secret));
             assert!(!vapid_env_keys_for(TargetOs::Linux).contains(&secret));
+            assert!(!vapid_env_keys_for(TargetOs::MacOs).contains(&secret));
         }
 
         let env = vapid_env_from(TargetOs::Windows, |key| {

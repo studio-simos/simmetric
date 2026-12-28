@@ -341,12 +341,12 @@ mod tests {
     }
 
     #[test]
-    fn data_root_for_prefers_data_dir_on_both_os() {
+    fn data_root_for_prefers_data_dir_on_every_os() {
         let base = Path::new("base");
         let data_dir = base.join("data");
         let home = base.join("home");
         let appdata = base.join("appdata");
-        for os in [TargetOs::Linux, TargetOs::Windows] {
+        for os in [TargetOs::Linux, TargetOs::Windows, TargetOs::MacOs] {
             let root = data_root_for(os, Some(&data_dir), Some(&home), Some(&appdata)).unwrap();
             assert_eq!(root, data_dir.join(APP_DIR_NAME));
             assert!(root.ends_with(APP_DIR_NAME));
@@ -370,6 +370,19 @@ mod tests {
         assert_eq!(windows, appdata.join(APP_DIR_NAME));
         assert!(windows.ends_with(APP_DIR_NAME));
 
+        let macos = data_root_for(TargetOs::MacOs, None, Some(&home), Some(&appdata)).unwrap();
+        assert_eq!(
+            macos,
+            home.join("Library")
+                .join("Application Support")
+                .join(APP_DIR_NAME)
+        );
+        assert!(macos.ends_with(
+            Path::new("Library")
+                .join("Application Support")
+                .join(APP_DIR_NAME)
+        ));
+
         // Each OS only uses its own fallback input.
         assert_eq!(
             data_root_for(TargetOs::Windows, None, Some(&home), None),
@@ -379,7 +392,11 @@ mod tests {
             data_root_for(TargetOs::Linux, None, None, Some(&appdata)),
             Err(PathError::DataDirUnavailable)
         );
-        for os in [TargetOs::Linux, TargetOs::Windows] {
+        assert_eq!(
+            data_root_for(TargetOs::MacOs, None, None, Some(&appdata)),
+            Err(PathError::DataDirUnavailable)
+        );
+        for os in [TargetOs::Linux, TargetOs::Windows, TargetOs::MacOs] {
             assert_eq!(
                 data_root_for(os, None, None, None),
                 Err(PathError::DataDirUnavailable)
