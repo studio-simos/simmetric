@@ -158,7 +158,7 @@ Tutti i comandi si eseguono dalla root con `pnpm --filter @simmetric-chat/fronte
 | `build:dev` | `copy-wasm` → `vite build --mode development` |
 | `preview` | `vite preview` (serve l'output SSR di produzione) |
 | `start` | `node .output/server/index.mjs` |
-| `lint` | `eslint .` |
+| `lint` | `oxlint .` |
 | `typecheck` | `tsc --noEmit` |
 | `test` | `vitest run` |
 | `test:watch` | `vitest` |
@@ -292,15 +292,15 @@ Con il backend su `:3000`:
   (`importProtection.behavior: "error"`). Usa `*.server.ts` o
   `@tanstack/react-start/server-only`.
 - `src/routeTree.gen.ts` è generato dal plugin TanStack Router a ogni build:
-  non modificarlo a mano (ESLint lo ignora).
+  non modificarlo a mano (oxlint lo ignora).
 - Ogni file `.ts`/`.tsx` creato a mano sotto `src/**` inizia con l'header SPDX
   AGPL-3.0-or-later; crea i file e lancia `node scripts/add-headers.cjs` dalla
   root. Lo script salta di proposito `src/routeTree.gen.ts` (generato) e le
   primitive shadcn/ui vendorizzate in `src/components/ui/` (tranne
   `form-field.tsx`) e `src/lib/utils.ts`, che mantengono l'header MIT upstream.
-- ESLint 10 flat config vive in questo package (`eslint.config.js`); niente
-  Prettier/Biome. Alcune rule sono `warn` intenzionalmente: non "sistemarle"
-  come drive-by.
+- La configurazione di oxlint vive alla root del repository
+  (`.oxlintrc.json`); niente Prettier/Biome. Alcune rule sono `warn`
+  intenzionalmente: non "sistemarle" come drive-by.
 
 ## Contributing e licenza
 

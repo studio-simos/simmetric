@@ -143,7 +143,7 @@ Key internal modules (not part of the public entry point, but relevant for devel
 | `pnpm dev` | Start the widget service in development mode with auto-reload (`tsx watch src/index.ts`) |
 | `pnpm build` | Compile TypeScript server code to `dist/` (`tsc`) |
 | `pnpm build:widget` | Build the Preact IIFE bundle to `dist-widget/app.js` via Vite |
-| `pnpm lint` | Run ESLint over `src/` |
+| `pnpm lint` | Run oxlint over `src/` |
 | `pnpm test` | Run the Jest test suite |
 | `pnpm i18n:check` | Verify all 8 locale files (`src/widget/i18n/`) are in flat-key parity with `en.json` and contain no empty-string values (runs the scanner's `--self-test` first, then the actual check) |
 | `pnpm typecheck` | Run TypeScript type checking without emitting files |

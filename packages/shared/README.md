@@ -193,7 +193,7 @@ The package compiles with `tsc` to `dist/` — `target: ES2022`, `module: common
 pnpm --filter @simmetric-chat/shared build      # tsc → dist/
 pnpm --filter @simmetric-chat/shared dev        # tsc --watch
 pnpm --filter @simmetric-chat/shared typecheck  # tsc --noEmit
-pnpm --filter @simmetric-chat/shared lint       # eslint src/
+pnpm --filter @simmetric-chat/shared lint       # oxlint src/
 ```
 
 `build` emits `dist/index.js` and `dist/index.d.ts`, which `main`/`types` and the single `"."` export point at. Server, collector, and widget consume that `dist/` output; the frontend consumes `src/` through its Vite/vitest aliases and does not need the build.

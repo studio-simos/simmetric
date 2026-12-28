@@ -84,7 +84,7 @@ The scoped package name also works with pnpm filters: `pnpm --filter @simmetric-
 | `start` | `node dist/index.js` | Production server (run after `build`) |
 | `build` | `tsc` | Compile TypeScript to `dist/` |
 | `typecheck` | `tsc --noEmit` | Type-check without emitting |
-| `lint` | `eslint src/` | Lint source files |
+| `lint` | `oxlint src/` | Lint source files |
 | `test` | `jest` | Run the Jest unit test suite (included in root `pnpm test` via turbo) |
 | `test:integration` | `jest --config jest.config.integration.cjs` | Integration suites against real pgvector (`localhost:5433`, auto-probed), Chroma (`CHROMA_AVAILABLE`) and Milvus (`MILVUS_AVAILABLE`); unavailable services are skipped |
 | `smoke:ollama` | `tsx src/smoke/ollamaJs.smoke.ts && node dist/smoke/ollamaJs.smoke.js` | Dual-runtime (tsx ESM / node CJS) resolution gate for the `ollama` package |

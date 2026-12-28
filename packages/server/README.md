@@ -47,7 +47,7 @@ Production boot requires `ENCRYPTION_KEY` (fail-loud `process.exit(1)` when unse
 | `pnpm start` | Verify build freshness then run compiled production build (`node dist/index.js`) |
 | `pnpm build` | Compile TypeScript to `dist/` (via `tsconfig.build.json`) and copy workspace templates (`src/templates/*.json` → `dist/templates/`) and the DLP eval fixtures. Via turbo, `@simmetric-chat/wasm-core-node#build` runs first |
 | `pnpm typecheck` | Run `tsc --noEmit` |
-| `pnpm lint` | Run ESLint on `src/` |
+| `pnpm lint` | Run oxlint on `src/` |
 | `pnpm test` | Run Jest unit tests (mocked DB, `@swc/jest` transform). Turbo builds the native RRF addon first; a direct `pnpm --filter server test` needs `pnpm --filter @simmetric-chat/wasm-core-node build` pre-run |
 | `pnpm test:integration` | Run Jest integration tests against real PostgreSQL (`jest.config.integration.js --forceExit`). Bypasses turbo, so build the native RRF addon first |
 | `pnpm db:generate` | Regenerate Prisma client + run `scripts/fix-prisma-pnpm.cjs` symlink fix |
