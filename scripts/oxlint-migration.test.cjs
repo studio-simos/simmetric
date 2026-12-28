@@ -383,10 +383,23 @@ for (const rel of MANIFESTS) {
     );
   }
 }
+const PRIVATE_LINK_SIBLINGS = [
+  'link:../simmetric-enterprise',
+  'link:../simmetric-saas',
+];
 const linkSpecs = Object.values(rootPkg.dependencies || {}).filter(
   (spec) => typeof spec === 'string' && spec.startsWith('link:'),
 );
-assert.strictEqual(linkSpecs.length, 2, `root must keep its 2 link: sibling seams, found ${linkSpecs.length}`);
+// The dev checkout carries both private sibling links; the published tree
+// strips them (scripts/prepare-public-release.cjs). Assert membership rather
+// than an exact dev-only count so this self-test holds in both trees.
+for (const spec of linkSpecs) {
+  assert.ok(
+    PRIVATE_LINK_SIBLINGS.includes(spec),
+    `root has an unexpected link: sibling seam: ${spec}`,
+  );
+}
+assert.ok(linkSpecs.length <= PRIVATE_LINK_SIBLINGS.length, `too many link: sibling seams: found ${linkSpecs.length}`);
 pass('f', '173-entry catalog resolves every catalog:, no unused entry, literal/workspace/link exceptions preserved');
 
 // (g) Dated evidence, docs pointers and zero stale old-linter wording.
