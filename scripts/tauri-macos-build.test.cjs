@@ -844,6 +844,8 @@ try {
       'pgvector (built from v0.8.7 source for macOS)',
       '@img/sharp-darwin-arm64',
       '@img/sharp-darwin-x64',
+      '@img/sharp-libvips-darwin-arm64',
+      '@img/sharp-libvips-darwin-x64',
       '@lancedb/lancedb-darwin-arm64',
       'onnxruntime-node',
       'arm64 only',
@@ -857,6 +859,8 @@ try {
       'postgresql-19.0-3-osx-binaries.zip',
       '@img/sharp-darwin-arm64',
       '@img/sharp-darwin-x64',
+      '@img/sharp-libvips-darwin-arm64',
+      '@img/sharp-libvips-darwin-x64',
       '@lancedb/lancedb-darwin-arm64',
       'macOS x64 does not ship onnxruntime or lancedb',
     ]) {

@@ -163,6 +163,8 @@ into both Linux artifacts (`stageRuntimeLibs`), not only on hosts that lack a so
 | Node.js (official darwin-x64 tarball) | 26.13.1 | MIT, plus the third-party notices bundled in the tarball | https://nodejs.org/dist/v26.13.1/ |
 | `@img/sharp-darwin-arm64` (macOS arm64 dmg/app redistributes the darwin-arm64 binary) | 0.35.6 | Apache-2.0 | https://www.npmjs.com/package/@img/sharp-darwin-arm64 |
 | `@img/sharp-darwin-x64` (macOS x64 dmg/app redistributes the darwin-x64 binary) | 0.35.6 | Apache-2.0 | https://www.npmjs.com/package/@img/sharp-darwin-x64 |
+| `@img/sharp-libvips-darwin-arm64` (macOS arm64 dmg/app redistributes the LGPL libvips native library) | 1.3.5 | LGPL-3.0-or-later | https://www.npmjs.com/package/@img/sharp-libvips-darwin-arm64 |
+| `@img/sharp-libvips-darwin-x64` (macOS x64 dmg/app redistributes the LGPL libvips native library) | 1.3.5 | LGPL-3.0-or-later | https://www.npmjs.com/package/@img/sharp-libvips-darwin-x64 |
 | `@lancedb/lancedb-darwin-arm64` (macOS arm64 dmg/app redistributes the darwin-arm64 binary; arm64 only) | 0.42.1 | Apache-2.0 | https://www.npmjs.com/package/@lancedb/lancedb-darwin-arm64 |
 | `onnxruntime-node` (macOS arm64 dmg/app redistributes the darwin-arm64 native binary; arm64 only) | 1.30.0 | MIT | https://www.npmjs.com/package/onnxruntime-node |
 
@@ -171,8 +173,12 @@ PostgreSQL License (a permissive, BSD-style license). Node.js is MIT-licensed
 and its tarball ships its own bundled third-party notices. The jammy libraries
 are bundled in both artifacts. For the GPL/LGPL components (`libreadline8`,
 `libatomic1`, `libnuma1`, `liburing2`), the corresponding source is offered at
-the exact Ubuntu jammy version recorded above from the Ubuntu archive; this
-notice is the written offer required by those licenses.
+the exact Ubuntu jammy version recorded above from the Ubuntu archive; for the
+LGPL-3.0-or-later `@img/sharp-libvips-darwin-arm64` and
+`@img/sharp-libvips-darwin-x64` binaries, the corresponding source is offered
+at the exact pinned npm version recorded above from
+https://github.com/lovell/sharp-libvips. These notices are the written offers
+required by those licenses.
 
 On Windows, the NSIS installer redistributes the EDB PostgreSQL 19.0 binaries,
 pgvector built from pinned v0.8.7 source, the Node.js win-x64 runtime, the
@@ -188,8 +194,9 @@ On macOS, the dmg/apps redistribute the EDB PostgreSQL 19.0-3 macOS binaries
 (thinned to the target architecture with `lipo -thin` and re-signed ad-hoc in
 unsigned builds, or with the Developer ID identity on the signed path),
 pgvector built from pinned v0.8.7 source, the Node.js darwin runtime, the
-sharp darwin binaries and — arm64 only — the lancedb and onnxruntime darwin
-binaries. The EDB bundled third-party license files (`server_license.txt` and
+sharp darwin binaries (with their LGPL libvips libraries) and — arm64 only —
+the lancedb and onnxruntime darwin binaries. The EDB bundled third-party
+license files (`server_license.txt` and
 `commandlinetools_3rd_party_licenses.txt`) are retained inside the app's
 `pg/` directory. macOS x64 does not ship onnxruntime or lancedb.
 

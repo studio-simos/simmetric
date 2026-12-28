@@ -23,8 +23,9 @@ libraries, the Windows installer adds the Microsoft Visual C++ runtime
 DLLs and the Microsoft Edge WebView2 Runtime offline installer, and the
 macOS dmg/apps redistribute the EDB PostgreSQL 19.0-3 macOS binaries,
 pgvector built from pinned v0.8.7 source, the Node.js darwin runtime,
-the sharp darwin binaries and — arm64 only — the lancedb and
-onnxruntime darwin binaries (macOS x64 does not ship onnxruntime or
+the sharp darwin binaries (with their LGPL libvips libraries) and —
+arm64 only — the lancedb and onnxruntime darwin binaries (macOS x64
+does not ship onnxruntime or
 lancedb). They are not npm packages, so the table below cannot
 enumerate them; versions, licenses and source URLs are recorded in the
 "Redistributed binary components" section of
