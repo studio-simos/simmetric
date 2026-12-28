@@ -95,7 +95,7 @@ describe("AgencyUserDialog", () => {
       id: "s1",
       generatedPassword: "pw1",
     });
-    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body));
+    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body));
     expect(body).toEqual({ username: "mario", email: "m@b.it" });
     expect(onClose).toHaveBeenCalled();
   });
@@ -109,7 +109,7 @@ describe("AgencyUserDialog", () => {
 
     await waitFor(() => expect(onCreated).toHaveBeenCalled());
     expect(onCreated.mock.calls[0]?.[0]).toMatchObject({ generatedPassword: null });
-    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body));
+    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body));
     expect(body.password).toBe("segretissima");
   });
 

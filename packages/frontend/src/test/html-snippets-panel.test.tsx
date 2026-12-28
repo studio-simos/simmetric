@@ -184,7 +184,7 @@ describe("HtmlSnippetsPanel", () => {
     const put = fetchMock.mock.calls.find(
       ([, init]) => (init as RequestInit | undefined)?.method === "PUT",
     );
-    expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({ name: "Contatti 2" });
+    expect(JSON.parse(String((put?.[1] as RequestInit | undefined)?.body))).toEqual({ name: "Contatti 2" });
   });
 
   it("dopo il salvataggio si rilegge ciò che il server ha conservato, non ciò che si è digitato", async () => {

@@ -157,7 +157,7 @@ describe("ProfilePanel", () => {
     );
     const uploads = fetchMock.mock.calls.filter(([url]) => url === "/api/users/u1/avatar");
     expect(uploads).toHaveLength(1);
-    expect((uploads[0]?.[1] as RequestInit).body).toBeInstanceOf(FormData);
+    expect((uploads[0]?.[1] as RequestInit | undefined)?.body).toBeInstanceOf(FormData);
   });
 
   it("non perde le modifiche non salvate quando si carica un avatar", async () => {
@@ -315,7 +315,7 @@ describe("ProfilePanel", () => {
         url === "/api/system/settings/avatar-cap" && (init as RequestInit).method === "PUT",
     );
     expect(puts).toHaveLength(1);
-    expect(JSON.parse(String((puts[0]?.[1] as RequestInit).body))).toEqual({ maxSizeKb: 999999 });
+    expect(JSON.parse(String((puts[0]?.[1] as RequestInit | undefined)?.body))).toEqual({ maxSizeKb: 999999 });
     await waitFor(() =>
       expect(screen.getByLabelText("Dimensione massima (KB)")).toHaveProperty("value", "5120"),
     );
@@ -344,7 +344,7 @@ describe("ProfilePanel", () => {
           url === "/api/system/settings/avatar-cap" && (init as RequestInit).method === "PUT",
       );
       expect(puts).toHaveLength(1);
-      expect(JSON.parse(String((puts[0]?.[1] as RequestInit).body))).toEqual({ maxSizeKb: null });
+      expect(JSON.parse(String((puts[0]?.[1] as RequestInit | undefined)?.body))).toEqual({ maxSizeKb: null });
     });
   });
 

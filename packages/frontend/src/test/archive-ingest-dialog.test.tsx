@@ -108,7 +108,7 @@ describe("ArchiveIngestDialog", () => {
         String(url).endsWith("/api/uploads") &&
         (init as RequestInit | undefined)?.method === "POST",
     );
-    expect((staging?.[1] as RequestInit).body).toBeInstanceOf(FormData);
+    expect((staging?.[1] as RequestInit | undefined)?.body).toBeInstanceOf(FormData);
     expect(
       fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/uploads/d1/assign")),
     ).toBe(true);
@@ -131,7 +131,7 @@ describe("ArchiveIngestDialog", () => {
         String(url).endsWith("/api/uploads") &&
         (init as RequestInit | undefined)?.method === "POST",
     );
-    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toMatchObject({
+    expect(JSON.parse(String((post?.[1] as RequestInit | undefined)?.body))).toMatchObject({
       sourceType: "url",
       archiveId: "a1",
       workspaceId: "w1",
@@ -243,7 +243,7 @@ describe("ArchiveIngestDialog", () => {
         String(url).endsWith("/api/uploads") &&
         (init as RequestInit | undefined)?.method === "POST",
     );
-    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toMatchObject({
+    expect(JSON.parse(String((post?.[1] as RequestInit | undefined)?.body))).toMatchObject({
       url: "https://esempio.test/doc",
     });
   });

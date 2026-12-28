@@ -285,7 +285,7 @@ describe("ProviderPresetCatalog", () => {
     const call = fetchMock.mock.calls.find(
       ([url]) => url === "/api/provider-presets/deepseek/install",
     );
-    expect(JSON.parse(String((call?.[1] as RequestInit).body))).toEqual({ apiKey: "sk-test" });
+    expect(JSON.parse(String((call?.[1] as RequestInit | undefined)?.body))).toEqual({ apiKey: "sk-test" });
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("DeepSeek installato correttamente."));
   });
 
@@ -307,7 +307,7 @@ describe("ProviderPresetCatalog", () => {
     const call = fetchMock.mock.calls.find(
       ([url]) => url === "/api/provider-presets/lmstudio/install",
     );
-    expect(JSON.parse(String((call?.[1] as RequestInit).body))).toEqual({});
+    expect(JSON.parse(String((call?.[1] as RequestInit | undefined)?.body))).toEqual({});
     expect(screen.queryByLabelText("Chiave API")).toBeNull();
   });
 

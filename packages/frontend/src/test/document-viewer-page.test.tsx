@@ -321,7 +321,7 @@ describe("DocumentViewerPage", () => {
         String(url).endsWith("/api/documents/d1/text") &&
         (init as RequestInit | undefined)?.method === "PUT",
     );
-    expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({ body: "Nuovo testo" });
+    expect(JSON.parse(String((put?.[1] as RequestInit | undefined)?.body))).toEqual({ body: "Nuovo testo" });
     expect(toastSuccess).toHaveBeenCalledWith("Testo salvato. Il documento verrà reindicizzato.");
   });
 

@@ -136,7 +136,7 @@ describe("OcrPreviewDialog", () => {
         String(url).endsWith("/api/archives/a1/jobs/j1/pages/retry") &&
         (init as RequestInit | undefined)?.method === "POST",
     );
-    expect(JSON.parse(String((retry?.[1] as RequestInit).body))).toEqual({});
+    expect(JSON.parse(String((retry?.[1] as RequestInit | undefined)?.body))).toEqual({});
   });
 
   it("keeps the pages it did not retry", async () => {

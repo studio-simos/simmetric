@@ -202,7 +202,7 @@ describe("ProvidersPanel", () => {
         ([url, init]) => url === "/api/providers/p1" && (init as RequestInit).method === "PUT",
       );
       expect(call).toBeTruthy();
-      expect(JSON.parse(String((call?.[1] as RequestInit).body))).toEqual({ isEnabled: false });
+      expect(JSON.parse(String((call?.[1] as RequestInit | undefined)?.body))).toEqual({ isEnabled: false });
     });
   });
 

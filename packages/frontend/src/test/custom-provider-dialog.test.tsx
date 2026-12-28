@@ -67,7 +67,7 @@ function lastBody(): unknown {
 
 function bodyFor(url: string): unknown {
   const call = fetchMock.mock.calls.find(([called]) => called === url);
-  return JSON.parse(String((call?.[1] as RequestInit).body));
+  return JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
 }
 
 function probeOnce(result: unknown) {
