@@ -46,6 +46,9 @@ for release tags (`vMAJOR.MINOR.PATCH`).
 - **Desktop IPC trust boundary hardening and no-workspace composer guard (D-13, D-14, folded todos).** `app.withGlobalTauri` is now `false` and `packages/frontend/src/lib/desktop-bridge.ts` is the only module calling `window.__TAURI_INTERNALS__.invoke`; `scripts/tauri-desktop-session.test.cjs` statically fails if another source references the Tauri internals or the global façade, if the `ipc:` transport leaves `csp.ts`/`server.ts`, or if the capability exceeds its five session/OAuth permissions. Same-document plugin chunks can still reach `__TAURI_INTERNALS__`; a hard boundary requires an isolated iframe or an opaque handle and is not claimed. The chat composer's `sendBlocked` now includes `workspaceId === null`, so with no workspace the existing `NoWorkspaceBanner` explains the disabled send button and no `/chat/stream` request is issued; no new i18n key or server change.
 - **The changelog and version-bump gates are range-aware and refuse empty sections.** `changelog-check` diffs the explicit base→head range (`CHANGELOG_BASE_SHA`/`CHANGELOG_HEAD_SHA`, or `origin/main...HEAD`; never `HEAD~1`), treats Prisma, Rust, Docker and workflow paths as source changes, requires a bullet in `[Unreleased]` and in the newest released section, and `version:bump` aborts with exit 1 and no file writes when `[Unreleased]` is empty unless the target version header already exists.
 
+### Removed
+- **`ts-jest` is removed from shared, server, collector and widget (TECH-01).** The dead rollback dependency is dropped from the four package manifests and from the regenerated `pnpm-lock.yaml`, and the remaining references — the seven Jest config rollback comments, the testing and development docs, the server README, the knip and Renovate entries, the CI comment and the six source comments — are cleaned up; every Jest suite already runs on `@swc/jest` with no transform, mock or test change.
+
 ## [v0.40.0] — 2026-12-19
 
 ### Added
