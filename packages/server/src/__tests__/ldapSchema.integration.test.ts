@@ -40,6 +40,7 @@ let dbAvailable = true;
 const createdRoleIds: string[] = [];
 const createdMapIds: string[] = [];
 const createdUserIds: string[] = [];
+const createdIdentityProviderIds: string[] = [];
 let ssoConfigId: string | null = null;
 
 function uniqueSuffix(): string {
@@ -97,6 +98,11 @@ afterAll(async () => {
     // user_role FK cascade removes the assignedVia probe row).
     if (createdMapIds.length) {
       await prisma.ldapGroupRoleMap.deleteMany({ where: { id: { in: createdMapIds } } });
+    }
+    if (createdIdentityProviderIds.length) {
+      await prisma.identityProvider.deleteMany({
+        where: { id: { in: createdIdentityProviderIds } },
+      });
     }
     if (ssoConfigId) {
       await prisma.ssoConfig.delete({ where: { id: ssoConfigId } }).catch(() => {});
@@ -198,6 +204,16 @@ describe("SsoConfig — ldap columns round-trip + defaults (Phase 193 D-03)", ()
     expect(row.ldapFallbackToLocal).toBe(true);
     expect(row.ldapAcceptCert).toBeNull();
     expect(row.ldapBindPasswordEncrypted).toBeNull();
+    // Phase 286 (LDAP-F01, D-01/D-02): scheduled group-sync defaults.
+    expect(row.ldapGroupSyncEnabled).toBe(false);
+    expect(row.ldapGroupSyncIntervalMinutes).toBe(60);
+    expect(row.ldapGroupSyncLastRunAt).toBeNull();
+    expect(row.ldapGroupSyncLastRunStatus).toBeNull();
+    expect(row.ldapGroupSyncLastRunProcessed).toBe(0);
+    expect(row.ldapGroupSyncLastRunGranted).toBe(0);
+    expect(row.ldapGroupSyncLastRunRevoked).toBe(0);
+    expect(row.ldapGroupSyncLastRunFailed).toBe(0);
+    expect(row.ldapGroupSyncLastRunSkipped).toBe(0);
 
     // Round-trip: update the ldap columns, read back.
     const updated = await prisma.ssoConfig.update({
@@ -208,6 +224,16 @@ describe("SsoConfig — ldap columns round-trip + defaults (Phase 193 D-03)", ()
         ldapFallbackToLocal: false,
         ldapAcceptCert: "-----BEGIN CERTIFICATE-----\nprobe\n-----END CERTIFICATE-----",
         ldapSearchFilter: `(sAMAccountName={{username}})`,
+        // Phase 286 (D-01): sync config/state round-trip.
+        ldapGroupSyncEnabled: true,
+        ldapGroupSyncIntervalMinutes: 120,
+        ldapGroupSyncLastRunAt: new Date("2026-12-28T12:00:00.000Z"),
+        ldapGroupSyncLastRunStatus: "ok",
+        ldapGroupSyncLastRunProcessed: 7,
+        ldapGroupSyncLastRunGranted: 3,
+        ldapGroupSyncLastRunRevoked: 1,
+        ldapGroupSyncLastRunFailed: 1,
+        ldapGroupSyncLastRunSkipped: 2,
       },
     });
     expect(updated.ldapUrl).toBe(`ldaps://probe-${suffix}.invalid:636`);
@@ -215,9 +241,43 @@ describe("SsoConfig — ldap columns round-trip + defaults (Phase 193 D-03)", ()
     expect(updated.ldapFallbackToLocal).toBe(false);
     expect(updated.ldapAcceptCert).toContain("BEGIN CERTIFICATE");
     expect(updated.ldapSearchFilter).toBe(`(sAMAccountName={{username}})`);
+    expect(updated.ldapGroupSyncEnabled).toBe(true);
+    expect(updated.ldapGroupSyncIntervalMinutes).toBe(120);
+    expect(updated.ldapGroupSyncLastRunAt?.toISOString()).toBe("2026-12-28T12:00:00.000Z");
+    expect(updated.ldapGroupSyncLastRunStatus).toBe("ok");
+    expect(updated.ldapGroupSyncLastRunProcessed).toBe(7);
+    expect(updated.ldapGroupSyncLastRunGranted).toBe(3);
+    expect(updated.ldapGroupSyncLastRunRevoked).toBe(1);
+    expect(updated.ldapGroupSyncLastRunFailed).toBe(1);
+    expect(updated.ldapGroupSyncLastRunSkipped).toBe(2);
 
     // The provider column carries "ldap" (string column — the widened union).
     expect(updated.provider).toBe("ldap");
+  });
+});
+
+describe("IdentityProvider — ldapDn round-trip (Phase 286 D-03)", () => {
+  it("a fresh link has ldapDn null; create and update round-trip the DN", async () => {
+    const user = await createTestUser("ldapdn");
+    const suffix = uniqueSuffix();
+    const providerUserId = `ldap-dn-probe-${suffix}`;
+
+    const created = await prisma.identityProvider.create({
+      data: {
+        provider: "ldap",
+        providerUserId,
+        userId: user.id,
+      },
+    });
+    createdIdentityProviderIds.push(created.id);
+    expect(created.ldapDn).toBeNull();
+
+    const dn = `uid=probe-${suffix},ou=people,dc=test,dc=local`;
+    const updated = await prisma.identityProvider.update({
+      where: { id: created.id },
+      data: { ldapDn: dn },
+    });
+    expect(updated.ldapDn).toBe(dn);
   });
 });
 

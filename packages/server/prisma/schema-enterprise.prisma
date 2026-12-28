@@ -66,6 +66,17 @@ model SsoConfig {
   ldapUseTls            Boolean  @default(true) // STARTTLS upgrade on ldap:// URLs (ldaps:// ignores this — D-06)
   ldapAcceptCert        String?  @db.Text // custom CA PEM for certificate-validated TLS (D-08 — never rejectUnauthorized:false)
   ldapFallbackToLocal   Boolean  @default(true) // fall back to local auth when LDAP is unreachable/bind-fails (D-13)
+  // Phase 286 (LDAP-F01, D-01/D-02): additive scheduled LDAP group-sync
+  // config + last-run state. Default off, 60-minute interval, counters zero.
+  ldapGroupSyncEnabled             Boolean   @default(false)
+  ldapGroupSyncIntervalMinutes     Int       @default(60)
+  ldapGroupSyncLastRunAt           DateTime? // last completed run timestamp
+  ldapGroupSyncLastRunStatus       String? // "ok" | "partial" | "failed"
+  ldapGroupSyncLastRunProcessed    Int       @default(0)
+  ldapGroupSyncLastRunGranted      Int       @default(0)
+  ldapGroupSyncLastRunRevoked      Int       @default(0)
+  ldapGroupSyncLastRunFailed       Int       @default(0)
+  ldapGroupSyncLastRunSkipped      Int       @default(0)
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
@@ -102,6 +113,9 @@ model IdentityProvider {
   id             String   @id @default(uuid())
   provider       String // "saml" | "oidc" | "ldap" — Phase 193 adds the "ldap" value (string column, no constraint migration)
   providerUserId String // stable external subject identifier from the IdP
+  // Phase 286 (LDAP-F01, D-03): additive nullable LDAP user DN persisted at
+  // login; scheduled sync uses it and falls back to an escaped search when NULL.
+  ldapDn         String?
   userId         String
   createdAt      DateTime @default(now())
 
