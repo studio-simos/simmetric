@@ -58,7 +58,7 @@ const REDISTRIBUTED_HEADING = '## Redistributed binary components'
 const REDISTRIBUTED_SECTION = [
   REDISTRIBUTED_HEADING,
   '',
-  'The desktop bundles (`.deb`, AppImage and the Windows NSIS installer) redistribute the following binaries.',
+  'The desktop bundles (`.deb`, AppImage, the Windows NSIS installer and the macOS dmg/app) redistribute the following binaries.',
   'They are not npm packages, so the auto-generated dependency table below cannot',
   'list them; their licenses are recorded here. The jammy library closure is staged',
   'into both Linux artifacts (`stageRuntimeLibs`), not only on hosts that lack a soname.',
@@ -86,6 +86,14 @@ const REDISTRIBUTED_SECTION = [
   '| `@img/sharp-win32-x64` (Windows installer redistributes the win32 binary) | 0.35.6 | Apache-2.0 | https://www.npmjs.com/package/@img/sharp-win32-x64 |',
   '| `@lancedb/lancedb-win32-x64-msvc` (Windows installer redistributes the win32 binary) | 0.42.1 | Apache-2.0 | https://www.npmjs.com/package/@lancedb/lancedb-win32-x64-msvc |',
   '| `onnxruntime-node` (Windows installer redistributes the win32-x64 native binary) | 1.30.0 | MIT | https://www.npmjs.com/package/onnxruntime-node |',
+  '| PostgreSQL (EDB macOS binaries zip, `postgresql-19.0-3-osx-binaries.zip`) | 19.0-3 | PostgreSQL License | https://www.postgresql.org/ |',
+  '| pgvector (built from v0.8.7 source for macOS) | 0.8.7 | PostgreSQL License | https://github.com/pgvector/pgvector |',
+  '| Node.js (official darwin-arm64 tarball) | 26.13.1 | MIT, plus the third-party notices bundled in the tarball | https://nodejs.org/dist/v26.13.1/ |',
+  '| Node.js (official darwin-x64 tarball) | 26.13.1 | MIT, plus the third-party notices bundled in the tarball | https://nodejs.org/dist/v26.13.1/ |',
+  '| `@img/sharp-darwin-arm64` (macOS arm64 dmg/app redistributes the darwin-arm64 binary) | 0.35.6 | Apache-2.0 | https://www.npmjs.com/package/@img/sharp-darwin-arm64 |',
+  '| `@img/sharp-darwin-x64` (macOS x64 dmg/app redistributes the darwin-x64 binary) | 0.35.6 | Apache-2.0 | https://www.npmjs.com/package/@img/sharp-darwin-x64 |',
+  '| `@lancedb/lancedb-darwin-arm64` (macOS arm64 dmg/app redistributes the darwin-arm64 binary; arm64 only) | 0.42.1 | Apache-2.0 | https://www.npmjs.com/package/@lancedb/lancedb-darwin-arm64 |',
+  '| `onnxruntime-node` (macOS arm64 dmg/app redistributes the darwin-arm64 native binary; arm64 only) | 1.30.0 | MIT | https://www.npmjs.com/package/onnxruntime-node |',
   '',
   'PostgreSQL, pgvector and the client tools are redistributed under the',
   'PostgreSQL License (a permissive, BSD-style license). Node.js is MIT-licensed',
@@ -104,6 +112,15 @@ const REDISTRIBUTED_SECTION = [
   'license terms therefore apply to the embedded runtime. The win32 optional npm',
   'packages above are redistributed inside the Windows installer as their native',
   'win32-x64 binaries.',
+  '',
+  'On macOS, the dmg/apps redistribute the EDB PostgreSQL 19.0-3 macOS binaries',
+  '(thinned to the target architecture with `lipo -thin` and re-signed ad-hoc in',
+  'unsigned builds, or with the Developer ID identity on the signed path),',
+  'pgvector built from pinned v0.8.7 source, the Node.js darwin runtime, the',
+  'sharp darwin binaries and — arm64 only — the lancedb and onnxruntime darwin',
+  'binaries. The EDB bundled third-party license files (`server_license.txt` and',
+  '`commandlinetools_3rd_party_licenses.txt`) are retained inside the app\'s',
+  '`pg/` directory. macOS x64 does not ship onnxruntime or lancedb.',
   '',
 ].join('\n')
 
@@ -302,13 +319,18 @@ function renderAuditFile(rows, total, generatedAt) {
   lines.push('')
   lines.push('## Redistributed binary components (not npm packages)')
   lines.push('')
-  lines.push('The desktop bundles (`.deb`, AppImage and the Windows NSIS installer)')
-  lines.push('redistribute PostgreSQL 19.0, pgvector 0.8.7 and Node.js 26.13.1; the')
-  lines.push('Linux artifacts add the jammy compatibility libraries, while the Windows')
-  lines.push('installer adds the Microsoft Visual C++ runtime DLLs and the Microsoft')
-  lines.push('Edge WebView2 Runtime offline installer. They are not npm packages, so')
-  lines.push('the table below cannot enumerate them; versions, licenses and source')
-  lines.push('URLs are recorded in the "Redistributed binary components" section of')
+  lines.push('The desktop bundles (`.deb`, AppImage, the Windows NSIS installer and')
+  lines.push('the macOS dmg/apps) redistribute PostgreSQL 19.0, pgvector 0.8.7 and')
+  lines.push('Node.js 26.13.1; the Linux artifacts add the jammy compatibility')
+  lines.push('libraries, the Windows installer adds the Microsoft Visual C++ runtime')
+  lines.push('DLLs and the Microsoft Edge WebView2 Runtime offline installer, and the')
+  lines.push('macOS dmg/apps redistribute the EDB PostgreSQL 19.0-3 macOS binaries,')
+  lines.push('pgvector built from pinned v0.8.7 source, the Node.js darwin runtime,')
+  lines.push('the sharp darwin binaries and — arm64 only — the lancedb and')
+  lines.push('onnxruntime darwin binaries (macOS x64 does not ship onnxruntime or')
+  lines.push('lancedb). They are not npm packages, so the table below cannot')
+  lines.push('enumerate them; versions, licenses and source URLs are recorded in the')
+  lines.push('"Redistributed binary components" section of')
   lines.push('[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).')
   lines.push('')
   lines.push('| License | Package | Version(s) | Homepage | Author |')

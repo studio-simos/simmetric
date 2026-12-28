@@ -825,6 +825,73 @@ try {
       'PASS desktop documentation carries the three-platform matrix, dated PENDING macOS evidence and no destructive commands',
     );
   }
+
+  // ── Group 14: macOS redistributed-binary notices and English changelog ──
+  {
+    const generator = fs.readFileSync(
+      path.join(REPO_ROOT, 'scripts', 'generate-notices.cjs'),
+      'utf8',
+    );
+    const notices = fs.readFileSync(path.join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+    const audit = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'LICENSE_AUDIT.md'), 'utf8');
+    const changelog = fs.readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf8');
+
+    for (const term of [
+      'postgresql-19.0-3-osx-binaries',
+      'EDB macOS binaries',
+      'Node.js (official darwin-arm64 tarball)',
+      'Node.js (official darwin-x64 tarball)',
+      'pgvector (built from v0.8.7 source for macOS)',
+      '@img/sharp-darwin-arm64',
+      '@img/sharp-darwin-x64',
+      '@lancedb/lancedb-darwin-arm64',
+      'onnxruntime-node',
+      'arm64 only',
+      'server_license.txt',
+      'commandlinetools_3rd_party_licenses.txt',
+    ]) {
+      assert.ok(generator.includes(term), `generate-notices.cjs must list ${term}`);
+    }
+
+    for (const term of [
+      'postgresql-19.0-3-osx-binaries.zip',
+      '@img/sharp-darwin-arm64',
+      '@img/sharp-darwin-x64',
+      '@lancedb/lancedb-darwin-arm64',
+      'macOS x64 does not ship onnxruntime or lancedb',
+    ]) {
+      assert.ok(notices.includes(term), `THIRD_PARTY_NOTICES.md must carry ${term}`);
+    }
+
+    const auditFlat = audit.replace(/\s+/g, ' ');
+    assert.ok(
+      auditFlat.includes('macOS dmg/apps'),
+      'docs/LICENSE_AUDIT.md must mention the macOS dmg/apps bundles',
+    );
+    assert.ok(
+      auditFlat.includes('macOS x64 does not ship onnxruntime or lancedb'),
+      'docs/LICENSE_AUDIT.md must state the macOS arm64-only components',
+    );
+
+    const unreleasedStart = changelog.indexOf('## [Unreleased]');
+    const nextRelease = changelog.indexOf('\n## [', unreleasedStart + 1);
+    assert.ok(unreleasedStart !== -1 && nextRelease !== -1, 'CHANGELOG.md must carry [Unreleased]');
+    const unreleased = changelog.slice(unreleasedStart, nextRelease);
+    const bullets = unreleased.split('\n').filter((line) => line.startsWith('- '));
+    assert.ok(
+      bullets.some(
+        (line) => line.includes('macOS') && line.includes('DESK-03') && line.includes('DESK-04'),
+      ),
+      'CHANGELOG.md [Unreleased] must carry the macOS DESK-03/DESK-04 bullet',
+    );
+    assert.ok(
+      bullets.some((line) => line.includes('D-13') && line.includes('D-14')),
+      'CHANGELOG.md [Unreleased] must carry the folded D-13/D-14 bullet',
+    );
+    console.log(
+      'PASS macOS redistributed-binary notices, license audit and English changelog entries are present',
+    );
+  }
 } finally {
   for (const dir of fixtures) {
     fs.rmSync(dir, { recursive: true, force: true });
