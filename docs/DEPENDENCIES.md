@@ -165,12 +165,16 @@ catalog update touches `pnpm-workspace.yaml` + `pnpm-lock.yaml`.
 - **Release age:** the 24-hour policy applies to catalog entries too — pnpm
   enforces `minimumReleaseAge` when resolving the lockfile, and Renovate's
   npm rule applies to the catalog entry's npm datasource.
-- **Holds and literal exceptions:** the server-scoped holds (`ioredis`, `jsdom`,
-  `undici`, `@zilliz/milvus2-sdk-node`) stay literal in
-  `packages/server/package.json`, so their file-scoped `matchFileNames` hold
-  applies only while they stay literal. `vite` (widget and frontend) and the
-  frontend's `typescript: "~6.0.3"` pin also stay literal, as do workspace and
-  private plugin links/peers.
+- **Holds and literal exceptions:** the server-scoped holds — `ioredis ^5.11.1`,
+  `jsdom ^29.1.1`, `undici ^7.30.2`, `@zilliz/milvus2-sdk-node ^2.6.17` — stay
+  literal in `packages/server/package.json`, so their file-scoped
+  `matchFileNames` hold applies only while they stay literal. The divergent
+  majors that cannot share one default-catalog range stay literal too: widget
+  `ioredis ^6.2.0`, frontend `jsdom ^31.3.0`, collector
+  `@zilliz/milvus2-sdk-node ^3.0.12`. `vite` also diverges (frontend exact
+  `8.4.4`, widget `^8.4.4`) and stays literal in both consumers, as do the
+  frontend's `typescript: "~6.0.3"` pin and workspace/private plugin
+  links/peers.
 
 ## Accepted advisories
 

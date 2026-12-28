@@ -105,10 +105,13 @@ The default `catalog:` in `pnpm-workspace.yaml` holds **173 entries**; the six
 manifests reference shared ranges as `"catalog:"` and no named catalogs are
 used.
 
-- **Literal exceptions:** the server-scoped holds `ioredis`, `jsdom`, `undici`
-  and `@zilliz/milvus2-sdk-node`; `vite` (widget and frontend); the frontend's
-  `typescript ~6.0.3` minor pin; private sibling plugin links (`link:`/peer);
-  `workspace:*` seams.
+- **Literal exceptions:** the server-scoped holds `ioredis ^5.11.1`,
+  `jsdom ^29.1.1`, `undici ^7.30.2` and `@zilliz/milvus2-sdk-node ^2.6.17`; the
+  divergent major literals that cannot share one default-catalog range — widget
+  `ioredis ^6.2.0`, frontend `jsdom ^31.3.0`, collector
+  `@zilliz/milvus2-sdk-node ^3.0.12`; `vite`, which also diverges (frontend exact
+  `8.4.4`, widget `^8.4.4`); the frontend's `typescript ~6.0.3` minor pin;
+  private sibling plugin links (`link:`/peer); `workspace:*` seams.
 - **Safe unification:** `i18next` is unified to `^26.7.2` (widget and frontend
   already resolved `26.7.2`).
 - **Lockfile stability:** `pnpm-lock.yaml` was regenerated only through
