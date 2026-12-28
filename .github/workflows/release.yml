@@ -594,6 +594,180 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # ─────────────────────────────────────────────────────────────
+  # 6. macOS desktop bundle (arm64 + x64) → GitHub Release asset
+  # ─────────────────────────────────────────────────────────────
+  # Tag-only release workflow: this job never runs on pull_request or fork
+  # runs. Apple Developer ID signing and notarization credentials live in the
+  # protected `macos-signing` environment; without them the bundle is built
+  # unsigned and explicitly labelled UNSIGNED-macos-<arch>.txt (D-06, D-09).
+  # Tauri signs Contents/MacOS and externalBin but not Contents/Resources, so
+  # the signed path pre-signs every Resources Mach-O inside-out before build.
+  tauri-bundles-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    needs: [github-release, audit-prod]
+    environment: macos-signing
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      # Rehome Rust source paths: verify-bundle refuses /Users/runner/work
+      # build paths inside the runtime.
+      RUSTFLAGS: '--remap-path-prefix=/Users/runner=/build'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4
+        # version is sourced from package.json `packageManager` (corepack).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - name: Set up Rust toolchain (wasm + the Tauri shell)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      - run: pnpm --filter @simmetric-chat/shared build
+      - run: pnpm --filter @simmetric-chat/wasm-core-node build
+      - run: pnpm build
+      - name: Stage and prune the macOS ${{ matrix.arch }} payload
+        run: node scripts/tauri/prepare-desktop.cjs --target macos-${{ matrix.arch }}
+      - name: Clean any cached bundle output before building
+        shell: bash
+        # The rust-cache restores `target/`; a stale bundle must never be
+        # published as if it were built from this tag.
+        run: rm -rf src-tauri/target/release/bundle
+      - name: Build the macOS app and dmg with the conditional signing hook
+        id: macos-build
+        shell: bash
+        env:
+          # Apple signing/notarization secrets are mapped ONLY in this tag-only
+          # release job's build step, under the protected macos-signing
+          # environment. Never echoed, never written to artifacts.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          NOTARY_API=0
+          if [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ] && [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+            NOTARY_API=1
+          fi
+          NOTARY_ID=0
+          if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            NOTARY_ID=1
+          fi
+          SIGNED=0
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            if [ "$NOTARY_API" = 1 ] || [ "$NOTARY_ID" = 1 ]; then
+              SIGNED=1
+            fi
+          fi
+          KEYCHAIN="$RUNNER_TEMP/simmetric-signing.keychain-db"
+          CERT_P12="$RUNNER_TEMP/simmetric-signing.p12"
+          cleanup() {
+            rm -f "$CERT_P12" "$RUNNER_TEMP/tauri-signing-macos.conf.json"
+            security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          if [ "$SIGNED" = 1 ]; then
+            echo "signing=signed" >> "$GITHUB_OUTPUT"
+            echo "MACOS_SIGNING=enabled"
+            # Import the base64 p12 into a temporary keychain (mode 0600 cert,
+            # keychain removed in the EXIT trap). Never echo secret material.
+            ( umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12" )
+            security create-keychain -p "" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "" "$KEYCHAIN"
+            security import "$CERT_P12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN" >/dev/null
+            security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+            security find-identity -v -p codesigning "$KEYCHAIN"
+            # Inside-out: dylibs/.node bundles first, executables after with
+            # entitlements; any non-zero codesign fails closed before build.
+            node scripts/tauri/sign-macos-resources.cjs \
+              --identity "$APPLE_SIGNING_IDENTITY" \
+              --entitlements src-tauri/Entitlements.plist \
+              --runtime src-tauri/runtime
+            pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles dmg,app
+          else
+            echo "signing=unsigned" >> "$GITHUB_OUTPUT"
+            echo "MACOS_SIGNING=unsigned"
+            pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles dmg,app
+          fi
+      - name: Assert the app and dmg carry the release version, then gate the bundle
+        shell: bash
+        env:
+          SIGNING: ${{ steps.macos-build.outputs.signing }}
+          VERSION: ${{ needs.github-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP="src-tauri/target/release/bundle/macos/Simmetric Chat.app"
+          PLIST_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
+          if [ "$PLIST_VERSION" != "$VERSION" ]; then
+            echo "::error::Info.plist version $PLIST_VERSION does not match the release version $VERSION"
+            exit 1
+          fi
+          DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)
+          case "$(basename "$DMG")" in
+            *"$VERSION"*) echo "dmg $(basename "$DMG") carries the release version $VERSION" ;;
+            *) echo "::error::$(basename "$DMG") does not carry the release version $VERSION"; exit 1 ;;
+          esac
+          if [ "$SIGNING" != "signed" ]; then
+            printf '%s\n' \
+              "UNSIGNED: this macOS bundle was built without Apple Developer ID signing credentials." \
+              "Configure the protected macos-signing environment secrets to sign it." \
+              > src-tauri/target/release/bundle/dmg/UNSIGNED.txt
+          fi
+          node scripts/tauri/verify-bundle.cjs --platform macos --arch ${{ matrix.arch }}
+      - name: Stage the dmg, label unsigned builds and write checksums
+        shell: bash
+        env:
+          SIGNING: ${{ steps.macos-build.outputs.signing }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/dmg/*.dmg dist/
+          if [ "$SIGNING" != "signed" ]; then
+            cp src-tauri/target/release/bundle/dmg/UNSIGNED.txt "dist/UNSIGNED-macos-${{ matrix.arch }}.txt"
+            echo "ARTIFACT_LABEL=unsigned"
+          else
+            echo "ARTIFACT_LABEL=signed"
+          fi
+          cd dist
+          for f in *.dmg; do
+            safe=$(printf '%s' "$f" | tr ' ' '.')
+            [ "$f" = "$safe" ] || mv -- "$f" "$safe"
+          done
+          sha256sum *.dmg > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: tauri-macos-bundles-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS
+            dist/UNSIGNED-macos-*.txt
+          if-no-files-found: error
+
   # Write-scope publish job: it downloads the built bundles and only uploads
   # them. The build jobs above run checkout/install/build with `contents: read`,
   # preserving the repo's read-only-cannot-publish invariant.
@@ -602,7 +776,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-    needs: [github-release, tauri-bundles, tauri-bundles-windows]
+    needs: [github-release, tauri-bundles, tauri-bundles-windows, tauri-bundles-macos]
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
@@ -612,17 +786,45 @@ jobs:
         with:
           name: tauri-windows-bundles
           path: dist-windows
-      - name: Stage both platforms and combine the checksums
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: tauri-macos-bundles-arm64
+          path: dist-macos-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: tauri-macos-bundles-x64
+          path: dist-macos-x64
+      - name: Stage all platforms, merge unsigned labels and combine the checksums
         run: |
           set -euo pipefail
           mkdir -p dist
           cp dist-linux/*.deb dist-linux/*.AppImage dist/
           cp dist-windows/*.exe dist/
+          cp dist-macos-arm64/*.dmg dist-macos-x64/*.dmg dist/
+          # Merge every platform's unsigned label into one deterministic file
+          # with platform-headed sections so no label overwrites another.
+          : > dist/UNSIGNED.txt
           if [ -f dist-windows/UNSIGNED.txt ]; then
-            cp dist-windows/UNSIGNED.txt dist/
+            {
+              printf '%s\n' '# Windows'
+              cat dist-windows/UNSIGNED.txt
+              printf '\n'
+            } >> dist/UNSIGNED.txt
+          fi
+          for arch in arm64 x64; do
+            if [ -f "dist-macos-${arch}/UNSIGNED-macos-${arch}.txt" ]; then
+              {
+                printf '# macOS %s\n' "$arch"
+                cat "dist-macos-${arch}/UNSIGNED-macos-${arch}.txt"
+                printf '\n'
+              } >> dist/UNSIGNED.txt
+            fi
+          done
+          if [ ! -s dist/UNSIGNED.txt ]; then
+            rm -f dist/UNSIGNED.txt
           fi
           cd dist
-          sha256sum *.deb *.AppImage *.exe > SHA256SUMS
+          sha256sum *.deb *.AppImage *.exe *.dmg > SHA256SUMS
           if [ -f UNSIGNED.txt ]; then
             sha256sum UNSIGNED.txt >> SHA256SUMS
           fi
@@ -634,9 +836,9 @@ jobs:
           # This job has no checkout (it only downloads the artifacts), so `gh`
           # cannot infer the repository from a git remote — pass it explicitly.
           # UNSIGNED.txt is uploaded when present so the default unsigned Windows
-          # installer is labelled on the release page (D-10).
+          # and macOS bundles are labelled on the release page (D-10).
           if [ -f dist/UNSIGNED.txt ]; then
-            gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/*.exe dist/UNSIGNED.txt dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/*.exe dist/*.dmg dist/UNSIGNED.txt dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/*.exe dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" dist/*.deb dist/*.AppImage dist/*.exe dist/*.dmg dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
           fi

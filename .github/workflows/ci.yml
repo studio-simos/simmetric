@@ -1600,6 +1600,152 @@ jobs:
       - name: Clean-machine smoke — silent install, launch, health, pgvector and orderly shutdown
         run: node scripts/tauri/smoke-desktop-windows.cjs --bundle-dir dist
 
+  # Phase 285 (DESK-03, D-06, D-07, D-09, D-10): macOS native targets in a
+  # path-filtered matrix — arm64 on macos-latest, x64 on macos-15-intel
+  # (the old Intel label is retired, and macos-latest is arm64). Builds and
+  # gates the dmg/app on its own runner; the smoke job below runs the clean-machine
+  # harness on a FRESH runner that only downloads the artifact.
+  # No signing secret is referenced here: Apple Developer ID signing and
+  # notarization live only in the tag-only release workflow under the
+  # protected macos-signing environment.
+  tauri-build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    needs: [lint-and-typecheck, changes]
+    if: needs.changes.outputs.tauri == 'true'
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      # Rehome Rust source paths: verify-bundle refuses /Users/runner/work
+      # build paths inside the runtime.
+      RUSTFLAGS: '--remap-path-prefix=/Users/runner=/build'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4
+        # version is sourced from package.json `packageManager` (corepack).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - name: Set up Rust toolchain (wasm + the Tauri shell)
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+      - name: Install wasm-pack (pinned 0.15.1)
+        run: cargo install wasm-pack --version 0.15.1 --locked
+      - run: pnpm --filter @simmetric-chat/shared build
+      - run: pnpm --filter @simmetric-chat/wasm-core-node build
+      - run: pnpm build
+      - name: Free disk headroom
+        shell: bash
+        # macOS arm64 runners ship with little free disk; remove simulators and
+        # report the remaining space before the release/dmg assembly.
+        run: |
+          df -h
+          xcrun simctl delete all >/dev/null 2>&1 || true
+      - name: Stage and prune the macOS ${{ matrix.arch }} payload
+        # Must run BEFORE cargo test: tauri-build validates the externalBin
+        # sidecar (`binaries/simmetric-node-<triple>`) and the resources at
+        # build.rs time, and prepare-desktop stages them.
+        run: node scripts/tauri/prepare-desktop.cjs --target macos-${{ matrix.arch }}
+      - name: Rust tests (native macOS)
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Clean any cached bundle output before building
+        shell: bash
+        # The rust-cache restores `target/`, including a previous `bundle/` —
+        # a stale bundle must never be reused as this run's artifact.
+        run: rm -rf src-tauri/target/release/bundle
+      - name: Build the macOS app and dmg
+        shell: bash
+        run: pnpm tauri build --config '{"build":{"beforeBuildCommand":"true"}}' --bundles dmg,app
+      - name: Label the unsigned CI build and gate the bundle
+        shell: bash
+        # CI builds are unsigned (no Apple secrets in ci.yml); the label sits
+        # beside the dmg, the exact path verify-bundle checks on the unsigned
+        # path.
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            "UNSIGNED: this macOS bundle was built by CI without code signing credentials." \
+            "Signed releases are produced only by the tag-only tauri-bundles-macos job." \
+            > src-tauri/target/release/bundle/dmg/UNSIGNED.txt
+          node scripts/tauri/verify-bundle.cjs --platform macos --arch ${{ matrix.arch }}
+      - name: Assert the app and dmg carry the package version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          APP="src-tauri/target/release/bundle/macos/Simmetric Chat.app"
+          PLIST_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
+          if [ "$PLIST_VERSION" != "$VERSION" ]; then
+            echo "::error::Info.plist version $PLIST_VERSION does not match package version $VERSION"
+            exit 1
+          fi
+          DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)
+          case "$(basename "$DMG")" in
+            *"$VERSION"*) echo "dmg $(basename "$DMG") carries version $VERSION" ;;
+            *) echo "::error::$(basename "$DMG") does not carry the package version $VERSION"; exit 1 ;;
+          esac
+      - name: Stage the dmg, unsigned label and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/dmg/*.dmg dist/
+          cp src-tauri/target/release/bundle/dmg/UNSIGNED.txt "dist/UNSIGNED-macos-${{ matrix.arch }}.txt"
+          cd dist
+          for f in *.dmg; do
+            safe=$(printf '%s' "$f" | tr ' ' '.')
+            [ "$f" = "$safe" ] || mv -- "$f" "$safe"
+          done
+          sha256sum *.dmg > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: tauri-macos-bundles-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS
+            dist/UNSIGNED-macos-*.txt
+          if-no-files-found: error
+
+  tauri-smoke-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    # `changes` is listed in needs because a job's `needs` context only holds
+    # its DIRECT dependencies; without it `needs.changes.outputs.tauri` would
+    # be empty and the guard would always skip the job.
+    needs: [changes, tauri-build-macos]
+    if: needs.changes.outputs.tauri == 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: tauri-macos-bundles-${{ matrix.arch }}
+          path: dist
+      - name: Clean-machine smoke — dmg mount, launch, health, pgvector and orderly shutdown
+        run: node scripts/tauri/smoke-desktop-macos.cjs --bundle-dir dist --arch ${{ matrix.arch }}
+
   # license-keygen job REMOVED (quick 260831-sqr CI fix): it referenced the
   # gitignored license-tools/ directory (never present on a CI runner → the
   # `cd license-tools && npm install` step could only fail) and its contract

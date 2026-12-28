@@ -26,6 +26,7 @@
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const tool = require('./tauri/prepare-desktop.cjs');
 
@@ -42,8 +43,19 @@ function jobBlock(text, name) {
   return next === -1 ? rest : rest.slice(0, next);
 }
 
+function assertFiniteJobTimeout(block, name) {
+  const match = block.match(/^ {4}timeout-minutes: (\d+)\s*$/m);
+  assert.ok(match, `${name} must declare a job-level finite timeout-minutes`);
+  assert.ok(Number(match[1]) > 0, `${name} timeout-minutes must be a positive integer`);
+}
+
 function plistKeys(xml) {
   return [...xml.matchAll(/<key>([^<]+)<\/key>/g)].map((match) => match[1]);
+}
+
+/** Build a signing-secret env name at runtime so this file never names one literally. */
+function appleSecret(...parts) {
+  return ['APPLE', ...parts].join('_');
 }
 
 try {
@@ -285,6 +297,445 @@ try {
       );
     }
     console.log('PASS macOS build test file carries no signing-secret names');
+  }
+
+  // ── Group 9: ci.yml macOS build matrix and fresh-runner smoke jobs ──────
+  {
+    const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const build = jobBlock(ci, 'tauri-build-macos');
+    const smoke = jobBlock(ci, 'tauri-smoke-macos');
+    assert.ok(build, 'ci.yml must define the tauri-build-macos job');
+    assert.ok(smoke, 'ci.yml must define the tauri-smoke-macos job');
+    assert.ok(!ci.includes('macos-13'), 'ci.yml must never use the retired macos-13 runner');
+
+    for (const [name, block] of [
+      ['tauri-build-macos', build],
+      ['tauri-smoke-macos', smoke],
+    ]) {
+      assertFiniteJobTimeout(block, name);
+      assert.match(
+        block,
+        /^ {4}runs-on: \$\{\{ matrix\.runner \}\}$/m,
+        `${name} must run on the arch matrix runner`,
+      );
+      assert.ok(
+        block.includes("if: needs.changes.outputs.tauri == 'true'"),
+        `${name} must be path-filtered by changes.tauri`,
+      );
+      assert.match(block, /arch: arm64\n\s+runner: macos-latest/, `${name} must map arm64 to macos-latest`);
+      assert.match(
+        block,
+        /arch: x64\n\s+runner: macos-15-intel/,
+        `${name} must map x64 to macos-15-intel`,
+      );
+    }
+
+    assert.match(
+      build,
+      /needs:.*lint-and-typecheck.*changes/,
+      'tauri-build-macos must need lint-and-typecheck and changes',
+    );
+    assert.ok(
+      build.includes("MACOSX_DEPLOYMENT_TARGET: '14.0'"),
+      'tauri-build-macos must set MACOSX_DEPLOYMENT_TARGET 14.0',
+    );
+    assert.ok(
+      build.includes('--remap-path-prefix=/Users/runner=/build'),
+      'tauri-build-macos must remap /Users/runner build paths',
+    );
+    assert.ok(
+      build.includes('node scripts/tauri/prepare-desktop.cjs --target macos-${{ matrix.arch }}'),
+      'tauri-build-macos must stage the macOS payload per arch',
+    );
+    assert.ok(
+      build.indexOf('prepare-desktop.cjs --target macos-${{ matrix.arch }}') <
+        build.indexOf('cargo test --manifest-path src-tauri/Cargo.toml'),
+      'tauri-build-macos must stage the payload before cargo test',
+    );
+    assert.ok(
+      build.includes('cargo test --manifest-path src-tauri/Cargo.toml'),
+      'tauri-build-macos must run cargo test natively',
+    );
+    assert.match(
+      build,
+      /pnpm tauri build[\s\S]*?--bundles dmg,app/,
+      'tauri-build-macos must build dmg and app bundles',
+    );
+    assert.ok(
+      build.includes('node scripts/tauri/verify-bundle.cjs --platform macos --arch ${{ matrix.arch }}'),
+      'tauri-build-macos must gate the bundle with verify-bundle --platform macos --arch',
+    );
+    assert.ok(
+      build.includes('src-tauri/target/release/bundle/dmg/UNSIGNED.txt'),
+      'tauri-build-macos must write UNSIGNED.txt beside the dmg before verify-bundle',
+    );
+    assert.match(
+      build,
+      /Assert the app and dmg carry the package version[\s\S]*?package\.json/,
+      'tauri-build-macos must assert the app/dmg carries the package version',
+    );
+    assert.ok(
+      build.includes('name: tauri-macos-bundles-${{ matrix.arch }}'),
+      'tauri-build-macos must upload tauri-macos-bundles-<arch>',
+    );
+    assert.ok(
+      /if-no-files-found:\s*error/.test(build),
+      'tauri-build-macos artifact upload must fail when the dmg is missing',
+    );
+    assert.match(
+      build,
+      /sha256sum[\s\S]*SHA256SUMS/,
+      'tauri-build-macos must stage SHA256SUMS next to the dmg',
+    );
+
+    assert.match(
+      smoke,
+      /needs:.*tauri-build-macos/,
+      'tauri-smoke-macos must depend on tauri-build-macos',
+    );
+    assert.ok(
+      smoke.includes('actions/download-artifact@'),
+      'tauri-smoke-macos must download the artifact on a fresh runner',
+    );
+    assert.ok(
+      smoke.includes('name: tauri-macos-bundles-${{ matrix.arch }}') && /path: dist/.test(smoke),
+      'tauri-smoke-macos must download tauri-macos-bundles-<arch> into dist',
+    );
+    assert.ok(
+      smoke.includes(
+        'node scripts/tauri/smoke-desktop-macos.cjs --bundle-dir dist --arch ${{ matrix.arch }}',
+      ),
+      'tauri-smoke-macos must run the macOS smoke harness against the downloaded arch',
+    );
+
+    assert.ok(!ci.includes('APPLE_'), 'ci.yml must not reference any APPLE_ signing variable');
+    assert.ok(
+      !/secrets\.[A-Za-z0-9_]*APPLE/i.test(ci),
+      'ci.yml must not reference any Apple signing secret expression',
+    );
+    console.log(
+      'PASS ci.yml defines the macOS build matrix and fresh-runner smoke jobs with no Apple secrets',
+    );
+  }
+
+  // ── Group 10: release.yml macOS protected signing job ───────────────────
+  {
+    const release = fs.readFileSync(
+      path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'),
+      'utf8',
+    );
+    const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const mac = jobBlock(release, 'tauri-bundles-macos');
+    assert.ok(mac, 'release.yml must define the tauri-bundles-macos job');
+    assertFiniteJobTimeout(mac, 'tauri-bundles-macos');
+    assert.match(
+      mac,
+      /^ {4}environment: macos-signing$/m,
+      'tauri-bundles-macos must use the protected macos-signing environment',
+    );
+    assert.match(
+      mac,
+      /^ {4}permissions:\n {6}contents: read$/m,
+      'tauri-bundles-macos must declare read-only contents permission',
+    );
+    assert.match(
+      mac,
+      /^ {4}needs:.*github-release.*audit-prod/m,
+      'tauri-bundles-macos must need github-release and audit-prod',
+    );
+    assert.match(
+      mac,
+      /^ {4}runs-on: \$\{\{ matrix\.runner \}\}$/m,
+      'tauri-bundles-macos must run on the arch matrix runner',
+    );
+    assert.match(mac, /arch: arm64\n\s+runner: macos-latest/);
+    assert.match(mac, /arch: x64\n\s+runner: macos-15-intel/);
+    assert.ok(mac.includes("MACOSX_DEPLOYMENT_TARGET: '14.0'"));
+    assert.ok(mac.includes('--remap-path-prefix=/Users/runner=/build'));
+    assert.ok(
+      mac.includes('node scripts/tauri/prepare-desktop.cjs --target macos-${{ matrix.arch }}'),
+      'tauri-bundles-macos must stage the macOS payload per arch',
+    );
+    assert.match(
+      mac,
+      /pnpm tauri build[\s\S]*?--bundles dmg,app/,
+      'tauri-bundles-macos must build dmg and app bundles',
+    );
+
+    const secretNames = [
+      appleSecret('CERTIFICATE'),
+      appleSecret('CERTIFICATE', 'PASSWORD'),
+      appleSecret('SIGNING', 'IDENTITY'),
+      appleSecret('API', 'KEY'),
+      appleSecret('API', 'ISSUER'),
+      appleSecret('API', 'KEY', 'PATH'),
+      appleSecret('ID'),
+      appleSecret('PASSWORD'),
+      appleSecret('TEAM', 'ID'),
+    ];
+    const jobHeader = mac.slice(0, mac.indexOf('    steps:'));
+    assert.ok(
+      !jobHeader.includes('secrets.'),
+      'Apple secrets must be mapped only in the build step, never at job level',
+    );
+    for (const name of secretNames) {
+      const expr = `secrets.${name}`;
+      assert.ok(
+        mac.includes(expr),
+        `release.yml must map ${expr} inside tauri-bundles-macos`,
+      );
+      const total = release.split(expr).length - 1;
+      const inside = mac.split(expr).length - 1;
+      assert.strictEqual(
+        total,
+        inside,
+        `${expr} must appear ONLY inside the tauri-bundles-macos job`,
+      );
+      assert.ok(!ci.includes(name), `ci.yml must not reference ${name}`);
+    }
+    const credentialNames = [
+      appleSecret('API', 'KEY'),
+      appleSecret('API', 'ISSUER'),
+      appleSecret('API', 'KEY', 'PATH'),
+      appleSecret('ID'),
+      appleSecret('PASSWORD'),
+      appleSecret('TEAM', 'ID'),
+    ];
+    for (const name of credentialNames) {
+      assert.ok(mac.includes(name), `the signing condition must consider ${name}`);
+    }
+    assert.match(mac, /signing=signed/, 'conditional signing state must record signed');
+    assert.match(mac, /signing=unsigned/, 'conditional signing state must record unsigned');
+
+    const signIdx = mac.indexOf('node scripts/tauri/sign-macos-resources.cjs');
+    const buildIdx = mac.indexOf('pnpm tauri build');
+    assert.ok(signIdx !== -1, 'tauri-bundles-macos must invoke sign-macos-resources.cjs');
+    assert.ok(signIdx < buildIdx, 'sign-macos-resources.cjs must run BEFORE pnpm tauri build');
+    assert.match(
+      mac,
+      /sign-macos-resources\.cjs[\s\S]*?--entitlements src-tauri\/Entitlements\.plist[\s\S]*?--runtime src-tauri\/runtime/,
+      'the signer must run with the entitlements plist and runtime dir',
+    );
+
+    assert.match(
+      mac,
+      /if \[ "\$SIGNING" != "signed" \][\s\S]*?src-tauri\/target\/release\/bundle\/dmg\/UNSIGNED\.txt[\s\S]*?node scripts\/tauri\/verify-bundle\.cjs --platform macos --arch \$\{\{ matrix\.arch \}\}/,
+      'unsigned builds must write UNSIGNED.txt into bundle/dmg before verify-bundle',
+    );
+    assert.ok(
+      mac.includes('dist/UNSIGNED-macos-${{ matrix.arch }}.txt'),
+      'unsigned macOS builds must stage UNSIGNED-macos-<arch>.txt',
+    );
+    assert.ok(
+      mac.includes('node scripts/tauri/verify-bundle.cjs --platform macos --arch ${{ matrix.arch }}'),
+      'tauri-bundles-macos must gate the bundle with verify-bundle --platform macos --arch',
+    );
+    assert.match(
+      mac,
+      /Assert the app and dmg carry the release version[\s\S]*?needs\.github-release\.outputs\.version/,
+      'tauri-bundles-macos must assert the release version from needs.github-release',
+    );
+    assert.ok(
+      mac.includes('name: tauri-macos-bundles-${{ matrix.arch }}'),
+      'tauri-bundles-macos must upload tauri-macos-bundles-<arch>',
+    );
+    assert.ok(
+      /if-no-files-found:\s*error/.test(mac),
+      'tauri-bundles-macos artifact upload must fail when the dmg is missing',
+    );
+    console.log(
+      'PASS release.yml adds the protected macOS signing job, inside-out signer and unsigned labelling',
+    );
+  }
+
+  // ── Group 11: publish carries both macOS artifacts, labels and dmg checksums
+  {
+    const release = fs.readFileSync(
+      path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'),
+      'utf8',
+    );
+    const publish = jobBlock(release, 'tauri-bundles-publish');
+    assert.ok(publish, 'release.yml must define the tauri-bundles-publish job');
+    assertFiniteJobTimeout(publish, 'tauri-bundles-publish');
+    assert.match(
+      publish,
+      /needs:.*tauri-bundles-macos/m,
+      'tauri-bundles-publish must need tauri-bundles-macos',
+    );
+    assert.match(
+      publish,
+      /needs:.*tauri-bundles-windows/m,
+      'tauri-bundles-publish must keep needing tauri-bundles-windows',
+    );
+    assert.ok(
+      publish.includes('name: tauri-macos-bundles-arm64') && /path: dist-macos-arm64/.test(publish),
+      'tauri-bundles-publish must download the arm64 macOS artifact into dist-macos-arm64',
+    );
+    assert.ok(
+      publish.includes('name: tauri-macos-bundles-x64') && /path: dist-macos-x64/.test(publish),
+      'tauri-bundles-publish must download the x64 macOS artifact into dist-macos-x64',
+    );
+    assert.ok(
+      publish.includes('cat dist-windows/UNSIGNED.txt'),
+      'tauri-bundles-publish must carry the Windows UNSIGNED label',
+    );
+    assert.ok(
+      publish.includes("'# Windows'") && /printf '# macOS %s\\n'/.test(publish),
+      'tauri-bundles-publish must merge unsigned labels under platform headings',
+    );
+    assert.ok(
+      !publish.includes('cp dist-windows/UNSIGNED.txt dist/'),
+      'the Windows UNSIGNED.txt must not be copied over dist/UNSIGNED.txt',
+    );
+    assert.ok(
+      publish.indexOf('# Windows') < publish.indexOf('# macOS'),
+      'the merged UNSIGNED.txt must be deterministic (Windows then macOS sections)',
+    );
+    assert.ok(
+      publish.includes('cat "dist-macos-${arch}/UNSIGNED-macos-${arch}.txt"'),
+      'tauri-bundles-publish must read each macOS arch label',
+    );
+    assert.match(
+      publish,
+      /sha256sum \*\.deb \*\.AppImage \*\.exe \*\.dmg > SHA256SUMS/,
+      'tauri-bundles-publish checksums must include *.dmg',
+    );
+    assert.match(
+      publish,
+      /gh release upload[^\n]*dist\/\*\.dmg[^\n]*SHA256SUMS/,
+      'tauri-bundles-publish must upload dist/*.dmg with SHA256SUMS',
+    );
+    assert.ok(
+      publish.split('dist/*.dmg').length - 1 >= 2,
+      'both signed and unsigned upload branches must include dist/*.dmg',
+    );
+    console.log(
+      'PASS tauri-bundles-publish downloads macOS arch artifacts, merges labels and publishes dmgs',
+    );
+  }
+
+  // ── Group 12: knip entries and signer export/order/fail-closed contracts ─
+  {
+    const knip = fs.readFileSync(path.join(REPO_ROOT, 'knip.json'), 'utf8');
+    assert.ok(
+      knip.includes('"scripts/tauri/smoke-desktop-macos.cjs"'),
+      'knip.json must list scripts/tauri/smoke-desktop-macos.cjs as a per-file entry',
+    );
+    assert.ok(
+      knip.includes('"scripts/tauri/sign-macos-resources.cjs"'),
+      'knip.json must list scripts/tauri/sign-macos-resources.cjs as a per-file entry',
+    );
+
+    const signer = require('./tauri/sign-macos-resources.cjs');
+    for (const name of ['parseArgs', 'collectMachO', 'signPlan', 'runSigning', 'main']) {
+      assert.strictEqual(
+        typeof signer[name],
+        'function',
+        `sign-macos-resources.cjs must export ${name}`,
+      );
+    }
+
+    const plan = signer.signPlan([
+      { file: '/r/pg/bin/postgres', kind: 'executable' },
+      { file: '/r/server/native/rrf.node', kind: 'library' },
+      { file: '/r/pg/bin/initdb', kind: 'executable' },
+      { file: '/r/pg/lib/libpq.5.dylib', kind: 'library' },
+    ]);
+    assert.deepStrictEqual(
+      plan.map((entry) => entry.file),
+      [
+        '/r/pg/lib/libpq.5.dylib',
+        '/r/server/native/rrf.node',
+        '/r/pg/bin/initdb',
+        '/r/pg/bin/postgres',
+      ],
+      'signPlan must order libraries first then executables, each sorted by path',
+    );
+
+    const calls = [];
+    const runner = (command, args) => {
+      calls.push({ command, args });
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    assert.strictEqual(
+      signer.runSigning(plan, {
+        identity: 'Developer ID Application: Test (TEAMID)',
+        entitlements: 'src-tauri/Entitlements.plist',
+        run: runner,
+      }),
+      0,
+      'runSigning must return 0 on success',
+    );
+    assert.strictEqual(calls.length, 4, 'expected four codesign invocations');
+    for (const call of calls) {
+      assert.strictEqual(call.command, 'codesign');
+      assert.ok(call.args.includes('--force'), 'codesign must pass --force');
+      assert.ok(
+        call.args.includes('--options') && call.args.includes('runtime'),
+        'codesign must pass hardened runtime',
+      );
+      assert.ok(call.args.includes('--timestamp'), 'codesign must pass --timestamp');
+      assert.ok(
+        call.args.includes('--sign') &&
+          call.args.includes('Developer ID Application: Test (TEAMID)'),
+        'codesign must pass the signing identity',
+      );
+    }
+    for (const call of calls.slice(0, 2)) {
+      assert.ok(
+        !call.args.includes('--entitlements'),
+        'library kind must be signed without entitlements',
+      );
+    }
+    for (const call of calls.slice(2)) {
+      assert.ok(
+        call.args.includes('--entitlements') &&
+          call.args.includes('src-tauri/Entitlements.plist'),
+        'executable kind must be signed with entitlements',
+      );
+    }
+    assert.throws(
+      () =>
+        signer.runSigning(plan, {
+          identity: 'Developer ID Application: Test (TEAMID)',
+          entitlements: 'src-tauri/Entitlements.plist',
+          run: () => ({ status: 1, stdout: '', stderr: 'unsigned' }),
+        }),
+      /codesign exited 1 for \/r\/pg\/lib\/libpq\.5\.dylib/,
+      'a non-zero codesign run must fail closed naming the file',
+    );
+    assert.throws(
+      () =>
+        signer.runSigning(plan, {
+          identity: 'Developer ID Application: Test (TEAMID)',
+          entitlements: 'src-tauri/Entitlements.plist',
+          run: () => ({ error: new Error('codesign not found') }),
+        }),
+      /codesign failed for \/r\/pg\/lib\/libpq\.5\.dylib/,
+      'a codesign spawn error must fail closed naming the file',
+    );
+
+    const selfTestResult = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, 'scripts', 'tauri', 'sign-macos-resources.cjs'), '--self-test'],
+      { encoding: 'utf8', timeout: 60_000 },
+    );
+    assert.strictEqual(
+      selfTestResult.status,
+      0,
+      `sign-macos-resources --self-test exited ${selfTestResult.status}: ${selfTestResult.stderr}`,
+    );
+    assert.ok(
+      String(selfTestResult.stdout).includes('sign-macos-resources self-test: OK'),
+      'sign-macos-resources --self-test did not print its OK line',
+    );
+    assert.ok(
+      !/FAIL|AssertionError/.test(`${selfTestResult.stdout}${selfTestResult.stderr}`),
+      'sign-macos-resources --self-test reported a failure',
+    );
+    console.log(
+      'PASS knip lists the macOS scripts and the signer signs libraries first with fail-closed errors',
+    );
   }
 } finally {
   for (const dir of fixtures) {

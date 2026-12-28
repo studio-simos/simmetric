@@ -183,6 +183,16 @@
       // --no-config-hints because knip traces the harness through that
       // self-test and would otherwise emit a non-actionable "remove" hint.
       "scripts/tauri/smoke-desktop-windows.cjs",
+      // Phase 285 (DESK-03, D-06, D-09): the macOS clean-machine smoke harness
+      // is a CLI entry point under `scripts/tauri/` invoked by ci.yml
+      // (`tauri-smoke-macos`) and not imported by any entry; its exports are
+      // consumed only by its sibling self-test. Per-file, never a glob.
+      "scripts/tauri/smoke-desktop-macos.cjs",
+      // Phase 285 (DESK-03, D-06, D-07): the inside-out Developer ID signer is
+      // a CLI entry point invoked only by the tag-only release.yml job
+      // `tauri-bundles-macos`; its exports are consumed only by
+      // scripts/tauri-macos-build.test.cjs. Per-file, never a glob.
+      "scripts/tauri/sign-macos-resources.cjs",
       // Phase 265: check-doc-artifacts.cjs is a zero-dependency CLI gate under
       // `scripts/tauri/` (the `scripts/*` entry glob does not reach it). It
       // reads built bundle artifacts and is never imported, so knip flags it
