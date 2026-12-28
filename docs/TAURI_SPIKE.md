@@ -265,20 +265,36 @@ non-target architecture.
 
 ### Static evidence and pure tests (executed locally on this Linux host, 2026-12-28)
 
-| Check | Result | Source |
-|-------|--------|--------|
-| macOS build contracts: overlay, plists, Cargo keyring, targets/pins/manifest, CI matrix, protected release and signer | PASS | `node scripts/tauri-macos-build.test.cjs` |
-| Target table, macOS staging, EDB thinning, pgvector build and manifest contracts | PASS (fixtures) | `node scripts/tauri-prepare-desktop.test.cjs` |
-| macOS verify-bundle Mach-O, pins, leaks, foreign-artifact, signing and dmg fixtures | PASS (fixtures) | `node scripts/tauri-verify-bundle.test.cjs` |
-| Clean-machine macOS smoke harness pure contracts | PASS | `node scripts/tauri-smoke-macos.test.cjs`, `node scripts/tauri/smoke-desktop-macos.cjs --self-test` |
-| Inside-out macOS resource signer ordering and fail-closed behavior | PASS | `node scripts/tauri/sign-macos-resources.cjs --self-test` |
-| D-13 static IPC gate: single `__TAURI_INTERNALS__` consumer, no global façade, five permissions | PASS | `node scripts/tauri-desktop-session.test.cjs` |
-| macOS target `--check` for both architectures | PASS (`TAURI_PREPARE_DESKTOP_CHECK_OK`) | `node scripts/tauri/prepare-desktop.cjs --target macos-arm64 --check`, `--target macos-x64 --check` |
-| Native macOS CI build, verify-bundle, smoke (shell + runtime arm), signed/notarized dmg | PENDING (owner runs the workflows; HART: no push) | `.github/workflows/ci.yml` `tauri-build-macos`/`tauri-smoke-macos` |
-| macOS 14+ GUI + WKWebView clean-machine UAT | PENDING (dated manual UAT) | owner manual UAT |
+Every row below was executed on this host on the date shown; the `PENDING`
+rows were not executed here and are not claimed as PASS.
+
+| Date | Command executed | Measured result | Source |
+|------|------------------|-----------------|--------|
+| 2026-12-28 | `node scripts/run-script-selftests.cjs` | PASS — 55/55 script self-tests | local run |
+| 2026-12-28 | `bash scripts/tauri/cargo-test.sh --lib` | PASS — 111 passed, 0 failed (Linux host; macOS `cfg` branches run in CI) | local run |
+| 2026-12-28 | `node scripts/tauri/prepare-desktop.cjs --target linux-x64 --check` | PASS — `TAURI_PREPARE_DESKTOP_CHECK_OK`, Linux pins/layout unchanged | local run |
+| 2026-12-28 | `node scripts/tauri/prepare-desktop.cjs --target windows-x64 --check` | PASS — `TAURI_PREPARE_DESKTOP_CHECK_OK`, `x86_64-pc-windows-msvc` | local run |
+| 2026-12-28 | `node scripts/tauri/prepare-desktop.cjs --target macos-arm64 --check` | PASS — `TAURI_PREPARE_DESKTOP_CHECK_OK` | local run |
+| 2026-12-28 | `node scripts/tauri/prepare-desktop.cjs --target macos-x64 --check` | PASS — `TAURI_PREPARE_DESKTOP_CHECK_OK` | local run |
+| 2026-12-28 | `node scripts/tauri-macos-build.test.cjs` | PASS — 15 contract groups including the Linux/Windows non-regression group; `tauri-macos-build self-test: OK` | local run |
+| 2026-12-28 | `node scripts/tauri-prepare-desktop.test.cjs` | PASS — `tauri-prepare-desktop self-test: OK` | local run |
+| 2026-12-28 | `node scripts/tauri-verify-bundle.test.cjs` | PASS — Linux, Windows and macOS fixtures; `tauri-verify-bundle self-test: OK` | local run |
+| 2026-12-28 | `node scripts/tauri-smoke-macos.test.cjs` | PASS — `tauri-smoke-macos self-test: OK` | local run |
+| 2026-12-28 | `node scripts/tauri/smoke-desktop-macos.cjs --self-test` | PASS — `smoke-desktop-macos self-test: OK` | local run |
+| 2026-12-28 | `node scripts/tauri/sign-macos-resources.cjs --self-test` | PASS — `sign-macos-resources self-test: OK` | local run |
+| 2026-12-28 | `node scripts/tauri-desktop-session.test.cjs` | PASS — `tauri-desktop-session self-test: OK` (D-13 single `__TAURI_INTERNALS__` consumer, five permissions, `withGlobalTauri` false) | local run |
+| 2026-12-28 | `pnpm test` | PASS — 9/9 turbo tasks; server 530 suites, 8957 passed, 3 skipped | local run |
+| 2026-12-28 | `pnpm check:docs` | PASS — repo-boundary, doc facts, links, pins and compose URL gates | local run |
+| 2026-12-28 | `pnpm changelog:check` | PASS — 17 `[Unreleased]` entries | local run |
+| 2026-12-28 | `pnpm i18n:check` | PASS — 8 locales in parity | local run |
+| 2026-12-28 | `pnpm knip` | PASS — no unused files or exports | local run |
+| 2026-12-28 | `node scripts/generate-notices.cjs --check` | PASS — notices and license audit up to date (964 packages) | local run |
+| PENDING | Native macOS CI build (`tauri-build-macos`), verify-bundle and smoke (`tauri-smoke-macos`, shell + runtime arm) | PENDING (owner runs the workflows; HART: no push) | `.github/workflows/ci.yml` `tauri-build-macos`/`tauri-smoke-macos` |
+| PENDING | Signed/notarized macOS dmg release (`tauri-bundles-macos` under `macos-signing`) | PENDING (owner-configured Apple credentials; tag-only release) | `.github/workflows/release.yml` `tauri-bundles-macos` |
+| PENDING | macOS 14+ GUI + WKWebView clean-machine UAT | PENDING (dated manual UAT) | owner manual UAT |
 
 The static evidence above ran on this Linux host and proves the contracts and
-pure parsers; it does not replace the native macOS CI run or the dated manual
-GUI UAT recorded above as PENDING.
+pure parsers; it does not replace the native macOS CI run, the signed/notarized
+release or the dated manual GUI UAT recorded above as PENDING.
 
 macOS verdict: PENDING (first macOS CI run and dated manual UAT)

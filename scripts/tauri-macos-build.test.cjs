@@ -892,6 +892,178 @@ try {
       'PASS macOS redistributed-binary notices, license audit and English changelog entries are present',
     );
   }
+
+  // ── Group 15: Linux and Windows desktop contracts are unchanged (D-12) ──
+  {
+    const linux = tool.TARGETS['linux-x64'];
+    assert.ok(linux, 'TARGETS must keep linux-x64');
+    assert.strictEqual(linux.targetTriple, 'x86_64-unknown-linux-gnu');
+    assert.strictEqual(linux.nodeBinaryName, 'simmetric-node-x86_64-unknown-linux-gnu');
+    assert.strictEqual(tool.PINS.length, 4, 'Linux PINS must keep the four PG artifacts');
+    assert.deepStrictEqual(linux.pgLayout, {
+      root: 'runtime/pg',
+      bin: 'usr/lib/postgresql/19/bin',
+      share: 'usr/share/postgresql/19',
+      lib: 'usr/lib/x86_64-linux-gnu',
+    });
+    assert.deepStrictEqual(linux.pruneOnnx, ['darwin', 'win32', path.join('linux', 'arm64')]);
+    assert.deepStrictEqual(tool.PRUNE_ONNX_PLATFORMS, [
+      'darwin',
+      'win32',
+      path.join('linux', 'arm64'),
+    ]);
+
+    const windows = tool.TARGETS['windows-x64'];
+    assert.ok(windows, 'TARGETS must keep windows-x64');
+    assert.strictEqual(windows.targetTriple, 'x86_64-pc-windows-msvc');
+    assert.deepStrictEqual(windows.pruneOnnx, ['darwin', 'linux']);
+
+    const windowsOverlay = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'src-tauri', 'tauri.windows.conf.json'), 'utf8'),
+    );
+    assert.deepStrictEqual(windowsOverlay.bundle.targets, ['nsis']);
+    assert.strictEqual(
+      windowsOverlay.bundle.windows.webviewInstallMode.type,
+      'offlineInstaller',
+      'Windows overlay must keep the offline WebView2 installer',
+    );
+    assert.strictEqual(
+      windowsOverlay.bundle.windows.nsis.installMode,
+      'currentUser',
+      'Windows NSIS installer must keep the currentUser install mode',
+    );
+
+    const base = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'),
+    );
+    assert.deepStrictEqual(base.bundle.targets, ['deb', 'appimage']);
+    assert.strictEqual(base.bundle.createUpdaterArtifacts, false);
+    assert.ok(base.bundle.externalBin.includes('binaries/simmetric-node'));
+
+    const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+    const build = jobBlock(ci, 'tauri-build-windows');
+    const smoke = jobBlock(ci, 'tauri-smoke-windows');
+    assert.ok(build, 'ci.yml must keep the tauri-build-windows job');
+    assert.ok(smoke, 'ci.yml must keep the tauri-smoke-windows job');
+    assertFiniteJobTimeout(build, 'tauri-build-windows');
+    assertFiniteJobTimeout(smoke, 'tauri-smoke-windows');
+    for (const [name, block] of [
+      ['tauri-build-windows', build],
+      ['tauri-smoke-windows', smoke],
+    ]) {
+      assert.match(
+        block,
+        /^ {4}runs-on: windows-latest$/m,
+        `${name} must keep its windows-latest runner`,
+      );
+      assert.ok(
+        !/^ {4}runs-on:[^\n]*macos/m.test(block),
+        `${name} must not carry a macOS runner label`,
+      );
+    }
+    for (const command of [
+      'node scripts/tauri/prepare-desktop.cjs --target windows-x64',
+      'cargo test --manifest-path src-tauri/Cargo.toml',
+      "pnpm tauri build --config '{\"build\":{\"beforeBuildCommand\":\"true\"}}' --bundles nsis",
+      'node scripts/tauri/verify-bundle.cjs --platform windows',
+      'name: tauri-windows-bundles',
+      'dist/SHA256SUMS',
+    ]) {
+      assert.ok(
+        build.includes(command),
+        `tauri-build-windows must keep its existing command: ${command}`,
+      );
+    }
+    assert.ok(
+      smoke.includes('node scripts/tauri/smoke-desktop-windows.cjs --bundle-dir dist'),
+      'tauri-smoke-windows must keep the clean-machine smoke command',
+    );
+
+    const release = fs.readFileSync(
+      path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'),
+      'utf8',
+    );
+    const win = jobBlock(release, 'tauri-bundles-windows');
+    assert.ok(win, 'release.yml must keep the tauri-bundles-windows job');
+    assertFiniteJobTimeout(win, 'tauri-bundles-windows');
+    assert.match(
+      win,
+      /^ {4}environment: windows-signing$/m,
+      'tauri-bundles-windows must keep the protected windows-signing environment',
+    );
+    assert.ok(
+      win.includes('node scripts/tauri/prepare-desktop.cjs --target windows-x64'),
+      'tauri-bundles-windows must keep staging the Windows x64 payload',
+    );
+    assert.match(
+      win,
+      /pnpm tauri build[\s\S]*?--bundles nsis/,
+      'tauri-bundles-windows must keep building the NSIS installer',
+    );
+    assert.ok(
+      win.includes('node scripts/tauri/verify-bundle.cjs --platform windows'),
+      'tauri-bundles-windows must keep the Windows verify-bundle gate',
+    );
+    assert.ok(
+      win.includes('name: tauri-windows-bundles'),
+      'tauri-bundles-windows must keep uploading tauri-windows-bundles',
+    );
+
+    const publish = jobBlock(release, 'tauri-bundles-publish');
+    assert.ok(publish, 'release.yml must keep the tauri-bundles-publish job');
+    assert.match(
+      publish,
+      /needs:.*tauri-bundles-windows/m,
+      'tauri-bundles-publish must keep needing tauri-bundles-windows',
+    );
+    assert.ok(
+      publish.includes('name: tauri-windows-bundles') && /path: dist-windows/.test(publish),
+      'tauri-bundles-publish must keep downloading the Windows artifact into dist-windows',
+    );
+    assert.ok(
+      publish.includes('cp dist-windows/*.exe dist/'),
+      'tauri-bundles-publish must keep staging the Windows installer',
+    );
+    assert.ok(
+      publish.includes('sha256sum *.deb *.AppImage *.exe *.dmg > SHA256SUMS'),
+      'tauri-bundles-publish must keep the combined SHA256SUMS including *.exe',
+    );
+    assert.match(
+      publish,
+      /gh release upload[^\n]*dist\/\*\.exe[^\n]*SHA256SUMS/,
+      'tauri-bundles-publish must keep uploading the Windows installer with SHA256SUMS',
+    );
+
+    const verify = require('./tauri/verify-bundle.cjs');
+    for (const name of [
+      'requiredRuntimePaths',
+      'inspectTree',
+      'extractDeb',
+      'extractAppImage',
+      'rpathFailures',
+      'requiredWindowsPaths',
+      'validateWindowsManifest',
+      'inspectWindowsPayload',
+      'webView2EntryFailures',
+      'checkWindowsLeaks',
+      'extractNsisInstaller',
+      'checkWindowsInstallerSize',
+      'resolvePlatform',
+      'inspectMacosPayload',
+      'inspectMachO',
+      'inspectMacosBundle',
+      'resolveMacosArch',
+    ]) {
+      assert.strictEqual(
+        typeof verify[name],
+        'function',
+        `verify-bundle.cjs must export ${name} alongside the macOS helpers`,
+      );
+    }
+    console.log(
+      'PASS Linux and Windows desktop contracts, CI jobs, release jobs and verify-bundle exports are unchanged',
+    );
+  }
 } finally {
   for (const dir of fixtures) {
     fs.rmSync(dir, { recursive: true, force: true });
